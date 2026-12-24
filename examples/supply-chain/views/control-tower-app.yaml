@@ -95,6 +95,17 @@ workshopApps:
                 events:
                   - kind: navigatePage
                     pageId: scheduleSandbox
+              - id: btnGoWarehouseHierarchy
+                label: 进入分拨仓层级调拨台
+                i18n: { zh-CN: { displayName: 进入分拨仓层级调拨台 }, en-US: { displayName: Open Warehouse Hierarchy Workbench } }
+                variant: default
+                events:
+                  - kind: navigateApp
+                    targetApp: warehouseNetworkWorkbench
+                    pageId: hierarchyTree
+                    variableBindings:
+                      targetOrder: "{{vars.selectedOrder}}"
+                      regionHint: "{{vars.selectedAlert.region}}"
               - id: btnResetAlertFilters
                 label: 重置预警筛选
                 i18n: { zh-CN: { displayName: 重置预警筛选 }, en-US: { displayName: Reset Alert Filters } }
@@ -401,3 +412,93 @@ workshopApps:
             inputVariable: selectedOrder
             diffMode: scenario
             diffProperties: [orderNumber, customerName, requestedDate, priority, status, shortageRiskScore]
+
+  - apiName: warehouseNetworkWorkbench
+    displayName: 分拨仓层级与跨仓调拨台
+    description: 展示自关联分拨仓库层级树形表、跨应用上下文承接与级联函数预填的受控跨仓调拨抽屉
+    i18n:
+      zh-CN:
+        displayName: 分拨仓层级与跨仓调拨台
+        description: 展示自关联分拨仓库层级树形表、跨应用上下文承接与级联函数预填的受控跨仓调拨抽屉
+      en-US:
+        displayName: Warehouse Hierarchy & Reallocation Workbench
+        description: Self-referential warehouse hierarchy tree table with cross-app deep-link context and cascading function-prefilled reallocation drawer
+    icon: git-branch
+    navigation: tabs
+    variables:
+      - name: warehouseSet
+        kind: objectSet
+        objectType: Warehouse
+      - name: selectedWarehouse
+        kind: selectedObject
+        objectType: Warehouse
+      - name: targetOrder
+        kind: selectedObject
+        objectType: SupplyOrder
+      - name: regionHint
+        kind: scalar
+        defaultValue: ""
+    pages:
+      - id: hierarchyTree
+        title: 分拨仓层级树与跨仓调拨
+        description: 按需展开区域超级枢纽与下属分拨仓层级，并一键打开级联与函数预填的跨仓调拨抽屉
+        i18n:
+          zh-CN:
+            displayName: 分拨仓层级树与跨仓调拨
+            description: 按需展开区域超级枢纽与下属分拨仓层级，并一键打开级联与函数预填的跨仓调拨抽屉
+          en-US:
+            displayName: Warehouse Hierarchy & Reallocation
+            description: Lazily expand regional megahub hierarchies and trigger the cascading function-prefilled stock reallocation drawer
+        widgets:
+          - id: warehouseWorkbenchActions
+            kind: button_group
+            title: 跨应用协同与快捷调度
+            i18n: { zh-CN: { displayName: 跨应用协同与快捷调度 }, en-US: { displayName: Cross-App Navigation & Quick Actions } }
+            colSpan: 12
+            buttons:
+              - id: btnOpenReallocateDrawer
+                label: 发起跨仓调拨
+                i18n: { zh-CN: { displayName: 发起跨仓调拨 }, en-US: { displayName: Open Stock Reallocation Drawer } }
+                variant: primary
+                events:
+                  - kind: openActionDrawer
+                    actionType: reallocateWarehouseStock
+                    title: 跨仓调拨库存（级联备仓与函数推荐）
+                    i18n:
+                      zh-CN: { displayName: 跨仓调拨库存（级联备仓与函数推荐） }
+                      en-US: { displayName: Reallocate Warehouse Stock (Cascading & Function Prefill) }
+                    paramBindings:
+                      order: "{{vars.targetOrder}}"
+              - id: btnBackToControlTower
+                label: 返回供应链控制塔
+                i18n: { zh-CN: { displayName: 返回供应链控制塔 }, en-US: { displayName: Back to Control Tower } }
+                variant: default
+                events:
+                  - kind: navigateApp
+                    targetApp: supplyChainControlTower
+                    pageId: ordersInventory
+                    variableBindings:
+                      selectedOrder: "{{vars.targetOrder}}"
+          - id: warehouseFilterBar
+            kind: filter_bar
+            title: 分拨仓筛选
+            i18n: { zh-CN: { displayName: 分拨仓筛选 }, en-US: { displayName: Warehouse Filters } }
+            colSpan: 12
+            inputVariable: warehouseSet
+            outputVariable: warehouseSet
+            filterFields: [region, status, hubTier]
+          - id: warehouseHierarchyTree
+            kind: tree_table
+            title: 全球分拨仓库层级拓扑（懒加载子仓与防环保护）
+            i18n: { zh-CN: { displayName: 全球分拨仓库层级拓扑（懒加载子仓与防环保护） }, en-US: { displayName: Global Warehouse Hierarchy Tree (Lazy & Cycle-Safe) } }
+            colSpan: 12
+            inputVariable: warehouseSet
+            outputVariable: selectedWarehouse
+            parentProperty: parentWarehouseId
+            maxDepth: 5
+            columns: [warehouseId, facilityName, region, city, hubTier, status, capacitySqft]
+            events:
+              onRowClick:
+                - kind: setVariable
+                  targetVariable: regionHint
+                  value: "{{row.region}}"

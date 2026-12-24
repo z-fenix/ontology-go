@@ -103,8 +103,9 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT010 | 警告 | 暴露给 Agent 的动作缺少说明：ai.exposeToAgents=true 时应填写 description。 |
 | AT011 | 错误 | 多跳关系访问非法：多跳访问只能经过单值导航，且不超过 3 跳。 |
 | AT012 | 错误 | 动作审批策略非法：approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组或 OpenFGA 关系。 |
-| AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型及字段必须存在。 |
+| AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型、字段及级联 filter 中的 {{param}}/{{objParam.prop}} 必须存在。 |
 | AT014 | 错误 | 函数编辑权限声明非法：function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。 |
+| AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
 | WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
 | WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
 | MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |
@@ -143,12 +144,13 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/setVariable/openDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标页面、变量、视图或动作必须存在。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
 | VW011 | 错误 | Workshop 实时订阅、批量动作或行内直改绑定非法：live/debounceMs 仅适用于 objectSet 变量；bulkActions 与 inlineEdit 必须绑定已声明的 ActionType 及合法对象/值参数，且行内直改禁止绑定主键或派生属性。 |
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
+| VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |

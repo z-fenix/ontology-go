@@ -1,11 +1,11 @@
 import { ExternalLink, Layers, LayoutDashboard, Shield, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, getWorkshopApp, type SessionConfig } from "../api";
-import { Badge, Button, Callout, Card, CardBody, EmptyState } from "../design-system";
+import { Badge, Button, Callout, Card, CardBody, EmptyState, useToast } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import type { CompiledOntology, I18nMap, WorkshopAccessPolicy, WorkshopAppSpec } from "../types";
-import { WorkshopAppRenderer } from "../views/ViewEngine";
+import { WorkshopAppRenderer, type WorkshopNavigateAppRequest } from "../views/ViewEngine";
 
 interface WorkshopAppsViewProps {
   ontology: CompiledOntology;
@@ -52,6 +52,7 @@ export function WorkshopAppsView({
 }: WorkshopAppsViewProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
+  const { toast } = useToast();
 
   const apps = useMemo(
     () => Object.values(ontology.workshopApps ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
@@ -61,44 +62,127 @@ export function WorkshopAppsView({
 
   const [activeAppName, setActiveAppName] = useState<string>(initialAppName || apps[0]?.apiName || "");
   const [activePageId, setActivePageId] = useState<string>(initialPageId || "");
+  const [pendingVarParams, setPendingVarParams] = useState<Record<string, string>>(() => {
+    if (typeof window === "undefined") return {};
+    const out: Record<string, string> = {};
+    new URLSearchParams(window.location.search).forEach((val, key) => {
+      if (key.startsWith("var_") && val) out[key.slice(4)] = val;
+    });
+    return out;
+  });
   const [deniedAppName, setDeniedAppName] = useState<string>("");
+
+  const syncCrossAppUrl = useCallback(
+    (appName: string, pageId: string, varParams: Record<string, string>) => {
+      if (typeof window === "undefined") return;
+      const url = new URL(window.location.href);
+      url.searchParams.set("ontology", ontology.apiName);
+      url.searchParams.set("app", appName);
+      if (pageId) {
+        url.searchParams.set("page", pageId);
+      } else {
+        url.searchParams.delete("page");
+      }
+      for (const k of Array.from(url.searchParams.keys())) {
+        if (k.startsWith("var_")) url.searchParams.delete(k);
+      }
+      for (const [k, v] of Object.entries(varParams)) {
+        if (v) url.searchParams.set(`var_${k}`, v);
+      }
+      window.history.replaceState(null, "", url.toString());
+    },
+    [ontology.apiName],
+  );
+
+  const handleNavigateApp = useCallback(
+    async (req: WorkshopNavigateAppRequest) => {
+      const target = req.targetApp;
+      if (!target) return;
+      if (apps.some((a) => a.apiName === target)) {
+        setDeniedAppName("");
+        setActiveAppName(target);
+        setActivePageId(req.pageId || "");
+        setPendingVarParams(req.variableBindings ?? {});
+        syncCrossAppUrl(target, req.pageId || "", req.variableBindings ?? {});
+        return;
+      }
+      // Target app is not in caller's pre-filtered compiled catalog: probe OMS directly to honor 403 APP_ACCESS_DENIED.
+      try {
+        const fetched = await getWorkshopApp(session, target);
+        if (fetched?.apiName) {
+          setDeniedAppName("");
+          setActiveAppName(fetched.apiName);
+          setActivePageId(req.pageId || "");
+          setPendingVarParams(req.variableBindings ?? {});
+          syncCrossAppUrl(fetched.apiName, req.pageId || "", req.variableBindings ?? {});
+        }
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 403 || err.errorCode === "APP_ACCESS_DENIED")) {
+          setDeniedAppName(target);
+          toast(t("workshopOps.crossAppDeniedToast", { app: target }), { tone: "danger" });
+        }
+      }
+    },
+    [apps, session, syncCrossAppUrl, t, toast],
+  );
 
   useEffect(() => {
     setDeniedAppName("");
-    if (initialAppName) {
-      if (apps.some((a) => a.apiName === initialAppName)) {
-        setActiveAppName(initialAppName);
-        return;
-      }
-      // Probe OMS directly so deep-linking to an access-restricted app renders an explicit 403 explanation.
-      let cancelled = false;
-      getWorkshopApp(session, initialAppName)
-        .then((fetched) => {
-          if (!cancelled && fetched?.apiName) {
-            setActiveAppName(fetched.apiName);
-          }
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          if (err instanceof ApiError && (err.status === 403 || err.errorCode === "APP_ACCESS_DENIED")) {
-            setDeniedAppName(initialAppName);
-          }
-        });
-      return () => {
-        cancelled = true;
-      };
+    if (!initialAppName) return;
+    if (apps.some((a) => a.apiName === initialAppName)) {
+      setActiveAppName(initialAppName);
+      return;
     }
-    if (!apps.some((a) => a.apiName === activeAppName)) {
-      setActiveAppName(apps[0]?.apiName || "");
+    // Probe OMS directly so deep-linking to an access-restricted app renders an explicit 403 explanation.
+    let cancelled = false;
+    getWorkshopApp(session, initialAppName)
+      .then((fetched) => {
+        if (!cancelled && fetched?.apiName) {
+          setActiveAppName(fetched.apiName);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && (err.status === 403 || err.errorCode === "APP_ACCESS_DENIED")) {
+          setDeniedAppName(initialAppName);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialAppName, ontology.apiName]);
+
+  useEffect(() => {
+    if (!deniedAppName && apps.length > 0 && !apps.some((a) => a.apiName === activeAppName)) {
+      setActiveAppName(apps[0].apiName);
     }
-  }, [apps, activeAppName, initialAppName, session]);
+  }, [apps, activeAppName, deniedAppName]);
 
   const activeApp = apps.find((a) => a.apiName === activeAppName) ?? apps[0];
 
   if (deniedAppName && !apps.some((a) => a.apiName === deniedAppName)) {
     return (
       <div className="flex flex-col gap-4" data-testid="workshop-app-access-denied">
-        <Callout tone="danger" title={`${t("appBuilder.accessDeniedTitle")} (${deniedAppName})`}>
+        <Callout
+          tone="danger"
+          title={`${t("appBuilder.accessDeniedTitle")} (${deniedAppName})`}
+          action={
+            apps.length > 0 ? (
+              <Button
+                size="xs"
+                onClick={() => {
+                  setDeniedAppName("");
+                  if (!apps.some((a) => a.apiName === activeAppName)) {
+                    setActiveAppName(apps[0].apiName);
+                  }
+                }}
+              >
+                {t("workshopOps.crossAppBackBtn")}
+              </Button>
+            ) : undefined
+          }
+        >
           {t("appBuilder.accessDeniedDesc")}
         </Callout>
       </div>
@@ -189,8 +273,11 @@ export function WorkshopAppsView({
                     key={a.apiName}
                     type="button"
                     onClick={() => {
+                      setDeniedAppName("");
                       setActiveAppName(a.apiName);
                       setActivePageId("");
+                      setPendingVarParams({});
+                      syncCrossAppUrl(a.apiName, "", {});
                     }}
                     className="rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer"
                     style={
@@ -218,9 +305,11 @@ export function WorkshopAppsView({
         ontology={ontology}
         session={session}
         appSpec={activeApp}
-        initialPageId={initialPageId}
+        initialPageId={activePageId}
+        initialVarParams={pendingVarParams}
         syncUrl
         onPageChange={setActivePageId}
+        onNavigateApp={(req) => void handleNavigateApp(req)}
         onSessionChange={onSessionChange}
       />
     </div>

@@ -51,6 +51,7 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "metric_card", zh: "KPI 指标卡 (metric_card)", en: "Metric Card (metric_card)" },
   { value: "chart", zh: "通用聚合图表 (chart)", en: "Aggregate Chart (chart)" },
   { value: "object_table", zh: "对象明细表 (object_table)", en: "Object Table (object_table)" },
+  { value: "tree_table", zh: "自关联树形表 (tree_table)", en: "Self-Referential Tree Table (tree_table)" },
   { value: "button_group", zh: "事件按钮组 (button_group)", en: "Button Group (button_group)" },
   { value: "semantic_search", zh: "语义混合检索 (semantic_search)", en: "Semantic Search (semantic_search)" },
   { value: "kanban_board", zh: "拖拽状态看板 (kanban_board)", en: "Kanban Board (kanban_board)" },
@@ -239,6 +240,7 @@ export function VisualWorkshopBuilder({
       diffMode: kind === "object_diff" ? "scenario" : undefined,
       outputVariable:
         kind === "object_table" ||
+        kind === "tree_table" ||
         kind === "kanban_board" ||
         kind === "gantt_timeline" ||
         kind === "editable_grid" ||
@@ -248,9 +250,11 @@ export function VisualWorkshopBuilder({
             ? firstSetVar
             : undefined,
       columns:
-        kind === "object_table" || kind === "editable_grid" || kind === "kanban_board" || kind === "semantic_search"
+        kind === "object_table" || kind === "tree_table" || kind === "editable_grid" || kind === "kanban_board" || kind === "semantic_search"
           ? cols
           : undefined,
+      parentProperty: kind === "tree_table" ? cols[1] || cols[0] : undefined,
+      maxDepth: kind === "tree_table" ? 5 : undefined,
       editableColumns: kind === "editable_grid" ? (groupProp ? [groupProp] : cols.slice(1, 2)) : undefined,
       groupByProperty: kind === "kanban_board" ? groupProp : undefined,
       startProperty: kind === "gantt_timeline" ? timeProps[0] || cols[0] : undefined,
@@ -1137,6 +1141,32 @@ export function VisualWorkshopBuilder({
                       disabled={readOnly}
                       onChange={(e) => updateWidget(safeIdx, { markdownTemplate: e.target.value })}
                     />
+                  </div>
+                )}
+
+                {activeWidget.kind === "tree_table" && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div>
+                      <FieldLabel>{t("workshopWidgets.builderParentProperty")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={activeWidget.parentProperty || ""}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { parentProperty: e.target.value || undefined })}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("workshopWidgets.builderMaxDepth")}</FieldLabel>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={10}
+                        className="w-full"
+                        value={String(activeWidget.maxDepth ?? 5)}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { maxDepth: Number(e.target.value) || undefined })}
+                      />
+                    </div>
                   </div>
                 )}
 

@@ -361,6 +361,20 @@ export interface ParamOptionsFrom {
   filter?: Record<string, string>;
 }
 
+export interface ParamDefaultFromFunction {
+  function: string;
+  params?: Record<string, string>;
+  field?: string;
+}
+
+export interface ActionFormSection {
+  id: string;
+  title: string;
+  description?: string;
+  i18n?: I18nMap;
+  parameters: string[];
+}
+
 export interface ActionParam {
   apiName: string;
   displayName?: string;
@@ -369,6 +383,7 @@ export interface ActionParam {
   type: { kind: "primitive" | "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string; interface?: string };
   required: boolean;
   default?: unknown;
+  defaultFromFunction?: ParamDefaultFromFunction;
   valueType?: string;
   constraints?: Constraints;
   visibleWhen?: string;
@@ -402,6 +417,7 @@ export interface ActionType {
   undoable?: boolean;
   parameters: Record<string, ActionParam>;
   paramOrder: string[];
+  sections?: ActionFormSection[];
   permission?: { on: string; relation: string };
   approval?: ActionApproval;
   submissionCriteria?: Array<{ expr: string; message?: string }>;
@@ -1655,14 +1671,18 @@ export interface WorkshopChartConfigSpec {
 export interface WorkshopEventActionSpec {
   kind:
     | "navigatePage"
+    | "navigateApp"
     | "setVariable"
     | "openDrawer"
+    | "openActionDrawer"
     | "closeDrawer"
     | "runAction"
     | "refreshObjectSet"
     | "resetFilters"
     | string;
+  targetApp?: string;
   pageId?: string;
+  variableBindings?: Record<string, string>;
   targetVariable?: string;
   value?: string;
   filterField?: string;
@@ -1697,6 +1717,7 @@ export interface WorkshopWidgetSpec {
     | "metric_card"
     | "chart"
     | "object_table"
+    | "tree_table"
     | "object_list"
     | "object_view"
     | "pivot_table"
@@ -1722,6 +1743,8 @@ export interface WorkshopWidgetSpec {
   objectView?: string;
   inputVariable?: string;
   outputVariable?: string;
+  parentProperty?: string;
+  maxDepth?: number;
   markdownTemplate?: string;
   diffMode?: "objects" | "scenario";
   compareVariable?: string;

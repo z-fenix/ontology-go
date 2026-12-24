@@ -1,7 +1,6 @@
 import {
   Activity,
   BarChart3,
-  CheckCircle2,
   Filter,
   GitBranch,
   History,
@@ -37,17 +36,19 @@ import {
   executeFunction,
   executeLogicFunction,
   getLinkedObjects,
+  getObject,
   listScenarios,
   searchByMode,
   searchObjects,
-  validateAction,
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
+import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
+import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import {
@@ -68,7 +69,6 @@ import {
   CardHeader,
   Drawer,
   EmptyState,
-  FieldLabel,
   Input,
   SegmentedControl,
   Select,
@@ -340,35 +340,6 @@ function formatVal(v: unknown, format?: string, unit?: string): string {
     if (!Number.isNaN(d.getTime())) return d.toLocaleString();
   }
   return unit ? `${String(v)} ${unit}` : String(v);
-}
-
-function evalSimpleVisibleWhen(expr: string | undefined, values: Record<string, string>): boolean {
-  if (!expr || !expr.trim()) return true;
-  // Support common expressions like "riskScore <= 10", "status == 'CRITICAL'", "flag == true".
-  const m = expr.trim().match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*(<=|>=|==|!=|<|>)\s*(.+)$/);
-  if (!m) return true;
-  const [, field, op, rawRhs] = m;
-  const lhsRaw = values[field] ?? "";
-  const rhsClean = rawRhs.trim().replace(/^['"]|['"]$/g, "");
-  const lhsNum = Number(lhsRaw);
-  const rhsNum = Number(rhsClean);
-  const bothNum = lhsRaw !== "" && !Number.isNaN(lhsNum) && !Number.isNaN(rhsNum);
-  switch (op) {
-    case "<=":
-      return bothNum ? lhsNum <= rhsNum : lhsRaw <= rhsClean;
-    case ">=":
-      return bothNum ? lhsNum >= rhsNum : lhsRaw >= rhsClean;
-    case "<":
-      return bothNum ? lhsNum < rhsNum : lhsRaw < rhsClean;
-    case ">":
-      return bothNum ? lhsNum > rhsNum : lhsRaw > rhsClean;
-    case "==":
-      return bothNum ? lhsNum === rhsNum : lhsRaw === rhsClean;
-    case "!=":
-      return bothNum ? lhsNum !== rhsNum : lhsRaw !== rhsClean;
-    default:
-      return true;
-  }
 }
 
 function coerceActionParam(raw: string, param: ActionParam): unknown {
@@ -826,6 +797,8 @@ type WorkshopDrawerState =
       actionType: string;
       paramBindings?: Record<string, string>;
       initialValues?: Record<string, string>;
+      onSuccessEvents?: WorkshopEventActionSpec[];
+      contextRow?: ObjectView | null;
     };
 
 function resolveEventTemplate(
@@ -887,13 +860,21 @@ function resolveBindingValue(
   return raw !== null && raw !== undefined ? String(raw) : bindExpr;
 }
 
+export interface WorkshopNavigateAppRequest {
+  targetApp: string;
+  pageId?: string;
+  variableBindings: Record<string, string>;
+}
+
 export interface WorkshopAppRendererProps {
   ontology: CompiledOntology;
   session: SessionConfig;
   appSpec: WorkshopAppSpec;
   initialPageId?: string;
+  initialVarParams?: Record<string, string>;
   syncUrl?: boolean;
   onPageChange?: (pageId: string) => void;
+  onNavigateApp?: (req: WorkshopNavigateAppRequest) => void;
   onSessionChange?: (patch: Partial<SessionConfig>) => void;
 }
 
@@ -902,8 +883,10 @@ export function WorkshopAppRenderer({
   session,
   appSpec,
   initialPageId,
+  initialVarParams,
   syncUrl = false,
   onPageChange,
+  onNavigateApp,
   onSessionChange,
 }: WorkshopAppRendererProps) {
   const { t } = useTranslation();
@@ -1001,10 +984,23 @@ export function WorkshopAppRenderer({
     setLocalScenarioId(session.scenarioId || "");
   }, [session.scenarioId]);
 
-  // Initialize variable slots whenever the active WorkshopApp or ontology changes (not on locale reload).
+  const initialVarParamsKey = useMemo(() => JSON.stringify(initialVarParams ?? {}), [initialVarParams]);
+
+  // Initialize variable slots whenever the active WorkshopApp, ontology, or deep-link initialVarParams change.
   useEffect(() => {
+    const incomingVars: Record<string, string> = { ...(initialVarParams ?? {}) };
+    if (Object.keys(incomingVars).length === 0 && syncUrl && typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      sp.forEach((val, key) => {
+        if (key.startsWith("var_") && val) {
+          incomingVars[key.slice(4)] = val;
+        }
+      });
+    }
     const initVars: Record<string, unknown> = {};
     const initSets: Record<string, ObjectSetState> = {};
+    const pendingSelectedFetches: Array<{ varName: string; objectType: string; pk: string }> = [];
+
     for (const v of appSpec.variables ?? []) {
       if (v.kind === "objectSet" && v.objectType) {
         initSets[v.name] = {
@@ -1015,7 +1011,27 @@ export function WorkshopAppRenderer({
           loading: true,
         };
       } else if (v.kind === "scalar") {
-        initVars[v.name] = v.defaultValue ?? "";
+        const rawIncoming = incomingVars[v.name];
+        if (rawIncoming !== undefined && rawIncoming !== "") {
+          if (typeof v.defaultValue === "number" && !Number.isNaN(Number(rawIncoming))) {
+            initVars[v.name] = Number(rawIncoming);
+          } else if (typeof v.defaultValue === "boolean") {
+            initVars[v.name] = rawIncoming === "true";
+          } else {
+            initVars[v.name] = rawIncoming;
+          }
+        } else {
+          initVars[v.name] = v.defaultValue ?? "";
+        }
+      } else if (v.kind === "selectedObject") {
+        const rawPk = (incomingVars[v.name] ?? "").trim();
+        if (rawPk && v.objectType) {
+          // Seed placeholder so initial objectSet auto-selection never clobbers the deep-linked object.
+          initVars[v.name] = { type: v.objectType, pk: rawPk, properties: {} } as ObjectView;
+          pendingSelectedFetches.push({ varName: v.name, objectType: v.objectType, pk: rawPk });
+        } else {
+          initVars[v.name] = null;
+        }
       } else {
         initVars[v.name] = null;
       }
@@ -1024,8 +1040,24 @@ export function WorkshopAppRenderer({
     setObjectSets(initSets);
     setDrawerState(null);
     setRefreshTick((t) => t + 1);
+
+    let cancelled = false;
+    for (const item of pendingSelectedFetches) {
+      getObject(effectiveSession, item.objectType, item.pk)
+        .then((obj) => {
+          if (!cancelled) {
+            setVariables((prev) => ({ ...prev, [item.varName]: obj }));
+          }
+        })
+        .catch(() => {
+          // Keep placeholder PK if caller can pass it to downstream widgets, or ignore 404.
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appSpec.apiName, ontology.apiName]);
+  }, [appSpec.apiName, ontology.apiName, initialVarParamsKey]);
 
   // Load scenarios when any page in the app includes a scenario_bar widget.
   useEffect(() => {
@@ -1261,6 +1293,7 @@ export function WorkshopAppRenderer({
           for (const w of allWidgets) {
             if (
               (w.kind === "object_table" ||
+                w.kind === "tree_table" ||
                 w.kind === "object_list" ||
                 w.kind === "kanban_board" ||
                 w.kind === "gantt_timeline" ||
@@ -1272,7 +1305,7 @@ export function WorkshopAppRenderer({
                 const existing = prev[w.outputVariable!] as ObjectView | null | undefined;
                 if (existing) {
                   const updated = rows.find((r) => r.pk === existing.pk);
-                  if (updated) return { ...prev, [w.outputVariable!]: updated };
+                  return updated ? { ...prev, [w.outputVariable!]: updated } : prev;
                 }
                 return rows.length > 0 ? { ...prev, [w.outputVariable!]: rows[0] } : prev;
               });
@@ -1347,13 +1380,31 @@ export function WorkshopAppRenderer({
 
   // Declarative strongly-typed event pipeline runner (strictly zero eval).
   const executeEvents = useCallback(
-    async (actions: WorkshopEventActionSpec[] | undefined, ctx: EventContext) => {
+    async (
+      actions: WorkshopEventActionSpec[] | undefined,
+      ctx: EventContext,
+      widgetOnActionSuccess?: WorkshopEventActionSpec[],
+    ) => {
       if (!actions || actions.length === 0) return;
       for (const act of actions) {
         switch (act.kind) {
           case "navigatePage":
             if (act.pageId) selectPage(act.pageId);
             break;
+          case "navigateApp": {
+            if (!act.targetApp) break;
+            const resolvedBindings: Record<string, string> = {};
+            for (const [tv, expr] of Object.entries(act.variableBindings ?? {})) {
+              const val = resolveBindingValue(expr, ctx, variables).trim();
+              if (val) resolvedBindings[tv] = val;
+            }
+            onNavigateApp?.({
+              targetApp: act.targetApp,
+              pageId: act.pageId || undefined,
+              variableBindings: resolvedBindings,
+            });
+            break;
+          }
           case "setVariable": {
             if (!act.targetVariable) break;
             if (act.filterField && objectSets[act.targetVariable]) {
@@ -1391,8 +1442,28 @@ export function WorkshopAppRenderer({
                 actionType: act.actionType,
                 paramBindings: act.paramBindings,
                 initialValues: initVals,
+                onSuccessEvents: widgetOnActionSuccess,
+                contextRow: ctx.row,
               });
             }
+            break;
+          }
+          case "openActionDrawer": {
+            if (!act.actionType) break;
+            const drawerTitle = localizeText(act.i18n, act.title || "", locale);
+            const initVals: Record<string, string> = {};
+            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
+              initVals[pk] = resolveBindingValue(expr, ctx, variables);
+            }
+            setDrawerState({
+              kind: "action",
+              title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
+              actionType: act.actionType,
+              paramBindings: act.paramBindings,
+              initialValues: initVals,
+              onSuccessEvents: widgetOnActionSuccess,
+              contextRow: ctx.row,
+            });
             break;
           }
           case "closeDrawer":
@@ -1435,7 +1506,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [effectiveSession, locale, objectSets, ontology.actionTypes, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+    [effectiveSession, locale, objectSets, onNavigateApp, ontology.actionTypes, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -1698,7 +1769,7 @@ export function WorkshopAppRenderer({
                             : "default"
                         }
                         data-testid={`workshop-btn-${btn.id}`}
-                        onClick={() => void executeEvents(btn.events, {})}
+                        onClick={() => void executeEvents(btn.events, {}, w.events?.onActionSuccess)}
                       >
                         {localizeText(btn.i18n, btn.label, locale)}
                       </Button>
@@ -1748,7 +1819,36 @@ export function WorkshopAppRenderer({
                 selectedRow={selected}
                 onSelectRow={(row) => {
                   if (w.outputVariable) setVariable(w.outputVariable, row);
-                  void executeEvents(w.events?.onRowClick, { row });
+                  void executeEvents(w.events?.onRowClick, { row }, w.events?.onActionSuccess);
+                }}
+                onRefresh={refreshAll}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "tree_table") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = w.objectType || setState?.objectType || "";
+          const baseWhere = setState
+            ? objectSetWhere(ontology, setState.objectType, setState.filters, setState.spatial, setState.spatialField, setState.extraWhere)
+            : undefined;
+          const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopTreeTableWidget
+                widget={{ ...w, objectType: otName }}
+                title={title}
+                ontology={ontology}
+                session={effectiveSession}
+                locale={locale}
+                objectType={otName}
+                baseWhere={baseWhere}
+                refreshTick={refreshTick}
+                selectedRow={selected}
+                onSelectRow={(row) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, row);
+                  void executeEvents(w.events?.onRowClick, { row }, w.events?.onActionSuccess);
                 }}
                 onRefresh={refreshAll}
               />
@@ -2309,9 +2409,13 @@ export function WorkshopAppRenderer({
               title={drawerState.title}
               variables={variables}
               initialValues={drawerState.initialValues}
+              compact
               onApplied={() => {
                 toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                 refreshAll();
+                if (drawerState.onSuccessEvents && drawerState.onSuccessEvents.length > 0) {
+                  void executeEvents(drawerState.onSuccessEvents, { row: drawerState.contextRow });
+                }
               }}
             />
           </div>
@@ -2760,7 +2864,7 @@ function WorkshopSemanticSearchWidget({
 }
 
 // ============================================================================
-// 4. Reactive Action Panel Widget (with automatic paramBindings prefill)
+// 4. Reactive Action Panel Widget (powered by unified GovernedActionForm)
 // ============================================================================
 
 function WorkshopActionPanelWidget({
@@ -2770,6 +2874,7 @@ function WorkshopActionPanelWidget({
   title,
   variables,
   initialValues,
+  compact = false,
   onApplied,
 }: {
   ontology: CompiledOntology;
@@ -2778,45 +2883,11 @@ function WorkshopActionPanelWidget({
   title: string;
   variables: Record<string, unknown>;
   initialValues?: Record<string, string>;
+  compact?: boolean;
   onApplied: () => void;
 }) {
-  const locale = getCurrentLocale();
-  const isEn = locale === "en-US";
+  const { t } = useTranslation();
   const action = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
-
-  const [values, setValues] = useState<Record<string, string>>(() => ({ ...(initialValues ?? {}) }));
-  const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ tone: "success" | "warning" | "danger" | "info"; text: string } | null>(null);
-
-  // Reactively sync bound parameters from Workshop variables (e.g. order: selectedOrder -> selectedOrder.pk).
-  useEffect(() => {
-    if (!action) return;
-    setValues((prev) => {
-      const next = { ...prev, ...(initialValues ?? {}) };
-      for (const pn of action.paramOrder ?? Object.keys(action.parameters ?? {})) {
-        const param = action.parameters[pn];
-        if (next[pn] === undefined && param?.default !== undefined && param?.default !== null) {
-          next[pn] = String(param.default);
-        }
-      }
-      for (const [paramName, bindExpr] of Object.entries(widget.paramBindings ?? {})) {
-        if (initialValues && initialValues[paramName] !== undefined) continue;
-        const [varName, fieldPath] = bindExpr.split(".");
-        const raw = variables[varName];
-        if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
-          const obj = raw as ObjectView;
-          if (!fieldPath || fieldPath === "pk") {
-            next[paramName] = obj.pk;
-          } else {
-            next[paramName] = String(obj.properties?.[fieldPath] ?? "");
-          }
-        } else if (raw !== null && raw !== undefined) {
-          next[paramName] = String(raw);
-        }
-      }
-      return next;
-    });
-  }, [action, initialValues, variables, widget.paramBindings]);
 
   if (!action) {
     return (
@@ -2824,159 +2895,25 @@ function WorkshopActionPanelWidget({
         <CardHeader title={title} />
         <CardBody>
           <Callout tone="warning">
-            {isEn ? `Unknown actionType "${widget.actionType}".` : `未找到动作定义 "${widget.actionType}"。`}
+            {t("actionForm.unknownActionType", { action: widget.actionType || "" })}
           </Callout>
         </CardBody>
       </Card>
     );
   }
 
-  const paramNames = action.paramOrder ?? Object.keys(action.parameters ?? {});
-
-  const buildPayload = () => {
-    const out: Record<string, unknown> = {};
-    for (const pn of paramNames) {
-      const p = action.parameters[pn];
-      if (!evalSimpleVisibleWhen(p.visibleWhen, values)) continue;
-      const coerced = coerceActionParam(values[pn] ?? "", p);
-      if (coerced !== undefined) out[pn] = coerced;
-    }
-    return out;
-  };
-
-  const runValidate = async () => {
-    setBusy(true);
-    setStatusMsg(null);
-    try {
-      const res = await validateAction(session, action.apiName, buildPayload());
-      const passed = res.validation?.result === "VALID" || res.status === "VALID";
-      if (passed) {
-        setStatusMsg({
-          tone: "info",
-          text: isEn ? "Dry-run validation passed. Ready to execute." : "预校验通过，所有前置条件与权限检查均满足，可执行回写。",
-        });
-      } else {
-        const failedMsgs = (res.validation?.criteria ?? [])
-          .filter((c) => !c.passed)
-          .map((c) => c.message || `criteria[${c.index}] failed`);
-        setStatusMsg({
-          tone: "warning",
-          text: failedMsgs.join("; ") || (isEn ? "Validation failed" : "预校验未通过"),
-        });
-      }
-    } catch (e) {
-      setStatusMsg({ tone: "danger", text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runApply = async () => {
-    setBusy(true);
-    setStatusMsg(null);
-    try {
-      const res = await applyAction(session, action.apiName, buildPayload());
-      if (res.status === "PENDING_APPROVAL") {
-        setStatusMsg({
-          tone: "warning",
-          text: isEn
-            ? `Submitted for multi-stage approval (approvalId: ${res.approvalId || res.actionRid || "pending"}).`
-            : `已触发多级审批流，进入待审批队列（审批单号：${res.approvalId || res.actionRid || "pending"}）。`,
-        });
-      } else {
-        setStatusMsg({
-          tone: "success",
-          text: isEn
-            ? `Action committed cleanly (${res.actionRid || res.status}).`
-            : `动作回写成功提交（执行标识：${res.actionRid || res.status}）。`,
-        });
-      }
-      onApplied();
-    } catch (e) {
-      setStatusMsg({ tone: "danger", text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <Card data-testid={`workshop-action-${action.apiName}`}>
-      <CardHeader
-        title={
-          <span className="flex items-center gap-1.5">
-            <Sparkles size={14} style={{ color: "var(--accent)" }} />
-            {title}
-          </span>
-        }
-        action={
-          <div className="flex items-center gap-1.5">
-            <Badge tone="blue" mono>{action.apiName}</Badge>
-            {action.approval?.stages?.length ? (
-              <Badge tone="amber">{isEn ? `${action.approval.stages.length}-Stage Approval` : `${action.approval.stages.length} 级审批护栏`}</Badge>
-            ) : null}
-          </div>
-        }
-      />
-      <CardBody className="flex flex-col gap-3">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {paramNames.map((pn) => {
-            const p = action.parameters[pn];
-            if (!evalSimpleVisibleWhen(p.visibleWhen, values)) return null;
-            const boundVar = widget.paramBindings?.[pn];
-            const enumOpts =
-              p.constraints?.enum ?? (p.valueType ? ontology.valueTypes?.[p.valueType]?.constraints?.enum : undefined);
-            return (
-              <div key={pn}>
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <FieldLabel required={p.required}>{resolveLabel(p, locale, pn)}</FieldLabel>
-                  {boundVar && (
-                    <Badge tone="ai" mono className="text-[10px]">
-                      ← {boundVar}
-                    </Badge>
-                  )}
-                </div>
-                {enumOpts && enumOpts.length > 0 ? (
-                  <Select
-                    value={values[pn] ?? ""}
-                    onChange={(e) => setValues((prev) => ({ ...prev, [pn]: e.target.value }))}
-                    className="h-8 text-[12px]"
-                  >
-                    <option value="">{isEn ? "Select..." : "请选择..."}</option>
-                    {enumOpts.map((ev) => (
-                      <option key={ev} value={ev}>{ev}</option>
-                    ))}
-                  </Select>
-                ) : (
-                  <Input
-                    value={values[pn] ?? ""}
-                    onChange={(e) => setValues((prev) => ({ ...prev, [pn]: e.target.value }))}
-                    placeholder={p.type.objectType ? `<${p.type.objectType} PK>` : pn}
-                    className="h-8 text-[12px] font-mono-num"
-                    data-testid={`action-param-${action.apiName}-${pn}`}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-            {resolveLabel(action, locale, action.apiName)}
-            {action.description ? ` · ${action.description}` : ""}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" icon={<CheckCircle2 size={13} />} onClick={() => void runValidate()} loading={busy}>
-              {isEn ? "Validate (Dry Run)" : "前置预校验"}
-            </Button>
-            <Button size="sm" variant="primary" icon={<Play size={13} />} onClick={() => void runApply()} loading={busy}>
-              {isEn ? "Execute Action" : "执行动作回写"}
-            </Button>
-          </div>
-        </div>
-
-        {statusMsg && <Callout tone={statusMsg.tone}>{statusMsg.text}</Callout>}
-      </CardBody>
-    </Card>
+    <GovernedActionForm
+      ontology={ontology}
+      session={session}
+      action={action}
+      initialValues={initialValues}
+      paramBindings={widget.paramBindings}
+      workshopVariables={variables}
+      compact={compact}
+      showCardHeader
+      title={title}
+      onApplied={() => onApplied()}
+    />
   );
 }

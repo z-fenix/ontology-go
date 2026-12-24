@@ -45,35 +45,37 @@ CREATE TABLE IF NOT EXISTS public.sc_warehouses (
   status             TEXT,
   capacity_sqft      BIGINT,
   hub_tier           TEXT,
+  parent_warehouse_id TEXT,
   manager_email      TEXT,
   operating_cost_usd DOUBLE PRECISION
 );
 ALTER TABLE public.sc_warehouses ADD COLUMN IF NOT EXISTS service_zone JSONB;
+ALTER TABLE public.sc_warehouses ADD COLUMN IF NOT EXISTS parent_warehouse_id TEXT;
 INSERT INTO public.sc_warehouses (
   warehouse_id, facility_name, region, country, city, location, service_zone,
-  status, capacity_sqft, hub_tier, manager_email, operating_cost_usd
+  status, capacity_sqft, hub_tier, parent_warehouse_id, manager_email, operating_cost_usd
 ) VALUES
   ('WH-SG', 'Singapore Jurong Strategic Hub', 'APAC', 'Singapore', 'Singapore',
    '{"lat": 1.3521, "lon": 103.8198}',
    '{"type":"Polygon","coordinates":[[[102.5,0.5],[105.0,0.5],[105.0,2.5],[102.5,2.5],[102.5,0.5]]]}',
-   'OPERATIONAL', 420000, 'TIER_1_MEGAHUB', 'ops.sg@controltower.internal', 1480000.00),
+   'OPERATIONAL', 420000, 'TIER_1_MEGAHUB', NULL, 'ops.sg@controltower.internal', 1480000.00),
   ('WH-SHA', 'Shanghai Pudong Free-Trade Depot', 'APAC', 'China', 'Shanghai',
    '{"lat": 31.2304, "lon": 121.4737}',
    '{"type":"Polygon","coordinates":[[[119.8,30.0],[122.8,30.0],[122.8,32.4],[119.8,32.4],[119.8,30.0]]]}',
-   'CONSTRAINED', 380000, 'TIER_1_MEGAHUB', 'ops.sha@controltower.internal', 1320000.00),
+   'CONSTRAINED', 380000, 'TIER_1_MEGAHUB', 'WH-SG', 'ops.sha@controltower.internal', 1320000.00),
   ('WH-RTM', 'Rotterdam Europort Logistics Center', 'EMEA', 'Netherlands', 'Rotterdam',
    '{"lat": 51.9244, "lon": 4.4777}',
    '{"type":"Polygon","coordinates":[[[3.0,50.8],[6.2,50.8],[6.2,53.0],[3.0,53.0],[3.0,50.8]]]}',
-   'OPERATIONAL', 510000, 'TIER_1_MEGAHUB', 'ops.rtm@controltower.internal', 1650000.00),
+   'OPERATIONAL', 510000, 'TIER_1_MEGAHUB', NULL, 'ops.rtm@controltower.internal', 1650000.00),
   ('WH-MEM', 'Memphis Air-Cargo Superhub', 'AMER', 'United States', 'Memphis',
    '{"lat": 35.1495, "lon": -90.0490}',
    '{"type":"Polygon","coordinates":[[[-92.0,33.5],[-88.0,33.5],[-88.0,36.8],[-92.0,36.8],[-92.0,33.5]]]}',
-   'OPERATIONAL', 460000, 'TIER_1_MEGAHUB', 'ops.mem@controltower.internal', 1590000.00),
+   'OPERATIONAL', 460000, 'TIER_1_MEGAHUB', NULL, 'ops.mem@controltower.internal', 1590000.00),
   ('WH-NRT', 'Tokyo Narita Precision Buffer Depot', 'APAC', 'Japan', 'Tokyo',
    '{"lat": 35.6895, "lon": 139.6917}',
    '{"type":"Polygon","coordinates":[[[138.2,34.5],[141.2,34.5],[141.2,36.8],[138.2,36.8],[138.2,34.5]]]}',
-   'OPERATIONAL', 240000, 'TIER_2_REGIONAL', 'ops.nrt@controltower.internal', 920000.00)
-ON CONFLICT (warehouse_id) DO UPDATE SET facility_name = EXCLUDED.facility_name, status = EXCLUDED.status, location = EXCLUDED.location, service_zone = EXCLUDED.service_zone, operating_cost_usd = EXCLUDED.operating_cost_usd;
+   'OPERATIONAL', 240000, 'TIER_2_REGIONAL', 'WH-SG', 'ops.nrt@controltower.internal', 920000.00)
+ON CONFLICT (warehouse_id) DO UPDATE SET facility_name = EXCLUDED.facility_name, status = EXCLUDED.status, location = EXCLUDED.location, service_zone = EXCLUDED.service_zone, parent_warehouse_id = EXCLUDED.parent_warehouse_id, operating_cost_usd = EXCLUDED.operating_cost_usd;
 
 -- 3. Critical Parts / Materials (5 Tier-1 & Tier-2 BOM components)
 CREATE TABLE IF NOT EXISTS public.sc_materials (

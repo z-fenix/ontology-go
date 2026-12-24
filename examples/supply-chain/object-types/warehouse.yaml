@@ -53,6 +53,9 @@ objectType:
     hubTier:
       type: string
       i18n: { zh-CN: { displayName: 枢纽级别 }, en-US: { displayName: Hub Tier } }
+    parentWarehouseId:
+      type: string
+      i18n: { zh-CN: { displayName: 上级分拨仓编码 }, en-US: { displayName: Parent Warehouse ID } }
     managerEmail:
       type: string
       sensitivity: INTERNAL

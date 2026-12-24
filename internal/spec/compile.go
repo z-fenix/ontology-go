@@ -256,6 +256,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.workshopApps {
 		c.compileWorkshopApp(l)
 	}
+	c.checkWorkshopCrossAppNavigation()
 	for _, l := range c.writebackSinks {
 		c.compileWritebackSink(l)
 	}

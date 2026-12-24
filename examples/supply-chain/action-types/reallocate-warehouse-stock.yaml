@@ -11,19 +11,34 @@ actionType:
       description: Atomically reserve backup warehouse stock, auto-number an expedited transfer shipment, de-risk the SupplyOrder, and mark linked alerts MITIGATING
   actionLog: true
   parameters:
-    sourcePosition:
-      type: objectRef<InventoryPosition>
-      required: true
-      i18n: { zh-CN: { displayName: 源仓库库存头寸 }, en-US: { displayName: Source Inventory Position } }
     order:
       type: objectRef<SupplyOrder>
       required: true
       i18n: { zh-CN: { displayName: 目标供应订单 }, en-US: { displayName: Target Supply Order } }
+      optionsFrom:
+        objectType: SupplyOrder
+        valueField: orderId
+        labelField: orderNumber
+    sourcePosition:
+      type: objectRef<InventoryPosition>
+      required: true
+      i18n: { zh-CN: { displayName: 源仓库库存头寸 }, en-US: { displayName: Source Inventory Position } }
+      optionsFrom:
+        objectType: InventoryPosition
+        valueField: positionId
+        labelField: positionId
+        filter:
+          materialId: "{{order.materialId}}"
     quantity:
       type: integer
       required: true
       constraints: { min: 1 }
       i18n: { zh-CN: { displayName: 调拨数量 }, en-US: { displayName: Quantity } }
+      defaultFromFunction:
+        function: recommendTransferQuantity
+        params:
+          order: "{{order}}"
+          sourcePosition: "{{sourcePosition}}"
     carrierName:
       type: string
       default: "DHL Global Air Express"
@@ -31,6 +46,29 @@ actionType:
     note:
       type: string
       i18n: { zh-CN: { displayName: 调拨说明 }, en-US: { displayName: Reallocation Note } }
+  sections:
+    - id: stockSource
+      title: 订单与备仓定位
+      description: 先选定目标供应订单，系统自动按订单物料编码级联过滤可用备选仓库库存头寸
+      i18n:
+        zh-CN:
+          displayName: 订单与备仓定位
+          description: 先选定目标供应订单，系统自动按订单物料编码级联过滤可用备选仓库库存头寸
+        en-US:
+          displayName: Order & Backup Stock Source
+          description: Choose a SupplyOrder first to cascade-filter matching material InventoryPositions
+      parameters: [order, sourcePosition]
+    - id: transferPlan
+      title: 调拨数量与承运方案
+      description: 基于只读函数实时推荐调拨数量并填写承运商与备注
+      i18n:
+        zh-CN:
+          displayName: 调拨数量与承运方案
+          description: 基于只读函数实时推荐调拨数量并填写承运商与备注
+        en-US:
+          displayName: Transfer Quantity & Carrier Plan
+          description: Review function-suggested transfer quantity, carrier, and operational notes
+      parameters: [quantity, carrierName, note]
   submissionCriteria:
     - expr: 'sourcePosition.materialId == order.materialId'
       message: Source warehouse inventory material does not match the target SupplyOrder material

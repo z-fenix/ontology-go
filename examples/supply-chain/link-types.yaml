@@ -82,3 +82,10 @@ linkTypes:
     from: { objectType: Material, apiName: alerts, cardinality: MANY }
     to:   { objectType: SupplyAlert, apiName: material, cardinality: ONE }
     foreignKey: { on: SupplyAlert, property: materialId }
+
+  - apiName: warehouseHierarchy
+    displayName: 分拨仓层级归属
+    i18n: { zh-CN: { displayName: 分拨仓层级归属 }, en-US: { displayName: Warehouse Hierarchy } }
+    from: { objectType: Warehouse, apiName: parentWarehouse, cardinality: ONE }
+    to:   { objectType: Warehouse, apiName: childWarehouses, cardinality: MANY }
+    foreignKey: { on: Warehouse, property: parentWarehouseId }

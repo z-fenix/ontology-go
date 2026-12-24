@@ -30,20 +30,37 @@ type ParamOptionsFrom struct {
 	Filter     map[string]string `yaml:"filter,omitempty" json:"filter,omitempty"`
 }
 
+// ParamDefaultFromFunction pre-fills an untouched ActionParam by invoking a declared read-only FunctionType (AT015).
+type ParamDefaultFromFunction struct {
+	Function string            `yaml:"function" json:"function"`
+	Params   map[string]string `yaml:"params,omitempty" json:"params,omitempty"`
+	Field    string            `yaml:"field,omitempty" json:"field,omitempty"`
+}
+
+// ActionFormSection groups parameters into a named section or step in an ActionType form (AT015).
+type ActionFormSection struct {
+	ID          string   `yaml:"id" json:"id"`
+	Title       string   `yaml:"title" json:"title"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n        I18nMap  `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Parameters  []string `yaml:"parameters" json:"parameters"`
+}
+
 // ActionParam is a declared action parameter.
 type ActionParam struct {
-	APIName     string            `json:"apiName"`
-	DisplayName string            `json:"displayName,omitempty"`
-	Description string            `json:"description,omitempty"`
-	I18n        I18nMap           `json:"i18n,omitempty"`
-	Type        ParamType         `json:"type"`
-	Required    bool              `json:"required"`
-	Default     any               `json:"default,omitempty"`
-	ValueType   string            `json:"valueType,omitempty"`
-	Constraints Constraints       `json:"constraints"`
-	VisibleWhen string            `json:"visibleWhen,omitempty"`
-	OptionsFrom *ParamOptionsFrom `json:"optionsFrom,omitempty"`
-	Pos         SourcePos         `json:"-"`
+	APIName             string                    `json:"apiName"`
+	DisplayName         string                    `json:"displayName,omitempty"`
+	Description         string                    `json:"description,omitempty"`
+	I18n                I18nMap                   `json:"i18n,omitempty"`
+	Type                ParamType                 `json:"type"`
+	Required            bool                      `json:"required"`
+	Default             any                       `json:"default,omitempty"`
+	DefaultFromFunction *ParamDefaultFromFunction `json:"defaultFromFunction,omitempty"`
+	ValueType           string                    `json:"valueType,omitempty"`
+	Constraints         Constraints               `json:"constraints"`
+	VisibleWhen         string                    `json:"visibleWhen,omitempty"`
+	OptionsFrom         *ParamOptionsFrom         `json:"optionsFrom,omitempty"`
+	Pos                 SourcePos                 `json:"-"`
 }
 
 // ApprovalStage configures one stage in a native multi-stage Action approval workflow.
@@ -150,6 +167,7 @@ type ActionType struct {
 	I18n               I18nMap                 `json:"i18n,omitempty"`
 	Parameters         map[string]*ActionParam `json:"parameters"`
 	ParamOrder         []string                `json:"paramOrder"`
+	Sections           []ActionFormSection     `json:"sections,omitempty"`
 	SubmissionCriteria []Criterion             `json:"submissionCriteria,omitempty"`
 	Rules              []Rule                  `json:"rules,omitempty"`
 	Function           *ActionFunction         `json:"function,omitempty"`

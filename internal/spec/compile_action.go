@@ -3,6 +3,8 @@ package spec
 import (
 	"fmt"
 	"regexp"
+	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,16 +27,17 @@ func SetExprHooks(bc BoolCompiler, tc TemplateChecker) {
 }
 
 type rawActionParam struct {
-	DisplayName string            `yaml:"displayName"`
-	Description string            `yaml:"description"`
-	I18n        I18nMap           `yaml:"i18n"`
-	Type        string            `yaml:"type"`
-	Required    bool              `yaml:"required"`
-	Default     any               `yaml:"default"`
-	ValueType   string            `yaml:"valueType"`
-	Constraints Constraints       `yaml:"constraints"`
-	VisibleWhen string            `yaml:"visibleWhen"`
-	OptionsFrom *ParamOptionsFrom `yaml:"optionsFrom"`
+	DisplayName         string                    `yaml:"displayName"`
+	Description         string                    `yaml:"description"`
+	I18n                I18nMap                   `yaml:"i18n"`
+	Type                string                    `yaml:"type"`
+	Required            bool                      `yaml:"required"`
+	Default             any                       `yaml:"default"`
+	DefaultFromFunction *ParamDefaultFromFunction `yaml:"defaultFromFunction"`
+	ValueType           string                    `yaml:"valueType"`
+	Constraints         Constraints               `yaml:"constraints"`
+	VisibleWhen         string                    `yaml:"visibleWhen"`
+	OptionsFrom         *ParamOptionsFrom         `yaml:"optionsFrom"`
 }
 
 type rawRule struct {
@@ -80,6 +83,7 @@ type rawActionType struct {
 	Description        string                     `yaml:"description"`
 	I18n               I18nMap                    `yaml:"i18n"`
 	Parameters         map[string]*rawActionParam `yaml:"parameters"`
+	Sections           []ActionFormSection        `yaml:"sections"`
 	SubmissionCriteria []Criterion                `yaml:"submissionCriteria"`
 	Rules              []rawRule                  `yaml:"rules"`
 	Function           *ActionFunction            `yaml:"function"`
@@ -107,7 +111,7 @@ func paramRef(s string) string {
 func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters",
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters", "sections",
 		"submissionCriteria", "rules", "function", "sideEffects", "permission", "approval", "ai", "actionLog", "undoable")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
@@ -118,7 +122,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	}
 	at := &ActionType{
 		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
-		Parameters: map[string]*ActionParam{}, SubmissionCriteria: r.SubmissionCriteria,
+		Parameters: map[string]*ActionParam{}, Sections: r.Sections, SubmissionCriteria: r.SubmissionCriteria,
 		Function: r.Function, Permission: r.Permission, Approval: r.Approval, AI: r.AI, ActionLog: r.ActionLog, Undoable: r.Undoable, Pos: posOf(f, n),
 	}
 	if at.DisplayName == "" {
@@ -126,6 +130,8 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	}
 	c.out.ActionTypes[r.APIName] = at
 	c.compileActionParams(f, n, p, at, r.Parameters)
+	c.checkActionDefaultFunctionsAndSections(f, n, p, at)
+	c.checkActionParamDependencyDAG(f, n, p, at)
 	c.compileActionRules(f, n, p, at, r.Rules)
 	c.compileSideEffects(f, n, p, at, r.SideEffects)
 
@@ -224,7 +230,7 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 			continue
 		}
 		ap := &ActionParam{APIName: name, DisplayName: rp.DisplayName, Description: rp.Description, I18n: rp.I18n,
-			Required: rp.Required, Default: rp.Default,
+			Required: rp.Required, Default: rp.Default, DefaultFromFunction: rp.DefaultFromFunction,
 			ValueType: rp.ValueType, Constraints: rp.Constraints,
 			VisibleWhen: rp.VisibleWhen, OptionsFrom: rp.OptionsFrom, Pos: posOf(f, e.key)}
 		ap.Type = c.parseParamType(f, e.val, pp, rp.Type)
@@ -244,7 +250,7 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 				} else if targetOT.Properties[of.LabelField] == nil {
 					c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.labelField", "optionsFrom.labelField %q not found on %s", of.LabelField, of.ObjectType)
 				}
-				for fk := range of.Filter {
+				for _, fk := range keys(of.Filter) {
 					if targetOT.Properties[fk] == nil {
 						c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.filter."+fk, "optionsFrom.filter field %q not found on %s", fk, of.ObjectType)
 					}
@@ -260,6 +266,298 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 		}
 		at.Parameters[name] = ap
 		at.ParamOrder = append(at.ParamOrder, name)
+	}
+
+	// Second pass: validate dynamic {{param}} / {{objParam.prop}} cascading filter references once all parameters are known.
+	for _, name := range at.ParamOrder {
+		ap := at.Parameters[name]
+		if ap == nil || ap.OptionsFrom == nil {
+			continue
+		}
+		pp := p + ".parameters." + name
+		for _, fk := range keys(ap.OptionsFrom.Filter) {
+			fv := ap.OptionsFrom.Filter[fk]
+			c.validateActionParamTemplateRefs("AT013", ap.Pos, pp+".optionsFrom.filter."+fk, at, fv)
+		}
+	}
+}
+
+var (
+	reActionMustacheToken = regexp.MustCompile(`\{\{([^}]*)\}\}`)
+	reActionParamPath     = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
+	reActionIdentToken    = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+)
+
+func (c *compiler) hasActionTypeNamed(name string) bool {
+	if c.out.ActionTypes[name] != nil {
+		return true
+	}
+	for _, l := range c.actionTypes {
+		if l.v.APIName == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) validateActionParamTemplateRefs(code string, pos SourcePos, path string, at *ActionType, raw string) {
+	openN, closeN := countTemplates(raw)
+	if openN != closeN {
+		c.errf(code, pos, path, "unbalanced template braces in %q", raw)
+		return
+	}
+	for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
+		inner := strings.TrimSpace(m[1])
+		parsed := reActionParamPath.FindStringSubmatch(inner)
+		if parsed == nil {
+			c.errf(code, pos, path, "template %q must reference {{param}} or {{objParam.prop}}", m[0])
+			continue
+		}
+		refName, propName := parsed[1], parsed[2]
+		refParam := at.Parameters[refName]
+		if refParam == nil {
+			c.errf(code, pos, path, "references unknown parameter %q%s", refName, didYouMean(refName, at.ParamOrder))
+			continue
+		}
+		if propName == "" {
+			continue
+		}
+		if refParam.Type.Kind != KindObjectRef {
+			c.errf(code, pos, path, "parameter %q is not an objectRef and cannot access property %q", refName, propName)
+			continue
+		}
+		if propName == "pk" {
+			continue
+		}
+		if refParam.Type.ObjectType != "" {
+			if refOT := c.out.ObjectTypes[refParam.Type.ObjectType]; refOT != nil && refOT.Properties[propName] == nil {
+				c.errf(code, pos, path, "property %q not found on %s (parameter %q)%s", propName, refOT.APIName, refName, didYouMean(propName, refOT.PropertyOrder))
+			}
+		} else if refParam.Type.Interface != "" {
+			if iface := c.out.InterfaceTypes[refParam.Type.Interface]; iface != nil && iface.Properties[propName] == nil {
+				c.errf(code, pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refName, didYouMean(propName, iface.PropertyOrder))
+			}
+		}
+	}
+}
+
+func (c *compiler) checkActionDefaultFunctionsAndSections(f string, n *yaml.Node, p string, at *ActionType) {
+	for _, pn := range at.ParamOrder {
+		ap := at.Parameters[pn]
+		if ap == nil || ap.DefaultFromFunction == nil {
+			continue
+		}
+		dff := ap.DefaultFromFunction
+		dp := p + ".parameters." + pn + ".defaultFromFunction"
+		fnName := strings.TrimSpace(dff.Function)
+		if fnName == "" {
+			c.errf("AT015", ap.Pos, dp+".function", "parameter %q defaultFromFunction.function is required", pn)
+			continue
+		}
+		fn := c.out.FunctionTypes[fnName]
+		if fn == nil {
+			if c.hasActionTypeNamed(fnName) {
+				c.errf("AT015", ap.Pos, dp+".function",
+					"parameter %q defaultFromFunction cannot bind write actionType %q; only read-only functionTypes are allowed", pn, fnName)
+			} else {
+				c.errf("AT015", ap.Pos, dp+".function",
+					"parameter %q defaultFromFunction references unknown functionType %q%s", pn, fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
+			}
+			continue
+		}
+		for _, fpk := range keys(dff.Params) {
+			if fn.Parameters[fpk] == nil {
+				c.errf("AT015", ap.Pos, dp+".params."+fpk,
+					"parameter %q defaultFromFunction passes unknown parameter %q to functionType %s%s", pn, fpk, fn.APIName, didYouMean(fpk, fn.ParamOrder))
+			}
+			c.validateActionParamTemplateRefs("AT015", ap.Pos, dp+".params."+fpk, at, dff.Params[fpk])
+		}
+		for _, reqName := range fn.ParamOrder {
+			fp := fn.Parameters[reqName]
+			if fp != nil && fp.Required && fp.Default == nil {
+				if _, provided := dff.Params[reqName]; !provided {
+					c.errf("AT015", ap.Pos, dp+".params",
+						"parameter %q defaultFromFunction omits required parameter %q of functionType %s", pn, reqName, fn.APIName)
+				}
+			}
+		}
+		isStructOutput := fn.Output.Type.Kind == FKindValue && fn.Output.Type.Value.Base == TStruct
+		if strings.TrimSpace(dff.Field) != "" {
+			if !isStructOutput {
+				c.errf("AT015", ap.Pos, dp+".field",
+					"parameter %q defaultFromFunction.field %q is only valid when functionType %s returns a struct", pn, dff.Field, fn.APIName)
+			} else if _, ok := LookupStructField(fn.Output.Fields, strings.Split(strings.TrimSpace(dff.Field), ".")); !ok {
+				c.errf("AT015", ap.Pos, dp+".field",
+					"parameter %q defaultFromFunction.field %q not found on struct output of functionType %s", pn, dff.Field, fn.APIName)
+			}
+		} else if isStructOutput {
+			c.errf("AT015", ap.Pos, dp+".field",
+				"parameter %q defaultFromFunction binds struct-returning functionType %s and must declare field", pn, fn.APIName)
+		}
+	}
+
+	if len(at.Sections) == 0 {
+		return
+	}
+	sn := fieldNode(n, "sections")
+	seenSecIDs := map[string]bool{}
+	seenSecParams := map[string]string{}
+	for i, sec := range at.Sections {
+		sp := fmt.Sprintf("%s.sections[%d]", p, i)
+		id := strings.TrimSpace(sec.ID)
+		if id == "" || !reMemberName.MatchString(id) {
+			c.errf("AT015", posOf(f, sn), sp+".id", "section id %q must match %s", sec.ID, reMemberName)
+		} else if seenSecIDs[id] {
+			c.errf("AT015", posOf(f, sn), sp+".id", "duplicate section id %q in action %q", id, at.APIName)
+		} else {
+			seenSecIDs[id] = true
+		}
+		if strings.TrimSpace(sec.Title) == "" {
+			c.errf("AT015", posOf(f, sn), sp+".title", "section %q title is required", sec.ID)
+		}
+		if len(sec.Parameters) == 0 {
+			c.errf("AT015", posOf(f, sn), sp+".parameters", "section %q must list at least one parameter", sec.ID)
+		}
+		for _, paramName := range sec.Parameters {
+			if at.Parameters[paramName] == nil {
+				c.errf("AT015", posOf(f, sn), sp+".parameters",
+					"section %q references unknown parameter %q%s", sec.ID, paramName, didYouMean(paramName, at.ParamOrder))
+			} else if prevSec, dup := seenSecParams[paramName]; dup {
+				c.errf("AT015", posOf(f, sn), sp+".parameters",
+					"parameter %q is listed in multiple sections (%q and %q)", paramName, prevSec, sec.ID)
+			} else {
+				seenSecParams[paramName] = sec.ID
+			}
+		}
+	}
+}
+
+func extractRootParamRefsFromCEL(expr string, params map[string]*ActionParam) []string {
+	stripped := reStringLit.ReplaceAllString(expr, " ")
+	locs := reActionIdentToken.FindAllStringIndex(stripped, -1)
+	seen := map[string]bool{}
+	var out []string
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		// Skip property names after '.' (e.g. `order.priority` only depends on root `order`, not a sibling param `priority`).
+		j := start - 1
+		for j >= 0 && (stripped[j] == ' ' || stripped[j] == '\t') {
+			j--
+		}
+		if j >= 0 && stripped[j] == '.' {
+			continue
+		}
+		ident := stripped[start:end]
+		if _, ok := params[ident]; ok && !seen[ident] {
+			seen[ident] = true
+			out = append(out, ident)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func extractTemplateParamRoots(raw string, params map[string]*ActionParam) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
+		inner := strings.TrimSpace(m[1])
+		parsed := reActionParamPath.FindStringSubmatch(inner)
+		if parsed == nil {
+			continue
+		}
+		root := parsed[1]
+		if _, ok := params[root]; ok && !seen[root] {
+			seen[root] = true
+			out = append(out, root)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (c *compiler) checkActionParamDependencyDAG(f string, n *yaml.Node, p string, at *ActionType) {
+	deps := make(map[string][]string, len(at.Parameters))
+	for _, pn := range at.ParamOrder {
+		ap := at.Parameters[pn]
+		if ap == nil {
+			continue
+		}
+		depSet := map[string]bool{}
+		if ap.VisibleWhen != "" {
+			for _, ref := range extractRootParamRefsFromCEL(ap.VisibleWhen, at.Parameters) {
+				depSet[ref] = true
+			}
+		}
+		if ap.OptionsFrom != nil {
+			for _, fk := range keys(ap.OptionsFrom.Filter) {
+				for _, ref := range extractTemplateParamRoots(ap.OptionsFrom.Filter[fk], at.Parameters) {
+					depSet[ref] = true
+				}
+			}
+		}
+		if ap.DefaultFromFunction != nil {
+			for _, fpk := range keys(ap.DefaultFromFunction.Params) {
+				for _, ref := range extractTemplateParamRoots(ap.DefaultFromFunction.Params[fpk], at.Parameters) {
+					depSet[ref] = true
+				}
+			}
+		}
+		if len(depSet) > 0 {
+			list := make([]string, 0, len(depSet))
+			for k := range depSet {
+				list = append(list, k)
+			}
+			sort.Strings(list)
+			deps[pn] = list
+		}
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	color := map[string]int{}
+	reported := map[string]bool{}
+	var stack []string
+	var dfs func(cur string)
+	dfs = func(cur string) {
+		color[cur] = visiting
+		stack = append(stack, cur)
+		for _, next := range deps[cur] {
+			switch color[next] {
+			case visiting:
+				cycleStart := 0
+				for i, s := range stack {
+					if s == next {
+						cycleStart = i
+						break
+					}
+				}
+				cycle := append(append([]string{}, stack[cycleStart:]...), next)
+				key := strings.Join(cycle, " -> ")
+				if !reported[key] {
+					reported[key] = true
+					pos := posOf(f, n)
+					if ap := at.Parameters[next]; ap != nil {
+						pos = ap.Pos
+					}
+					c.errf("AT015", pos, p+".parameters."+next,
+						"action %q has cyclic parameter dependency: %s", at.APIName, key)
+				}
+			case unvisited:
+				dfs(next)
+			}
+		}
+		stack = stack[:len(stack)-1]
+		color[cur] = visited
+	}
+
+	for _, pn := range at.ParamOrder {
+		if color[pn] == unvisited {
+			dfs(pn)
+		}
 	}
 }
 

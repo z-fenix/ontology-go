@@ -24,10 +24,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  ApiError,
   createPortalWorkspace,
   deletePortalWorkspace,
   exportLiveReportPDF,
   getCompiledOntology,
+  getWorkshopApp,
   listLiveReports,
   listPortalWorkspaces,
   renderLiveReport,
@@ -83,7 +85,7 @@ const DEMO_PERSONAS = [
 
 type PortalStage =
   | { kind: "home" }
-  | { kind: "app"; ontology: string; appName: string; pageId?: string; label?: string }
+  | { kind: "app"; ontology: string; appName: string; pageId?: string; varParams?: Record<string, string>; label?: string }
   | { kind: "report"; ontology: string; reportId: string; label?: string }
   | { kind: "inbox" }
   | { kind: "approvals"; target?: ApprovalTarget };
@@ -1189,6 +1191,38 @@ export function PortalWorkspaceView({
                   session={{ ...session, ontology: stage.ontology, branch: "main" }}
                   appSpec={activeAppSpec}
                   initialPageId={stage.pageId}
+                  initialVarParams={stage.varParams}
+                  onNavigateApp={(req) => {
+                    const targetInCompiled = activeAppCompiled.workshopApps?.[req.targetApp];
+                    if (targetInCompiled) {
+                      setStage({
+                        kind: "app",
+                        ontology: stage.ontology,
+                        appName: req.targetApp,
+                        pageId: req.pageId,
+                        varParams: req.variableBindings,
+                        label: localizedLabel(targetInCompiled.i18n, targetInCompiled.displayName || targetInCompiled.apiName, locale),
+                      });
+                      return;
+                    }
+                    void getWorkshopApp({ ...session, ontology: stage.ontology, branch: "main" }, req.targetApp)
+                      .then((fetched) => {
+                        setStage({
+                          kind: "app",
+                          ontology: stage.ontology,
+                          appName: fetched.apiName,
+                          pageId: req.pageId,
+                          varParams: req.variableBindings,
+                        });
+                      })
+                      .catch((err) => {
+                        if (err instanceof ApiError && (err.status === 403 || err.errorCode === "APP_ACCESS_DENIED")) {
+                          toast(t("workshopOps.crossAppDeniedToast", { app: req.targetApp }), { tone: "danger" });
+                        } else {
+                          toast(translateApiError(err, t), { tone: "danger" });
+                        }
+                      });
+                  }}
                   onSessionChange={onSessionChange}
                 />
               ) : (

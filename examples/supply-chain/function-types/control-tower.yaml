@@ -70,3 +70,26 @@ functionTypes:
     function:
       runtime: supply_chain_fn
       ref: simulateNetworkResilience
+
+  - apiName: recommendTransferQuantity
+    displayName: 推荐跨仓调拨数量
+    description: 根据目标订单需求数量与源仓库可用库存实时计算建议调拨件数（只读表达式函数，支持沙箱视图）
+    i18n:
+      zh-CN:
+        displayName: 推荐跨仓调拨数量
+        description: 根据目标供应订单需求数量与源仓库可用库存实时计算建议调拨件数
+      en-US:
+        displayName: Recommend Transfer Quantity
+        description: Compute suggested reallocation units from target SupplyOrder demand and available backup warehouse stock
+    parameters:
+      order:
+        type: "objectRef<SupplyOrder>"
+        required: true
+        i18n: { zh-CN: { displayName: 目标供应订单 }, en-US: { displayName: Target Supply Order } }
+      sourcePosition:
+        type: "objectRef<InventoryPosition>"
+        required: true
+        i18n: { zh-CN: { displayName: 源仓库库存头寸 }, en-US: { displayName: Source Inventory Position } }
+    output:
+      type: integer
+    expression: "(sourcePosition.onHandQty - sourcePosition.allocatedQty) < order.requestedQty ? (sourcePosition.onHandQty - sourcePosition.allocatedQty) : order.requestedQty"

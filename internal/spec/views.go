@@ -146,16 +146,18 @@ type WorkshopChartConfig struct {
 
 // WorkshopEventAction defines one declarative, strongly-typed UI event action without arbitrary JS eval.
 type WorkshopEventAction struct {
-	Kind           string            `yaml:"kind" json:"kind"` // navigatePage | setVariable | openDrawer | closeDrawer | runAction | refreshObjectSet | resetFilters
-	PageID         string            `yaml:"pageId,omitempty" json:"pageId,omitempty"`
-	TargetVariable string            `yaml:"targetVariable,omitempty" json:"targetVariable,omitempty"`
-	Value          string            `yaml:"value,omitempty" json:"value,omitempty"`
-	FilterField    string            `yaml:"filterField,omitempty" json:"filterField,omitempty"`
-	ObjectView     string            `yaml:"objectView,omitempty" json:"objectView,omitempty"`
-	ActionType     string            `yaml:"actionType,omitempty" json:"actionType,omitempty"`
-	ParamBindings  map[string]string `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
-	Title          string            `yaml:"title,omitempty" json:"title,omitempty"`
-	I18n           I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Kind             string            `yaml:"kind" json:"kind"` // navigatePage | navigateApp | setVariable | openDrawer | openActionDrawer | closeDrawer | runAction | refreshObjectSet | resetFilters
+	TargetApp        string            `yaml:"targetApp,omitempty" json:"targetApp,omitempty"`
+	PageID           string            `yaml:"pageId,omitempty" json:"pageId,omitempty"`
+	VariableBindings map[string]string `yaml:"variableBindings,omitempty" json:"variableBindings,omitempty"`
+	TargetVariable   string            `yaml:"targetVariable,omitempty" json:"targetVariable,omitempty"`
+	Value            string            `yaml:"value,omitempty" json:"value,omitempty"`
+	FilterField      string            `yaml:"filterField,omitempty" json:"filterField,omitempty"`
+	ObjectView       string            `yaml:"objectView,omitempty" json:"objectView,omitempty"`
+	ActionType       string            `yaml:"actionType,omitempty" json:"actionType,omitempty"`
+	ParamBindings    map[string]string `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
+	Title            string            `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n             I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 }
 
 // WorkshopWidgetEvents binds ordered event action pipelines to widget interaction triggers.
@@ -179,7 +181,7 @@ type WorkshopButtonSpec struct {
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                     `yaml:"id" json:"id"`
-	Kind                   string                     `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | object_list | object_view | map | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
+	Kind                   string                     `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
 	Title                  string                     `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n                   I18nMap                    `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan                int                        `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -188,6 +190,8 @@ type WorkshopWidget struct {
 	ObjectView             string                     `yaml:"objectView,omitempty" json:"objectView,omitempty"`
 	InputVariable          string                     `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
 	OutputVariable         string                     `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
+	ParentProperty         string                     `yaml:"parentProperty,omitempty" json:"parentProperty,omitempty"`
+	MaxDepth               int                        `yaml:"maxDepth,omitempty" json:"maxDepth,omitempty"`
 	MarkdownTemplate       string                     `yaml:"markdownTemplate,omitempty" json:"markdownTemplate,omitempty"`
 	DiffMode               string                     `yaml:"diffMode,omitempty" json:"diffMode,omitempty"` // objects | scenario
 	CompareVariable        string                     `yaml:"compareVariable,omitempty" json:"compareVariable,omitempty"`

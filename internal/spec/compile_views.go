@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var reWorkshopVarTemplate = regexp.MustCompile(`\{\{\s*var\.([a-zA-Z_][a-zA-Z0-9_]*)`)
+var reWorkshopVarTemplate = regexp.MustCompile(`\{\{\s*vars?\.([a-zA-Z_][a-zA-Z0-9_]*)`)
 var reWorkshopMustacheToken = regexp.MustCompile(`\{\{([^}]*)\}\}`)
 var reWorkshopSafeExpr = regexp.MustCompile(`^(?:vars?\.)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
 
@@ -22,6 +22,7 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"metric_card":      true,
 	"chart":            true,
 	"object_table":     true,
+	"tree_table":       true,
 	"object_list":      true,
 	"object_view":      true,
 	"map":              true,
@@ -85,8 +86,10 @@ var validWorkshopMetricOps = map[string]bool{
 
 var validWorkshopEventKinds = map[string]bool{
 	"navigatePage":     true,
+	"navigateApp":      true,
 	"setVariable":      true,
 	"openDrawer":       true,
+	"openActionDrawer": true,
 	"closeDrawer":      true,
 	"runAction":        true,
 	"refreshObjectSet": true,
@@ -656,9 +659,9 @@ func (c *compiler) validateWorkshopWidget(
 
 	// VW011: multi-select bulk actions and action-governed inline cell editing.
 	if len(w.BulkActions) > 0 {
-		if w.Kind != "object_table" && w.Kind != "object_list" {
+		if w.Kind != "object_table" && w.Kind != "object_list" && w.Kind != "tree_table" {
 			c.errf("VW011", fieldPos(f, n, field), wp+".bulkActions",
-				"widget %q of kind %q does not support bulkActions (only object_table and object_list)", w.ID, w.Kind)
+				"widget %q of kind %q does not support bulkActions (only object_table, tree_table, and object_list)", w.ID, w.Kind)
 		}
 		seenBulk := map[string]bool{}
 		for bi, ba := range w.BulkActions {
@@ -694,9 +697,9 @@ func (c *compiler) validateWorkshopWidget(
 	}
 
 	if len(w.InlineEdit) > 0 {
-		if w.Kind != "object_table" && w.Kind != "editable_grid" {
+		if w.Kind != "object_table" && w.Kind != "editable_grid" && w.Kind != "tree_table" {
 			c.errf("VW011", fieldPos(f, n, field), wp+".inlineEdit",
-				"widget %q of kind %q does not support inlineEdit (only object_table and editable_grid)", w.ID, w.Kind)
+				"widget %q of kind %q does not support inlineEdit (only object_table, tree_table, and editable_grid)", w.ID, w.Kind)
 		}
 		seenInline := map[string]bool{}
 		for ii, ie := range w.InlineEdit {
@@ -766,6 +769,83 @@ func (c *compiler) validateWorkshopWidget(
 	}
 	if w.Kind == "object_diff" {
 		c.validateWorkshopObjectDiff(f, n, field, wp, w, ot, vars)
+	}
+
+	// VW013: self-referential hierarchical tree_table widget validation.
+	if (w.ParentProperty != "" || w.MaxDepth != 0) && w.Kind != "tree_table" {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"widget %q of kind %q does not support parentProperty/maxDepth (only tree_table)", w.ID, w.Kind)
+	}
+	if w.Kind == "tree_table" {
+		c.validateWorkshopTreeTable(f, n, field, wp, w, ot, vars)
+	}
+}
+
+func (c *compiler) validateWorkshopTreeTable(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	ot *ObjectType,
+	vars map[string]WorkshopVariable,
+) {
+	if ot == nil {
+		c.errf("VW013", fieldPos(f, n, field), wp+".objectType",
+			"tree_table widget %q requires objectType or an objectSet inputVariable", w.ID)
+	}
+	if w.InputVariable != "" {
+		if inVar, ok := vars[w.InputVariable]; ok && inVar.Kind != "objectSet" {
+			c.errf("VW013", fieldPos(f, n, field), wp+".inputVariable",
+				"tree_table widget %q inputVariable %q must be of kind objectSet (got %q)", w.ID, w.InputVariable, inVar.Kind)
+		}
+	}
+	if w.MaxDepth != 0 && (w.MaxDepth < 1 || w.MaxDepth > 10) {
+		c.errf("VW013", fieldPos(f, n, field), wp+".maxDepth",
+			"tree_table widget %q maxDepth must be between 1 and 10; got %d", w.ID, w.MaxDepth)
+	}
+	parentPropName := strings.TrimSpace(w.ParentProperty)
+	if parentPropName == "" {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q requires parentProperty referencing a self-referential foreign key", w.ID)
+		return
+	}
+	if ot == nil {
+		return
+	}
+	parentProp := ot.Properties[parentPropName]
+	if parentProp == nil {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q parentProperty %q not found on %s%s", w.ID, parentPropName, ot.APIName, didYouMean(parentPropName, ot.PropertyOrder))
+		return
+	}
+	if parentPropName == ot.PrimaryKey {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q parentProperty %q cannot be the primary key of %s", w.ID, parentPropName, ot.APIName)
+		return
+	}
+	if parentProp.IsDerived() || !parentProp.Type.Base.IsScalar() {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q parentProperty %s.%s must be a stored single-valued scalar property", w.ID, ot.APIName, parentPropName)
+		return
+	}
+	if pkProp := ot.Properties[ot.PrimaryKey]; pkProp != nil && parentProp.Type.Base != pkProp.Type.Base {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q parentProperty %s.%s (%s) must match primary key type (%s)", w.ID, ot.APIName, parentPropName, parentProp.Type, pkProp.Type)
+		return
+	}
+	hasSelfFKLink := false
+	for _, lt := range c.out.LinkTypes {
+		if lt.From.ObjectType == ot.APIName && lt.To.ObjectType == ot.APIName &&
+			lt.ForeignKey != nil && lt.ForeignKey.On == ot.APIName && lt.ForeignKey.Property == parentPropName &&
+			(lt.From.Cardinality == CardOne || lt.To.Cardinality == CardOne) {
+			hasSelfFKLink = true
+			break
+		}
+	}
+	if !hasSelfFKLink {
+		c.errf("VW013", fieldPos(f, n, field), wp+".parentProperty",
+			"tree_table widget %q parentProperty %q on %s must be backed by a self-referential single-valued foreignKey linkType", w.ID, parentPropName, ot.APIName)
 	}
 }
 
@@ -927,6 +1007,20 @@ func (c *compiler) validateWorkshopEvents(
 				c.errf("VW007", fieldPos(f, n, field), p+".pageId",
 					"widget %q navigatePage references unknown pageId %q", widgetID, ev.PageID)
 			}
+		case "navigateApp":
+			if strings.TrimSpace(ev.TargetApp) == "" {
+				c.errf("VW007", fieldPos(f, n, field), p+".targetApp",
+					"widget %q navigateApp requires targetApp", widgetID)
+			}
+			for _, bk := range keys(ev.VariableBindings) {
+				bindExpr := ev.VariableBindings[bk]
+				for _, m := range reWorkshopVarTemplate.FindAllStringSubmatch(bindExpr, -1) {
+					if _, ok := vars[m[1]]; !ok {
+						c.errf("VW007", fieldPos(f, n, field), p+".variableBindings."+bk,
+							"widget %q navigateApp binding %q references undeclared variable %q", widgetID, bk, m[1])
+					}
+				}
+			}
 		case "setVariable", "refreshObjectSet", "resetFilters":
 			if ev.TargetVariable == "" {
 				c.errf("VW007", fieldPos(f, n, field), p+".targetVariable",
@@ -948,6 +1042,25 @@ func (c *compiler) validateWorkshopEvents(
 				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
 					"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
 			}
+		case "openActionDrawer":
+			at := c.out.ActionTypes[ev.ActionType]
+			if at == nil {
+				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+					"widget %q openActionDrawer references unknown actionType %q%s", widgetID, ev.ActionType, didYouMean(ev.ActionType, keys(c.out.ActionTypes)))
+			} else {
+				for _, paramName := range keys(ev.ParamBindings) {
+					if at.Parameters[paramName] == nil {
+						c.errf("VW007", fieldPos(f, n, field), p+".paramBindings."+paramName,
+							"widget %q openActionDrawer binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
+					}
+					for _, m := range reWorkshopVarTemplate.FindAllStringSubmatch(ev.ParamBindings[paramName], -1) {
+						if _, ok := vars[m[1]]; !ok {
+							c.errf("VW007", fieldPos(f, n, field), p+".paramBindings."+paramName,
+								"widget %q openActionDrawer binding %q references undeclared variable %q", widgetID, paramName, m[1])
+						}
+					}
+				}
+			}
 		case "runAction":
 			at := c.out.ActionTypes[ev.ActionType]
 			if at == nil {
@@ -960,6 +1073,78 @@ func (c *compiler) validateWorkshopEvents(
 							"widget %q runAction binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
 					}
 				}
+			}
+		}
+	}
+}
+
+// checkWorkshopCrossAppNavigation runs after all WorkshopApps are registered so navigateApp
+// targets, pageIds, and variableBindings work regardless of YAML file load order.
+func (c *compiler) checkWorkshopCrossAppNavigation() {
+	checkActions := func(f string, n *yaml.Node, field, ep, widgetID string, actions []WorkshopEventAction) {
+		for i, ev := range actions {
+			if ev.Kind != "navigateApp" || strings.TrimSpace(ev.TargetApp) == "" {
+				continue
+			}
+			p := fmt.Sprintf("%s[%d]", ep, i)
+			target := c.out.WorkshopApps[ev.TargetApp]
+			if target == nil {
+				c.errf("VW007", fieldPos(f, n, field), p+".targetApp",
+					"widget %q navigateApp references unknown targetApp %q%s", widgetID, ev.TargetApp, didYouMean(ev.TargetApp, keys(c.out.WorkshopApps)))
+				continue
+			}
+			if ev.PageID != "" {
+				foundPage := false
+				for _, pg := range target.Pages {
+					if pg.ID == ev.PageID {
+						foundPage = true
+						break
+					}
+				}
+				if !foundPage {
+					c.errf("VW007", fieldPos(f, n, field), p+".pageId",
+						"widget %q navigateApp references unknown pageId %q on targetApp %q", widgetID, ev.PageID, ev.TargetApp)
+				}
+			}
+			targetVars := make(map[string]WorkshopVariable, len(target.Variables))
+			for _, v := range target.Variables {
+				targetVars[v.Name] = v
+			}
+			for _, tvName := range keys(ev.VariableBindings) {
+				tv, ok := targetVars[tvName]
+				if !ok {
+					c.errf("VW007", fieldPos(f, n, field), p+".variableBindings."+tvName,
+						"widget %q navigateApp binds undeclared variable %q on targetApp %q", widgetID, tvName, ev.TargetApp)
+				} else if tv.Kind != "scalar" && tv.Kind != "selectedObject" {
+					c.errf("VW007", fieldPos(f, n, field), p+".variableBindings."+tvName,
+						"widget %q navigateApp variable %q on targetApp %q has kind %q; only scalar and selectedObject variables may be bound across apps",
+						widgetID, tvName, ev.TargetApp, tv.Kind)
+				}
+			}
+		}
+	}
+
+	checkWidget := func(f string, n *yaml.Node, field, wp string, w WorkshopWidget) {
+		if w.Events != nil {
+			checkActions(f, n, field, wp+".events.onRowClick", w.ID, w.Events.OnRowClick)
+			checkActions(f, n, field, wp+".events.onChartClick", w.ID, w.Events.OnChartClick)
+			checkActions(f, n, field, wp+".events.onCardClick", w.ID, w.Events.OnCardClick)
+			checkActions(f, n, field, wp+".events.onActionSuccess", w.ID, w.Events.OnActionSuccess)
+		}
+		for bi, btn := range w.Buttons {
+			checkActions(f, n, field, fmt.Sprintf("%s.buttons[%d].events", wp, bi), w.ID, btn.Events)
+		}
+	}
+
+	for _, l := range c.workshopApps {
+		app := l.v
+		p := "workshopApps." + app.APIName
+		for i, w := range app.Widgets {
+			checkWidget(l.file, l.node, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), w)
+		}
+		for pi, pg := range app.Pages {
+			for wi, w := range pg.Widgets {
+				checkWidget(l.file, l.node, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), w)
 			}
 		}
 	}

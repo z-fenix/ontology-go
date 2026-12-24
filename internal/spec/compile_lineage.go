@@ -517,6 +517,9 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if ap.OptionsFrom != nil && ap.OptionsFrom.ObjectType != "" {
 				addEdge("ot:"+ap.OptionsFrom.ObjectType, actID, "PARAM_OPTIONS")
 			}
+			if ap.DefaultFromFunction != nil && ap.DefaultFromFunction.Function != "" {
+				addEdge("fn:"+ap.DefaultFromFunction.Function, actID, "PARAM_DEFAULT_FN")
+			}
 		}
 
 		// Submission criteria + approval.when + visibleWhen expression property reads
