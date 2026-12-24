@@ -133,7 +133,8 @@ export interface PortalWorkspaceViewProps {
   onOpenNotification: (item: NotificationInboxItem) => void;
   onSessionChange: (patch: Partial<SessionConfig>) => void;
   onSwitchToConsole?: () => void;
-  onSwitchDemoUser: (username: string) => void;
+  /** Missing where the demo accounts cannot be used. */
+  onSwitchDemoUser?: (username: string) => void;
   onLogoutSSO: () => void;
   onRefreshPortal: () => Promise<void> | void;
   theme: "light" | "dark";
@@ -906,29 +907,31 @@ export function PortalWorkspaceView({
                     boxShadow: "var(--shadow-md)",
                   }}
                 >
-                  <div className="p-2">
-                    {DEMO_PERSONAS.map((p) => (
-                      <button
-                        key={p.username}
-                        type="button"
-                        onClick={() => {
-                          setUserMenuOpen(false);
-                          onSwitchDemoUser(p.username);
-                        }}
-                        className="flex items-center justify-between w-full rounded-[7px] px-2.5 py-1.5 text-[12px] text-left cursor-pointer"
-                        style={{
-                          background: session.actor === p.username ? "var(--accent-soft)" : "transparent",
-                          color: session.actor === p.username ? "var(--accent-text)" : "var(--text-secondary)",
-                        }}
-                      >
-                        <span className="flex items-center gap-1.5 truncate">
-                          <UserCheck size={12} />
-                          {isEn ? p.en : p.zh}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="p-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  {onSwitchDemoUser && (
+                    <div className="p-2">
+                      {DEMO_PERSONAS.map((p) => (
+                        <button
+                          key={p.username}
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            onSwitchDemoUser(p.username);
+                          }}
+                          className="flex items-center justify-between w-full rounded-[7px] px-2.5 py-1.5 text-[12px] text-left cursor-pointer"
+                          style={{
+                            background: session.actor === p.username ? "var(--accent-soft)" : "transparent",
+                            color: session.actor === p.username ? "var(--accent-text)" : "var(--text-secondary)",
+                          }}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <UserCheck size={12} />
+                            {isEn ? p.en : p.zh}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="p-2" style={{ borderTop: onSwitchDemoUser && "1px solid var(--border-subtle)" }}>
                     <Button
                       size="xs"
                       variant="danger"

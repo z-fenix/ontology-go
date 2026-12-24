@@ -83,6 +83,21 @@ func TestIntegrationApprovalListingVisibility(t *testing.T) {
 			t.Errorf("%d approvals wait for %s (%v), want %d", len(list), who, err, want)
 		}
 	}
+	for _, tc := range []struct{ id, callStatus, want, wantError string }{
+		{"apr-gated", "PENDING", waitingForRequester, ""},
+		{"apr-gated", "FAILED", ExecutionFailed, "held for customs"},
+		{"apr-private", "SUCCEEDED", ExecutionSucceeded, ""},
+		{"apr-marked", "", "", ""}, // not decided
+	} {
+		if tc.callStatus == "FAILED" {
+			if err := rt.Store.SaveToolCall(ctx, &ToolCallRecord{CallID: "call-gated", SessionID: "ags-gated", ToolName: "action_x", Decision: "APPROVED", Status: "FAILED", ResultSummary: tc.wantError}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if a, err := rt.Store.GetApproval(ctx, tc.id); err != nil || a.ExecutionStatus != tc.want || a.ExecutionError != tc.wantError {
+			t.Errorf("%s with a %q call = %+v, %v, want %q %q", tc.id, tc.callStatus, a, err, tc.want, tc.wantError)
+		}
+	}
 
 	m, err := rt.DomainGov.UpsertDomainMemory(ctx, DomainMemory{Ontology: "mro", Title: "t", Content: "c", CreatedBy: "bob"}, nil)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/acme/ontology/internal/notify"
@@ -42,37 +43,51 @@ func (rt *Runtime) notifyAgentApprovalRequested(ctx context.Context, app *Approv
 	}
 }
 
-func (rt *Runtime) notifyAgentApprovalDecided(ctx context.Context, app *Approval, decider string, approve bool, note string) {
+// notifyAgentApprovalDecided tells the requester what was decided and what came of it: an approval alone does not mean
+// that anything was changed. The reason of a failure stays in the console, because notifications also leave it.
+func (rt *Runtime) notifyAgentApprovalDecided(ctx context.Context, app *Approval, out outcome) {
 	if rt == nil || rt.Notify == nil || app == nil || app.RequesterID == "" {
 		return
 	}
-	outcome := "REJECTED"
-	sev := notify.SeverityWarning
-	if approve {
-		outcome = "APPROVED"
-		sev = notify.SeverityInfo
+	result, sev := "APPROVED", notify.SeverityInfo
+	title := fmt.Sprintf("智能体审批结果（APPROVED）：%s", app.Title)
+	body := fmt.Sprintf("审批人 %s 对智能体操作「%s」作出 APPROVED 决定。", app.DecidedBy, app.Title)
+	switch status := strArg(out.payload, "approvalStatus"); {
+	case app.Status != ApprovalApproved:
+		result, sev = "REJECTED", notify.SeverityWarning
+		title = fmt.Sprintf("智能体审批结果（REJECTED）：%s", app.Title)
+		body = fmt.Sprintf("审批人 %s 对智能体操作「%s」作出 REJECTED 决定。", app.DecidedBy, app.Title)
+	case status == waitingForRequester:
+		result, sev = waitingForRequester, notify.SeverityUrgent
+		title = fmt.Sprintf("已批准，等您继续执行：%s", app.Title)
+		body = fmt.Sprintf("审批人 %s 已批准智能体操作「%s」。批准时您的登录已过期，操作尚未执行，请登录后打开这条审批，点击「继续执行」。", app.DecidedBy, app.Title)
+	case out.failed:
+		result, sev = ExecutionFailed, notify.SeverityWarning
+		title = fmt.Sprintf("已批准，但执行失败：%s", app.Title)
+		body = fmt.Sprintf("审批人 %s 已批准智能体操作「%s」，但执行失败，失败原因见这条审批。", app.DecidedBy, app.Title)
+	case status == "PENDING_APPROVAL":
+		body += "该动作类型另有审批流程，全部审批通过后才会生效。"
 	}
-	body := fmt.Sprintf("审批人 %s 对智能体操作「%s」作出 %s 决定。", decider, app.Title, outcome)
-	if strings.TrimSpace(note) != "" {
-		body += " 备注：" + strings.TrimSpace(note)
+	if note := strings.TrimSpace(app.DecisionNote); note != "" {
+		body += " 备注：" + note
 	}
-	if _, err := rt.Notify.Emit(ctx, notify.Event{
+	if _, err := rt.Notify.Emit(context.WithoutCancel(ctx), notify.Event{
 		Ontology:       app.Ontology,
 		Category:       notify.CategoryAgentApproval,
 		Severity:       sev,
-		Title:          fmt.Sprintf("智能体审批结果（%s）：%s", outcome, app.Title),
+		Title:          title,
 		Body:           body,
 		DeepLink:       fmt.Sprintf("?page=agent&ontology=%s&session=%s&approval=%s", app.Ontology, app.SessionID, app.ApprovalID),
 		ResourceKind:   "AgentApproval",
 		ResourceID:     app.ApprovalID,
-		RequesterID:    decider,
-		ExcludeActorID: decider,
+		RequesterID:    app.DecidedBy,
+		ExcludeActorID: app.DecidedBy,
 		RecipientUsers: []string{app.RequesterID},
 		SummaryFields: map[string]string{
-			"outcome": outcome,
-			"decider": decider,
+			"outcome": result,
+			"decider": app.DecidedBy,
 		},
-		DedupeKey: fmt.Sprintf("agent-approval-decided:%s:%s", app.ApprovalID, outcome),
+		DedupeKey: fmt.Sprintf("agent-approval-decided:%s:%s", app.ApprovalID, result),
 	}); err != nil {
 		slog.WarnContext(ctx, "emit agent approval decision notification failed", "approvalId", app.ApprovalID, "err", err)
 	}
@@ -146,5 +161,53 @@ func (rt *Runtime) notifyWorkflowApprovalDecided(ctx context.Context, run *Workf
 		DedupeKey: fmt.Sprintf("workflow-approval-decided:%s:%s:%s", run.ID, nodeID, decision),
 	}); err != nil {
 		slog.WarnContext(ctx, "emit workflow decision notification failed", "runId", run.ID, "nodeId", nodeID, "err", err)
+	}
+}
+
+// notifyWorkflowStopped tells whoever started a run that it stopped after somebody else took a decision in it: it waits
+// for them to come back, or a step failed. The reason of a failure stays in the console, because notifications also
+// leave it.
+func (rt *Runtime) notifyWorkflowStopped(ctx context.Context, run *WorkflowRun) {
+	if rt == nil || rt.Notify == nil || run == nil || run.TriggeredBy == "" {
+		return
+	}
+	var title, body string
+	sev := notify.SeverityUrgent
+	switch {
+	case run.Status == waitingForRequester:
+		title = fmt.Sprintf("工作流等您继续执行：%s", run.WorkflowName)
+		body = fmt.Sprintf("工作流 %s 的后续步骤要以您的身份执行，但您的登录已过期。请登录后打开这个工作流，点击「继续执行」。", run.WorkflowName)
+	case run.Status == "FAILED" && run.ResumedBy != "" && run.ResumedBy != run.TriggeredBy && run.ResumedBy != run.StartedVia:
+		sev = notify.SeverityWarning
+		title = fmt.Sprintf("工作流在审批后执行失败：%s", run.WorkflowName)
+		body = fmt.Sprintf("工作流 %s 在审批之后的步骤执行失败，失败原因见这个工作流。", run.WorkflowName)
+	default:
+		return
+	}
+	steps := []string{} // that stopped, and how often they were tried: a run can stop more than once
+	for id, st := range run.NodeStates {
+		if st.Status == run.Status {
+			steps = append(steps, fmt.Sprintf("%s#%d", id, st.Attempts))
+		}
+	}
+	slices.Sort(steps)
+	if _, err := rt.Notify.Emit(context.WithoutCancel(ctx), notify.Event{
+		Ontology:       run.Ontology,
+		Category:       notify.CategoryAgentApproval,
+		Severity:       sev,
+		Title:          title,
+		Body:           body,
+		DeepLink:       fmt.Sprintf("?page=agent&ontology=%s&tab=workflows&run=%s", run.Ontology, run.ID),
+		ResourceKind:   "WorkflowRun",
+		ResourceID:     run.ID,
+		RequesterID:    run.TriggeredBy,
+		RecipientUsers: []string{run.TriggeredBy},
+		SummaryFields: map[string]string{
+			"workflow": run.WorkflowName,
+			"outcome":  run.Status,
+		},
+		DedupeKey: fmt.Sprintf("workflow-stopped:%s:%s:%s", run.ID, run.Status, strings.Join(steps, ",")),
+	}); err != nil {
+		slog.WarnContext(ctx, "emit workflow notification failed", "runId", run.ID, "status", run.Status, "err", err)
 	}
 }

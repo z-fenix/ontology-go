@@ -106,7 +106,8 @@ export interface ConsoleShellProps {
   onUpdateSession: (next: SessionConfig) => void;
   onSignInSSO: () => void;
   onLogoutSSO: () => void;
-  onSwitchDemoUser: (username: string) => void;
+  /** Missing where the demo accounts cannot be used. */
+  onSwitchDemoUser?: (username: string) => void;
   ontologies: OntologySummary[];
   branches?: BranchRecord[];
   openProposalsCount?: number;
@@ -895,36 +896,38 @@ export function ConsoleShell({
                     )}
                   </div>
 
-                  <div className="p-2">
-                    <div className="px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-                      {isEn ? "Audited Persona Impersonation" : "审计留痕切换演示身份"}
+                  {onSwitchDemoUser && (
+                    <div className="p-2">
+                      <div className="px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                        {isEn ? "Audited Persona Impersonation" : "审计留痕切换演示身份"}
+                      </div>
+                      {DEMO_PERSONAS.map((p) => {
+                        const isMe = session.actor === p.username;
+                        return (
+                          <button
+                            key={p.username}
+                            type="button"
+                            onClick={() => {
+                              setUserMenuOpen(false);
+                              onSwitchDemoUser(p.username);
+                            }}
+                            className="flex items-center justify-between w-full rounded-[7px] px-2.5 py-1.5 text-[12px] text-left cursor-pointer transition-colors"
+                            style={{
+                              background: isMe ? "var(--accent-soft)" : "transparent",
+                              color: isMe ? "var(--accent-text)" : "var(--text-secondary)",
+                              fontWeight: isMe ? 600 : 500,
+                            }}
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <UserCheck size={13} />
+                              {isEn ? p.en : p.zh}
+                            </span>
+                            <span className="text-[10.5px] opacity-80">{resolveSensitivityLabel(p.clearance, locale)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    {DEMO_PERSONAS.map((p) => {
-                      const isMe = session.actor === p.username;
-                      return (
-                        <button
-                          key={p.username}
-                          type="button"
-                          onClick={() => {
-                            setUserMenuOpen(false);
-                            onSwitchDemoUser(p.username);
-                          }}
-                          className="flex items-center justify-between w-full rounded-[7px] px-2.5 py-1.5 text-[12px] text-left cursor-pointer transition-colors"
-                          style={{
-                            background: isMe ? "var(--accent-soft)" : "transparent",
-                            color: isMe ? "var(--accent-text)" : "var(--text-secondary)",
-                            fontWeight: isMe ? 600 : 500,
-                          }}
-                        >
-                          <span className="flex items-center gap-1.5 truncate">
-                            <UserCheck size={13} />
-                            {isEn ? p.en : p.zh}
-                          </span>
-                          <span className="text-[10.5px] opacity-80">{resolveSensitivityLabel(p.clearance, locale)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  )}
 
                   <div
                     className="p-2 flex items-center gap-1.5"

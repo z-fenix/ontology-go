@@ -1385,7 +1385,6 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	if err != nil {
 		return nil, nil, err
 	}
-	rt.notifyAgentApprovalDecided(ctx, updated, decider.ID, approve, note)
 	owner := rt.takeCaller(sess.SessionID, decider, Caller{ID: sess.ActorID, OrgID: tenant.OrgFrom(ctx), Groups: sess.ActorGroups, Markings: sess.Markings})
 	if !approve {
 		out := outcome{failed: true, payload: map[string]any{
@@ -1393,6 +1392,7 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 			"decidedBy": decider.ID, "message": fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note),
 		}}
 		rt.recordOutcome(ctx, sess, updated, out)
+		rt.notifyAgentApprovalDecided(ctx, updated, out)
 		rt.resume(ctx, sess, owner, asyncResume)
 		return updated, out.payload, nil
 	}
@@ -1402,20 +1402,24 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	case errors.Is(err, auth.ErrRequesterRefused):
 		out := outcome{failed: true, payload: map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": err.Error()}}
 		rt.recordOutcome(ctx, sess, updated, out)
+		rt.notifyAgentApprovalDecided(ctx, updated, out)
 		sess.Status = SessionFailed
 		_ = rt.Store.UpdateSession(ctx, sess)
 		return updated, out.payload, nil
 	case err != nil:
 		slog.InfoContext(ctx, "approved request waits for the session's owner", "approvalId", app.ApprovalID, "reason", err)
-		payload := map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "WAITING_FOR_REQUESTER", "decidedBy": decider.ID,
+		payload := map[string]any{"approvalId": app.ApprovalID, "approvalStatus": waitingForRequester, "decidedBy": decider.ID,
 			"message": fmt.Sprintf("已批准，尚未执行：%s 的登录已失效，待其回到会话后以其身份执行。", sess.ActorID)}
 		rt.emit(ctx, sess.SessionID, "approval.resolved", map[string]any{
 			"approvalId": app.ApprovalID, "status": updated.Status, "decidedBy": decider.ID, "note": note, "result": payload,
 		})
+		updated.ExecutionStatus = waitingForRequester
+		rt.notifyAgentApprovalDecided(ctx, updated, outcome{payload: payload})
 		return updated, payload, nil
 	}
 	out := rt.carryOut(ctx, sess, updated, owner)
 	rt.recordOutcome(ctx, sess, updated, out)
+	rt.notifyAgentApprovalDecided(ctx, updated, out)
 	rt.resume(ctx, sess, owner, asyncResume)
 	return updated, out.payload, nil
 }
@@ -1486,9 +1490,12 @@ func (rt *Runtime) carryOut(ctx context.Context, sess *Session, app *Approval, r
 	switch app.Kind {
 	case ApprovalScenarioPromote:
 		sid := strArg(app.Payload, "scenarioId")
-		_, _ = backend.ProposeScenario(ctx, hdrs, sid)
 		commitOut, cerr := backend.CommitScenario(ctx, hdrs, sid)
 		if cerr != nil {
+			if sess.ActiveScenarioID == sid { // what comes next would be staged on top of what cannot be committed
+				sess.ActiveScenarioID = ""
+				_ = rt.Store.UpdateSession(ctx, sess)
+			}
 			isErr = true
 			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": cerr.Error()}
 		} else {
@@ -1510,6 +1517,9 @@ func (rt *Runtime) carryOut(ctx context.Context, sess *Session, app *Approval, r
 			isErr = errFlag
 			resultText = txt
 			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "output": txt}
+			if errFlag {
+				execPayload["approvalStatus"], execPayload["error"] = "FAILED", txt
+			}
 		} else {
 			actName := strArg(app.Payload, "actionName")
 			params, _ := app.Payload["parameters"].(map[string]any)
@@ -1549,6 +1559,8 @@ func (rt *Runtime) carryOut(ctx context.Context, sess *Session, app *Approval, r
 		execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "exitCode": code, "output": out}
 		if berr != nil {
 			execPayload["error"] = berr.Error()
+		} else if code != 0 {
+			execPayload["error"] = fmt.Sprintf("exit code %d", code)
 		}
 		resultText = string(mustJSON(execPayload))
 	}
@@ -1562,15 +1574,23 @@ func (rt *Runtime) recordOutcome(ctx context.Context, sess *Session, app *Approv
 	}
 	approved := app.Status == ApprovalApproved
 	decision := "DENIED"
+	summary := out.text
 	if approved {
 		decision = "APPROVED"
+		app.ExecutionStatus = statusFromErr(out.failed, true)
+		if out.failed {
+			if reason := strArg(out.payload, "error"); reason != "" {
+				summary = reason
+			}
+			app.ExecutionError = truncateStr(summary, 240)
+		}
 	}
 	toolName := strArg(app.Payload, "toolName")
 	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
 		CallID: app.CallID, SessionID: sess.SessionID, TurnID: app.TurnID,
 		ToolName: toolName, Arguments: app.Payload,
 		Decision: decision, Status: statusFromErr(out.failed, approved),
-		ResultSummary: truncateStr(out.text, 240),
+		ResultSummary: truncateStr(summary, 240),
 	})
 	_ = rt.Store.AppendMessage(ctx, &Message{
 		SessionID: sess.SessionID,

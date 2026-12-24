@@ -170,6 +170,9 @@ paths:
   /api/v1/agent/approvals:
     get:
       summary: List pending or historical agent tool/scenario approvals
+      description: >-
+        An approved request says in executionStatus what came of it: SUCCEEDED, FAILED (executionError says why) or
+        WAITING_FOR_REQUESTER.
       parameters:
         - { name: ontology, in: query, schema: { type: string } }
         - { name: sessionId, in: query, schema: { type: string } }

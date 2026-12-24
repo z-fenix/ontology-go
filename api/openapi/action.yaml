@@ -917,7 +917,11 @@ paths:
             application/json:
               schema:
                 type: object
-                additionalProperties: true
+                required: [approvals]
+                properties:
+                  approvals:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApprovalView' }
         '401':
           $ref: '#/components/responses/Unauthenticated'
   /api/v1/ontologies/{ont}/approvals/{id}:
@@ -941,9 +945,7 @@ paths:
           description: Approval request detail.
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: true
+              schema: { $ref: '#/components/schemas/ApprovalView' }
         '404':
           $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/approvals/{id}/approve:
@@ -1452,6 +1454,31 @@ components:
       description: OIDC access token (ONTO_OIDC_ISSUER / ONTO_OIDC_AUDIENCE). Development deployments with ONTO_AUTH_DEV_HEADERS=true
         accept the X-Actor headers instead.
   schemas:
+    ApprovalView:
+      type: object
+      description: An approval request, and what the caller can do about it.
+      additionalProperties: true
+      required: [id, status, canDecide, canExecute]
+      properties:
+        id: { type: string }
+        status:
+          type: string
+          enum: [PENDING_APPROVAL, APPROVED, REJECTED, EXPIRED, APPLIED, CONFLICT, FAILED]
+          description: >-
+            APPROVED requests wait until their requester has them carried out. CONFLICT and FAILED ones were approved but
+            could not be carried out; errorMessage says why.
+        errorMessage: { type: string }
+        canDecide:
+          type: boolean
+          description: Whether the caller may approve or reject the current stage.
+        cannotDecideCode:
+          type: string
+          description: >-
+            The error code that a decision of the caller on a pending request would be refused with, e.g.
+            SELF_APPROVAL_FORBIDDEN, APPROVAL_FORBIDDEN or ALREADY_DECIDED.
+        canExecute:
+          type: boolean
+          description: Whether the approved request waits for the caller to have it carried out.
     Error:
       type: object
       required:

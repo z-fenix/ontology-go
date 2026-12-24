@@ -68,6 +68,10 @@ interface VertexScenarioViewProps {
   initialSeed?: ObjectView | null;
   onActivateScenario: (scenarioId: string) => void;
   onScenariosChanged?: (list: ScenarioMeta[]) => void;
+  /** The action approval somebody followed a link to. */
+  linkedApprovalId?: string;
+  onLinkFollowed?: () => void;
+  onApprovalsChanged?: () => void;
 }
 
 interface GraphEdgeData {
@@ -247,6 +251,9 @@ function VertexScenarioInner({
   initialSeed,
   onActivateScenario,
   onScenariosChanged,
+  linkedApprovalId = "",
+  onLinkFollowed,
+  onApprovalsChanged,
 }: VertexScenarioViewProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
@@ -283,7 +290,14 @@ function VertexScenarioInner({
   const [newScnDesc, setNewScnDesc] = useState("");
   const [versionMismatch, setVersionMismatch] = useState<{ msg: string } | null>(null);
   const [promotedCodes, setPromotedCodes] = useState<Record<string, string> | null>(null);
-  const [rightTab, setRightTab] = useState<"diff" | "simulate" | "list" | "approvals">("diff");
+  const [rightTab, setRightTab] = useState<"diff" | "simulate" | "list" | "approvals">(linkedApprovalId ? "approvals" : "diff");
+  const [shownApprovalId, setShownApprovalId] = useState(linkedApprovalId);
+  useEffect(() => {
+    if (!linkedApprovalId) return;
+    setShownApprovalId(linkedApprovalId);
+    setRightTab("approvals");
+    onLinkFollowed?.();
+  }, [linkedApprovalId, onLinkFollowed]);
 
   // Interactive Object Graph state
   const [seedType, setSeedType] = useState<string>(initialSeed?.type || physicalTypes[0]?.apiName || "");
@@ -1551,7 +1565,9 @@ function VertexScenarioInner({
                 </div>
               )}
 
-              {rightTab === "approvals" && <ActionApprovalCenter session={session} />}
+              {rightTab === "approvals" && (
+                <ActionApprovalCenter session={session} linkedId={shownApprovalId || undefined} onApprovalsChanged={onApprovalsChanged} />
+              )}
             </div>
           </div>
         </aside>

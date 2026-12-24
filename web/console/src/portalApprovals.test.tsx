@@ -57,6 +57,8 @@ const request = (patch: Partial<ApprovalRequest> = {}) =>
     parameters: { aircraft: "9V-SKA" },
     decisions: [],
     actor: { id: "bob" },
+    canDecide: true,
+    canExecute: false,
     createdAt: "2026-12-23T08:00:00Z",
     ...patch,
   }) as unknown as ApprovalRequest;
@@ -120,7 +122,7 @@ function services(inbox: NotificationInboxItem[] = [], routes: Parameters<typeof
       approvals: [action, request({ id: "apr_2" })].filter((r) => !query.get("status") || r.status === query.get("status")),
     }),
     [`POST ${ACTION}/approvals/apr_1/approve`]: () => {
-      action = request({ status: "APPLIED", currentStage: 1 });
+      action = request({ status: "APPLIED", currentStage: 1, canDecide: false });
       return { request: action };
     },
     "GET /action/api/v1/ontologies/hangar/approvals": () => ({ approvals: [] }),
@@ -246,6 +248,31 @@ describe.each(LANGUAGES)("an approver who is held in the portal (%s)", (lang, te
     expect(await screen.findByText("apr_1")).toBeTruthy();
   });
 
+  it("sees only what they can decide counted as pending, and opens where others still decide", async () => {
+    services([], {
+      [`GET ${ACTION}/approvals`]: () => ({ approvals: [request({ canDecide: false, cannotDecideCode: "SELF_APPROVAL_FORBIDDEN" })] }),
+      [`GET ${AGENT}/approvals`]: () => ({ approvals: [] }),
+      [`GET ${AGENT}/workflows/runs`]: () => ({ runs: [] }),
+    });
+    renderPage(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: texts.portal.navApprovals }));
+    const ontologySelect = await screen.findByRole<HTMLSelectElement>("combobox", { name: texts.portal.approvalsOntology });
+    expect(ontologySelect.value).toBe("fleet");
+    expect(ontologySelect.selectedOptions[0].textContent).toBe("fleet");
+    expect(await screen.findByText(texts.actionApprovals.ownRequest)).toBeTruthy();
+  });
+
+  it.each([true, false])("is offered the demo accounts only where they can be used (%s)", async (demoLoginEnabled) => {
+    const backend = services([], { "GET /iam/api/v1/iam/public/config": () => ({ demoLoginEnabled }) });
+    renderPage(<App />);
+    await screen.findByTestId("portal-user-menu-btn");
+    await waitFor(() => expect(backend.to("GET", "/iam/api/v1/iam/public/config")).toHaveLength(1));
+    await userEvent.click(screen.getByTestId("portal-user-menu-btn"));
+    expect(await screen.findByRole("button", { name: texts.nav.signOut })).toBeTruthy();
+    if (demoLoginEnabled) expect(await screen.findByRole("button", { name: /Alice/ })).toBeTruthy();
+    else expect(screen.queryByRole("button", { name: /Alice/ })).toBeNull();
+  });
+
   it("is told when a linked approval cannot be found", async () => {
     services();
     openLink("?page=agent&ontology=fleet&approval=apr_gone");
@@ -359,6 +386,16 @@ describe("the approvals of the portal", () => {
     expect(screen.getByText("aircraft is in the air")).toBeTruthy();
   });
 
+  it("tell the requester later that an approved request could not be carried out", async () => {
+    const failed = agentRequest({ requesterId: "zhang", status: "APPROVED", executionStatus: "FAILED", executionError: "aircraft is in the air" });
+    services([], { [`GET ${AGENT}/approvals`]: ({ query }) => ({ approvals: query.get("status") ? [] : [failed] }) });
+    openLink(AGENT_LINK);
+    const card = await screen.findByTestId("agent-approval-apr_agent");
+    expect(within(card).getByText("Approved, Failed")).toBeTruthy();
+    expect(within(card).getByText("aircraft is in the air")).toBeTruthy();
+    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+  });
+
   it("fetch a linked action approval that is too old for the list", async () => {
     services([], { [`GET ${ACTION}/approvals/apr_old`]: () => request({ id: "apr_old" }) });
     openLink("?page=approvals&ontology=fleet&id=apr_old");
@@ -382,6 +419,35 @@ describe("the approvals of the portal", () => {
     services([notification()], { [`GET ${OMS}/portal/me`]: () => ({ ...heldInPortal, canSwitchConsole: true }) });
     await openFromInbox("Open");
     await waitFor(() => expect(screen.queryByTestId("carbon-operational-portal")).toBeNull());
+  });
+});
+
+describe("the approvals of the console", () => {
+  const inConsole = (inbox: NotificationInboxItem[] = [], routes: Parameters<typeof startBackend>[0] = {}) =>
+    services(inbox, {
+      [`GET ${OMS}/portal/me`]: () => ({ ...heldInPortal, canSwitchConsole: true, defaultMode: "console" }),
+      [`GET ${ACTION}/scenarios`]: () => ({ data: [] }),
+      ...routes,
+    });
+  const marked = () =>
+    waitFor(() => document.querySelector<HTMLElement>("[aria-current=true]") ?? Promise.reject(new Error("not marked")));
+
+  it("open at the request that a link points to", async () => {
+    inConsole();
+    openLink("?page=approvals&ontology=fleet&id=apr_2");
+    expect(within(await marked()).getByText("apr_2")).toBeTruthy();
+  });
+
+  it("open at the request of a notification, also a second time", async () => {
+    inConsole([notification({ deepLink: "?page=approvals&ontology=fleet&id=apr_2" }), notification({ id: "ntf_2" })]);
+    openLink("?page=notifications");
+    const open = async (id: string) =>
+      userEvent.click(within(await screen.findByTestId(`inbox-item-${id}`)).getByRole("button", { name: "Open" }));
+    await open("ntf_1");
+    expect(within(await marked()).getByText("apr_2")).toBeTruthy();
+    await userEvent.click(screen.getAllByText(enUS.nav.notifications)[0]);
+    await open("ntf_2");
+    await waitFor(async () => expect(within(await marked()).getByText("apr_1")).toBeTruthy());
   });
 });
 

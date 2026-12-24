@@ -99,7 +99,7 @@ func TestApprovalLifecycleEmitsNotificationsExcludingRequester(t *testing.T) {
 	}
 
 	// Decision -> requester alice notified of APPROVED outcome.
-	eng.notifyApprovalDecided(ctx, ar, "director_wu", "APPROVED", "looks good")
+	eng.notifyApprovalDecided(ctx, ar, "director_wu", ApprovalApplied, "looks good")
 	aliceAfter, _, _ := store.ListInbox(ctx, "alice", notify.InboxFilter{})
 	if len(aliceAfter) != 1 || aliceAfter[0].Severity != notify.SeverityInfo {
 		t.Fatalf("alice should receive approval result notification, got %+v", aliceAfter)

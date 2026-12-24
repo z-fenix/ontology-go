@@ -171,7 +171,10 @@ func (e *Engine) notifyApprovalEscalated(ctx context.Context, ar *ApprovalReques
 	})
 }
 
-func (e *Engine) notifyApprovalDecided(ctx context.Context, ar *ApprovalRequest, decider, outcome, comment string) {
+// notifyApprovalDecided tells the requester what was decided and what came of it: an approval alone does not mean that
+// anything was changed. status is REJECTED, or the one that an approved request ended up with. The reason of a failure
+// stays in the console, because notifications also leave it.
+func (e *Engine) notifyApprovalDecided(ctx context.Context, ar *ApprovalRequest, decider, status, comment string) {
 	if e == nil || e.Notify == nil || ar == nil {
 		return
 	}
@@ -183,11 +186,23 @@ func (e *Engine) notifyApprovalDecided(ctx context.Context, ar *ApprovalRequest,
 	if ar.ActionType == scenarioCommitAction {
 		cat = notify.CategoryScenarioApproval
 	}
-	sev := notify.SeverityInfo
-	if outcome == "REJECTED" {
-		sev = notify.SeverityWarning
+	outcome, sev := "APPROVED", notify.SeverityInfo
+	title := fmt.Sprintf("审批结果（APPROVED）：%s", ar.ActionType)
+	body := fmt.Sprintf("审批人 %s 对 %s 作出 APPROVED 决定。", decider, ar.ActionType)
+	switch status {
+	case ApprovalRejected:
+		outcome, sev = status, notify.SeverityWarning
+		title = fmt.Sprintf("审批结果（REJECTED）：%s", ar.ActionType)
+		body = fmt.Sprintf("审批人 %s 对 %s 作出 REJECTED 决定。", decider, ar.ActionType)
+	case ApprovalApproved: // but not carried out
+		outcome, sev = "WAITING_FOR_REQUESTER", notify.SeverityUrgent
+		title = fmt.Sprintf("已批准，等您执行：%s", ar.ActionType)
+		body = fmt.Sprintf("审批人 %s 已批准 %s。它要以您的身份执行，但您的登录已过期，请登录后打开这张审批单，点击「执行」。", decider, ar.ActionType)
+	case ApprovalFailed, ApprovalConflict:
+		outcome, sev = status, notify.SeverityWarning
+		title = fmt.Sprintf("已批准，但执行失败：%s", ar.ActionType)
+		body = fmt.Sprintf("审批人 %s 已批准 %s，但执行失败，失败原因见这张审批单。", decider, ar.ActionType)
 	}
-	body := fmt.Sprintf("审批人 %s 对 %s 作出 %s 决定。", decider, ar.ActionType, outcome)
 	if strings.TrimSpace(comment) != "" {
 		body += " 意见：" + strings.TrimSpace(comment)
 	}
@@ -195,7 +210,7 @@ func (e *Engine) notifyApprovalDecided(ctx context.Context, ar *ApprovalRequest,
 		Ontology:       ar.Ontology,
 		Category:       cat,
 		Severity:       sev,
-		Title:          fmt.Sprintf("审批结果（%s）：%s", outcome, ar.ActionType),
+		Title:          title,
 		Body:           body,
 		DeepLink:       fmt.Sprintf("?page=approvals&ontology=%s&id=%s", ar.Ontology, ar.ID),
 		ResourceKind:   "ApprovalRequest",

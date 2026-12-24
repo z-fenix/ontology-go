@@ -344,6 +344,16 @@ export async function ensureValidSession(clientId: string): Promise<StoredOidcSe
   return renewSession(clientId, cur.accessToken);
 }
 
+/** Whether this deployment lets people use the demo accounts without a password. */
+export async function isDemoLoginEnabled(): Promise<boolean> {
+  try {
+    const resp = await fetch(`${IAM_API_BASE}/api/v1/iam/public/config`, { headers: { Accept: "application/json" } });
+    return resp.ok && ((await resp.json()) as { demoLoginEnabled?: boolean }).demoLoginEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function demoQuickLogin(clientId: string, username: string): Promise<StoredOidcSession> {
   const resp = await fetch(`${IAM_API_BASE}/api/v1/iam/auth/demo-login`, {
     method: "POST",
