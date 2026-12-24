@@ -273,3 +273,52 @@ func TestPostgresLogicalReplicationWalLevelFailClosedAndLiveCDC(t *testing.T) {
 		t.Fatalf("expected cdc_lsn to advance after WAL commits, before=%q after=%q", lsn1, lsn2)
 	}
 }
+
+// keyOrderedRowSource pages like a source whose pages follow the primary-key column.
+type keyOrderedRowSource struct{ *faultInjectingRowSource }
+
+func (keyOrderedRowSource) pagesInKeyOrder() {}
+
+// An interrupted full sync may only go on in the order in which it began: the rows that another order puts before the
+// checkpoint would never be read, and their objects would be deleted as missing.
+func TestFullSyncResumesOnlyInItsOwnKeyOrder(t *testing.T) {
+	ctx, pool, ont, ix := setup(t)
+	exec(t, pool, `DELETE FROM indexer.sync_epoch_pk`)
+	exec(t, pool, `INSERT INTO public.aircraft (tail_no, model_code, status) SELECT 'B-' || i, 'A320', 'ACTIVE' FROM generate_series(1, 9) i`)
+	src := &faultInjectingRowSource{inner: PostgresSource{Q: pool}}
+	ix.FullBatchSize, ix.Sources = 3, nil
+	ix.RowSources = map[string]RowSource{"mro_db": keyOrderedRowSource{src}}
+	if res, err := ix.SyncObjectType(ctx, ont, "Aircraft", false); err != nil || res.Stats.Inserted != 9 {
+		t.Fatalf("first sync = %+v, %v", res, err)
+	}
+
+	// An earlier version stopped after B-6 in another order, in which it had not come to B-1 yet.
+	exec(t, pool, `UPDATE indexer.sync_state SET full_sync_epoch = 7, full_sync_after_pk = 'B-6', full_sync_seen = 5 WHERE source = 'object:Aircraft'`)
+	exec(t, pool, `INSERT INTO indexer.sync_epoch_pk (org_id, ontology, source, epoch, pk)
+SELECT 'default', 'mro', 'object:Aircraft', 7, 'B-' || i FROM generate_series(2, 6) i`)
+	src.afterArgs = nil
+	res, err := ix.SyncObjectType(ctx, ont, "Aircraft", true)
+	if err != nil || res.Stats.Deleted != 0 || get(t, ix, ont, "Aircraft", "B-1") == nil {
+		t.Fatalf("sync over a checkpoint in another order = %+v, %v; want no deleted object", res, err)
+	}
+	if len(src.afterArgs) == 0 || src.afterArgs[0] != "" {
+		t.Errorf("pages read after %q, want a start from the first row", src.afterArgs)
+	}
+
+	// Its own checkpoint is good to go on from.
+	src.calls, src.failOn, src.afterArgs = 0, 3, nil
+	if _, err := ix.SyncObjectType(ctx, ont, "Aircraft", true); err == nil {
+		t.Fatal("the third page must fail")
+	}
+	src.calls, src.failOn, src.afterArgs = 0, 0, nil
+	if res, err := ix.SyncObjectType(ctx, ont, "Aircraft", true); err != nil || res.Stats.Deleted != 0 {
+		t.Fatalf("resumed sync = %+v, %v", res, err)
+	}
+	if len(src.afterArgs) == 0 || src.afterArgs[0] != "B-6" {
+		t.Errorf("pages read after %q, want to go on after B-6", src.afterArgs)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM indexer.sync_epoch_pk`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d keys left after the sync (%v), want none", left, err)
+	}
+}

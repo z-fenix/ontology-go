@@ -155,18 +155,24 @@ func (s *MySQLSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *t
 	return scanMySQLPlanRows(p, rows)
 }
 
-// ReadPage reads one page of a full snapshot from MySQL in primary-key order.
+// ReadPage reads one page of a full snapshot from MySQL in the order of the primary-key column, which its index gives.
 func (s *MySQLSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error) {
 	pk := mysqlIdent(p.pkCol)
-	q := fmt.Sprintf("SELECT %s FROM %s WHERE CAST(%s AS CHAR) > ? ORDER BY CAST(%s AS CHAR) ASC LIMIT ?",
-		mysqlSelectList(p), mysqlTableIdent(p.table), pk, pk)
-	rows, err := s.DB.QueryContext(ctx, q, afterPK, limit)
+	// The first page has no key to start from: '' is a number to MySQL when the column is one.
+	where, args := fmt.Sprintf("CAST(%s AS CHAR) <> ''", pk), []any{limit}
+	if afterPK != "" {
+		where, args = pk+" > ?", []any{afterPK, limit}
+	}
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s ASC LIMIT ?",
+		mysqlSelectList(p), mysqlTableIdent(p.table), where, pk), args...)
 	if err != nil {
 		return nil, fmt.Errorf("mysql read %s: %w", p.table, err)
 	}
 	defer rows.Close()
 	return scanMySQLPlanRows(p, rows)
 }
+
+func (s *MySQLSource) pagesInKeyOrder() {}
 
 // ReadLinks reads every row of a MySQL join table that names both ends of a link.
 func (s *MySQLSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {

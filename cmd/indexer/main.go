@@ -134,7 +134,10 @@ func run(opt options) error {
 		ix := &indexer.Indexer{DB: pool, Force: opt.force && sc.Org == cmp.Or(opt.org, tenant.DefaultOrgID),
 			Connections:   &indexer.Connections{Addresses: indexer.OperatorAddresses{}},
 			FullInterval:  envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval),
-			FullBatchSize: envInt("ONTO_INDEXER_FULL_BATCH_SIZE", indexer.DefaultFullBatchSize)}
+			FullBatchSize: envInt("ONTO_INDEXER_FULL_BATCH_SIZE", indexer.DefaultFullBatchSize),
+
+			WriteConcurrency:    envInt("ONTO_INDEXER_WRITE_CONCURRENCY", indexer.DefaultWriteConcurrency),
+			MaxWriteConcurrency: envInt("ONTO_INDEXER_MAX_WRITE_CONCURRENCY", 0)}
 		if sc.Org != tenant.DefaultOrgID {
 			ix.DB = orgPool
 			ix.Connections.Addresses = indexer.OrganizationAddresses{Secrets: vault, Egress: secrets.EgressStoreFromEnv(orgPool)}

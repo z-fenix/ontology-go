@@ -160,11 +160,14 @@ func (s *ClickHouseSource) ReadChanges(ctx context.Context, p *sourcePlan, after
 		args []any
 	)
 	if afterTS != nil {
+		// The driver cuts a time.Time to whole seconds, which would read every row of that second again.
+		const at = "toDateTime64(?, 9, 'UTC')"
 		q = fmt.Sprintf(
-			"SELECT %s FROM %s WHERE %s IS NOT NULL AND (%s > ? OR (%s = ? AND toString(%s) > ?)) ORDER BY %s ASC, toString(%s) ASC LIMIT %d",
+			"SELECT %s FROM %s WHERE %s IS NOT NULL AND (%s > "+at+" OR (%s = "+at+" AND toString(%s) > ?)) ORDER BY %s ASC, toString(%s) ASC LIMIT %d",
 			chSelectList(p), chTableIdent(p.table), ts, ts, ts, pk, ts, pk, limit,
 		)
-		args = []any{afterTS.UTC(), afterTS.UTC(), afterPK}
+		tsStr := afterTS.UTC().Format("2006-01-02 15:04:05.000000000")
+		args = []any{tsStr, tsStr, afterPK}
 	} else {
 		q = fmt.Sprintf(
 			"SELECT %s FROM %s WHERE %s IS NOT NULL ORDER BY %s ASC, toString(%s) ASC LIMIT %d",

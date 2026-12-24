@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -46,13 +44,6 @@ type SyncOptions struct {
 	// SourceID identifies which datasource entry in ObjectType.Datasources produced these rows.
 	// Empty defaults to the single datasource binding.
 	SourceID string
-}
-
-func (o SyncOptions) emit(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
-	if o.HoldEvents {
-		return HoldObjectEdited(ctx, tx, objectType, pk, p)
-	}
-	return EmitObjectEdited(ctx, tx, objectType, pk, p)
 }
 
 // origin names the source and actor that the history of an object shows for a synced row.
@@ -283,135 +274,112 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			unsourced[key] = append(unsourced[key], pk)
 		}
 	}
-	for _, r := range rows {
-		if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
-			st.Skipped++
-			continue
-		}
-		props, err := storedProps(m, r)
-		if err != nil {
-			return st, err
-		}
-		row := SourceRow{PK: r.PK, Props: props, TS: r.TS}
-		state := cur[r.PK]
-		if state == nil {
-			ok, err := insertSource(ctx, tx, m, row, !fromPipeline)
+	for part := range distinctChunks(rows, syncChunk) {
+		var writes []rowWrite
+		var pending []pendingWrite
+		for _, r := range part {
+			if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
+				st.Skipped++
+				continue
+			}
+			props, err := storedProps(m, r)
+			if err != nil {
+				return st, err
+			}
+			next := pendingWrite{row: SourceRow{PK: r.PK, Props: props, TS: r.TS}, state: cur[r.PK]}
+			var w rowWrite
+			if state := next.state; state == nil {
+				w, err = insertSource(ctx, m, next.row, !fromPipeline)
+			} else {
+				next.plan = planMerge(strategy, next.row, state)
+				if next.plan.skip {
+					st.Skipped++
+					continue
+				}
+				switch {
+				case !fromPipeline || !state.sourced:
+				case state.deleted: // nothing is left of what the datasource supplied
+					for _, name := range m.unsourced(props) {
+						if _, edited := state.edited[name]; !edited {
+							next.plan.write[name] = nil
+						}
+					}
+					state.sourced = false
+				default:
+					next.plan.only(state.unsourced)
+				}
+				note(r.PK, props, state.unsourced)
+				next.trackTS = !fromPipeline && (strategy == spec.MostRecentValue || !state.sourced)
+				w, err = updateSource(ctx, m, next.row, next.plan, fromPipeline)
+			}
 			if err != nil {
 				return st, fmt.Errorf("%s/%s: %w", typ, r.PK, err)
 			}
-			if ok {
-				st.Inserted++
-				if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-					Ontology:      ont.APIName,
-					ObjectType:    typ,
-					PK:            r.PK,
-					Op:            "SYNC",
-					Source:        source,
-					Actor:         actor,
-					AfterProps:    cloneMap(props),
-					ChangedFields: ChangedFields(nil, props),
-				}); err != nil {
-					return st, err
-				}
-				if opts.EmitOutbox {
-					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpCreate,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						ChangedFields:   ChangedFields(nil, props),
-					}); err != nil {
-						return st, err
-					}
-				}
-				cur[r.PK] = &currentState{edited: map[string]time.Time{}, props: cloneMap(props), sourced: !fromPipeline}
-				note(r.PK, props, nil)
-			} else {
-				st.Skipped++ // created concurrently (e.g. by an action); merged on the next run
-			}
-			continue
+			writes, pending = append(writes, w), append(pending, next)
 		}
-		plan := planMerge(strategy, row, state)
-		if plan.skip {
-			st.Skipped++
-			continue
-		}
-		switch {
-		case !fromPipeline || !state.sourced:
-		case state.deleted: // nothing is left of what the datasource supplied
-			for _, name := range m.unsourced(props) {
-				if _, edited := state.edited[name]; !edited {
-					plan.write[name] = nil
-				}
-			}
-			state.sourced = false
-		default:
-			plan.only(state.unsourced)
-		}
-		note(r.PK, props, state.unsourced)
-		wasDeleted := state.deleted
-		before := cloneMap(state.props)
-		changed, err := updateSource(ctx, tx, m, row, plan, fromPipeline, strategy == spec.MostRecentValue || !state.sourced)
+		written, err := writeRows(ctx, tx, typ, writes)
 		if err != nil {
-			return st, fmt.Errorf("%s/%s: %w", typ, r.PK, err)
+			return st, err
 		}
-		if changed {
-			st.Updated++
-			state.deleted = false
-			for _, clr := range plan.clear {
-				delete(state.edited, clr)
-			}
-			if state.props != nil {
-				for k, v := range plan.write {
-					state.props[k] = v
+
+		var log changeLog
+		var timestamps []rowWrite // of objects that stay as they are
+		for i, w := range pending {
+			pk, props, state := w.row.PK, w.row.Props, w.state
+			switch {
+			case state == nil && !written[i]:
+				st.Skipped++ // created concurrently (e.g. by an action); merged on the next run
+				continue
+			case !written[i]:
+				st.Unchanged++
+				if w.trackTS {
+					timestamps = append(timestamps, trackSourceTS(ctx, m, w.row))
 				}
+				continue
 			}
-			afterSnap := cloneMap(state.props)
-			if afterSnap == nil {
-				afterSnap = cloneMap(plan.write)
+			snap := ObjectSnapshot{Ontology: ont.APIName, ObjectType: typ, PK: pk, Op: "SYNC", Source: source, Actor: actor}
+			event := ObjectEditedPayload{
+				Ontology:        ont.APIName,
+				Source:          OutboxSourceDatasource,
+				Op:              OpCreate,
+				OntologyVersion: ont.Version,
+				InitialSync:     opts.InitialSync,
 			}
-			if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-				Ontology:      ont.APIName,
-				ObjectType:    typ,
-				PK:            r.PK,
-				Op:            "SYNC",
-				Source:        source,
-				Actor:         actor,
-				BeforeProps:   before,
-				AfterProps:    afterSnap,
-				ChangedFields: ChangedFields(before, plan.write),
-			}); err != nil {
-				return st, err
-			}
-			if opts.EmitOutbox {
-				if wasDeleted {
-					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpCreate,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						ChangedFields:   ChangedFields(nil, state.props),
-					}); err != nil {
-						return st, err
-					}
-				} else if cf := ChangedFields(before, plan.write); len(cf) > 0 {
-					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpModify,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						Before:          before,
-						ChangedFields:   cf,
-					}); err != nil {
-						return st, err
-					}
+			if state == nil {
+				st.Inserted++
+				snap.AfterProps, snap.ChangedFields = props, ChangedFields(nil, props)
+				event.ChangedFields = snap.ChangedFields
+				cur[pk] = &currentState{edited: map[string]time.Time{}, props: props, sourced: !fromPipeline}
+				note(pk, props, nil)
+			} else {
+				st.Updated++
+				for _, clr := range w.plan.clear {
+					delete(state.edited, clr)
 				}
+				before, after := state.props, w.plan.write
+				if before != nil {
+					after = cloneMap(before)
+					maps.Copy(after, w.plan.write)
+					state.props = after
+				}
+				snap.BeforeProps, snap.AfterProps, snap.ChangedFields = before, after, ChangedFields(before, w.plan.write)
+				if state.deleted {
+					event.ChangedFields = ChangedFields(nil, state.props)
+				} else {
+					event.Op, event.Before, event.ChangedFields = OpModify, before, snap.ChangedFields
+				}
+				state.deleted = false
 			}
-		} else {
-			st.Unchanged++
+			log.snapshots = append(log.snapshots, snap)
+			if opts.EmitOutbox && (event.Op == OpCreate || len(event.ChangedFields) > 0) {
+				log.events = append(log.events, objectEvent{pk, event})
+			}
+		}
+		if _, err := writeRows(ctx, tx, typ, timestamps); err != nil {
+			return st, err
+		}
+		if err := log.write(ctx, tx, typ, opts); err != nil {
+			return st, err
 		}
 	}
 	for names, pks := range unsourced {
@@ -426,8 +394,17 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	return st, noteSupplied(ctx, tx, m, opts.PipelineID, supplied)
 }
 
-// insertSource creates the object of a row. sourced says whether the datasource itself delivered it.
-func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, sourced bool) (bool, error) {
+// pendingWrite is a source row whose write is on its way to the database.
+type pendingWrite struct {
+	row     SourceRow
+	state   *currentState // nil for a new object
+	plan    mergePlan     // for an existing one
+	trackTS bool          // whether to note the timestamp of the row even when no value differs
+}
+
+// insertSource creates the object of a row, unless it exists by now. sourced says whether the datasource itself
+// delivered it.
+func insertSource(ctx context.Context, m *tableMeta, row SourceRow, sourced bool) (rowWrite, error) {
 	orgID := tenant.OrgFrom(ctx)
 	cols := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_source_ts"`}
 	vals := []string{"$1", "$2", "$3", "$4"}
@@ -444,27 +421,21 @@ func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, sourc
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, row.Props[name])
 		if err != nil {
-			return false, err
+			return rowWrite{}, err
 		}
 		args = append(args, v)
 		cols = append(cols, ident(c.name))
 		vals = append(vals, placeholder(c.prop, len(args)))
 	}
-	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING RETURNING "_version"`,
-		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", "))
-	var ver int64
-	err := tx.QueryRow(ctx, q, args...).Scan(&ver)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return rowWrite{row.PK, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING`,
+		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", ")), args}, nil
 }
 
 // updateSource writes the plan only when a value actually differs (compared in SQL, so numeric
-// scale and JSON key order never cause spurious version bumps), or to undo a source deletion. With trackTS the
-// source timestamp is also noted when no value differs. A row of a pipeline leaves the timestamp alone; an object
-// that it brings back after the datasource dropped it no longer counts as delivered by the datasource.
-func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan mergePlan, fromPipeline, trackTS bool) (bool, error) {
+// scale and JSON key order never cause spurious version bumps), or to undo a source deletion. A row of a pipeline
+// leaves the source timestamp alone; an object that it brings back after the datasource dropped it no longer counts as
+// delivered by the datasource.
+func updateSource(ctx context.Context, m *tableMeta, row SourceRow, plan mergePlan, fromPipeline bool) (rowWrite, error) {
 	clear := plan.clear
 	if clear == nil {
 		clear = []string{}
@@ -485,7 +456,7 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, plan.write[name])
 		if err != nil {
-			return false, err
+			return rowWrite{}, err
 		}
 		args = append(args, v)
 		ph := placeholder(c.prop, len(args))
@@ -506,20 +477,14 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		`"_updated_at" = now()`,
 		`"_edited_props" = "_edited_props" - $4::text[]`,
 	)
-	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND (%s)`, m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR "))
-	tag, err := tx.Exec(ctx, q, args...)
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() > 0 {
-		return true, nil
-	}
-	if trackTS && !fromPipeline { // keep the source timestamp current without bumping the version
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_source_ts" = $3 WHERE "_org_id" = $1 AND "_pk" = $2 AND "_source_ts" IS DISTINCT FROM $3`, m.ident), orgID, row.PK, row.TS); err != nil {
-			return false, err
-		}
-	}
-	return false, nil
+	return rowWrite{row.PK, fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND (%s)`,
+		m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR ")), args}, nil
+}
+
+// trackSourceTS keeps the source timestamp of an object current without giving it a new version.
+func trackSourceTS(ctx context.Context, m *tableMeta, row SourceRow) rowWrite {
+	return rowWrite{row.PK, fmt.Sprintf(`UPDATE %s SET "_source_ts" = $3 WHERE "_org_id" = $1 AND "_pk" = $2 AND "_source_ts" IS DISTINCT FROM $3`, m.ident),
+		[]any{tenant.OrgFrom(ctx), row.PK, row.TS}}
 }
 
 const deleteFromSource = `UPDATE %s SET "_deleted" = true, "_version" = "_version" + 1, "_updated_at" = now()
@@ -635,8 +600,9 @@ func (s *Store) deleteWhereArgs(ctx context.Context, tx DB, ont *spec.CompiledOn
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	var log changeLog
 	for _, o := range deleted {
-		if err := opts.emit(ctx, tx, typ, o.Ref.PK, ObjectEditedPayload{
+		log.events = append(log.events, objectEvent{o.Ref.PK, ObjectEditedPayload{
 			Ontology:        ont.APIName,
 			Source:          OutboxSourceDatasource,
 			Op:              OpDelete,
@@ -644,9 +610,10 @@ func (s *Store) deleteWhereArgs(ctx context.Context, tx DB, ont *spec.CompiledOn
 			InitialSync:     opts.InitialSync,
 			Before:          o.Props,
 			ChangedFields:   propNames(o.Props),
-		}); err != nil {
-			return 0, err
-		}
+		}})
+	}
+	if err := log.write(ctx, tx, typ, opts); err != nil {
+		return 0, err
 	}
 	return len(deleted), nil
 }
@@ -762,12 +729,13 @@ func (s *Store) SyncLinksWithOntology(ctx context.Context, tx DB, ontology strin
 		st.Updated += chunkUpdated
 		st.Unchanged += len(chunk) - chunkInserted - chunkUpdated
 		if ontology != "" {
+			snaps := make([]LinkSnapshot, 0, len(changed))
 			for _, ce := range changed {
 				op := "UPDATE"
 				if ce.wasNew {
 					op = "SYNC"
 				}
-				if err := RecordLinkSnapshot(ctx, tx, LinkSnapshot{
+				snaps = append(snaps, LinkSnapshot{
 					Ontology:   ontology,
 					LinkType:   lt.APIName,
 					FromType:   lt.From.ObjectType,
@@ -778,9 +746,10 @@ func (s *Store) SyncLinksWithOntology(ctx context.Context, tx DB, ontology strin
 					Source:     "DATASOURCE",
 					Actor:      "indexer",
 					AfterProps: edgePropsByPair[[2]string{ce.fromPK, ce.toPK}],
-				}); err != nil {
-					return st, err
-				}
+				})
+			}
+			if err := recordLinkSnapshots(ctx, tx, snaps); err != nil {
+				return st, err
 			}
 		}
 	}
@@ -808,8 +777,9 @@ RETURNING l."from_pk", l."to_pk"`,
 		}
 		st.Deleted = len(removed)
 		if ontology != "" {
+			snaps := make([]LinkSnapshot, 0, len(removed))
 			for _, pair := range removed {
-				if err := RecordLinkSnapshot(ctx, tx, LinkSnapshot{
+				snaps = append(snaps, LinkSnapshot{
 					Ontology: ontology,
 					LinkType: lt.APIName,
 					FromType: lt.From.ObjectType,
@@ -819,9 +789,10 @@ RETURNING l."from_pk", l."to_pk"`,
 					Op:       "REMOVE",
 					Source:   "DATASOURCE",
 					Actor:    "indexer",
-				}); err != nil {
-					return st, err
-				}
+				})
+			}
+			if err := recordLinkSnapshots(ctx, tx, snaps); err != nil {
+				return st, err
 			}
 		}
 	}

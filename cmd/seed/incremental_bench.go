@@ -192,9 +192,12 @@ func runIncrementalBench(args []string) error {
 	}
 
 	// Ensure baseline full snapshot has run at least once so benchmark rounds measure pure incremental sync.
-	var hasCursor bool
-	_ = dbPool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM indexer.sync_state WHERE org_id = 'default' AND ontology = $1 AND source = 'object:WorkOrder' AND last_full_sync_at IS NOT NULL)`, ont.APIName).Scan(&hasCursor)
-	if !hasCursor {
+	var synced bool
+	if err := dbPool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM indexer.sync_state WHERE org_id = 'default' AND ontology = $1 AND source = 'object:WorkOrder' AND last_full_sync IS NOT NULL)`,
+		ont.APIName).Scan(&synced); err != nil {
+		return fmt.Errorf("read the sync state of WorkOrder: %w", err)
+	}
+	if !synced {
 		startFull := time.Now()
 		res, serr := ix.SyncObjectType(ctx, ont, "WorkOrder", false)
 		if serr != nil {

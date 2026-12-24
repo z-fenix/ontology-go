@@ -37,6 +37,10 @@ type RowSource interface {
 	ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error)
 }
 
+// keyOrderedSource marks a RowSource whose pages follow the order of the primary-key column in the source. The pages of
+// every other source follow the key as text.
+type keyOrderedSource interface{ pagesInKeyOrder() }
+
 // PostgresSource adapts a pgx Querier to RowSource and optionally carries the raw DSN / custom
 // dialer so logical replication WAL CDC can open a dedicated replication protocol connection.
 // Store *PostgresSource in RowSource maps/interfaces so interface equality remains comparable
@@ -244,7 +248,9 @@ func ReadChanges(ctx context.Context, q Querier, p *sourcePlan, afterTS *time.Ti
 	ts, pk := ident(p.tsCol), ident(p.pkCol)
 	where, args := "TRUE", []any{}
 	if afterTS != nil {
-		where = fmt.Sprintf("(%s > $1 OR (%s = $1 AND %s::text > $2))", ts, ts, pk)
+		// A row comparison bounds the index scan in every plan. Written as "ts > $1 OR (ts = $1 AND pk > $2)", the
+		// generic plan of the prepared statement reads the whole index for each batch.
+		where = fmt.Sprintf("(%s, %s::text) > ($1, $2)", ts, pk)
 		args = append(args, *afterTS, afterPK)
 	}
 	sql := fmt.Sprintf(`SELECT %s FROM %s WHERE %s IS NOT NULL AND %s ORDER BY %s, %s::text LIMIT %d`,
