@@ -1638,6 +1638,8 @@ export interface WorkshopWidgetSpec {
     | "button_group"
     | "semantic_search"
     | "aip_agent"
+    | "markdown_card"
+    | "object_diff"
     | "custom"
     | string;
   title?: string;
@@ -1648,6 +1650,10 @@ export interface WorkshopWidgetSpec {
   objectView?: string;
   inputVariable?: string;
   outputVariable?: string;
+  markdownTemplate?: string;
+  diffMode?: "objects" | "scenario";
+  compareVariable?: string;
+  diffProperties?: string[];
   columns?: string[];
   editableColumns?: string[];
   multiSelect?: boolean;
@@ -4404,4 +4410,87 @@ export interface SAMLMetadataImportResult {
   ssoUrl: string;
   sloUrl?: string;
   certCount: number;
+}
+
+// ---------- Carbon Operational Portal Workspaces ----------
+
+export interface PortalDefaultItem {
+  kind: "home" | "app" | "report" | "agent";
+  ontology?: string;
+  resourceId?: string;
+  pageId?: string;
+}
+
+export interface PortalPinnedApp {
+  ontology: string;
+  appName: string;
+  pageId?: string;
+  label?: string;
+  description?: string;
+  icon?: string;
+  i18n?: I18nMap;
+}
+
+export interface PortalPinnedReport {
+  ontology: string;
+  reportId: string;
+  label?: string;
+  description?: string;
+}
+
+export interface PortalPinnedAgent {
+  ontology: string;
+  agentName: string;
+  label?: string;
+  description?: string;
+}
+
+export interface PortalWorkspace {
+  id: string;
+  orgId: string;
+  slug: string;
+  displayName: string;
+  description?: string;
+  icon: string;
+  targetRoles: string[];
+  targetGroups: string[];
+  defaultItem?: PortalDefaultItem | null;
+  pinnedApps: PortalPinnedApp[];
+  pinnedReports: PortalPinnedReport[];
+  pinnedAgents: PortalPinnedAgent[];
+  showInbox: boolean;
+  allowConsoleSwitch: boolean;
+  sortOrder: number;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PortalAccessibleApp {
+  ontology: string;
+  ontologyDisplayName: string;
+  appName: string;
+  displayName: string;
+  description?: string;
+  i18n?: I18nMap;
+  icon?: string;
+  pageCount: number;
+}
+
+export interface PortalAccessibleAgent {
+  ontology: string;
+  agentName: string;
+  displayName: string;
+  description?: string;
+}
+
+export interface PortalMeResponse {
+  orgId: string;
+  actor: string;
+  isAdmin: boolean;
+  defaultMode: "portal" | "console";
+  canSwitchConsole: boolean;
+  workspaces: PortalWorkspace[];
+  accessibleApps: PortalAccessibleApp[];
+  accessibleAgents: PortalAccessibleAgent[];
 }

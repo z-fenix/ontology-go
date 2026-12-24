@@ -9,6 +9,12 @@ import (
 )
 
 var reWorkshopVarTemplate = regexp.MustCompile(`\{\{\s*var\.([a-zA-Z_][a-zA-Z0-9_]*)`)
+var reWorkshopMustacheToken = regexp.MustCompile(`\{\{([^}]*)\}\}`)
+var reWorkshopSafeExpr = regexp.MustCompile(`^(?:vars?\.)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
+
+var forbiddenMarkdownPatterns = []string{
+	"<script", "</script", "<iframe", "<object", "<embed", "javascript:", "onerror=", "onload=",
+}
 
 var validWorkshopWidgetKinds = map[string]bool{
 	"scenario_bar":     true,
@@ -29,6 +35,8 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"document_preview": true,
 	"button_group":     true,
 	"semantic_search":  true,
+	"markdown_card":    true,
+	"object_diff":      true,
 	"custom":           true,
 }
 
@@ -740,6 +748,139 @@ func (c *compiler) validateWorkshopWidget(
 					c.errf("VW011", fieldPos(f, n, field), ip+".paramBindings",
 						"inlineEdit for %q binds unknown parameter %q on actionType %s", ie.Property, paramName, at.APIName)
 				}
+			}
+		}
+	}
+
+	// VW012: markdown_card declarative variable interpolation (zero-eval, XSS-safe) and object_diff validation.
+	if w.MarkdownTemplate != "" && w.Kind != "markdown_card" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+			"widget %q of kind %q does not support markdownTemplate (only markdown_card)", w.ID, w.Kind)
+	}
+	if (w.DiffMode != "" || w.CompareVariable != "" || len(w.DiffProperties) > 0) && w.Kind != "object_diff" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".diffMode",
+			"widget %q of kind %q does not support diffMode/compareVariable/diffProperties (only object_diff)", w.ID, w.Kind)
+	}
+	if w.Kind == "markdown_card" {
+		c.validateWorkshopMarkdownCard(f, n, field, wp, w, vars)
+	}
+	if w.Kind == "object_diff" {
+		c.validateWorkshopObjectDiff(f, n, field, wp, w, ot, vars)
+	}
+}
+
+func (c *compiler) validateWorkshopMarkdownCard(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+) {
+	tpl := strings.TrimSpace(w.MarkdownTemplate)
+	if tpl == "" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+			"markdown_card widget %q must declare a non-empty markdownTemplate", w.ID)
+		return
+	}
+	lower := strings.ToLower(tpl)
+	for _, pat := range forbiddenMarkdownPatterns {
+		if strings.Contains(lower, pat) {
+			c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+				"markdown_card widget %q markdownTemplate contains forbidden raw HTML or script markup %q", w.ID, pat)
+		}
+	}
+	if strings.Count(tpl, "{{") != strings.Count(tpl, "}}") {
+		c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+			"markdown_card widget %q markdownTemplate has unbalanced {{ }} delimiters", w.ID)
+		return
+	}
+	for _, m := range reWorkshopMustacheToken.FindAllStringSubmatch(tpl, -1) {
+		rawExpr := strings.TrimSpace(m[1])
+		parsed := reWorkshopSafeExpr.FindStringSubmatch(rawExpr)
+		if parsed == nil {
+			c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+				"markdown_card widget %q interpolation %q must be a declarative variable path like {{var}} or {{selectedObj.prop}}", w.ID, rawExpr)
+			continue
+		}
+		varName, propName := parsed[1], parsed[2]
+		v, ok := vars[varName]
+		if !ok {
+			c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+				"markdown_card widget %q references undeclared variable %q", w.ID, varName)
+			continue
+		}
+		if propName == "" {
+			continue
+		}
+		switch v.Kind {
+		case "selectedObject":
+			if propName != "pk" && propName != "rid" && propName != "type" {
+				if ot := c.out.ObjectTypes[v.ObjectType]; ot != nil && ot.Properties[propName] == nil {
+					c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+						"markdown_card widget %q references unknown property %q on %s (variable %q)", w.ID, propName, ot.APIName, varName)
+				}
+			}
+		case "objectSet":
+			if propName != "count" {
+				c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
+					"markdown_card widget %q objectSet variable %q only supports .count property (got %q)", w.ID, varName, propName)
+			}
+		}
+	}
+}
+
+func (c *compiler) validateWorkshopObjectDiff(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	ot *ObjectType,
+	vars map[string]WorkshopVariable,
+) {
+	mode := strings.TrimSpace(w.DiffMode)
+	if mode != "" && mode != "objects" && mode != "scenario" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".diffMode",
+			"object_diff widget %q has invalid diffMode %q (expected objects or scenario)", w.ID, mode)
+	}
+	if mode == "" {
+		if w.CompareVariable != "" {
+			mode = "objects"
+		} else {
+			mode = "scenario"
+		}
+	}
+	if strings.TrimSpace(w.InputVariable) == "" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".inputVariable",
+			"object_diff widget %q requires inputVariable referencing a selectedObject variable", w.ID)
+	} else if inVar, ok := vars[w.InputVariable]; ok && inVar.Kind != "selectedObject" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".inputVariable",
+			"object_diff widget %q inputVariable %q must be of kind selectedObject (got %q)", w.ID, w.InputVariable, inVar.Kind)
+	}
+	if mode == "objects" {
+		if strings.TrimSpace(w.CompareVariable) == "" {
+			c.errf("VW012", fieldPos(f, n, field), wp+".compareVariable",
+				"object_diff widget %q with diffMode=objects requires compareVariable", w.ID)
+		} else if cmpVar, ok := vars[w.CompareVariable]; !ok {
+			c.errf("VW012", fieldPos(f, n, field), wp+".compareVariable",
+				"object_diff widget %q references undeclared compareVariable %q", w.ID, w.CompareVariable)
+		} else if cmpVar.Kind != "selectedObject" {
+			c.errf("VW012", fieldPos(f, n, field), wp+".compareVariable",
+				"object_diff widget %q compareVariable %q must be of kind selectedObject (got %q)", w.ID, w.CompareVariable, cmpVar.Kind)
+		} else if inVar, okIn := vars[w.InputVariable]; okIn && inVar.ObjectType != "" && cmpVar.ObjectType != "" && inVar.ObjectType != cmpVar.ObjectType {
+			c.errf("VW012", fieldPos(f, n, field), wp+".compareVariable",
+				"object_diff widget %q compares incompatible objectTypes %q and %q", w.ID, inVar.ObjectType, cmpVar.ObjectType)
+		}
+	} else if mode == "scenario" && strings.TrimSpace(w.CompareVariable) != "" {
+		c.errf("VW012", fieldPos(f, n, field), wp+".compareVariable",
+			"object_diff widget %q with diffMode=scenario cannot also declare compareVariable", w.ID)
+	}
+	if ot != nil {
+		for _, propName := range w.DiffProperties {
+			if ot.Properties[propName] == nil {
+				c.errf("VW012", fieldPos(f, n, field), wp+".diffProperties",
+					"object_diff widget %q diffProperties references unknown property %q on %s", w.ID, propName, ot.APIName)
 			}
 		}
 	}

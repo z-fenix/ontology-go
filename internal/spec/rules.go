@@ -110,6 +110,7 @@ var DiagRules = []DiagRule{
 	{Code: "VW009", Severity: SevError, Title: "Workshop 派生变量绑定非法", Description: "kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。"},
 	{Code: "VW010", Severity: SevError, Title: "Workshop 条件显隐规则非法", Description: "组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。"},
 	{Code: "VW011", Severity: SevError, Title: "Workshop 实时订阅、批量动作或行内直改绑定非法", Description: "live/debounceMs 仅适用于 objectSet 变量；bulkActions 与 inlineEdit 必须绑定已声明的 ActionType 及合法对象/值参数，且行内直改禁止绑定主键或派生属性。"},
+	{Code: "VW012", Severity: SevError, Title: "Workshop Markdown 插值或对象对比控件配置非法", Description: "markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。"},
 	{Code: "OT030", Severity: SevError, Title: "管道变换 SQL 或 Schema Drift 策略非法", Description: "datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。"},
 	{Code: "OT031", Severity: SevError, Title: "索引声明非法", Description: "indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。"},
 	{Code: "OT032", Severity: SevWarning, Title: "索引字段可能过长", Description: "PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。"},

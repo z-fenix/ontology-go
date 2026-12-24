@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getCompiledOntology,
+  getMyPortal,
   listActionApprovals,
   listBranches,
   listNotificationInbox,
@@ -15,7 +16,7 @@ import {
   type SessionConfig,
 } from "./api";
 import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
-import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-system";
+import { Button, Callout, Card, CardBody, Spinner, useTheme, useToast } from "./design-system";
 import { getCurrentLocale } from "./i18n";
 import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
@@ -32,23 +33,26 @@ import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
 import { PipelineBuilderView } from "./modules/PipelineBuilderView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
 import { PlatformOverviewView } from "./modules/PlatformOverviewView";
+import { PortalWorkspaceView } from "./modules/PortalWorkspaceView";
 import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { LiveReportsView } from "./modules/LiveReportsView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
-import type { BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, ScenarioMeta } from "./types";
+import type { BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, PortalMeResponse, ScenarioMeta } from "./types";
 
 
 export function App() {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
-  const [{ initialAppParam, initialPageParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam }] = useState(() => {
+  const { theme, toggleTheme } = useTheme();
+  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam }] = useState(() => {
     const urlParams = new URLSearchParams(window.location.search);
     return {
       initialAppParam: urlParams.get("app") || "",
       initialPageParam: urlParams.get("page") || "",
+      initialModeParam: urlParams.get("mode") || "",
       initialOntologyParam: urlParams.get("ontology") || "",
       initialBranchParam: urlParams.get("branch") || "main",
       initialTypeParam: urlParams.get("type") || "",
@@ -56,6 +60,13 @@ export function App() {
       initialTabParam: urlParams.get("tab") || "",
     };
   });
+  const [portalMe, setPortalMe] = useState<PortalMeResponse | null>(null);
+  const [uiMode, setUiMode] = useState<"console" | "portal">(() =>
+    initialModeParam === "portal" ? "portal" : "console",
+  );
+  const [userChoseMode, setUserChoseMode] = useState<boolean>(() =>
+    initialModeParam === "portal" || initialModeParam === "console" || Boolean(initialAppParam || initialPageParam),
+  );
 
   const [activePage, setActivePage] = useState<ConsolePageKey>(() => {
     if (initialAppParam) return "workshop";
@@ -199,6 +210,26 @@ export function App() {
     void loadMetadata();
   }, [authReady, session.token, loadMetadata]);
 
+  const loadPortalMe = useCallback(async () => {
+    if (!session.token) return;
+    try {
+      const me = await getMyPortal(session);
+      setPortalMe(me);
+      if (!me.canSwitchConsole) {
+        setUiMode("portal");
+      } else if (!userChoseMode) {
+        setUiMode(me.defaultMode === "portal" ? "portal" : "console");
+      }
+    } catch {
+      // Keep console usable if portal endpoint is temporarily unavailable.
+    }
+  }, [session.token, session.actor, session.groups, userChoseMode]);
+
+  useEffect(() => {
+    if (!authReady || !session.token) return;
+    void loadPortalMe();
+  }, [authReady, session.token, loadPortalMe]);
+
   const refreshInbox = useCallback(async () => {
     if (!session.token) return;
     try {
@@ -305,6 +336,76 @@ export function App() {
   const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length + pendingActionApprovals;
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
+  const handleSwitchDemoUser = useCallback(
+    (username: string) => {
+      void impersonateSession(OIDC_CLIENT_ID, username, session.token)
+        .then((s) => {
+          setAuthErr("");
+          setUserChoseMode(false);
+          setUserClearance(s.user.clearance || "INTERNAL");
+          setUserDisplayName(s.user.name || s.user.sub);
+          setUserOrgId(s.user.org_id || s.user.org || "default");
+          setUserMarkings(s.user.markings || []);
+          setSession((prev) => ({
+            ...prev,
+            actor: s.user.sub,
+            groups: s.user.groups.join(","),
+            token: s.accessToken,
+          }));
+          const clearLbl = resolveSensitivityLabel(s.user.clearance || "INTERNAL", locale);
+          toast(locale === "en-US" ? `Switched identity to ${s.user.name || s.user.sub}` : `已切换身份为 ${s.user.name || s.user.sub}`, {
+            tone: "success",
+            detail:
+              locale === "en-US"
+                ? `Clearance ${clearLbl} · Recorded in IAM audit log`
+                : `数据密级：${clearLbl} · 已写入 IAM 审计日志`,
+          });
+        })
+        .catch((e) => {
+          const msg = translateApiError(e, t);
+          setAuthErr(msg);
+          toast(locale === "en-US" ? "Identity switch failed" : "身份切换失败", { tone: "danger", detail: msg });
+        });
+    },
+    [session.token, locale, toast, t],
+  );
+
+  if (session.token && uiMode === "portal" && portalMe) {
+    return (
+      <PortalWorkspaceView
+        session={session}
+        portalMe={portalMe}
+        userDisplayName={userDisplayName}
+        userClearance={userClearance}
+        userOrgId={userOrgId}
+        unreadNotifications={unreadNotifications}
+        notifyLiveConnected={notifyLiveConnected}
+        onInboxChanged={handleInboxChanged}
+        onOpenNotification={(item) => {
+          handleOpenNotification(item);
+          if (portalMe.canSwitchConsole) {
+            setUserChoseMode(true);
+            setUiMode("console");
+          }
+        }}
+        onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
+        onSwitchToConsole={
+          portalMe.canSwitchConsole
+            ? () => {
+                setUserChoseMode(true);
+                setUiMode("console");
+              }
+            : undefined
+        }
+        onSwitchDemoUser={handleSwitchDemoUser}
+        onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
+        onRefreshPortal={() => loadPortalMe()}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
   return (
     <ConsoleShell
       activePage={activePage}
@@ -329,34 +430,11 @@ export function App() {
       }}
       onSignInSSO={() => void startPKCELogin(OIDC_CLIENT_ID, "login")}
       onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
-      onSwitchDemoUser={(username) => {
-        void impersonateSession(OIDC_CLIENT_ID, username, session.token)
-          .then((s) => {
-            setAuthErr("");
-            setUserClearance(s.user.clearance || "INTERNAL");
-            setUserDisplayName(s.user.name || s.user.sub);
-            setUserOrgId(s.user.org_id || s.user.org || "default");
-            setUserMarkings(s.user.markings || []);
-            setSession((prev) => ({
-              ...prev,
-              actor: s.user.sub,
-              groups: s.user.groups.join(","),
-              token: s.accessToken,
-            }));
-            const clearLbl = resolveSensitivityLabel(s.user.clearance || "INTERNAL", locale);
-            toast(locale === "en-US" ? `Switched identity to ${s.user.name || s.user.sub}` : `已切换身份为 ${s.user.name || s.user.sub}`, {
-              tone: "success",
-              detail:
-                locale === "en-US"
-                  ? `Clearance ${clearLbl} · Recorded in IAM audit log`
-                  : `数据密级：${clearLbl} · 已写入 IAM 审计日志`,
-            });
-          })
-          .catch((e) => {
-            const msg = translateApiError(e, t);
-            setAuthErr(msg);
-            toast(locale === "en-US" ? "Identity switch failed" : "身份切换失败", { tone: "danger", detail: msg });
-          });
+      onSwitchDemoUser={handleSwitchDemoUser}
+      canOpenPortal={Boolean(session.token && portalMe)}
+      onOpenPortal={() => {
+        setUserChoseMode(true);
+        setUiMode("portal");
       }}
       ontologies={ontologies}
       branches={branches}

@@ -21,6 +21,8 @@ tags:
   description: Read the compiled ontology.
 - name: operations
   description: Health and metrics endpoints (no authentication).
+- name: portal
+  description: Role- and group-scoped operational portal workspaces with server-side asset trimming.
 paths:
   /healthz:
     get:
@@ -4043,6 +4045,105 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/portal/me:
+    get:
+      operationId: getPortalMe
+      summary: Resolve caller-visible operational portal workspaces and security-trimmed apps, reports, and agents
+      tags: [portal]
+      responses:
+        '200':
+          description: Resolved operational portal payload with defaultMode, workspaces, and accessible assets.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/portal/workspaces:
+    get:
+      operationId: listPortalWorkspaces
+      summary: List all operational portal workspaces in the active tenant (admin only)
+      tags: [portal]
+      responses:
+        '200':
+          description: Operational portal workspace list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createPortalWorkspace
+      summary: Create a role- or group-scoped operational portal workspace
+      tags: [portal]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created portal workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Duplicate workspace slug in tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/portal/workspaces/{id}:
+    put:
+      operationId: updatePortalWorkspace
+      summary: Update an operational portal workspace definition
+      tags: [portal]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated portal workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deletePortalWorkspace
+      summary: Delete an operational portal workspace
+      tags: [portal]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted workspace confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/projects:
     get:
       operationId: listProjects

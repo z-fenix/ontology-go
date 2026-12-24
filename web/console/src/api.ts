@@ -74,6 +74,8 @@ import type {
   OrganizationUsage,
   BackfillPlan,
   BackfillJobRecord,
+  PortalMeResponse,
+  PortalWorkspace,
   ProviderDiscoveryMatch,
   ProviderFailoverHealth,
   SAMLMetadataImportResult,
@@ -5340,4 +5342,45 @@ export async function listOrganizationLifecycleReceipts(
     : `/api/v1/iam/organizations/lifecycle-receipts`;
   const res = await requestJson<{ receipts?: OrganizationLifecycleReceipt[] }>(IAM_URL, path, cfg);
   return res.receipts ?? [];
+}
+
+// ---------- Carbon Operational Portal APIs ----------
+
+export function getMyPortal(cfg: SessionConfig): Promise<PortalMeResponse> {
+  return requestJson<PortalMeResponse>(OMS_URL, `/api/v1/portal/me`, cfg);
+}
+
+export async function listPortalWorkspaces(cfg: SessionConfig): Promise<PortalWorkspace[]> {
+  const res = await requestJson<{ workspaces?: PortalWorkspace[] }>(OMS_URL, `/api/v1/portal/workspaces`, cfg);
+  return res.workspaces ?? [];
+}
+
+export function createPortalWorkspace(
+  cfg: SessionConfig,
+  payload: Partial<PortalWorkspace>,
+): Promise<PortalWorkspace> {
+  return requestJson<PortalWorkspace>(OMS_URL, `/api/v1/portal/workspaces`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updatePortalWorkspace(
+  cfg: SessionConfig,
+  id: string,
+  payload: Partial<PortalWorkspace>,
+): Promise<PortalWorkspace> {
+  return requestJson<PortalWorkspace>(OMS_URL, `/api/v1/portal/workspaces/${enc(id)}`, cfg, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function deletePortalWorkspace(
+  cfg: SessionConfig,
+  id: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/portal/workspaces/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
 }

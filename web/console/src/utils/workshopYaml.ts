@@ -74,6 +74,12 @@ function serializeWidget(lines: string[], indent: string, w: WorkshopWidgetSpec)
   if (w.objectView) lines.push(`${sub}objectView: ${yamlStr(w.objectView)}`);
   if (w.inputVariable) lines.push(`${sub}inputVariable: ${yamlStr(w.inputVariable)}`);
   if (w.outputVariable) lines.push(`${sub}outputVariable: ${yamlStr(w.outputVariable)}`);
+  if (w.markdownTemplate) lines.push(`${sub}markdownTemplate: ${yamlStr(w.markdownTemplate)}`);
+  if (w.diffMode) lines.push(`${sub}diffMode: ${yamlStr(w.diffMode)}`);
+  if (w.compareVariable) lines.push(`${sub}compareVariable: ${yamlStr(w.compareVariable)}`);
+  if (w.diffProperties && w.diffProperties.length > 0) {
+    lines.push(`${sub}diffProperties: [${w.diffProperties.map(yamlStr).join(", ")}]`);
+  }
   if (w.columns && w.columns.length > 0) {
     lines.push(`${sub}columns: [${w.columns.map(yamlStr).join(", ")}]`);
   }

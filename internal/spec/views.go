@@ -179,7 +179,7 @@ type WorkshopButtonSpec struct {
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                     `yaml:"id" json:"id"`
-	Kind                   string                     `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | object_list | object_view | map | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | custom
+	Kind                   string                     `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | object_list | object_view | map | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
 	Title                  string                     `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n                   I18nMap                    `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan                int                        `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -188,6 +188,10 @@ type WorkshopWidget struct {
 	ObjectView             string                     `yaml:"objectView,omitempty" json:"objectView,omitempty"`
 	InputVariable          string                     `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
 	OutputVariable         string                     `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
+	MarkdownTemplate       string                     `yaml:"markdownTemplate,omitempty" json:"markdownTemplate,omitempty"`
+	DiffMode               string                     `yaml:"diffMode,omitempty" json:"diffMode,omitempty"` // objects | scenario
+	CompareVariable        string                     `yaml:"compareVariable,omitempty" json:"compareVariable,omitempty"`
+	DiffProperties         []string                   `yaml:"diffProperties,omitempty" json:"diffProperties,omitempty"`
 	Columns                []string                   `yaml:"columns,omitempty" json:"columns,omitempty"`
 	EditableColumns        []string                   `yaml:"editableColumns,omitempty" json:"editableColumns,omitempty"`
 	MultiSelect            bool                       `yaml:"multiSelect,omitempty" json:"multiSelect,omitempty"`

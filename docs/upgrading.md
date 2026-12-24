@@ -215,3 +215,9 @@ CI 用 `a154a31` 的程序和数据按这个顺序升级，并核对对象、权
      - 确认无误后执行 `recovery rotate-keys --scope all` 在事务内完成幂等重加密，并在 `iam.audit_log` / `oms.secret_audit` 自动记录 `crypto.rotate_kek` / `ROTATE_KEK` 哈希链审计。
   4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。
 
+**一线运营门户（Carbon 工作空间）与 Workshop 富文本/对比控件**
+
+- （新）迁移 `000073` 在 `oms` Schema 下新增受 PostgreSQL 19 严格租户 RLS（`onto_tenant_rls`）保护的 `oms.portal_workspace` 表，用于持久化按用户组/角色分发的一线运营门户工作空间配置。升级无需数据迁移；未配置自定义工作空间时，现有管理员与普通用户均可继续自由切换「运营门户 / 治理控制台」。
+- （新）`WorkshopApp` 新增零 `eval` 声明式插值控件 `markdown_card`（规则 `VW012` 校验变量路径与防脚本注入）与 `object_diff`（支持双对象并排对比与生产主干 vs CoW Scenario 差异对比，并保持 `__redacted` 字段脱敏保护）。
+
+

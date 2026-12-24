@@ -46,6 +46,7 @@ import {
 } from "../api";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
+import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
@@ -2083,6 +2084,34 @@ export function WorkshopAppRenderer({
                   refreshAll();
                   void executeEvents(w.events?.onActionSuccess, {});
                 }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "markdown_card") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopMarkdownCardWidget
+                widget={w}
+                title={title}
+                variables={variables}
+                objectSets={objectSets}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "object_diff") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopObjectDiffWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                variables={variables}
+                refreshTick={refreshTick}
               />
             </div>
           );

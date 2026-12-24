@@ -24,6 +24,7 @@ import {
   Input,
   Select,
   Switch,
+  Textarea,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import type {
@@ -61,6 +62,8 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "action_panel", zh: "受控动作面板 (action_panel)", en: "Action Panel (action_panel)" },
   { value: "scenario_bar", zh: "沙箱切换条 (scenario_bar)", en: "Scenario Bar (scenario_bar)" },
   { value: "map", zh: "空间态势地图 (map)", en: "Geo Map (map)" },
+  { value: "markdown_card", zh: "动态简报卡片 (markdown_card)", en: "Dynamic Markdown Card (markdown_card)" },
+  { value: "object_diff", zh: "对象属性对比 (object_diff)", en: "Object Property Diff (object_diff)" },
 ];
 
 function parseCsvList(raw: string): string[] | undefined {
@@ -222,11 +225,18 @@ export function VisualWorkshopBuilder({
           : 6,
       objectType: kind === "semantic_search" ? firstOT : undefined,
       inputVariable:
-        kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview"
+        kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview" || kind === "object_diff"
           ? firstSelVar || firstSetVar
-          : kind === "button_group"
+          : kind === "button_group" || kind === "markdown_card"
             ? undefined
             : firstSetVar,
+      markdownTemplate:
+        kind === "markdown_card"
+          ? isEn
+            ? `### Operations Summary\n- Active count: **{{${firstSetVar || "items"}.count}}**`
+            : `### 运营态势摘要\n- 当前记录数：**{{${firstSetVar || "items"}.count}}**`
+          : undefined,
+      diffMode: kind === "object_diff" ? "scenario" : undefined,
       outputVariable:
         kind === "object_table" ||
         kind === "kanban_board" ||
@@ -1114,6 +1124,69 @@ export function VisualWorkshopBuilder({
                           </div>
                         </div>
                       )}
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "markdown_card" && (
+                  <div>
+                    <FieldLabel>{t("workshopWidgets.builderMarkdownTemplate")}</FieldLabel>
+                    <Textarea
+                      rows={4}
+                      value={activeWidget.markdownTemplate || ""}
+                      disabled={readOnly}
+                      onChange={(e) => updateWidget(safeIdx, { markdownTemplate: e.target.value })}
+                    />
+                  </div>
+                )}
+
+                {activeWidget.kind === "object_diff" && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div>
+                      <FieldLabel>{t("workshopWidgets.builderDiffMode")}</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.diffMode || "scenario"}
+                        disabled={readOnly}
+                        onChange={(e) =>
+                          updateWidget(safeIdx, {
+                            diffMode: e.target.value as "objects" | "scenario",
+                            ...(e.target.value === "scenario" ? { compareVariable: undefined } : {}),
+                          })
+                        }
+                      >
+                        <option value="scenario">{t("workshopWidgets.diffModeScenario")}</option>
+                        <option value="objects">{t("workshopWidgets.diffModeObjects")}</option>
+                      </Select>
+                    </div>
+                    {activeWidget.diffMode === "objects" && (
+                      <div>
+                        <FieldLabel>{t("workshopWidgets.builderCompareVariable")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.compareVariable || ""}
+                          disabled={readOnly}
+                          onChange={(e) => updateWidget(safeIdx, { compareVariable: e.target.value || undefined })}
+                        >
+                          <option value="">--</option>
+                          {variables
+                            .filter((v) => v.kind === "selectedObject")
+                            .map((v) => (
+                              <option key={v.name} value={v.name}>
+                                {v.name}
+                              </option>
+                            ))}
+                        </Select>
+                      </div>
+                    )}
+                    <div className={activeWidget.diffMode === "objects" ? "" : "md:col-span-2"}>
+                      <FieldLabel>{t("workshopWidgets.builderDiffProperties")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={(activeWidget.diffProperties ?? []).join(", ")}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { diffProperties: parseCsvList(e.target.value) })}
+                      />
                     </div>
                   </div>
                 )}

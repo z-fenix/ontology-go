@@ -130,6 +130,15 @@ workshopApps:
             colSpan: 3
             inputVariable: p95ShipmentDelay
             metric: { unit: h, tone: ai }
+          - id: opsBriefMarkdown
+            kind: markdown_card
+            title: 运营值守简报（声明式插值）
+            i18n: { zh-CN: { displayName: 运营值守简报（声明式插值） }, en-US: { displayName: Shift Operations Brief (Interpolated) } }
+            colSpan: 12
+            markdownTemplate: |
+              ### 控制塔实时态势摘要
+              - 当前命中预警数量：**{{alertSet.count}}** · 活跃供应订单：**{{ordersSet.count}}** · P95 运单延误：**{{p95ShipmentDelay}} h**
+              - 当前选中预警：**{{selectedAlert.title}}**（区域：`{{selectedAlert.region}}` · 严重级别：`{{selectedAlert.severity}}` · 状态：`{{selectedAlert.status}}`）
           - id: alertSeverityRegionPivot
             kind: pivot_table
             title: 区域 × 严重级别预警透视表
@@ -384,3 +393,11 @@ workshopApps:
             colSpan: 4
             inputVariable: selectedOrder
             objectView: supplyOrder360
+          - id: scenarioOrderDiff
+            kind: object_diff
+            title: 生产主干 vs 当前沙箱属性差异对比
+            i18n: { zh-CN: { displayName: 生产主干 vs 当前沙箱属性差异对比 }, en-US: { displayName: Production Main vs Scenario Diff } }
+            colSpan: 12
+            inputVariable: selectedOrder
+            diffMode: scenario
+            diffProperties: [orderNumber, customerName, requestedDate, priority, status, shortageRiskScore]

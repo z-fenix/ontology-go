@@ -122,6 +122,8 @@ export interface ConsoleShellProps {
   loading: boolean;
   onReload: () => void;
   onQuickSelectObjectType?: (otApiName: string) => void;
+  canOpenPortal?: boolean;
+  onOpenPortal?: () => void;
   children: ReactNode;
 }
 
@@ -151,6 +153,8 @@ export function ConsoleShell({
   loading,
   onReload,
   onQuickSelectObjectType,
+  canOpenPortal,
+  onOpenPortal,
   children,
 }: ConsoleShellProps) {
   const { t } = useTranslation();
@@ -626,6 +630,24 @@ export function ConsoleShell({
                 {activeScenario ? `${t("common.scenarioTag")}: ${activeScenario.name}` : t("nav.branchMain")}
               </span>
             </button>
+
+            {canOpenPortal && onOpenPortal && (
+              <button
+                type="button"
+                data-testid="switch-to-portal-btn"
+                onClick={onOpenPortal}
+                title={t("portal.switchToPortalTitle")}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border text-[12px] font-semibold cursor-pointer transition-colors shrink-0 whitespace-nowrap"
+                style={{
+                  background: "var(--accent-soft)",
+                  borderColor: "var(--accent-border)",
+                  color: "var(--accent-text)",
+                }}
+              >
+                <LayoutGrid size={13} />
+                <span>{t("portal.switchToPortal")}</span>
+              </button>
+            )}
 
             {/* Top-Bar Notification Bell + Live Dropdown */}
             <div className="relative shrink-0" ref={bellRef}>

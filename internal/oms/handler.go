@@ -39,8 +39,10 @@ type Handler struct {
 	pipelines        *pipeline.Executor
 	materializations *pipeline.MaterializationExecutor
 	orchestrator     *pipeline.Orchestrator
-	compass          *CompassStore
-	readAudit        audit.ReadAuditStore
+	compass            *CompassStore
+	portal             PortalStore
+	portalOntologiesFn func(ctx context.Context) ([]*spec.CompiledOntology, error)
+	readAudit          audit.ReadAuditStore
 	runnerToken      string
 	fnhost           *fnhost.Service
 	serviceToken     string
@@ -213,6 +215,14 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/{projectId}/resources", h.listProjectResources)
 		r.Post("/{projectId}/resources", h.requireOwner(h.mountProjectResource))
 		r.Delete("/{projectId}/resources/{resourceRowId}", h.requireOwner(h.unmountProjectResource))
+	})
+	r.Route("/api/v1/portal", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/me", h.getPortalMe)
+		r.Get("/workspaces", h.requireOwner(h.listPortalWorkspaces))
+		r.Post("/workspaces", h.requireOwner(h.createPortalWorkspace))
+		r.Put("/workspaces/{id}", h.requireOwner(h.updatePortalWorkspace))
+		r.Delete("/workspaces/{id}", h.requireOwner(h.deletePortalWorkspace))
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
