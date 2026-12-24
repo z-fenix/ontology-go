@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import {
   validateBranchFiles,
   type SessionConfig,
 } from "../api";
+import { BranchModelingCopilotModal } from "../components/BranchModelingCopilotModal";
 import { BranchProtectionPanel } from "../components/BranchProtectionPanel";
 import { ConflictResolverModal } from "../components/ConflictResolverModal";
 import { ProposalWorkbench } from "../components/ProposalWorkbench";
@@ -134,6 +136,7 @@ export function ModelStudioView({
 
   const [studioTab, setStudioTab] = useState<"workspace" | "proposals" | "protection">("workspace");
   const [proposalCreateSignal, setProposalCreateSignal] = useState(0);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [auditEntries, setAuditEntries] = useState<StudioAuditEntry[]>([]);
@@ -576,6 +579,16 @@ export function ModelStudioView({
                   : t("governance.activateGlobalBranch")}
               </Button>
             )}
+            <Button
+              size="xs"
+              icon={<Sparkles size={12} />}
+              data-testid="studio-open-copilot-btn"
+              disabled={!selectedBranch || selectedBranch === "main" || isReadOnly}
+              title={t("modelingCopilot.branchOnlyHint")}
+              onClick={() => setCopilotOpen(true)}
+            >
+              {t("modelingCopilot.toolbarBtn")}
+            </Button>
             <Button
               size="xs"
               variant="primary"
@@ -1306,6 +1319,23 @@ export function ModelStudioView({
           {patchModal?.text || t("governance.patchEmpty")}
         </pre>
       </Modal>
+
+      {/* Draft-Branch-Only YAML Modeling Copilot Modal */}
+      {selectedBranch && selectedBranch !== "main" && (
+        <BranchModelingCopilotModal
+          open={copilotOpen}
+          onClose={() => setCopilotOpen(false)}
+          session={session}
+          branch={selectedBranch}
+          onApplyToEditor={(proposedFiles, changedFiles) => {
+            setFiles(proposedFiles);
+            if (changedFiles.length > 0) {
+              setSelectedPath(changedFiles[0]);
+            }
+            toast(t("modelingCopilot.appliedToast"), { tone: "success" });
+          }}
+        />
+      )}
 
       {/* 3-Pane Conflict Resolver Modal */}
       {conflictModal && (

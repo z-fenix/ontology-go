@@ -6140,3 +6140,60 @@ export function propagateGraph(
     { method: "POST", body },
   );
 }
+
+// ---------- AIP Execution Trace Waterfall Debugger & Branch-Only YAML Modeling Copilot ----------
+
+export async function listOntologyTraces(
+  cfg: SessionConfig,
+  opts: { kind?: string; sessionId?: string; status?: string; limit?: number } = {},
+): Promise<import("./types").ExecutionTrace[]> {
+  const qs = new URLSearchParams();
+  if (opts.kind) qs.set("kind", opts.kind);
+  if (opts.sessionId) qs.set("sessionId", opts.sessionId);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ traces?: import("./types").ExecutionTrace[] }>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces${q}`,
+    cfg,
+  );
+  return res.traces ?? [];
+}
+
+export function getOntologyTrace(
+  cfg: SessionConfig,
+  traceId: string,
+): Promise<import("./types").TraceDetail> {
+  return requestJson<import("./types").TraceDetail>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}`,
+    cfg,
+  );
+}
+
+export function replayOntologyTrace(
+  cfg: SessionConfig,
+  traceId: string,
+  body: import("./types").TraceReplayRequest,
+): Promise<import("./types").TraceReplayResult> {
+  return requestJson<import("./types").TraceReplayResult>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}/replay`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function proposeBranchCopilot(
+  cfg: SessionConfig,
+  branch: string,
+  body: import("./types").BranchCopilotRequest,
+): Promise<import("./types").BranchCopilotResponse> {
+  return requestJson<import("./types").BranchCopilotResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/copilot/propose`,
+    cfg,
+    { method: "POST", body },
+  );
+}

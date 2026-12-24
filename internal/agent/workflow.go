@@ -1466,7 +1466,7 @@ func (rt *Runtime) execWorkflowNode(
 			}
 		}
 		if run.ProviderMode == ProviderModeReplay {
-			return map[string]any{
+			replayOut := map[string]any{
 				"providerMode": ProviderModeReplay,
 				"agentType":    node.Config.AgentType,
 				"model":        "workflow-replay-v1",
@@ -1474,7 +1474,27 @@ func (rt *Runtime) execWorkflowNode(
 				"summary":      fmt.Sprintf("[Replay Agent Step · %s] Evaluated: %s", node.Label, truncateString(prompt, 160)),
 				"riskLevel":    inferReplayRisk(ctxVars),
 				"recommended":  true,
-			}, nil
+			}
+			rt.recordExecutionTrace(ctx, ExecutionTrace{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        def.Ontology,
+				Kind:            TraceKindWorkflowStep,
+				SessionID:       run.ID,
+				AgentType:       node.Config.AgentType,
+				FunctionName:    node.ID,
+				ProviderMode:    ProviderModeReplay,
+				Model:           "workflow-replay-v1",
+				ActorID:         caller.ID,
+				Markings:        caller.Markings,
+				InputJSON:       map[string]any{"workflowId": def.ID, "nodeId": node.ID, "prompt": prompt},
+				OutputJSON:      replayOut,
+				Status:          "SUCCEEDED",
+				TotalDurationMS: 1,
+			}, []ExecutionSpan{
+				{SpanKind: SpanKindPromptRender, Name: node.ID + "_prompt_render", InputJSON: map[string]any{"prompt": prompt}, DurationMS: 1, Status: "SUCCEEDED"},
+				{SpanKind: SpanKindLLMCall, Name: "replay/workflow-replay-v1", OutputJSON: replayOut, DurationMS: 1, Status: "SUCCEEDED"},
+			})
+			return replayOut, nil
 		}
 		// Live LLM provider execution (strict error if unconfigured — never silently fall back to Planner!).
 		if rt.Providers == nil || (rt.Providers.OpenAI == nil && rt.Providers.Anthropic == nil) {
@@ -1514,14 +1534,42 @@ func (rt *Runtime) execWorkflowNode(
 				textParts = append(textParts, blk.Text)
 			}
 		}
-		return map[string]any{
+		stepOut := map[string]any{
 			"providerMode": ProviderModeLive,
 			"provider":     resp.Provider,
 			"model":        resp.Model,
 			"summary":      strings.Join(textParts, "\n"),
 			"inputTokens":  resp.Usage.InputTokens,
 			"outputTokens": resp.Usage.OutputTokens,
-		}, nil
+		}
+		durMS := max64(1, time.Since(llmStart).Milliseconds())
+		rt.recordExecutionTrace(ctx, ExecutionTrace{
+			OrgID:           tenant.OrgFrom(ctx),
+			Ontology:        def.Ontology,
+			Kind:            TraceKindWorkflowStep,
+			SessionID:       run.ID,
+			AgentType:       node.Config.AgentType,
+			FunctionName:    node.ID,
+			ProviderMode:    ProviderModeLive,
+			Model:           firstNonEmptyStr(resp.Model, model),
+			ActorID:         caller.ID,
+			Markings:        caller.Markings,
+			InputJSON:       map[string]any{"workflowId": def.ID, "nodeId": node.ID, "prompt": prompt},
+			OutputJSON:      stepOut,
+			Status:          "SUCCEEDED",
+			TotalDurationMS: durMS,
+			InputTokens:     resp.Usage.InputTokens,
+			OutputTokens:    resp.Usage.OutputTokens,
+			CostCNY:         resp.Usage.CostCNY,
+		}, []ExecutionSpan{
+			{SpanKind: SpanKindPromptRender, Name: node.ID + "_prompt_render", InputJSON: map[string]any{"prompt": prompt}, DurationMS: 1, Status: "SUCCEEDED"},
+			{
+				SpanKind: SpanKindLLMCall, Name: prov.Name() + "/" + firstNonEmptyStr(resp.Model, model),
+				OutputJSON: stepOut, DurationMS: durMS, InputTokens: resp.Usage.InputTokens,
+				OutputTokens: resp.Usage.OutputTokens, CostCNY: resp.Usage.CostCNY, Status: "SUCCEEDED",
+			},
+		})
+		return stepOut, nil
 
 	case WFNodeLogicFn:
 		fnName := strings.TrimSpace(node.Config.LogicFunction)

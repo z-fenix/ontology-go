@@ -470,6 +470,51 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/copilot/generate:
+    post:
+      summary: Synthesize candidate ontology YAML patches for a draft branch (live fails closed 503 without LLM key; replay explicit opt-in)
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/ontologies/{ont}/traces:
+    get:
+      summary: List PII-redacted AIP execution traces (AGENT_TURN, AIP_LOGIC, WORKFLOW_STEP) trimmed by caller identity and CBAC markings
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string, enum: [AGENT_TURN, AIP_LOGIC, WORKFLOW_STEP] } }
+        - { name: sessionId, in: query, schema: { type: string } }
+        - { name: agentType, in: query, schema: { type: string } }
+        - { name: functionName, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/ontologies/{ont}/traces/{traceId}:
+    get:
+      summary: Inspect one AIP execution trace with ordered waterfall spans (PROMPT_RENDER, LLM_CALL, RAG_RETRIEVE, TOOL_CALL, SUBAGENT_DELEGATE, GUARDRAIL)
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: traceId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/ontologies/{ont}/traces/{traceId}/replay:
+    post:
+      summary: Replay an execution trace in read-only sandbox mode with a candidate promptVersionId or model and return span-level diff and cost/token deltas
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: traceId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /api/v1/agent/quotas:
     get:

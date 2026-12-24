@@ -60,6 +60,7 @@ type Runtime struct {
 	Security       SecurityEventStore
 	OnlineEvals    OnlineEvalStore
 	Feedback       FeedbackStore
+	Traces         TraceStore
 	Compass        *compassguard.Guard
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
@@ -110,6 +111,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var security SecurityEventStore
 	var onlineEvals OnlineEvalStore
 	var feedback FeedbackStore
+	var traces TraceStore
 	var compass *compassguard.Guard
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
@@ -119,6 +121,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		security = NewPGSecurityEventStore(pg.Pool)
 		onlineEvals = NewPGOnlineEvalStore(pg.Pool)
 		feedback = NewPGFeedbackStore(pg.Pool)
+		traces = NewPGTraceStore(pg.Pool)
 		compass = compassguard.New(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
@@ -128,6 +131,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		security = NewMemorySecurityEventStore()
 		onlineEvals = NewMemoryOnlineEvalStore()
 		feedback = NewMemoryFeedbackStore()
+		traces = NewMemoryTraceStore()
 	}
 	return &Runtime{
 		Store:          store,
@@ -138,6 +142,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Security:       security,
 		OnlineEvals:    onlineEvals,
 		Feedback:       feedback,
+		Traces:         traces,
 		Compass:        compass,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
@@ -609,6 +614,50 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	turnNum := len(turns)
 	lastToolSig := ""
 	repeatCount := 0
+	traceStart := time.Now()
+	var traceSpans []ExecutionSpan
+	var traceInTok, traceOutTok int64
+	var traceCost float64
+	traceModel := sess.ModelName
+	tracePromptVer := ""
+	if agentSpec != nil {
+		tracePromptVer = agentSpec.PromptVersionRef
+	}
+	var traceUserPrompt string
+	if initialMsgs, merr := rt.Store.ListMessages(ctx, sess.SessionID); merr == nil {
+		for i := len(initialMsgs) - 1; i >= 0; i-- {
+			if initialMsgs[i].Role == "user" && len(initialMsgs[i].Content) > 0 {
+				traceUserPrompt = initialMsgs[i].Content[0].Text
+				break
+			}
+		}
+	}
+	flushAgentTrace := func(status, answer, errMsg string) {
+		mode := ProviderModeLive
+		if strings.EqualFold(sess.ProviderName, "planner") || strings.EqualFold(sess.ProviderName, "replay") {
+			mode = ProviderModeReplay
+		}
+		rt.recordExecutionTrace(ctx, ExecutionTrace{
+			OrgID:           tenant.OrgFrom(ctx),
+			Ontology:        sess.Ontology,
+			Kind:            TraceKindAgentTurn,
+			SessionID:       sess.SessionID,
+			AgentType:       sess.AgentType,
+			PromptVersion:   tracePromptVer,
+			ProviderMode:    mode,
+			Model:           traceModel,
+			ActorID:         caller.ID,
+			Markings:        sess.Markings,
+			InputJSON:       map[string]any{"prompt": traceUserPrompt, "permissionMode": sess.PermissionMode, "taskId": sess.TaskID},
+			OutputJSON:      map[string]any{"answer": answer, "status": status},
+			Status:          status,
+			ErrorMessage:    errMsg,
+			TotalDurationMS: max64(1, time.Since(traceStart).Milliseconds()),
+			InputTokens:     traceInTok,
+			OutputTokens:    traceOutTok,
+			CostCNY:         traceCost,
+		}, traceSpans)
+	}
 
 	for step := 0; step < maxTurns; step++ {
 		if ctx.Err() != nil {
@@ -692,7 +741,16 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		})
 
 		untrustedNonce := NewUntrustedNonce()
+		promptRenderStart := time.Now()
 		sysBlocks := BuildSystemBlocksWithGuardrails(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot, agentSpec, untrustedNonce)
+		traceSpans = append(traceSpans, ExecutionSpan{
+			SpanKind:   SpanKindPromptRender,
+			Name:       fmt.Sprintf("turn_%d_prompt_render", turn.TurnNumber),
+			InputJSON:  map[string]any{"agentType": sess.AgentType, "messageCount": len(msgs), "toolCount": len(tools), "skillCount": len(skills)},
+			OutputJSON: map[string]any{"systemBlockCount": len(sysBlocks), "promptVersionRef": tracePromptVer},
+			DurationMS: max64(1, time.Since(promptRenderStart).Milliseconds()),
+			Status:     "SUCCEEDED",
+		})
 		llmMaxTokens := int64(4096)
 		var agentFallbacks []spec.AgentModelFallback
 		var llmTemp *float64
@@ -808,6 +866,15 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		}
 		metrics.ObserveAgentLLM(turn.Provider, llmMode, err, time.Since(llmStart))
 		if err != nil {
+			traceSpans = append(traceSpans, ExecutionSpan{
+				SpanKind:     SpanKindLLMCall,
+				Name:         fmt.Sprintf("%s/%s", turn.Provider, turn.Model),
+				InputJSON:    map[string]any{"turnNumber": turn.TurnNumber, "messageCount": len(provReq.Messages)},
+				DurationMS:   max64(1, time.Since(llmStart).Milliseconds()),
+				Status:       "FAILED",
+				ErrorMessage: err.Error(),
+			})
+			flushAgentTrace("FAILED", "", err.Error())
 			now := time.Now().UTC()
 			turn.Status = "FAILED"
 			turn.ErrorMessage = err.Error()
@@ -818,6 +885,22 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			rt.emit(ctx, sess.SessionID, "session.error", map[string]any{"turnId": turn.TurnID, "error": err.Error()})
 			return err
 		}
+		traceModel = turn.Model
+		traceInTok += resp.Usage.InputTokens
+		traceOutTok += resp.Usage.OutputTokens
+		traceCost += resp.Usage.CostCNY
+		traceSpans = append(traceSpans, ExecutionSpan{
+			SpanKind:     SpanKindLLMCall,
+			Name:         fmt.Sprintf("%s/%s", turn.Provider, turn.Model),
+			InputJSON:    map[string]any{"turnNumber": turn.TurnNumber, "model": turn.Model},
+			OutputJSON:   map[string]any{"text": lastAssistantText([]Message{{Content: resp.Blocks}}), "blockCount": len(resp.Blocks)},
+			MetadataJSON: map[string]any{"provider": turn.Provider, "failoverFrom": resp.FailoverFrom},
+			DurationMS:   max64(1, time.Since(llmStart).Milliseconds()),
+			InputTokens:  resp.Usage.InputTokens,
+			OutputTokens: resp.Usage.OutputTokens,
+			CostCNY:      resp.Usage.CostCNY,
+			Status:       "SUCCEEDED",
+		})
 
 		// Record token/cost usage & append assistant message.
 		turn.InputTokens = resp.Usage.InputTokens
@@ -853,6 +936,13 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		}
 		insp := InspectModelOutput(guardCfg, sess.CanaryToken, customSysPrompt, resp.Blocks)
 		if insp.CanaryLeaked {
+			traceSpans = append(traceSpans, ExecutionSpan{
+				SpanKind:   SpanKindGuardrail,
+				Name:       "canary_exfiltration_guard",
+				OutputJSON: map[string]any{"blockedToolCalls": insp.BlockedToolCalls},
+				DurationMS: 1,
+				Status:     "BLOCKED",
+			})
 			resp.Blocks = insp.SanitizedBlocks
 			rt.recordSecurityEvent(ctx, SecurityEvent{
 				OrgID:           tenant.OrgFrom(ctx),
@@ -905,6 +995,8 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 
 		// If no tool calls, turn is complete!
 		if len(toolCalls) == 0 {
+			finalAns := lastAssistantText([]Message{*asstMsg})
+			flushAgentTrace("SUCCEEDED", finalAns, "")
 			now := time.Now().UTC()
 			turn.Status = "COMPLETED"
 			turn.FinishedAt = &now
@@ -1017,6 +1109,25 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 					turn.Markings = authz.UnionMarkings(turn.Markings, ms)
 					sess.Markings = authz.UnionMarkings(sess.Markings, ms)
 				}
+				spanKind := SpanKindToolCall
+				lowerName := strings.ToLower(tc.ToolName)
+				if strings.Contains(lowerName, "delegate") || strings.Contains(lowerName, "subagent") {
+					spanKind = SpanKindSubagentDelegate
+				} else if strings.Contains(lowerName, "media") || strings.Contains(lowerName, "rag") || strings.Contains(lowerName, "knowledge") || strings.Contains(lowerName, "memory_search") {
+					spanKind = SpanKindRAGRetrieve
+				}
+				spStatus := "SUCCEEDED"
+				if res.IsError {
+					spStatus = "FAILED"
+				}
+				traceSpans = append(traceSpans, ExecutionSpan{
+					SpanKind:   spanKind,
+					Name:       tc.ToolName,
+					InputJSON:  tc.ToolInput,
+					OutputJSON: map[string]any{"result": truncateString(res.ToolOutput, 1000), "isError": res.IsError},
+					DurationMS: 1,
+					Status:     spStatus,
+				})
 				resultBlocks = append(resultBlocks, res)
 			}
 		}

@@ -1121,6 +1121,38 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/branches/{branch}/copilot/propose:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: proposeBranchCopilot
+      summary: Propose compiler-validated YAML changes on a draft branch (rejects main with 403, self-repairs up to 2 rounds, never auto-saves)
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Candidate YAML files, unified diff, compiler diagnostics, changeset, and Blast Radius.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: Live LLM provider is not configured (LLM_PROVIDER_NOT_CONFIGURED).
   /api/v1/ontologies/{ont}/branches/{branch}/export:
     parameters:
     - name: ont

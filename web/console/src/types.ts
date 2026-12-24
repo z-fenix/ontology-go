@@ -5097,3 +5097,136 @@ export interface ReportSubscriptionRunResult {
   groupNoticesQueued: number;
   snapshots?: LiveReportSnapshot[];
 }
+
+export type ExecutionTraceKind = "AGENT_TURN" | "AIP_LOGIC" | "WORKFLOW_STEP";
+export type ExecutionSpanKind =
+  | "PROMPT_RENDER"
+  | "LLM_CALL"
+  | "RAG_RETRIEVE"
+  | "TOOL_CALL"
+  | "SUBAGENT_DELEGATE"
+  | "GUARDRAIL";
+
+export interface ExecutionTrace {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  kind: ExecutionTraceKind | string;
+  sessionId?: string;
+  agentType?: string;
+  functionName?: string;
+  promptVersion?: string;
+  providerMode: "live" | "replay" | string;
+  model?: string;
+  actorId: string;
+  markings?: string[];
+  inputJson?: Record<string, unknown>;
+  outputJson?: Record<string, unknown>;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | "ABORTED" | string;
+  errorMessage?: string;
+  totalDurationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  createdAt: string;
+}
+
+export interface ExecutionSpan {
+  id: string;
+  orgId?: string;
+  traceId: string;
+  parentSpanId?: string;
+  seq: number;
+  spanKind: ExecutionSpanKind | string;
+  name: string;
+  inputJson?: Record<string, unknown>;
+  outputJson?: Record<string, unknown>;
+  metadataJson?: Record<string, unknown>;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | "BLOCKED" | string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface TraceDetail {
+  trace: ExecutionTrace;
+  spans: ExecutionSpan[];
+}
+
+export interface TraceReplayRequest {
+  promptVersionId?: string;
+  model?: string;
+  provider?: string;
+  providerMode?: "live" | "replay";
+}
+
+export interface SpanReplayDiff {
+  seq: number;
+  spanKind: string;
+  name: string;
+  baselineOutput: string;
+  candidateOutput: string;
+  unifiedDiff: string;
+  baselineTokens: number;
+  candidateTokens: number;
+  tokenDelta: number;
+  baselineDurationMs: number;
+  candidateDurationMs: number;
+  durationDeltaMs: number;
+  baselineCostCny: number;
+  candidateCostCny: number;
+  costDeltaCny: number;
+  changed: boolean;
+}
+
+export interface TraceReplayResult {
+  traceId: string;
+  ontology: string;
+  kind: string;
+  providerMode: string;
+  baselineModel: string;
+  candidateModel: string;
+  baselinePromptVersion?: string;
+  candidatePromptVersion?: string;
+  readOnlySandbox: boolean;
+  baselineOutput: string;
+  candidateOutput: string;
+  outputUnifiedDiff: string;
+  baselineTokens: number;
+  candidateTokens: number;
+  totalTokenDelta: number;
+  baselineDurationMs: number;
+  candidateDurationMs: number;
+  totalDurationDeltaMs: number;
+  baselineCostCny: number;
+  candidateCostCny: number;
+  totalCostDeltaCny: number;
+  spanDiffs: SpanReplayDiff[];
+}
+
+export interface BranchCopilotRequest {
+  prompt: string;
+  providerMode?: "live" | "replay";
+  provider?: string;
+  model?: string;
+}
+
+export interface BranchCopilotResponse {
+  ontology: string;
+  branch: string;
+  providerMode: string;
+  provider?: string;
+  model?: string;
+  valid: boolean;
+  attempts: number;
+  summary: string;
+  changedFiles: string[];
+  proposedFiles: SourceFile[];
+  unifiedDiff: string;
+  diagnostics?: SpecDiagnostic[];
+  changeset?: { changes?: SpecChange[] | null };
+  blastRadius?: ImpactReport;
+}
