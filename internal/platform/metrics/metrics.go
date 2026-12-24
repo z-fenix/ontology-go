@@ -394,6 +394,18 @@ var (
 		Help: "Parquet bytes archived and SHA-256 verified in S3 cold storage, by organization and audit table.",
 	}, []string{"org", "table"})
 
+	// AuditSIEMDeliveries counts real-time audit SIEM delivery outcomes by organization, sink kind, and outcome (ok|failed).
+	AuditSIEMDeliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_audit_siem_deliveries_total",
+		Help: "Real-time audit SIEM batch delivery outcomes, by organization, kind (SYSLOG_TLS|WEBHOOK), and outcome (ok|failed).",
+	}, []string{"org", "kind", "outcome"})
+
+	// AuditSIEMLagSeconds reports the age in seconds of the oldest pending or last-streamed event per SIEM sink.
+	AuditSIEMLagSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_audit_siem_lag_seconds",
+		Help: "Real-time audit SIEM delivery lag in seconds, by organization and sink ID.",
+	}, []string{"org", "sink_id"})
+
 	// TenantRateLimited counts API requests rejected with 429 TENANT_RATE_LIMITED by organization.
 	TenantRateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "onto_tenant_rate_limited_total",
@@ -435,6 +447,7 @@ func init() {
 		AgentSecurityEvents, AgentModelFailovers, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 		NotifyDeliveries, NotifyDeadLetters,
 		AuditArchiveRuns, AuditArchiveRows, AuditArchiveBytes,
+		AuditSIEMDeliveries, AuditSIEMLagSeconds,
 		TenantRateLimited, TenantQuotaExceeded, TenantSuspendedBlocked,
 	)
 }
@@ -876,4 +889,23 @@ func ObserveAuditArchive(org, table, outcome string, rows, byteSize int64) {
 	if byteSize > 0 && outcome == "archived" {
 		AuditArchiveBytes.WithLabelValues(org, table).Add(float64(byteSize))
 	}
+}
+
+// ObserveAuditSIEMDelivery records one real-time audit SIEM delivery outcome (ok|failed).
+func ObserveAuditSIEMDelivery(org, kind, outcome string) {
+	if org == "" {
+		org = "default"
+	}
+	AuditSIEMDeliveries.WithLabelValues(org, kind, outcome).Inc()
+}
+
+// SetAuditSIEMLag sets the delivery lag gauge in seconds for one SIEM sink.
+func SetAuditSIEMLag(org, sinkID string, lagSeconds float64) {
+	if org == "" {
+		org = "default"
+	}
+	if lagSeconds < 0 {
+		lagSeconds = 0
+	}
+	AuditSIEMLagSeconds.WithLabelValues(org, sinkID).Set(lagSeconds)
 }

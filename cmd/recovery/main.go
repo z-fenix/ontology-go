@@ -25,7 +25,7 @@ import (
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
-	ontocrypto "github.com/acme/ontology/internal/crypto"
+	"github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/recovery"
@@ -72,6 +72,14 @@ func run(args []string) error {
 		return err
 	}
 	defer pool.Close()
+	kmsWrapper, err := crypto.NewKMSFromEnv()
+	if err != nil {
+		return err
+	}
+	fallbackKMS, err := crypto.NewFallbackKMSFromEnv()
+	if err != nil {
+		return err
+	}
 	p := &recovery.Platform{
 		DB:                       pool,
 		Attachments:              attachment.S3FromEnv(),
@@ -80,7 +88,9 @@ func run(args []string) error {
 		IAMMasterKeyPrevious:     os.Getenv("ONTO_IAM_MASTER_KEY_PREVIOUS"),
 		SecretsMasterKey:         os.Getenv("ONTO_SECRETS_MASTER_KEY"),
 		SecretsMasterKeyPrevious: os.Getenv("ONTO_SECRETS_MASTER_KEY_PREVIOUS"),
-		CryptoProfile:            ontocrypto.CurrentProfile(),
+		CryptoProfile:            crypto.CurrentProfile(),
+		KMS:                      kmsWrapper,
+		FallbackKMS:              fallbackKMS,
 	}
 	if url, store := os.Getenv("ONTO_FGA_URL"), os.Getenv("ONTO_FGA_STORE_ID"); url != "" && store != "" {
 		p.FGA = authz.NewOpenFGA(url, store, os.Getenv("ONTO_FGA_MODEL_ID"))

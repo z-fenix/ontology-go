@@ -2,7 +2,9 @@
 
 ---
 
-## 下一版本（0.4.0 之后）
+## 升级到 0.6.0（从 0.4.0 升级）
+
+**0.6.0** 在 0.4.0 基础上完成了全栈安全合规、高阶分析推演、一线运营门户、多模态文档/语音与信创国密能力收口（数据库迁移 `000064`–`000074`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置与 `ONTO_KMS_TOKEN` / `ONTO_ASR_API_KEY` 密钥项，执行迁移 `000064`–`000074`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。
 
 - **迁移 `000064`（审计账本与合规回执禁止 `TRUNCATE`）**：为 4 张审计账本（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`）、物理擦除回执 `iam.erasure_receipt` 与冷归档回执 `iam.audit_archive_receipt` 增加 `BEFORE TRUNCATE` 语句级触发器（并为 `iam.audit_archive_receipt` 增加 `BEFORE DELETE` 行级触发器；迁移 `000051` 的行级触发器仅拦截修改和删除，无法拦截 `TRUNCATE`）。到期记录的受控清理（`DELETE`）与冷归档回执 `ARCHIVED -> PRUNED` 状态更新不受影响。运维脚本中若存在清空这些表的语句，升级后会报 `AUDIT_LOG_IMMUTABLE`（SQLSTATE `55000`）。表所有者和超级用户仍可停用触发器，请单独管控这类账号权限。
 - **`indexer` 与 `fga-sync` 零停机滚动升级**：Helm Chart 默认将 `components.indexer` 与 `components.fga-sync` 的更新策略由 `Recreate` 切换为 `RollingUpdate`（`maxSurge: 1`、`maxUnavailable: 0`、`terminationGracePeriodSeconds: 45`），并将备副本租约轮询间隔上限收敛至 `2s`。从 `0.3.0` / `0.4.0` 及以后版本（已启用 `000050` `ops.work_lease`）升级时，新副本先就绪待命、旧主副本收到 `SIGTERM` 后优雅排空当前事务并立即释放租约，升级全程不再停摆数据同步与权限同步；若从早于 `0.3.0`（迁移 `000050` 之前）的旧版跨代升级，仍请临时覆写 `strategy.type=Recreate` 或先缩容至 0。
@@ -26,6 +28,21 @@
   - 建了第一个工作空间后，非管理员只有匹配到开启「允许切换回治理控制台」的工作空间才能切换，这个选项默认关闭。审批人不需要它：在门户侧栏的「审批」、站内通知和通知链接里，都能打开并处理动作、沙箱提交、智能体和工作流审批。已批准、但要等发起人重新登录才能执行的智能体请求和工作流，发起人也在「审批」里继续执行。`?app=` 链接会在门户里直接打开对应的应用。本体变更提案、文档抽取复核、对象评论和动作运行详情仍只能在控制台打开，门户会提示联系平台管理员。所以建工作空间时，请同时给提案评审人、审计员等要用控制台的用户组建一个开启该选项的工作空间。
   - 这只决定界面入口，接口权限不变。
   - `WorkshopApp` 新增控件 `markdown_card`（插值文本，不执行脚本）与 `object_diff`（对比两个对象，或对比生产数据与场景），由规则 `VW012` 校验；没有权限的字段在对比中仍显示为脱敏。
+- **高阶分析与 CoW 沙箱图谱级联推演（无需迁移）**：
+  - `query-service` 在对象/对象集 `Search.orderBy` 与 `Aggregate.groupBy` 中支持 1 跳单值外键关联路径 `<linkNav>.<scalarProp>`（拒绝多值关系或超过 1 跳路径，返回 `400 INVALID_LINKED_FIELD`；目标属性强制走 `Clearance`/`Markings` 校验并在 `LEFT JOIN ON` 中织入目标对象类型可见性谓词，并同步兼容 CoW Scenario 内存叠加层）；
+  - 新增 `POST /api/v1/ontologies/{ont}/timeseries/formula` 纯 Go 无状态时序公式引擎（复用 `GetTimeSeriesPoints` 鉴权与读审计，支持 `rollingMean`/`rollingStd`/`rollingMin`/`rollingMax`/`derivative`/`cumsum`/`shift`/`binaryOp`/`zscoreAnomaly`）及 Quiver 对象集 DAG 上游卡片联动；
+  - 新增 `POST /api/v1/ontologies/{ont}/graph/propagate` 图谱 What-If 级联推演接口（强制显式 `scenarioId`，未提供返回 `400 SCENARIO_REQUIRED`，硬上限 `maxHops <= 4`、`maxNodes <= 200`，绝不修改生产主干，支持预演 Delta 汇总与 `applyToScenario: true` 写入沙箱覆盖层）。
+- **多模态 Media Sets 扩展（纯 Go OOXML `.docx`/`.pptx` + 可选 HTTP ASR，无需迁移）**：
+  - `internal/media` 基于 Go 标准库 `archive/zip` + `encoding/xml`（零 CGO）原生解析 Word（`.docx` 标题/段落/Markdown 表格）与 PowerPoint（`.pptx` 逐页标题/正文/表格/演讲者备注，准确标记 `page = N`），自动接入上传、混合 RAG 检索与版本 Diff；
+  - 新增可选 OpenAI 兼容 HTTP 音频转写适配器（`ONTO_ASR_URL`、`ONTO_ASR_API_KEY`、`ONTO_ASR_MODEL`，Helm `components.query.secretKeys` 已加入 `ONTO_ASR_API_KEY`），支持 `.mp3`/`.wav`/`.m4a`/`.ogg` 经租户出站白名单转写为带 `[MM:SS - MM:SS]` 时间戳分块；未配置 `ONTO_ASR_URL` 时上传音频严格 fail-closed 返回 `503 ASR_NOT_CONFIGURED`。
+- **外置信封加密 KMS / 硬件密码机网关（`ONTO_KMS_PROVIDER`，无需迁移）**：
+  - 支持 `ONTO_KMS_PROVIDER=local|vault_transit|http_kms`（默认 `local` 零破坏兼容，非法值启动即 fail-closed 退出），配合 `ONTO_KMS_ENDPOINT`、`ONTO_KMS_KEY_ID`、`ONTO_KMS_TOKEN`、`ONTO_KMS_MOUNT`、`ONTO_KMS_CA_CERT` 及可选回切变量 `ONTO_KMS_FALLBACK_PROVIDER`；Helm 各相关组件 `secretKeys` 已同步加入 `ONTO_KMS_TOKEN`（`iam` 组件同时同步租户密钥库凭据键以支持 SIEM 连通测试解析 `secretRef`）；
+  - 每条密文生成独立随机 32 字节 DEK 并按 `ONTO_CRYPTO_PROFILE`（`AES-256-GCM` 或 `SM4-GCM`）本地加密，密文头格式 `kms1:<b64url(wrappedDEK)>:<v1|gm1>:<nonce+ct>`；`recovery rotate-keys` 完整支持 `v1:`/`gm1:` ↔ `kms1:` 双向零停机迁移，详见 [docs/xinchuang.md](xinchuang.md)。
+- **迁移 `000074`（实时审计 SIEM 流式外推）与第 43 条告警**：
+  - 新增启用 PostgreSQL 19 严格行级安全（`ENABLE`/`FORCE ROW LEVEL SECURITY`）并授予 `onto_tenant_rls` 的两张表：`iam.audit_siem_sink` 与 `iam.audit_siem_cursor`；
+  - `automate-service` 自动启动多副本安全后台工作器（每 `ONTO_SIEM_POLL_INTERVAL` 默认 `5s` 轮询，按组织持有 `pg_try_advisory_lock` 互斥），持续读取 4 张不可篡改审计账本并经组织出站白名单推送至 **RFC 5424 Syslog over TLS 1.2+/1.3** 或 **HMAC-SHA256 / 国密 SM3 加签 JSON Webhook**；`iam-service` 提供 `/api/v1/iam/compliance/siem-sinks` CRUD 与 `/test` 连通探测接口；
+  - 新增 Prometheus 指标 `onto_audit_siem_deliveries_total`、`onto_audit_siem_lag_seconds` 与第 43 条告警 `OntologyAuditSiemDeliveryFailed`（`deploy/observability/alerts.yaml` 与 Helm `PrometheusRule` 同步更新）。
+- **完整 `api/openapi/iam.yaml` 契约守门**：新增覆盖 `iam-service` 全部 181 条路由的 OpenAPI 3.1.0 文档 `api/openapi/iam.yaml`，并纳入 `internal/apidocs` 路由一致性单测与 CI Redocly 校验。
 
 ---
 

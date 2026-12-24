@@ -3648,6 +3648,10 @@ export interface CryptoProfileBaseline {
   profile: "standard" | "gm" | string;
   cipher: string;
   cipherPrefix: string;
+  kmsProvider?: "local" | "vault_transit" | "http_kms" | string;
+  kmsKeyId?: string;
+  kmsEnvelopeActive?: boolean;
+  kmsFormat?: string;
   hashAlg: "SHA256" | "SM3" | string;
   jwtSigningAlg: string;
   activeKid?: string;
@@ -3657,6 +3661,57 @@ export interface CryptoProfileBaseline {
   totalByHashAlg: Record<string, number>;
   ledgers?: AuditLedgerStatus[];
   checkedAt: string;
+}
+
+export interface AuditSIEMCursor {
+  sinkId: string;
+  orgId: string;
+  tableName: string;
+  lastCreatedAt: string;
+  lastId: string;
+  deliveredCount: number;
+  updatedAt: string;
+}
+
+export interface AuditSIEMSink {
+  id: string;
+  orgId: string;
+  name: string;
+  kind: "SYSLOG_TLS" | "WEBHOOK";
+  endpoint: string;
+  tables: string[];
+  authSecretRef?: string;
+  tlsCaPem?: string;
+  hmacAlg: "SHA256" | "SM3";
+  enabled: boolean;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  cursors?: AuditSIEMCursor[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertAuditSIEMSinkRequest {
+  name: string;
+  kind: "SYSLOG_TLS" | "WEBHOOK";
+  endpoint: string;
+  tables?: string[];
+  authSecretRef?: string;
+  tlsCaPem?: string;
+  hmacAlg?: "SHA256" | "SM3";
+  enabled?: boolean;
+}
+
+export interface AuditSIEMTestResult {
+  sinkId: string;
+  kind: string;
+  endpoint: string;
+  delivered: boolean;
+  hmacAlg?: string;
+  statusCode?: number;
+  latencyMs: number;
+  error?: string;
+  testedAt: string;
 }
 
 export interface PurgeResult {

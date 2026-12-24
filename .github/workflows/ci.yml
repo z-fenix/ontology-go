@@ -127,13 +127,13 @@ jobs:
           npx vitest run
           npx vite build
 
-      # The three service OpenAPI documents (internal/apidocs checks they list every route) and the
+      # The service OpenAPI documents (internal/apidocs checks they list every route) and the
       # typed per-ontology document generated from examples/ontology.
       - name: OpenAPI
         run: |
           ./bin/ontoctl openapi generate examples/ontology --out examples/openapi/mro.json --header "commit ${GITHUB_SHA}"
           npx --yes @redocly/cli@2 lint --config api/openapi/redocly.yaml \
-            api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml examples/openapi/mro.json
+            api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml api/openapi/iam.yaml examples/openapi/mro.json
 
       - uses: actions/setup-python@v7
         with:

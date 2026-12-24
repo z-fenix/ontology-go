@@ -154,6 +154,10 @@ type CryptoProfileBaseline struct {
 	Profile              string              `json:"profile"` // standard | gm
 	Cipher               string              `json:"cipher"`  // AES-256-GCM | SM4-GCM
 	CipherPrefix         string              `json:"cipherPrefix"`
+	KMSProvider          string              `json:"kmsProvider"` // local | vault_transit | http_kms
+	KMSKeyID             string              `json:"kmsKeyId,omitempty"`
+	KMSEnvelopeActive    bool                `json:"kmsEnvelopeActive"`
+	KMSFormat            string              `json:"kmsFormat,omitempty"`
 	HashAlg              string              `json:"hashAlg"`       // SHA256 | SM3
 	JWTSigningAlg        string              `json:"jwtSigningAlg"` // RS256 | ES256 | SM2
 	ActiveKID            string              `json:"activeKid,omitempty"`
@@ -817,10 +821,24 @@ func (s *Service) CryptoProfileBaseline(ctx context.Context, orgID string) (*Cry
 			}
 		}
 	}
+	kmsProvider := string(ontocrypto.KMSProviderLocal)
+	kmsKeyID := ""
+	kmsEnvelope := false
+	kmsFormat := string(prof.CipherPrefix()) + "<nonce+ct>"
+	if w := s.Box.KMS(); w != nil {
+		kmsProvider = string(w.Provider())
+		kmsKeyID = w.KeyID()
+		kmsEnvelope = true
+		kmsFormat = "kms1:<b64url(wrappedDEK)>:" + string(prof.CipherPrefix()) + "<nonce+ct>"
+	}
 	return &CryptoProfileBaseline{
 		Profile:              string(prof),
 		Cipher:               prof.CipherName(),
 		CipherPrefix:         string(prof.CipherPrefix()),
+		KMSProvider:          kmsProvider,
+		KMSKeyID:             kmsKeyID,
+		KMSEnvelopeActive:    kmsEnvelope,
+		KMSFormat:            kmsFormat,
 		HashAlg:              prof.DefaultHashAlg(),
 		JWTSigningAlg:        signingAlg,
 		ActiveKID:            kid,

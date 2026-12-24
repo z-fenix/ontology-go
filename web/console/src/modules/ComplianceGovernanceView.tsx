@@ -52,6 +52,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { AccessWhatIfSimulatorPanel } from "../components/AccessWhatIfSimulatorPanel";
+import { AuditSiemPanel } from "../components/AuditSiemPanel";
 import { CryptoBaselineCard } from "../components/CryptoBaselineCard";
 import { SecurityFourEyesPanel } from "../components/SecurityFourEyesPanel";
 import {
@@ -1560,8 +1561,11 @@ export function ComplianceGovernanceView({
           {/* TAB: READ-ACCESS AUDIT, CRYPTO BASELINE, 4-LEDGER INTEGRITY & >=180-DAY RETENTION */}
           {activeTab === "read-audit" && (
             <div className="flex flex-col gap-4 min-w-0" data-testid="compliance-read-audit-tab">
-              {/* Dual-Mode Cryptographic Profile Baseline (Standard / GM SM2/SM3/SM4) */}
+              {/* Dual-Mode Cryptographic Profile Baseline & Envelope KMS/HSM Status */}
               <CryptoBaselineCard baseline={cryptoBaseline} onRefresh={() => void loadAll()} />
+
+              {/* Real-Time Audit SIEM Streaming Sinks (RFC 5424 Syslog TLS / HMAC-SHA256 & SM3 Webhook) */}
+              <AuditSiemPanel session={session} />
 
               {/* 4-Ledger Integrity Strip */}
               <Card>

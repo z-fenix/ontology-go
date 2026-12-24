@@ -32,6 +32,7 @@ type TableRotationStats struct {
 type RotateKeysReport struct {
 	Scope          string             `json:"scope"`
 	CryptoProfile  string             `json:"cryptoProfile"`
+	KMSProvider    string             `json:"kmsProvider"`
 	DryRun         bool               `json:"dryRun"`
 	IAMSigningKeys TableRotationStats `json:"iamSigningKeys"`
 	IAMMFASecrets  TableRotationStats `json:"iamMfaSecrets"`
@@ -59,7 +60,11 @@ func (p *Platform) RotateKeys(ctx context.Context, opts RotateKeysOptions) (*Rot
 	}
 
 	profile := p.activeCryptoProfile()
-	rep := &RotateKeysReport{Scope: scope, CryptoProfile: string(profile), DryRun: opts.DryRun}
+	kmsProv := string(ontocrypto.KMSProviderLocal)
+	if p.KMS != nil {
+		kmsProv = string(p.KMS.Provider())
+	}
+	rep := &RotateKeysReport{Scope: scope, CryptoProfile: string(profile), KMSProvider: kmsProv, DryRun: opts.DryRun}
 
 	if scope == "iam" || scope == "all" {
 		if err := p.rotateIAMKeys(ctx, profile, opts.DryRun, actor, rep); err != nil {
@@ -91,6 +96,8 @@ func (p *Platform) rotateIAMKeys(ctx context.Context, profile ontocrypto.Profile
 	if err != nil {
 		return err
 	}
+	box.SetKMS(p.KMS)
+	box.SetFallbackKMS(p.FallbackKMS)
 
 	tx, err := p.DB.Begin(ctx)
 	if err != nil {
@@ -249,16 +256,29 @@ func (p *Platform) rotateIAMKeys(ctx context.Context, profile ontocrypto.Profile
 }
 
 func (p *Platform) rotateTenantSecrets(ctx context.Context, profile ontocrypto.Profile, dryRun bool, actor string, rep *RotateKeysReport) error {
-	if strings.TrimSpace(p.SecretsMasterKey) == "" {
-		return errors.New("ONTO_SECRETS_MASTER_KEY is required for scope=secrets")
+	if strings.TrimSpace(p.SecretsMasterKey) == "" && p.KMS == nil {
+		return errors.New("ONTO_SECRETS_MASTER_KEY (or external ONTO_KMS_PROVIDER) is required for scope=secrets")
 	}
-	primary, err := secrets.ParseMasterKey(p.SecretsMasterKey)
-	if err != nil {
-		return err
+	var primary []byte
+	var prevKeys [][]byte
+	if strings.TrimSpace(p.SecretsMasterKey) != "" {
+		var err error
+		primary, err = secrets.ParseMasterKey(p.SecretsMasterKey)
+		if err != nil {
+			return err
+		}
+		prevKeys, err = secrets.ParsePreviousMasterKeys(p.SecretsMasterKeyPrevious)
+		if err != nil {
+			return err
+		}
 	}
-	prevKeys, err := secrets.ParsePreviousMasterKeys(p.SecretsMasterKeyPrevious)
-	if err != nil {
-		return err
+	secStore := &secrets.Store{
+		Pool:         p.DB,
+		MasterKey:    primary,
+		PreviousKeys: prevKeys,
+		Profile:      profile,
+		KMS:          p.KMS,
+		FallbackKMS:  p.FallbackKMS,
 	}
 	orgs, err := p.organizations(ctx)
 	if err != nil {
@@ -293,18 +313,18 @@ func (p *Platform) rotateTenantSecrets(ctx context.Context, profile ontocrypto.P
 			orgRotated := 0
 			for _, it := range items {
 				rep.TenantSecrets.Total++
-				pt, usedLegacy, derr := secrets.DecryptWithKeyringProfile(profile, primary, prevKeys, it.ct, it.nonce)
+				pt, needsRotate, derr := secStore.DecryptSecret(orgCtx, it.ct, it.nonce)
 				if derr != nil {
 					return fmt.Errorf("decrypt oms.tenant_secret %s/%s: %w", org, it.id, derr)
 				}
-				if !usedLegacy {
+				if !needsRotate {
 					rep.TenantSecrets.AlreadyCurrent++
 					continue
 				}
 				rep.TenantSecrets.Rotated++
 				orgRotated++
 				if !dryRun {
-					newCT, newNonce, err := secrets.EncryptWithProfile(profile, primary, pt)
+					newCT, newNonce, err := secStore.EncryptSecret(orgCtx, pt)
 					if err != nil {
 						return err
 					}
@@ -318,7 +338,7 @@ WHERE org_id = $3 AND id = $4`, newCT, newNonce, org, it.id); err != nil {
 			}
 			if !dryRun && orgRotated > 0 {
 				if err := secrets.InsertSecretAudit(orgCtx, tx, org, "_kek_rotation", "ROTATE_KEK", actor, "recovery-cli",
-					fmt.Sprintf("profile=%s rotated=%d", profile, orgRotated)); err != nil {
+					fmt.Sprintf("profile=%s kms=%s rotated=%d", profile, rep.KMSProvider, orgRotated)); err != nil {
 					return err
 				}
 			}

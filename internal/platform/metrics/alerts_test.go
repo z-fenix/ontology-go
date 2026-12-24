@@ -62,6 +62,7 @@ func registeredMetricNames(t *testing.T) map[string]bool {
 		AgentSecurityEvents, AgentModelFailovers, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 		NotifyDeliveries, NotifyDeadLetters,
 		AuditArchiveRuns, AuditArchiveRows, AuditArchiveBytes,
+		AuditSIEMDeliveries, AuditSIEMLagSeconds,
 		TenantRateLimited, TenantQuotaExceeded, TenantSuspendedBlocked,
 	} {
 		col.Describe(ch)

@@ -1,0 +1,216 @@
+package audit_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acme/ontology/internal/audit"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/secrets"
+)
+
+func generateSelfSignedLoopbackTLS(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tlsCert, string(certPEM)
+}
+
+func TestSIEMWebhookHMACSHA256AndSM3AndEgressGuard(t *testing.T) {
+	var gotBody []byte
+	var gotAlg, gotSig256, gotSigSM3, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAlg = r.Header.Get("X-Ontology-Signature-Alg")
+		gotSig256 = r.Header.Get("X-Ontology-Signature-256")
+		gotSigSM3 = r.Header.Get("X-Ontology-Signature-SM3")
+		gotAuth = r.Header.Get("Authorization")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	ev := audit.SIEMEvent{
+		Table:     audit.TableIAMAuditLog,
+		ID:        "101",
+		OrgID:     "default",
+		Timestamp: time.Now().UTC(),
+		Actor:     "alice",
+		Action:    "role.grant",
+		Target:    "role/admin",
+		Outcome:   "SUCCESS",
+		HashAlg:   ontocrypto.HashAlgSM3,
+		EntryHash: "abc123",
+	}
+
+	// 1. Egress policy denies unallowlisted webhook host.
+	blockedMgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil)}
+	_, err := blockedMgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+		ID:       "siem_1",
+		OrgID:    "default",
+		Kind:     audit.SIEMKindWebhook,
+		Endpoint: srv.URL,
+		HMACAlg:  ontocrypto.HashAlgSHA256,
+	}, audit.TableIAMAuditLog, []audit.SIEMEvent{ev})
+	if err == nil {
+		t.Fatal("expected egress denial for unallowlisted SIEM webhook host")
+	}
+	if ae := apperr.As(err); ae.HTTPStatus != http.StatusForbidden || ae.Code != "EGRESS_DENIED" {
+		t.Fatalf("got status=%d code=%q, want 403 EGRESS_DENIED", ae.HTTPStatus, ae.Code)
+	}
+
+	// 2. Allowlisted webhook delivers valid HMAC-SHA256 and HMAC-SM3 signatures.
+	u, _ := url.Parse(srv.URL)
+	mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, u.Host)}
+	for _, alg := range []string{ontocrypto.HashAlgSHA256, ontocrypto.HashAlgSM3} {
+		gotAlg, gotSig256, gotSigSM3, gotAuth = "", "", "", ""
+		code, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+			ID:            "siem_wh",
+			OrgID:         "default",
+			Kind:          audit.SIEMKindWebhook,
+			Endpoint:      srv.URL,
+			AuthSecretRef: "siem-shared-secret",
+			HMACAlg:       alg,
+		}, audit.TableIAMAuditLog, []audit.SIEMEvent{ev})
+		if err != nil || code != http.StatusAccepted {
+			t.Fatalf("DeliverEvents(%s): code=%d err=%v", alg, code, err)
+		}
+		if gotAlg != alg || gotAuth != "Bearer siem-shared-secret" {
+			t.Fatalf("unexpected headers for %s: alg=%q auth=%q", alg, gotAlg, gotAuth)
+		}
+		want := audit.ComputeSIEMHMAC(alg, []byte("siem-shared-secret"), gotBody)
+		if alg == ontocrypto.HashAlgSM3 {
+			if gotSigSM3 != "sm3="+want {
+				t.Errorf("X-Ontology-Signature-SM3 = %q, want sm3=%s", gotSigSM3, want)
+			}
+		} else {
+			if gotSig256 != "sha256="+want {
+				t.Errorf("X-Ontology-Signature-256 = %q, want sha256=%s", gotSig256, want)
+			}
+		}
+		var payload struct {
+			Count  int               `json:"count"`
+			Events []audit.SIEMEvent `json:"events"`
+		}
+		if err := json.Unmarshal(gotBody, &payload); err != nil || payload.Count != 1 || len(payload.Events) != 1 {
+			t.Fatalf("unexpected webhook JSON body: %s", string(gotBody))
+		}
+	}
+}
+
+func TestSIEMSyslogTLSOverRFC5424(t *testing.T) {
+	tlsCert, caPEM := generateSelfSignedLoopbackTLS(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{tlsCert},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	received := make(chan string, 2)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		rd := bufio.NewReader(conn)
+		lenPrefix, err := rd.ReadString(' ')
+		if err != nil {
+			return
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(lenPrefix))
+		if err != nil || n <= 0 {
+			return
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(rd, buf); err == nil {
+			received <- string(buf)
+		}
+	}()
+
+	addr := ln.Addr().String()
+	mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, addr)}
+	ev := audit.SIEMEvent{
+		Table:     audit.TableReadAuditLog,
+		ID:        "rd_001",
+		OrgID:     "default",
+		Timestamp: time.Now().UTC(),
+		Actor:     "alice",
+		Action:    "search",
+		Target:    "mro/Aircraft/9V-SKA",
+		Outcome:   "ALLOWED",
+		HashAlg:   ontocrypto.HashAlgSHA256,
+		EntryHash: "deadbeef",
+	}
+
+	if _, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+		ID:       "siem_tls",
+		OrgID:    "default",
+		Kind:     audit.SIEMKindSyslogTLS,
+		Endpoint: "tls://" + addr,
+		TLSCAPem: caPEM,
+		HMACAlg:  ontocrypto.HashAlgSHA256,
+	}, audit.TableReadAuditLog, []audit.SIEMEvent{ev}); err != nil {
+		t.Fatalf("DeliverEvents(SYSLOG_TLS): %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if !strings.HasPrefix(msg, "<134>1 ") ||
+			!strings.Contains(msg, "ontology-platform audit.read_log - rd_001") ||
+			!strings.Contains(msg, `[onto@58291 org="default" actor="alice" action="search"`) {
+			t.Fatalf("unexpected RFC 5424 Syslog message: %s", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RFC 5424 Syslog TLS frame")
+	}
+}

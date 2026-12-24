@@ -434,6 +434,16 @@ groups:
           summary: "Audit cold-archive export or verification failed ({{ $labels.org }}/{{ $labels.table }})"
           description: "Compliance Parquet cold-archive upload, read-back SHA-256 verification, or post-retention prune failed for organization {{ $labels.org }} on ledger {{ $labels.table }}."
 
+      - alert: OntologyAuditSiemDeliveryFailed
+        expr: sum by (org, kind) (increase(onto_audit_siem_deliveries_total{outcome="failed"}[15m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+          domain: compliance
+        annotations:
+          summary: "Real-time audit SIEM streaming delivery failed ({{ $labels.org }}/{{ $labels.kind }})"
+          description: "Outbound RFC 5424 Syslog TLS or signed Webhook audit SIEM streaming failed for organization {{ $labels.org }} ({{ $labels.kind }}) over the last 15 minutes."
+
       - alert: OntologyTenantRateLimitedBurst
         expr: sum by (org) (increase(onto_tenant_rate_limited_total[5m])) > 50
         for: 5m

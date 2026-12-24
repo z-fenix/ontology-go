@@ -90,13 +90,17 @@ func CurrentProfile() Profile {
 	return p
 }
 
-// ValidateEnv checks ONTO_CRYPTO_PROFILE and runs algorithm power-on self-tests when GM mode is enabled.
+// ValidateEnv checks ONTO_CRYPTO_PROFILE, validates ONTO_KMS_PROVIDER configuration,
+// and runs algorithm power-on self-tests when GM mode is enabled.
 func ValidateEnv() (Profile, error) {
 	p, err := ActiveProfile()
 	if err != nil {
 		return "", err
 	}
 	if err := SelfTest(p); err != nil {
+		return "", err
+	}
+	if _, err := NewKMSFromEnv(); err != nil {
 		return "", err
 	}
 	return p, nil

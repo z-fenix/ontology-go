@@ -24,7 +24,7 @@ pkg/functionsdk/        Go 函数运行时 SDK
 runtimes/               TypeScript 和 Python 函数运行时
 schemas/                本体文件的 JSON Schema
 migrations/             平台数据库的迁移
-api/openapi/            OMS、动作和查询服务的 OpenAPI 文档
+api/openapi/            OMS、IAM、动作和查询服务的 OpenAPI 3.1.0 文档
 deploy/                 Helm chart、OpenFGA 模型、开发环境脚本、观测配置
 web/                    通用控制台 console 和三个示例前端
 examples/               三个示例本体，以及各语言 SDK 的用法示例

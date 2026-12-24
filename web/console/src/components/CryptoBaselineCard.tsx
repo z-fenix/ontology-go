@@ -11,6 +11,13 @@ interface CryptoBaselineCardProps {
 export function CryptoBaselineCard({ baseline, onRefresh }: CryptoBaselineCardProps) {
   const { t } = useTranslation();
   const isGM = baseline?.profile === "gm";
+  const kmsProv = baseline?.kmsProvider || "local";
+  const kmsLabel =
+    kmsProv === "vault_transit"
+      ? t("cryptoBaseline.kmsVaultTransit")
+      : kmsProv === "http_kms"
+        ? t("cryptoBaseline.kmsHttpHsm")
+        : t("cryptoBaseline.kmsLocal");
   const ledgers = baseline?.ledgers ?? [];
   const totalSha = baseline?.totalByHashAlg?.SHA256 ?? 0;
   const totalSm3 = baseline?.totalByHashAlg?.SM3 ?? 0;
@@ -26,6 +33,11 @@ export function CryptoBaselineCard({ baseline, onRefresh }: CryptoBaselineCardPr
               <Lock size={11} />{" "}
               {isGM ? t("cryptoBaseline.badgeGm") : t("cryptoBaseline.badgeStandard")}
             </Badge>
+            {baseline?.kmsEnvelopeActive && (
+              <Badge tone="ai" data-testid="crypto-kms-envelope-badge">
+                <KeyRound size={11} /> {t("cryptoBaseline.kmsEnvelopeBadge")}
+              </Badge>
+            )}
             <Badge
               tone={baseline?.gmSelfTestPassed !== false ? "green" : "red"}
               data-testid="crypto-selftest-badge"
@@ -49,7 +61,7 @@ export function CryptoBaselineCard({ baseline, onRefresh }: CryptoBaselineCardPr
         }
       />
       <CardBody className="flex flex-col gap-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div
             className="rounded-lg border p-3 flex flex-col gap-1"
             style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
@@ -62,6 +74,23 @@ export function CryptoBaselineCard({ baseline, onRefresh }: CryptoBaselineCardPr
             </span>
             <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
               {t("cryptoBaseline.prefixLabel")}: {baseline?.cipherPrefix || (isGM ? "gm1:" : "v1:")}
+            </span>
+          </div>
+
+          <div
+            className="rounded-lg border p-3 flex flex-col gap-1"
+            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+          >
+            <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+              {t("cryptoBaseline.metricKms")}
+            </span>
+            <span className="text-[13px] font-semibold truncate" data-testid="crypto-kms-provider-value">
+              {kmsLabel}
+            </span>
+            <span className="text-[11px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+              {baseline?.kmsKeyId
+                ? `${t("cryptoBaseline.kmsKeyIdLabel")}: ${baseline.kmsKeyId}`
+                : baseline?.kmsFormat || (isGM ? "gm1:<nonce+ct>" : "v1:<nonce+ct>")}
             </span>
           </div>
 

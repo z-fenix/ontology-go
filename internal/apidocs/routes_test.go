@@ -12,6 +12,7 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/agent"
+	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/query"
 )
@@ -130,4 +131,8 @@ func TestQueryRoutesDocumented(t *testing.T) {
 
 func TestAgentRoutesDocumented(t *testing.T) {
 	compare(t, "agent.yaml", routerRoutes(t, (&agent.Handler{}).Routes(), ""))
+}
+
+func TestIAMRoutesDocumented(t *testing.T) {
+	compare(t, "iam.yaml", routerRoutes(t, iam.NewHandler(&iam.Service{}).Routes(), ""))
 }

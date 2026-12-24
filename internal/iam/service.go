@@ -31,6 +31,7 @@ type Service struct {
 	Notify             *notify.Service
 	OntologyLoader     func(ctx context.Context, orgID, ontology string) (*spec.CompiledOntology, error)
 	Archiver           *audit.Archiver
+	SIEM               *audit.SIEMManager
 	Box                *SecretBox
 	FGA                *FGABridge
 	Issuer             string // e.g. http://127.0.0.1:8087

@@ -1,0 +1,4019 @@
+# Hand-maintained. internal/apidocs checks that every chi route of iam-service is listed here.
+openapi: 3.1.0
+info:
+  title: Ontology Identity, Access & Compliance Service (IAM)
+  version: 1.0.0
+  description: Unified enterprise identity provider, OIDC/OAuth 2.0 authorization server, SAML 2.0 Service Provider, RFC 7643/7644 SCIM 2.0 directory sync, multi-tenant lifecycle and quota control plane, CBAC markings, cryptographic baseline & KMS envelope status, immutable audit compliance ledgers, real-time SIEM streaming, four-eyes security governance, and OpenFGA tuple management.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8087
+    description: Local iam-service
+security:
+  - bearerAuth: []
+tags:
+  - name: operations
+    description: Health and Prometheus metrics endpoints (unauthenticated).
+  - name: oidc
+    description: Standard OpenID Connect and OAuth 2.0 protocol endpoints.
+  - name: hosted-ui
+    description: Embedded SSO login, consent, device flow, and self-service HTML pages.
+  - name: federation
+    description: External OIDC/OAuth2/LDAP identity provider federation and sync.
+  - name: saml
+    description: SAML 2.0 Service Provider metadata, SSO login, ACS assertion consumer, and SLO endpoints.
+  - name: scim
+    description: RFC 7643 / RFC 7644 SCIM 2.0 directory provisioning and bearer token management.
+  - name: auth
+    description: Public login, MFA enrollment, provider discovery, and session authentication.
+  - name: service-internal
+    description: Internal service-token endpoints consumed by platform microservices.
+  - name: account
+    description: Authenticated user self-service profile, MFA, sessions, PATs, and linked identities.
+  - name: organizations
+    description: Multi-tenant organization onboarding, suspension, offboarding, quotas, and lifecycle receipts.
+  - name: directory
+    description: Users, groups, OAuth applications, sessions, and personal access tokens.
+  - name: rbac-markings
+    description: Roles, permission grants, and multi-dimensional CBAC security markings.
+  - name: keys
+    description: JWT/JWS signing key inventory and rotation (RS256, ES256, SM2).
+  - name: compliance
+    description: Audit logs, checkpoints, JIT elevation, signed compliance bundles, read audits, retention, cold archive, erasure, and cryptographic baseline.
+  - name: siem
+    description: Real-time audit SIEM streaming sinks (RFC 5424 Syslog TLS and HMAC-SHA256/SM3 Webhook) and connectivity tests.
+  - name: security-governance
+    description: Four-eyes security change requests and zero-side-effect access What-If simulation.
+  - name: openfga
+    description: OpenFGA authorization model, tuple inspection/mutation, sync, and permission debugging.
+paths:
+  /healthz:
+    get:
+      operationId: iamHealth
+      summary: Liveness health check
+      tags:
+        - operations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /metrics:
+    get:
+      operationId: iamMetrics
+      summary: Prometheus metrics exposition
+      tags:
+        - operations
+      responses:
+        "200":
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+      security: []
+  /.well-known/openid-configuration:
+    get:
+      operationId: oidcDiscovery
+      summary: OpenID Connect provider discovery metadata
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /.well-known/jwks.json:
+    get:
+      operationId: oidcJWKS
+      summary: JSON Web Key Set (RS256, ES256, SM2)
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /oauth/authorize:
+    get:
+      operationId: oauthAuthorize
+      summary: OAuth 2.0 / OIDC authorization endpoint
+      tags:
+        - oidc
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /oauth/token:
+    post:
+      operationId: oauthToken
+      summary: OAuth 2.0 token issuance and refresh endpoint
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /oauth/device_authorization:
+    post:
+      operationId: oauthDeviceAuthorization
+      summary: RFC 8628 OAuth 2.0 device authorization grant
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /oauth/revoke:
+    post:
+      operationId: oauthRevoke
+      summary: RFC 7009 token revocation endpoint
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /oauth/introspect:
+    post:
+      operationId: oauthIntrospect
+      summary: RFC 7662 token introspection endpoint
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /oauth/userinfo:
+    get:
+      operationId: oauthUserInfo
+      summary: OIDC UserInfo claims endpoint
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /oauth/logout:
+    get:
+      operationId: oauthLogoutGet
+      summary: RP-initiated OIDC logout (GET)
+      tags:
+        - oidc
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+    post:
+      operationId: oauthLogoutPost
+      summary: RP-initiated OIDC logout (POST)
+      tags:
+        - oidc
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /:
+    get:
+      operationId: hostedRootRedirect
+      summary: Redirect root to self-service account portal
+      tags:
+        - hosted-ui
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /login:
+    get:
+      operationId: hostedLoginPage
+      summary: Hosted SSO sign-in page
+      tags:
+        - hosted-ui
+      responses:
+        "200":
+          description: Hosted HTML page.
+          content:
+            text/html:
+              schema:
+                type: string
+      security: []
+  /authorize:
+    get:
+      operationId: hostedAuthorizePage
+      summary: Hosted OAuth consent approval page
+      tags:
+        - hosted-ui
+      responses:
+        "200":
+          description: Hosted HTML page.
+          content:
+            text/html:
+              schema:
+                type: string
+      security: []
+  /device:
+    get:
+      operationId: hostedDevicePage
+      summary: Hosted OAuth device verification page
+      tags:
+        - hosted-ui
+      responses:
+        "200":
+          description: Hosted HTML page.
+          content:
+            text/html:
+              schema:
+                type: string
+      security: []
+  /account:
+    get:
+      operationId: hostedAccountPage
+      summary: Hosted user self-service account portal
+      tags:
+        - hosted-ui
+      responses:
+        "200":
+          description: Hosted HTML page.
+          content:
+            text/html:
+              schema:
+                type: string
+      security: []
+  /auth/federation/{providerId}/start:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: federationStart
+      summary: Initiate external OIDC/OAuth2 IdP login redirect
+      tags:
+        - federation
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /auth/federation/{providerId}/callback:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: federationCallback
+      summary: Handle external OIDC/OAuth2 IdP callback
+      tags:
+        - federation
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /saml/{providerId}/metadata:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlMetadata
+      summary: Download SAML 2.0 Service Provider XML metadata
+      tags:
+        - saml
+      responses:
+        "200":
+          description: SAML 2.0 XML metadata document.
+          content:
+            application/samlmetadata+xml:
+              schema:
+                type: string
+      security: []
+  /saml/{providerId}/login:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlLogin
+      summary: Initiate SAML 2.0 SP AuthnRequest redirect
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /saml/{providerId}/acs:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    post:
+      operationId: samlACS
+      summary: SAML 2.0 Assertion Consumer Service (HTTP-POST binding)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /saml/{providerId}/slo:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlSLOGet
+      summary: SAML 2.0 Single Logout endpoint (GET)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+    post:
+      operationId: samlSLOPost
+      summary: SAML 2.0 Single Logout endpoint (POST)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /iam/saml/{providerId}/metadata:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlMetadataPrefixed
+      summary: Download SAML 2.0 SP metadata (reverse-proxy prefixed route)
+      tags:
+        - saml
+      responses:
+        "200":
+          description: SAML 2.0 XML metadata document.
+          content:
+            application/samlmetadata+xml:
+              schema:
+                type: string
+      security: []
+  /iam/saml/{providerId}/login:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlLoginPrefixed
+      summary: Initiate SAML 2.0 SP login (reverse-proxy prefixed route)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+  /iam/saml/{providerId}/acs:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    post:
+      operationId: samlACSPrefixed
+      summary: SAML 2.0 ACS endpoint (reverse-proxy prefixed route)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /iam/saml/{providerId}/slo:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    get:
+      operationId: samlSLOGetPrefixed
+      summary: SAML 2.0 SLO GET endpoint (reverse-proxy prefixed route)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+    post:
+      operationId: samlSLOPostPrefixed
+      summary: SAML 2.0 SLO POST endpoint (reverse-proxy prefixed route)
+      tags:
+        - saml
+      responses:
+        "302":
+          description: HTTP redirect to target authorization, SSO, or callback location.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /scim/v2/ServiceProviderConfig:
+    get:
+      operationId: scimServiceProviderConfig
+      summary: RFC 7644 SCIM 2.0 ServiceProviderConfig discovery
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /scim/v2/Schemas:
+    get:
+      operationId: scimListSchemas
+      summary: RFC 7644 SCIM 2.0 schema definitions
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /scim/v2/Schemas/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: scimGetSchema
+      summary: Get one SCIM 2.0 schema definition by URN
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /scim/v2/ResourceTypes:
+    get:
+      operationId: scimResourceTypes
+      summary: RFC 7644 SCIM 2.0 ResourceTypes discovery
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /scim/v2/Users:
+    get:
+      operationId: scimListUsers
+      summary: List or filter SCIM 2.0 users in the token-scoped tenant
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+    post:
+      operationId: scimCreateUser
+      summary: Provision a SCIM 2.0 user
+      tags:
+        - scim
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /scim/v2/Users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: scimGetUser
+      summary: Retrieve a SCIM 2.0 user by ID
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+    put:
+      operationId: scimReplaceUser
+      summary: Replace a SCIM 2.0 user
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    patch:
+      operationId: scimPatchUser
+      summary: Partially update a SCIM 2.0 user (RFC 7644 PatchOp)
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: scimDeleteUser
+      summary: Deprovision a SCIM 2.0 user
+      tags:
+        - scim
+      responses:
+        "204":
+          description: Resource removed successfully.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+  /scim/v2/Groups:
+    get:
+      operationId: scimListGroups
+      summary: List or filter SCIM 2.0 groups
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+    post:
+      operationId: scimCreateGroup
+      summary: Create a SCIM 2.0 group
+      tags:
+        - scim
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /scim/v2/Groups/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: scimGetGroup
+      summary: Retrieve a SCIM 2.0 group by ID
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+    put:
+      operationId: scimReplaceGroup
+      summary: Replace a SCIM 2.0 group and membership list
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    patch:
+      operationId: scimPatchGroup
+      summary: Partially update a SCIM 2.0 group (RFC 7644 PatchOp)
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: scimDeleteGroup
+      summary: Delete a SCIM 2.0 group
+      tags:
+        - scim
+      responses:
+        "204":
+          description: Resource removed successfully.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - scimBearer: []
+  /api/v1/iam/public/config:
+    get:
+      operationId: getPublicIAMConfig
+      summary: Public authentication & demo login configuration
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /api/v1/iam/providers/discover:
+    get:
+      operationId: discoverProvidersGet
+      summary: Discover identity providers by email domain (GET)
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+    post:
+      operationId: discoverProvidersPost
+      summary: Discover identity providers by email domain (POST)
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/login:
+    post:
+      operationId: sessionLogin
+      summary: Authenticate user with username/password and optional MFA
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/ldap-login:
+    post:
+      operationId: ldapLogin
+      summary: Authenticate user against a configured LDAP directory
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/mfa/enroll:
+    post:
+      operationId: requiredMFAEnroll
+      summary: Begin mandatory TOTP MFA enrollment during sign-in challenge
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/mfa/confirm:
+    post:
+      operationId: requiredMFAConfirm
+      summary: Confirm mandatory TOTP MFA enrollment during sign-in
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/demo-login:
+    post:
+      operationId: demoLogin
+      summary: Password-free demo login (development mode only)
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/auth/logout:
+    post:
+      operationId: authLogout
+      summary: Terminate active browser SSO session
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+  /api/v1/iam/oauth/consent:
+    get:
+      operationId: getOAuthConsent
+      summary: Read pending OAuth authorization consent details
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+    post:
+      operationId: approveOAuthConsent
+      summary: Approve or deny pending OAuth authorization request
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/runtime-policy:
+    get:
+      operationId: getRuntimePolicy
+      summary: Fetch active revocations, clearances, markings, and tenant quotas
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+  /api/v1/iam/verify-pat:
+    post:
+      operationId: verifyPAT
+      summary: Verify a Personal Access Token for downstream microservices
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/approval-token:
+    post:
+      operationId: issueApprovalToken
+      summary: Mint short-lived scoped approval continuation token
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/me:
+    get:
+      operationId: getCurrentIdentity
+      summary: Return the authenticated caller profile, org, roles, and markings
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/my-permissions:
+    get:
+      operationId: getMyPermissions
+      summary: List effective permissions and clearances for the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/check:
+    post:
+      operationId: checkPermission
+      summary: Evaluate an OpenFGA / RBAC permission check for the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/account/password:
+    post:
+      operationId: changeOwnPassword
+      summary: Change the authenticated user password
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/account/mfa/enroll:
+    post:
+      operationId: enrollOwnMFA
+      summary: Generate TOTP secret and QR URI for caller MFA enrollment
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/account/mfa/confirm:
+    post:
+      operationId: confirmOwnMFA
+      summary: Confirm caller TOTP MFA enrollment with verification code
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/account/mfa/disable:
+    post:
+      operationId: disableOwnMFA
+      summary: Disable caller TOTP MFA (subject to organization policy)
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/account/sessions:
+    get:
+      operationId: listMySessions
+      summary: List active sign-in sessions for the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/account/sessions/{sessionId}:
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        description: Active session identifier.
+        schema:
+          type: string
+    delete:
+      operationId: revokeMySession
+      summary: Revoke one of the caller active sessions
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/account/pats:
+    get:
+      operationId: listMyPATs
+      summary: List Personal Access Tokens issued to the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createMyPAT
+      summary: Create a new Personal Access Token for the caller
+      tags:
+        - account
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/account/pats/{patId}:
+    parameters:
+      - name: patId
+        in: path
+        required: true
+        description: Personal Access Token identifier.
+        schema:
+          type: string
+    delete:
+      operationId: revokeMyPAT
+      summary: Revoke one of the caller Personal Access Tokens
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/account/identities:
+    get:
+      operationId: listMyIdentities
+      summary: List external federated identities linked to the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/account/identities/{providerId}/link:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        description: External identity provider identifier.
+        schema:
+          type: string
+    post:
+      operationId: linkMyIdentity
+      summary: Initiate linking an external federated identity to the caller
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/device/decision:
+    post:
+      operationId: submitDeviceDecision
+      summary: Approve or deny an OAuth 2.0 device flow user code
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/impersonate:
+    post:
+      operationId: impersonateUser
+      summary: Issue an audited impersonation token (admin or demo org)
+      tags:
+        - account
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations:
+    get:
+      operationId: listOrganizations
+      summary: List tenant organizations visible to the caller
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createOrganization
+      summary: Create or upsert a tenant organization (platform admin)
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/onboard:
+    post:
+      operationId: onboardOrganization
+      summary: Atomically onboard a tenant with initial admin, role, quota, and receipt
+      tags:
+        - organizations
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/lifecycle-receipts:
+    get:
+      operationId: listAllOrgLifecycleReceipts
+      summary: List tenant onboarding, suspension, and offboarding receipts
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/organizations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateOrganization
+      summary: Update organization metadata and authentication policies
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteOrganization
+      summary: Delete a tenant organization (platform admin)
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/organizations/{id}/suspend:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: suspendOrganization
+      summary: Freeze a tenant organization and block API/session access
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/{id}/resume:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: resumeOrganization
+      summary: Resume a previously suspended tenant organization
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/{id}/offboard:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: offboardOrganization
+      summary: Offboard a tenant, revoke active sessions/PATs, and emit signed receipt
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/{id}/quota:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: getOrganizationQuota
+      summary: Read per-tenant QPS rate limits and hard resource quotas
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: upsertOrganizationQuota
+      summary: Update per-tenant QPS rate limits and hard resource quotas
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/organizations/{id}/lifecycle-receipts:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: listOrgLifecycleReceipts
+      summary: List lifecycle audit receipts for one organization
+      tags:
+        - organizations
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/groups:
+    get:
+      operationId: listGroups
+      summary: List groups in the caller organization
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createGroup
+      summary: Create a directory group
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/groups/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateGroup
+      summary: Update a directory group
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteGroup
+      summary: Delete a directory group
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/users:
+    get:
+      operationId: listUsers
+      summary: List users in the caller organization
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createUser
+      summary: Create a user account
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateUser
+      summary: Update a user account
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteUser
+      summary: Delete a user account
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/users/{id}/reset-password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: adminResetUserPassword
+      summary: Administratively reset a user password
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/users/{id}/unlock:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: adminUnlockUser
+      summary: Unlock a user account after failed login lockouts
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/roles:
+    get:
+      operationId: listRoles
+      summary: List roles defined in the organization
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createRole
+      summary: Create a role
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/roles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateRole
+      summary: Update a role
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteRole
+      summary: Delete a role
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/roles/{id}/assignments:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: listRoleAssignments
+      summary: List principals assigned to a role
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: addRoleAssignment
+      summary: Assign a user or group to a role (subject to four-eyes policy)
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: removeRoleAssignment
+      summary: Remove a principal from a role
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/grants:
+    get:
+      operationId: listPermissionGrants
+      summary: List explicit RBAC/ReBAC permission grants
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createPermissionGrant
+      summary: Create an explicit permission grant (subject to four-eyes policy)
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/grants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    delete:
+      operationId: deletePermissionGrant
+      summary: Delete a permission grant
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/markings:
+    get:
+      operationId: listMarkings
+      summary: List CBAC security markings
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createMarking
+      summary: Create a CBAC security marking
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/markings/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateMarking
+      summary: Update a CBAC security marking
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteMarking
+      summary: Delete a CBAC security marking
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/markings/{id}/assignments:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: listMarkingAssignments
+      summary: List principals holding a CBAC security marking
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: addMarkingAssignment
+      summary: Assign a CBAC security marking to a principal
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: removeMarkingAssignment
+      summary: Revoke a CBAC security marking from a principal
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/applications:
+    get:
+      operationId: listOAuthApplications
+      summary: List registered OAuth 2.0 / OIDC client applications
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createOAuthApplication
+      summary: Register an OAuth 2.0 / OIDC client application
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/applications/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateOAuthApplication
+      summary: Update an OAuth 2.0 / OIDC client application
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteOAuthApplication
+      summary: Delete an OAuth 2.0 / OIDC client application
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/keys:
+    get:
+      operationId: listSigningKeys
+      summary: List JWT/JWS signing keys and statuses
+      tags:
+        - keys
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/keys/rotate:
+    post:
+      operationId: rotateSigningKey
+      summary: Generate and activate a new signing key (RS256, ES256, or SM2)
+      tags:
+        - keys
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/sessions:
+    get:
+      operationId: listAllSessions
+      summary: List active user sessions across the organization
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/sessions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    delete:
+      operationId: adminRevokeSession
+      summary: Administratively revoke an active user session
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/pats:
+    get:
+      operationId: listAllPATs
+      summary: List Personal Access Tokens across the organization
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/pats/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    delete:
+      operationId: adminRevokePAT
+      summary: Administratively revoke a Personal Access Token
+      tags:
+        - directory
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/providers/templates:
+    get:
+      operationId: listProviderTemplates
+      summary: List built-in IdP templates (Okta, Entra ID, Keycloak, Feishu, DingTalk, SAML, LDAP)
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/providers:
+    get:
+      operationId: listIdentityProviders
+      summary: List configured external identity providers
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createIdentityProvider
+      summary: Create an external identity provider (OIDC, SAML 2.0, LDAP)
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/providers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateIdentityProvider
+      summary: Update an external identity provider configuration
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteIdentityProvider
+      summary: Delete an external identity provider
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/providers/{id}/identities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: listProviderIdentities
+      summary: List external identities mapped to a provider
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: linkProviderIdentity
+      summary: Link an external subject to an internal user
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: unlinkProviderIdentity
+      summary: Unlink an external subject from an internal user
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/providers/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: testIdentityProvider
+      summary: Test connectivity to an external identity provider
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/providers/{id}/sync:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: syncIdentityProvider
+      summary: Synchronize users and groups from an external identity provider
+      tags:
+        - federation
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/providers/{id}/saml/import-metadata:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: importSAMLIdPMetadata
+      summary: Import SAML 2.0 IdP XML metadata (EntityID, SSO/SLO URLs, X.509 cert)
+      tags:
+        - saml
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/scim/sync:
+    post:
+      operationId: triggerSCIMSync
+      summary: Trigger administrative SCIM reconciliation
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/scim/tokens:
+    get:
+      operationId: listSCIMTokens
+      summary: List SCIM 2.0 bearer tokens for the organization
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createSCIMToken
+      summary: Issue a new tenant-locked SCIM 2.0 bearer token (revealed once)
+      tags:
+        - scim
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/scim/tokens/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    delete:
+      operationId: revokeSCIMToken
+      summary: Revoke a SCIM 2.0 bearer token
+      tags:
+        - scim
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/audit-logs:
+    get:
+      operationId: listIAMAuditLogs
+      summary: Query hash-chained IAM audit ledger entries
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/checkpoints/policies:
+    get:
+      operationId: listCheckpointPolicies
+      summary: List mandatory justification checkpoint policies
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: upsertCheckpointPolicy
+      summary: Create or update a justification checkpoint policy
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/checkpoints/policies/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    delete:
+      operationId: deleteCheckpointPolicy
+      summary: Delete a justification checkpoint policy
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/checkpoints/verify:
+    post:
+      operationId: verifyCheckpoint
+      summary: Submit and record a caller justification checkpoint event
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/checkpoints/events:
+    get:
+      operationId: listCheckpointEvents
+      summary: List recorded checkpoint justification events
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/jit:
+    get:
+      operationId: listJITElevations
+      summary: List Just-In-Time privilege elevation requests
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createJITElevation
+      summary: Request a temporary JIT role or marking elevation
+      tags:
+        - compliance
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/jit/active:
+    get:
+      operationId: listActiveJITElevations
+      summary: List currently active JIT privilege elevations
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/jit:
+    post:
+      operationId: createJITElevationAlias
+      summary: Request a temporary JIT role or marking elevation (short alias)
+      tags:
+        - compliance
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/jit/{id}/decide:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: decideJITElevation
+      summary: Approve or reject a pending JIT elevation (non-self-approval enforced)
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/jit/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: revokeJITElevation
+      summary: Revoke an active JIT elevation prior to expiry
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/export:
+    post:
+      operationId: exportComplianceBundle
+      summary: Export a watermarked, cryptographically signed compliance ZIP bundle
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Watermarked, signed compliance archive ZIP.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/read-audits:
+    get:
+      operationId: listReadAudits
+      summary: Query sensitive object read audit ledger entries
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/integrity:
+    get:
+      operationId: verifyAuditIntegrity
+      summary: Verify cryptographic hash-chain integrity across all four audit ledgers
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/crypto-profile:
+    get:
+      operationId: getCryptoProfileBaseline
+      summary: Inspect active cryptographic baseline (standard/GM), KMS envelope provider, and chain health
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Active cryptographic profile, KMS envelope provider, and hash-chain status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CryptoProfileBaseline"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/retention:
+    get:
+      operationId: getAuditRetentionPolicy
+      summary: Get organization audit retention days (>=180d) and cold-archive schedule
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: upsertAuditRetentionPolicy
+      summary: Update audit retention days, cold-archive S3 prefix, cron, and read-audit mode
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/retention/purge:
+    post:
+      operationId: purgeExpiredAudits
+      summary: Purge expired audit entries past retention floor with cryptographic anchor
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/archive/receipts:
+    get:
+      operationId: listAuditArchiveReceipts
+      summary: List Parquet cold-archive receipts with SHA-256/SM3 digest verification status
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/archive/run:
+    post:
+      operationId: runAuditColdArchive
+      summary: Trigger manual or dry-run Parquet cold-archive export to S3
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/archive/receipts/{id}/download:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    get:
+      operationId: downloadAuditArchiveReceipt
+      summary: Issue short-lived presigned download URL for a verified cold-archive Parquet/manifest
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/erasure/receipts:
+    get:
+      operationId: listErasureReceipts
+      summary: List GDPR/PIPL right-to-erasure compliance receipts
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/erasure/users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        description: Target user identifier.
+        schema:
+          type: string
+    post:
+      operationId: eraseUserPII
+      summary: Irreversibly scrub a user PII and credentials while preserving audit chains
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/compliance/siem-sinks:
+    get:
+      operationId: listSIEMSinks
+      summary: List real-time audit SIEM sinks and monotonic per-table delivery cursors
+      tags:
+        - siem
+      responses:
+        "200":
+          description: Tenant SIEM sinks and supported audit tables.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sinks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SIEMSink"
+                  supportedTables:
+                    type: array
+                    items:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createSIEMSink
+      summary: Create a real-time audit SIEM streaming sink (SYSLOG_TLS or WEBHOOK)
+      tags:
+        - siem
+      responses:
+        "201":
+          description: Created SIEM sink.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIEMSink"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertSIEMSinkRequest"
+  /api/v1/iam/compliance/siem-sinks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    put:
+      operationId: updateSIEMSink
+      summary: Update a real-time audit SIEM sink configuration
+      tags:
+        - siem
+      responses:
+        "200":
+          description: Updated SIEM sink.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIEMSink"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertSIEMSinkRequest"
+    delete:
+      operationId: deleteSIEMSink
+      summary: Delete a real-time audit SIEM sink and its cursors
+      tags:
+        - siem
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/compliance/siem-sinks/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: testSIEMSink
+      summary: Send a signed/TLS connectivity probe to a SIEM sink without advancing audit cursors
+      tags:
+        - siem
+      responses:
+        "200":
+          description: SIEM connectivity probe result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIEMTestResult"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/security/governance/policy:
+    get:
+      operationId: getSecurityGovernancePolicy
+      summary: Get four-eyes approval policy for high-risk security mutations
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: updateSecurityGovernancePolicy
+      summary: Update four-eyes approval policy
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/security/change-requests:
+    get:
+      operationId: listSecurityChangeRequests
+      summary: List pending and decided four-eyes security change requests
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: submitSecurityChangeRequest
+      summary: Submit a high-risk security configuration change for independent approval
+      tags:
+        - security-governance
+      responses:
+        "201":
+          description: Resource created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/security/change-requests/{id}/decide:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: decideSecurityChangeRequest
+      summary: Approve or reject a security change request (self-approval forbidden)
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/security/change-requests/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Resource identifier.
+        schema:
+          type: string
+    post:
+      operationId: cancelSecurityChangeRequest
+      summary: Cancel a pending security change request
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/access/simulate:
+    post:
+      operationId: simulateAccessImpact
+      summary: Zero-side-effect What-If blast-radius simulation for role/marking/grant mutations
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/fga/sync:
+    post:
+      operationId: syncOpenFGAModelAndTuples
+      summary: Trigger full OpenFGA synchronization from IAM directory state
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/fga/model:
+    get:
+      operationId: getOpenFGAModel
+      summary: Inspect the active OpenFGA authorization model
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/fga/tuples:
+    get:
+      operationId: readOpenFGATuples
+      summary: Read OpenFGA relationship tuples
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: writeOpenFGATuples
+      summary: Write OpenFGA relationship tuples (platform admin)
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+    delete:
+      operationId: deleteOpenFGATuples
+      summary: Delete OpenFGA relationship tuples (platform admin)
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/fga/debug:
+    post:
+      operationId: debugOpenFGACheck
+      summary: Evaluate and trace an OpenFGA permission check
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC JWT access token or Personal Access Token (PAT).
+    scimBearer:
+      type: http
+      scheme: bearer
+      description: Tenant-locked SCIM 2.0 provisioning bearer token.
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: Internal platform microservice bearer token (ONTO_IAM_SERVICE_TOKEN).
+  schemas:
+    Error:
+      type: object
+      required:
+        - errorCode
+        - message
+      properties:
+        errorCode:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+    GenericObject:
+      type: object
+      additionalProperties: true
+    SIEMCursor:
+      type: object
+      properties:
+        sinkId:
+          type: string
+        orgId:
+          type: string
+        tableName:
+          type: string
+        lastCreatedAt:
+          type: string
+          format: date-time
+        lastId:
+          type: string
+        deliveredCount:
+          type: integer
+          format: int64
+        updatedAt:
+          type: string
+          format: date-time
+    SIEMSink:
+      type: object
+      required:
+        - id
+        - orgId
+        - name
+        - kind
+        - endpoint
+        - tables
+        - hmacAlg
+        - enabled
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - SYSLOG_TLS
+            - WEBHOOK
+        endpoint:
+          type: string
+        tables:
+          type: array
+          items:
+            type: string
+        authSecretRef:
+          type: string
+        tlsCaPem:
+          type: string
+        hmacAlg:
+          type: string
+          enum:
+            - SHA256
+            - SM3
+        enabled:
+          type: boolean
+        lastError:
+          type: string
+        lastDeliveredAt:
+          type: string
+          format: date-time
+        cursors:
+          type: array
+          items:
+            $ref: "#/components/schemas/SIEMCursor"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    UpsertSIEMSinkRequest:
+      type: object
+      required:
+        - name
+        - kind
+        - endpoint
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - SYSLOG_TLS
+            - WEBHOOK
+        endpoint:
+          type: string
+        tables:
+          type: array
+          items:
+            type: string
+        authSecretRef:
+          type: string
+        tlsCaPem:
+          type: string
+        hmacAlg:
+          type: string
+          enum:
+            - SHA256
+            - SM3
+        enabled:
+          type: boolean
+    SIEMTestResult:
+      type: object
+      required:
+        - sinkId
+        - kind
+        - endpoint
+        - delivered
+        - latencyMs
+        - testedAt
+      properties:
+        sinkId:
+          type: string
+        kind:
+          type: string
+        endpoint:
+          type: string
+        delivered:
+          type: boolean
+        hmacAlg:
+          type: string
+        statusCode:
+          type: integer
+        latencyMs:
+          type: integer
+          format: int64
+        error:
+          type: string
+        testedAt:
+          type: string
+          format: date-time
+    CryptoProfileBaseline:
+      type: object
+      properties:
+        profile:
+          type: string
+          enum:
+            - standard
+            - gm
+        cipher:
+          type: string
+        cipherPrefix:
+          type: string
+        kmsProvider:
+          type: string
+          enum:
+            - local
+            - vault_transit
+            - http_kms
+        kmsKeyId:
+          type: string
+        kmsEnvelopeActive:
+          type: boolean
+        kmsFormat:
+          type: string
+        hashAlg:
+          type: string
+          enum:
+            - SHA256
+            - SM3
+        jwtSigningAlg:
+          type: string
+        activeKid:
+          type: string
+        supportedSigningAlgs:
+          type: array
+          items:
+            type: string
+        gmSelfTestPassed:
+          type: boolean
+        allChainsValid:
+          type: boolean
+        totalByHashAlg:
+          type: object
+          additionalProperties:
+            type: integer
+        checkedAt:
+          type: string
+          format: date-time
+  responses:
+    BadRequest:
+      description: Invalid request parameters or payload.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthenticated:
+      description: Missing, expired, or invalid authentication credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Authenticated caller lacks required administrative or tenant scope.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Target identity, policy, or compliance resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

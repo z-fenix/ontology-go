@@ -199,13 +199,73 @@ Helm 将自动生成 `<release>-tlcp-nginx` ConfigMap（完整映射集群内 IA
 
 ---
 
-## 6. 商用密码应用安全性评估（密评 / GB/T 39786-2021）对照表
+## 6. 外置信封加密 KMS 与国产硬件密码机（HSM）HTTP 网关对接
+
+除本地 32 字节主密钥模式（`ONTO_KMS_PROVIDER=local`，默认值）外，`ontology-go` 在保持 100% **纯 Go 零 CGO（`CGO_ENABLED=0`）** 与跨架构交付的前提下，提供可插拔**每记录独立 DEK 信封加密（Envelope Encryption）**，可直接对接 HashiCorp Vault Transit 引擎或符合国密 SDF/SKF 标准的国产硬件密码机（三未信安、卫士通、江南天安、渔翁等）HTTP 代理网关。
+
+### 6.1 环境变量与安全约束
+
+| 环境变量 | 说明 | 默认值 / 约束 |
+| :--- | :--- | :--- |
+| `ONTO_KMS_PROVIDER` | 信封 KEK 后端：`local`、`vault_transit`、`http_kms` | 默认 `local`；非法值启动即 fail-closed 退出 |
+| `ONTO_KMS_ENDPOINT` | Vault 或密码机 HTTP 网关地址（`https://...`） | `vault_transit` / `http_kms` 时必填 |
+| `ONTO_KMS_KEY_ID` | Vault Transit 密钥名或硬件密码机主密钥槽位标识 | `vault_transit` / `http_kms` 时必填 |
+| `ONTO_KMS_TOKEN` | Vault `X-Vault-Token` 或网关 `Authorization: Bearer` 凭据 | Helm 通过 `secretKeys` 精确挂载，绝不全量暴露 |
+| `ONTO_KMS_MOUNT` | Vault Transit 挂载路径 | 默认 `transit` |
+| `ONTO_KMS_CA_CERT` | 自定义根 CA 证书文件路径或内联 PEM（用于企业私签/密码机网关证书校验） | 可选；强制 TLS 1.2+ |
+| `ONTO_KMS_FALLBACK_PROVIDER` | 双向回切 `kms1:` → `local` 时用于解包存量 DEK 的临时回退后端 | 仅在回切轮换期间配置 |
+
+### 6.2 信封密文格式与硬件密码机 HTTP 网关契约
+
+- **信封格式**：每条敏感记录（IAM 签名私钥、MFA 种子、IdP 密钥、`oms.tenant_secret`）在内存中生成独立随机 32 字节 DEK，调用外部 KMS/密码机加密封装 DEK，数据载荷本地仍严格按 `ONTO_CRYPTO_PROFILE` 使用 `AES-256-GCM`（`v1:`）或 `SM4-GCM`（`gm1:`）加密，并立即清零内存 DEK：
+  ```text
+  kms1:<base64url(wrappedDEK)>:<v1|gm1>:<nonce+ciphertext>
+  ```
+- **HashiCorp Vault Transit 契约（`ONTO_KMS_PROVIDER=vault_transit`）**：
+  - 封装：`POST {endpoint}/v1/{mount}/encrypt/{keyId}`（Header `X-Vault-Token`，Body `{"plaintext":"<base64>"}` → `{"data":{"ciphertext":"vault:v1:..."}}`）
+  - 解封：`POST {endpoint}/v1/{mount}/decrypt/{keyId}`（Body `{"ciphertext":"vault:v1:..."}` → `{"data":{"plaintext":"<base64>"}}`）
+- **国产硬件密码机 HTTP 代理网关契约（`ONTO_KMS_PROVIDER=http_kms`）**：
+  - 封装：`POST {endpoint}/v1/wrap`（Header `Authorization: Bearer <token>`，Body `{"keyId":"<id>","plaintext":"<base64(32B DEK)>"}` → `{"wrappedKey":"<opaque>"}`）
+  - 解封：`POST {endpoint}/v1/unwrap`（Body `{"keyId":"<id>","wrappedKey":"<opaque>"}` → `{"plaintext":"<base64(32B DEK)>"}`）
+- **Fail-Closed 保障**：外部 KMS 或硬件密码机不可达、鉴权失败或返回非 2xx 时，加解密一律直接报错失败，绝不静默回退到本地主密钥。
+
+### 6.3 本地主密钥 ↔ 硬件密码机信封零停机双向迁移
+
+```bash
+# 1. 本地 v1:/gm1: 平滑升级至硬件密码机信封加密（kms1:...:gm1:）
+ONTO_CRYPTO_PROFILE=gm \
+ONTO_KMS_PROVIDER=http_kms \
+ONTO_KMS_ENDPOINT="https://hsm-gateway.corp.internal:8443" \
+ONTO_KMS_KEY_ID="sm4-hsm-slot-01" \
+ONTO_KMS_TOKEN="$HSM_GATEWAY_TOKEN" \
+ONTO_KMS_CA_CERT="/etc/ssl/certs/hsm-ca.pem" \
+ONTO_DB_DSN="$ONTO_DB_DSN" \
+ONTO_IAM_MASTER_KEY="$ONTO_IAM_MASTER_KEY" \
+ONTO_SECRETS_MASTER_KEY="$ONTO_SECRETS_MASTER_KEY" \
+./bin/recovery rotate-keys --scope all
+
+# 2. 反向迁移（kms1: 回切至本地 gm1:/v1:）
+ONTO_CRYPTO_PROFILE=gm \
+ONTO_KMS_PROVIDER=local \
+ONTO_KMS_FALLBACK_PROVIDER=http_kms \
+ONTO_KMS_ENDPOINT="https://hsm-gateway.corp.internal:8443" \
+ONTO_KMS_KEY_ID="sm4-hsm-slot-01" \
+ONTO_KMS_TOKEN="$HSM_GATEWAY_TOKEN" \
+ONTO_DB_DSN="$ONTO_DB_DSN" \
+ONTO_IAM_MASTER_KEY="$ONTO_IAM_MASTER_KEY" \
+ONTO_SECRETS_MASTER_KEY="$ONTO_SECRETS_MASTER_KEY" \
+./bin/recovery rotate-keys --scope all
+```
+
+---
+
+## 7. 商用密码应用安全性评估（密评 / GB/T 39786-2021）对照表
 
 | 密评评测层面 | 核心评测指标 | `ontology-go` 对应实现与核验证据 |
 | :--- | :--- | :--- |
-| **网络与通信安全** | 通信实体身份鉴别、通信数据机密性与完整性 | 入口网关启用 GM/T 0024 TLCP 双证书（`ECC-SM2-SM4-GCM-SM3`），配合 `deploy/xinchuang/tlcp-nginx.conf.tmpl` 与 Helm `tlcp-configmap.yaml`；内部服务通信支持集群 mTLS / ServiceMesh 加密。 |
+| **网络与通信安全** | 通信实体身份鉴别、通信数据机密性与完整性 | 入口网关启用 GM/T 0024 TLCP 双证书（`ECC-SM2-SM4-GCM-SM3`），配合 `deploy/xinchuang/tlcp-nginx.conf.tmpl` 与 Helm `tlcp-configmap.yaml`；审计 SIEM 外推支持 RFC 5424 Syslog over TLS 1.2+/1.3 与 HMAC-SM3 加签 Webhook。 |
 | **应用与数据安全 — 身份鉴别** | 采用商用密码技术保证登录用户身份真实性 | IAM 支持 `SM2`（`sm2p256v1`）JWT/OIDC 令牌签发、TOTP MFA、企业 SAML 2.0 SP 与 OIDC 联邦，以及 Argon2id 抗暴力破解口令保护。 |
-| **应用与数据安全 — 重要数据存储机密性** | 密钥、凭据、MFA 种子等核心敏感数据加密存储 | `ONTO_CRYPTO_PROFILE=gm` 下统一采用 `SM4-GCM`（SM3-KDF 派生 128 位密钥，`gm1:` 版本前缀）加密 `iam.signing_key`、`iam.user.mfa_secret_enc`、`iam.identity_provider.secret_enc`、`oms.tenant_secret` 与函数运行时令牌。 |
-| **应用与数据安全 — 审计与重要数据完整性** | 防止审计记录被非授权篡改与删除，支持不可否认性 | 4 张核心审计账本与 3 张合规回执表均启用数据库 `BEFORE UPDATE/DELETE/TRUNCATE` 防篡改触发器与 `SM3` 链式摘要（`hash_alg='SM3'`）；合规导出包内置 `SM2-with-SM3` 分离签名（`signature.sm2`）并支持 `ontoctl compliance verify-bundle --jwks` 离线独立验签。 |
-| **密钥管理与应急处置** | 密钥全生命周期保护、定期轮换与平滑迁移 | 支持 `ONTO_IAM_MASTER_KEY_PREVIOUS` / `ONTO_SECRETS_MASTER_KEY_PREVIOUS` 零停机双代 KEK 轮换、`recovery rotate-keys` 在线重加密、IAM JWT 签名密钥在线轮换（`ACTIVE` → `VERIFY_ONLY`）与上电自检（GM/T 0028）。 |
-| **合规可视化观测** | 算法基线透明可审 | `GET /api/v1/iam/compliance/crypto-profile` 与控制台「合规治理中心 → 读操作审计与四账本核验」实时展示当前密码基线（`standard` / `gm`）、对称算法、摘要算法、签名算法、自检状态及各账本 `SHA256` / `SM3` 分布明细。 |
+| **应用与数据安全 — 重要数据存储机密性** | 密钥、凭据、MFA 种子等核心敏感数据加密存储 | `ONTO_CRYPTO_PROFILE=gm` 下统一采用 `SM4-GCM`（`gm1:`）；支持 `ONTO_KMS_PROVIDER=vault_transit|http_kms` 将每记录随机 DEK 交由外置 KMS 或硬件密码机封装（`kms1:`）。 |
+| **应用与数据安全 — 审计与重要数据完整性** | 防止审计记录被非授权篡改与删除，支持不可否认性 | 4 张核心审计账本与 3 张合规回执表均启用数据库 `BEFORE UPDATE/DELETE/TRUNCATE` 防篡改触发器与 `SM3` 链式摘要（`hash_alg='SM3'`）；支持实时 SIEM 外推至独立 SOC；合规导出包内置 `SM2-with-SM3` 分离签名（`signature.sm2`）并支持 `ontoctl compliance verify-bundle --jwks` 离线独立验签。 |
+| **密钥管理与应急处置** | 密钥全生命周期保护、定期轮换与平滑迁移 | 支持外置 KMS/硬件密码机信封加密、双代本地主密钥零停机轮换、`recovery rotate-keys` 在线双向重加密（`v1:`/`gm1:` ↔ `kms1:`）、IAM JWT 签名密钥在线轮换（`ACTIVE` → `VERIFY_ONLY`）与上电自检（GM/T 0028）。 |
+| **合规可视化观测** | 算法基线与外推状态透明可审 | `GET /api/v1/iam/compliance/crypto-profile` 与控制台「合规治理中心 → 读操作审计与四账本核验」实时展示当前密码基线（`standard` / `gm`）、KMS/密码机信封状态、自检状态、各账本 `SHA256`/`SM3` 分布与实时 SIEM 外推游标健康度。 |

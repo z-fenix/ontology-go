@@ -236,12 +236,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 	return err
 }
 
-// Store persists tenant-isolated AES-256-GCM or SM4-GCM encrypted secrets in PostgreSQL (oms.tenant_secret).
+// Store persists tenant-isolated AES-256-GCM, SM4-GCM, or KMS-envelope encrypted secrets in PostgreSQL (oms.tenant_secret).
 type Store struct {
 	Pool         *pgxpool.Pool
 	MasterKey    []byte
 	PreviousKeys [][]byte
 	Profile      ontocrypto.Profile
+	KMS          ontocrypto.KeyWrapper
+	FallbackKMS  ontocrypto.KeyWrapper
 }
 
 func (s *Store) activeProfile() ontocrypto.Profile {
@@ -275,12 +277,24 @@ func NewStoreWithPrevious(pool *pgxpool.Pool, masterKey []byte, previousKeys [][
 	return &Store{Pool: pool, MasterKey: cp, PreviousKeys: prev}, nil
 }
 
-// StoreFromEnv builds a Store from ONTO_SECRETS_MASTER_KEY (and optional ONTO_SECRETS_MASTER_KEY_PREVIOUS).
-// Returns (nil, nil) if primary key is unset, or an explicit error if any configured key is malformed.
+// StoreFromEnv builds a Store from ONTO_SECRETS_MASTER_KEY (and optional ONTO_SECRETS_MASTER_KEY_PREVIOUS
+// and ONTO_KMS_PROVIDER / ONTO_KMS_* envelope wrapper).
+// Returns (nil, nil) if primary key is unset and KMS is local, or an explicit error if configuration is malformed.
 func StoreFromEnv(pool *pgxpool.Pool) (*Store, error) {
+	kmsWrapper, err := ontocrypto.NewKMSFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	fallbackKMS, err := ontocrypto.NewFallbackKMSFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	raw := strings.TrimSpace(os.Getenv(EnvMasterKey))
 	if raw == "" {
-		return nil, nil
+		if kmsWrapper == nil {
+			return nil, nil
+		}
+		return &Store{Pool: pool, KMS: kmsWrapper, FallbackKMS: fallbackKMS}, nil
 	}
 	key, err := ParseMasterKey(raw)
 	if err != nil {
@@ -290,12 +304,57 @@ func StoreFromEnv(pool *pgxpool.Pool) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewStoreWithPrevious(pool, key, prev)
+	st, err := NewStoreWithPrevious(pool, key, prev)
+	if err != nil {
+		return nil, err
+	}
+	st.KMS = kmsWrapper
+	st.FallbackKMS = fallbackKMS
+	return st, nil
+}
+
+// EncryptSecret encrypts plaintext using the Store's active KMS envelope wrapper when configured,
+// or local AES-256-GCM / SM4-GCM under MasterKey.
+func (s *Store) EncryptSecret(ctx context.Context, plaintext []byte) (ciphertext, nonce []byte, err error) {
+	if s.KMS != nil {
+		return ontocrypto.SealEnvelopeSplit(ctx, s.KMS, s.activeProfile(), plaintext)
+	}
+	if len(s.MasterKey) != 32 {
+		return nil, nil, ErrMasterKeyNotConfigured
+	}
+	return EncryptWithProfile(s.activeProfile(), s.MasterKey, plaintext)
+}
+
+// DecryptSecret decrypts a stored (ciphertext, nonce) pair across kms1: envelopes, active local key, and previous keys.
+// needsRotate is true when the row should be re-encrypted by `recovery rotate-keys`.
+func (s *Store) DecryptSecret(ctx context.Context, ciphertext, nonce []byte) (plaintext []byte, needsRotate bool, err error) {
+	if ontocrypto.IsEnvelopeBlob(ciphertext) {
+		if s.KMS != nil {
+			pt, mismatch, _, derr := ontocrypto.OpenEnvelopeSplit(ctx, s.KMS, s.activeProfile(), ciphertext, nonce)
+			return pt, mismatch, derr
+		}
+		pt, _, _, derr := ontocrypto.OpenEnvelopeSplit(ctx, s.FallbackKMS, s.activeProfile(), ciphertext, nonce)
+		if derr != nil {
+			return nil, false, derr
+		}
+		return pt, true, nil
+	}
+	if len(s.MasterKey) != 32 {
+		return nil, false, ErrMasterKeyNotConfigured
+	}
+	pt, usedLegacy, derr := DecryptWithKeyringProfile(s.activeProfile(), s.MasterKey, s.PreviousKeys, ciphertext, nonce)
+	if derr != nil {
+		return nil, false, derr
+	}
+	if s.KMS != nil {
+		return pt, true, nil
+	}
+	return pt, usedLegacy, nil
 }
 
 // Set inserts a new encrypted secret or rotates an existing secret for the active tenant.
 func (s *Store) Set(ctx context.Context, actor string, req SetSecretRequest) (*SecretMeta, error) {
-	if s == nil || s.Pool == nil || len(s.MasterKey) != 32 {
+	if s == nil || s.Pool == nil || (len(s.MasterKey) != 32 && s.KMS == nil) {
 		return nil, apperr.New(http.StatusServiceUnavailable, "SECRETS_VAULT_UNAVAILABLE", "%v", ErrMasterKeyNotConfigured)
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -309,7 +368,7 @@ func (s *Store) Set(ctx context.Context, actor string, req SetSecretRequest) (*S
 	if err != nil {
 		return nil, err
 	}
-	ct, nonce, err := EncryptWithProfile(s.activeProfile(), s.MasterKey, []byte(req.Value))
+	ct, nonce, err := s.EncryptSecret(ctx, []byte(req.Value))
 	if err != nil {
 		return nil, fmt.Errorf("encrypt secret: %w", err)
 	}
@@ -455,7 +514,7 @@ LIMIT $2`, orgID, limit)
 // Resolve decrypts a secret by name (with optional `#field` JSON extraction) for the active tenant
 // and writes a RESOLVE audit record.
 func (s *Store) Resolve(ctx context.Context, refName, actor, consumer string) (string, error) {
-	if s == nil || s.Pool == nil || len(s.MasterKey) != 32 {
+	if s == nil || s.Pool == nil || (len(s.MasterKey) != 32 && s.KMS == nil) {
 		return "", ErrMasterKeyNotConfigured
 	}
 	name, field, _ := strings.Cut(strings.Trim(strings.TrimSpace(refName), "/"), "#")
@@ -485,7 +544,7 @@ WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
 	if err != nil {
 		return "", err
 	}
-	pt, _, err := DecryptWithKeyringProfile(s.activeProfile(), s.MasterKey, s.PreviousKeys, ct, nonce)
+	pt, _, err := s.DecryptSecret(ctx, ct, nonce)
 	if err != nil {
 		return "", err
 	}
@@ -495,7 +554,7 @@ WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
 // Version returns a value that changes whenever the secret behind refName gets a new value. Unlike Resolve it does not
 // reveal anything, so it leaves no trace in the audit log.
 func (s *Store) Version(ctx context.Context, refName string) (string, error) {
-	if s == nil || s.Pool == nil || len(s.MasterKey) != 32 {
+	if s == nil || s.Pool == nil || (len(s.MasterKey) != 32 && s.KMS == nil) {
 		return "", ErrMasterKeyNotConfigured
 	}
 	name, _, _ := strings.Cut(strings.Trim(strings.TrimSpace(refName), "/"), "#")

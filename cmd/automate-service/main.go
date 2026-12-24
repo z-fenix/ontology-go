@@ -247,7 +247,7 @@ func run() error {
 		metrics.SetNotifyDeadLetters(orgID, deadLetters)
 	}
 	scopes := func(ctx context.Context) ([]tenant.Scope, error) { return tenant.Scopes(ctx, pool, allowedOnts) }
-	go notifyWorker.Run(ctx, func(ctx context.Context) ([]string, error) {
+	activeOrgs := func(ctx context.Context) ([]string, error) {
 		sc, err := scopes(ctx)
 		if err != nil {
 			return nil, err
@@ -264,8 +264,22 @@ func run() error {
 			orgs = []string{tenant.DefaultOrgID}
 		}
 		return orgs, nil
-	})
+	}
+	go notifyWorker.Run(ctx, activeOrgs)
 	slog.Info("notification delivery worker started", "interval", notifyWorker.Interval)
+	siemWorker := &audit.SIEMWorker{
+		Manager: &audit.SIEMManager{
+			Pool:       pool,
+			Secrets:    secretProvider,
+			Egress:     egress,
+			OnDelivery: metrics.ObserveAuditSIEMDelivery,
+			OnLag:      metrics.SetAuditSIEMLag,
+		},
+		Interval: audit.SIEMIntervalFromEnv(),
+		Orgs:     activeOrgs,
+	}
+	go siemWorker.Run(ctx)
+	slog.Info("audit SIEM streaming worker started", "interval", siemWorker.Interval)
 	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
 		archiveSched := &audit.ArchiveScheduler{
 			Archiver: &audit.Archiver{

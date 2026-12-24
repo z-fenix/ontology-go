@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,12 +37,15 @@ const EnvMasterKeyPrevious = "ONTO_IAM_MASTER_KEY_PREVIOUS"
 
 // SecretBox encrypts with the current primary key using the active cryptographic profile
 // (AES-256-GCM with "v1:" prefix in standard mode, SM4-GCM with "gm1:" prefix in gm mode)
-// and transparently decrypts "v1:", "gm1:", and pre-versioned legacy ciphertexts across
-// primary and retired previous keys.
+// or per-record envelope DEKs wrapped by an external KMS/HSM ("kms1:<b64url(wrappedDEK)>:<v1|gm1>:..."),
+// and transparently decrypts "kms1:", "v1:", "gm1:", and pre-versioned legacy ciphertexts across
+// primary, KMS, and retired previous keys.
 type SecretBox struct {
-	profile  ontocrypto.Profile
-	primary  []byte
-	previous [][]byte
+	profile     ontocrypto.Profile
+	primary     []byte
+	previous    [][]byte
+	kms         ontocrypto.KeyWrapper
+	fallbackKMS ontocrypto.KeyWrapper
 }
 
 // NewSecretBox constructs a SecretBox from a single 32-byte primary key using the active ONTO_CRYPTO_PROFILE.
@@ -82,6 +86,28 @@ func (b *SecretBox) Profile() ontocrypto.Profile {
 		return ontocrypto.ProfileStandard
 	}
 	return b.profile
+}
+
+// SetKMS attaches an active external KMS/HSM KeyWrapper so new Encrypt calls emit kms1: envelopes.
+func (b *SecretBox) SetKMS(w ontocrypto.KeyWrapper) {
+	if b != nil {
+		b.kms = w
+	}
+}
+
+// SetFallbackKMS attaches an unwrap-only external KMS/HSM wrapper used when rotating kms1: back to local v1:/gm1:.
+func (b *SecretBox) SetFallbackKMS(w ontocrypto.KeyWrapper) {
+	if b != nil {
+		b.fallbackKMS = w
+	}
+}
+
+// KMS returns the active external KMS KeyWrapper, or nil in local master-key mode.
+func (b *SecretBox) KMS() ontocrypto.KeyWrapper {
+	if b == nil {
+		return nil
+	}
+	return b.kms
 }
 
 // ParsePreviousKeys decodes a comma-separated list of 32-byte keys (64-char hex or base64).
@@ -150,30 +176,72 @@ func parseKeyMaterial(s string) ([]byte, error) {
 	return nil, errors.New("ONTO_IAM_MASTER_KEY must decode to 32 bytes (64 hex chars or base64)")
 }
 
-// Encrypt encrypts plaintext into <prefix>||nonce||ciphertext using the active profile ("v1:" AES-256-GCM or "gm1:" SM4-GCM).
+// Encrypt encrypts plaintext into a kms1: envelope when an external KMS/HSM wrapper is active,
+// or into <prefix>||nonce||ciphertext using the active profile ("v1:" AES-256-GCM or "gm1:" SM4-GCM).
 func (b *SecretBox) Encrypt(plaintext []byte) ([]byte, error) {
+	if b != nil && b.kms != nil {
+		return ontocrypto.SealEnvelopeBlob(context.Background(), b.kms, b.Profile(), plaintext)
+	}
 	return ontocrypto.SealBlob(b.Profile(), b.primary, plaintext)
 }
 
-// Decrypt authenticates and decrypts versioned ("v1:" / "gm1:") or pre-versioned legacy ciphertexts,
-// falling back to configured previous keys during zero-downtime key or crypto-profile rotation.
+// Decrypt authenticates and decrypts kms1: envelopes, versioned ("v1:" / "gm1:"), or pre-versioned legacy ciphertexts,
+// falling back to configured previous keys during zero-downtime key, KMS, or crypto-profile rotation.
 func (b *SecretBox) Decrypt(ciphertext []byte) ([]byte, error) {
+	if ontocrypto.IsEnvelopeBlob(ciphertext) {
+		wrapper := b.kms
+		usedFallback := false
+		if wrapper == nil {
+			wrapper = b.fallbackKMS
+			usedFallback = true
+		}
+		pt, profileMismatch, _, err := ontocrypto.OpenEnvelopeBlob(context.Background(), wrapper, b.Profile(), ciphertext)
+		if err != nil {
+			return nil, err
+		}
+		if usedFallback || profileMismatch {
+			metrics.CountCryptoLegacyDecrypt("iam")
+		}
+		return pt, nil
+	}
 	pt, usedLegacy, _, err := ontocrypto.OpenBlobWithKeyring(b.Profile(), b.primary, b.previous, ciphertext)
 	if err != nil {
 		return nil, err
 	}
-	if usedLegacy {
+	if usedLegacy || (b != nil && b.kms != nil) {
 		metrics.CountCryptoLegacyDecrypt("iam")
 	}
 	return pt, nil
 }
 
-// NeedsReencrypt checks whether ciphertext decrypts under a previous key or uses a different
-// cryptographic profile than active (e.g. "v1:" when active profile is "gm", or "gm1:" when "standard").
+// NeedsReencrypt checks whether ciphertext requires rotation under the active KMS mode, primary key, or crypto profile:
+//   - active KMS != nil: any non-kms1: ciphertext or inner profile mismatch needs re-encryption;
+//   - active KMS == nil: any kms1: ciphertext (unwrapped via fallbackKMS), retired previous key, or profile mismatch needs re-encryption.
 func (b *SecretBox) NeedsReencrypt(ciphertext []byte) (needs bool, plaintext []byte, err error) {
+	if ontocrypto.IsEnvelopeBlob(ciphertext) {
+		if b != nil && b.kms != nil {
+			pt, profileMismatch, _, derr := ontocrypto.OpenEnvelopeBlob(context.Background(), b.kms, b.Profile(), ciphertext)
+			if derr != nil {
+				return false, nil, derr
+			}
+			return profileMismatch, pt, nil
+		}
+		var fb ontocrypto.KeyWrapper
+		if b != nil {
+			fb = b.fallbackKMS
+		}
+		pt, _, _, derr := ontocrypto.OpenEnvelopeBlob(context.Background(), fb, b.Profile(), ciphertext)
+		if derr != nil {
+			return false, nil, derr
+		}
+		return true, pt, nil
+	}
 	pt, usedLegacy, _, derr := ontocrypto.OpenBlobWithKeyring(b.Profile(), b.primary, b.previous, ciphertext)
 	if derr != nil {
 		return false, nil, derr
+	}
+	if b != nil && b.kms != nil {
+		return true, pt, nil
 	}
 	return usedLegacy, pt, nil
 }

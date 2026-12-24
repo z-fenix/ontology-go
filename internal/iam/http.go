@@ -224,6 +224,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/compliance/archive/receipts/{id}/download", h.requireAdmin(h.handleDownloadArchiveReceipt))
 		r.Get("/compliance/erasure/receipts", h.requireAdmin(h.handleListErasureReceipts))
 		r.Post("/compliance/erasure/users/{userId}", h.requireAdmin(h.handleEraseUser))
+		r.Get("/compliance/siem-sinks", h.requireAdmin(h.handleListSIEMSinks))
+		r.Post("/compliance/siem-sinks", h.requireAdmin(h.handleCreateSIEMSink))
+		r.Put("/compliance/siem-sinks/{id}", h.requireAdmin(h.handleUpdateSIEMSink))
+		r.Delete("/compliance/siem-sinks/{id}", h.requireAdmin(h.handleDeleteSIEMSink))
+		r.Post("/compliance/siem-sinks/{id}/test", h.requireAdmin(h.handleTestSIEMSink))
 
 		// Four-Eyes Security Configuration Governance & Zero-Side-Effect Access What-If Simulator
 		r.Get("/security/governance/policy", h.requireAuth(h.handleGetSecurityGovernancePolicy))

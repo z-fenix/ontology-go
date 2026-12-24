@@ -192,7 +192,7 @@ openapi-example: build
 	./bin/ontoctl openapi generate examples/ontology --out examples/openapi/mro.json
 
 openapi-lint: openapi-example
-	npx --yes @redocly/cli@2 lint --config api/openapi/redocly.yaml api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml examples/openapi/mro.json
+	npx --yes @redocly/cli@2 lint --config api/openapi/redocly.yaml api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml api/openapi/iam.yaml examples/openapi/mro.json
 
 # GraphQL at http://localhost:8084/graphql (needs run-oms, run-query, run-action). Example:
 #   curl -s localhost:8084/graphql -H 'Content-Type: application/json' -H 'X-Actor: alice' \

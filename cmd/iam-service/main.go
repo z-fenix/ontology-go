@@ -14,12 +14,14 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -61,10 +63,25 @@ func main() {
 		slog.Error("IAM previous master key parsing failed", "err", err)
 		os.Exit(1)
 	}
+	kmsWrapper, err := crypto.NewKMSFromEnv()
+	if err != nil {
+		slog.Error("KMS envelope provider initialization failed", "err", err)
+		os.Exit(1)
+	}
+	fallbackKMS, err := crypto.NewFallbackKMSFromEnv()
+	if err != nil {
+		slog.Error("fallback KMS provider initialization failed", "err", err)
+		os.Exit(1)
+	}
 	box, err := iam.NewSecretBoxWithPrevious(masterKey, prevKeys)
 	if err != nil {
 		slog.Error("IAM secret box init failed", "err", err)
 		os.Exit(1)
+	}
+	box.SetKMS(kmsWrapper)
+	box.SetFallbackKMS(fallbackKMS)
+	if kmsWrapper != nil {
+		slog.Info("IAM envelope KMS active", "provider", kmsWrapper.Provider(), "keyId", kmsWrapper.KeyID())
 	}
 	if len(prevKeys) > 0 {
 		slog.Info("IAM master key rotation keyring active", "previousKeys", len(prevKeys))
@@ -118,6 +135,19 @@ func main() {
 		slog.Info("audit cold-archive storage enabled", "bucket", archiveBlobs.Bucket, "endpoint", archiveBlobs.Endpoint)
 	} else {
 		svc.Archiver = &audit.Archiver{Pool: pool, OnMetric: metrics.ObserveAuditArchive}
+	}
+	secretProv, err := secrets.ProviderFromEnv(pool, serviceName)
+	if err != nil {
+		slog.Error("secrets provider init failed", "err", err)
+		os.Exit(1)
+	}
+	egressStore := secrets.EgressStoreFromEnv(pool)
+	svc.SIEM = &audit.SIEMManager{
+		Pool:       pool,
+		Secrets:    secretProv,
+		Egress:     egressStore,
+		OnDelivery: metrics.ObserveAuditSIEMDelivery,
+		OnLag:      metrics.SetAuditSIEMLag,
 	}
 	svc.DemoEnabled = *demoLogin
 	if svc.TrustedProxies, err = iam.ParseTrustedProxies(os.Getenv("ONTO_IAM_TRUSTED_PROXIES")); err != nil {

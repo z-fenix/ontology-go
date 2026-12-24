@@ -39,6 +39,8 @@ type Platform struct {
 	IAMMasterKey, IAMMasterKeyPrevious         string
 	SecretsMasterKey, SecretsMasterKeyPrevious string
 	CryptoProfile                              ontocrypto.Profile
+	KMS                                        ontocrypto.KeyWrapper
+	FallbackKMS                                ontocrypto.KeyWrapper
 }
 
 func (p *Platform) activeCryptoProfile() ontocrypto.Profile {

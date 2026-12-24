@@ -12,7 +12,10 @@ import type {
   AuditArchiveRunSummary,
   AuditIntegrityReport,
   AuditRetentionPolicy,
+  AuditSIEMSink,
+  AuditSIEMTestResult,
   CryptoProfileBaseline,
+  UpsertAuditSIEMSinkRequest,
   EvaluatedLiveReport,
   GraphNodeRef,
   GraphPropagateResult,
@@ -3632,6 +3635,56 @@ export function getAuditIntegrity(cfg: SessionConfig): Promise<AuditIntegrityRep
 
 export function getCryptoProfileBaseline(cfg: SessionConfig): Promise<CryptoProfileBaseline> {
   return requestJson<CryptoProfileBaseline>(IAM_URL, `/api/v1/iam/compliance/crypto-profile`, cfg);
+}
+
+export async function listAuditSIEMSinks(
+  cfg: SessionConfig,
+): Promise<{ sinks: AuditSIEMSink[]; supportedTables: string[] }> {
+  const res = await requestJson<{ sinks?: AuditSIEMSink[]; supportedTables?: string[] }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/siem-sinks`,
+    cfg,
+  );
+  return { sinks: res.sinks ?? [], supportedTables: res.supportedTables ?? [] };
+}
+
+export function createAuditSIEMSink(
+  cfg: SessionConfig,
+  payload: UpsertAuditSIEMSinkRequest,
+): Promise<AuditSIEMSink> {
+  return requestJson<AuditSIEMSink>(IAM_URL, `/api/v1/iam/compliance/siem-sinks`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateAuditSIEMSink(
+  cfg: SessionConfig,
+  id: string,
+  payload: UpsertAuditSIEMSinkRequest,
+): Promise<AuditSIEMSink> {
+  return requestJson<AuditSIEMSink>(IAM_URL, `/api/v1/iam/compliance/siem-sinks/${encodeURIComponent(id)}`, cfg, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function deleteAuditSIEMSink(cfg: SessionConfig, id: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/siem-sinks/${encodeURIComponent(id)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function testAuditSIEMSink(cfg: SessionConfig, id: string): Promise<AuditSIEMTestResult> {
+  return requestJson<AuditSIEMTestResult>(
+    IAM_URL,
+    `/api/v1/iam/compliance/siem-sinks/${encodeURIComponent(id)}/test`,
+    cfg,
+    { method: "POST" },
+  );
 }
 
 export function getAuditRetentionPolicy(cfg: SessionConfig): Promise<AuditRetentionPolicy> {
