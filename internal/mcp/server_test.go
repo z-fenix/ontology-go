@@ -198,8 +198,13 @@ func TestDiscover(t *testing.T) {
 	if out.Status != 200 || out.Error != nil {
 		t.Fatalf("discover = %+v", out)
 	}
-	if v := out.Result["supportedVersions"].([]any); len(v) != 1 || v[0] != ProtocolVersion {
+	v := out.Result["supportedVersions"].([]any)
+	if len(v) != len(SupportedProtocolVersions) || v[0] != ProtocolVersion {
 		t.Errorf("supportedVersions = %v", v)
+	}
+	caps := out.Result["capabilities"].(map[string]any)
+	if caps["prompts"] == nil {
+		t.Error("prompts capability missing")
 	}
 	if out.Result["_meta"].(map[string]any)[MetaServerInfo] == nil {
 		t.Error("serverInfo missing")
@@ -218,11 +223,11 @@ func TestTransportValidation(t *testing.T) {
 	}{
 		{"missing version header", "tools/list", nil, map[string]string{"MCP-Protocol-Version": ""}, 400, CodeHeaderMismatch},
 		{"header/body mismatch", "tools/list", map[string]any{"_meta": map[string]any{MetaProtocolVersion: "2025-11-25"}}, nil, 400, CodeHeaderMismatch},
-		{"unsupported version", "tools/list", map[string]any{"_meta": map[string]any{MetaProtocolVersion: "2025-11-25"}},
-			map[string]string{"MCP-Protocol-Version": "2025-11-25"}, 400, CodeUnsupportedProtocolVersion},
+		{"unsupported version", "tools/list", map[string]any{"_meta": map[string]any{MetaProtocolVersion: "2023-01-01"}},
+			map[string]string{"MCP-Protocol-Version": "2023-01-01"}, 400, CodeUnsupportedProtocolVersion},
 		{"method header mismatch", "tools/list", nil, map[string]string{"Mcp-Method": "tools/call"}, 400, CodeHeaderMismatch},
 		{"name header mismatch", "tools/call", map[string]any{"name": ToolDescribe}, map[string]string{"Mcp-Name": "objects_get"}, 400, CodeHeaderMismatch},
-		{"unknown method", "prompts/list", nil, nil, 404, CodeMethodNotFound},
+		{"unknown method", "unknown/method", nil, nil, 404, CodeMethodNotFound},
 		{"not authenticated", "tools/list", nil, map[string]string{"X-Actor": ""}, 401, CodeInvalidRequest},
 		{"bad origin", "tools/list", nil, map[string]string{"Origin": "https://evil.example"}, 403, CodeInvalidRequest},
 	}

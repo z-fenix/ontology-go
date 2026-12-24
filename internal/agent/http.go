@@ -41,10 +41,15 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/sessions", h.requireAuth(h.createSession))
 		r.Get("/sessions/{id}", h.requireAuth(h.getSession))
 		r.Post("/sessions/{id}/messages", h.requireAuth(h.sendMessage))
+		r.Post("/sessions/{id}/messages/{messageId}/feedback", h.requireAuth(h.submitMessageFeedback))
 		r.Get("/sessions/{id}/events", h.requireAuth(h.streamEvents))
 		r.Post("/sessions/{id}/abort", h.requireAuth(h.abortSession))
 		r.Post("/sessions/{id}/compact", h.requireAuth(h.compactSession))
 		r.Post("/sessions/{id}/fork", h.requireAuth(h.forkSession))
+
+		// Human Feedback -> PII-Redacted EvalSuite Production Flywheel (admin review & promote)
+		r.Get("/feedback", h.requireAdmin(h.listMessageFeedback))
+		r.Post("/feedback/{id}/promote", h.requireAdmin(h.promoteMessageFeedback))
 
 		r.Get("/approvals", h.requireAuth(h.listApprovals))
 		r.Post("/approvals/{id}/decide", h.requireAuth(h.decideApproval))
@@ -87,6 +92,7 @@ func (h *Handler) Routes() http.Handler {
 
 		// AIP Logic (read-only declarative LLM functions) & NL2ObjectSet
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
+		r.Post("/logic/{ont}/{fn}/batch", h.requireAuth(h.executeLogicBatch))
 		r.Post("/nl2query", h.requireAuth(h.nl2query))
 
 		// AIP Evals suites, LLM-as-a-Judge & Online Evaluation Policies
@@ -308,6 +314,13 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 	calls, _ := h.Runtime.Store.ListToolCalls(r.Context(), id)
 	approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Limit: 50})
 	children, _ := h.Runtime.Store.ListSessions(r.Context(), SessionFilter{ParentSessionID: id, Limit: 20})
+	var feedback []MessageFeedback
+	if h.Runtime.Feedback != nil {
+		feedback, _ = h.Runtime.Feedback.ListSessionFeedback(r.Context(), id)
+	}
+	if feedback == nil {
+		feedback = []MessageFeedback{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":   sess,
 		"messages":  msgs,
@@ -315,6 +328,7 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 		"toolCalls": calls,
 		"approvals": approvals,
 		"subagents": children,
+		"feedback":  feedback,
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -37,52 +38,92 @@ func RecordObjectSnapshot(ctx context.Context, tx DB, snap ObjectSnapshot) error
 	if tx == nil {
 		return nil
 	}
-	orgID := tenant.OrgFrom(ctx)
-	if snap.Source == "" {
-		snap.Source = "ACTION"
-	}
-	if snap.Op == "" {
-		snap.Op = "MODIFY"
-	}
-	if snap.ChangedFields == nil {
-		snap.ChangedFields = computeChangedFields(snap.BeforeProps, snap.AfterProps)
-	}
-	if snap.ChangedFields == nil { // an edit that set the values the object already had
-		snap.ChangedFields = []string{}
-	}
-	var beforeJSON, afterJSON []byte
-	var err error
-	if snap.BeforeProps != nil {
-		if beforeJSON, err = json.Marshal(snap.BeforeProps); err != nil {
+	return recordSnapshots(ctx, tx, []ObjectSnapshot{snap})
+}
+
+// recordSnapshots appends the snapshots in the given order. They are of different objects: the version of a snapshot
+// follows from those that the table already holds.
+func recordSnapshots(ctx context.Context, tx DB, snaps []ObjectSnapshot) error {
+	for part := range slices.Chunk(snaps, syncChunk) {
+		if err := insertSnapshots(ctx, tx, part); err != nil {
 			return err
 		}
 	}
-	if snap.AfterProps != nil {
-		if afterJSON, err = json.Marshal(snap.AfterProps); err != nil {
+	return nil
+}
+
+func insertSnapshots(ctx context.Context, tx DB, snaps []ObjectSnapshot) error {
+	n := len(snaps)
+	ontologies, types, pks := make([]string, n), make([]string, n), make([]string, n)
+	ops, sources, actors, actions := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	before, after := make([]*string, n), make([]*string, n)
+	beforeMarks, afterMarks, changed := make([]string, n), make([]string, n), make([]string, n)
+	for i, snap := range snaps {
+		if snap.Source == "" {
+			snap.Source = "ACTION"
+		}
+		if snap.Op == "" {
+			snap.Op = "MODIFY"
+		}
+		if snap.ChangedFields == nil {
+			snap.ChangedFields = computeChangedFields(snap.BeforeProps, snap.AfterProps)
+		}
+		ontologies[i], types[i], pks[i] = snap.Ontology, snap.ObjectType, snap.PK
+		ops[i], sources[i], actors[i], actions[i] = snap.Op, snap.Source, snap.Actor, snap.ActionRID
+		var err error
+		if before[i], err = propsJSON(snap.BeforeProps); err != nil {
 			return err
 		}
+		if after[i], err = propsJSON(snap.AfterProps); err != nil {
+			return err
+		}
+		for _, list := range []struct {
+			to   []string
+			from []string
+		}{{beforeMarks, snap.BeforeMarkings}, {afterMarks, snap.AfterMarkings}, {changed, snap.ChangedFields}} {
+			if list.to[i], err = listJSON(list.from); err != nil {
+				return err
+			}
+		}
 	}
-	beforeMarks := snap.BeforeMarkings
-	if beforeMarks == nil {
-		beforeMarks = []string{}
-	}
-	afterMarks := snap.AfterMarkings
-	if afterMarks == nil {
-		afterMarks = []string{}
-	}
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO obj_history.object_snapshot
   (org_id, ontology, object_type, pk, version, op, source, actor, action_rid, before_props, after_props, before_markings, after_markings, changed_fields)
-VALUES (
-  $1, $2, $3, $4,
-  COALESCE((SELECT MAX(version) FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4), 0) + 1,
-  $5, $6, $7, $8, $9, $10, $11, $12, $13
-)`,
-		orgID, snap.Ontology, snap.ObjectType, snap.PK,
-		snap.Op, snap.Source, snap.Actor, snap.ActionRID,
-		beforeJSON, afterJSON, beforeMarks, afterMarks, snap.ChangedFields,
-	)
+SELECT $1, n.ontology, n.object_type, n.pk,
+  COALESCE((SELECT MAX(s.version) FROM obj_history.object_snapshot s
+            WHERE s.org_id = $1 AND s.ontology = n.ontology AND s.object_type = n.object_type AND s.pk = n.pk), 0) + 1,
+  n.op, n.source, n.actor, n.action_rid, n.before::jsonb, n.after::jsonb,
+  ARRAY(SELECT jsonb_array_elements_text(n.before_marks::jsonb)), ARRAY(SELECT jsonb_array_elements_text(n.after_marks::jsonb)),
+  ARRAY(SELECT jsonb_array_elements_text(n.changed::jsonb))
+FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
+            $12::text[], $13::text[])
+  WITH ORDINALITY AS n(ontology, object_type, pk, op, source, actor, action_rid, before, after, before_marks, after_marks, changed, position)
+ORDER BY n.position`,
+		tenant.OrgFrom(ctx), ontologies, types, pks, ops, sources, actors, actions, before, after,
+		beforeMarks, afterMarks, changed)
 	return err
+}
+
+// propsJSON returns props as JSON, or nil when there are none.
+func propsJSON(props map[string]any) (*string, error) {
+	if props == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(props)
+	if err != nil {
+		return nil, err
+	}
+	text := string(raw)
+	return &text, nil
+}
+
+// listJSON returns list as a JSON array.
+func listJSON(list []string) (string, error) {
+	if len(list) == 0 { // a nil slice would become null
+		return "[]", nil
+	}
+	raw, err := json.Marshal(list)
+	return string(raw), err
 }
 
 // ListObjectHistory returns newest-first version snapshots for one object in the current tenant.

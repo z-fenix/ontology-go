@@ -104,6 +104,40 @@ paths:
         "200": { $ref: "#/components/responses/OK" }
         "202": { $ref: "#/components/responses/OK" }
         "400": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/sessions/{id}/messages/{messageId}/feedback:
+    post:
+      summary: Submit session-owner thumbs-up/down feedback and optional golden correction with automatic PII redaction
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: messageId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/feedback:
+    get:
+      summary: List production agent feedback records for administrator review (with marking-gated redaction preview)
+      parameters:
+        - { name: ontology, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [PENDING, PROMOTED, DISMISSED] } }
+        - { name: rating, in: query, schema: { type: string, enum: [UP, DOWN] } }
+        - { name: agentType, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/feedback/{id}/promote:
+    post:
+      summary: Promote PII-redacted production feedback into a target EvalSuite regression case (or dismiss it)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/agent/sessions/{id}/events:
     get:
       summary: Subscribe to resumable SSE stream of session events
@@ -329,6 +363,18 @@ paths:
         - { name: fn, in: path, required: true, schema: { type: string } }
       responses:
         "200": { $ref: "#/components/responses/OK" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/logic/{ont}/{fn}/batch:
+    post:
+      summary: Execute a read-only AIP Logic function across a bounded row batch with quota accounting, PII redaction, and FAIL/QUARANTINE error handling
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: fn, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
   /api/v1/agent/evals/suites:

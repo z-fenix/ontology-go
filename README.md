@@ -499,13 +499,14 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - 值没有变化时不写库，版本号不变；值变了版本号 +1，正在执行的 Action 会因乐观锁冲突而重读。
 
 同步方式：
-- **增量**：对象类型配了 `timestampColumn` 时，按 (时间戳, 主键) 游标分页读取变化的行。游标和数据在同一个事务里提交，进程中途崩溃也不会丢数据或重复写。
-- **全量快照**：没有时间戳列的类型每轮都做全量；有时间戳列的类型每 `ONTO_INDEXER_FULL_INTERVAL`（默认 1 小时）做一次，用来发现源系统里被硬删除的行。整次快照在一个事务里提交。
+- **增量**：对象类型配了 `timestampColumn` 时，按 (时间戳, 主键) 游标分页读取变化的行。一批的数据全部提交后游标才前移，进程中途崩溃也不会丢数据；这一批会重读一遍，已写入的行不会产生新版本或重复事件。
+- **并发写入**：每批默认分成 4 个事务同时写，同一对象的行总在同一个事务里；连续多批读不完时自动加到 8 个，追上后恢复；一批不到 200 行时只用 1 个事务。用 `ONTO_INDEXER_WRITE_CONCURRENCY` 和 `ONTO_INDEXER_MAX_WRITE_CONCURRENCY` 调整，实际并发不会超过对象库连接池的大小。设为 1 时，数据和游标在同一个事务里提交。Debezium 和 WAL 实时同步不分事务。
+- **全量快照**：没有时间戳列的类型每轮都做全量；有时间戳列的类型每 `ONTO_INDEXER_FULL_INTERVAL`（默认 1 小时）做一次，用来发现源系统里被硬删除的行。快照每 5,000 行（`ONTO_INDEXER_FULL_BATCH_SIZE`）提交一次，中断后接着上次的位置读；全部读完后，才在最后一个事务里标记被删除的对象。
 - **防误删保护**：全量快照要删除超过一半的对象（至少 10 个时才检查）会被拒绝，避免源查询出错时清空数据；确认源数据没问题后用 `--force` 执行。
 - **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。`joinTable.columnMapping` 列出的边属性一起同步，Action 改过的边属性保留修改值；没有列出的边属性不同步。每对链接在关联表里应只有一行。
 - **Debezium**：Kafka 连接器读取 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。位点与数据在同一事务提交，只越过已读到的记录，或代理确认为空的区间；未结束的事务要等它提交后才读。
 
-配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_ONTOLOGIES`（逗号分隔；不设时为 `ONTO_ONTOLOGY`，默认 `mro`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）、`ONTO_LEASE_TTL`（默认 30s，见下文）。
+配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_ONTOLOGIES`（逗号分隔；不设时为 `ONTO_ONTOLOGY`，默认 `mro`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）、`ONTO_INDEXER_WRITE_CONCURRENCY`（默认 4）、`ONTO_INDEXER_MAX_WRITE_CONCURRENCY`（默认是前者的两倍）、`ONTO_LEASE_TTL`（默认 30s，见下文）。
 
 **多副本**（fga-sync 相同）：可以运行任意多个副本，每个组织的每个本体同一时刻只由一个副本处理，其余等待接管。多个副本用于容灾，不会加快同步。
 - **正常停止**：立即释放，其他副本几秒内接管。

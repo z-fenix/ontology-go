@@ -27,8 +27,10 @@ import {
   listMediaSets,
   sendAgentMessage,
   type AgentMessage,
+  type AgentMessageFeedback,
   type SessionConfig,
 } from "../api";
+import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { PdfCitationViewer } from "../components/PdfCitationViewer";
 import {
@@ -1928,6 +1930,7 @@ export function WorkshopAipAgentWidget({
 
   const [sessionId, setSessionId] = useState<string>("");
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, AgentMessageFeedback>>({});
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -2007,6 +2010,11 @@ export function WorkshopAipAgentWidget({
         const detail = await getAgentSession(session, sid);
         const visibleMsgs = (detail.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
         setMessages(visibleMsgs);
+        if (detail.feedback) {
+          const nextFb: Record<string, AgentMessageFeedback> = {};
+          for (const fb of detail.feedback) nextFb[fb.messageId] = fb;
+          setFeedbackByMsg(nextFb);
+        }
         if (detail.session?.status !== "RUNNING") break;
         await new Promise((r) => setTimeout(r, 400));
       }
@@ -2100,7 +2108,23 @@ export function WorkshopAipAgentWidget({
                   <div className="text-[10px] font-semibold uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>
                     {m.role === "user" ? t("appBuilder.agentRoleUser") : widget.agentType || "AIP Agent"}
                   </div>
-                  {m.role === "assistant" ? <MarkdownContent content={text} /> : <div className="whitespace-pre-wrap">{text}</div>}
+                  {m.role === "assistant" ? (
+                    <>
+                      <MarkdownContent content={text} />
+                      {sessionId && m.messageId && (
+                        <AgentMessageFeedbackBar
+                          session={session}
+                          sessionId={sessionId}
+                          messageId={m.messageId}
+                          existing={feedbackByMsg[m.messageId]}
+                          compact
+                          onSubmitted={(fb) => setFeedbackByMsg((prev) => ({ ...prev, [fb.messageId]: fb }))}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <div className="whitespace-pre-wrap">{text}</div>
+                  )}
                 </div>
               );
             })

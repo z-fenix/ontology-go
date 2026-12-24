@@ -34,19 +34,44 @@ type ObjectEditedPayload struct {
 // OutboxNotifyChannel is the PostgreSQL LISTEN/NOTIFY channel fired on every edits.outbox insert.
 const OutboxNotifyChannel = "onto_outbox"
 
+// objectEvent is the ObjectEdited event of one object.
+type objectEvent struct {
+	pk      string
+	payload ObjectEditedPayload
+}
+
 // EmitObjectEdited inserts a unified ObjectEdited row into edits.outbox inside tx and fires a
 // lightweight transactional pg_notify so Live ObjectSet SSE subscribers wake immediately on commit.
 // From here until tx ends, consumers of the outbox wait for it; a transaction that goes on for long uses
 // HoldObjectEdited instead.
 func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
-	orgID, raw, err := encodeObjectEdited(ctx, &p)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `WITH e AS (
+	return insertEvents(ctx, tx, insertOutbox, objectType, []objectEvent{{pk, p}})
+}
+
+// newEvents are the events that insertEvents passes, in their order.
+const newEvents = `unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(org_id, ontology, pk, payload, position)
+  ORDER BY n.position`
+
+const insertOutbox = `WITH e AS (
   INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
-  VALUES ($1, $2, $3, $4, 'ObjectEdited', $5) RETURNING *
-)`+notifyOutbox, orgID, p.Ontology, objectType, pk, raw)
+  SELECT n.org_id, n.ontology, $1, n.pk, 'ObjectEdited', n.payload::jsonb FROM ` + newEvents + ` RETURNING *
+)` + notifyOutbox
+
+const insertHeldEvents = `INSERT INTO edits.held_event (org_id, ontology, aggregate, aggregate_id, payload)
+  SELECT n.org_id, n.ontology, $1, n.pk, n.payload::jsonb FROM ` + newEvents
+
+// insertEvents runs insert, which is insertOutbox or insertHeldEvents, for events of objects of one type.
+func insertEvents(ctx context.Context, tx DB, insert, objectType string, events []objectEvent) error {
+	n := len(events)
+	orgs, ontologies, pks, payloads := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	for i, e := range events {
+		org, raw, err := encodeObjectEdited(ctx, &e.payload)
+		if err != nil {
+			return err
+		}
+		orgs[i], ontologies[i], pks[i], payloads[i] = org, e.payload.Ontology, e.pk, string(raw)
+	}
+	_, err := tx.Exec(ctx, insert, objectType, orgs, ontologies, pks, payloads)
 	return err
 }
 
@@ -58,13 +83,7 @@ SELECT pg_notify('` + OutboxNotifyChannel + `', jsonb_build_object('seq', id, 'o
 // HoldObjectEdited keeps an ObjectEdited event back until ReleaseHeldEvents is called in the same transaction, so
 // that consumers of the outbox do not have to wait for a long transaction.
 func HoldObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
-	orgID, raw, err := encodeObjectEdited(ctx, &p)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO edits.held_event (org_id, ontology, aggregate, aggregate_id, payload) VALUES ($1, $2, $3, $4, $5)`,
-		orgID, p.Ontology, objectType, pk, raw)
-	return err
+	return insertEvents(ctx, tx, insertHeldEvents, objectType, []objectEvent{{pk, p}})
 }
 
 // ReleaseHeldEvents writes the events held in tx to the outbox, in the order they were held. Call it last.

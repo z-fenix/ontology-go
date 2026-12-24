@@ -91,7 +91,8 @@ type opsFakeDB struct {
 func (d *opsFakeDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil
 }
-func (d *opsFakeDB) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("unused") }
+func (d *opsFakeDB) Begin(context.Context) (pgx.Tx, error)                  { return nil, errors.New("unused") }
+func (d *opsFakeDB) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
 
 func (d *opsFakeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {

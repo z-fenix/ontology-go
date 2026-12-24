@@ -394,6 +394,42 @@ WHERE id = $1`,
 		return
 	}
 
+	// Persist any rows quarantined by AIP_LOGIC or EXPECTATIONS nodes inside pipeline-runner.
+	for _, qr := range res.QuarantineRows {
+		payloadRaw, merr := json.Marshal(qr.RowPayload)
+		if merr != nil {
+			continue
+		}
+		qOrg := qr.OrgID
+		if qOrg == "" {
+			qOrg = orgID
+		}
+		qStatus := qr.Status
+		if qStatus == "" {
+			qStatus = "QUARANTINED"
+		}
+		qSev := qr.Severity
+		if qSev == "" {
+			qSev = "QUARANTINE"
+		}
+		qCreated := qr.CreatedAt
+		if qCreated.IsZero() {
+			qCreated = time.Now().UTC()
+		}
+		_, _ = tx.ExecContext(ctx, `
+INSERT INTO pipeline.quarantine_row
+  (id, org_id, pipeline_id, run_id, ontology, pipeline_name, target_object_type,
+   node_id, rule_name, severity, row_pk, row_payload, failure_reason, status, created_at)
+SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15
+WHERE NOT EXISTS (
+  SELECT 1 FROM pipeline.quarantine_row q
+  WHERE q.org_id = $2 AND q.pipeline_id = $3 AND q.status = 'QUARANTINED' AND q.node_id = $8 AND q.run_id <> $4
+    AND md5(q.row_payload::text) = md5(($12::jsonb)::text))
+ON CONFLICT (id) DO NOTHING`,
+			qr.ID, qOrg, qr.PipelineID, qr.RunID, qr.Ontology, qr.PipelineName, qr.TargetObjectType,
+			qr.NodeID, qr.RuleName, qSev, qr.RowPK, string(payloadRaw), qr.FailureReason, qStatus, qCreated)
+	}
+
 	// Update dataset last_snapshot_id & pipeline definition cursors on success.
 	if run.Status == "SUCCEEDED" {
 		for _, c := range run.IcebergCommits {

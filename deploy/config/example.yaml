@@ -98,6 +98,8 @@ function:
 indexer:
   interval: 30s                     # ONTO_INDEXER_INTERVAL
   fullInterval: 1h                  # ONTO_INDEXER_FULL_INTERVAL
+  writeConcurrency: 4               # ONTO_INDEXER_WRITE_CONCURRENCY: transactions that write a batch at the same time; 1 = one, together with the position
+  maxWriteConcurrency: 8            # ONTO_INDEXER_MAX_WRITE_CONCURRENCY: during a backlog; twice writeConcurrency when not set
 
 lease:
   ttl: 30s                          # ONTO_LEASE_TTL (indexer, fga-sync): when a replica that is gone without a word is replaced

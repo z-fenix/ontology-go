@@ -126,7 +126,7 @@ func (s *Server) serveMetadata(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodOptions:
 		w.Header().Set("Access-Control-Allow-Methods", "GET")
-		w.Header().Set("Access-Control-Allow-Headers", "MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Allow-Headers", "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Authorization, Content-Type")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet, http.MethodHead:

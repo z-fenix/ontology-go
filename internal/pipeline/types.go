@@ -71,6 +71,7 @@ const (
 	NodeDerive       NodeKind = "DERIVE"
 	NodeSQL          NodeKind = "SQL"
 	NodePython       NodeKind = "PYTHON"
+	NodeAIPLogic     NodeKind = "AIP_LOGIC"
 	NodeExpectations NodeKind = "EXPECTATIONS"
 	NodeOutput       NodeKind = "OUTPUT"
 )
@@ -197,6 +198,16 @@ type NodeConfig struct {
 	BatchSize      int            `json:"batchSize,omitempty"`
 	TimeoutSeconds int            `json:"timeoutSeconds,omitempty"`
 	Params         map[string]any `json:"params,omitempty"`
+
+	// AIP_LOGIC (governed read-only kind: llm FunctionType batch transform via agent-service)
+	LogicFunction string            `json:"logicFunction,omitempty"`
+	InputMapping  map[string]string `json:"inputMapping,omitempty"`  // functionParam -> upstreamColumn
+	OutputColumns map[string]string `json:"outputColumns,omitempty"` // outputJsonPath -> targetColumn
+	ProviderMode  string            `json:"providerMode,omitempty"`  // live (default) | replay
+	PromptVersion string            `json:"promptVersion,omitempty"`
+	MaxRows       int               `json:"maxRows,omitempty"`     // 1..5000 (default 5000)
+	Concurrency   int               `json:"concurrency,omitempty"` // 1..16 (default 4)
+	OnError       string            `json:"onError,omitempty"`     // FAIL (default) | QUARANTINE
 
 	// EXPECTATIONS
 	Rules []QualityRule `json:"rules,omitempty"`

@@ -933,6 +933,37 @@ export function createAgentSession(
   });
 }
 
+export interface AgentMessageFeedback {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  sessionId: string;
+  messageId: string;
+  agentType?: string;
+  actor: string;
+  rating: "UP" | "DOWN";
+  reasonTags: string[];
+  comment?: string;
+  goldenCorrection?: string;
+  redactedInput: string;
+  redactedOutput: string;
+  piiSummary: {
+    totalReplaced: number;
+    byCategory: Record<string, number>;
+    mode?: string;
+  };
+  status: "PENDING" | "PROMOTED" | "DISMISSED";
+  promotedSuite?: string;
+  promotedCaseId?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  unredactedAccessible?: boolean;
+  unredactedInputPreview?: string;
+  unredactedOutputPreview?: string;
+}
+
 export function getAgentSession(cfg: SessionConfig, sessionId: string) {
   return requestJson<{
     session: AgentSession;
@@ -940,7 +971,71 @@ export function getAgentSession(cfg: SessionConfig, sessionId: string) {
     toolCalls: Array<Record<string, unknown>>;
     approvals: AgentApproval[];
     subagents: AgentSession[];
+    feedback?: AgentMessageFeedback[];
   }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}`, cfg);
+}
+
+export function submitAgentMessageFeedback(
+  cfg: SessionConfig,
+  sessionId: string,
+  messageId: string,
+  input: {
+    rating: "UP" | "DOWN";
+    reasonTags?: string[];
+    comment?: string;
+    goldenCorrection?: string;
+  },
+) {
+  return requestJson<AgentMessageFeedback>(
+    AGENT_URL,
+    `/api/v1/agent/sessions/${enc(sessionId)}/messages/${enc(messageId)}/feedback`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export async function listAgentFeedback(
+  cfg: SessionConfig,
+  params?: { ontology?: string; status?: string; rating?: string; agentType?: string; limit?: number },
+): Promise<AgentMessageFeedback[]> {
+  const q = new URLSearchParams();
+  const ont = params?.ontology ?? cfg.ontology;
+  if (ont) q.set("ontology", ont);
+  if (params?.status) q.set("status", params.status);
+  if (params?.rating) q.set("rating", params.rating);
+  if (params?.agentType) q.set("agentType", params.agentType);
+  if (params?.limit) q.set("limit", String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const res = await requestJson<{ feedback: AgentMessageFeedback[] }>(
+    AGENT_URL,
+    `/api/v1/agent/feedback${qs}`,
+    cfg,
+  );
+  return res.feedback ?? [];
+}
+
+export function promoteAgentFeedback(
+  cfg: SessionConfig,
+  feedbackId: string,
+  input: {
+    action?: "PROMOTE" | "DISMISS";
+    suiteId?: string;
+    suiteName?: string;
+    targetAgentType?: string;
+    caseId?: string;
+    description?: string;
+    expectedContains?: string;
+    useLLMJudge?: boolean;
+  },
+) {
+  return requestJson<{
+    feedback: AgentMessageFeedback;
+    suite?: EvalSuite;
+    case?: Record<string, unknown>;
+  }>(AGENT_URL, `/api/v1/agent/feedback/${enc(feedbackId)}/promote`, cfg, {
+    method: "POST",
+    body: input,
+  });
 }
 
 export function sendAgentMessage(
@@ -4921,43 +5016,95 @@ export interface PlaygroundMCPTool {
   };
 }
 
+export type PlaygroundMCPVersion = "2026-07-28" | "2025-11-25" | "2025-03-26" | "2024-11-05";
+
+export interface PlaygroundMCPPromptArg {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface PlaygroundMCPPrompt {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: PlaygroundMCPPromptArg[];
+}
+
 export interface PlaygroundMCPResponse {
   status: number;
   ok: boolean;
   durationMs: number;
   result?: Record<string, unknown>;
   error?: { code: number; message: string; data?: unknown };
+  sessionId?: string;
+  protocolVersion?: string;
   rawText: string;
 }
 
 export async function callPlaygroundMCP(
   cfg: SessionConfig,
-  method: "server/discover" | "tools/list" | "tools/call",
+  method:
+    | "initialize"
+    | "notifications/initialized"
+    | "ping"
+    | "server/discover"
+    | "tools/list"
+    | "tools/call"
+    | "prompts/list"
+    | "prompts/get"
+    | "resources/list"
+    | "resources/read",
   params: Record<string, unknown> = {},
+  opts?: { protocolVersion?: PlaygroundMCPVersion; sessionId?: string },
 ): Promise<PlaygroundMCPResponse> {
+  const version: PlaygroundMCPVersion = opts?.protocolVersion ?? MCP_PROTOCOL_VERSION;
+  const isStateless = version === "2026-07-28";
   const headers = buildHeaders(cfg, true);
   headers["Content-Type"] = "application/json";
-  headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION;
-  headers["Mcp-Method"] = method;
-  if (method === "tools/call" && typeof params.name === "string" && params.name) {
-    headers["Mcp-Name"] = params.name;
+  headers["MCP-Protocol-Version"] = version;
+  if (opts?.sessionId) {
+    headers["Mcp-Session-Id"] = opts.sessionId;
+  }
+  if (isStateless && method !== "initialize" && method !== "notifications/initialized") {
+    headers["Mcp-Method"] = method;
+    if ((method === "tools/call" || method === "prompts/get") && typeof params.name === "string" && params.name) {
+      headers["Mcp-Name"] = params.name;
+    } else if (method === "resources/read" && typeof params.uri === "string" && params.uri) {
+      headers["Mcp-Name"] = params.uri;
+    }
   }
   const url = cfg.ontology
     ? `${MCP_URL}/api/v1/ontologies/${enc(cfg.ontology)}/mcp`
     : `${MCP_URL}/mcp`;
-  const rpcPayload = {
+
+  const isNotif = method === "notifications/initialized";
+  const rpcPayload: Record<string, unknown> = {
     jsonrpc: "2.0",
-    id: `pg-${Date.now()}`,
     method,
-    params: {
-      ...params,
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-        "io.modelcontextprotocol/clientInfo": { name: "ontology-console-playground", version: "1.0.0" },
-        "io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
-      },
-    },
   };
+  if (!isNotif) {
+    rpcPayload.id = `pg-${Date.now()}`;
+  }
+  if (method === "initialize") {
+    rpcPayload.params = {
+      protocolVersion: version,
+      capabilities: { elicitation: {} },
+      clientInfo: { name: "ontology-console-playground", version: "1.0.0" },
+      ...params,
+    };
+  } else if (!isNotif) {
+    rpcPayload.params = isStateless
+      ? {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { name: "ontology-console-playground", version: "1.0.0" },
+            "io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
+          },
+        }
+      : params;
+  }
   const t0 = performance.now();
   const resp = await authorizedFetch(url, {
     method: "POST",
@@ -4970,7 +5117,7 @@ export async function callPlaygroundMCP(
   try {
     parsed = JSON.parse(rawText) as typeof parsed;
   } catch {
-    // non-JSON response
+    // non-JSON response (e.g., 202 Accepted)
   }
   return {
     status: resp.status,
@@ -4978,8 +5125,25 @@ export async function callPlaygroundMCP(
     durationMs,
     result: parsed.result,
     error: parsed.error,
+    sessionId: resp.headers.get("Mcp-Session-Id") ?? opts?.sessionId,
+    protocolVersion: resp.headers.get("MCP-Protocol-Version") ?? version,
     rawText,
   };
+}
+
+export async function closePlaygroundMCPSession(
+  cfg: SessionConfig,
+  sessionId: string,
+): Promise<{ status: number; ok: boolean; durationMs: number }> {
+  const headers = buildHeaders(cfg, true);
+  headers["Mcp-Session-Id"] = sessionId;
+  const url = cfg.ontology
+    ? `${MCP_URL}/api/v1/ontologies/${enc(cfg.ontology)}/mcp`
+    : `${MCP_URL}/mcp`;
+  const t0 = performance.now();
+  const resp = await authorizedFetch(url, { method: "DELETE", headers });
+  const durationMs = Math.round(performance.now() - t0);
+  return { status: resp.status, ok: resp.ok, durationMs };
 }
 
 // ============================================================================

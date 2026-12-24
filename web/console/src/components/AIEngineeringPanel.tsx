@@ -17,16 +17,19 @@ import {
   deleteQuotaPolicy,
   executeLogicFunction,
   getUsageSummary,
+  listAgentFeedback,
   listEvalRuns,
   listEvalSuites,
   listOnlineEvalPolicies,
   listOnlineEvalResults,
   listQuotaPolicies,
+  promoteAgentFeedback,
   runEvalSuiteApi,
   sampleOnlineEvalNow,
   searchObjects,
   upsertOnlineEvalPolicy,
   upsertQuotaPolicy,
+  type AgentMessageFeedback,
   type EvalRun,
   type EvalSuite,
   type LogicExecuteResult,
@@ -159,9 +162,20 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
   // ---------- AIP Evals & Online Eval state ----------
   const [suites, setSuites] = useState<EvalSuite[]>([]);
   const [runs, setRuns] = useState<EvalRun[]>([]);
+  const [evalSubTab, setEvalSubTab] = useState<"suites" | "flywheel">("suites");
   const [evalBusy, setEvalBusy] = useState(false);
   const [evalErr, setEvalErr] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<string>("");
+
+  // Production Feedback Flywheel state (admin review & EvalSuite promotion)
+  const [feedbackItems, setFeedbackItems] = useState<AgentMessageFeedback[]>([]);
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<string>("PENDING");
+  const [feedbackRatingFilter, setFeedbackRatingFilter] = useState<string>("");
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const [feedbackErr, setFeedbackErr] = useState("");
+  const [feedbackAccessDenied, setFeedbackAccessDenied] = useState(false);
+  const [promoteSuiteDrafts, setPromoteSuiteDrafts] = useState<Record<string, string>>({});
+  const [showUnredactedIds, setShowUnredactedIds] = useState<Record<string, boolean>>({});
 
   const [onlinePolicies, setOnlinePolicies] = useState<OnlineEvalPolicy[]>([]);
   const [onlineResults, setOnlineResults] = useState<OnlineEvalResult[]>([]);
@@ -218,6 +232,66 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
       setEvalBusy(false);
     }
   }, [session, expandedRunId, onlineOnlyFailed, t]);
+
+  const loadFeedback = useCallback(async () => {
+    setFeedbackBusy(true);
+    setFeedbackErr("");
+    setFeedbackAccessDenied(false);
+    try {
+      const list = await listAgentFeedback(session, {
+        ontology: ontology.apiName,
+        status: feedbackStatusFilter || undefined,
+        rating: feedbackRatingFilter || undefined,
+        limit: 100,
+      });
+      setFeedbackItems(list);
+    } catch (e) {
+      const msg = (e as Error).message || "";
+      if (msg.includes("403") || msg.toLowerCase().includes("administrator") || msg.toLowerCase().includes("forbidden")) {
+        setFeedbackAccessDenied(true);
+        setFeedbackItems([]);
+      } else {
+        setFeedbackErr(translateApiError(e, t));
+      }
+    } finally {
+      setFeedbackBusy(false);
+    }
+  }, [session, ontology.apiName, feedbackStatusFilter, feedbackRatingFilter, t]);
+
+  useEffect(() => {
+    if (section === "evals" && evalSubTab === "flywheel") {
+      void loadFeedback();
+    }
+  }, [section, evalSubTab, loadFeedback]);
+
+  const handlePromoteFeedback = async (fb: AgentMessageFeedback, action: "PROMOTE" | "DISMISS") => {
+    setFeedbackBusy(true);
+    setFeedbackErr("");
+    try {
+      const suiteName = (promoteSuiteDrafts[fb.id] ?? "").trim();
+      const res = await promoteAgentFeedback(session, fb.id, {
+        action,
+        suiteName: action === "PROMOTE" && suiteName ? suiteName : undefined,
+      });
+      if (action === "PROMOTE") {
+        toast(
+          t("feedbackFlywheel.toastPromoted", {
+            suite: res.feedback.promotedSuite || suiteName || "eval_suite",
+            caseId: res.feedback.promotedCaseId || "",
+          }),
+          { tone: "success" },
+        );
+        void loadEvals();
+      } else {
+        toast(t("feedbackFlywheel.toastDismissed"), { tone: "info" });
+      }
+      await loadFeedback();
+    } catch (e) {
+      setFeedbackErr(translateApiError(e, t));
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
 
   const handleSaveOnlinePolicy = async () => {
     if (!polName.trim() || !polTargetName.trim()) return;
@@ -611,6 +685,210 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
   if (section === "evals") {
     return (
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <SegmentedControl
+            value={evalSubTab}
+            onChange={setEvalSubTab}
+            options={[
+              {
+                value: "suites",
+                label: isEn ? "Eval Suites & Online Sampling" : "离线评测集与线上抽检",
+              },
+              {
+                value: "flywheel",
+                label: t("feedbackFlywheel.tabTitle"),
+              },
+            ]}
+          />
+        </div>
+
+        {evalSubTab === "flywheel" ? (
+          <Card data-testid="feedback-flywheel-panel">
+            <CardHeader
+              title={t("feedbackFlywheel.tabTitle")}
+              subtitle={t("feedbackFlywheel.tabSubtitle")}
+              action={
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Select
+                    className="h-7 text-xs"
+                    value={feedbackStatusFilter}
+                    onChange={(e) => setFeedbackStatusFilter(e.target.value)}
+                    data-testid="feedback-status-filter"
+                  >
+                    <option value="">{t("feedbackFlywheel.filterAllStatus")}</option>
+                    <option value="PENDING">{t("feedbackFlywheel.filterPending")}</option>
+                    <option value="PROMOTED">{t("feedbackFlywheel.filterPromoted")}</option>
+                    <option value="DISMISSED">{t("feedbackFlywheel.filterDismissed")}</option>
+                  </Select>
+                  <Select
+                    className="h-7 text-xs"
+                    value={feedbackRatingFilter}
+                    onChange={(e) => setFeedbackRatingFilter(e.target.value)}
+                    data-testid="feedback-rating-filter"
+                  >
+                    <option value="">{t("feedbackFlywheel.filterAllRatings")}</option>
+                    <option value="DOWN">{t("feedbackFlywheel.filterDownOnly")}</option>
+                    <option value="UP">{t("feedbackFlywheel.filterUpOnly")}</option>
+                  </Select>
+                  <Button size="sm" icon={<RefreshCw size={12} />} loading={feedbackBusy} onClick={() => void loadFeedback()}>
+                    {t("feedbackFlywheel.refreshBtn")}
+                  </Button>
+                </div>
+              }
+            />
+            <CardBody className="space-y-3">
+              {feedbackErr && <Callout tone="danger">{feedbackErr}</Callout>}
+              {feedbackAccessDenied ? (
+                <Callout tone="warning">{t("feedbackFlywheel.adminRequiredNotice")}</Callout>
+              ) : feedbackItems.length === 0 ? (
+                <EmptyState
+                  icon={<Sparkles size={18} />}
+                  title={t("feedbackFlywheel.emptyTitle")}
+                  description={t("feedbackFlywheel.emptyDesc")}
+                />
+              ) : (
+                <div className="space-y-3">
+                  {feedbackItems.map((fb) => {
+                    const showOrig = Boolean(showUnredactedIds[fb.id]);
+                    return (
+                      <div
+                        key={fb.id}
+                        className="rounded-lg border p-3.5 space-y-2.5"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                        data-testid={`feedback-item-${fb.id}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone={fb.rating === "UP" ? "green" : "red"} mono>
+                              {fb.rating}
+                            </Badge>
+                            <Badge
+                              tone={
+                                fb.status === "PROMOTED"
+                                  ? "green"
+                                  : fb.status === "DISMISSED"
+                                    ? "neutral"
+                                    : "amber"
+                              }
+                            >
+                              {fb.status}
+                            </Badge>
+                            {fb.agentType && <Badge tone="ai" mono>{fb.agentType}</Badge>}
+                            <Badge tone="blue">
+                              {t("feedbackFlywheel.piiMaskedBadge", { count: fb.piiSummary?.totalReplaced ?? 0 })}
+                            </Badge>
+                            {fb.reasonTags.map((tag) => (
+                              <Badge key={tag} tone="neutral" mono>
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                          <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
+                            {fb.actor} · {fb.sessionId.slice(0, 12)}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                          <div className="rounded-md border p-2.5 max-h-[240px] overflow-y-auto" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>
+                              {t("feedbackFlywheel.redactedInputLabel")}
+                            </div>
+                            <div className="whitespace-pre-wrap break-words">{fb.redactedInput || "—"}</div>
+                          </div>
+                          <div className="rounded-md border p-2.5 max-h-[240px] overflow-y-auto" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>
+                              {t("feedbackFlywheel.redactedOutputLabel")}
+                            </div>
+                            <div className="whitespace-pre-wrap break-words">{fb.redactedOutput || "—"}</div>
+                          </div>
+                        </div>
+
+                        {fb.goldenCorrection && (
+                          <div className="rounded-md border p-2.5 text-xs" style={{ borderColor: "var(--accent)", background: "var(--accent-soft)" }}>
+                            <div className="text-[11px] font-semibold mb-1">{t("feedbackFlywheel.goldenCorrectionLabel")}</div>
+                            <div className="whitespace-pre-wrap">{fb.goldenCorrection}</div>
+                          </div>
+                        )}
+
+                        {fb.unredactedAccessible ? (
+                          <div className="space-y-1.5">
+                            <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer" style={{ color: "var(--text-secondary)" }}>
+                              <input
+                                type="checkbox"
+                                checked={showOrig}
+                                onChange={(e) =>
+                                  setShowUnredactedIds((prev) => ({ ...prev, [fb.id]: e.target.checked }))
+                                }
+                              />
+                              <span>{t("feedbackFlywheel.unredactedToggle")}</span>
+                            </label>
+                            {showOrig && (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11.5px]">
+                                <div className="rounded-md border p-2" style={{ borderColor: "var(--warning-border)", background: "var(--warning-soft)" }}>
+                                  {fb.unredactedInputPreview || "—"}
+                                </div>
+                                <div className="rounded-md border p-2" style={{ borderColor: "var(--warning-border)", background: "var(--warning-soft)" }}>
+                                  {fb.unredactedOutputPreview || "—"}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {t("feedbackFlywheel.unredactedDenied")}
+                          </div>
+                        )}
+
+                        {fb.status === "PENDING" ? (
+                          <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
+                            <div className="flex-1 min-w-[220px]">
+                              <FieldLabel>{t("feedbackFlywheel.targetSuiteLabel")}</FieldLabel>
+                              <Input
+                                className="w-full h-8 text-xs font-mono"
+                                value={promoteSuiteDrafts[fb.id] ?? ""}
+                                onChange={(e) =>
+                                  setPromoteSuiteDrafts((prev) => ({ ...prev, [fb.id]: e.target.value }))
+                                }
+                                placeholder={t("feedbackFlywheel.targetSuitePlaceholder")}
+                                data-testid={`feedback-suite-input-${fb.id}`}
+                              />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                loading={feedbackBusy}
+                                onClick={() => void handlePromoteFeedback(fb, "PROMOTE")}
+                                data-testid={`feedback-promote-btn-${fb.id}`}
+                              >
+                                {t("feedbackFlywheel.promoteBtn")}
+                              </Button>
+                              <Button
+                                size="sm"
+                                loading={feedbackBusy}
+                                onClick={() => void handlePromoteFeedback(fb, "DISMISS")}
+                                data-testid={`feedback-dismiss-btn-${fb.id}`}
+                              >
+                                {t("feedbackFlywheel.dismissBtn")}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          fb.promotedSuite && (
+                            <div className="text-[11.5px] font-mono" style={{ color: "var(--success)" }}>
+                              {fb.promotedSuite} · {fb.promotedCaseId}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        ) : (
+        <>
         {evalErr && <Callout tone="danger">{evalErr}</Callout>}
         <Card>
           <CardHeader
@@ -1019,6 +1297,8 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
             </div>
           </CardBody>
         </Card>
+        </>
+        )}
       </div>
     );
   }
