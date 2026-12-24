@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -94,19 +95,29 @@ func (s *EgressStore) Client(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: &egressTransport{store: s, base: egressBase}}
 }
 
+// ClientWithTLS is Client for a destination with TLS settings of its own, such as the CA that signed its certificate.
+func (s *EgressStore) ClientWithTLS(timeout time.Duration, cfg *tls.Config) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &egressTransport{store: s, base: newEgressBase(cfg)}}
+}
+
 type egressTransport struct {
 	store *EgressStore
 	base  http.RoundTripper
 }
 
-// egressBase opens a connection per request: a reused one would carry the address check of another tenant.
-var egressBase = obs.Transport(&http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           dialChecked,
-	DisableKeepAlives:     true,
-	TLSHandshakeTimeout:   10 * time.Second,
-	ExpectContinueTimeout: time.Second,
-})
+var egressBase = newEgressBase(nil)
+
+// newEgressBase opens a connection per request: a reused one would carry the address check of another tenant.
+func newEgressBase(cfg *tls.Config) http.RoundTripper {
+	return obs.Transport(&http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialChecked,
+		DisableKeepAlives:     true,
+		TLSClientConfig:       cfg,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	})
+}
 
 type addressCheckKey struct{}
 

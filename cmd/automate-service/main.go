@@ -278,7 +278,6 @@ func run() error {
 			OnLag:      metrics.SetAuditSIEMLag,
 		},
 		Interval: audit.SIEMIntervalFromEnv(),
-		Orgs:     activeOrgs,
 	}
 	go siemWorker.Run(ctx)
 	slog.Info("audit SIEM streaming worker started", "interval", siemWorker.Interval)

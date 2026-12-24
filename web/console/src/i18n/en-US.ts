@@ -1457,6 +1457,8 @@ export const enUS = {
     EGRESS_DENIED: "Outbound destination is blocked by the organization's egress allowlist policy.",
     SIEM_SINK_EXISTS: "An audit SIEM streaming sink with this name already exists in this organization.",
     SIEM_SINK_NOT_FOUND: "Specified audit SIEM streaming sink was not found.",
+    SIEM_SECRET_REF_UNSUPPORTED: "Enter a secret reference that starts with vault://, not the secret itself.",
+    SIEM_ENDPOINT_NOT_HTTPS: "A webhook endpoint must be an https:// URL.",
     NO_PREVIOUS_INSTALL: "No previous installation version is recorded for rollback.",
     SDK_APP_EXISTS: "An SDK application with this apiName already exists in the current ontology.",
     SDK_APP_NOT_FOUND: "Requested SDK application was not found.",
@@ -3308,13 +3310,21 @@ export const enUS = {
     fieldKind: "Delivery Protocol",
     fieldEndpoint: "Destination Endpoint",
     fieldHmacAlg: "Webhook HMAC Algorithm",
-    fieldSecretRef: "Auth / Signing Secret Ref (Optional)",
+    fieldSecretRef: "Webhook Auth / Signing Secret Ref (Optional)",
     fieldTlsCa: "Custom TLS CA Certificate PEM (Optional)",
     fieldTables: "Subscribed Immutable Audit Ledgers",
     fieldEnabled: "Enable background real-time streaming",
     hintSyslogEndpoint: "e.g. tls://siem.corp.internal:6514",
-    hintWebhookEndpoint: "e.g. https://siem.corp.internal/api/audit-ingest",
-    hintSecretRef: "Supports secret://name, vault://path, or env://VAR",
+    hintWebhookEndpoint: "e.g. https://siem.corp.internal/api/audit-ingest (https:// only)",
+    hintSecretRef: "Only a secret in your organization's vault: vault://name or vault://name#field. Never enter the secret itself.",
+    disabledReason: {
+      ENV_SECRET_REF:
+        "Disabled by the upgrade: env:// is no longer supported. Store the secret in your organization's vault, enter vault://name, and enable the sink again. Audit entries recorded in the meantime are then delivered.",
+      PLAINTEXT_SECRET_REMOVED:
+        "Disabled by the upgrade: the plain-text secret was removed. Store the secret in your organization's vault, enter vault://name, and enable the sink again. Audit entries recorded in the meantime are then delivered.",
+      ENDPOINT_NOT_HTTPS:
+        "Disabled by the upgrade: only https:// is supported for webhooks. Change the endpoint and enable the sink again. Audit entries recorded in the meantime are then delivered.",
+    },
     toastCreated: "Audit SIEM sink created",
     toastUpdated: "Audit SIEM sink updated",
     toastDeleted: "Audit SIEM sink deleted",
