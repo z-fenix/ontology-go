@@ -325,10 +325,79 @@ func (m *memOverlayStore) allMerged(ctx context.Context, ont *spec.CompiledOntol
 	return out, nil
 }
 
+func (m *memOverlayStore) resolveFieldVal(ctx context.Context, ont *spec.CompiledOntology, o *objstore.Object, field string, vis objstore.VisMap) any {
+	if lf, isLinked, err := objstore.ResolveLinkedField(ont, o.Ref.Type, field); err == nil && isLinked && lf != nil {
+		linked, lerr := m.Links(ctx, ont, o.Ref, lf.NavName, 1)
+		if lerr != nil || len(linked) == 0 || linked[0] == nil {
+			return nil
+		}
+		target := linked[0]
+		if ta, ok := vis[lf.TargetType]; ok && !ta.All && ta.PKs != nil {
+			found := false
+			for _, pk := range ta.PKs {
+				if pk == target.Ref.PK {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil
+			}
+		}
+		if marks, enforce := objstore.CallerMarkingsFrom(ctx); enforce {
+			if tgtOT := ont.ObjectTypes[lf.TargetType]; tgtOT != nil {
+				for _, req := range append(append([]string(nil), tgtOT.Markings...), target.Markings...) {
+					held := false
+					for _, hm := range marks {
+						if hm == req {
+							held = true
+							break
+						}
+					}
+					if !held {
+						return nil
+					}
+				}
+			}
+		}
+		return target.Props[lf.TargetProp.APIName]
+	}
+	return nestedFieldVal(o.Props, field)
+}
+
 func (m *memOverlayStore) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
 	matched, err := m.allMerged(ctx, ont, typ, q.RestrictPKs, q.Where)
 	if err != nil {
 		return nil, false, err
+	}
+	// Pre-populate synthetic props keys for any 1-hop linked orderBy fields so pageObjects sorts accurately.
+	var linkedOrder []string
+	for _, ob := range q.OrderBy {
+		if _, isLinked, lerr := objstore.ResolveLinkedField(ont, typ, ob.Field); lerr == nil && isLinked {
+			linkedOrder = append(linkedOrder, ob.Field)
+		}
+	}
+	if len(linkedOrder) > 0 {
+		enriched := make([]*objstore.Object, len(matched))
+		for i, o := range matched {
+			cp := *o
+			props := make(map[string]any, len(o.Props)+len(linkedOrder))
+			for k, v := range o.Props {
+				props[k] = v
+			}
+			for _, lf := range linkedOrder {
+				props[lf] = m.resolveFieldVal(ctx, ont, o, lf, q.Vis)
+			}
+			cp.Props = props
+			enriched[i] = &cp
+		}
+		page, more, perr := pageObjects(enriched, q, compareNullsLast)
+		for _, o := range page {
+			for _, lf := range linkedOrder {
+				delete(o.Props, lf)
+			}
+		}
+		return page, more, perr
 	}
 	return pageObjects(matched, q, compareNullsLast)
 }
@@ -384,12 +453,12 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			grp = make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets))
 			parts := make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets))
 			for _, g := range q.GroupBy {
-				v := nestedFieldVal(o.Props, g)
+				v := m.resolveFieldVal(ctx, ont, o, g, q.Vis)
 				grp[g] = v
 				parts = append(parts, fmt.Sprintf("%v", v))
 			}
 			for _, gb := range q.GroupByBuckets {
-				raw := nestedFieldVal(o.Props, gb.Field)
+				raw := m.resolveFieldVal(ctx, ont, o, gb.Field, q.Vis)
 				var bv any
 				kind := strings.ToLower(strings.TrimSpace(gb.Kind))
 				switch kind {
@@ -397,7 +466,9 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 					bv = raw
 				case "datehistogram", "date_histogram":
 					var prop *spec.Property
-					if ot != nil {
+					if lf, isLinked, _ := objstore.ResolveLinkedField(ont, typ, gb.Field); isLinked && lf != nil {
+						prop = lf.TargetProp
+					} else if ot != nil {
 						prop = ot.Properties[gb.Field]
 					}
 					var berr error
@@ -447,7 +518,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			if p, isPct, _ := objstore.ResolvePercentile(mt); isPct {
 				vals := make([]float64, 0, len(b.objs))
 				for _, o := range b.objs {
-					if f, ok := asFloat(nestedFieldVal(o.Props, mt.Field)); ok {
+					if f, ok := asFloat(m.resolveFieldVal(ctx, ont, o, mt.Field, q.Vis)); ok {
 						vals = append(vals, f)
 					}
 				}
@@ -461,7 +532,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 				} else {
 					var cnt int64
 					for _, o := range b.objs {
-						if nestedFieldVal(o.Props, mt.Field) != nil {
+						if m.resolveFieldVal(ctx, ont, o, mt.Field, q.Vis) != nil {
 							cnt++
 						}
 					}
@@ -470,7 +541,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			case "countdistinct", "distinct_count", "count_distinct":
 				uniq := map[string]bool{}
 				for _, o := range b.objs {
-					v := nestedFieldVal(o.Props, mt.Field)
+					v := m.resolveFieldVal(ctx, ont, o, mt.Field, q.Vis)
 					if v != nil {
 						uniq[fmt.Sprintf("%T:%v", v, v)] = true
 					}
@@ -480,7 +551,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 				var sum float64
 				var cnt int64
 				for _, o := range b.objs {
-					if f, ok := asFloat(nestedFieldVal(o.Props, mt.Field)); ok {
+					if f, ok := asFloat(m.resolveFieldVal(ctx, ont, o, mt.Field, q.Vis)); ok {
 						sum += f
 						cnt++
 					}
@@ -495,7 +566,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			case "min", "max":
 				var best any
 				for _, o := range b.objs {
-					v := nestedFieldVal(o.Props, mt.Field)
+					v := m.resolveFieldVal(ctx, ont, o, mt.Field, q.Vis)
 					if v == nil {
 						continue
 					}

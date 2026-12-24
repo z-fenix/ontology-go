@@ -4494,3 +4494,98 @@ export interface PortalMeResponse {
   accessibleApps: PortalAccessibleApp[];
   accessibleAgents: PortalAccessibleAgent[];
 }
+
+// ---------- Quiver Time-Series Formula & Vertex What-If Propagation ----------
+
+export interface TimeSeriesFormulaRef {
+  alias: string;
+  objectType: string;
+  pk: string;
+  property: string;
+  interval?: string;
+  agg?: string;
+}
+
+export interface TimeSeriesFormulaStep {
+  output: string;
+  op:
+    | "rollingMean"
+    | "rollingStd"
+    | "rollingMin"
+    | "rollingMax"
+    | "derivative"
+    | "cumsum"
+    | "shift"
+    | "binaryOp"
+    | "zscoreAnomaly";
+  input?: string;
+  left?: string;
+  right?: string;
+  binaryOp?: "add" | "sub" | "mul" | "div";
+  window?: number;
+  shift?: string;
+  sigma?: number;
+}
+
+export interface TimeSeriesFormulaPoint {
+  ts: string;
+  value: number;
+  mean?: number;
+  upperBand?: number;
+  lowerBand?: number;
+  zscore?: number;
+  anomaly?: boolean;
+}
+
+export interface TimeSeriesFormulaSeries {
+  alias: string;
+  op?: string;
+  unit?: string;
+  anomalyCount?: number;
+  points: TimeSeriesFormulaPoint[];
+}
+
+export interface TimeSeriesFormulaResult {
+  ontologyVersion: number;
+  series: TimeSeriesFormulaSeries[];
+}
+
+export interface PropagationSeedOverride {
+  objectType: string;
+  pk: string;
+  overrides: Record<string, unknown>;
+}
+
+export interface PropagationRule {
+  id?: string;
+  fromType: string;
+  linkNav: string;
+  toType?: string;
+  condition?: string;
+  setExpressions?: Record<string, string>;
+  functionType?: string;
+  functionParams?: Record<string, string>;
+}
+
+export interface PropagatedNodeImpact {
+  objectType: string;
+  pk: string;
+  title: string;
+  hop: number;
+  causedBy: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  delta: Record<string, unknown>;
+  __redacted?: string[];
+}
+
+export interface GraphPropagateResult {
+  scenarioId: string;
+  ontologyVersion: number;
+  appliedToScenario: boolean;
+  actionRid?: string;
+  maxHops: number;
+  visitedNodes: number;
+  truncated?: boolean;
+  affectedNodes: PropagatedNodeImpact[];
+}

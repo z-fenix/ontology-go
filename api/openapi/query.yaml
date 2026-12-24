@@ -2878,6 +2878,42 @@ paths:
       responses:
         '200':
           description: Chronologically merged timeline events.
+  /api/v1/ontologies/{ont}/graph/propagate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: graphPropagate
+      summary: Execute deterministic CoW Scenario What-If graph cascade propagation (maxHops<=4, maxNodes<=200)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Security-trimmed affected nodes with before/after deltas and optional scenario overlay writeback.
+        '400':
+          description: Missing scenarioId (SCENARIO_REQUIRED) or invalid propagation rule/limit.
+  /api/v1/ontologies/{ont}/timeseries/formula:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: timeseriesFormula
+      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Evaluated input and derived timeseries curves with optional anomaly bands.
+        '400':
+          description: Invalid formula pipeline step or parameter.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/graphViews:
     parameters:
     - name: ont

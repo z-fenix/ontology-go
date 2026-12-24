@@ -129,7 +129,7 @@ func InspectObjectSet(ont *spec.CompiledOntology, def *ObjectSetDef, extraRootFi
 			return nil, err
 		}
 		for _, f := range extraRootFields {
-			if _, _, err := b.propExpr(m, "t0", f); err != nil {
+			if _, _, err := b.propOrLinkedExpr(m, "t0", f); err != nil {
 				return nil, err
 			}
 		}
@@ -607,8 +607,8 @@ func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, 
 			return fail(err)
 		}
 		typ, pk := ident("s", "_type"), ident("t0", "_pk")
-		sql := fmt.Sprintf(`SELECT %s, %s%s FROM %s %s JOIN %s %s ON %s = %s WHERE NOT %s AND %s ORDER BY %s LIMIT %d`,
-			typ, pk, keyTexts(keys), keysSQL, ident("s"), rel, ident("t0"), pk, ident("s", "_pk"),
+		sql := fmt.Sprintf(`SELECT %s, %s%s FROM %s %s JOIN %s %s ON %s = %s%s WHERE NOT %s AND %s ORDER BY %s LIMIT %d`,
+			typ, pk, keyTexts(keys), keysSQL, ident("s"), rel, ident("t0"), pk, ident("s", "_pk"), b.linkedJoinsSQL(),
 			ident("t0", "_deleted"), b.rangeCond(keys, "", pk, q.After, r), orderSQL(keys, "", pk), rows)
 		return sql, b.args, target, nil
 
@@ -687,7 +687,7 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 			return "", nil, nil, nil, 0, err
 		}
 		sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
-			return b.propExpr(m, "t0", field)
+			return b.propOrLinkedExpr(m, "t0", field)
 		}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 		if err != nil {
 			return "", nil, nil, nil, 0, err
@@ -700,9 +700,9 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 			}
 			clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 		}
-		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk" WHERE NOT %s%s LIMIT %d`,
+		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk"%s WHERE NOT %s%s LIMIT %d`,
 			strings.Join(sel, ", "), keysSQL, ident("s"), rel, ident("t0"),
-			ident("t0", "_pk"), ident("s"), ident("t0", "_deleted"), clause, limit+1)
+			ident("t0", "_pk"), ident("s"), b.linkedJoinsSQL(), ident("t0", "_deleted"), clause, limit+1)
 		return sql, b.args, groups, metrics, limit, nil
 
 	case SetTargetInterface:

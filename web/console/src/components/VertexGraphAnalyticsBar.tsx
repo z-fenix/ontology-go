@@ -5,6 +5,7 @@ import {
   Play,
   Route,
   Save,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,6 +16,7 @@ import {
   findGraphShortestPath,
   getGraphTimeline,
   listVertexGraphViews,
+  propagateGraph,
   type SessionConfig,
 } from "../api";
 import {
@@ -30,6 +32,7 @@ import { getCurrentLocale } from "../i18n";
 import { resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
   CompiledOntology,
+  GraphPropagateResult,
   GraphTimelineResult,
   ObjectView,
   ShortestPathResult,
@@ -43,6 +46,7 @@ export interface VertexGraphAnalyticsBarProps {
   graphEdges: Array<{ id: string; source: string; target: string; label: string; isOverlay?: boolean }>;
   onLoadPathToCanvas: (res: ShortestPathResult) => void;
   onRestoreGraphView: (view: VertexGraphView) => void;
+  onPropagationResult?: (res: GraphPropagateResult) => void;
 }
 
 export function VertexGraphAnalyticsBar({
@@ -52,6 +56,7 @@ export function VertexGraphAnalyticsBar({
   graphEdges,
   onLoadPathToCanvas,
   onRestoreGraphView,
+  onPropagationResult,
 }: VertexGraphAnalyticsBarProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
@@ -62,7 +67,7 @@ export function VertexGraphAnalyticsBar({
     [ontology],
   );
 
-  const [openTab, setOpenTab] = useState<"" | "path" | "timeline" | "views">("");
+  const [openTab, setOpenTab] = useState<"" | "path" | "timeline" | "views" | "propagate">("");
 
   // Shortest path state
   const [fromType, setFromType] = useState(objectTypeNames[0] || "");
@@ -84,6 +89,130 @@ export function VertexGraphAnalyticsBar({
   const [viewName, setViewName] = useState("");
   const [viewVis, setViewVis] = useState<"PRIVATE" | "SHARED" | "ORG">("PRIVATE");
   const [savingView, setSavingView] = useState(false);
+
+  // CoW Scenario What-If Graph Propagation state
+  const [propSeedType, setPropSeedType] = useState(objectTypeNames[0] || "");
+  const [propSeedPk, setPropSeedPk] = useState("");
+  const [propSeedProp, setPropSeedProp] = useState("");
+  const [propSeedVal, setPropSeedVal] = useState("");
+  const [propLinkNav, setPropLinkNav] = useState("");
+  const [propTargetProp, setPropTargetProp] = useState("");
+  const [propExpr, setPropExpr] = useState("");
+  const [propCond, setPropCond] = useState("");
+  const [propMaxHops, setPropMaxHops] = useState(2);
+  const [propBusy, setPropBusy] = useState(false);
+  const [propResult, setPropResult] = useState<GraphPropagateResult | null>(null);
+
+  const propSeedOT = ontology.objectTypes?.[propSeedType];
+  const propSeedEditableProps = useMemo(
+    () =>
+      (propSeedOT?.propertyOrder ?? Object.keys(propSeedOT?.properties ?? {})).filter(
+        (p) => p !== propSeedOT?.primaryKey && !propSeedOT?.properties?.[p]?.derived,
+      ),
+    [propSeedOT],
+  );
+  const propNavOptions = useMemo(() => {
+    const out: Array<{ nav: string; targetType: string }> = [];
+    for (const lt of Object.values(ontology.linkTypes ?? {})) {
+      if (lt.from.objectType === propSeedType && lt.from.apiName) {
+        out.push({ nav: lt.from.apiName, targetType: lt.to.objectType });
+      }
+      if (lt.to.objectType === propSeedType && lt.to.apiName) {
+        out.push({ nav: lt.to.apiName, targetType: lt.from.objectType });
+      }
+    }
+    return out.sort((a, b) => a.nav.localeCompare(b.nav));
+  }, [ontology.linkTypes, propSeedType]);
+
+  const activeNavTargetType = propNavOptions.find((n) => n.nav === propLinkNav)?.targetType || "";
+  const propTargetOT = activeNavTargetType ? ontology.objectTypes?.[activeNavTargetType] : undefined;
+  const propTargetEditableProps = useMemo(
+    () =>
+      (propTargetOT?.propertyOrder ?? Object.keys(propTargetOT?.properties ?? {})).filter(
+        (p) => p !== propTargetOT?.primaryKey && !propTargetOT?.properties?.[p]?.derived,
+      ),
+    [propTargetOT],
+  );
+
+  useEffect(() => {
+    const keys = Object.keys(graphObjects);
+    if (!propSeedPk && keys.length > 0) {
+      const [st, sp] = keys[0].split(":");
+      if (st && sp) {
+        setPropSeedType(st);
+        setPropSeedPk(sp);
+      }
+    }
+  }, [graphObjects, propSeedPk]);
+
+  useEffect(() => {
+    if (!propSeedEditableProps.includes(propSeedProp)) {
+      setPropSeedProp(propSeedEditableProps[0] || "");
+    }
+  }, [propSeedEditableProps, propSeedProp]);
+
+  useEffect(() => {
+    if (!propNavOptions.some((n) => n.nav === propLinkNav)) {
+      setPropLinkNav(propNavOptions[0]?.nav || "");
+    }
+  }, [propNavOptions, propLinkNav]);
+
+  useEffect(() => {
+    if (!propTargetEditableProps.includes(propTargetProp)) {
+      const nextProp = propTargetEditableProps[0] || "";
+      setPropTargetProp(nextProp);
+      if (nextProp && !propExpr) {
+        const pt = propTargetOT?.properties?.[nextProp]?.type?.base;
+        setPropExpr(pt === "string" ? "'AT_RISK'" : "95.0");
+      }
+    }
+  }, [propTargetEditableProps, propTargetProp, propTargetOT, propExpr]);
+
+  const handleRunPropagation = async (applyToScenario: boolean) => {
+    if (!session.scenarioId || !propSeedType || !propSeedPk.trim() || !propSeedProp || !propLinkNav || !propTargetProp || !propExpr.trim()) {
+      return;
+    }
+    setPropBusy(true);
+    try {
+      const base = propSeedOT?.properties?.[propSeedProp]?.type?.base;
+      let parsedSeedVal: unknown = propSeedVal;
+      if (base === "integer" || base === "long" || base === "double" || base === "decimal") {
+        const n = Number(propSeedVal);
+        if (!Number.isNaN(n)) parsedSeedVal = n;
+      } else if (base === "boolean") {
+        parsedSeedVal = propSeedVal === "true";
+      }
+      const res = await propagateGraph(session, {
+        scenarioId: session.scenarioId,
+        maxHops: propMaxHops,
+        applyToScenario,
+        seedOverrides: [
+          {
+            objectType: propSeedType,
+            pk: propSeedPk.trim(),
+            overrides: { [propSeedProp]: parsedSeedVal },
+          },
+        ],
+        rules: [
+          {
+            fromType: propSeedType,
+            linkNav: propLinkNav,
+            condition: propCond.trim() || undefined,
+            setExpressions: { [propTargetProp]: propExpr.trim() },
+          },
+        ],
+      });
+      setPropResult(res);
+      onPropagationResult?.(res);
+      toast(applyToScenario ? t("vertexPropagate.appliedToast") : t("vertexPropagate.dryRunToast"), {
+        tone: "success",
+      });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setPropBusy(false);
+    }
+  };
 
   useEffect(() => {
     const keys = Object.keys(graphObjects);
@@ -218,11 +347,12 @@ export function VertexGraphAnalyticsBar({
         </span>
         <SegmentedControl
           value={openTab}
-          onChange={(v) => setOpenTab(v === openTab ? "" : (v as "" | "path" | "timeline" | "views"))}
+          onChange={(v) => setOpenTab(v === openTab ? "" : (v as "" | "path" | "timeline" | "views" | "propagate"))}
           options={[
-            { value: "path", label: t("vertexGraph.tabShortestPath"), icon: <Route size={12} /> },
-            { value: "timeline", label: t("vertexGraph.tabTimeline"), icon: <Clock size={12} /> },
-            { value: "views", label: t("vertexGraph.tabSavedViews"), icon: <Bookmark size={12} /> },
+            { value: "path", label: t("vertexGraph.tabShortestPath"), icon: <Route size={12} />, testId: "vertex-analytics-tab-path" },
+            { value: "timeline", label: t("vertexGraph.tabTimeline"), icon: <Clock size={12} />, testId: "vertex-analytics-tab-timeline" },
+            { value: "propagate", label: t("vertexPropagate.tabLabel"), icon: <Sparkles size={12} />, testId: "vertex-analytics-tab-propagate" },
+            { value: "views", label: t("vertexGraph.tabSavedViews"), icon: <Bookmark size={12} />, testId: "vertex-analytics-tab-views" },
           ]}
         />
       </div>
@@ -230,39 +360,39 @@ export function VertexGraphAnalyticsBar({
       {openTab === "path" && (
         <div className="rounded-lg border p-3 flex flex-col gap-2.5" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
           <div className="grid grid-cols-12 gap-2 items-end">
-            <div className="col-span-2">
-              <div className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.fromType")}</div>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.fromType")}</div>
               <Select value={fromType} onChange={(e) => setFromType(e.target.value)} className="w-full h-8 text-[12px]">
                 {objectTypeNames.map((n) => (
                   <option key={n} value={n}>{resolveLabel(ontology.objectTypes[n], locale, n)}</option>
                 ))}
               </Select>
             </div>
-            <div className="col-span-2">
-              <div className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.fromPk")}</div>
-              <Input value={fromPk} onChange={(e) => setFromPk(e.target.value)} className="h-8 text-[12px]" data-testid="vertex-path-from-pk" />
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.fromPk")}</div>
+              <Input value={fromPk} onChange={(e) => setFromPk(e.target.value)} className="w-full h-8 text-[12px]" data-testid="vertex-path-from-pk" />
             </div>
-            <div className="col-span-2">
-              <div className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.toType")}</div>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.toType")}</div>
               <Select value={toType} onChange={(e) => setToType(e.target.value)} className="w-full h-8 text-[12px]">
                 {objectTypeNames.map((n) => (
                   <option key={n} value={n}>{resolveLabel(ontology.objectTypes[n], locale, n)}</option>
                 ))}
               </Select>
             </div>
-            <div className="col-span-2">
-              <div className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.toPk")}</div>
-              <Input value={toPk} onChange={(e) => setToPk(e.target.value)} className="h-8 text-[12px]" data-testid="vertex-path-to-pk" />
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.toPk")}</div>
+              <Input value={toPk} onChange={(e) => setToPk(e.target.value)} className="w-full h-8 text-[12px]" data-testid="vertex-path-to-pk" />
             </div>
-            <div className="col-span-2">
-              <div className="text-[11px] mb-1" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.maxHops")}</div>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.maxHops")}</div>
               <Select value={String(maxHops)} onChange={(e) => setMaxHops(Number(e.target.value))} className="w-full h-8 text-[12px]">
                 {[1, 2, 3, 4, 5].map((n) => (
                   <option key={n} value={String(n)}>{n}</option>
                 ))}
               </Select>
             </div>
-            <div className="col-span-2">
+            <div className="col-span-2 min-w-0">
               <Button
                 size="sm"
                 variant="primary"
@@ -360,6 +490,169 @@ export function VertexGraphAnalyticsBar({
             <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
               {t("vertexGraph.timelineEmpty")}
             </span>
+          )}
+        </div>
+      )}
+
+      {openTab === "propagate" && (
+        <div
+          className="rounded-lg border p-3 flex flex-col gap-2.5"
+          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          data-testid="vertex-propagate-panel"
+        >
+          {!session.scenarioId ? (
+            <div data-testid="vertex-propagate-require-scenario">
+              <Callout tone="warning">{t("vertexPropagate.requireScenarioWarning")}</Callout>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-12 gap-2.5 items-end">
+                <div className="col-span-2 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.seedTypeLabel")}</div>
+                  <Select value={propSeedType} onChange={(e) => setPropSeedType(e.target.value)} className="w-full h-8 text-[12px]">
+                    {objectTypeNames.map((ot) => (
+                      <option key={ot} value={ot}>{resolveLabel(ontology.objectTypes[ot], locale, ot)}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="col-span-2 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.seedPkLabel")}</div>
+                  <Input value={propSeedPk} onChange={(e) => setPropSeedPk(e.target.value)} className="w-full h-8 text-[12px]" data-testid="vertex-propagate-seed-pk" />
+                </div>
+                <div className="col-span-2 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.seedPropLabel")}</div>
+                  <Select value={propSeedProp} onChange={(e) => setPropSeedProp(e.target.value)} className="w-full h-8 text-[12px]">
+                    {propSeedEditableProps.map((p) => (
+                      <option key={p} value={p}>{resolveLabel(propSeedOT?.properties?.[p], locale, p)}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="col-span-2 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.seedValLabel")}</div>
+                  <Input value={propSeedVal} onChange={(e) => setPropSeedVal(e.target.value)} placeholder="72" className="w-full h-8 text-[12px]" data-testid="vertex-propagate-seed-val" />
+                </div>
+                <div className="col-span-3 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.ruleLinkLabel")}</div>
+                  <Select value={propLinkNav} onChange={(e) => setPropLinkNav(e.target.value)} className="w-full h-8 text-[12px]">
+                    {propNavOptions.map((n) => (
+                      <option key={n.nav} value={n.nav}>{n.nav} → {n.targetType}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="col-span-1 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.maxHopsLabel")}</div>
+                  <Select value={String(propMaxHops)} onChange={(e) => setPropMaxHops(Number(e.target.value))} className="w-full h-8 text-[12px]">
+                    {[1, 2, 3, 4].map((n) => (
+                      <option key={n} value={String(n)}>{n}</option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2.5 items-end">
+                <div className="col-span-4 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.ruleTargetPropLabel")}</div>
+                  <Select value={propTargetProp} onChange={(e) => setPropTargetProp(e.target.value)} className="w-full h-8 text-[12px]">
+                    {propTargetEditableProps.map((p) => (
+                      <option key={p} value={p}>{resolveLabel(propTargetOT?.properties?.[p], locale, p)}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="col-span-4 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.ruleExprLabel")}</div>
+                  <Input
+                    value={propExpr}
+                    onChange={(e) => setPropExpr(e.target.value)}
+                    placeholder="target.shortageRiskScore + source.delayHours"
+                    className="w-full h-8 text-[12px] font-mono-num"
+                    data-testid="vertex-propagate-expr"
+                  />
+                </div>
+                <div className="col-span-4 min-w-0">
+                  <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexPropagate.ruleCondLabel")}</div>
+                  <Input
+                    value={propCond}
+                    onChange={(e) => setPropCond(e.target.value)}
+                    placeholder="source.delayHours >= 24.0"
+                    className="w-full h-8 text-[12px] font-mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  icon={<Sparkles size={12} />}
+                  loading={propBusy}
+                  disabled={!propSeedPk.trim() || !propLinkNav || !propTargetProp || !propExpr.trim()}
+                  onClick={() => void handleRunPropagation(false)}
+                  data-testid="vertex-propagate-dryrun-btn"
+                >
+                  {t("vertexPropagate.btnDryRun")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Save size={12} />}
+                  loading={propBusy}
+                  disabled={!propSeedPk.trim() || !propLinkNav || !propTargetProp || !propExpr.trim()}
+                  onClick={() => void handleRunPropagation(true)}
+                  data-testid="vertex-propagate-apply-btn"
+                >
+                  {t("vertexPropagate.btnApplyScenario")}
+                </Button>
+              </div>
+
+              {propResult && (
+                <div className="flex flex-col gap-2" data-testid="vertex-propagate-results">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Badge tone={propResult.appliedToScenario ? "green" : "amber"}>
+                      {t("vertexPropagate.summaryBadge", {
+                        count: propResult.affectedNodes.length,
+                        visited: propResult.visitedNodes,
+                      })}
+                    </Badge>
+                    {propResult.actionRid && <Badge tone="blue" mono>{propResult.actionRid}</Badge>}
+                  </div>
+                  {propResult.affectedNodes.length === 0 ? (
+                    <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                      {t("vertexPropagate.noImpacts")}
+                    </span>
+                  ) : (
+                    <div className="overflow-x-auto rounded border" style={{ borderColor: "var(--border-subtle)" }}>
+                      <table className="console-table compact">
+                        <thead>
+                          <tr>
+                            <th>{t("vertexPropagate.colNode")}</th>
+                            <th>{t("vertexPropagate.colHop")}</th>
+                            <th>{t("vertexPropagate.colSource")}</th>
+                            <th>{t("vertexPropagate.colDelta")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {propResult.affectedNodes.map((n) => (
+                            <tr key={`${n.objectType}:${n.pk}`}>
+                              <td className="font-mono-num text-[12px] font-semibold">
+                                {n.objectType}/{n.pk}
+                              </td>
+                              <td className="font-mono-num text-[12px]">{n.hop}</td>
+                              <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                                {n.causedBy}
+                              </td>
+                              <td className="font-mono-num text-[11.5px]">
+                                {Object.entries(n.delta)
+                                  .map(([k, v]) => `${k}: ${String(n.before?.[k] ?? "—")} → ${String(v ?? "—")}`)
+                                  .join(" · ")}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

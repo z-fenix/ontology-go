@@ -404,7 +404,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   className = "",
 }: {
-  options: Array<{ value: T; label: ReactNode; icon?: ReactNode }>;
+  options: Array<{ value: T; label: ReactNode; icon?: ReactNode; testId?: string }>;
   value: T;
   onChange: (val: T) => void;
   className?: string;
@@ -420,6 +420,7 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.value}
             type="button"
+            data-testid={opt.testId}
             onClick={() => onChange(opt.value)}
             className="inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[12px] cursor-pointer transition-all whitespace-nowrap"
             style={
@@ -462,7 +463,7 @@ export function FieldLabel({ children, required }: { children: ReactNode; requir
 export function Input({ className = "", style, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`h-8 rounded-[8px] border px-2.5 text-[12.5px] outline-none transition-colors focus:ring-2 focus:ring-blue-500/20 ${className}`}
+      className={`h-8 min-w-0 max-w-full rounded-[8px] border px-2.5 text-[12.5px] outline-none transition-colors focus:ring-2 focus:ring-blue-500/20 ${className}`}
       style={{
         background: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
@@ -477,7 +478,7 @@ export function Input({ className = "", style, ...rest }: InputHTMLAttributes<HT
 export function Select({ className = "", style, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`h-8 rounded-[8px] border px-2.5 text-[12.5px] outline-none transition-colors cursor-pointer ${className}`}
+      className={`h-8 min-w-0 max-w-full truncate whitespace-nowrap rounded-[8px] border px-2.5 text-[12.5px] outline-none transition-colors cursor-pointer ${className}`}
       style={{
         background: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",

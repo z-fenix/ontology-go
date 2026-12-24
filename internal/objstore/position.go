@@ -129,7 +129,7 @@ func newSortKey(p *spec.Property, o OrderBy, expr string, computed bool) (sortKe
 func (b *builder) sortKeys(m *tableMeta, alias string, ob []OrderBy) ([]sortKey, error) {
 	keys := make([]sortKey, 0, len(ob))
 	for _, o := range ob {
-		expr, prop, err := b.propExpr(m, alias, o.Field)
+		expr, prop, err := b.propOrLinkedExpr(m, alias, o.Field)
 		if err != nil {
 			return nil, err
 		}

@@ -997,8 +997,8 @@ func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ strin
 		o.Position = &Position{Keys: values, PK: o.Ref.PK}
 		return o, nil
 	}
-	sql := fmt.Sprintf(`SELECT %s%s FROM %s %s WHERE %s ORDER BY %s LIMIT %d`,
-		sel, keyTexts(keys), rel, ident("t0"), where, orderSQL(keys, "", pk), rows)
+	sql := fmt.Sprintf(`SELECT %s%s FROM %s %s%s WHERE %s ORDER BY %s LIMIT %d`,
+		sel, keyTexts(keys), rel, ident("t0"), b.linkedJoinsSQL(), where, orderSQL(keys, "", pk), rows)
 	return sql, b.args, scan, nil
 }
 
@@ -1062,11 +1062,15 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 		if gerr != nil {
 			return nil, nil, nil, gerr
 		}
-		if seenGroup[prop.APIName] {
-			return nil, nil, nil, fmt.Errorf("%w: duplicate groupBy key %q", ErrInvalidQuery, prop.APIName)
+		key := g
+		if key == "" {
+			key = prop.APIName
 		}
-		seenGroup[prop.APIName] = true
-		groups = append(groups, groupCol{key: prop.APIName, prop: prop})
+		if seenGroup[key] {
+			return nil, nil, nil, fmt.Errorf("%w: duplicate groupBy key %q", ErrInvalidQuery, key)
+		}
+		seenGroup[key] = true
+		groups = append(groups, groupCol{key: key, prop: prop})
 		sel = append(sel, exprCastForRead(colSQL, prop))
 	}
 	for _, gb := range groupBuckets {
@@ -1210,15 +1214,16 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 		where += " AND (" + mandatory + ")"
 	}
 	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
-		return b.propExpr(m, "t0", field)
+		return b.propOrLinkedExpr(m, "t0", field)
 	}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
 	}
-	from := rel + " " + ident("t0") + " WHERE " + where
+	from := rel + " " + ident("t0") + b.linkedJoinsSQL() + " WHERE " + where
 	switch {
 	case q.Scope != nil:
-		scopes, err := b.disjointScopes(m, "t0", *q.Scope, rel == m.ident)
+		useTableSplit := rel == m.ident && len(b.linkedJoinClauses) == 0
+		scopes, err := b.disjointScopes(m, "t0", *q.Scope, useTableSplit)
 		if err != nil {
 			return "", nil, nil, nil, 0, err
 		}

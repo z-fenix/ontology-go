@@ -15,6 +15,7 @@ import type {
   CryptoProfileBaseline,
   EvaluatedLiveReport,
   GraphNodeRef,
+  GraphPropagateResult,
   GraphTimelineResult,
   LiveReport,
   LiveReportSection,
@@ -76,6 +77,8 @@ import type {
   BackfillJobRecord,
   PortalMeResponse,
   PortalWorkspace,
+  PropagationRule,
+  PropagationSeedOverride,
   ProviderDiscoveryMatch,
   ProviderFailoverHealth,
   SAMLMetadataImportResult,
@@ -1244,6 +1247,9 @@ import type {
   EvalSuite,
   LogicExecuteResult,
   QuotaPolicy,
+  TimeSeriesFormulaRef,
+  TimeSeriesFormulaResult,
+  TimeSeriesFormulaStep,
   TimeSeriesPointsResult,
   UsageSummary,
 } from "./types";
@@ -5383,4 +5389,43 @@ export function deletePortalWorkspace(
   return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/portal/workspaces/${enc(id)}`, cfg, {
     method: "DELETE",
   });
+}
+
+// ---------- High-Order Quiver Formula & Vertex What-If Propagation ----------
+
+export function evaluateTimeSeriesFormula(
+  cfg: SessionConfig,
+  body: {
+    series: TimeSeriesFormulaRef[];
+    from?: string;
+    to?: string;
+    limit?: number;
+    steps: TimeSeriesFormulaStep[];
+  },
+): Promise<TimeSeriesFormulaResult> {
+  return requestJson<TimeSeriesFormulaResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/formula`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function propagateGraph(
+  cfg: SessionConfig,
+  body: {
+    scenarioId?: string;
+    seedOverrides: PropagationSeedOverride[];
+    rules: PropagationRule[];
+    maxHops?: number;
+    maxNodes?: number;
+    applyToScenario?: boolean;
+  },
+): Promise<GraphPropagateResult> {
+  return requestJson<GraphPropagateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graph/propagate`,
+    cfg,
+    { method: "POST", body },
+  );
 }

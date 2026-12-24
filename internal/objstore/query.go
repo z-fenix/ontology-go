@@ -107,17 +107,19 @@ type QueryField struct {
 }
 
 type builder struct {
-	ont             *spec.CompiledOntology
-	mainOnt         *spec.CompiledOntology
-	vis             VisMap
-	overlay         *ScenarioOverlay
-	orgID           string
-	markings        []string
-	enforceMarkings bool
-	rvCompiler      RestrictedViewCompiler
-	args            []any
-	n               int
-	fields          []QueryField
+	ont               *spec.CompiledOntology
+	mainOnt           *spec.CompiledOntology
+	vis               VisMap
+	overlay           *ScenarioOverlay
+	orgID             string
+	markings          []string
+	enforceMarkings   bool
+	rvCompiler        RestrictedViewCompiler
+	args              []any
+	n                 int
+	fields            []QueryField
+	linkedJoinAlias   map[string]string
+	linkedJoinClauses []string
 }
 
 func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *builder {
@@ -403,7 +405,7 @@ func QueryFields(ont *spec.CompiledOntology, typ string, w *Where, extra []strin
 		return nil, err
 	}
 	for _, f := range extra {
-		if _, _, err := b.propExpr(m, "t0", f); err != nil {
+		if _, _, err := b.propOrLinkedExpr(m, "t0", f); err != nil {
 			return nil, err
 		}
 	}

@@ -60,7 +60,7 @@ import {
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
-import type { ActionParam, ApplyResult, CompiledOntology, ObjectView, ScenarioDetail, ScenarioMeta, ScenarioObjectOverlay } from "../types";
+import type { ActionParam, ApplyResult, CompiledOntology, GraphPropagateResult, ObjectView, PropagatedNodeImpact, ScenarioDetail, ScenarioMeta, ScenarioObjectOverlay } from "../types";
 
 interface VertexScenarioViewProps {
   ontology: CompiledOntology;
@@ -278,6 +278,7 @@ function VertexScenarioInner({
   const [baselineMap, setBaselineMap] = useState<Record<string, ObjectView | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [propagationMap, setPropagationMap] = useState<Map<string, PropagatedNodeImpact>>(() => new Map());
   const [newScnName, setNewScnName] = useState("");
   const [newScnDesc, setNewScnDesc] = useState("");
   const [versionMismatch, setVersionMismatch] = useState<{ msg: string } | null>(null);
@@ -316,8 +317,10 @@ function VertexScenarioInner({
       setScenarios(list);
       onScenariosChanged?.(list);
       if (!selectedScnId && list.length > 0) {
-        const preferred = list.find((s) => s.status === "PENDING_APPROVAL" || s.status === "OPEN") ?? list[0];
-        setSelectedScnId(preferred.scenarioId);
+        const preferred = list.find((s) => s.status === "PENDING_APPROVAL" || s.status === "OPEN");
+        if (preferred) {
+          setSelectedScnId(preferred.scenarioId);
+        }
       }
     } catch {
       setScenarios([]);
@@ -488,7 +491,14 @@ function VertexScenarioInner({
   );
 
   useEffect(() => {
-    if (selectedScnId) void loadScenarioDetail(selectedScnId);
+    if (selectedScnId) {
+      void loadScenarioDetail(selectedScnId);
+    } else {
+      setDetail(null);
+      setBaselineMap({});
+      setVersionMismatch(null);
+      setPropagationMap(new Map());
+    }
   }, [selectedScnId, loadScenarioDetail]);
 
   useEffect(() => {
@@ -540,6 +550,7 @@ function VertexScenarioInner({
 
     const nodes: Node[] = visibleEntries.map(([key, obj]) => {
       const ov = overlayMap.get(key);
+      const propImpact = propagationMap.get(key);
       const isSelected = key === selectedNodeKey;
       const ot = ontology.objectTypes[obj.type];
       const otLabel = resolveLabel(ot, locale, obj.type);
@@ -551,7 +562,12 @@ function VertexScenarioInner({
       const isDraft = hasDraftCode(obj);
 
       const deltaLines: string[] = [];
-      if (ov?.propsDelta) {
+      if (propImpact?.delta) {
+        for (const [dk, dv] of Object.entries(propImpact.delta).slice(0, 2)) {
+          const propLabel = resolveLabel(ot?.properties[dk], locale, dk);
+          deltaLines.push(`Δ ${propLabel}: ${formatVal(propImpact.before?.[dk])} → ${formatVal(dv)}`);
+        }
+      } else if (ov?.propsDelta) {
         for (const [dk, dv] of Object.entries(ov.propsDelta).slice(0, 2)) {
           const propLabel = resolveLabel(ot?.properties[dk], locale, dk);
           const dvRes = resolveEnumLabel(dv, ot?.properties[dk], ontology, locale);
@@ -566,8 +582,9 @@ function VertexScenarioInner({
         }
       }
 
-      const borderTopColor =
-        ov?.op === "CREATE"
+      const borderTopColor = propImpact
+        ? "var(--danger)"
+        : ov?.op === "CREATE"
           ? "var(--success)"
           : ov?.op === "DELETE"
             ? "var(--danger)"
@@ -716,7 +733,7 @@ function VertexScenarioInner({
     });
 
     return { rfNodes: nodes, rfEdges: edges };
-  }, [visibleEntries, graphEdges, overlayMap, selectedNodeKey, ontology, baselineMap, showAllEdgeLabels, locale, t]);
+  }, [visibleEntries, graphEdges, overlayMap, propagationMap, selectedNodeKey, ontology, baselineMap, showAllEdgeLabels, locale, t]);
 
   const handleCreateScenario = async () => {
     if (!newScnName.trim()) return;
@@ -969,6 +986,32 @@ function VertexScenarioInner({
             setGraphEdges(rawEdges.filter((e) => loaded[e.source] && loaded[e.target]));
             setFitVersion((v) => v + 1);
           })();
+        }}
+        onPropagationResult={(res: GraphPropagateResult) => {
+          const nextMap = new Map<string, PropagatedNodeImpact>();
+          for (const n of res.affectedNodes) {
+            nextMap.set(`${n.objectType}:${n.pk}`, n);
+          }
+          setPropagationMap(nextMap);
+          setGraphObjects((prev) => {
+            const next = { ...prev };
+            for (const n of res.affectedNodes) {
+              const key = `${n.objectType}:${n.pk}`;
+              next[key] = {
+                type: n.objectType,
+                pk: n.pk,
+                rid: prev[key]?.rid || `prop:${key}`,
+                version: prev[key]?.version || 1,
+                properties: { ...(prev[key]?.properties ?? {}), ...n.after },
+                __redacted: n.__redacted,
+              };
+            }
+            return next;
+          });
+          if (res.appliedToScenario && selectedScnId) {
+            void loadScenarioDetail(selectedScnId);
+          }
+          setFitVersion((v) => v + 1);
         }}
       />
 

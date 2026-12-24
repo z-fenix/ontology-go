@@ -538,12 +538,22 @@ func mergeTypeAccess(a, b objstore.TypeAccess) objstore.TypeAccess {
 }
 
 // linkedVisFor adds to base the caller's visibility of every object type that reading ot filtered by where
-// takes data from, through link filters or derived properties.
-func (s *Service) linkedVisFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, where *objstore.Where, base objstore.VisMap) (objstore.VisMap, error) {
+// or extra linked fields takes data from, through link filters, derived properties, or 1-hop FK linked groupBy/orderBy.
+func (s *Service) linkedVisFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, where *objstore.Where, base objstore.VisMap, extraFields ...objstore.QueryField) (objstore.VisMap, error) {
 	if _, ok := s.Store.(SetStore); !ok {
 		return base, nil
 	}
 	linked := objstore.LinkedTypes(ont, ot.APIName, where)
+	seen := make(map[string]bool, len(linked)+len(extraFields))
+	for _, t := range linked {
+		seen[t] = true
+	}
+	for _, f := range extraFields {
+		if f.Type != "" && f.Type != ot.APIName && !seen[f.Type] {
+			seen[f.Type] = true
+			linked = append(linked, f.Type)
+		}
+	}
 	if len(linked) == 0 {
 		return base, nil
 	}
@@ -616,6 +626,8 @@ func queryErr(err error) error {
 	switch {
 	case errors.As(err, &ae):
 		return ae
+	case errors.Is(err, objstore.ErrInvalidLinkedField):
+		return apperr.BadRequest("INVALID_LINKED_FIELD", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):
 		return apperr.BadRequest("INVALID_QUERY", "%v", err)
 	case errors.Is(err, objstore.ErrUnsupported):
@@ -817,7 +829,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
-	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis)
+	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis, fields...)
 	if err != nil {
 		return nil, err
 	}
@@ -981,7 +993,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return &AggregateResult{Groups: []objstore.AggRow{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
-	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis)
+	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis, fields...)
 	if err != nil {
 		return nil, err
 	}

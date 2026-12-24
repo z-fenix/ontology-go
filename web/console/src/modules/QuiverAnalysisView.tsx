@@ -40,6 +40,7 @@ import {
   createBranch,
   createQuiverBoard,
   deleteQuiverBoard,
+  evaluateTimeSeriesFormula,
   getBranchFiles,
   getTimeSeriesPoints,
   listBranches,
@@ -71,7 +72,7 @@ import {
   Spinner,
   useToast,
 } from "../design-system";
-import { getCurrentLocale } from "../i18n";
+import { getCurrentLocale, type AppLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
   AggregateResult,
@@ -81,6 +82,8 @@ import type {
   ObjectView,
   QuiverBoard,
   QuiverBoardShare,
+  TimeSeriesFormulaResult,
+  TimeSeriesFormulaStep,
   TimeSeriesPointsResult,
   WorkshopAppSpec,
   WorkshopWidgetSpec,
@@ -93,7 +96,8 @@ export type QuiverCardKind =
   | "traverse"
   | "set_op"
   | "aggregate"
-  | "timeseries";
+  | "timeseries"
+  | "timeseries_formula";
 
 export interface QuiverCardConfig {
   id: string;
@@ -121,12 +125,18 @@ export interface QuiverCardConfig {
   metricOp?: "count" | "countDistinct" | "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99";
   metricField?: string;
   chartType?: "bar" | "line" | "area";
-  // timeseries overlay
+  // timeseries overlay & formula
   tsObjectType?: string;
   tsProperty?: string;
   tsObjectPks?: string[];
   tsInterval?: string;
   tsAgg?: "raw" | "avg" | "min" | "max" | "last";
+  formulaOp?: TimeSeriesFormulaStep["op"];
+  formulaWindow?: number;
+  formulaSigma?: number;
+  formulaShift?: string;
+  formulaBinaryOp?: "add" | "sub" | "mul" | "div";
+  formulaSecondPk?: string;
 }
 
 interface CardRuntimeState {
@@ -136,6 +146,7 @@ interface CardRuntimeState {
   totalSampled?: number;
   aggregate?: AggregateResult;
   tsSeries?: Array<{ pk: string; label: string; result: TimeSeriesPointsResult }>;
+  tsFormula?: TimeSeriesFormulaResult;
 }
 
 interface QuiverAnalysisViewProps {
@@ -157,6 +168,40 @@ function getNavOptions(ontology: CompiledOntology, objectType: string): Array<{ 
     }
   }
   return out.sort((a, b) => a.nav.localeCompare(b.nav));
+}
+
+const LINKED_SCALAR_BASES = new Set(["string", "uuid", "integer", "long", "double", "decimal", "boolean", "date", "timestamp"]);
+
+function getLinkedGroupByOptions(
+  ontology: CompiledOntology,
+  objectType: string,
+  locale: AppLocale,
+): Array<{ value: string; label: string }> {
+  const out: Array<{ value: string; label: string }> = [];
+  for (const lt of Object.values(ontology.linkTypes ?? {})) {
+    if (lt.virtual || !lt.foreignKey) continue;
+    let nav = "";
+    let targetType = "";
+    if (lt.from.objectType === objectType && lt.from.cardinality === "ONE") {
+      nav = lt.from.apiName;
+      targetType = lt.to.objectType;
+    } else if (lt.to.objectType === objectType && lt.to.cardinality === "ONE") {
+      nav = lt.to.apiName;
+      targetType = lt.from.objectType;
+    }
+    if (!nav || !targetType) continue;
+    const tgtOT = ontology.objectTypes?.[targetType];
+    if (!tgtOT) continue;
+    for (const propName of tgtOT.propertyOrder ?? Object.keys(tgtOT.properties ?? {})) {
+      const prop = tgtOT.properties?.[propName];
+      if (!prop || prop.derived || !LINKED_SCALAR_BASES.has(prop.type.base)) continue;
+      out.push({
+        value: `${nav}.${propName}`,
+        label: `${nav}.${resolveLabel(prop, locale, propName)} (${targetType})`,
+      });
+    }
+  }
+  return out.sort((a, b) => a.value.localeCompare(b.value));
 }
 
 function getTimeSeriesProps(ontology: CompiledOntology): Array<{ objectType: string; property: string; label: string }> {
@@ -514,6 +559,73 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             }),
           );
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsSeries: results } }));
+          return;
+        }
+        if (card.kind === "timeseries_formula") {
+          const ot = card.tsObjectType || tsProps[0]?.objectType || "";
+          const prop = card.tsProperty || tsProps[0]?.property || "";
+          if (!ot || !prop) {
+            setRuntime((prev) => ({
+              ...prev,
+              [card.id]: { loading: false, error: t("quiverFormula.noSeriesHint") },
+            }));
+            return;
+          }
+          let candidates = tsCandidates[ot];
+          if (!candidates) {
+            const p = await searchObjects(session, ot, { pageSize: 12 });
+            candidates = p.data ?? [];
+            setTsCandidates((prev) => ({ ...prev, [ot]: candidates }));
+          }
+          const pk1 = card.tsObjectPks?.[0] || candidates[0]?.pk || "";
+          if (!pk1) {
+            setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsFormula: { ontologyVersion: ontology.version, series: [] } } }));
+            return;
+          }
+          const op = card.formulaOp || "zscoreAnomaly";
+          const seriesRefs = [
+            {
+              alias: "primary",
+              objectType: ot,
+              pk: pk1,
+              property: prop,
+              interval: card.tsInterval || "1h",
+              agg: card.tsAgg || "avg",
+            },
+          ];
+          const step: TimeSeriesFormulaStep = {
+            output: "derived",
+            op,
+            input: "primary",
+          };
+          if (op === "rollingMean" || op === "rollingStd" || op === "rollingMin" || op === "rollingMax") {
+            step.window = Math.max(2, Number(card.formulaWindow) || 4);
+          } else if (op === "zscoreAnomaly") {
+            step.window = Math.max(2, Number(card.formulaWindow) || 5);
+            step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0;
+          } else if (op === "shift") {
+            step.shift = card.formulaShift || "1h";
+          } else if (op === "binaryOp") {
+            const pk2 = card.formulaSecondPk || candidates[1]?.pk || pk1;
+            seriesRefs.push({
+              alias: "secondary",
+              objectType: ot,
+              pk: pk2,
+              property: prop,
+              interval: card.tsInterval || "1h",
+              agg: card.tsAgg || "avg",
+            });
+            delete step.input;
+            step.left = "primary";
+            step.right = "secondary";
+            step.binaryOp = card.formulaBinaryOp || "sub";
+          }
+          const fRes = await evaluateTimeSeriesFormula(session, {
+            series: seriesRefs,
+            limit: 120,
+            steps: [step],
+          });
+          setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsFormula: fRes } }));
         }
       } catch (e) {
         setRuntime((prev) => ({
@@ -610,6 +722,23 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         groupBy: firstField,
         metricOp: "count",
         chartType: "bar",
+      };
+    } else if (kind === "timeseries_formula") {
+      const ts = tsProps[0];
+      next = {
+        id,
+        kind: "timeseries_formula",
+        title: t("quiverFormula.cardTitle"),
+        tsObjectType: ts?.objectType || lastOT,
+        tsProperty: ts?.property || "",
+        tsObjectPks: [],
+        tsInterval: "1h",
+        tsAgg: "avg",
+        formulaOp: "zscoreAnomaly",
+        formulaWindow: 5,
+        formulaSigma: 2.0,
+        formulaShift: "1h",
+        formulaBinaryOp: "sub",
       };
     } else {
       const ts = tsProps[0];
@@ -1070,6 +1199,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             <Button size="xs" icon={<Activity size={12} />} onClick={() => addCard("timeseries")}>
               {isEn ? "TimeSeries Overlay" : "多对象时序叠加"}
             </Button>
+            <Button
+              size="xs"
+              variant="primary"
+              icon={<Sparkles size={12} />}
+              onClick={() => addCard("timeseries_formula")}
+              data-testid="quiver-add-ts-formula-btn"
+            >
+              {t("quiverFormula.addFormulaBtn")}
+            </Button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1249,6 +1387,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         style={{ color: "var(--text-primary)" }}
                       />
                       {resolvedOT && <Badge tone="blue" mono>{resolvedOT}</Badge>}
+                      {card.sourceCardId && (
+                        <Badge tone="neutral" mono>
+                          {t("quiverFormula.dagUpstreamBadge")}: {cards.find((u) => u.id === card.sourceCardId)?.title || card.sourceCardId}
+                        </Badge>
+                      )}
                       {card.savedObjectSetId && (
                         <Badge tone="ai" mono>
                           {card.savedObjectSetName || card.savedObjectSetId}
@@ -1292,14 +1435,41 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                       <div>
                         <FieldLabel>{isEn ? "Object Type" : "对象类型"}</FieldLabel>
                         <Select
+                          className="w-full"
                           value={card.objectType || ""}
-                          onChange={(e) =>
-                            updateCard(card.id, {
-                              objectType: e.target.value,
-                              savedObjectSetId: undefined,
-                              savedObjectSetName: undefined,
-                            })
-                          }
+                          onChange={(e) => {
+                            const nextOT = e.target.value;
+                            const nextProps = ontology.objectTypes[nextOT]?.properties ?? {};
+                            const nextPropNames = Object.keys(nextProps);
+                            const nextNumeric = nextPropNames.filter((p) => {
+                              const b = nextProps[p]?.type?.base;
+                              return b === "integer" || b === "long" || b === "double" || b === "decimal";
+                            });
+                            setCards((prev) =>
+                              prev.map((c) => {
+                                if (c.id === card.id) {
+                                  return {
+                                    ...c,
+                                    objectType: nextOT,
+                                    savedObjectSetId: undefined,
+                                    savedObjectSetName: undefined,
+                                  };
+                                }
+                                if (c.kind === "filter" && c.filterField && !nextProps[c.filterField]) {
+                                  return { ...c, filterField: nextPropNames[0] || "", filterValue: "" };
+                                }
+                                if (c.kind === "aggregate") {
+                                  const nextGroup = c.groupBy && !c.groupBy.includes(".") && !nextProps[c.groupBy] ? nextPropNames[0] || "" : c.groupBy;
+                                  const nextMetricField =
+                                    c.metricField && !nextProps[c.metricField]
+                                      ? nextNumeric[0] || nextPropNames[0] || ""
+                                      : c.metricField;
+                                  return { ...c, groupBy: nextGroup, metricField: nextMetricField };
+                                }
+                                return c;
+                              }),
+                            );
+                          }}
                         >
                           {objectTypes.map((ot) => (
                             <option key={ot.apiName} value={ot.apiName}>
@@ -1313,9 +1483,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
 
                   {card.kind === "filter" && (
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{isEn ? "Source Card" : "上游对象集"}</FieldLabel>
                         <Select
+                          className="w-full"
                           value={card.sourceCardId || ""}
                           onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value })}
                         >
@@ -1327,9 +1498,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           ))}
                         </Select>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{isEn ? "Property" : "过滤属性"}</FieldLabel>
                         <Select
+                          className="w-full"
                           value={card.filterField || ""}
                           onChange={(e) => updateCard(card.id, { filterField: e.target.value })}
                         >
@@ -1340,9 +1512,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           ))}
                         </Select>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{isEn ? "Operator" : "操作符"}</FieldLabel>
                         <Select
+                          className="w-full"
                           value={card.filterOp || "contains"}
                           onChange={(e) => updateCard(card.id, { filterOp: e.target.value as QuiverCardConfig["filterOp"] })}
                         >
@@ -1356,9 +1529,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           <option value="isNull">isNull</option>
                         </Select>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{isEn ? "Value" : "匹配值"}</FieldLabel>
                         <Input
+                          className="w-full"
                           value={card.filterValue ?? ""}
                           disabled={card.filterOp === "isNull"}
                           onChange={(e) => updateCard(card.id, { filterValue: e.target.value })}
@@ -1451,9 +1625,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
 
                   {card.kind === "aggregate" && (
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{t("quiver.sourceCard")}</FieldLabel>
                         <Select
+                          className="w-full"
                           value={card.sourceCardId || ""}
                           onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value })}
                         >
@@ -1464,9 +1639,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           ))}
                         </Select>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <FieldLabel>{t("quiver.groupBy")}</FieldLabel>
                         <Select
+                          className="w-full"
                           data-testid="quiver-agg-groupby"
                           value={card.groupBy || ""}
                           onChange={(e) => {
@@ -1479,11 +1655,22 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           }}
                         >
                           <option value="">({t("quiver.groupTotal")})</option>
-                          {propNames.map((p) => (
-                            <option key={p} value={p}>
-                              {resolveLabel(otSpec?.properties[p], locale, p)}
-                            </option>
-                          ))}
+                          <optgroup label={t("quiverFormula.ownPropsGroup")}>
+                            {propNames.map((p) => (
+                              <option key={p} value={p}>
+                                {resolveLabel(otSpec?.properties[p], locale, p)}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {resolvedOT && getLinkedGroupByOptions(ontology, resolvedOT, locale).length > 0 && (
+                            <optgroup label={t("quiverFormula.linkedPropsGroup")}>
+                              {getLinkedGroupByOptions(ontology, resolvedOT, locale).map((lp) => (
+                                <option key={lp.value} value={lp.value}>
+                                  {lp.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </Select>
                       </div>
                       <div>
@@ -1555,6 +1742,112 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           <option value="line">{t("quiver.chartLine")}</option>
                           <option value="area">{t("quiver.chartArea")}</option>
                         </Select>
+                      </div>
+                    </div>
+                  )}
+
+                  {card.kind === "timeseries_formula" && (
+                    <div className="flex flex-col gap-2" data-testid={`quiver-ts-formula-card-${card.id}`}>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="min-w-0">
+                          <FieldLabel>{isEn ? "TimeSeries Property" : "联邦时序属性"}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={`${card.tsObjectType || ""}.${card.tsProperty || ""}`}
+                            onChange={(e) => {
+                              const [ot, prop] = e.target.value.split(".");
+                              updateCard(card.id, { tsObjectType: ot, tsProperty: prop, tsObjectPks: [] });
+                            }}
+                          >
+                            {tsProps.length === 0 && (
+                              <option value=".">{t("quiverFormula.noSeriesHint")}</option>
+                            )}
+                            {tsProps.map((tp) => (
+                              <option key={tp.label} value={tp.label}>
+                                {tp.label}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="min-w-0">
+                          <FieldLabel>{t("quiverFormula.operatorLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            data-testid="quiver-formula-op-select"
+                            value={card.formulaOp || "zscoreAnomaly"}
+                            onChange={(e) =>
+                              updateCard(card.id, { formulaOp: e.target.value as TimeSeriesFormulaStep["op"] })
+                            }
+                          >
+                            <option value="zscoreAnomaly">{t("quiverFormula.opZscoreAnomaly")}</option>
+                            <option value="rollingMean">{t("quiverFormula.opRollingMean")}</option>
+                            <option value="rollingStd">{t("quiverFormula.opRollingStd")}</option>
+                            <option value="rollingMin">{t("quiverFormula.opRollingMin")}</option>
+                            <option value="rollingMax">{t("quiverFormula.opRollingMax")}</option>
+                            <option value="derivative">{t("quiverFormula.opDerivative")}</option>
+                            <option value="cumsum">{t("quiverFormula.opCumsum")}</option>
+                            <option value="shift">{t("quiverFormula.opShift")}</option>
+                            <option value="binaryOp">{t("quiverFormula.opBinaryOp")}</option>
+                          </Select>
+                        </div>
+                        {(card.formulaOp === "rollingMean" ||
+                          card.formulaOp === "rollingStd" ||
+                          card.formulaOp === "rollingMin" ||
+                          card.formulaOp === "rollingMax" ||
+                          !card.formulaOp ||
+                          card.formulaOp === "zscoreAnomaly") && (
+                          <div>
+                            <FieldLabel>{t("quiverFormula.windowLabel")}</FieldLabel>
+                            <Input
+                              type="number"
+                              min={2}
+                              max={200}
+                              value={String(card.formulaWindow ?? 5)}
+                              onChange={(e) => updateCard(card.id, { formulaWindow: Number(e.target.value) || 5 })}
+                            />
+                          </div>
+                        )}
+                        {(!card.formulaOp || card.formulaOp === "zscoreAnomaly") && (
+                          <div>
+                            <FieldLabel>{t("quiverFormula.sigmaLabel")}</FieldLabel>
+                            <Input
+                              type="number"
+                              step="0.1"
+                              min={0.5}
+                              max={6}
+                              value={String(card.formulaSigma ?? 2.0)}
+                              onChange={(e) => updateCard(card.id, { formulaSigma: Number(e.target.value) || 2.0 })}
+                            />
+                          </div>
+                        )}
+                        {card.formulaOp === "shift" && (
+                          <div>
+                            <FieldLabel>{t("quiverFormula.shiftLabel")}</FieldLabel>
+                            <Input
+                              value={card.formulaShift || "1h"}
+                              onChange={(e) => updateCard(card.id, { formulaShift: e.target.value })}
+                              placeholder="1h / -30m / 1d"
+                            />
+                          </div>
+                        )}
+                        {card.formulaOp === "binaryOp" && (
+                          <div>
+                            <FieldLabel>{t("quiverFormula.binaryOpLabel")}</FieldLabel>
+                            <Select
+                              value={card.formulaBinaryOp || "sub"}
+                              onChange={(e) =>
+                                updateCard(card.id, {
+                                  formulaBinaryOp: e.target.value as "add" | "sub" | "mul" | "div",
+                                })
+                              }
+                            >
+                              <option value="add">{t("quiverFormula.binAdd")}</option>
+                              <option value="sub">{t("quiverFormula.binSub")}</option>
+                              <option value="mul">{t("quiverFormula.binMul")}</option>
+                              <option value="div">{t("quiverFormula.binDiv")}</option>
+                            </Select>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1739,6 +2032,58 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         </ResponsiveContainer>
                       )}
                     </div>
+                  ) : card.kind === "timeseries_formula" ? (
+                    (() => {
+                      const derived = st.tsFormula?.series?.find((s) => s.alias === "derived");
+                      const primary = st.tsFormula?.series?.find((s) => s.alias === "primary");
+                      const chartRows = (derived?.points ?? []).map((pt, i) => ({
+                        ts: pt.ts.slice(5, 16).replace("T", " "),
+                        primary: primary?.points?.[i]?.value,
+                        derived: Number(pt.value.toFixed(4)),
+                        upperBand: pt.upperBand != null ? Number(pt.upperBand.toFixed(4)) : undefined,
+                        lowerBand: pt.lowerBand != null ? Number(pt.lowerBand.toFixed(4)) : undefined,
+                        anomalyValue: pt.anomaly ? Number(pt.value.toFixed(4)) : undefined,
+                      }));
+                      return (
+                        <div className="flex flex-col gap-2">
+                          {derived && derived.op === "zscoreAnomaly" && (
+                            <div className="flex items-center gap-2">
+                              <Badge tone={(derived.anomalyCount ?? 0) > 0 ? "red" : "green"} data-testid="quiver-formula-anomaly-badge">
+                                {t("quiverFormula.anomaliesBadge", { count: derived.anomalyCount ?? 0 })}
+                              </Badge>
+                            </div>
+                          )}
+                          <div className="h-[220px] w-full">
+                            {chartRows.length === 0 ? (
+                              <div className="h-full flex items-center justify-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                                {t("quiverFormula.emptyHint")}
+                              </div>
+                            ) : (
+                              <ResponsiveContainer width="100%" height="100%">
+                                <LineChart data={chartRows}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                                  <XAxis dataKey="ts" tick={{ fontSize: 10 }} />
+                                  <YAxis tick={{ fontSize: 11 }} />
+                                  <Tooltip />
+                                  <Legend />
+                                  {primary && card.formulaOp !== "zscoreAnomaly" && (
+                                    <Line type="monotone" dataKey="primary" stroke="#94a3b8" strokeDasharray="4 4" strokeWidth={1.5} dot={false} />
+                                  )}
+                                  <Line type="monotone" dataKey="derived" stroke="#2563eb" strokeWidth={2} dot={false} />
+                                  {card.formulaOp === "zscoreAnomaly" && (
+                                    <>
+                                      <Line type="monotone" dataKey="upperBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
+                                      <Line type="monotone" dataKey="lowerBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
+                                      <Line type="monotone" dataKey="anomalyValue" stroke="#dc2626" strokeWidth={0} dot={{ r: 5, fill: "#dc2626" }} />
+                                    </>
+                                  )}
+                                </LineChart>
+                              </ResponsiveContainer>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()
                   ) : (
                     <div className="h-[220px] w-full">
                       {tsOverlayData.length === 0 ? (

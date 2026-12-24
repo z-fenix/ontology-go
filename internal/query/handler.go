@@ -101,7 +101,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Route("/graph", func(r chi.Router) {
 			r.Post("/shortestPath", wrap(h.graphShortestPath))
 			r.Post("/timeline", wrap(h.graphTimeline))
+			r.Post("/propagate", wrap(h.graphPropagate))
 		})
+		r.Post("/timeseries/formula", wrap(h.timeseriesFormula))
 		r.Route("/graphViews", func(r chi.Router) {
 			r.Get("/", wrap(h.listVertexGraphViews))
 			r.Post("/", wrap(h.createVertexGraphView))
