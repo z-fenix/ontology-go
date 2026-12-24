@@ -31,24 +31,24 @@ type Handler struct {
 	auth        auth.Authenticator
 	ownerGroups []string
 	// dropEditsGroups, when set, may confirm dropAllEdits migrations (see SetDropEditsGroups).
-	dropEditsGroups  []string
-	codeGen          *idgen.Engine
-	vault            *secrets.Store
-	secrets          *secrets.Provider
-	egress           *secrets.EgressStore
-	pipelines        *pipeline.Executor
-	materializations *pipeline.MaterializationExecutor
-	orchestrator     *pipeline.Orchestrator
+	dropEditsGroups    []string
+	codeGen            *idgen.Engine
+	vault              *secrets.Store
+	secrets            *secrets.Provider
+	egress             *secrets.EgressStore
+	pipelines          *pipeline.Executor
+	materializations   *pipeline.MaterializationExecutor
+	orchestrator       *pipeline.Orchestrator
 	compass            *CompassStore
 	portal             PortalStore
 	portalOntologiesFn func(ctx context.Context) ([]*spec.CompiledOntology, error)
 	readAudit          audit.ReadAuditStore
-	runnerToken      string
-	fnhost           *fnhost.Service
-	serviceToken     string
-	notifySvc        *notify.Service
-	notifyHub        *NotifyHub
-	nowFn            func() time.Time
+	runnerToken        string
+	fnhost             *fnhost.Service
+	serviceToken       string
+	notifySvc          *notify.Service
+	notifyHub          *NotifyHub
+	nowFn              func() time.Time
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to

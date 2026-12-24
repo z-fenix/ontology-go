@@ -53,14 +53,14 @@ type IcebergReport struct {
 }
 
 // RunIcebergValidation verifies apache/iceberg-go with PostgreSQL SQL Catalog + S3 storage:
-//   1. Catalog schema initialization & namespace creation
-//   2. Iceberg v2 table creation on S3
-//   3. Multi-snapshot transactional appends (Snap #1: 1000 rows, Snap #2: +500 rows = 1500)
-//   4. Historical time-travel scan on Snap #1 (exact 1000 rows)
-//   5. Branch ("feature_pricing") & Tag ("release_v1") creation + isolated write on branch (+250 rows)
-//   6. Fast-forward merge of branch into main (main -> 1750 rows)
-//   7. Rollback main back to Snap #1 (main -> 1000 rows) while branch & tag stay intact
-//   8. Optimistic concurrency control (CAS conflict rejection on stale snapshot transaction)
+//  1. Catalog schema initialization & namespace creation
+//  2. Iceberg v2 table creation on S3
+//  3. Multi-snapshot transactional appends (Snap #1: 1000 rows, Snap #2: +500 rows = 1500)
+//  4. Historical time-travel scan on Snap #1 (exact 1000 rows)
+//  5. Branch ("feature_pricing") & Tag ("release_v1") creation + isolated write on branch (+250 rows)
+//  6. Fast-forward merge of branch into main (main -> 1750 rows)
+//  7. Rollback main back to Snap #1 (main -> 1000 rows) while branch & tag stay intact
+//  8. Optimistic concurrency control (CAS conflict rejection on stale snapshot transaction)
 func RunIcebergValidation(ctx context.Context, cfg IcebergConfig) (*IcebergReport, error) {
 	totalStart := time.Now()
 	if cfg.PGSchema == "" {

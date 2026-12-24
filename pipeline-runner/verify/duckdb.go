@@ -233,14 +233,14 @@ CREATE OR REPLACE SECRET test_mysql_offline (
 
 // DuckDBBenchConfig configures the >=50 GB logical out-of-core memory-bounded benchmark.
 type DuckDBBenchConfig struct {
-	WorkDir           string
-	MemoryLimit       string // e.g. "2GB"
-	MaxTempSize       string // e.g. "20GB"
-	Threads           int
-	Partitions        int   // number of Parquet files generated
-	RowsPerPartition  int64 // rows per Parquet file (e.g. 25 * 10,000,000 = 250,000,000 rows >= 50 GB uncompressed)
-	DistinctAssets    int64 // cardinality for high-cardinality GROUP BY / JOIN
-	KeepWorkDir       bool
+	WorkDir          string
+	MemoryLimit      string // e.g. "2GB"
+	MaxTempSize      string // e.g. "20GB"
+	Threads          int
+	Partitions       int   // number of Parquet files generated
+	RowsPerPartition int64 // rows per Parquet file (e.g. 25 * 10,000,000 = 250,000,000 rows >= 50 GB uncompressed)
+	DistinctAssets   int64 // cardinality for high-cardinality GROUP BY / JOIN
+	KeepWorkDir      bool
 }
 
 // DuckDBBenchReport captures exact logical/compressed sizes, spill metrics, peak RSS, and query timings.
@@ -255,13 +255,13 @@ type DuckDBBenchReport struct {
 	CompressionRatio        float64 `json:"compressionRatio"`
 	GenerateSeconds         float64 `json:"generateSeconds"`
 	AggSortSeconds          float64 `json:"aggSortSeconds"`
-	AggDistinctGroups        int64   `json:"aggDistinctGroups"`
-	AggOutputRows            int64   `json:"aggOutputRows"`
-	PayloadBytesEvaluated    int64   `json:"payloadBytesEvaluated"`
-	HashJoinSeconds          float64 `json:"hashJoinSeconds"`
-	HashJoinMatchedRows      int64   `json:"hashJoinMatchedRows"`
-	PeakSpillMB              float64 `json:"peakSpillMB"`
-	PeakProcessRSSMB         float64 `json:"peakProcessRssMB"`
+	AggDistinctGroups       int64   `json:"aggDistinctGroups"`
+	AggOutputRows           int64   `json:"aggOutputRows"`
+	PayloadBytesEvaluated   int64   `json:"payloadBytesEvaluated"`
+	HashJoinSeconds         float64 `json:"hashJoinSeconds"`
+	HashJoinMatchedRows     int64   `json:"hashJoinMatchedRows"`
+	PeakSpillMB             float64 `json:"peakSpillMB"`
+	PeakProcessRSSMB        float64 `json:"peakProcessRssMB"`
 	LogicalThroughputGBPerS float64 `json:"logicalThroughputGBPerS"`
 	Passed                  bool    `json:"passed"`
 	Error                   string  `json:"error,omitempty"`
