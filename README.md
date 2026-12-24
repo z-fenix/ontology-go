@@ -204,6 +204,14 @@ make dev-down
 | RustFS（S3 / 控制台） | `localhost:9000` / `localhost:9001` |
 | mock MRO（MockServer） | `localhost:1080` |
 
+`make test-integration` 会自动找出所有带集成测试的包。缺少下面的设置时，对应的测试会跳过；CI 全部设置，有测试被跳过就算失败：
+
+| 环境变量 | 需要它的测试 |
+|---|---|
+| `ONTO_TEST_REDIS_ADDR` | Redis 限流 |
+| `ONTO_TEST_MYSQL_DSN` | MySQL 数据源、写回目标和虚拟表，格式如 `root:onto@tcp(localhost:3306)/onto` |
+| `ONTO_TEST_DOCKER_IMAGE` | 在真实容器里运行函数，镜像用 `docker build -f runtimes/go/Dockerfile -t ontology-runtime-go:test .` 构建 |
+
 `internal/objstore` 的组成：
 - `ddl.go`：`GenerateDDL` 和 `PlanDDL(old, new)` 生成可重复执行的建表、加列、外键索引和多对多链接表语句。没有声明 `castProperty` 迁移的列类型变化会报错。向量属性不写入 PostgreSQL。
 - `codec.go`：按属性类型校验并转换值。decimal 和 date 用 text 传输；JSON 类型以 `::text::jsonb` 写入，读出后解析；timestamp 统一转成 UTC。

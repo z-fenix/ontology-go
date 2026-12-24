@@ -304,10 +304,22 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 10
+      # A MySQL source, target and virtual table. The ping uses TCP, which the server refuses until it is initialized.
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: onto
+          MYSQL_DATABASE: onto
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 3s --health-timeout 3s --health-retries 40
     env:
       ONTO_TEST_DSN: postgres://onto:onto@localhost:5432/ontology?sslmode=disable
       ONTO_TEST_REDIS_ADDR: localhost:6379
       ONTO_TEST_FGA_URL: http://localhost:8080
+      ONTO_TEST_MYSQL_DSN: root:onto@tcp(localhost:3306)/onto
+      ONTO_TEST_DOCKER_IMAGE: ontology-runtime-go:test
+      ONTO_TEST_TEMPORAL: "" # internal/e2e starts its own
     steps:
       - uses: actions/checkout@v7
         with:
@@ -335,6 +347,10 @@ jobs:
       - name: Start OpenFGA
         run: docker run -d --name ontology-ci-openfga -p 8080:8080 openfga/openfga:v1.23.0 run
 
+      # internal/fnhost and internal/runtimeclient start containers of it.
+      - name: Build the function runtime
+        run: docker build -f runtimes/go/Dockerfile -t "$ONTO_TEST_DOCKER_IMAGE" .
+
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -360,9 +376,15 @@ jobs:
           path: ~/.cache/temporal-cli
           key: temporal-cli-${{ runner.os }}-${{ hashFiles('go.sum') }}
 
-      # -p 1: packages share one database and reset schemas, so they must not run concurrently.
+      # A test that lacks a setting skips itself and checks nothing, so here every skip is an error.
+      # TestRestoreFromBackups has a job of its own.
       - name: Integration tests
         timeout-minutes: 20
+        shell: bash # with pipefail
         run: |
           export TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli"
-          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/lease/... ./internal/recovery/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
+          make test-integration TEST_DSN="$ONTO_TEST_DSN" TEST_FLAGS="-v -timeout 10m" 2>&1 | tee integration.log | grep --line-buffered -vE '^(=== |\s*--- PASS)'
+          if grep -E '^\s*--- SKIP' integration.log | grep -v TestRestoreFromBackups; then
+            echo "::error::these tests were skipped; set what they need in the env of this job"
+            exit 1
+          fi

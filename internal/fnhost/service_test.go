@@ -105,9 +105,9 @@ func newSDKRuntimeServer(t *testing.T, version string, includeScore bool) *httpt
 // release deploy, contract mismatch rejection, canary rollout with rules, auto-rollback,
 // promotion, standby retention GC, instant rollback, token rotation, and routing snapshots.
 func TestFunctionHostingLifecycleIntegration(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ONTO_TEST_DB_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("ONTO_TEST_DSN"))
 	if dsn == "" {
-		t.Skip("ONTO_TEST_DB_DSN not set")
+		t.Skip("ONTO_TEST_DSN not set")
 	}
 	ctx := tenant.WithOrg(context.Background(), "default")
 	pool, err := pgxpool.New(ctx, dsn)

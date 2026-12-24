@@ -15,12 +15,9 @@ import (
 
 func openOMSTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("ONTO_TEST_DB_DSN")
+	dsn := os.Getenv("ONTO_TEST_DSN")
 	if dsn == "" {
-		dsn = os.Getenv("ONTO_TEST_DSN")
-	}
-	if dsn == "" {
-		t.Skip("ONTO_TEST_DB_DSN / ONTO_TEST_DSN not set; skipping PostgreSQL 19 7-layer lineage integration test")
+		t.Skip("ONTO_TEST_DSN not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -14,12 +14,9 @@ import (
 )
 
 func TestPGOrchestrationAndBackfillStrictTenantRLS(t *testing.T) {
-	dsn := os.Getenv("ONTO_TEST_DB_DSN")
+	dsn := os.Getenv("ONTO_TEST_DSN")
 	if dsn == "" {
-		dsn = os.Getenv("ONTO_DB_DSN")
-	}
-	if dsn == "" {
-		t.Skip("set ONTO_TEST_DB_DSN to run PostgreSQL 19 strict-RLS orchestration integration test")
+		t.Skip("ONTO_TEST_DSN not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
