@@ -9,33 +9,35 @@ import (
 	"github.com/acme/ontology/internal/notify"
 )
 
-func (rt *Runtime) notifyAgentApprovalRequested(ctx context.Context, app *Approval) {
-	if rt == nil || rt.Notify == nil || app == nil {
+// notifyAgentApprovalRequested tells the people who may decide app, as authorizeDecision has it: the approver role
+// without the requester, or the owner of the session if no role is asked for.
+func (rt *Runtime) notifyAgentApprovalRequested(ctx context.Context, app *Approval, sess *Session) {
+	if rt == nil || rt.Notify == nil || app == nil || sess == nil {
 		return
 	}
-	groups := []string{"approvers", "sys_admin", "platform_admin"}
-	if r := strings.TrimSpace(app.RequiredApproverRole); r != "" {
-		groups = []string{r}
-	}
-	if _, err := rt.Notify.Emit(ctx, notify.Event{
-		Ontology:        app.Ontology,
-		Category:        notify.CategoryAgentApproval,
-		Severity:        notify.SeverityUrgent,
-		Title:           fmt.Sprintf("智能体审批待办：%s", app.Title),
-		Body:            app.Summary,
-		DeepLink:        fmt.Sprintf("?page=agent&ontology=%s&session=%s&approval=%s", app.Ontology, app.SessionID, app.ApprovalID),
-		ResourceKind:    "AgentApproval",
-		ResourceID:      app.ApprovalID,
-		RequesterID:     app.RequesterID,
-		ExcludeActorID:  app.RequesterID,
-		RecipientGroups: groups,
+	ev := notify.Event{
+		Ontology:     app.Ontology,
+		Category:     notify.CategoryAgentApproval,
+		Severity:     notify.SeverityUrgent,
+		Title:        fmt.Sprintf("智能体审批待办：%s", app.Title),
+		Body:         app.Summary,
+		DeepLink:     fmt.Sprintf("?page=agent&ontology=%s&session=%s&approval=%s", app.Ontology, app.SessionID, app.ApprovalID),
+		ResourceKind: "AgentApproval",
+		ResourceID:   app.ApprovalID,
+		RequesterID:  app.RequesterID,
 		SummaryFields: map[string]string{
-			"kind":         string(app.Kind),
-			"sessionId":    app.SessionID,
-			"approverRole": strings.Join(groups, ","),
+			"kind":      string(app.Kind),
+			"sessionId": app.SessionID,
 		},
 		DedupeKey: "agent-approval:" + app.ApprovalID,
-	}); err != nil {
+	}
+	if role := strings.TrimSpace(app.RequiredApproverRole); role != "" {
+		ev.RecipientGroups, ev.ExcludeActorID = []string{role}, app.RequesterID
+		ev.SummaryFields["approverRole"] = role
+	} else {
+		ev.RecipientUsers = []string{sess.ActorID}
+	}
+	if _, err := rt.Notify.Emit(ctx, ev); err != nil {
 		slog.WarnContext(ctx, "emit agent approval notification failed", "approvalId", app.ApprovalID, "err", err)
 	}
 }
@@ -76,36 +78,38 @@ func (rt *Runtime) notifyAgentApprovalDecided(ctx context.Context, app *Approval
 	}
 }
 
+// notifyWorkflowApprovalRequested tells the approver role of a step, without whoever started the run. A step without
+// a role is a confirmation: only whoever started the run is told, although administrators may confirm it as well.
 func (rt *Runtime) notifyWorkflowApprovalRequested(ctx context.Context, run *WorkflowRun, node WorkflowNode, prompt string) {
 	if rt == nil || rt.Notify == nil || run == nil {
 		return
-	}
-	groups := []string{"approvers", "sys_admin", "platform_admin"}
-	if r := strings.TrimSpace(node.Config.ApproverRole); r != "" {
-		groups = []string{r}
 	}
 	title := fmt.Sprintf("工作流人工审批：%s / %s", run.WorkflowName, node.Label)
 	if node.Label == "" {
 		title = fmt.Sprintf("工作流人工审批：%s", run.WorkflowName)
 	}
-	if _, err := rt.Notify.Emit(ctx, notify.Event{
-		Ontology:        run.Ontology,
-		Category:        notify.CategoryAgentApproval,
-		Severity:        notify.SeverityUrgent,
-		Title:           title,
-		Body:            prompt,
-		DeepLink:        fmt.Sprintf("?page=agent&ontology=%s&tab=workflows&run=%s", run.Ontology, run.ID),
-		ResourceKind:    "WorkflowRun",
-		ResourceID:      run.ID,
-		RequesterID:     run.TriggeredBy,
-		ExcludeActorID:  run.TriggeredBy,
-		RecipientGroups: groups,
+	ev := notify.Event{
+		Ontology:     run.Ontology,
+		Category:     notify.CategoryAgentApproval,
+		Severity:     notify.SeverityUrgent,
+		Title:        title,
+		Body:         prompt,
+		DeepLink:     fmt.Sprintf("?page=agent&ontology=%s&tab=workflows&run=%s", run.Ontology, run.ID),
+		ResourceKind: "WorkflowRun",
+		ResourceID:   run.ID,
+		RequesterID:  run.TriggeredBy,
 		SummaryFields: map[string]string{
 			"workflow": run.WorkflowName,
 			"node":     node.ID,
 		},
 		DedupeKey: fmt.Sprintf("workflow-approval:%s:%s", run.ID, node.ID),
-	}); err != nil {
+	}
+	if role := strings.TrimSpace(node.Config.ApproverRole); role != "" {
+		ev.RecipientGroups, ev.ExcludeActorID = []string{role}, run.TriggeredBy
+	} else {
+		ev.RecipientUsers = []string{run.TriggeredBy}
+	}
+	if _, err := rt.Notify.Emit(ctx, ev); err != nil {
 		slog.WarnContext(ctx, "emit workflow approval notification failed", "runId", run.ID, "nodeId", node.ID, "err", err)
 	}
 }
