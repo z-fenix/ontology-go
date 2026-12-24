@@ -5,6 +5,13 @@
 ## 升级到下一版本（从 0.7.0 升级，尚未发布）
 
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
+- **租户清退：没有删完就不再标记为已清退（无需迁移）**：
+  - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
+  - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。
+  - 保留不删的有：4 张审计账本、归档回执、擦除回执、组织生命周期回执、审计保留策略；治理与安全记录（`oms.studio_audit`、`oms.function_host_audit`、`agent.security_event`、`iam.security_change_request`、`iam.jit_elevation`），其中有操作人姓名和事由；模型用量账本 `agent.usage_ledger`，用于结算。
+  - 动作执行与审批记录（`edits.action_run`、`edits.object_edit`、`edits.side_effect_run`、`edits.approval_request`、`edits.approval_decision`）会删除，清退后无法再追查该组织执行或批准过哪些动作；需要留档时请先自行备份。
+  - 请先冻结组织，再清退：清退期间仍在写入的数据可能留下。
+- **擦除对象时一并清理合并账本（无需迁移）**：此前 `edits.object_merge_ledger` 仍保留被擦除对象合并前的属性、为主对象选定的字段值和迁移过的链接。现在擦除会清掉这些内容，回执的 `mergeRecordsScrubbed` 是清理的合并记录数。被擦除对象参与过的合并不能再拆分，返回 `409 OBJECT_PHYSICALLY_ERASED`，即使没有写入或已经清除“阻止再次同步”的记录；合并记录的 `erasedPks` 列出这些对象。只是与被合并对象有链接的对象被擦除后，合并仍可拆分，但不会恢复那条链接。**升级前已擦除的对象，请对同一编号再执行一次擦除**，以清理合并账本。
 
 ---
 

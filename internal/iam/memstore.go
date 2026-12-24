@@ -2,6 +2,8 @@ package iam
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1279,70 +1281,55 @@ func (m *MemStore) MeasureOrganizationUsage(_ context.Context, orgID string) (*O
 	return u, nil
 }
 
-func (m *MemStore) EraseOrganizationData(_ context.Context, orgID string) (map[string]int64, error) {
+func (m *MemStore) EraseOrganizationData(_ context.Context, orgID string) OrganizationErasure {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sum := map[string]int64{}
-	for id, s := range m.sessions {
-		if s.OrgID == orgID {
-			delete(m.sessions, id)
-			sum["sessions"]++
-		}
+	out := OrganizationErasure{Erased: map[string]int64{}, Failed: []ErasureFailure{}}
+	for _, c := range erasureCategories {
+		out.Erased[c.name] = 0 // also for the data of other services, of which there is none in memory
 	}
-	for id, p := range m.pats {
-		if p.OrgID == orgID {
-			delete(m.pats, id)
-			sum["pats"]++
-		}
+	user := func(id string) bool { return m.users[id].OrgID == orgID }
+	group := func(id string) bool { return m.groups[id].OrgID == orgID }
+	app := func(id string) bool { return m.apps[id].OrgID == orgID }
+	provider := func(id string) bool { return m.idps[id].OrgID == orgID }
+
+	// What the database removes together with the row that it refers to
+	maps.DeleteFunc(m.authCodes, func(_ string, c AuthCode) bool { return app(c.ClientID) || user(c.UserID) })
+	maps.DeleteFunc(m.deviceCodes, func(_ string, c DeviceCode) bool { return app(c.ClientID) || user(c.UserID) })
+	maps.DeleteFunc(m.fedStates, func(_ string, s FederationState) bool { return provider(s.ProviderID) })
+	maps.DeleteFunc(m.identities, func(_ string, i UserIdentity) bool { return provider(i.ProviderID) || user(i.UserID) })
+	maps.DeleteFunc(m.userGroups, func(id string, _ []string) bool { return user(id) })
+	for id, groups := range m.userGroups {
+		m.userGroups[id] = slices.DeleteFunc(slices.Clone(groups), group)
 	}
-	for id, t := range m.scimTokens {
-		if t.OrgID == orgID {
-			delete(m.scimTokens, id)
-			sum["scimTokens"]++
-		}
-	}
-	for id, idp := range m.idps {
-		if idp.OrgID == orgID {
-			delete(m.idps, id)
-			sum["providers"]++
-		}
-	}
-	for id, app := range m.apps {
-		if app.OrgID == orgID {
-			delete(m.apps, id)
-			sum["applications"]++
-		}
-	}
-	for id, g := range m.grants {
-		if g.OrgID == orgID {
-			delete(m.grants, id)
-			sum["grants"]++
-		}
-	}
-	for id, mk := range m.markings {
-		if mk.OrgID == orgID {
-			delete(m.markings, id)
-			sum["markings"]++
-		}
-	}
-	for id, u := range m.users {
-		if u.OrgID == orgID {
-			delete(m.users, id)
-			delete(m.userGroups, id)
-			sum["users"]++
-		}
-	}
-	for id, g := range m.groups {
-		if g.OrgID == orgID {
-			delete(m.groups, id)
-			sum["groups"]++
-		}
-	}
-	for id, r := range m.roles {
-		if r.OrgID == orgID {
-			delete(m.roles, id)
-			sum["roles"]++
-		}
-	}
-	return sum, nil
+
+	before := len(m.roleAssigns)
+	m.roleAssigns = slices.DeleteFunc(m.roleAssigns, func(a RoleAssignment) bool {
+		return m.roles[a.RoleID].OrgID == orgID || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
+	})
+	out.Erased["roleAssignments"] = int64(before - len(m.roleAssigns))
+	before = len(m.markingAssigns)
+	m.markingAssigns = slices.DeleteFunc(m.markingAssigns, func(a MarkingAssignment) bool {
+		return a.OrgID == orgID || m.markings[a.MarkingID].OrgID == orgID
+	})
+	out.Erased["markings"] = int64(before-len(m.markingAssigns)) + eraseEntries(m.markings, func(_ string, v Marking) bool { return v.OrgID == orgID })
+	out.Erased["quotas"] = eraseEntries(m.orgQuotas, func(id string, _ OrganizationQuota) bool { return id == orgID })
+	out.Erased["scimTokens"] = eraseEntries(m.scimTokens, func(_ string, v SCIMToken) bool { return v.OrgID == orgID })
+	out.Erased["samlAssertions"] = eraseEntries(m.samlConsumed, func(key string, _ time.Time) bool { return strings.HasPrefix(key, orgID+"|") })
+	out.Erased["sessions"] = eraseEntries(m.sessions, func(_ string, v Session) bool { return v.OrgID == orgID })
+	out.Erased["pats"] = eraseEntries(m.pats, func(_ string, v PersonalAccessToken) bool { return v.OrgID == orgID })
+	out.Erased["providers"] = eraseEntries(m.idps, func(_ string, v IdentityProvider) bool { return v.OrgID == orgID })
+	out.Erased["applications"] = eraseEntries(m.apps, func(_ string, v Application) bool { return v.OrgID == orgID })
+	out.Erased["grants"] = eraseEntries(m.grants, func(_ string, v PermissionGrant) bool { return v.OrgID == orgID })
+	out.Erased["roles"] = eraseEntries(m.roles, func(_ string, v Role) bool { return v.OrgID == orgID })
+	out.Erased["users"] = eraseEntries(m.users, func(_ string, v User) bool { return v.OrgID == orgID })
+	out.Erased["groups"] = eraseEntries(m.groups, func(_ string, v Group) bool { return v.OrgID == orgID })
+	return out
+}
+
+// eraseEntries deletes the entries that del selects and returns their number.
+func eraseEntries[V any](entries map[string]V, del func(string, V) bool) int64 {
+	before := len(entries)
+	maps.DeleteFunc(entries, del)
+	return int64(before - len(entries))
 }

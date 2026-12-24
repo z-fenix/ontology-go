@@ -23,17 +23,18 @@ type ErasureOptions struct {
 
 // ErasureResult reports physical rows deleted/scrubbed and S3 object keys to purge.
 type ErasureResult struct {
-	ObjectsDeleted     int64    `json:"objectsDeleted"`
-	LinksDeleted       int64    `json:"linksDeleted"`
-	SnapshotsDeleted   int64    `json:"snapshotsDeleted"`
-	OverlaysDeleted    int64    `json:"overlaysDeleted"`
-	EditsScrubbed      int64    `json:"editsScrubbed"`
-	OutboxScrubbed     int64    `json:"outboxScrubbed"`
-	AttachmentsDeleted int64    `json:"attachmentsDeleted"`
-	MediaDocsDeleted   int64    `json:"mediaDocsDeleted"`
-	EmbeddingsDeleted  int64    `json:"embeddingsDeleted"`
-	AttachmentS3Keys   []string `json:"-"`
-	TombstoneWritten   bool     `json:"tombstoneWritten"`
+	ObjectsDeleted       int64    `json:"objectsDeleted"`
+	LinksDeleted         int64    `json:"linksDeleted"`
+	SnapshotsDeleted     int64    `json:"snapshotsDeleted"`
+	OverlaysDeleted      int64    `json:"overlaysDeleted"`
+	EditsScrubbed        int64    `json:"editsScrubbed"`
+	OutboxScrubbed       int64    `json:"outboxScrubbed"`
+	AttachmentsDeleted   int64    `json:"attachmentsDeleted"`
+	MediaDocsDeleted     int64    `json:"mediaDocsDeleted"`
+	EmbeddingsDeleted    int64    `json:"embeddingsDeleted"`
+	MergeRecordsScrubbed int64    `json:"mergeRecordsScrubbed"`
+	AttachmentS3Keys     []string `json:"-"`
+	TombstoneWritten     bool     `json:"tombstoneWritten"`
 }
 
 // ErasedTombstone is one row in edits.erased_object blocking Indexer re-import of an erased PK.
@@ -49,7 +50,7 @@ type ErasedTombstone struct {
 
 // EraseObject physically hard-deletes an object across obj.*, link join tables, version history,
 // scenario overlays, attachments, linked media documents/chunks, and pgvector embeddings,
-// irreversibly scrubs field payloads in edits.object_edit & edits.outbox, and optionally inserts
+// irreversibly scrubs field payloads in edits.object_edit, edits.outbox & edits.object_merge_ledger, and optionally inserts
 // an anti-resync tombstone in edits.erased_object.
 func (s *Store) EraseObject(
 	ctx context.Context,
@@ -136,6 +137,9 @@ DELETE FROM edits.object_merge_source
 WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND (source_pk = $4 OR target_pk = $4)`,
 			orgID, ont.APIName, objectType, pk); err != nil {
 			return fmt.Errorf("delete merge source pointers: %w", err)
+		}
+		if res.MergeRecordsScrubbed, err = scrubMergeLedger(ctx, tx, ont, objectType, pk); err != nil {
+			return fmt.Errorf("scrub merge ledger: %w", err)
 		}
 
 		// 4. Hard-delete Copy-on-Write scenario overlays

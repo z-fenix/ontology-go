@@ -52,7 +52,8 @@ type EntityMerge struct {
 	ObjectType         string                        `json:"objectType"`
 	TargetPK           string                        `json:"targetPk"`
 	SourcePKs          []string                      `json:"sourcePks"`
-	Status             string                        `json:"status"` // ACTIVE | UNMERGED
+	ErasedPKs          []string                      `json:"erasedPks,omitempty"` // physically erased since; such a merge cannot be undone
+	Status             string                        `json:"status"`              // ACTIVE | UNMERGED
 	TargetAfterVersion int64                         `json:"targetAfterVersion"`
 	MigratedLinks      []objstore.MigratedLinkRecord `json:"migratedLinks,omitempty"` // those between objects that the caller sees, without properties
 	Actor              string                        `json:"actor"`
@@ -242,12 +243,19 @@ func (m *PGEntityMerger) authorizeUnmerge(ctx context.Context, a Actor, ont *spe
 	if ot == nil || !m.isAdmin(a) && !isMerger(a, plan.Merge) {
 		return unknown
 	}
-	if ok, err := m.canSee(ctx, a, ot, plan.Target, nil); err != nil {
-		return err
-	} else if !ok {
-		return unknown
+	// Nothing is left of an erased object that the permissions could be checked against.
+	erased := func(o *objstore.Object) bool { return slices.Contains(plan.Merge.ErasedPKs, o.Ref.PK) }
+	if !erased(plan.Target) {
+		if ok, err := m.canSee(ctx, a, ot, plan.Target, nil); err != nil {
+			return err
+		} else if !ok {
+			return unknown
+		}
 	}
 	for _, o := range plan.Sources {
+		if erased(o) {
+			continue
+		}
 		// OpenFGA has lost the relationships that are derived from the object when it was merged away.
 		derived := authz.DesiredTuples(ctx, ont, ot, o.Ref.PK, o.Props, false)
 		if ok, err := m.canSee(ctx, a, ot, o, derived); err != nil {
@@ -255,6 +263,9 @@ func (m *PGEntityMerger) authorizeUnmerge(ctx context.Context, a Actor, ont *spe
 		} else if !ok {
 			return unknown
 		}
+	}
+	if len(plan.Merge.ErasedPKs) > 0 {
+		return fmt.Errorf("%w: cannot unmerge because %s/%s was physically erased", objstore.ErrObjectPhysicallyErased, ot.APIName, plan.Merge.ErasedPKs[0])
 	}
 	for _, props := range []map[string]any{plan.Target.Props, plan.TargetAfter} {
 		if err := m.checkWritePolicy(a, ot, "MODIFY", plan.Target.Ref.PK, props); err != nil {
@@ -370,7 +381,7 @@ func (m *PGEntityMerger) visibleLinks(ctx context.Context, a Actor, ont *spec.Co
 
 func entityMerge(rec *objstore.MergeLedgerRecord, links []objstore.MigratedLinkRecord) EntityMerge {
 	return EntityMerge{
-		ID: rec.ID, OrgID: rec.OrgID, Ontology: rec.Ontology, ObjectType: rec.ObjectType, TargetPK: rec.TargetPK, SourcePKs: rec.SourcePKs,
+		ID: rec.ID, OrgID: rec.OrgID, Ontology: rec.Ontology, ObjectType: rec.ObjectType, TargetPK: rec.TargetPK, SourcePKs: rec.SourcePKs, ErasedPKs: rec.ErasedPKs,
 		Status: rec.Status, TargetAfterVersion: rec.TargetAfterVersion, MigratedLinks: links, Actor: rec.Actor, Reason: rec.Reason,
 		MergedAt: rec.MergedAt, UnmergedAt: rec.UnmergedAt, UnmergedBy: rec.UnmergedBy, UnmergeReason: rec.UnmergeReason,
 	}
