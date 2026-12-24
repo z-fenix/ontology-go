@@ -260,9 +260,80 @@ describe.each(LANGUAGES)("an approver who is held in the portal (%s)", (lang, te
   });
 });
 
+describe.each(LANGUAGES)("a requester who is held in the portal (%s)", (lang, texts) => {
+  beforeEach(async () => {
+    await i18n.changeLanguage(lang);
+  });
+
+  it("carries out an approved agent request that waited for them", async () => {
+    let status = "PENDING";
+    const backend = services([], {
+      [`GET ${AGENT}/approvals`]: ({ query }) => ({
+        approvals: query.get("status") === "PENDING" || (query.get("status") && status !== "PENDING") ? [] : [agentRequest({ requesterId: "zhang", status: "APPROVED" })],
+      }),
+      [`POST ${AGENT}/approvals/apr_agent/execute`]: () => {
+        status = "SUCCEEDED";
+        return { execution: { approvalStatus: "COMMITTED" } };
+      },
+    });
+    openLink(AGENT_LINK);
+    const card = await screen.findByTestId("agent-approval-apr_agent");
+    expect(within(card).getByText(texts.agentApprovals.waitsForYou)).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: texts.agent.approvalReject })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: texts.agentApprovals.continue }));
+    await waitFor(() => expect(within(screen.getByTestId("agent-approval-apr_agent")).queryAllByRole("button")).toHaveLength(0));
+    expect(backend.to("POST", `${AGENT}/approvals/apr_agent/execute`)).toHaveLength(1);
+  });
+
+  it("continues an approved workflow, and is told when an agent started it for them", async () => {
+    let run = waitingRun({ status: "WAITING_FOR_REQUESTER", triggeredBy: "zhang", startedVia: "ops-agent", checkpointPayload: undefined });
+    const backend = services([], {
+      [`GET ${AGENT}/approvals`]: () => ({ approvals: [] }),
+      [`GET ${AGENT}/workflows/runs`]: ({ query }) => ({
+        runs: query.get("ontology") === "fleet" && (!query.get("status") || query.get("status") === run.status) ? [run] : [],
+      }),
+      [`POST ${AGENT}/workflows/runs/run_1/continue`]: () => {
+        run = { ...run, status: "SUCCEEDED" };
+        return run;
+      },
+    });
+    openLink(WORKFLOW_LINK);
+    const card = await screen.findByTestId("agent-approval-run_1");
+    expect(within(card).getByText(i18n.t("agentApprovals.startedVia", { agent: "ops-agent" }))).toBeTruthy();
+    await userEvent.click(within(card).getByRole("button", { name: texts.agentApprovals.continue }));
+    await waitFor(() => expect(within(screen.getByTestId("agent-approval-run_1")).queryAllByRole("button")).toHaveLength(0));
+    expect(backend.to("POST", `${AGENT}/workflows/runs/run_1/continue`)).toHaveLength(1);
+  });
+
+  it("opens the page of an app from a link", async () => {
+    const page = (id: string) => ({ id, title: `Page ${id}`, widgets: [{ id: `w_${id}`, kind: "markdown_card", title: `Card ${id}`, markdownTemplate: `Text of ${id}` }] });
+    const tower = { apiName: "tower", displayName: "Tower", pages: [page("arrivals"), page("departures")] };
+    services([], {
+      [`GET ${OMS}/ontologies/fleet/compiled`]: () => ({ ...ontology, workshopApps: { tower } }),
+      [`GET ${OMS}/portal/me`]: () => ({
+        ...heldInPortal,
+        accessibleApps: [{ ontology: "fleet", ontologyDisplayName: "Fleet", appName: "tower", displayName: "Tower", pageCount: 2 }],
+      }),
+    });
+    openLink("?app=tower&page=departures");
+    expect(await screen.findByText("Text of departures")).toBeTruthy();
+    expect(screen.getByTestId("portal-stage-app-tower")).toBeTruthy();
+  });
+
+  it("is told that a linked app is not available to them", async () => {
+    services();
+    openLink("?app=tower&page=departures&ontology=fleet");
+    expect(await screen.findByText(texts.appBuilder.accessDeniedDesc)).toBeTruthy();
+  });
+});
+
 describe("the approvals of the portal", () => {
   it("let a requester withdraw an agent request, but not approve it", async () => {
-    services([], { [`GET ${AGENT}/approvals`]: () => ({ approvals: [agentRequest({ requesterId: "zhang" })] }) });
+    services([], {
+      [`GET ${AGENT}/approvals`]: ({ query }) => ({
+        approvals: query.get("status") === "WAITING_FOR_REQUESTER" ? [] : [agentRequest({ requesterId: "zhang" })],
+      }),
+    });
     openLink(AGENT_LINK);
     const card = await screen.findByTestId("agent-approval-apr_agent");
     expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
@@ -320,6 +391,13 @@ describe("the link of a notification", () => {
       kind: "approvals",
       target: { kind: "actions", ontology: "fleet", id: "apr_1" },
     });
+  });
+
+  it("names an app by itself, whose page is no page of the console", () => {
+    const apps = [{ ontology: "fleet", appName: "tower" }];
+    const tower = { kind: "app", ontology: "fleet", appName: "tower", pageId: "ops" };
+    expect(resolvePortalLink("?app=tower&page=ops", "supply_chain", apps)).toEqual(tower);
+    expect(resolvePortalLink("?app=tower&page=ops&ontology=fleet")).toEqual(tower);
   });
 
   it("leads to the inbox or home where it names no other page", () => {

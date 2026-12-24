@@ -38,6 +38,9 @@ type ApprovalFilter struct {
 	TaskID    string
 	Status    ApprovalStatus
 	Limit     int
+	// WaitingFor limits the listing to approved requests that have not been carried out yet and that wait for this
+	// owner of their session.
+	WaitingFor string
 	// VisibleTo limits the listing to what one caller may see; nil lists everything.
 	VisibleTo *ApprovalViewer
 }
@@ -369,6 +372,13 @@ func (m *MemoryStore) ListApprovals(_ context.Context, f ApprovalFilter) ([]*App
 		}
 		if f.Status != "" && a.Status != f.Status {
 			continue
+		}
+		if f.WaitingFor != "" {
+			s := m.sessions[a.SessionID]
+			if a.Status != ApprovalApproved || s == nil || s.ActorID != f.WaitingFor ||
+				!slices.ContainsFunc(m.toolCalls[a.SessionID], func(c *ToolCallRecord) bool { return c.CallID == a.CallID && c.Status == "PENDING" }) {
+				continue
+			}
 		}
 		if f.VisibleTo != nil {
 			var markings []string
@@ -910,6 +920,12 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 	}
 	if f.Status != "" {
 		add("status = $%d", string(f.Status))
+	}
+	if f.WaitingFor != "" {
+		add("status = $%d", string(ApprovalApproved))
+		add(`EXISTS (SELECT 1 FROM agent.session s JOIN agent.tool_call c ON c.org_id = s.org_id AND c.session_id = s.session_id
+			WHERE s.org_id = approval.org_id AND s.session_id = approval.session_id AND c.call_id = approval.call_id
+			AND c.status = 'PENDING' AND s.actor_id = $%d)`, f.WaitingFor)
 	}
 	if v := f.VisibleTo; v != nil {
 		if !v.All {

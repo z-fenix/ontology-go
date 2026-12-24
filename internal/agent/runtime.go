@@ -416,7 +416,7 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 		sess.ModelName = model
 	}
 
-	waiting, err := rt.waitingApprovals(ctx, sess.SessionID)
+	waiting, err := rt.waitingApprovals(ctx, sess)
 	if err != nil {
 		return nil, err
 	}
@@ -1428,7 +1428,7 @@ func (rt *Runtime) ExecuteApproval(ctx context.Context, caller Caller, approvalI
 	if err := rt.ownSession(caller, sess); err != nil {
 		return nil, nil, err
 	}
-	waiting, err := rt.waitingApprovals(ctx, sess.SessionID)
+	waiting, err := rt.waitingApprovals(ctx, sess)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1442,20 +1442,8 @@ func (rt *Runtime) ExecuteApproval(ctx context.Context, caller Caller, approvalI
 }
 
 // waitingApprovals lists the approved requests of a session that have not been carried out yet.
-func (rt *Runtime) waitingApprovals(ctx context.Context, sessionID string) ([]*Approval, error) {
-	approved, err := rt.Store.ListApprovals(ctx, ApprovalFilter{SessionID: sessionID, Status: ApprovalApproved, Limit: 100})
-	if err != nil || len(approved) == 0 {
-		return nil, err
-	}
-	calls, err := rt.Store.ListToolCalls(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	pending := map[string]bool{}
-	for _, c := range calls {
-		pending[c.CallID] = c.Status == "PENDING"
-	}
-	return slices.DeleteFunc(approved, func(a *Approval) bool { return !pending[a.CallID] }), nil
+func (rt *Runtime) waitingApprovals(ctx context.Context, sess *Session) ([]*Approval, error) {
+	return rt.Store.ListApprovals(ctx, ApprovalFilter{SessionID: sess.SessionID, WaitingFor: sess.ActorID, Limit: 100})
 }
 
 // withCredentials returns owner with credentials that are still good: those of the decider if that is the owner,

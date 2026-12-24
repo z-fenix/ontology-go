@@ -14,12 +14,26 @@ export type PortalDestination =
   | { kind: "home" }
   | { kind: "inbox" }
   | { kind: "approvals"; target: ApprovalTarget }
+  | { kind: "app"; ontology: string; appName: string; pageId?: string }
   | { kind: "console"; page: ConsolePage };
 
-/** Tells where the link of a notification ("?page=…&ontology=…") leads for somebody who works in the portal. */
-export function resolvePortalLink(link: string, ontology = ""): PortalDestination {
+/**
+ * Tells where the link of a notification ("?page=…&ontology=…") or of an app ("?app=…&page=…") leads for somebody who
+ * works in the portal. A link that names no ontology means the given one; an app is also looked for among the given apps.
+ */
+export function resolvePortalLink(
+  link: string,
+  ontology = "",
+  apps: ReadonlyArray<{ ontology: string; appName: string }> = [],
+): PortalDestination {
   const params = new URLSearchParams(link.slice(link.indexOf("?") + 1));
   const page = params.get("page") ?? "";
+  const appName = params.get("app");
+  if (appName) {
+    const homes = apps.filter((a) => a.appName === appName).map((a) => a.ontology);
+    const home = homes.includes(ontology) ? ontology : (homes[0] ?? ontology);
+    return { kind: "app", ontology: params.get("ontology") || home, appName, pageId: page || undefined };
+  }
   const target = { ontology: params.get("ontology") || ontology };
   switch (page) {
     case "":

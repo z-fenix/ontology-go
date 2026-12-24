@@ -1,8 +1,10 @@
-import { CheckCircle2, RefreshCw, Sparkles, XCircle } from "lucide-react";
+import { CheckCircle2, Play, RefreshCw, Sparkles, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  continueAgentWorkflowRun,
   decideAgentApproval,
+  executeAgentApproval,
   listAgentApprovals,
   listAgentWorkflowRuns,
   resumeAgentWorkflowRun,
@@ -34,7 +36,7 @@ interface AgentApprovalCenterProps {
   onApprovalsChanged?: () => void;
 }
 
-/** A request of an agent or a workflow run that stops for a human, in the terms an approver needs. */
+/** A request of an agent or a workflow run that stops for a human, in the terms that human needs. */
 interface Item {
   id: string;
   source: "agent" | "workflow";
@@ -43,9 +45,12 @@ interface Item {
   /** What the decision is about: the arguments of the tool, or what the workflow has produced so far. */
   details: unknown;
   requester: string;
+  /** The agent that started the workflow for the requester, if any. */
+  startedVia?: string;
   role: string;
   status: string;
-  pending: boolean;
+  /** What the user can do about it: decide, or go on with their own request after its approval. */
+  open?: "decide" | "continue";
   createdAt: string;
 }
 
@@ -58,7 +63,7 @@ const fromAgent = (a: AgentApproval): Item => ({
   requester: a.requesterId,
   role: a.requiredApproverRole ?? "",
   status: a.status,
-  pending: a.status === "PENDING",
+  open: a.status === "PENDING" ? "decide" : undefined,
   createdAt: a.createdAt,
 });
 
@@ -69,28 +74,36 @@ const fromWorkflow = (r: AgentWorkflowRun): Item => ({
   summary: String(r.checkpointPayload?.prompt ?? ""),
   details: r.checkpointPayload?.context,
   requester: r.triggeredBy ?? "",
+  startedVia: r.startedVia,
   role: String(r.checkpointPayload?.approverRole ?? ""),
   status: r.status,
-  pending: r.status === "WAITING_APPROVAL",
+  open: r.status === "WAITING_APPROVAL" ? "decide" : undefined,
   createdAt: r.startedAt,
 });
 
-async function listItems(session: SessionConfig, scope: "pending" | "all"): Promise<Item[]> {
-  const [approvals, runs] = await Promise.all([
+/** Lists what waits for a decision or for the user themself ("pending"), or also what is settled ("all"). */
+export async function listAgentItems(session: SessionConfig, scope: "pending" | "all"): Promise<Item[]> {
+  const [approvals, runs, ownApprovals, ownRuns] = await Promise.all([
     listAgentApprovals(session, scope === "pending" ? "PENDING" : ""),
     listAgentWorkflowRuns(session, { status: scope === "pending" ? "WAITING_APPROVAL" : undefined, limit: 100 }),
+    listAgentApprovals(session, "WAITING_FOR_REQUESTER"),
+    listAgentWorkflowRuns(session, { status: "WAITING_FOR_REQUESTER", mine: true, limit: 100 }),
   ]);
   const withHumanStep = runs.filter((r) => Object.values(r.nodeStates ?? {}).some((st) => st.kind === "HUMAN_APPROVAL"));
-  return [...approvals.map(fromAgent), ...withHumanStep.map(fromWorkflow)].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const waiting = [...ownApprovals.map(fromAgent), ...ownRuns.map(fromWorkflow)].map(
+    (item): Item => ({ ...item, status: "WAITING_FOR_REQUESTER", open: "continue" }),
+  );
+  const byId = new Map([...approvals.map(fromAgent), ...withHumanStep.map(fromWorkflow), ...waiting].map((item) => [item.id, item]));
+  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 function statusTone(item: Item): BadgeTone {
-  if (item.pending || item.status === "WAITING_FOR_REQUESTER") return "amber";
+  if (item.open || item.status === "WAITING_FOR_REQUESTER") return "amber";
   if (item.status === "APPROVED" || item.status === "SUCCEEDED") return "green";
   return ["REJECTED", "FAILED", "EXPIRED", "CANCELLED"].includes(item.status) ? "red" : "neutral";
 }
 
-/** Lists what agents and workflows of one ontology ask a human to decide, and takes the decision. */
+/** Lists what agents and workflows of one ontology ask a human to decide, takes the decision, and lets requesters go on. */
 export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: AgentApprovalCenterProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -105,10 +118,10 @@ export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: A
     setBusy(true);
     setErr("");
     try {
-      const list = await listItems(session, scope);
+      const list = await listAgentItems(session, scope);
       // A request that has been decided is no longer pending, but whoever follows a link to it still wants to see it.
       const linked = linkedId
-        ? (list.find((i) => i.id === linkedId) ?? (await listItems(session, "all")).find((i) => i.id === linkedId))
+        ? (list.find((i) => i.id === linkedId) ?? (await listAgentItems(session, "all")).find((i) => i.id === linkedId))
         : undefined;
       setLinkedMissing(Boolean(linkedId) && !linked);
       setItems(linked ? [linked, ...list.filter((i) => i.id !== linkedId)] : list);
@@ -145,6 +158,31 @@ export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: A
       else if (outcome === "FAILED") toast(t("agentApprovals.approvedButFailed"), { tone: "danger", detail: reason ? String(reason) : undefined });
       else if (outcome === "WAITING_FOR_REQUESTER") toast(t("agentApprovals.approvedAndWaiting", { requester: item.requester }), { tone: "warning" });
       else toast(t("agentApprovals.approved"), { tone: "success" });
+      await load();
+    } catch (e) {
+      setErr(translateApiError(e, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const goOn = async (item: Item) => {
+    setBusy(true);
+    setErr("");
+    try {
+      let outcome: unknown;
+      let reason: unknown;
+      if (item.source === "agent") {
+        const { execution } = await executeAgentApproval(session, item.id);
+        outcome = execution?.approvalStatus;
+        reason = execution?.error;
+      } else {
+        const run = await continueAgentWorkflowRun(session, item.id);
+        outcome = run.status;
+        reason = run.errorMessage;
+      }
+      if (outcome === "FAILED") toast(t("agentApprovals.continueFailed"), { tone: "danger", detail: reason ? String(reason) : undefined });
+      else toast(t("agentApprovals.continued"), { tone: "success" });
       await load();
     } catch (e) {
       setErr(translateApiError(e, t));
@@ -219,7 +257,18 @@ export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: A
                     {JSON.stringify(item.details, null, 2)}
                   </pre>
                 )}
-                {item.pending && (
+                {item.open === "continue" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-[200px] flex-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      <div>{t("agentApprovals.waitsForYou")}</div>
+                      {item.startedVia && <div>{t("agentApprovals.startedVia", { agent: item.startedVia })}</div>}
+                    </div>
+                    <Button size="sm" variant="primary" icon={<Play size={13} />} disabled={busy} onClick={() => void goOn(item)}>
+                      {t("agentApprovals.continue")}
+                    </Button>
+                  </div>
+                )}
+                {item.open === "decide" && (
                   <div className="flex flex-wrap items-center gap-2">
                     {ownRequest && (
                       <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
