@@ -32,12 +32,14 @@ import {
   type AgentApproval,
   type AgentCapabilities,
   type AgentMessage,
+  type AgentMessageFeedback,
   type AgentSession,
   type SessionConfig,
 } from "../api";
 import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
 import { AgentGuardrailsPanel } from "../components/AgentGuardrailsPanel";
 import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
+import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
 import { AgentWorkflowBuilder } from "../components/AgentWorkflowBuilder";
 import { MarkdownContent } from "../components/MarkdownContent";
 import {
@@ -73,6 +75,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [active, setActive] = useState<AgentSession | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, AgentMessageFeedback>>({});
   const [toolCalls, setToolCalls] = useState<Array<Record<string, unknown>>>([]);
   const [subagents, setSubagents] = useState<AgentSession[]>([]);
   const [approvals, setApprovals] = useState<AgentApproval[]>([]);
@@ -103,6 +106,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         setActive(d.session);
         setMode(d.session.permissionMode);
         setMessages(d.messages ?? []);
+        const fbMap: Record<string, AgentMessageFeedback> = {};
+        for (const fb of d.feedback ?? []) {
+          fbMap[fb.messageId] = fb;
+        }
+        setFeedbackByMsg(fbMap);
         setToolCalls(d.toolCalls ?? []);
         // Approved, but not carried out: the owner of the session was not signed in at the time.
         const open = new Set((d.toolCalls ?? []).filter((c) => c.status === "PENDING").map((c) => c.callId));
@@ -657,6 +665,16 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
                 {textBlocks.length > 0 && (
                   <MarkdownContent content={textBlocks.map((b) => b.text).join("\n\n")} />
+                )}
+
+                {msg.role === "assistant" && active && active.actorId === session.actor && (
+                  <AgentMessageFeedbackBar
+                    session={session}
+                    sessionId={active.sessionId}
+                    messageId={msg.messageId}
+                    existing={feedbackByMsg[msg.messageId]}
+                    onSubmitted={(fb) => setFeedbackByMsg((prev) => ({ ...prev, [fb.messageId]: fb }))}
+                  />
                 )}
               </Card>
             );

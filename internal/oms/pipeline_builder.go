@@ -148,7 +148,7 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	ontName := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
 	branch := requestBranch(r)
-	ctx := tenant.WithBranch(r.Context(), branch)
+	ctx := pipeline.WithCallerHeaders(tenant.WithBranch(r.Context(), branch), r.Header)
 	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -194,7 +194,7 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	ontName := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
 	branch := requestBranch(r)
-	ctx := tenant.WithBranch(r.Context(), branch)
+	ctx := pipeline.WithCallerHeaders(tenant.WithBranch(r.Context(), branch), r.Header)
 	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)

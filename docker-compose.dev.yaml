@@ -257,6 +257,7 @@ services:
       ONTO_SERVER_ADDR: :8080
       ONTO_OMS_INTERNAL_URL: http://oms:8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
+      ONTO_AGENT_URL: http://agent-service:8086
       ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_FNHOST_DOCKER_ENABLED: "${ONTO_FNHOST_DOCKER_ENABLED:-true}"

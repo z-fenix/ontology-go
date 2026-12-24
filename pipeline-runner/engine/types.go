@@ -84,6 +84,7 @@ const (
 	NodeDerive       NodeKind = "DERIVE"
 	NodeSQL          NodeKind = "SQL"
 	NodePython       NodeKind = "PYTHON"
+	NodeAIPLogic     NodeKind = "AIP_LOGIC"
 	NodeExpectations NodeKind = "EXPECTATIONS"
 	NodeOutput       NodeKind = "OUTPUT"
 )
@@ -151,6 +152,15 @@ type NodeConfig struct {
 	TimeoutSeconds int            `json:"timeoutSeconds,omitempty"`
 	Params         map[string]any `json:"params,omitempty"`
 
+	LogicFunction string            `json:"logicFunction,omitempty"`
+	InputMapping  map[string]string `json:"inputMapping,omitempty"`
+	OutputColumns map[string]string `json:"outputColumns,omitempty"`
+	ProviderMode  string            `json:"providerMode,omitempty"`
+	PromptVersion string            `json:"promptVersion,omitempty"`
+	MaxRows       int               `json:"maxRows,omitempty"`
+	Concurrency   int               `json:"concurrency,omitempty"`
+	OnError       string            `json:"onError,omitempty"`
+
 	Rules []QualityRule `json:"rules,omitempty"`
 
 	TargetKind       string            `json:"targetKind,omitempty"`
@@ -216,6 +226,14 @@ type PythonTarget struct {
 	Token       string `json:"token,omitempty"`
 }
 
+type AIPLogicTarget struct {
+	BaseURL    string            `json:"baseUrl"`
+	AuthHeader string            `json:"authHeader,omitempty"`
+	Actor      string            `json:"actor,omitempty"`
+	OrgID      string            `json:"orgId,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+}
+
 type ObjectSourceMeta struct {
 	ObjectType string   `json:"objectType"`
 	TableName  string   `json:"tableName"`
@@ -235,6 +253,7 @@ type JobRequest struct {
 	ObjectSources    map[string]ObjectSourceMeta `json:"objectSources,omitempty"`
 	Connectors       map[string]ConnectorSecret  `json:"connectors,omitempty"`
 	PythonTargets    map[string]PythonTarget     `json:"pythonTargets,omitempty"`
+	AIPLogicTarget   *AIPLogicTarget             `json:"aipLogicTarget,omitempty"`
 	CallbackURL      string                      `json:"callbackUrl,omitempty"`
 	CallbackToken    string                      `json:"callbackToken,omitempty"`
 }

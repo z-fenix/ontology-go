@@ -58,6 +58,7 @@ type Runtime struct {
 	WorkflowRunner WorkflowDispatcher
 	Security       SecurityEventStore
 	OnlineEvals    OnlineEvalStore
+	Feedback       FeedbackStore
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
@@ -106,6 +107,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var workflows WorkflowStore
 	var security SecurityEventStore
 	var onlineEvals OnlineEvalStore
+	var feedback FeedbackStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
@@ -113,6 +115,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		workflows = NewPGWorkflowStore(pg.Pool)
 		security = NewPGSecurityEventStore(pg.Pool)
 		onlineEvals = NewPGOnlineEvalStore(pg.Pool)
+		feedback = NewPGFeedbackStore(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
@@ -120,6 +123,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		workflows = NewMemoryWorkflowStore()
 		security = NewMemorySecurityEventStore()
 		onlineEvals = NewMemoryOnlineEvalStore()
+		feedback = NewMemoryFeedbackStore()
 	}
 	return &Runtime{
 		Store:          store,
@@ -129,6 +133,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Workflows:      workflows,
 		Security:       security,
 		OnlineEvals:    onlineEvals,
+		Feedback:       feedback,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,

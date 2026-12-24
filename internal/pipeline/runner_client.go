@@ -56,6 +56,16 @@ type RunnerPythonTarget struct {
 	Token       string `json:"token,omitempty"`
 }
 
+// RunnerAIPLogicTarget carries resolved agent-service endpoint and forwarded caller identity
+// for executing AIP_LOGIC batch transform nodes under full quota, PII redaction, and authz governance.
+type RunnerAIPLogicTarget struct {
+	BaseURL    string            `json:"baseUrl"`
+	AuthHeader string            `json:"authHeader,omitempty"`
+	Actor      string            `json:"actor,omitempty"`
+	OrgID      string            `json:"orgId,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+}
+
 // RunnerObjectSourceMeta tells pipeline-runner how to read an Ontology OBJECT_TYPE source table safely.
 type RunnerObjectSourceMeta struct {
 	ObjectType string   `json:"objectType"`
@@ -77,6 +87,7 @@ type RunnerJobRequest struct {
 	ObjectSources    map[string]RunnerObjectSourceMeta `json:"objectSources,omitempty"`
 	Connectors       map[string]RunnerConnectorSecret  `json:"connectors,omitempty"`
 	PythonTargets    map[string]RunnerPythonTarget     `json:"pythonTargets,omitempty"`
+	AIPLogicTarget   *RunnerAIPLogicTarget             `json:"aipLogicTarget,omitempty"`
 	CallbackURL      string                            `json:"callbackUrl,omitempty"`
 	CallbackToken    string                            `json:"callbackToken,omitempty"`
 }

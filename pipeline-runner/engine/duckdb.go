@@ -299,6 +299,40 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			}
 			sqlStmt = fmt.Sprintf("-- PYTHON transform %s/%s (%d -> %d rows)", n.Config.RuntimeName, n.Config.FunctionRef, len(rows), len(outRowsData))
 			outRows = len(outRowsData)
+		case NodeAIPLogic:
+			cols, rows, rerr := queryTableRows(ctx, db, nodeTables[ups[0]], 0)
+			if rerr != nil {
+				return nil, fmt.Errorf("read input for AIP_LOGIC node %q: %w", n.ID, rerr)
+			}
+			validRows, outCols, qRows, lerr := e.invokeAIPLogicTransform(ctx, req, n, cols, rows, isPreview, limit)
+			if lerr != nil {
+				return nil, lerr
+			}
+			if len(qRows) > 0 {
+				allQuarantine = append(allQuarantine, qRows...)
+				combinedQuality.QuarantinedRows += len(qRows)
+			}
+			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, validRows); err != nil {
+				return nil, fmt.Errorf("materialize AIP_LOGIC node %q result: %w", n.ID, err)
+			}
+			nodeTables[n.ID] = tblName
+			lastDataNodeID = n.ID
+			compiledLog = append(compiledLog, fmt.Sprintf("-- AIP_LOGIC %s (%d -> %d valid, %d quarantined)", n.Config.LogicFunction, len(rows), len(validRows), len(qRows)))
+			st := "OK"
+			if len(qRows) > 0 {
+				st = "QUARANTINE"
+			}
+			nodeMetrics = append(nodeMetrics, NodeMetric{
+				NodeID:      n.ID,
+				Kind:        n.Kind,
+				Label:       n.Label,
+				InputRows:   len(rows),
+				OutputRows:  len(validRows),
+				Quarantined: len(qRows),
+				DurationMs:  int(time.Since(nStart).Milliseconds()),
+				Status:      st,
+			})
+			continue
 		case NodeExpectations:
 			cols, rows, rerr := queryTableRows(ctx, db, nodeTables[ups[0]], 0)
 			if rerr != nil {

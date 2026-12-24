@@ -303,6 +303,22 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		lastErr                       error
 	)
 
+	var activeRedactor *PIIRedactor
+	shouldRedact, redactMode := ShouldRedactExternalLLM(prov)
+	if shouldRedact {
+		activeRedactor = NewPIIRedactor()
+		if len(req.Parameters) > 0 {
+			if rawParams, merr := json.Marshal(req.Parameters); merr == nil {
+				activeRedactor.RegisterSensitivePropertyValues(ont, string(rawParams))
+			}
+		}
+		if len(req.ResolvedObjects) > 0 {
+			if rawRes, merr := json.Marshal(req.ResolvedObjects); merr == nil {
+				activeRedactor.RegisterSensitivePropertyValues(ont, string(rawRes))
+			}
+		}
+	}
+
 	const maxToolRounds = 5
 	for repairAttempt := 0; repairAttempt <= maxRetries; repairAttempt++ {
 		attempts++
@@ -318,8 +334,12 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 			if !temperatureUnused {
 				llmReq.Temperature = temperature
 			}
+			sendReq := llmReq
+			if activeRedactor != nil {
+				sendReq, _ = activeRedactor.RedactProviderRequest(llmReq, ont, redactMode)
+			}
 			llmStart := time.Now()
-			resp, serr := prov.Stream(ctx, llmReq, nil)
+			resp, serr := prov.Stream(ctx, sendReq, nil)
 			metrics.ObserveAgentLLM(prov.Name(), mode, serr, time.Since(llmStart))
 			if serr != nil {
 				return nil, &LogicError{
@@ -327,6 +347,9 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					Code:    "LLM_PROVIDER_ERROR",
 					Message: fmt.Sprintf("LLM provider %s failed: %v", prov.Name(), serr),
 				}
+			}
+			if activeRedactor != nil {
+				resp.Blocks = activeRedactor.RestoreBlocks(resp.Blocks)
 			}
 			temperatureUnused = temperatureUnused || resp.TemperatureUnused
 			totalIn += resp.Usage.InputTokens

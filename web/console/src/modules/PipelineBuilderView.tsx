@@ -103,6 +103,7 @@ const NODE_COLORS: Record<PipelineNodeKind, { bg: string; border: string; badge:
   DERIVE: { bg: "rgba(245,158,11,0.08)", border: "#d97706", badge: "amber", labelZh: "派生变换", labelEn: "Derive" },
   SQL: { bg: "rgba(8,145,178,0.08)", border: "#0891b2", badge: "blue", labelZh: "SQL 查询", labelEn: "DuckDB SQL" },
   PYTHON: { bg: "rgba(147,51,234,0.08)", border: "#9333ea", badge: "ai", labelZh: "Python 容器", labelEn: "Python Container" },
+  AIP_LOGIC: { bg: "rgba(168,85,247,0.10)", border: "#7c3aed", badge: "ai", labelZh: "AI 逻辑算子", labelEn: "AIP Logic" },
   EXPECTATIONS: { bg: "rgba(220,38,38,0.08)", border: "#dc2626", badge: "red", labelZh: "质量门禁", labelEn: "Expectations" },
   OUTPUT: { bg: "rgba(16,185,129,0.08)", border: "#059669", badge: "green", labelZh: "目标落库", labelEn: "Output" },
 };
@@ -144,6 +145,7 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
     if (spec.kind === "DERIVE") return `${c.expressions?.length ?? 0} ${isEn ? "exprs" : "个派生列"}`;
     if (spec.kind === "SQL") return (c.sql || "SELECT * FROM ...").replace(/\s+/g, " ").slice(0, 32);
     if (spec.kind === "PYTHON") return `${c.runtimeName || "python"}::${c.functionRef || "?"}`;
+    if (spec.kind === "AIP_LOGIC") return `ai::${c.logicFunction || "?"} (${c.onError || "FAIL"})`;
     if (spec.kind === "EXPECTATIONS") return `${c.rules?.length ?? 0} ${isEn ? "rules" : "条质量规则"}`;
     if (c.targetKind === "ICEBERG_DATASET" || (c.datasetName && !c.targetObjectType)) {
       return `→ iceberg://${c.datasetName || "?"}@${c.datasetBranch || "main"}`;
@@ -623,6 +625,45 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     }));
   };
 
+  const llmFunctions = useMemo(
+    () =>
+      Object.values(ontology.functionTypes ?? {})
+        .filter((f) => f.kind === "llm" || Boolean(f.llm))
+        .sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.functionTypes],
+  );
+
+  const buildDefaultAIPLogicConfig = (fnName: string) => {
+    const fn = llmFunctions.find((f) => f.apiName === fnName);
+    const inputMapping: Record<string, string> = {};
+    for (const pn of fn?.paramOrder ?? Object.keys(fn?.parameters ?? {})) {
+      inputMapping[pn] = pn;
+    }
+    const outputColumns: Record<string, string> = {};
+    const fields = fn?.output?.fields ?? {};
+    for (const fieldName of Object.keys(fields)) {
+      outputColumns[fieldName] = `ai_${fieldName}`;
+    }
+    if (Object.keys(outputColumns).length === 0) {
+      const props = (fn?.llm?.outputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+      for (const fieldName of Object.keys(props)) {
+        outputColumns[fieldName] = `ai_${fieldName}`;
+      }
+    }
+    if (Object.keys(outputColumns).length === 0) {
+      outputColumns.value = "ai_output";
+    }
+    return {
+      logicFunction: fn?.apiName || fnName,
+      inputMapping,
+      outputColumns,
+      maxRows: 5000,
+      concurrency: 4,
+      onError: "QUARANTINE" as const,
+      providerMode: "live" as const,
+    };
+  };
+
   const addNode = (kind: PipelineNodeKind) => {
     const id = `${kind.toLowerCase()}_${Date.now().toString(36).slice(-4)}`;
     const x = 80 + (activeDef.nodes.length % 4) * 240;
@@ -649,9 +690,11 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                     ? { sql: `SELECT * FROM ${activeDef.nodes[activeDef.nodes.length - 1]?.id || "src"}` }
                     : kind === "PYTHON"
                       ? { runtimeName: runtimes[0]?.runtimeName || "python", functionRef: "enrichWorkOrderCost", transferMode: "AUTO", batchSize: 5000 }
-                      : kind === "EXPECTATIONS"
-                        ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
-                        : { targetKind: "OBJECT_TYPE", targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
+                      : kind === "AIP_LOGIC"
+                        ? buildDefaultAIPLogicConfig(llmFunctions[0]?.apiName || "")
+                        : kind === "EXPECTATIONS"
+                          ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
+                          : { targetKind: "OBJECT_TYPE", targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
     };
     const prevLast = activeDef.nodes[activeDef.nodes.length - 1];
     const nextEdges =
@@ -1153,7 +1196,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加算子节点"}</FieldLabel>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
-                  {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "SQL", "PYTHON", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
+                  {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "SQL", "PYTHON", "AIP_LOGIC", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
                     <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addNode(k)} data-testid={`pipeline-add-node-${k.toLowerCase()}`}>
                       {isEn ? NODE_COLORS[k].labelEn : NODE_COLORS[k].labelZh}
                     </Button>
@@ -1209,7 +1252,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <div className="flex items-center gap-2 text-[13px]">
                   <span>
                     {selectedNode
-                      ? `${isEn ? selectedNode.kind : (NODE_COLORS[selectedNode.kind]?.labelZh ?? selectedNode.kind)}：${selectedNode.label || selectedNode.id}`
+                      ? `${isEn ? selectedNode.kind : (NODE_COLORS[selectedNode.kind]?.labelZh ?? selectedNode.kind)}${isEn ? ": " : "："}${selectedNode.label || selectedNode.id}`
                       : isEn
                         ? "Select a DAG node"
                         : "点击画布节点配置参数"}
@@ -1849,6 +1892,193 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                       </div>
                     </div>
                   )}
+
+                  {/* AIP_LOGIC read-only LLM batch transform node config */}
+                  {selectedNode.kind === "AIP_LOGIC" && (() => {
+                    const boundFn = llmFunctions.find((f) => f.apiName === selectedNode.config.logicFunction);
+                    const paramNames = boundFn?.paramOrder ?? Object.keys(boundFn?.parameters ?? {});
+                    const outputEntries = Object.entries(selectedNode.config.outputColumns ?? {});
+                    return (
+                      <div className="flex flex-col gap-2.5" data-testid="pipeline-aip-logic-inspector">
+                        <Callout tone="info">
+                          <div className="text-[11px]">{t("pipelineAi.governanceHint")}</div>
+                        </Callout>
+
+                        <div>
+                          <FieldLabel>{t("pipelineAi.functionLabel")}</FieldLabel>
+                          {llmFunctions.length === 0 ? (
+                            <div className="text-[11.5px] rounded-md border p-2" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                              {t("pipelineAi.noFunctionsHint")}
+                            </div>
+                          ) : (
+                            <Select
+                              className="w-full font-mono"
+                              value={selectedNode.config.logicFunction || ""}
+                              onChange={(e) => {
+                                const defaults = buildDefaultAIPLogicConfig(e.target.value);
+                                updateNodeConfig(selectedNode.id, {
+                                  logicFunction: defaults.logicFunction,
+                                  inputMapping: defaults.inputMapping,
+                                  outputColumns: defaults.outputColumns,
+                                });
+                              }}
+                              data-testid="pipeline-aip-logic-fn-select"
+                            >
+                              <option value="">-- {t("pipelineAi.functionPlaceholder")} --</option>
+                              {llmFunctions.map((fn) => (
+                                <option key={fn.apiName} value={fn.apiName}>
+                                  {fn.apiName}
+                                </option>
+                              ))}
+                            </Select>
+                          )}
+                        </div>
+
+                        {paramNames.length > 0 && (
+                          <div className="space-y-1.5">
+                            <FieldLabel>{t("pipelineAi.inputMappingLabel")}</FieldLabel>
+                            {paramNames.map((pn) => (
+                              <div key={pn} className="grid grid-cols-2 gap-1.5 items-center">
+                                <Badge tone="blue" mono className="justify-center">
+                                  {pn}
+                                </Badge>
+                                <Input
+                                  className="h-7 text-[11.5px] font-mono w-full"
+                                  value={selectedNode.config.inputMapping?.[pn] ?? ""}
+                                  placeholder={t("pipelineAi.inputColPlaceholder")}
+                                  onChange={(e) => {
+                                    const next = { ...(selectedNode.config.inputMapping ?? {}) };
+                                    if (e.target.value.trim()) {
+                                      next[pn] = e.target.value.trim();
+                                    } else {
+                                      delete next[pn];
+                                    }
+                                    updateNodeConfig(selectedNode.id, { inputMapping: next });
+                                  }}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <FieldLabel>{t("pipelineAi.outputColumnsLabel")}</FieldLabel>
+                            <Button
+                              size="xs"
+                              icon={<Plus size={11} />}
+                              onClick={() => {
+                                const next = { ...(selectedNode.config.outputColumns ?? {}) };
+                                const idx = Object.keys(next).length + 1;
+                                next[`field_${idx}`] = `ai_col_${idx}`;
+                                updateNodeConfig(selectedNode.id, { outputColumns: next });
+                              }}
+                            >
+                              {t("pipelineAi.addOutputColBtn")}
+                            </Button>
+                          </div>
+                          {outputEntries.map(([jsonField, colName], idx) => (
+                            <div key={`${jsonField}-${idx}`} className="flex items-center gap-1.5">
+                              <Input
+                                className="h-7 text-[11.5px] font-mono flex-1"
+                                value={jsonField}
+                                placeholder={t("pipelineAi.outputFieldPlaceholder")}
+                                onChange={(e) => {
+                                  const next: Record<string, string> = {};
+                                  for (const [k, v] of outputEntries) {
+                                    next[k === jsonField ? e.target.value : k] = v;
+                                  }
+                                  updateNodeConfig(selectedNode.id, { outputColumns: next });
+                                }}
+                              />
+                              <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>→</span>
+                              <Input
+                                className="h-7 text-[11.5px] font-mono flex-1"
+                                value={colName}
+                                placeholder={t("pipelineAi.outputColPlaceholder")}
+                                onChange={(e) => {
+                                  const next = { ...(selectedNode.config.outputColumns ?? {}) };
+                                  next[jsonField] = e.target.value;
+                                  updateNodeConfig(selectedNode.id, { outputColumns: next });
+                                }}
+                              />
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                icon={<Trash2 size={11} />}
+                                onClick={() => {
+                                  const next = { ...(selectedNode.config.outputColumns ?? {}) };
+                                  delete next[jsonField];
+                                  updateNodeConfig(selectedNode.id, { outputColumns: next });
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <FieldLabel>{t("pipelineAi.maxRowsLabel")}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              type="number"
+                              min={1}
+                              max={5000}
+                              value={selectedNode.config.maxRows ?? 5000}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  maxRows: Math.max(1, Math.min(5000, Number(e.target.value) || 5000)),
+                                })
+                              }
+                              data-testid="pipeline-aip-logic-max-rows"
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("pipelineAi.concurrencyLabel")}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              type="number"
+                              min={1}
+                              max={16}
+                              value={selectedNode.config.concurrency ?? 4}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  concurrency: Math.max(1, Math.min(16, Number(e.target.value) || 4)),
+                                })
+                              }
+                              data-testid="pipeline-aip-logic-concurrency"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <FieldLabel>{t("pipelineAi.onErrorLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={selectedNode.config.onError || "FAIL"}
+                            onChange={(e) => updateNodeConfig(selectedNode.id, { onError: e.target.value })}
+                            data-testid="pipeline-aip-logic-onerror"
+                          >
+                            <option value="FAIL">{t("pipelineAi.onErrorFail")}</option>
+                            <option value="QUARANTINE">{t("pipelineAi.onErrorQuarantine")}</option>
+                          </Select>
+                        </div>
+
+                        <div>
+                          <FieldLabel>{t("pipelineAi.providerModeLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={selectedNode.config.providerMode || "live"}
+                            onChange={(e) => updateNodeConfig(selectedNode.id, { providerMode: e.target.value })}
+                            data-testid="pipeline-aip-logic-provider-mode"
+                          >
+                            <option value="live">{t("pipelineAi.modeLive")}</option>
+                            <option value="replay">{t("pipelineAi.modeReplay")}</option>
+                          </Select>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* OUTPUT config */}
                   {selectedNode.kind === "OUTPUT" && (

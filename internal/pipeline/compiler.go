@@ -63,7 +63,7 @@ func (d *CompiledDAG) RequiresRunner() bool {
 	}
 	for _, n := range d.Order {
 		switch n.Kind {
-		case NodeSQL, NodePython:
+		case NodeSQL, NodePython, NodeAIPLogic:
 			return true
 		case NodeSource:
 			sk := strings.ToUpper(strings.TrimSpace(n.Config.SourceKind))
@@ -268,6 +268,57 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 			case "", "AUTO", "JSON_BATCH", "S3_PARQUET":
 			default:
 				return nil, fmt.Errorf("PYTHON node %q has unsupported transferMode %q", n.ID, n.Config.TransferMode)
+			}
+		case NodeAIPLogic:
+			if len(ups) != 1 {
+				return nil, fmt.Errorf("AIP_LOGIC node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
+			}
+			fnName := strings.TrimSpace(n.Config.LogicFunction)
+			if fnName == "" {
+				return nil, fmt.Errorf("AIP_LOGIC node %q requires logicFunction", n.ID)
+			}
+			if ont != nil {
+				ft := ont.FunctionTypes[fnName]
+				if ft == nil {
+					return nil, fmt.Errorf("AIP_LOGIC node %q references unknown functionType %q", n.ID, fnName)
+				}
+				if !ft.IsLLM() || ft.LLM == nil {
+					return nil, fmt.Errorf("AIP_LOGIC node %q functionType %q must be a read-only kind: llm function", n.ID, fnName)
+				}
+				for paramName := range n.Config.InputMapping {
+					if ft.Parameters[paramName] == nil {
+						return nil, fmt.Errorf("AIP_LOGIC node %q inputMapping references unknown parameter %q of %s", n.ID, paramName, fnName)
+					}
+				}
+			}
+			for paramName, col := range n.Config.InputMapping {
+				if strings.TrimSpace(paramName) == "" || !reSafeCol.MatchString(col) {
+					return nil, fmt.Errorf("AIP_LOGIC node %q has invalid inputMapping %q -> %q", n.ID, paramName, col)
+				}
+			}
+			if len(n.Config.OutputColumns) == 0 {
+				return nil, fmt.Errorf("AIP_LOGIC node %q requires at least one outputColumns mapping", n.ID)
+			}
+			for jsonField, outCol := range n.Config.OutputColumns {
+				if strings.TrimSpace(jsonField) == "" || !reSafeCol.MatchString(outCol) {
+					return nil, fmt.Errorf("AIP_LOGIC node %q has invalid outputColumns mapping %q -> %q", n.ID, jsonField, outCol)
+				}
+			}
+			if n.Config.MaxRows < 0 || n.Config.MaxRows > 5000 {
+				return nil, fmt.Errorf("AIP_LOGIC node %q maxRows must be between 1 and 5000, got %d", n.ID, n.Config.MaxRows)
+			}
+			if n.Config.Concurrency < 0 || n.Config.Concurrency > 16 {
+				return nil, fmt.Errorf("AIP_LOGIC node %q concurrency must be between 1 and 16, got %d", n.ID, n.Config.Concurrency)
+			}
+			switch strings.ToUpper(strings.TrimSpace(n.Config.OnError)) {
+			case "", "FAIL", "QUARANTINE":
+			default:
+				return nil, fmt.Errorf("AIP_LOGIC node %q has unsupported onError %q (use FAIL or QUARANTINE)", n.ID, n.Config.OnError)
+			}
+			switch strings.ToLower(strings.TrimSpace(n.Config.ProviderMode)) {
+			case "", "live", "replay":
+			default:
+				return nil, fmt.Errorf("AIP_LOGIC node %q has unsupported providerMode %q (use live or replay)", n.ID, n.Config.ProviderMode)
 			}
 		case NodeFilter:
 			if len(ups) != 1 {

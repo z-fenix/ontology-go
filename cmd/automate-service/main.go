@@ -209,6 +209,8 @@ func run() error {
 	pipelines.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egress})
 	pipelines.CallbackBaseURL = envOr("ONTO_OMS_INTERNAL_URL", omsURL)
 	pipelines.CallbackToken = strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
+	pipelines.AgentBaseURL = envOr("ONTO_AGENT_URL", "")
+	pipelines.AgentServiceToken = omsToken
 	omsStore := oms.NewStore(pool)
 	staticPy := pipeline.ParseStaticPythonTargets(os.Getenv("ONTO_FUNCTION_RUNTIMES"), strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")))
 	pipelines.PythonTargets = func(ctx context.Context, ontology, runtimeName string) (pipeline.RunnerPythonTarget, error) {

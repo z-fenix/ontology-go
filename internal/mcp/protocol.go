@@ -1,16 +1,47 @@
-// Package mcp exposes the ontology to AI agents over the Model Context Protocol, revision
-// 2026-07-28 (stateless Streamable HTTP: no initialize handshake, no sessions; every request
-// carries its protocol version and client capabilities in params._meta).
+// Package mcp exposes the ontology to AI agents over the Model Context Protocol, supporting
+// both stateless Streamable HTTP revision 2026-07-28 and standard initialize-handshake revisions
+// 2024-11-05, 2025-03-26, and 2025-11-25 via HMAC-signed stateless Mcp-Session-Id tokens.
 package mcp
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
-// ProtocolVersion is the only MCP revision this server implements.
-const ProtocolVersion = "2026-07-28"
+// Supported MCP protocol revisions.
+const (
+	ProtocolVersion         = "2026-07-28"
+	ProtocolVersion20251125 = "2025-11-25"
+	ProtocolVersion20250326 = "2025-03-26"
+	ProtocolVersion20241105 = "2024-11-05"
+
+	// SessionHeader carries the stateless HMAC-signed MCP session token for handshake revisions.
+	SessionHeader = "Mcp-Session-Id"
+)
+
+// SupportedProtocolVersions enumerates every MCP revision accepted by this server, newest first.
+var SupportedProtocolVersions = []string{
+	ProtocolVersion,
+	ProtocolVersion20251125,
+	ProtocolVersion20250326,
+	ProtocolVersion20241105,
+}
+
+// IsSupportedProtocolVersion reports whether v is one of the four supported MCP revisions.
+func IsSupportedProtocolVersion(v string) bool {
+	return slices.Contains(SupportedProtocolVersions, strings.TrimSpace(v))
+}
+
+func isHandshakeProtocolVersion(v string) bool {
+	switch strings.TrimSpace(v) {
+	case ProtocolVersion20241105, ProtocolVersion20250326, ProtocolVersion20251125:
+		return true
+	default:
+		return false
+	}
+}
 
 // _meta keys defined by the protocol.
 const (

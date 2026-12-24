@@ -14,11 +14,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   callPlaygroundMCP,
+  closePlaygroundMCPSession,
   executePlaygroundGraphQL,
   executePlaygroundRest,
   type PlaygroundGraphQLResponse,
+  type PlaygroundMCPPrompt,
   type PlaygroundMCPResponse,
   type PlaygroundMCPTool,
+  type PlaygroundMCPVersion,
   type PlaygroundRestResponse,
   type SessionConfig,
 } from "../api";
@@ -295,11 +298,17 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
   };
 
   // ---------- MCP State ----------
+  const [mcpVersion, setMcpVersion] = useState<PlaygroundMCPVersion>("2026-07-28");
+  const [mcpSessionId, setMcpSessionId] = useState<string>("");
+  const [mcpMode, setMcpMode] = useState<"tools" | "prompts">("tools");
   const [mcpTools, setMcpTools] = useState<PlaygroundMCPTool[]>([]);
+  const [mcpPrompts, setMcpPrompts] = useState<PlaygroundMCPPrompt[]>([]);
   const [mcpLoadingTools, setMcpLoadingTools] = useState<boolean>(false);
   const [mcpFilter, setMcpFilter] = useState<string>("");
   const [selectedToolName, setSelectedToolName] = useState<string>("");
+  const [selectedPromptName, setSelectedPromptName] = useState<string>("");
   const [mcpArgsText, setMcpArgsText] = useState<string>(`{}`);
+  const [mcpPromptArgsText, setMcpPromptArgsText] = useState<string>(`{}`);
   const [mcpBusy, setMcpBusy] = useState<boolean>(false);
   const [mcpErr, setMcpErr] = useState<string>("");
   const [mcpRes, setMcpRes] = useState<PlaygroundMCPResponse | null>(null);
@@ -310,43 +319,192 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
     message: string;
   } | null>(null);
 
-  const loadMCPTools = useCallback(async () => {
-    setMcpLoadingTools(true);
-    setMcpErr("");
-    try {
-      const res = await callPlaygroundMCP(session, "tools/list", {});
-      if (res.error) {
-        setMcpErr(`${res.error.code}: ${res.error.message}`);
-        setMcpTools([]);
-      } else {
-        const list = ((res.result?.tools as PlaygroundMCPTool[] | undefined) ?? []).slice();
-        setMcpTools(list);
-        if (list.length > 0) {
-          setSelectedToolName((prev) => {
-            if (prev && list.some((x) => x.name === prev)) return prev;
-            const first = list.find((x) => x.name === "ontology_describe") ?? list[0];
-            setMcpArgsText(JSON.stringify(buildSampleFromSchema(first.inputSchema), null, 2));
-            return first.name;
-          });
-        }
+  const ensureMCPSession = useCallback(
+    async (ver: PlaygroundMCPVersion, currentSid: string): Promise<string | undefined> => {
+      if (ver === "2026-07-28") return undefined;
+      if (currentSid) return currentSid;
+      const initRes = await callPlaygroundMCP(session, "initialize", {}, { protocolVersion: ver });
+      if (initRes.error || !initRes.sessionId) {
+        throw new Error(initRes.error ? `${initRes.error.code}: ${initRes.error.message}` : "MCP initialize failed");
       }
-    } catch (e) {
-      setMcpErr((e as Error).message);
-      setMcpTools([]);
-    } finally {
-      setMcpLoadingTools(false);
+      await callPlaygroundMCP(
+        session,
+        "notifications/initialized",
+        {},
+        { protocolVersion: ver, sessionId: initRes.sessionId },
+      );
+      setMcpSessionId(initRes.sessionId);
+      setMcpRes(initRes);
+      return initRes.sessionId;
+    },
+    [session],
+  );
+
+  const buildSampleForPrompt = (p: PlaygroundMCPPrompt): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const arg of p.arguments ?? []) {
+      if (arg.required) {
+        out[arg.name] = arg.name === "task" ? "Summarize current high-priority items" : "";
+      }
     }
-  }, [session]);
+    return out;
+  };
+
+  const loadMCPTools = useCallback(
+    async (verOverride?: PlaygroundMCPVersion, sidOverride?: string) => {
+      const activeVer = verOverride ?? mcpVersion;
+      setMcpLoadingTools(true);
+      setMcpErr("");
+      try {
+        const activeSid = await ensureMCPSession(activeVer, sidOverride ?? mcpSessionId);
+        const callOpts = activeVer === "2026-07-28" && !activeSid ? undefined : { protocolVersion: activeVer, sessionId: activeSid };
+        const toolsRes = callOpts
+          ? await callPlaygroundMCP(session, "tools/list", {}, callOpts)
+          : await callPlaygroundMCP(session, "tools/list", {});
+        if (toolsRes.error) {
+          setMcpErr(`${toolsRes.error.code}: ${toolsRes.error.message}`);
+          setMcpTools([]);
+        } else {
+          const list = ((toolsRes.result?.tools as PlaygroundMCPTool[] | undefined) ?? []).slice();
+          setMcpTools(list);
+          if (list.length > 0) {
+            setSelectedToolName((prev) => {
+              if (prev && list.some((x) => x.name === prev)) return prev;
+              const first = list.find((x) => x.name === "ontology_describe") ?? list[0];
+              setMcpArgsText(JSON.stringify(buildSampleFromSchema(first.inputSchema), null, 2));
+              return first.name;
+            });
+          }
+        }
+      } catch (e) {
+        setMcpErr((e as Error).message);
+        setMcpTools([]);
+      } finally {
+        setMcpLoadingTools(false);
+      }
+    },
+    [session, mcpVersion, mcpSessionId, ensureMCPSession],
+  );
+
+  const loadMCPPrompts = useCallback(
+    async (verOverride?: PlaygroundMCPVersion, sidOverride?: string) => {
+      const activeVer = verOverride ?? mcpVersion;
+      setMcpLoadingTools(true);
+      setMcpErr("");
+      try {
+        const activeSid = await ensureMCPSession(activeVer, sidOverride ?? mcpSessionId);
+        const callOpts = activeVer === "2026-07-28" && !activeSid ? undefined : { protocolVersion: activeVer, sessionId: activeSid };
+        const promptsRes = callOpts
+          ? await callPlaygroundMCP(session, "prompts/list", {}, callOpts)
+          : await callPlaygroundMCP(session, "prompts/list", {});
+        if (promptsRes.error) {
+          setMcpErr(`${promptsRes.error.code}: ${promptsRes.error.message}`);
+          setMcpPrompts([]);
+        } else {
+          const plist = ((promptsRes.result?.prompts as PlaygroundMCPPrompt[] | undefined) ?? []).slice();
+          setMcpPrompts(plist);
+          if (plist.length > 0) {
+            setSelectedPromptName((prev) => {
+              if (prev && plist.some((x) => x.name === prev)) return prev;
+              setMcpPromptArgsText(JSON.stringify(buildSampleForPrompt(plist[0]), null, 2));
+              return plist[0].name;
+            });
+          }
+        }
+      } catch (e) {
+        setMcpErr((e as Error).message);
+        setMcpPrompts([]);
+      } finally {
+        setMcpLoadingTools(false);
+      }
+    },
+    [session, mcpVersion, mcpSessionId, ensureMCPSession],
+  );
 
   useEffect(() => {
     if (protocol === "mcp") {
-      void loadMCPTools();
+      if (mcpMode === "prompts") {
+        void loadMCPPrompts();
+      } else {
+        void loadMCPTools();
+      }
     }
-  }, [protocol, loadMCPTools]);
+  }, [protocol, mcpMode, session.ontology]);
+
+  const handleChangeMCPVersion = (nextVer: PlaygroundMCPVersion) => {
+    setMcpVersion(nextVer);
+    setMcpSessionId("");
+    setPendingElicit(null);
+    setMcpErr("");
+    if (mcpMode === "prompts") {
+      void loadMCPPrompts(nextVer, "");
+    } else {
+      void loadMCPTools(nextVer, "");
+    }
+  };
+
+  const handleInitMCPSession = async () => {
+    setMcpBusy(true);
+    setMcpErr("");
+    try {
+      const sid = await ensureMCPSession(mcpVersion, "");
+      if (sid) {
+        await loadMCPTools(mcpVersion, sid);
+      }
+    } catch (e) {
+      setMcpErr((e as Error).message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handlePingMCP = async () => {
+    setMcpBusy(true);
+    setMcpErr("");
+    try {
+      const sid = await ensureMCPSession(mcpVersion, mcpSessionId);
+      const res = await callPlaygroundMCP(session, "ping", {}, { protocolVersion: mcpVersion, sessionId: sid });
+      setMcpRes(res);
+      if (res.error) setMcpErr(`${res.error.code}: ${res.error.message}`);
+    } catch (e) {
+      setMcpErr((e as Error).message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleCloseMCPSession = async () => {
+    if (!mcpSessionId) return;
+    setMcpBusy(true);
+    setMcpErr("");
+    try {
+      const res = await closePlaygroundMCPSession(session, mcpSessionId);
+      setMcpSessionId("");
+      setMcpRes({
+        status: res.status,
+        ok: res.ok,
+        durationMs: res.durationMs,
+        result: { closed: res.ok },
+        rawText: "",
+      });
+      if (res.ok) {
+        toast(t("playground.mcpToastSessionClosed"), { tone: "info" });
+      }
+    } catch (e) {
+      setMcpErr((e as Error).message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
 
   const selectedTool = useMemo(
     () => mcpTools.find((x) => x.name === selectedToolName) ?? null,
     [mcpTools, selectedToolName],
+  );
+
+  const selectedPrompt = useMemo(
+    () => mcpPrompts.find((x) => x.name === selectedPromptName) ?? null,
+    [mcpPrompts, selectedPromptName],
   );
 
   const filteredTools = useMemo(() => {
@@ -359,11 +517,58 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
     );
   }, [mcpTools, mcpFilter]);
 
+  const filteredPrompts = useMemo(() => {
+    const q = mcpFilter.trim().toLowerCase();
+    if (!q) return mcpPrompts;
+    return mcpPrompts.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.title ?? "").toLowerCase().includes(q) ||
+        (p.description ?? "").toLowerCase().includes(q),
+    );
+  }, [mcpPrompts, mcpFilter]);
+
   const handleSelectMCPTool = (tool: PlaygroundMCPTool) => {
     setSelectedToolName(tool.name);
     setMcpArgsText(JSON.stringify(buildSampleFromSchema(tool.inputSchema), null, 2));
     setPendingElicit(null);
     setMcpErr("");
+  };
+
+  const handleSelectMCPPrompt = (p: PlaygroundMCPPrompt) => {
+    setSelectedPromptName(p.name);
+    setMcpPromptArgsText(JSON.stringify(buildSampleForPrompt(p), null, 2));
+    setMcpErr("");
+  };
+
+  const handleGetSelectedMCPPrompt = async () => {
+    if (!selectedPrompt) return;
+    let parsedArgs: Record<string, unknown> = {};
+    if (mcpPromptArgsText.trim()) {
+      try {
+        parsedArgs = JSON.parse(mcpPromptArgsText) as Record<string, unknown>;
+      } catch {
+        setMcpErr(t("playground.invalidJsonErr"));
+        return;
+      }
+    }
+    setMcpBusy(true);
+    setMcpErr("");
+    try {
+      const sid = await ensureMCPSession(mcpVersion, mcpSessionId);
+      const res = await callPlaygroundMCP(
+        session,
+        "prompts/get",
+        { name: selectedPrompt.name, arguments: parsedArgs },
+        { protocolVersion: mcpVersion, sessionId: sid },
+      );
+      setMcpRes(res);
+      if (res.error) setMcpErr(`${res.error.code}: ${res.error.message}`);
+    } catch (e) {
+      setMcpErr((e as Error).message);
+    } finally {
+      setMcpBusy(false);
+    }
   };
 
   const runMCPToolCall = async (
@@ -374,6 +579,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
     setMcpBusy(true);
     setMcpErr("");
     try {
+      const sid = await ensureMCPSession(mcpVersion, mcpSessionId);
       const params: Record<string, unknown> = { name: toolName, arguments: args };
       if (confirmPayload) {
         params.requestState = confirmPayload.requestState;
@@ -384,7 +590,13 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
           },
         };
       }
-      const res = await callPlaygroundMCP(session, "tools/call", params);
+      const res =
+        mcpVersion === "2026-07-28" && !sid
+          ? await callPlaygroundMCP(session, "tools/call", params)
+          : await callPlaygroundMCP(session, "tools/call", params, {
+              protocolVersion: mcpVersion,
+              sessionId: sid,
+            });
       setMcpRes(res);
       if (
         res.result?.resultType === "input_required" &&
@@ -805,9 +1017,54 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
         </div>
       )}
 
-      {/* TAB 3: MCP TOOL DEBUGGER */}
+      {/* TAB 3: MCP TOOL & PROMPT DEBUGGER (4 PROTOCOL VERSIONS) */}
       {protocol === "mcp" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4" data-testid="playground-mcp-pane">
+        <div className="flex flex-col gap-3" data-testid="playground-mcp-pane">
+          <Card>
+            <CardBody className="py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                  {t("playground.mcpVersionLabel")}:
+                </span>
+                <Select
+                  className="h-7 text-[11.5px] font-mono"
+                  value={mcpVersion}
+                  onChange={(e) => handleChangeMCPVersion(e.target.value as PlaygroundMCPVersion)}
+                  data-testid="playground-mcp-version"
+                >
+                  <option value="2026-07-28">{t("playground.mcpVersionStateless")}</option>
+                  <option value="2025-11-25">{t("playground.mcpVersionHandshake", { version: "2025-11-25" })}</option>
+                  <option value="2025-03-26">{t("playground.mcpVersionHandshake", { version: "2025-03-26" })}</option>
+                  <option value="2024-11-05">{t("playground.mcpVersionHandshake", { version: "2024-11-05" })}</option>
+                </Select>
+                <Badge tone="ai" mono>
+                  {t("playground.mcpProtocolBadge", { version: mcpVersion })}
+                </Badge>
+              </div>
+              {mcpVersion !== "2026-07-28" && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Badge tone={mcpSessionId ? "green" : "amber"} mono data-testid="playground-mcp-session-badge">
+                    {mcpSessionId
+                      ? `${t("playground.mcpSessionActive")}: ${mcpSessionId.slice(0, 14)}…`
+                      : t("playground.mcpSessionNone")}
+                  </Badge>
+                  <Button size="xs" loading={mcpBusy} onClick={() => void handleInitMCPSession()} data-testid="playground-mcp-init">
+                    {t("playground.mcpBtnInitialize")}
+                  </Button>
+                  <Button size="xs" loading={mcpBusy} onClick={() => void handlePingMCP()} data-testid="playground-mcp-ping">
+                    {t("playground.mcpBtnPing")}
+                  </Button>
+                  {mcpSessionId && (
+                    <Button size="xs" variant="danger" loading={mcpBusy} onClick={() => void handleCloseMCPSession()} data-testid="playground-mcp-close">
+                      {t("playground.mcpBtnCloseSession")}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <Card className="lg:col-span-4">
             <CardHeader
               title={t("playground.mcpToolsTitle")}
@@ -816,7 +1073,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                   size="xs"
                   icon={<RefreshCw size={12} />}
                   loading={mcpLoadingTools}
-                  onClick={() => void loadMCPTools()}
+                  onClick={() => void (mcpMode === "prompts" ? loadMCPPrompts() : loadMCPTools())}
                 >
                   {t("playground.mcpRefreshTools")}
                 </Button>
@@ -824,12 +1081,14 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
             />
             <CardBody className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <Badge tone="ai" mono>
-                  {t("playground.mcpProtocolBadge")}
-                </Badge>
-                <Badge tone="neutral" mono>
-                  {mcpTools.length}
-                </Badge>
+                <SegmentedControl
+                  value={mcpMode}
+                  onChange={setMcpMode}
+                  options={[
+                    { value: "tools", label: `${t("playground.mcpModeTools")}${mcpTools.length > 0 ? ` (${mcpTools.length})` : ""}` },
+                    { value: "prompts", label: `${t("playground.mcpModePrompts")}${mcpPrompts.length > 0 ? ` (${mcpPrompts.length})` : ""}` },
+                  ]}
+                />
               </div>
               <Input
                 className="w-full"
@@ -842,7 +1101,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                   <div className="py-6 flex justify-center">
                     <Spinner />
                   </div>
-                ) : (
+                ) : mcpMode === "tools" ? (
                   filteredTools.map((tool) => {
                     const active = tool.name === selectedToolName;
                     return (
@@ -869,12 +1128,95 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                       </button>
                     );
                   })
+                ) : filteredPrompts.length === 0 ? (
+                  <EmptyState title={t("playground.mcpPromptsEmpty")} />
+                ) : (
+                  filteredPrompts.map((p) => {
+                    const active = p.name === selectedPromptName;
+                    return (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() => handleSelectMCPPrompt(p)}
+                        className="text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer"
+                        style={{
+                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                          background: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        }}
+                        data-testid={`mcp-prompt-item-${p.name}`}
+                      >
+                        <div className="font-mono text-[12px] font-semibold">{p.name}</div>
+                        {(p.title || p.description) && (
+                          <div
+                            className="text-[11px] line-clamp-2 mt-0.5"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {p.title || p.description}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </CardBody>
           </Card>
 
           <div className="lg:col-span-8 flex flex-col gap-4">
+            {mcpMode === "prompts" ? (
+              <Card>
+                <CardHeader
+                  title={selectedPrompt ? selectedPrompt.name : t("playground.mcpModePrompts")}
+                  subtitle={selectedPrompt?.description}
+                />
+                <CardBody className="flex flex-col gap-3">
+                  {mcpErr && <Callout tone="danger">{mcpErr}</Callout>}
+                  {!selectedPrompt ? (
+                    <EmptyState title={t("playground.mcpSelectPromptTemplate")} />
+                  ) : (
+                    <>
+                      {selectedPrompt.arguments && selectedPrompt.arguments.length > 0 && (
+                        <div
+                          className="rounded-lg border p-2.5 text-[11px]"
+                          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                        >
+                          <div className="font-semibold mb-1">{t("playground.mcpSchemaLabel")}</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {selectedPrompt.arguments.map((arg) => (
+                              <Badge key={arg.name} tone={arg.required ? "amber" : "neutral"} mono>
+                                {arg.name}
+                                {arg.required ? "*" : ""}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <FieldLabel>{t("playground.mcpPromptArgsLabel")}</FieldLabel>
+                        <Textarea
+                          className="w-full font-mono text-[12px]"
+                          rows={6}
+                          value={mcpPromptArgsText}
+                          onChange={(e) => setMcpPromptArgsText(e.target.value)}
+                          data-testid="playground-mcp-prompt-args"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <Button
+                          variant="primary"
+                          icon={<Play size={13} />}
+                          loading={mcpBusy}
+                          onClick={() => void handleGetSelectedMCPPrompt()}
+                          data-testid="playground-mcp-get-prompt"
+                        >
+                          {t("playground.mcpBtnGetPrompt")}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </CardBody>
+              </Card>
+            ) : (
             <Card>
               <CardHeader
                 title={selectedTool ? selectedTool.name : t("playground.tabMcp")}
@@ -979,6 +1321,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                 )}
               </CardBody>
             </Card>
+            )}
 
             <Card>
               <CardHeader
@@ -1011,6 +1354,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
               </CardBody>
             </Card>
           </div>
+        </div>
         </div>
       )}
     </div>

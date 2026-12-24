@@ -41,6 +41,8 @@ type Executor struct {
 	RequireRunner     bool // true in production services (oms, automate-service): refuses silent PG fallback
 	Connectors        ConnectorResolver
 	PythonTargets     PythonTargetResolver
+	AgentBaseURL      string // agent-service base URL (ONTO_AGENT_URL) for AIP_LOGIC batch nodes
+	AgentServiceToken string // optional fallback bearer token for scheduled/background pipeline runs
 	CallbackBaseURL   string // OMS base URL reachable by pipeline-runner for /internal/pipelines/runs/{id}/materialize
 	CallbackToken     string
 	OnDatasetSnapshot func(ctx context.Context, ontology, datasetName string, snapshotID int64)

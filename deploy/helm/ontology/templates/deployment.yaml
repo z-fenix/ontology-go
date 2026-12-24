@@ -172,7 +172,7 @@ spec:
             - name: ONTO_WORKBENCH_URL
               value: {{ printf "http://%s-workbench:%v" $fullname $wb.port | quote }}
             {{- end }}
-            {{- if and (or (eq $name "workbench") (eq $name "query")) $agent $agent.enabled }}
+            {{- if and (or (eq $name "workbench") (eq $name "query") (eq $name "oms") (eq $name "automate")) $agent $agent.enabled }}
             - name: ONTO_AGENT_URL
               value: {{ printf "http://%s-agent:%v" $fullname $agent.port | quote }}
             {{- end }}

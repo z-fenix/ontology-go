@@ -2931,6 +2931,7 @@ export type PipelineNodeKind =
   | "DERIVE"
   | "SQL"
   | "PYTHON"
+  | "AIP_LOGIC"
   | "EXPECTATIONS"
   | "OUTPUT";
 
@@ -2993,6 +2994,14 @@ export interface PipelineNodeConfig {
   batchSize?: number;
   timeoutSeconds?: number;
   params?: Record<string, unknown>;
+  logicFunction?: string;
+  inputMapping?: Record<string, string>;
+  outputColumns?: Record<string, string>;
+  providerMode?: "live" | "replay" | string;
+  promptVersion?: string;
+  maxRows?: number;
+  concurrency?: number;
+  onError?: "FAIL" | "QUARANTINE" | string;
   rules?: PipelineQualityRule[];
   targetKind?: "OBJECT_TYPE" | "ICEBERG_DATASET" | string;
   targetObjectType?: string;

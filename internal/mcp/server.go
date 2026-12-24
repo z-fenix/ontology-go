@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acme/ontology/internal/auth"
@@ -22,7 +23,8 @@ type OntologySource interface {
 	Active(ctx context.Context) (*spec.CompiledOntology, error)
 }
 
-// Server is an MCP endpoint over stateless Streamable HTTP (revision 2026-07-28).
+// Server is an MCP endpoint over Streamable HTTP supporting both stateless 2026-07-28 and
+// initialize-handshake revisions 2024-11-05, 2025-03-26, and 2025-11-25 via HMAC Mcp-Session-Id.
 type Server struct {
 	Ontologies OntologySource
 	Backend    *Backend
@@ -34,8 +36,10 @@ type Server struct {
 	// AllowedOrigins lists browser origins that may call the endpoint; requests without an
 	// Origin header (non-browser clients) are always accepted. Spec: Origin MUST be validated.
 	AllowedOrigins []string
-	// ConfirmSecret signs pending human confirmations (32+ random bytes).
+	// ConfirmSecret signs pending human confirmations and stateless Mcp-Session-Id tokens (16+ bytes).
 	ConfirmSecret []byte
+	// SessionTTL bounds stateless Mcp-Session-Id validity (defaults to DefaultSessionTTL = 12h).
+	SessionTTL    time.Duration
 	Name, Version string
 	Now           func() time.Time
 	// OAuth, when set, publishes Protected Resource Metadata (RFC 9728), answers 401 with a
@@ -43,6 +47,10 @@ type Server struct {
 	OAuth *OAuthConfig
 	// Listen tunes subscriptions/listen streams.
 	Listen ListenConfig
+
+	sessionMu       sync.Mutex
+	ephemeralKey    []byte
+	revokedSessions map[string]int64
 }
 
 func (s *Server) now() time.Time {
@@ -113,14 +121,63 @@ func (s *Server) originAllowed(origin string) bool {
 	return false
 }
 
+func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, id json.RawMessage) (auth.Principal, bool) {
+	p, err := s.Auth.Authenticate(r)
+	if ae := apperr.As(err); err != nil && ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
+		rpcErr(w, ae.HTTPStatus, id, CodeInvalidRequest, ae.Message, nil)
+		return auth.Principal{}, false
+	}
+	if err != nil {
+		if s.OAuth != nil {
+			code := ""
+			if r.Header.Get("Authorization") != "" {
+				code = "invalid_token" // RFC 6750: a token was sent but is not valid here
+			}
+			w.Header().Set("WWW-Authenticate", s.OAuth.Challenge(code, "", s.OAuth.ReadScopes))
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-mcp"`)
+		}
+		rpcErr(w, http.StatusUnauthorized, id, CodeInvalidRequest, "authentication required", nil)
+		return auth.Principal{}, false
+	}
+	return p, true
+}
+
+func (s *Server) serveDeleteSession(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.authenticateRequest(w, r, nil)
+	if !ok {
+		return
+	}
+	token := strings.TrimSpace(r.Header.Get(SessionHeader))
+	if token == "" {
+		rpcErr(w, http.StatusBadRequest, nil, CodeInvalidRequest, SessionHeader+" header is required to close a session", nil)
+		return
+	}
+	st, err := s.verifySessionToken(token, p, s.now())
+	if errors.Is(err, errSessionCallerInvalid) {
+		rpcErr(w, http.StatusForbidden, nil, CodeInvalidRequest, err.Error(), nil)
+		return
+	}
+	if err != nil {
+		rpcErr(w, http.StatusNotFound, nil, CodeInvalidRequest, err.Error(), nil)
+		return
+	}
+	s.revokeSession(st.Nonce, st.Expires, s.now())
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if !s.originAllowed(r.Header.Get("Origin")) {
 		rpcErr(w, http.StatusForbidden, nil, CodeInvalidRequest, "origin not allowed", nil)
 		return
 	}
+	if r.Method == http.MethodDelete {
+		s.serveDeleteSession(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
-		// Revision 2026-07-28 has no GET stream and no sessions (DELETE).
-		w.Header().Set("Allow", http.MethodPost)
+		// Streamable HTTP accepts POST (JSON-RPC) and DELETE (close Mcp-Session-Id).
+		w.Header().Set("Allow", "POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -141,7 +198,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.isNotification() {
-		w.WriteHeader(http.StatusAccepted) // this revision defines no client notifications over HTTP
+		if sid := strings.TrimSpace(r.Header.Get(SessionHeader)); sid != "" {
+			if _, err := s.parseSessionToken(sid, s.now()); err != nil {
+				rpcErr(w, http.StatusNotFound, nil, CodeInvalidRequest, err.Error(), nil)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	var bp baseParams
@@ -153,38 +216,101 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if status, code, msg, data := s.checkHeaders(r, &req, &bp); code != 0 {
-		rpcErr(w, status, req.ID, code, msg, data)
+
+	// initialize establishes a stateless HMAC-signed Mcp-Session-Id for standard MCP revisions
+	// (2024-11-05, 2025-03-26, 2025-11-25) and also accepts 2026-07-28 clients that initialize.
+	if req.Method == "initialize" {
+		s.handleInitialize(w, r, &req, &bp)
 		return
 	}
-	switch req.Method {
-	case "server/discover":
+
+	if req.Method == "server/discover" {
+		if status, code, msg, data := s.checkHeaders(r, &req, &bp); code != 0 {
+			rpcErr(w, status, req.ID, code, msg, data)
+			return
+		}
 		s.reply(w, req.ID, s.discover())
 		return
 	}
-	p, err := s.Auth.Authenticate(r)
-	if ae := apperr.As(err); err != nil && ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
-		rpcErr(w, ae.HTTPStatus, req.ID, CodeInvalidRequest, ae.Message, nil)
+
+	rawSessionID := strings.TrimSpace(r.Header.Get(SessionHeader))
+	hdrVersion := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))
+	metaVersion := ""
+	if bp.Meta != nil {
+		metaVersion = strings.TrimSpace(bp.Meta.ProtocolVersion)
+	}
+
+	// Enforce header/body version consistency whenever both are provided.
+	if hdrVersion != "" && metaVersion != "" && hdrVersion != metaVersion {
+		rpcErr(w, http.StatusBadRequest, req.ID, CodeHeaderMismatch,
+			fmt.Sprintf("Header mismatch: MCP-Protocol-Version header %q does not match body %q", hdrVersion, metaVersion), nil)
 		return
 	}
-	if err != nil {
-		if s.OAuth != nil {
-			code := ""
-			if r.Header.Get("Authorization") != "" {
-				code = "invalid_token" // RFC 6750: a token was sent but is not valid here
-			}
-			w.Header().Set("WWW-Authenticate", s.OAuth.Challenge(code, "", s.OAuth.ReadScopes))
-		} else {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-mcp"`)
+
+	// Determine whether this call uses an initialized handshake session or stateless 2026-07-28 headers.
+	useSessionMode := rawSessionID != "" || isHandshakeProtocolVersion(hdrVersion)
+	var (
+		p             auth.Principal
+		negotiatedVer string
+		clientCaps    map[string]json.RawMessage
+	)
+
+	if useSessionMode {
+		if rawSessionID == "" {
+			rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidRequest,
+				SessionHeader+" header from initialize handshake is required for protocol version "+hdrVersion, nil)
+			return
 		}
-		rpcErr(w, http.StatusUnauthorized, req.ID, CodeInvalidRequest, "authentication required", nil)
-		return
+		var ok bool
+		p, ok = s.authenticateRequest(w, r, req.ID)
+		if !ok {
+			return
+		}
+		sess, err := s.verifySessionToken(rawSessionID, p, s.now())
+		if errors.Is(err, errSessionCallerInvalid) {
+			rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, err.Error(), nil)
+			return
+		}
+		if err != nil {
+			rpcErr(w, http.StatusNotFound, req.ID, CodeInvalidRequest, err.Error(), nil)
+			return
+		}
+		if hdrVersion != "" && hdrVersion != sess.Version {
+			rpcErr(w, http.StatusBadRequest, req.ID, CodeHeaderMismatch,
+				fmt.Sprintf("Header mismatch: MCP-Protocol-Version header %q does not match session version %q", hdrVersion, sess.Version), nil)
+			return
+		}
+		negotiatedVer = sess.Version
+		clientCaps = mergeClientCapabilities(sess.Capabilities, bp.Meta)
+		w.Header().Set(SessionHeader, rawSessionID)
+		w.Header().Set("MCP-Protocol-Version", negotiatedVer)
+	} else {
+		if status, code, msg, data := s.checkHeaders(r, &req, &bp); code != 0 {
+			rpcErr(w, status, req.ID, code, msg, data)
+			return
+		}
+		var ok bool
+		p, ok = s.authenticateRequest(w, r, req.ID)
+		if !ok {
+			return
+		}
+		negotiatedVer = ProtocolVersion
+		if bp.Meta != nil {
+			clientCaps = bp.Meta.ClientCapabilities
+		}
 	}
+
 	if need := s.requiredScopes(req.Method, bp.Name); len(need) > 0 && !auth.HasScopes(p, need) {
 		w.Header().Set("WWW-Authenticate", s.OAuth.Challenge("insufficient_scope", "this request needs more scopes", need))
 		rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, "insufficient scope", map[string]any{"requiredScopes": need})
 		return
 	}
+
+	if req.Method == "ping" {
+		s.replyForVersion(w, req.ID, negotiatedVer, map[string]any{})
+		return
+	}
+
 	ont, err := s.Ontologies.Active(r.Context())
 	if err != nil {
 		rpcErr(w, http.StatusServiceUnavailable, req.ID, CodeInternal, "ontology unavailable", nil)
@@ -196,10 +322,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Method {
 	case "resources/list":
-		s.reply(w, req.ID, s.listResources(ont))
+		s.replyForVersion(w, req.ID, negotiatedVer, s.listResources(ont))
 		return
 	case "resources/templates/list":
-		s.reply(w, req.ID, s.listResourceTemplates(ont))
+		s.replyForVersion(w, req.ID, negotiatedVer, s.listResourceTemplates(ont))
 		return
 	case "resources/read":
 		res, perr := s.readResource(r.Context(), r.Header, ont, bp.URI)
@@ -207,7 +333,34 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			rpcErr(w, http.StatusOK, req.ID, perr.Code, perr.Message, perr.Data)
 			return
 		}
-		s.reply(w, req.ID, res)
+		s.replyForVersion(w, req.ID, negotiatedVer, res)
+		return
+	case "prompts/list":
+		s.replyForVersion(w, req.ID, negotiatedVer, s.listPrompts(ont))
+		return
+	case "prompts/get":
+		var gp struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if len(req.Params) > 0 {
+			d := json.NewDecoder(bytes.NewReader(req.Params))
+			d.UseNumber()
+			if err := d.Decode(&gp); err != nil {
+				rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidParams, "prompts/get params must be an object", nil)
+				return
+			}
+		}
+		if gp.Name == "" {
+			rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidParams, "prompts/get needs a name", nil)
+			return
+		}
+		res, perr := s.getPrompt(r.Context(), r.Header, ont, gp.Name, gp.Arguments)
+		if perr != nil {
+			rpcErr(w, http.StatusOK, req.ID, perr.Code, perr.Message, perr.Data)
+			return
+		}
+		s.replyForVersion(w, req.ID, negotiatedVer, res)
 		return
 	case "subscriptions/listen":
 		s.listen(w, r, req.ID, req.Params, ont)
@@ -215,7 +368,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Method {
 	case "tools/list":
-		s.reply(w, req.ID, map[string]any{"resultType": "complete", "tools": BuildTools(ont),
+		s.replyForVersion(w, req.ID, negotiatedVer, map[string]any{"resultType": "complete", "tools": BuildTools(ont),
 			"ttlMs": 60000, "cacheScope": "private"})
 	case "tools/call":
 		var cp struct {
@@ -233,18 +386,105 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if cp.Arguments == nil {
 			cp.Arguments = map[string]any{}
 		}
-		res, perr := s.callTool(r, ont, p, cp.Name, cp.Arguments, cp.InputResponses, cp.RequestState, bp.Meta.ClientCapabilities)
+		res, perr := s.callTool(r, ont, p, cp.Name, cp.Arguments, cp.InputResponses, cp.RequestState, clientCaps)
 		if perr != nil {
 			rpcErr(w, http.StatusOK, req.ID, perr.Code, perr.Message, perr.Data)
 			return
 		}
-		s.reply(w, req.ID, res)
+		s.replyForVersion(w, req.ID, negotiatedVer, res)
 	default:
 		rpcErr(w, http.StatusNotFound, req.ID, CodeMethodNotFound, "method not found: "+req.Method, nil)
 	}
 }
 
-// checkHeaders enforces the request metadata rules of the Streamable HTTP transport.
+func mergeClientCapabilities(sessionCaps map[string]json.RawMessage, meta *requestMeta) map[string]json.RawMessage {
+	if len(sessionCaps) == 0 && (meta == nil || len(meta.ClientCapabilities) == 0) {
+		return nil
+	}
+	merged := make(map[string]json.RawMessage, len(sessionCaps))
+	for k, v := range sessionCaps {
+		merged[k] = v
+	}
+	if meta != nil {
+		for k, v := range meta.ClientCapabilities {
+			merged[k] = v
+		}
+	}
+	return merged
+}
+
+func (s *Server) handleInitialize(w http.ResponseWriter, r *http.Request, req *rpcRequest, bp *baseParams) {
+	var initParams struct {
+		ProtocolVersion string                     `json:"protocolVersion"`
+		Capabilities    map[string]json.RawMessage `json:"capabilities"`
+		ClientInfo      map[string]any             `json:"clientInfo"`
+	}
+	if len(req.Params) > 0 {
+		d := json.NewDecoder(bytes.NewReader(req.Params))
+		d.UseNumber()
+		if err := d.Decode(&initParams); err != nil {
+			rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidParams, "invalid initialize params", nil)
+			return
+		}
+	}
+	requested := strings.TrimSpace(initParams.ProtocolVersion)
+	hdrVer := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))
+	if requested == "" && bp.Meta != nil {
+		requested = strings.TrimSpace(bp.Meta.ProtocolVersion)
+	}
+	if requested == "" {
+		requested = hdrVer
+	}
+	if requested == "" {
+		rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidParams, "params.protocolVersion is required for initialize", nil)
+		return
+	}
+	if hdrVer != "" && hdrVer != requested {
+		rpcErr(w, http.StatusBadRequest, req.ID, CodeHeaderMismatch,
+			fmt.Sprintf("Header mismatch: MCP-Protocol-Version header %q does not match initialize protocolVersion %q", hdrVer, requested), nil)
+		return
+	}
+	if !IsSupportedProtocolVersion(requested) {
+		rpcErr(w, http.StatusBadRequest, req.ID, CodeUnsupportedProtocolVersion, "Unsupported protocol version",
+			map[string]any{"supported": SupportedProtocolVersions, "requested": requested})
+		return
+	}
+	p, ok := s.authenticateRequest(w, r, req.ID)
+	if !ok {
+		return
+	}
+	if need := s.requiredScopes(req.Method, ""); len(need) > 0 && !auth.HasScopes(p, need) {
+		w.Header().Set("WWW-Authenticate", s.OAuth.Challenge("insufficient_scope", "this request needs more scopes", need))
+		rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, "insufficient scope", map[string]any{"requiredScopes": need})
+		return
+	}
+	ont, err := s.Ontologies.Active(r.Context())
+	if err != nil {
+		rpcErr(w, http.StatusServiceUnavailable, req.ID, CodeInternal, "ontology unavailable", nil)
+		return
+	}
+	if !p.MayUseOntology(ont.APIName) {
+		rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, apperr.As(auth.OntologyNotAllowed(ont.APIName)).Message, nil)
+		return
+	}
+	caps := mergeClientCapabilities(initParams.Capabilities, bp.Meta)
+	sessionID := s.issueSessionToken(requested, caps, p, s.now())
+	w.Header().Set(SessionHeader, sessionID)
+	w.Header().Set("MCP-Protocol-Version", requested)
+	result := map[string]any{
+		"protocolVersion": requested,
+		"capabilities": map[string]any{
+			"tools":     map[string]any{"listChanged": true},
+			"resources": map[string]any{"listChanged": true, "subscribe": true},
+			"prompts":   map[string]any{"listChanged": true},
+		},
+		"serverInfo":   s.serverInfo(),
+		"instructions": s.instructions(),
+	}
+	writeRPC(w, http.StatusOK, rpcResponse{ID: req.ID, Result: result})
+}
+
+// checkHeaders enforces the request metadata rules of the stateless 2026-07-28 Streamable HTTP transport.
 func (s *Server) checkHeaders(r *http.Request, req *rpcRequest, bp *baseParams) (int, int, string, any) {
 	mismatch := func(format string, args ...any) (int, int, string, any) {
 		return http.StatusBadRequest, CodeHeaderMismatch, "Header mismatch: " + fmt.Sprintf(format, args...), nil
@@ -261,7 +501,7 @@ func (s *Server) checkHeaders(r *http.Request, req *rpcRequest, bp *baseParams) 
 	}
 	if hv != ProtocolVersion {
 		return http.StatusBadRequest, CodeUnsupportedProtocolVersion, "Unsupported protocol version",
-			map[string]any{"supported": []string{ProtocolVersion}, "requested": hv}
+			map[string]any{"supported": SupportedProtocolVersions, "requested": hv}
 	}
 	if m := r.Header.Get("Mcp-Method"); m != req.Method {
 		return mismatch("Mcp-Method header %q does not match method %q", m, req.Method)
@@ -291,20 +531,25 @@ func (s *Server) serverInfo() map[string]any {
 	return map[string]any{"name": name, "version": ver}
 }
 
+func (s *Server) instructions() string {
+	return "Read business objects and run governed actions of the ontology. Call ontology_describe first. " +
+		"Use objects_context to gather a deterministic token-budgeted subgraph with RID citations around anchor objects. " +
+		"Every call runs with your user's permissions; hidden properties appear in __redacted. " +
+		"For a single action, validate first; some actions need a human confirmation. " +
+		"For multi-step plans, use scenario_create -> scenario_apply_action -> scenario_diff -> scenario_propose."
+}
+
 func (s *Server) discover() map[string]any {
 	return map[string]any{
 		"resultType":        "complete",
-		"supportedVersions": []string{ProtocolVersion},
+		"supportedVersions": SupportedProtocolVersions,
 		"capabilities": map[string]any{
 			"tools":     map[string]any{"listChanged": true},
 			"resources": map[string]any{"listChanged": true, "subscribe": true},
+			"prompts":   map[string]any{"listChanged": true},
 		},
-		"instructions": "Read business objects and run governed actions of the ontology. Call ontology_describe first. " +
-			"Use objects_context to gather a deterministic token-budgeted subgraph with RID citations around anchor objects. " +
-			"Every call runs with your user's permissions; hidden properties appear in __redacted. " +
-			"For a single action, validate first; some actions need a human confirmation. " +
-			"For multi-step plans, use scenario_create -> scenario_apply_action -> scenario_diff -> scenario_propose.",
-		"ttlMs": 300000, "cacheScope": "public",
+		"instructions": s.instructions(),
+		"ttlMs":        300000, "cacheScope": "public",
 	}
 }
 
@@ -316,6 +561,14 @@ func (s *Server) reply(w http.ResponseWriter, id json.RawMessage, result map[str
 	meta[MetaServerInfo] = s.serverInfo()
 	result["_meta"] = meta
 	writeRPC(w, http.StatusOK, rpcResponse{ID: id, Result: result})
+}
+
+func (s *Server) replyForVersion(w http.ResponseWriter, id json.RawMessage, ver string, result map[string]any) {
+	if isHandshakeProtocolVersion(ver) {
+		writeRPC(w, http.StatusOK, rpcResponse{ID: id, Result: result})
+		return
+	}
+	s.reply(w, id, result)
 }
 
 // ---------- tools ----------

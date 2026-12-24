@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -16,6 +17,48 @@ import (
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
+
+type callerHeadersCtxKey struct{}
+
+var forwardedCallerHeaders = []string{
+	"Authorization",
+	"X-Actor",
+	"X-Org-Id",
+	"X-Actor-Kind",
+	"X-On-Behalf-Of",
+	"X-Actor-Groups",
+	"X-Actor-Roles",
+	"X-Actor-Clearance",
+	"X-Actor-Markings",
+	"X-Onto-Scenario",
+	"X-AI-Provider-Mode",
+}
+
+// WithCallerHeaders attaches caller authentication & governance headers onto ctx so AIP_LOGIC
+// pipeline nodes execute under the caller's exact identity and permissions on agent-service.
+func WithCallerHeaders(ctx context.Context, h http.Header) context.Context {
+	if h == nil {
+		return ctx
+	}
+	copied := map[string]string{}
+	for _, k := range forwardedCallerHeaders {
+		if v := strings.TrimSpace(h.Get(k)); v != "" {
+			copied[k] = v
+		}
+	}
+	if len(copied) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, callerHeadersCtxKey{}, copied)
+}
+
+func callerHeadersFrom(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(callerHeadersCtxKey{}).(map[string]string)
+	return v
+}
 
 func (e *Executor) buildRunnerRequest(
 	ctx context.Context,
@@ -93,6 +136,38 @@ func (e *Executor) buildRunnerRequest(
 					return req, fmt.Errorf("resolve python runtime %q: %w", rt, err)
 				}
 				req.PythonTargets[rt] = target
+			}
+		case NodeAIPLogic:
+			if req.AIPLogicTarget == nil {
+				agentURL := strings.TrimRight(strings.TrimSpace(e.AgentBaseURL), "/")
+				if agentURL == "" {
+					return req, &RunnerAPIError{
+						Status:  http.StatusServiceUnavailable,
+						Code:    "LLM_PROVIDER_NOT_CONFIGURED",
+						Message: "agent-service URL (ONTO_AGENT_URL) is not configured for AIP_LOGIC pipeline nodes",
+					}
+				}
+				hdrs := map[string]string{}
+				for k, v := range callerHeadersFrom(ctx) {
+					hdrs[k] = v
+				}
+				authHdr := hdrs["Authorization"]
+				if authHdr == "" && strings.TrimSpace(e.AgentServiceToken) != "" {
+					authHdr = "Bearer " + strings.TrimSpace(e.AgentServiceToken)
+				}
+				if hdrs["X-Actor"] == "" && actor != "" {
+					hdrs["X-Actor"] = actor
+				}
+				if hdrs["X-Org-Id"] == "" && orgID != "" {
+					hdrs["X-Org-Id"] = orgID
+				}
+				req.AIPLogicTarget = &RunnerAIPLogicTarget{
+					BaseURL:    agentURL,
+					AuthHeader: authHdr,
+					Actor:      actor,
+					OrgID:      orgID,
+					Headers:    hdrs,
+				}
 			}
 		}
 	}
