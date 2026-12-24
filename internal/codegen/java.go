@@ -13,6 +13,12 @@ import (
 //go:embed runtime_java.txt
 var runtimeJava string
 
+//go:embed runtime_mediasets_java.txt
+var runtimeMediaSetsJava string
+
+//go:embed runtime_agents_java.txt
+var runtimeAgentsJava string
+
 var reJavaIdent = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 
 // javaReserved lists Java keywords and literals, plus member names that a record component or enum
@@ -47,14 +53,19 @@ func javaClassName(apiName string) string {
 		n = "T_" + n
 	}
 	switch n {
-	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "OntologyObject", "Page", "SearchHit",
+	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "RangeBucket", "GroupBucket", "OntologyObject", "Page", "SearchHit",
 		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
-		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult", "WatchEvent",
+		"SavedObjectSet", "SavedObjectSetApi",
+		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult",
+		"TimeSeriesFormulaRef", "TimeSeriesFormulaStep", "TimeSeriesFormulaPoint", "TimeSeriesFormulaSeries", "TimeSeriesFormulaResult", "TimeSeriesApi",
+		"WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalApi",
 		"GeoPoint", "GeoShape", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
 		"ScenarioCompareColumn", "ScenarioObjectCell", "ScenarioObjectDiffRow", "CompareScenariosResult", "ScenarioApi",
 		"Attachment", "AttachmentDownload", "AttachmentApi",
-		"MediaSet", "MediaChunkHit", "MediaSearchResponse", "MediaApi",
+		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsApi", "MediaApi",
+		"AgentContentBlock", "AgentSession", "AgentMessage", "AgentFeedback", "AgentSendResult", "AgentSessionDetail", "TypedAgentClient", "Agents",
+		"UndoActionResult", "ActionRunsApi",
 		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
@@ -254,6 +265,8 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		return nil, err
 	}
 	ont = sub
+	withMedia := mediaSetsEnabled(opts)
+	agents := sortedKeys(ont.AgentTypes)
 	pkg := opts.JavaPackage
 	if pkg == "" {
 		pkg = "com.acme.ontology." + strings.ToLower(regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(ont.APIName, "_"))
@@ -293,6 +306,14 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	fmt.Fprintf(&b, "    public static final long ONTOLOGY_VERSION = %dL;\n", ont.Version)
 	fmt.Fprintf(&b, "    public static final String ONTOLOGY_CHECKSUM = %s;\n\n", javaString(ont.Checksum))
 	b.WriteString(runtimeJava)
+	if withMedia {
+		b.WriteString("\n")
+		b.WriteString(runtimeMediaSetsJava)
+	}
+	if len(agents) > 0 {
+		b.WriteString("\n")
+		b.WriteString(runtimeAgentsJava)
+	}
 	b.WriteString("\n    // -----------------------------------------------------------------------\n")
 	b.WriteString("    // Ontology types\n")
 	b.WriteString("    // -----------------------------------------------------------------------\n")
@@ -302,7 +323,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	seen := map[string]string{cls: "(outer class)"}
 	for _, name := range types {
 		cn := javaClassName(name)
-		for _, suffix := range []string{"Field", "Link", "Properties", "Set"} {
+		for _, suffix := range []string{"Field", "LinkedField", "OrderField", "Link", "Properties", "Set"} {
 			if prev, dup := seen[cn+suffix]; dup {
 				return nil, fmt.Errorf("object types %q and %q map to the same Java name %q", prev, name, cn+suffix)
 			}
@@ -311,9 +332,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		classOf[name] = cn
 	}
 
-	enum := func(typeName, doc string, names []string) {
+	enumImpl := func(typeName, impls, doc string, names []string) {
 		fmt.Fprintf(&b, "\n    /** %s */\n", doc)
-		fmt.Fprintf(&b, "    public enum %s implements Name {\n", typeName)
+		fmt.Fprintf(&b, "    public enum %s implements %s {\n", typeName, impls)
 		taken := map[string]bool{}
 		for i, n := range names {
 			sep := ","
@@ -330,6 +351,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		b.WriteString("\n        private final String api$;\n\n")
 		fmt.Fprintf(&b, "        %s(String apiName) {\n            this.api$ = apiName;\n        }\n\n", typeName)
 		b.WriteString("        @Override\n        public String apiName() {\n            return api$;\n        }\n    }\n")
+	}
+	enum := func(typeName, doc string, names []string) {
+		enumImpl(typeName, "Name", doc, names)
 	}
 
 	for _, name := range types {
@@ -350,7 +374,15 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				}
 			}
 		}
-		enum(cn+"Field", javaDoc("Properties of "+name+"."), enumFields)
+		fmt.Fprintf(&b, "\n    /** Own or 1-hop single-valued FK linked field accepted by %s orderBy and groupBy. */\n", javaDoc(name))
+		fmt.Fprintf(&b, "    public interface %sOrderField extends Name {\n    }\n", cn)
+		enumImpl(cn+"Field", "Name, "+cn+"OrderField", javaDoc("Properties of "+name+"."), enumFields)
+		linked := linkedFieldsOf(ont, name)
+		linkedPaths := make([]string, len(linked))
+		for i, lf := range linked {
+			linkedPaths[i] = lf.Path
+		}
+		enumImpl(cn+"LinkedField", "Name, "+cn+"OrderField", javaDoc("1-hop single-valued FK linked properties of "+name+"."), linkedPaths)
 		enum(cn+"Link", javaDoc("Navigation names of "+name+"."), ont.NavigationNames(name))
 
 		otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
@@ -410,7 +442,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		} else {
 			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Object set of "+name+"."))
 		}
-		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink> {\n", cn, cn, cn, cn)
+		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink, %sOrderField> {\n", cn, cn, cn, cn, cn)
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
 		taken := map[string]bool{
 			"get": true, "getAt": true, "history": true, "timeseries": true,
@@ -429,7 +461,10 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			taken[mname] = true
 			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+"."))
 			fmt.Fprintf(&b, "        public Page<OntologyObject<%sProperties>> %s(String pk) {\n", target, mname)
-			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, null);\n        }\n", javaString(nav), target)
+			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, null, null);\n        }\n", javaString(nav), target)
+			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+" (optional pageSize and RFC 3339 asOf)."))
+			fmt.Fprintf(&b, "        public Page<OntologyObject<%sProperties>> %s(String pk, Integer pageSize, String asOf) {\n", target, mname)
+			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, pageSize, asOf);\n        }\n", javaString(nav), target)
 
 			wname := javaName("link"+up, taken)
 			taken[wname] = true
@@ -719,18 +754,44 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("        }\n    }\n")
 
+	if len(agents) > 0 {
+		b.WriteString("\n    /** Governed AI AgentTypes by apiName. */\n    public static final class Agents {\n")
+		taken = map[string]bool{}
+		attrOf = map[string]string{}
+		for _, agName := range agents {
+			a := javaName(agName, taken)
+			taken[a] = true
+			attrOf[agName] = a
+			fmt.Fprintf(&b, "        public final TypedAgentClient %s;\n", a)
+		}
+		b.WriteString("\n        Agents(Transport t) {\n")
+		for _, agName := range agents {
+			fmt.Fprintf(&b, "            this.%s = new TypedAgentClient(t, %s);\n", attrOf[agName], javaString(agName))
+		}
+		b.WriteString("        }\n    }\n")
+	}
+
 	b.WriteString(`
-    /** Typed client: objects.<ObjectType>, interfaces.<InterfaceType>, objectSets, scenarios, attachments, functions.<fn> and actions.<actionType>. */
+    /** Typed client: objects.<ObjectType>, interfaces.<InterfaceType>, objectSets, savedObjectSets, timeseries, scenarios, attachments, functions.<fn> and actions.<actionType>. */
     public static final class Client {
         private final Transport transport;
         public final ObjectSets objects;
         public final Interfaces interfaces;
         public final ObjectSetApi objectSets;
+        public final SavedObjectSetApi savedObjectSets;
+        public final TimeSeriesApi timeseries;
         public final ScenarioApi scenarios;
         public final ApprovalApi approvals;
         public final AttachmentApi attachments;
-        public final MediaApi media;
-        public final Functions functions;
+        public final ActionRunsApi actionRuns;
+`)
+	if withMedia {
+		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
+	}
+	if len(agents) > 0 {
+		b.WriteString("        public final Agents agents;\n")
+	}
+	b.WriteString(`        public final Functions functions;
         public final Actions actions;
 
         Client(Transport t) {
@@ -738,12 +799,26 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.objects = new ObjectSets(t);
             this.interfaces = new Interfaces(t);
             this.objectSets = new ObjectSetApi(t);
+            this.savedObjectSets = new SavedObjectSetApi(t);
+            this.timeseries = new TimeSeriesApi(t);
             this.scenarios = new ScenarioApi(t);
             this.approvals = new ApprovalApi(t);
             this.attachments = new AttachmentApi(t);
-            this.media = new MediaApi(t);
-            this.functions = new Functions(t);
+            this.actionRuns = new ActionRunsApi(t);
+`)
+	if withMedia {
+		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")
+	}
+	if len(agents) > 0 {
+		b.WriteString("            this.agents = new Agents(t);\n")
+	}
+	b.WriteString(`            this.functions = new Functions(t);
             this.actions = new Actions(t);
+        }
+
+        /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
+        public UndoActionResult undoAction(String actionRid, String reason, boolean force, boolean skipWriteback) {
+            return this.actionRuns.undo(actionRid, reason, force, skipWriteback);
         }
 
         /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */

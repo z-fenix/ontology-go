@@ -4152,6 +4152,8 @@ export interface SDKSubsetReport {
   inferredLinkTypes: string[];
   explicitActionTypes: string[];
   explicitFunctionTypes: string[];
+  explicitAgentTypes?: string[];
+  includeMediaSets?: boolean;
   drift?: SDKDriftIssue[];
 }
 
@@ -4168,6 +4170,8 @@ export interface SDKApplication {
   linkTypes: string[];
   actionTypes: string[];
   functionTypes: string[];
+  agentTypes?: string[];
+  includeMediaSets?: boolean;
   latestSdkVersion: string;
   createdBy: string;
   updatedBy: string;
@@ -4189,6 +4193,8 @@ export interface SDKApplicationInput {
   linkTypes: string[];
   actionTypes: string[];
   functionTypes: string[];
+  agentTypes?: string[];
+  includeMediaSets?: boolean;
   latestSdkVersion?: string;
 }
 

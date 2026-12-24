@@ -90,6 +90,8 @@ function emptyDraft(): SDKApplicationInput {
     linkTypes: [],
     actionTypes: [],
     functionTypes: [],
+    agentTypes: [],
+    includeMediaSets: false,
     latestSdkVersion: "0.1.0",
   };
 }
@@ -105,6 +107,8 @@ function appToDraft(app: SDKApplication): SDKApplicationInput {
     linkTypes: [...(app.linkTypes ?? [])],
     actionTypes: [...(app.actionTypes ?? [])],
     functionTypes: [...(app.functionTypes ?? [])],
+    agentTypes: [...(app.agentTypes ?? [])],
+    includeMediaSets: Boolean(app.includeMediaSets),
     latestSdkVersion: app.latestSdkVersion || "0.1.0",
   };
 }
@@ -154,6 +158,7 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
       linkTypes: sortKeys(ontology?.linkTypes),
       actionTypes: sortKeys(ontology?.actionTypes),
       functionTypes: sortKeys(ontology?.functionTypes),
+      agentTypes: sortKeys(ontology?.agentTypes),
     };
   }, [ontology]);
 
@@ -234,11 +239,11 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
   }, [tab, selectedId, loadReleases]);
 
   const toggleItem = (
-    field: "objectTypes" | "interfaces" | "linkTypes" | "actionTypes" | "functionTypes",
+    field: "objectTypes" | "interfaces" | "linkTypes" | "actionTypes" | "functionTypes" | "agentTypes",
     name: string,
   ) => {
     setDraft((prev) => {
-      const list = prev[field];
+      const list = prev[field] ?? [];
       const next = list.includes(name) ? list.filter((x) => x !== name) : [...list, name].sort();
       return { ...prev, [field]: next };
     });
@@ -305,6 +310,7 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
       linkTypes: prev.linkTypes.filter((x) => !missingByKind.get("linkType")?.has(x)),
       actionTypes: prev.actionTypes.filter((x) => !missingByKind.get("actionType")?.has(x)),
       functionTypes: prev.functionTypes.filter((x) => !missingByKind.get("functionType")?.has(x)),
+      agentTypes: (prev.agentTypes ?? []).filter((x) => !missingByKind.get("agentType")?.has(x)),
     }));
   };
 
@@ -510,6 +516,14 @@ function Board() {
                             <KeyRound size={10} /> {app.oauthClientId}
                           </Badge>
                         )}
+                        {(app.agentTypes?.length ?? 0) > 0 && (
+                          <Badge tone="ai">
+                            <Sparkles size={10} /> {t("developer.agentsBadge", { count: app.agentTypes?.length ?? 0 })}
+                          </Badge>
+                        )}
+                        {app.includeMediaSets && (
+                          <Badge tone="blue">{t("developer.scopeMediaSetsBadge")}</Badge>
+                        )}
                       </div>
                     </button>
                   );
@@ -586,7 +600,7 @@ function Board() {
                         value={draft.apiName}
                         onChange={(e) => setDraft((p) => ({ ...p, apiName: e.target.value }))}
                         placeholder={t("developer.apiNamePlaceholder")}
-                        className="font-mono-num text-[12px]"
+                        className="w-full font-mono-num text-[12px]"
                         data-testid="sdk-app-apiname-input"
                       />
                     </div>
@@ -596,6 +610,7 @@ function Board() {
                         value={draft.displayName}
                         onChange={(e) => setDraft((p) => ({ ...p, displayName: e.target.value }))}
                         placeholder={t("developer.displayNamePlaceholder")}
+                        className="w-full"
                         data-testid="sdk-app-displayname-input"
                       />
                     </div>
@@ -605,7 +620,7 @@ function Board() {
                         value={draft.oauthClientId ?? ""}
                         onChange={(e) => setDraft((p) => ({ ...p, oauthClientId: e.target.value }))}
                         placeholder={t("developer.oauthClientPlaceholder")}
-                        className="font-mono-num text-[12px]"
+                        className="w-full font-mono-num text-[12px]"
                         data-testid="sdk-app-oauth-input"
                       />
                     </div>
@@ -614,7 +629,7 @@ function Board() {
                       <Input
                         value={draft.latestSdkVersion ?? "0.1.0"}
                         onChange={(e) => setDraft((p) => ({ ...p, latestSdkVersion: e.target.value }))}
-                        className="font-mono-num text-[12px]"
+                        className="w-full font-mono-num text-[12px]"
                       />
                     </div>
                     <div className="md:col-span-2">
@@ -623,6 +638,7 @@ function Board() {
                         value={draft.description ?? ""}
                         onChange={(e) => setDraft((p) => ({ ...p, description: e.target.value }))}
                         placeholder={t("developer.descriptionPlaceholder")}
+                        className="w-full"
                       />
                     </div>
                   </div>
@@ -641,54 +657,92 @@ function Board() {
                         { field: "linkTypes", label: t("developer.scopeLinks"), items: availableAssets.linkTypes },
                         { field: "interfaces", label: t("developer.scopeInterfaces"), items: availableAssets.interfaces },
                         { field: "functionTypes", label: t("developer.scopeFunctions"), items: availableAssets.functionTypes },
+                        { field: "agentTypes", label: t("developer.scopeAgents"), items: availableAssets.agentTypes },
                       ] as const
-                    ).map((grp) => (
-                      <div key={grp.field} className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                            {grp.label} ({draft[grp.field].length}/{grp.items.length})
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              size="xs"
-                              onClick={() => setDraft((p) => ({ ...p, [grp.field]: [...grp.items] }))}
-                            >
-                              {t("developer.selectAllBtn")}
-                            </Button>
-                            <Button
-                              size="xs"
-                              onClick={() => setDraft((p) => ({ ...p, [grp.field]: [] }))}
-                            >
-                              {t("developer.clearBtn")}
-                            </Button>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {grp.items.map((name) => {
-                            const checked = draft[grp.field].includes(name);
-                            return (
-                              <label
-                                key={name}
-                                className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-mono-num cursor-pointer select-none"
-                                style={{
-                                  borderColor: checked ? "var(--accent)" : "var(--border-subtle)",
-                                  background: checked ? "var(--bg-surface)" : "transparent",
-                                  color: "var(--text-primary)",
-                                }}
+                    ).map((grp) => {
+                      const selectedList = draft[grp.field] ?? [];
+                      return (
+                        <div key={grp.field} className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                              {grp.label} ({selectedList.length}/{grp.items.length})
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="xs"
+                                disabled={grp.items.length === 0}
+                                onClick={() => setDraft((p) => ({ ...p, [grp.field]: [...grp.items] }))}
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleItem(grp.field, name)}
-                                  data-testid={`scope-${grp.field}-${name}`}
-                                />
-                                {name}
-                              </label>
-                            );
-                          })}
+                                {t("developer.selectAllBtn")}
+                              </Button>
+                              <Button
+                                size="xs"
+                                disabled={selectedList.length === 0}
+                                onClick={() => setDraft((p) => ({ ...p, [grp.field]: [] }))}
+                              >
+                                {t("developer.clearBtn")}
+                              </Button>
+                            </div>
+                          </div>
+                          {grp.items.length === 0 ? (
+                            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                              {grp.field === "agentTypes" ? t("developer.scopeAgentsEmpty") : "—"}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {grp.items.map((name) => {
+                                const checked = selectedList.includes(name);
+                                return (
+                                  <label
+                                    key={name}
+                                    className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-mono-num cursor-pointer select-none"
+                                    style={{
+                                      borderColor: checked ? "var(--accent)" : "var(--border-subtle)",
+                                      background: checked ? "var(--bg-surface)" : "transparent",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleItem(grp.field, name)}
+                                      data-testid={`scope-${grp.field}-${name}`}
+                                    />
+                                    {name}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Unstructured Media Sets Least-Privilege Opt-in */}
+                    <div
+                      className="rounded-lg border p-2.5 flex items-center justify-between gap-3"
+                      style={{
+                        borderColor: draft.includeMediaSets ? "var(--accent)" : "var(--border-subtle)",
+                        background: "var(--bg-surface-muted)",
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                          {t("developer.scopeMediaSets")}
+                        </div>
+                        <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                          {t("developer.scopeMediaSetsToggle")}
                         </div>
                       </div>
-                    ))}
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(draft.includeMediaSets)}
+                          onChange={(e) => setDraft((p) => ({ ...p, includeMediaSets: e.target.checked }))}
+                          data-testid="scope-include-media-sets"
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   {/* Transitive Closure Report (for saved apps) */}
@@ -704,6 +758,8 @@ function Board() {
                           links: (selectedApp.closure.explicitLinkTypes?.length ?? 0) + (selectedApp.closure.inferredLinkTypes?.length ?? 0),
                           actions: selectedApp.closure.explicitActionTypes?.length ?? 0,
                           functions: selectedApp.closure.explicitFunctionTypes?.length ?? 0,
+                          agents: selectedApp.closure.explicitAgentTypes?.length ?? 0,
+                          media: selectedApp.closure.includeMediaSets ? t("developer.closureMediaEnabled") : t("developer.closureMediaDisabled"),
                         })}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -719,6 +775,12 @@ function Board() {
                         {(selectedApp.closure.inferredLinkTypes ?? []).map((n) => (
                           <Badge key={`il-${n}`} tone="amber" mono>{n} · {t("developer.closureInferred")}</Badge>
                         ))}
+                        {(selectedApp.closure.explicitAgentTypes ?? []).map((n) => (
+                          <Badge key={`ea-${n}`} tone="ai" mono>{n} · {t("developer.closureExplicit")}</Badge>
+                        ))}
+                        {selectedApp.closure.includeMediaSets && (
+                          <Badge tone="green">{t("developer.scopeMediaSetsBadge")}</Badge>
+                        )}
                       </div>
                     </div>
                   )}
@@ -928,7 +990,7 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                       <Input
                         value={releaseVersion}
                         onChange={(e) => setReleaseVersion(e.target.value)}
-                        className="font-mono-num text-[12px]"
+                        className="w-full font-mono-num text-[12px]"
                         data-testid="sdk-release-version-input"
                       />
                     </div>
@@ -938,6 +1000,7 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                         value={releaseNotes}
                         onChange={(e) => setReleaseNotes(e.target.value)}
                         placeholder={t("developer.releaseNotesPlaceholder")}
+                        className="w-full"
                         data-testid="sdk-release-notes-input"
                       />
                     </div>

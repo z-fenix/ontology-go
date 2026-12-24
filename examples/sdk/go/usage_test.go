@@ -49,6 +49,61 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 					},
 				},
 			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/objects/WorkOrder/aggregate":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ontologyVersion": 1,
+				"groups": []map[string]any{
+					{"key": map[string]any{"aircraft.baseAirport": "SIN"}, "metrics": map[string]any{"total": 4, "uniqueAircraft": 2, "p95Priority": 3.0}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ontologies/mro/savedObjectSets":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"objectSetId": "sos-1", "name": "SIN Open Work Orders", "kind": "DYNAMIC", "visibility": "SHARED"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/savedObjectSets/sos-1/search":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ontologyVersion": 1, "data": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/timeseries/formula":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ontologyVersion": 1,
+				"series":          []map[string]any{{"alias": "avg6", "op": "rolling_mean", "points": []map[string]any{{"ts": "2026-01-01T00:00:00Z", "value": 640.0}}}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/actions/assignWorkOrder/applyBatch":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{{"index": 0, "result": map[string]any{"status": "APPLIED", "actionRid": "ri.ontology.action-run.batch-1", "ontologyVersion": 1}}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/actionRuns/ri.ontology.action-run.batch-1/undo":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"undoActionRid": "ri.ontology.action-run.undo-1", "revertedActionRid": "ri.ontology.action-run.batch-1", "status": "REVERTED", "ontologyVersion": 1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/sessions":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sessionId": "sess-1", "ontology": "mro", "agentType": "mroCopilot", "actorId": "alice", "permissionMode": "plan", "status": "ACTIVE", "title": "Shift Handoff",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/sessions/sess-1/messages":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session":  map[string]any{"sessionId": "sess-1", "ontology": "mro", "agentType": "mroCopilot", "status": "ACTIVE"},
+				"answer":   "2 urgent work orders in SIN.",
+				"status":   "COMPLETED",
+				"messages": []map[string]any{{"messageId": "msg-1", "sessionId": "sess-1", "seq": 2, "role": "assistant", "content": []map[string]any{{"type": "text", "text": "2 urgent work orders in SIN."}}}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/sessions/sess-1/messages/msg-1/feedback":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "fb-1", "ontology": "mro", "sessionId": "sess-1", "messageId": "msg-1", "rating": "UP", "status": "PENDING",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/media-sets/ms-manuals/documents":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "doc-1", "mediaSetId": "ms-manuals", "ontology": "mro", "filename": "amm.txt", "status": "READY",
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ontologies/mro/objects/Aircraft/B-1234/timeseries/engineEgtSeries/points":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -104,6 +159,7 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 	client := mro.NewClient(mro.ClientOptions{
 		QueryURL:  srv.URL,
 		ActionURL: srv.URL,
+		AgentURL:  srv.URL,
 		Headers:   map[string]string{"X-Actor": "alice"},
 	})
 
@@ -117,10 +173,70 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 		t.Fatalf("History failed: %+v err=%v", hist, err)
 	}
 
-	// Typed links + link edge properties.
+	// Typed links + link edge properties + point-in-time links.
 	linked, err := client.Objects.WorkOrder.LinksAircraft(ctx, "WO-1", 10)
 	if err != nil || len(linked.Data) != 1 || linked.Data[0].LinkProperties["assignedBay"] != "H3" {
 		t.Fatalf("LinksAircraft failed: %+v err=%v", linked, err)
+	}
+	linkedAt, err := client.Objects.WorkOrder.LinksAircraftAt(ctx, "WO-1", 10, "2026-01-01T00:00:00Z")
+	if err != nil || len(linkedAt.Data) != 1 {
+		t.Fatalf("LinksAircraftAt failed: %+v err=%v", linkedAt, err)
+	}
+
+	// Higher-order aggregation with 1-hop linked field, countDistinct, percentile, range buckets & asOf.
+	low, high := 1.0, 3.0
+	aggRes, err := client.Objects.WorkOrder.Aggregate(ctx, mro.AggregateRequest{
+		GroupBy:        []string{mro.WorkOrderLinkedFields.AircraftBaseAirport},
+		GroupByBuckets: []mro.GroupBucket{mro.RangeGroupBucket("priority", "band", mro.RangeBucket{Label: "urgent", From: &low, To: &high})},
+		Metrics: []mro.Metric{
+			mro.CountMetric("total"),
+			mro.CountDistinctMetric(mro.WorkOrderLinkedFields.AircraftTailNumber, "uniqueAircraft"),
+			mro.PercentileMetric("priority", 0.95, "p95Priority"),
+		},
+		AsOf: "2026-01-01T00:00:00Z",
+	})
+	if err != nil || len(aggRes.Groups) != 1 {
+		t.Fatalf("Linked higher-order Aggregate failed: %+v err=%v", aggRes, err)
+	}
+
+	// Saved ObjectSets & Time-Series Formula Engine.
+	savedList, err := client.SavedObjectSets.List(ctx, mro.SavedObjectSetListOptions{})
+	if err != nil || len(savedList) != 1 || savedList[0].ObjectSetID != "sos-1" {
+		t.Fatalf("SavedObjectSets.List failed: %+v err=%v", savedList, err)
+	}
+	if _, err := client.SavedObjectSets.Search(ctx, "sos-1", mro.SearchRequest{AsOf: "2026-01-01T00:00:00Z", PageSize: 10}); err != nil {
+		t.Fatalf("SavedObjectSets.Search failed: %v", err)
+	}
+	formulaRes, err := client.TimeSeries.Formula(ctx, mro.TimeSeriesFormulaRequest{
+		Series: []mro.TimeSeriesFormulaRef{{Alias: "egt", ObjectType: "Aircraft", PK: "B-1234", Property: "engineEgtSeries"}},
+		Steps:  []mro.TimeSeriesFormulaStep{{Output: "avg6", Op: "rollingMean", Input: "egt", Window: 6}},
+	})
+	if err != nil || len(formulaRes.Series) != 1 {
+		t.Fatalf("TimeSeries.Formula failed: %+v err=%v", formulaRes, err)
+	}
+
+	// Atomic batch action + undoAction.
+	batchItems, err := client.Actions.AssignWorkOrder.ApplyBatch(ctx, []mro.AssignWorkOrderParams{{WorkOrder: "WO-1", Technician: "T-1"}}, mro.BatchOptions{Atomic: true})
+	if err != nil || len(batchItems) != 1 || batchItems[0].Result == nil || batchItems[0].Result.ActionRID != "ri.ontology.action-run.batch-1" {
+		t.Fatalf("ApplyBatch failed: %+v err=%v", batchItems, err)
+	}
+	undone, err := client.UndoAction(ctx, batchItems[0].Result.ActionRID, mro.UndoActionOptions{Reason: "revert test"})
+	if err != nil || undone.Status != "REVERTED" {
+		t.Fatalf("UndoAction failed: %+v err=%v", undone, err)
+	}
+
+	// Scoped AI Agent client (CreateSession, SendMessage, SubmitFeedback).
+	sess, err := client.Agents.MroCopilot.CreateSession(ctx, mro.AgentSessionCreateOptions{Title: "Shift Handoff"})
+	if err != nil || sess.SessionID != "sess-1" {
+		t.Fatalf("Agents.MroCopilot.CreateSession failed: %+v err=%v", sess, err)
+	}
+	reply, err := client.Agents.MroCopilot.SendMessage(ctx, sess.SessionID, "Summarize urgent work orders")
+	if err != nil || len(reply.Messages) != 1 {
+		t.Fatalf("Agents.MroCopilot.SendMessage failed: %+v err=%v", reply, err)
+	}
+	fb, err := client.Agents.MroCopilot.SubmitFeedback(ctx, sess.SessionID, reply.Messages[0].MessageID, mro.AgentFeedbackInput{Rating: "UP", Comment: "Great"})
+	if err != nil || fb.ID != "fb-1" {
+		t.Fatalf("Agents.MroCopilot.SubmitFeedback failed: %+v err=%v", fb, err)
 	}
 
 	// Federated TimeSeries.
@@ -160,9 +276,13 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 	if err != nil || len(cmp.Scenarios) != 1 {
 		t.Fatalf("Scenarios.Compare failed: %+v err=%v", cmp, err)
 	}
-	mediaRes, err := client.Media.Search(ctx, mro.MediaSearchRequest{Query: "EGT", Mode: "hybrid", TopK: 5})
+	mediaDoc, err := client.MediaSets.Upload(ctx, "ms-manuals", mro.MediaUploadRequest{Filename: "amm.txt", ContentType: "text/plain", ContentBytes: []byte("EGT 700C")})
+	if err != nil || mediaDoc.ID != "doc-1" {
+		t.Fatalf("MediaSets.Upload failed: %+v err=%v", mediaDoc, err)
+	}
+	mediaRes, err := client.MediaSets.Search(ctx, mro.MediaSearchRequest{Query: "EGT", Mode: "hybrid", TopK: 5})
 	if err != nil || len(mediaRes.Hits) != 1 || mediaRes.Hits[0].Citation != "amm.pdf#p12" {
-		t.Fatalf("Media.Search failed: %+v err=%v", mediaRes, err)
+		t.Fatalf("MediaSets.Search failed: %+v err=%v", mediaRes, err)
 	}
 
 	// Per-request X-Onto-Branch & X-Onto-Scenario headers + GeoShape spatial builders.

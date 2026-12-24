@@ -160,7 +160,14 @@ func buildReactPackageREADME(ont *spec.CompiledOntology, pkgName, sdkVer string,
 	fmt.Fprintf(&b, "- **Object Types**: %d\n", len(ont.ObjectTypes))
 	fmt.Fprintf(&b, "- **Interfaces**: %d\n", len(ont.InterfaceTypes))
 	fmt.Fprintf(&b, "- **Actions**: %d\n", len(ont.ActionTypes))
-	fmt.Fprintf(&b, "- **Functions**: %d\n\n", len(ont.FunctionTypes))
+	fmt.Fprintf(&b, "- **Functions**: %d\n", len(ont.FunctionTypes))
+	if len(ont.AgentTypes) > 0 {
+		fmt.Fprintf(&b, "- **AI Agents**: %d\n", len(ont.AgentTypes))
+	}
+	if mediaSetsEnabled(opts) {
+		fmt.Fprintf(&b, "- **Media Sets**: enabled\n")
+	}
+	b.WriteString("\n")
 
 	sampleObj := ""
 	if ks := sortedKeys(ont.ObjectTypes); len(ks) > 0 {

@@ -34,6 +34,17 @@ const ONTOLOGY: CompiledOntology = {
   displayName: "Aviation MRO",
   version: 2,
   objectTypes: {
+    Aircraft: {
+      apiName: "Aircraft",
+      displayName: "Aircraft",
+      primaryKey: "tailNumber",
+      titleProperty: "tailNumber",
+      propertyOrder: ["tailNumber", "baseAirport"],
+      properties: {
+        tailNumber: { apiName: "tailNumber", type: { base: "string" }, required: true, sensitivity: "INTERNAL" },
+        baseAirport: { apiName: "baseAirport", type: { base: "string" }, required: false, sensitivity: "INTERNAL" },
+      },
+    },
     WorkOrder: {
       apiName: "WorkOrder",
       displayName: "Work Order",
@@ -47,7 +58,14 @@ const ONTOLOGY: CompiledOntology = {
       },
     },
   },
-  linkTypes: {},
+  linkTypes: {
+    aircraftWorkOrders: {
+      apiName: "aircraftWorkOrders",
+      from: { objectType: "Aircraft", apiName: "workOrders", cardinality: "MANY" },
+      to: { objectType: "WorkOrder", apiName: "aircraft", cardinality: "ONE" },
+      foreignKey: { on: "WorkOrder", property: "tailNumber" },
+    },
+  },
   actionTypes: {
     groundAircraft: {
       apiName: "groundAircraft",
@@ -170,11 +188,26 @@ describe.each(["zh-CN", "en-US"] as const)("Live Multi-Protocol Interactive Play
     });
     expect(screen.getByTestId("playground-rest-output").textContent).toContain("WO-1");
 
-    // 3. Switch to GraphQL -> introspection populates fields -> execute query
+    // 3. Switch to GraphQL -> introspection populates fields -> click presets -> execute query
     fireEvent.click(screen.getByText(locale === "zh-CN" ? "GraphQL 调试器" : "GraphQL Debugger"));
     await waitFor(() => {
       expect(screen.getByText("WorkOrderList")).toBeTruthy();
     });
+    fireEvent.click(screen.getByTestId("gql-preset-linked-agg"));
+    const linkedDoc = (screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value;
+    expect(linkedDoc).toContain("aircraft_baseAirport");
+    expect(linkedDoc).toContain("COUNT_DISTINCT");
+    fireEvent.click(screen.getByTestId("gql-preset-as-of"));
+    expect((screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value).toContain("asOf:");
+    fireEvent.click(screen.getByTestId("gql-preset-saved-sets"));
+    expect((screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value).toContain("savedObjectSets");
+    fireEvent.click(screen.getByTestId("gql-preset-ts-formula"));
+    expect((screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value).toContain("timeseriesFormula");
+    fireEvent.click(screen.getByTestId("gql-preset-batch-action"));
+    expect((screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value).toContain("atomic: true");
+    fireEvent.click(screen.getByTestId("gql-preset-undo-action"));
+    expect((screen.getByTestId("playground-graphql-query") as HTMLTextAreaElement).value).toContain("undoAction");
+    fireEvent.click(screen.getByTestId("gql-preset-ontology"));
     fireEvent.click(screen.getByTestId("playground-graphql-run"));
     await waitFor(() => {
       expect(screen.getByTestId("playground-graphql-output").textContent).toContain('"apiName": "mro"');

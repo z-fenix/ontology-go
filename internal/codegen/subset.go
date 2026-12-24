@@ -14,15 +14,17 @@ import (
 // Transitive dependencies (types referenced by selected actions, functions, links, or interfaces)
 // are automatically closed so generated code always compiles cleanly while excluding unselected assets.
 type SubsetSpec struct {
-	AppID         string   `yaml:"appId" json:"appId,omitempty"`
-	DisplayName   string   `yaml:"displayName" json:"displayName,omitempty"`
-	SDKVersion    string   `yaml:"sdkVersion" json:"sdkVersion,omitempty"`
-	OAuthClientID string   `yaml:"oauthClientId" json:"oauthClientId,omitempty"`
-	ObjectTypes   []string `yaml:"objectTypes" json:"objectTypes,omitempty"`
-	Interfaces    []string `yaml:"interfaces" json:"interfaces,omitempty"`
-	LinkTypes     []string `yaml:"linkTypes" json:"linkTypes,omitempty"`
-	ActionTypes   []string `yaml:"actionTypes" json:"actionTypes,omitempty"`
-	FunctionTypes []string `yaml:"functionTypes" json:"functionTypes,omitempty"`
+	AppID            string   `yaml:"appId" json:"appId,omitempty"`
+	DisplayName      string   `yaml:"displayName" json:"displayName,omitempty"`
+	SDKVersion       string   `yaml:"sdkVersion" json:"sdkVersion,omitempty"`
+	OAuthClientID    string   `yaml:"oauthClientId" json:"oauthClientId,omitempty"`
+	ObjectTypes      []string `yaml:"objectTypes" json:"objectTypes,omitempty"`
+	Interfaces       []string `yaml:"interfaces" json:"interfaces,omitempty"`
+	LinkTypes        []string `yaml:"linkTypes" json:"linkTypes,omitempty"`
+	ActionTypes      []string `yaml:"actionTypes" json:"actionTypes,omitempty"`
+	FunctionTypes    []string `yaml:"functionTypes" json:"functionTypes,omitempty"`
+	AgentTypes       []string `yaml:"agentTypes" json:"agentTypes,omitempty"`
+	IncludeMediaSets bool     `yaml:"includeMediaSets" json:"includeMediaSets,omitempty"`
 }
 
 // IsEmpty reports whether no explicit asset filters are requested (full ontology mode).
@@ -34,7 +36,9 @@ func (s *SubsetSpec) IsEmpty() bool {
 		len(s.Interfaces) == 0 &&
 		len(s.LinkTypes) == 0 &&
 		len(s.ActionTypes) == 0 &&
-		len(s.FunctionTypes) == 0
+		len(s.FunctionTypes) == 0 &&
+		len(s.AgentTypes) == 0 &&
+		!s.IncludeMediaSets
 }
 
 // SubsetReport describes what was explicitly selected vs automatically inferred into the transitive closure.
@@ -47,13 +51,15 @@ type SubsetReport struct {
 	InferredLinkTypes     []string     `json:"inferredLinkTypes"`
 	ExplicitActionTypes   []string     `json:"explicitActionTypes"`
 	ExplicitFunctionTypes []string     `json:"explicitFunctionTypes"`
+	ExplicitAgentTypes    []string     `json:"explicitAgentTypes"`
+	IncludeMediaSets      bool         `json:"includeMediaSets"`
 	Drift                 []DriftIssue `json:"drift,omitempty"`
 }
 
 // DriftIssue reports a mismatch between an application's declared SDK scope and the active ontology version.
 type DriftIssue struct {
 	Kind      string `json:"kind"`      // MISSING_ASSET | BROKEN_REFERENCE
-	AssetKind string `json:"assetKind"` // objectType | interface | linkType | actionType | functionType
+	AssetKind string `json:"assetKind"` // objectType | interface | linkType | actionType | functionType | agentType
 	AssetName string `json:"assetName"`
 	Message   string `json:"message"`
 }
@@ -102,7 +108,7 @@ func ParseAppManifest(raw []byte) (*SubsetSpec, error) {
 		}
 	}
 	if m.IsEmpty() {
-		return nil, fmt.Errorf("sdk app manifest must declare at least one of objectTypes, interfaces, linkTypes, actionTypes, or functionTypes")
+		return nil, fmt.Errorf("sdk app manifest must declare at least one of objectTypes, interfaces, linkTypes, actionTypes, functionTypes, agentTypes, or includeMediaSets")
 	}
 	return &m, nil
 }
@@ -163,6 +169,16 @@ func DetectDrift(ont *spec.CompiledOntology, s SubsetSpec) []DriftIssue {
 			})
 		}
 	}
+	for _, name := range cleanNames(s.AgentTypes) {
+		if ont.AgentTypes[name] == nil {
+			issues = append(issues, DriftIssue{
+				Kind:      "MISSING_ASSET",
+				AssetKind: "agentType",
+				AssetName: name,
+				Message:   fmt.Sprintf("agent type %q is not present in ontology %s v%d", name, ont.APIName, ont.Version),
+			})
+		}
+	}
 	return issues
 }
 
@@ -180,6 +196,8 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 			ExplicitLinkTypes:     sortedKeys(ont.LinkTypes),
 			ExplicitActionTypes:   sortedKeys(ont.ActionTypes),
 			ExplicitFunctionTypes: sortedKeys(ont.FunctionTypes),
+			ExplicitAgentTypes:    sortedKeys(ont.AgentTypes),
+			IncludeMediaSets:      true,
 		}, nil
 	}
 
@@ -190,12 +208,14 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 	explicitLT := map[string]bool{}
 	explicitAT := map[string]bool{}
 	explicitFT := map[string]bool{}
+	explicitAG := map[string]bool{}
 
 	keepOT := map[string]bool{}
 	keepIF := map[string]bool{}
 	keepLT := map[string]bool{}
 	keepAT := map[string]bool{}
 	keepFT := map[string]bool{}
+	keepAG := map[string]bool{}
 	keepVT := map[string]bool{}
 	keepSP := map[string]bool{}
 
@@ -347,10 +367,13 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 		}
 	}
 
-	// 4. If both endpoints of a link are selected and NO explicit link list was given, include links connecting selected object types
-	// only when explicitly requested via LinkTypes or when both sides are explicitly kept?
-	// Keep strict least-privilege: ONLY include links explicitly listed in LinkTypes or referenced by selected actions.
-	// (If an app author wants navigation between two selected object types, they check that LinkType explicitly.)
+	// 4. Select explicitly authorized AgentTypes (strict least-privilege: zero agent code when omitted).
+	for _, n := range cleanNames(s.AgentTypes) {
+		if ont.AgentTypes[n] != nil {
+			explicitAG[n] = true
+			keepAG[n] = true
+		}
+	}
 
 	cloned := &spec.CompiledOntology{
 		APIName:          ont.APIName,
@@ -369,6 +392,7 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 		LinkTypes:        map[string]*spec.LinkType{},
 		ActionTypes:      map[string]*spec.ActionType{},
 		FunctionTypes:    map[string]*spec.FunctionType{},
+		AgentTypes:       map[string]*spec.AgentType{},
 		Webhooks:         map[string]*spec.Webhook{},
 	}
 	for k := range keepVT {
@@ -392,6 +416,9 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 	for k := range keepFT {
 		cloned.FunctionTypes[k] = ont.FunctionTypes[k]
 	}
+	for k := range keepAG {
+		cloned.AgentTypes[k] = ont.AgentTypes[k]
+	}
 
 	report := SubsetReport{
 		ExplicitObjectTypes:   sortedMapKeys(explicitOT),
@@ -402,9 +429,76 @@ func Subset(ont *spec.CompiledOntology, s *SubsetSpec) (*spec.CompiledOntology, 
 		InferredLinkTypes:     diffKeys(keepLT, explicitLT),
 		ExplicitActionTypes:   sortedMapKeys(explicitAT),
 		ExplicitFunctionTypes: sortedMapKeys(explicitFT),
+		ExplicitAgentTypes:    sortedMapKeys(explicitAG),
+		IncludeMediaSets:      s.IncludeMediaSets,
 		Drift:                 drift,
 	}
 	return cloned, report, nil
+}
+
+// mediaSetsEnabled reports whether multimodal Media Sets code should be emitted.
+// Full-ontology generation always emits Media Sets; application-scoped Subsets emit them ONLY when explicitly opted in.
+func mediaSetsEnabled(opts Options) bool {
+	if opts.includeMediaSetsOverride != nil {
+		return *opts.includeMediaSetsOverride
+	}
+	if opts.Subset == nil || opts.Subset.IsEmpty() {
+		return true
+	}
+	return opts.Subset.IncludeMediaSets
+}
+
+type linkedFieldInfo struct {
+	NavName    string
+	TargetType string
+	PropName   string
+	Path       string
+}
+
+func isLinkedScalarBase(b spec.BaseType) bool {
+	switch b {
+	case spec.TString, spec.TUUID, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal,
+		spec.TBoolean, spec.TDate, spec.TTimestamp:
+		return true
+	default:
+		return false
+	}
+}
+
+// linkedFieldsOf returns deterministic 1-hop single-valued FK scalar properties on rootType,
+// matching objstore.ResolveLinkedField semantics and respecting any active Subset scope.
+func linkedFieldsOf(ont *spec.CompiledOntology, rootType string) []linkedFieldInfo {
+	ot := ont.ObjectTypes[rootType]
+	if ot == nil {
+		return nil
+	}
+	var out []linkedFieldInfo
+	for _, navName := range ont.NavigationNames(rootType) {
+		if p := ot.Properties[navName]; p != nil && p.Type.Base == spec.TStruct {
+			continue
+		}
+		nav, ok := ont.Navigate(rootType, navName)
+		if !ok || nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
+			continue
+		}
+		tgtOT := ont.ObjectTypes[nav.Target]
+		if tgtOT == nil {
+			continue
+		}
+		for _, pn := range tgtOT.PropertyOrder {
+			tp := tgtOT.Properties[pn]
+			if tp == nil || tp.IsDerived() || !isLinkedScalarBase(tp.Type.Base) {
+				continue
+			}
+			out = append(out, linkedFieldInfo{
+				NavName:    navName,
+				TargetType: nav.Target,
+				PropName:   pn,
+				Path:       navName + "." + pn,
+			})
+		}
+	}
+	return out
 }
 
 // resolveSubset applies opts.Subset when configured and populates opts metadata defaults.
@@ -421,6 +515,8 @@ func resolveSubset(ont *spec.CompiledOntology, opts *Options) (*spec.CompiledOnt
 	if opts.OAuthClientID == "" && opts.Subset.OAuthClientID != "" {
 		opts.OAuthClientID = opts.Subset.OAuthClientID
 	}
+	incMedia := opts.Subset.IncludeMediaSets
+	opts.includeMediaSetsOverride = &incMedia
 	sub, _, err := Subset(ont, opts.Subset)
 	return sub, err
 }

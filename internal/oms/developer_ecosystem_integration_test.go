@@ -90,7 +90,7 @@ func TestDeveloperEcosystemSDKAppsAndMultiPackageLifecycle(t *testing.T) {
 		t.Fatalf("expected WorkOrder and Technician inferred in closure, got %+v", appDetail.Closure)
 	}
 
-	// Verify React Hooks & TypeScript codegen exclude unselected Aircraft.
+	// Verify React Hooks & TypeScript codegen exclude unselected Aircraft, AI Agents, and Media Sets.
 	for _, lang := range []string{"ts", "react", "react-package", "python", "java", "go"} {
 		art, gerr := svc.GenerateAppSDK(ctx, "mro", "dispatch-mobile", GenerateSDKInput{Lang: lang})
 		if gerr != nil {
@@ -99,9 +99,25 @@ func TestDeveloperEcosystemSDKAppsAndMultiPackageLifecycle(t *testing.T) {
 		if len(art.Bytes) == 0 || art.ChecksumSHA256 == "" {
 			t.Fatalf("GenerateAppSDK(%s) produced empty artifact", lang)
 		}
-		if !art.IsBinary && strings.Contains(string(art.Bytes), "Aircraft") {
-			t.Errorf("GenerateAppSDK(%s) leaked unselected Aircraft", lang)
+		if !art.IsBinary && (strings.Contains(string(art.Bytes), "Aircraft") || strings.Contains(string(art.Bytes), "MediaSetsClient") || strings.Contains(string(art.Bytes), "MediaSetsApi") || strings.Contains(string(art.Bytes), "MediaSetsAPI")) {
+			t.Errorf("GenerateAppSDK(%s) leaked unselected Aircraft or MediaSets", lang)
 		}
+	}
+
+	// Verify explicit IncludeMediaSets opt-in persists and emits MediaSets client.
+	mediaApp, err := svc.CreateSDKApplication(ctx, "mro", SDKApplicationInput{
+		APIName:          "rag-assistant",
+		DisplayName:      "RAG Assistant",
+		IncludeMediaSets: true,
+	}, "alice")
+	if err != nil {
+		t.Fatalf("CreateSDKApplication(rag-assistant): %v", err)
+	}
+	if !mediaApp.IncludeMediaSets || !mediaApp.Closure.IncludeMediaSets {
+		t.Fatalf("expected IncludeMediaSets=true on rag-assistant, got %+v", mediaApp)
+	}
+	if tsArt, gerr := svc.GenerateAppSDK(ctx, "mro", "rag-assistant", GenerateSDKInput{Lang: "ts"}); gerr != nil || !strings.Contains(string(tsArt.Bytes), "class MediaSetsClient") {
+		t.Fatalf("expected MediaSetsClient when IncludeMediaSets=true, err=%v", gerr)
 	}
 
 	rel, err := svc.PublishSDKRelease(ctx, "mro", appDetail.ID, CreateSDKReleaseInput{

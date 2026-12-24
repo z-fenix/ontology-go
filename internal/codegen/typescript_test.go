@@ -59,11 +59,15 @@ func TestTypeScriptTypes(t *testing.T) {
 		"Precondition: 只有 OPEN 状态的工单可以指派",
 		// client wiring + search methods
 		"hybridSearch(req: HybridSearchRequest<W>): Promise<SearchResultPage<T, P>>",
-		`WorkOrder: new ObjectSet<"WorkOrder", WorkOrderProperties, WorkOrderLink, WorkOrderWhere>(t, "WorkOrder"),`,
+		`WorkOrder: new ObjectSet<"WorkOrder", WorkOrderProperties, WorkOrderLink, WorkOrderWhere, WorkOrderOrderField>(t, "WorkOrder"),`,
 		`StatusTracked: new InterfaceSet<StatusTrackedProperties, StatusTrackedWhere, "Aircraft" | "WorkOrder">(t, "StatusTracked"),`,
 		"objectSets: new ObjectSetClient(t),",
+		"savedObjectSets: new SavedObjectSetsClient(t),",
+		"timeseries: new TimeSeriesClient(t),",
 		"export class ObjectSetExpr<T extends string = string, P = Record<string, unknown>> {",
 		"assignWorkOrder: new Action<AssignWorkOrderParams>(t, \"assignWorkOrder\"),",
+		"mroCopilot: new TypedAgentClient(t, \"mroCopilot\"),",
+		"mediaSets,",
 		"export function createClient(options: ClientOptions): OntologyClient {",
 	} {
 		if !strings.Contains(ts, want) {

@@ -75,6 +75,12 @@ const mockOntology: CompiledOntology = {
       output: { type: { kind: "value", value: { base: "string" } } },
     },
   },
+  agentTypes: {
+    mroCopilot: {
+      apiName: "mroCopilot",
+      displayName: "MRO Copilot",
+    } as never,
+  },
 };
 
 describe("Developer Ecosystem bilingual i18n symmetry & purity", () => {
@@ -209,6 +215,85 @@ describe("DeveloperConsoleView & PackageMarketplaceView interactions", () => {
     await waitFor(() => {
       expect(screen.getByTestId("sdk-release-row-1.0.1")).toBeTruthy();
     });
+
+    fetchMock.mockRestore();
+  });
+
+  it("scopes AI Agents and Media Sets opt-in with least-privilege persistence across locales", async () => {
+    await i18n.changeLanguage("zh-CN");
+    let capturedBody: Record<string, unknown> | null = null;
+    const apps: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/sdkApps") && method === "GET") {
+        return new Response(JSON.stringify({ applications: apps }), { status: 200 });
+      }
+      if (url.endsWith("/sdkApps") && method === "POST") {
+        capturedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        const created = {
+          id: "sdkapp_ai",
+          orgId: "default",
+          ontology: "mro",
+          apiName: capturedBody.apiName,
+          displayName: capturedBody.displayName || capturedBody.apiName,
+          objectTypes: capturedBody.objectTypes || [],
+          interfaces: [],
+          linkTypes: [],
+          actionTypes: capturedBody.actionTypes || [],
+          functionTypes: [],
+          agentTypes: capturedBody.agentTypes || [],
+          includeMediaSets: Boolean(capturedBody.includeMediaSets),
+          latestSdkVersion: "0.1.0",
+          createdBy: "alice",
+          updatedBy: "alice",
+          createdAt: "2026-12-24T00:00:00Z",
+          updatedAt: "2026-12-24T00:00:00Z",
+          ontologyVersion: 5,
+          closure: {
+            explicitObjectTypes: capturedBody.objectTypes || [],
+            inferredObjectTypes: [],
+            explicitInterfaces: [],
+            inferredInterfaces: [],
+            explicitLinkTypes: [],
+            inferredLinkTypes: [],
+            explicitActionTypes: capturedBody.actionTypes || [],
+            explicitFunctionTypes: [],
+            explicitAgentTypes: capturedBody.agentTypes || [],
+            includeMediaSets: Boolean(capturedBody.includeMediaSets),
+          },
+          drift: [],
+          driftCount: 0,
+        };
+        apps.push(created);
+        return new Response(JSON.stringify(created), { status: 201 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(
+      <ToastProvider>
+        <DeveloperConsoleView session={mockSession} ontology={mockOntology} />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("sdk-new-app-btn"));
+    fireEvent.change(screen.getByTestId("sdk-app-apiname-input"), { target: { value: "copilot-workbench" } });
+    fireEvent.click(screen.getByTestId("scope-agentTypes-mroCopilot"));
+    fireEvent.click(screen.getByTestId("scope-include-media-sets"));
+    fireEvent.click(screen.getByTestId("sdk-save-app-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sdk-app-row-copilot-workbench")).toBeTruthy();
+    });
+    expect(capturedBody).toMatchObject({
+      apiName: "copilot-workbench",
+      agentTypes: ["mroCopilot"],
+      includeMediaSets: true,
+    });
+    expect(screen.getByText(/mroCopilot · 显式勾选/)).toBeTruthy();
+    expect(screen.getAllByText(/已启用媒体集/).length).toBeGreaterThanOrEqual(1);
 
     fetchMock.mockRestore();
   });

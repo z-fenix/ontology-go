@@ -1,0 +1,148 @@
+// ---------------------------------------------------------------------------
+// Multimodal Media Sets Runtime (emitted only when Media Sets are in SDK scope)
+// ---------------------------------------------------------------------------
+
+// MediaSet represents a governed unstructured Media Set.
+type MediaSet struct {
+	ID            string   `json:"id"`
+	OrgID         string   `json:"orgId"`
+	Ontology      string   `json:"ontology"`
+	APIName       string   `json:"apiName"`
+	DisplayName   string   `json:"displayName"`
+	Description   string   `json:"description,omitempty"`
+	Markings      []string `json:"markings,omitempty"`
+	EmbeddingDim  int      `json:"embeddingDim"`
+	DocumentCount int      `json:"documentCount"`
+	ChunkCount    int      `json:"chunkCount"`
+	CreatedBy     string   `json:"createdBy,omitempty"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
+}
+
+// MediaDocument represents an uploaded document indexed inside a governed Media Set.
+type MediaDocument struct {
+	ID            string         `json:"id"`
+	OrgID         string         `json:"orgId"`
+	MediaSetID    string         `json:"mediaSetId"`
+	Ontology      string         `json:"ontology"`
+	Filename      string         `json:"filename"`
+	LogicalDocKey string         `json:"logicalDocKey,omitempty"`
+	VersionNum    int            `json:"versionNum"`
+	ContentType   string         `json:"contentType"`
+	FileExt       string         `json:"fileExt"`
+	ByteSize      int64          `json:"byteSize"`
+	SHA256        string         `json:"sha256"`
+	ObjectType    string         `json:"objectType,omitempty"`
+	ObjectPK      string         `json:"objectPk,omitempty"`
+	Markings      []string       `json:"markings,omitempty"`
+	PageCount     int            `json:"pageCount"`
+	ChunkCount    int            `json:"chunkCount"`
+	EmbeddingMode string         `json:"embeddingMode"`
+	Status        string         `json:"status"`
+	ErrorMessage  string         `json:"errorMessage,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+	UploadedBy    string         `json:"uploadedBy,omitempty"`
+	CreatedAt     string         `json:"createdAt"`
+	UpdatedAt     string         `json:"updatedAt"`
+}
+
+// MediaUploadRequest uploads raw bytes or UTF-8 text into a governed Media Set.
+type MediaUploadRequest struct {
+	Filename      string         `json:"filename"`
+	ContentType   string         `json:"contentType,omitempty"`
+	TextContent   string         `json:"textContent,omitempty"`
+	ContentBytes  []byte         `json:"-"`
+	ContentBase64 string         `json:"contentBase64,omitempty"`
+	LogicalDocKey string         `json:"logicalDocKey,omitempty"`
+	ChangeSummary string         `json:"changeSummary,omitempty"`
+	ObjectType    string         `json:"objectType,omitempty"`
+	ObjectPK      string         `json:"objectPk,omitempty"`
+	Markings      []string       `json:"markings,omitempty"`
+	EmbeddingMode string         `json:"embeddingMode,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+}
+
+// MediaSearchRequest queries Media Set chunks via hybrid/semantic/keyword RAG.
+type MediaSearchRequest struct {
+	Query         string `json:"query"`
+	MediaSetID    string `json:"mediaSetId,omitempty"`
+	ObjectType    string `json:"objectType,omitempty"`
+	ObjectPK      string `json:"objectPk,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	EmbeddingMode string `json:"embeddingMode,omitempty"`
+	TopK          int    `json:"topK,omitempty"`
+}
+
+// MediaChunkHit is one ranked RAG retrieval hit with citation metadata.
+type MediaChunkHit struct {
+	ChunkID       string   `json:"chunkId"`
+	MediaSetID    string   `json:"mediaSetId"`
+	MediaSetName  string   `json:"mediaSetName"`
+	DocumentID    string   `json:"documentId"`
+	Filename      string   `json:"filename"`
+	ChunkIndex    int      `json:"chunkIndex"`
+	Content       string   `json:"content"`
+	PageNumber    int      `json:"pageNumber,omitempty"`
+	SheetName     string   `json:"sheetName,omitempty"`
+	RowRange      string   `json:"rowRange,omitempty"`
+	SourceLocator string   `json:"sourceLocator"`
+	Citation      string   `json:"citation"`
+	ObjectType    string   `json:"objectType,omitempty"`
+	ObjectPK      string   `json:"objectPk,omitempty"`
+	Markings      []string `json:"markings,omitempty"`
+	Score         float64  `json:"score"`
+	VectorScore   float64  `json:"vectorScore,omitempty"`
+	TextScore     float64  `json:"textScore,omitempty"`
+}
+
+// MediaSearchResponse wraps RAG search hits.
+type MediaSearchResponse struct {
+	Query         string          `json:"query"`
+	Mode          string          `json:"mode"`
+	EmbeddingMode string          `json:"embeddingMode,omitempty"`
+	Hits          []MediaChunkHit `json:"hits"`
+}
+
+// MediaSetsClient manages governed Media Sets document uploads & pgvector/hybrid RAG search.
+type MediaSetsClient struct{ t *Transport }
+
+// MediaClient is an alias for MediaSetsClient.
+type MediaClient = MediaSetsClient
+
+func (c *MediaSetsClient) ListSets(ctx context.Context) ([]MediaSet, error) {
+	var resp struct {
+		MediaSets []MediaSet `json:"mediaSets"`
+	}
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/media-sets", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaSets, nil
+}
+
+func (c *MediaSetsClient) Upload(ctx context.Context, mediaSetID string, req MediaUploadRequest) (*MediaDocument, error) {
+	payload := req
+	if payload.ContentBase64 == "" && len(payload.ContentBytes) > 0 {
+		payload.ContentBase64 = base64.StdEncoding.EncodeToString(payload.ContentBytes)
+	}
+	var hdrs map[string]string
+	if payload.EmbeddingMode != "" {
+		hdrs = map[string]string{"X-Embedding-Mode": payload.EmbeddingMode}
+	}
+	var out MediaDocument
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/media-sets/"+url.PathEscape(mediaSetID)+"/documents", payload, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *MediaSetsClient) Search(ctx context.Context, req MediaSearchRequest) (*MediaSearchResponse, error) {
+	var hdrs map[string]string
+	if req.EmbeddingMode != "" {
+		hdrs = map[string]string{"X-Embedding-Mode": req.EmbeddingMode}
+	}
+	var out MediaSearchResponse
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/media-sets/search", req, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -160,3 +160,113 @@ func TestFiveLanguageSDKParityGeoShapeBranchAndDeprecation(t *testing.T) {
 		}
 	}
 }
+
+func TestFiveLanguageSDKParityLinkedAggAsOfSavedSetsFormulaUndoAndAgents(t *testing.T) {
+	ont := loadMROCompiled(t)
+
+	tsBytes, err := TypeScript(ont, Options{})
+	if err != nil {
+		t.Fatalf("TypeScript: %v", err)
+	}
+	tsStr := string(tsBytes)
+	for _, want := range []string{
+		`export type WorkOrderLinkedField = `,
+		`"aircraft.baseAirport"`,
+		"asOf?: string;",
+		"savedObjectSets: SavedObjectSetsClient;",
+		"timeseries: TimeSeriesClient;",
+		"applyBatch(",
+		"undoAction(actionRid: string",
+		"agentUrl?: string;",
+		"readonly mroCopilot: TypedAgentClient;",
+		"readonly mediaSets: MediaSetsClient;",
+		"upload(mediaSetId: string, req: MediaUploadRequest): Promise<MediaDocument>",
+	} {
+		if !strings.Contains(tsStr, want) {
+			t.Errorf("TS OSDK 2.0 missing %q", want)
+		}
+	}
+
+	reactBytes, err := React(ont, Options{})
+	if err != nil {
+		t.Fatalf("React: %v", err)
+	}
+	reactStr := string(reactBytes)
+	for _, want := range []string{
+		"export function useSavedObjectSetSearch",
+		"export function useSavedObjectSetAggregate",
+		"export function useTimeSeriesFormula",
+		"export function useMediaSetsSearch",
+		"export function useMroCopilotAgent",
+	} {
+		if !strings.Contains(reactStr, want) {
+			t.Errorf("React OSDK 2.0 missing %q", want)
+		}
+	}
+
+	pyBytes, err := Python(ont, Options{})
+	if err != nil {
+		t.Fatalf("Python: %v", err)
+	}
+	pyStr := string(pyBytes)
+	for _, want := range []string{
+		`WorkOrderLinkedField = Literal[`,
+		`"aircraft.baseAirport"`,
+		"as_of: Optional[str] = None",
+		"self.saved_object_sets = SavedObjectSetsAPI(t)",
+		"self.timeseries = TimeSeriesAPI(t)",
+		"atomic: bool = False",
+		"def undo_action(",
+		"agent_url: Optional[str] = None",
+		"self.mroCopilot = TypedAgentClient(t, \"mroCopilot\")",
+		"def upload(self, media_set_id: str, filename: str",
+	} {
+		if !strings.Contains(pyStr, want) {
+			t.Errorf("Python OSDK 2.0 missing %q", want)
+		}
+	}
+
+	javaBytes, err := Java(ont, Options{})
+	if err != nil {
+		t.Fatalf("Java: %v", err)
+	}
+	javaStr := string(javaBytes)
+	for _, want := range []string{
+		"public interface WorkOrderOrderField extends Name",
+		"public enum WorkOrderLinkedField implements Name, WorkOrderOrderField",
+		`aircraft_baseAirport("aircraft.baseAirport")`,
+		"public final SavedObjectSetApi savedObjectSets;",
+		"public final TimeSeriesApi timeseries;",
+		"public List<BatchItem> applyBatch(List<A> items, boolean atomic)",
+		"public UndoActionResult undoAction(",
+		"public ClientOptions agentUrl(String url)",
+		"this.mroCopilot = new TypedAgentClient(t, \"mroCopilot\");",
+		"public MediaDocument upload(String mediaSetId",
+	} {
+		if !strings.Contains(javaStr, want) {
+			t.Errorf("Java OSDK 2.0 missing %q", want)
+		}
+	}
+
+	goBytes, err := Go(ont, Options{})
+	if err != nil {
+		t.Fatalf("Go: %v", err)
+	}
+	goStr := string(goBytes)
+	for _, want := range []string{
+		"AircraftBaseAirport",
+		`"aircraft.baseAirport"`,
+		`AsOf            string`,
+		"SavedObjectSets *SavedObjectSetsClient",
+		"TimeSeries      *TimeSeriesClient",
+		"func (a *Action[A]) ApplyBatch(ctx context.Context, items []A, opts ...BatchOptions)",
+		"func (c *Client) UndoAction(ctx context.Context, actionRID string, opts ...UndoActionOptions)",
+		"AgentURL   string",
+		`MroCopilot: &TypedAgentClient{t: t, APIName: "mroCopilot"}`,
+		"func (c *MediaSetsClient) Upload(ctx context.Context, mediaSetID string, req MediaUploadRequest)",
+	} {
+		if !strings.Contains(goStr, want) {
+			t.Errorf("Go OSDK 2.0 missing %q", want)
+		}
+	}
+}

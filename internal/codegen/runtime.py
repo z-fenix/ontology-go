@@ -1,3 +1,4 @@
+import base64
 import json
 import urllib.error
 import urllib.parse
@@ -14,6 +15,8 @@ from typing import (Any, Callable, Dict, Generic, Iterator, List, Literal, Mappi
 P = TypeVar("P")
 O = TypeVar("O")
 F = TypeVar("F", bound=str)
+OF = TypeVar("OF", bound=str)
+F_co = TypeVar("F_co", bound=str, covariant=True)
 L = TypeVar("L", bound=str)
 
 Scalar = Union[str, int, float, bool, None]
@@ -60,10 +63,10 @@ class Where(Generic[F]):
         return "Where(" + json.dumps(self._raw, ensure_ascii=False) + ")"
 
 
-class OrderBy(Generic[F]):
+class OrderBy(Generic[F_co]):
     __slots__ = ("field", "direction")
 
-    def __init__(self, field: F, direction: str = "asc") -> None:
+    def __init__(self, field: F_co, direction: str = "asc") -> None:
         self.field = field
         self.direction = direction
 
@@ -71,10 +74,10 @@ class OrderBy(Generic[F]):
         return {"field": self.field, "direction": self.direction}
 
 
-class Metric(Generic[F]):
+class Metric(Generic[F_co]):
     __slots__ = ("op", "field", "name", "percentile")
 
-    def __init__(self, op: str, field: Optional[F] = None, name: Optional[str] = None,
+    def __init__(self, op: str, field: Optional[F_co] = None, name: Optional[str] = None,
                  percentile: Optional[float] = None) -> None:
         self.op = op
         self.field = field
@@ -90,6 +93,53 @@ class Metric(Generic[F]):
         if self.percentile is not None:
             out["percentile"] = self.percentile
         return out
+
+
+@dataclass(frozen=True)
+class RangeBucket:
+    label: Optional[str] = None
+    from_val: Optional[float] = None
+    to_val: Optional[float] = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.label is not None:
+            out["label"] = self.label
+        if self.from_val is not None:
+            out["from"] = self.from_val
+        if self.to_val is not None:
+            out["to"] = self.to_val
+        return out
+
+
+class GroupBucket(Generic[F_co]):
+    __slots__ = ("field", "kind", "name", "interval", "time_zone", "ranges")
+
+    def __init__(self, field: F_co, kind: str = "exact", *, name: Optional[str] = None,
+                 interval: Optional[str] = None, time_zone: Optional[str] = None,
+                 ranges: Sequence[RangeBucket] = ()) -> None:
+        self.field = field
+        self.kind = kind
+        self.name = name
+        self.interval = interval
+        self.time_zone = time_zone
+        self.ranges = tuple(ranges)
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"field": self.field, "kind": self.kind}
+        if self.name is not None:
+            out["name"] = self.name
+        if self.interval is not None:
+            out["interval"] = self.interval
+        if self.time_zone is not None:
+            out["timeZone"] = self.time_zone
+        if self.ranges:
+            out["ranges"] = [r.to_json() for r in self.ranges]
+        return out
+
+
+def _bucket_json(b: Union[GroupBucket[Any], JSONObject]) -> JSONObject:
+    return b.to_json() if isinstance(b, GroupBucket) else dict(b)
 
 
 @dataclass(frozen=True)
@@ -317,6 +367,122 @@ class TimeSeriesPointsResult:
 
 
 @dataclass(frozen=True)
+class TimeSeriesFormulaRef:
+    alias: str
+    object_type: str
+    pk: str
+    property: str
+    interval: Optional[str] = None
+    agg: Optional[str] = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {
+            "alias": self.alias,
+            "objectType": self.object_type,
+            "pk": self.pk,
+            "property": self.property,
+        }
+        if self.interval:
+            out["interval"] = self.interval
+        if self.agg:
+            out["agg"] = self.agg
+        return out
+
+
+@dataclass(frozen=True)
+class TimeSeriesFormulaStep:
+    output: str
+    op: str
+    input: Optional[str] = None
+    left: Optional[str] = None
+    right: Optional[str] = None
+    binary_op: Optional[str] = None
+    window: Optional[int] = None
+    shift: Optional[str] = None
+    sigma: Optional[float] = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"output": self.output, "op": self.op}
+        if self.input is not None:
+            out["input"] = self.input
+        if self.left is not None:
+            out["left"] = self.left
+        if self.right is not None:
+            out["right"] = self.right
+        if self.binary_op is not None:
+            out["binaryOp"] = self.binary_op
+        if self.window is not None:
+            out["window"] = self.window
+        if self.shift is not None:
+            out["shift"] = self.shift
+        if self.sigma is not None:
+            out["sigma"] = self.sigma
+        return out
+
+
+@dataclass(frozen=True)
+class TimeSeriesFormulaPoint:
+    ts: str
+    value: float
+    mean: Optional[float] = None
+    upper_band: Optional[float] = None
+    lower_band: Optional[float] = None
+    zscore: Optional[float] = None
+    anomaly: bool = False
+
+
+@dataclass(frozen=True)
+class TimeSeriesFormulaSeries:
+    alias: str
+    points: List[TimeSeriesFormulaPoint]
+    op: Optional[str] = None
+    unit: Optional[str] = None
+    anomaly_count: int = 0
+
+
+@dataclass(frozen=True)
+class TimeSeriesFormulaResult:
+    ontology_version: int
+    series: List[TimeSeriesFormulaSeries]
+
+
+@dataclass(frozen=True)
+class SavedObjectSet:
+    object_set_id: str
+    ontology: str
+    name: str
+    kind: str
+    visibility: str
+    created_by: str
+    created_at: str
+    updated_at: str
+    org_id: Optional[str] = None
+    description: Optional[str] = None
+    tags: Tuple[str, ...] = ()
+    project_id: Optional[str] = None
+    object_set: Optional[JSONObject] = None
+    static_target_type: Optional[str] = None
+    static_pks: Tuple[str, ...] = ()
+    static_count: int = 0
+    result_kind: Optional[str] = None
+    result_type: Optional[str] = None
+    updated_by: Optional[str] = None
+    my_role: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class UndoActionResult:
+    undo_action_rid: str
+    reverted_action_rid: str
+    status: str
+    ontology_version: int
+    edits: EditSummary
+    consistency_token: Optional[str] = None
+    compensated_writebacks: Tuple[str, ...] = ()
+    notices: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class WatchEvent:
     event: str
     seq: int
@@ -437,53 +603,6 @@ class CompareScenariosResult:
     metrics: List[ScenarioCompareMetricSpec]
     scenarios: List[ScenarioCompareColumn]
     object_diffs: List[ScenarioObjectDiffRow]
-
-
-@dataclass(frozen=True)
-class MediaSet:
-    id: str
-    org_id: str
-    ontology: str
-    api_name: str
-    display_name: str
-    embedding_dim: int
-    document_count: int
-    chunk_count: int
-    created_at: str
-    updated_at: str
-    description: Optional[str] = None
-    markings: Tuple[str, ...] = ()
-    created_by: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class MediaChunkHit:
-    chunk_id: str
-    media_set_id: str
-    media_set_name: str
-    document_id: str
-    filename: str
-    chunk_index: int
-    content: str
-    source_locator: str
-    citation: str
-    score: float
-    page_number: int = 0
-    sheet_name: Optional[str] = None
-    row_range: Optional[str] = None
-    object_type: Optional[str] = None
-    object_pk: Optional[str] = None
-    markings: Tuple[str, ...] = ()
-    vector_score: float = 0.0
-    text_score: float = 0.0
-
-
-@dataclass(frozen=True)
-class MediaSearchResponse:
-    query: str
-    mode: str
-    hits: List[MediaChunkHit]
-    embedding_mode: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -641,10 +760,11 @@ class Transport:
     def __init__(self, ontology: str, query_url: str, action_url: Optional[str] = None,
                  token: Optional[Callable[[], str]] = None, headers: Optional[Mapping[str, str]] = None,
                  timeout: float = 30.0, scenario_id: Optional[str] = None,
-                 branch: Optional[str] = None) -> None:
+                 branch: Optional[str] = None, agent_url: Optional[str] = None) -> None:
         self.ontology = ontology
         self.query_url = query_url.rstrip("/")
         self.action_url = (action_url or query_url).rstrip("/")
+        self.agent_url = (agent_url or query_url).rstrip("/")
         self.token = token
         self.headers: Dict[str, str] = dict(headers or {})
         self.timeout = timeout
@@ -661,6 +781,7 @@ class Transport:
             self.timeout,
             scenario_id,
             self.branch,
+            self.agent_url,
         )
 
     def with_branch(self, branch: str) -> Transport:
@@ -673,6 +794,7 @@ class Transport:
             self.timeout,
             self.scenario_id,
             branch,
+            self.agent_url,
         )
 
     def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> Transport:
@@ -685,12 +807,18 @@ class Transport:
             self.timeout,
             self.scenario_id if scenario_id is None else scenario_id,
             self.branch if branch is None else branch,
+            self.agent_url,
         )
+
+    def _url_for(self, service: str, path: str) -> str:
+        if service == "agent":
+            return self.agent_url + "/api/v1/agent" + path
+        base = self.action_url if service == "action" else self.query_url
+        return base + "/api/v1/ontologies/" + urllib.parse.quote(self.ontology, safe="") + path
 
     def _send(self, service: str, method: str, path: str, data: Optional[bytes],
               headers: Optional[Mapping[str, str]]) -> JSONObject:
-        base = self.action_url if service == "action" else self.query_url
-        url = base + "/api/v1/ontologies/" + urllib.parse.quote(self.ontology, safe="") + path
+        url = self._url_for(service, path)
         h: Dict[str, str] = {"Accept": "application/json"}
         h.update(self.headers)
         if self.scenario_id:
@@ -730,8 +858,7 @@ class Transport:
 
     def stream_sse(self, service: str, method: str, path: str, body: Optional[Any] = None,
                    headers: Optional[Mapping[str, str]] = None) -> Iterator[Tuple[str, Optional[str], str]]:
-        base = self.action_url if service == "action" else self.query_url
-        url = base + "/api/v1/ontologies/" + urllib.parse.quote(self.ontology, safe="") + path
+        url = self._url_for(service, path)
         h: Dict[str, str] = {"Accept": "text/event-stream"}
         h.update(self.headers)
         if self.scenario_id:
@@ -787,7 +914,7 @@ def _q(*parts: str) -> str:
     return "/".join(urllib.parse.quote(p, safe="") for p in parts)
 
 
-class ObjectSet(Generic[P, F, L]):
+class ObjectSet(Generic[P, F, L, OF]):
     """Typed access to one object type. Filters built with its methods only accept its own fields."""
 
     def __init__(self, t: Transport, type_: str, parse: Callable[[Mapping[str, Any]], P]) -> None:
@@ -891,9 +1018,9 @@ class ObjectSet(Generic[P, F, L]):
                 return None
             raise
 
-    def search(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
+    def search(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[OF]] = (),
                page_size: Optional[int] = None, page_token: Optional[str] = None,
-               ontology_version: Optional[int] = None) -> Page[OntologyObject[P]]:
+               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[P]]:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -905,33 +1032,40 @@ class ObjectSet(Generic[P, F, L]):
             body["pageToken"] = page_token
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
+        if as_of:
+            body["asOf"] = as_of
         return _page(self._t.request("query", "POST", self._path("search"), body), self._obj)
 
-    def all(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
-            page_size: Optional[int] = None) -> Iterator[OntologyObject[P]]:
+    def all(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[OF]] = (),
+            page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Iterator[OntologyObject[P]]:
         """Iterates over every matching object, following page tokens."""
         token: Optional[str] = None
         while True:
-            page = self.search(where, order_by, page_size, token)
+            page = self.search(where, order_by, page_size, token, as_of=as_of)
             yield from page.data
             token = page.next_page_token
             if not token:
                 return
 
-    def aggregate(self, where: Optional[Where[F]] = None, group_by: Sequence[F] = (),
-                  metrics: Sequence[Metric[F]] = (), limit: Optional[int] = None,
-                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
+    def aggregate(self, where: Optional[Where[F]] = None, group_by: Sequence[OF] = (),
+                  metrics: Sequence[Metric[OF]] = (), limit: Optional[int] = None,
+                  group_by_buckets: Sequence[Union[GroupBucket[OF], JSONObject]] = (), *,
+                  as_of: Optional[str] = None, ontology_version: Optional[int] = None) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
         if group_by:
             body["groupBy"] = list(group_by)
         if group_by_buckets:
-            body["groupByBuckets"] = list(group_by_buckets)
+            body["groupByBuckets"] = [_bucket_json(b) for b in group_by_buckets]
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:
             body["limit"] = limit
+        if as_of:
+            body["asOf"] = as_of
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
             groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
@@ -1018,17 +1152,23 @@ class ObjectSet(Generic[P, F, L]):
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "hybrid"), body), self._parse)
 
-    def links(self, pk: str, link: L, page_size: Optional[int] = None) -> Page[OntologyObject[JSONObject]]:
+    def links(self, pk: str, link: L, page_size: Optional[int] = None, *,
+              as_of: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
         """Objects linked through navigation name link (untyped; the links_<name> methods are typed)."""
-        return self._links(pk, link, _dict, page_size)
+        return self._links(pk, link, _dict, page_size, as_of=as_of)
 
     def as_expr(self) -> ObjectSetExpr:
         """Starts a composable ObjectSet expression rooted at this object type."""
         return ObjectSetExpr(self._t, {"base": {"objectType": self.type}})
 
     def _links(self, pk: str, link: str, parse: Callable[[Mapping[str, Any]], O],
-               page_size: Optional[int]) -> Page[OntologyObject[O]]:
-        q = "?pageSize=" + str(page_size) if page_size else ""
+               page_size: Optional[int], *, as_of: Optional[str] = None) -> Page[OntologyObject[O]]:
+        params: Dict[str, str] = {}
+        if page_size:
+            params["pageSize"] = str(page_size)
+        if as_of:
+            params["asOf"] = as_of
+        q = "?" + urllib.parse.urlencode(params) if params else ""
         d = self._t.request("query", "GET", self._path(pk, "links", link) + q)
         return _page(d, lambda x: _object(x, parse))
 
@@ -1092,32 +1232,39 @@ class ObjectSet(Generic[P, F, L]):
             cond["where"] = where.to_json()
         return Where({"link": cond})
 
-    def asc(self, field: F) -> OrderBy[F]:
+    def asc(self, field: OF) -> OrderBy[OF]:
         return OrderBy(field, "asc")
 
-    def desc(self, field: F) -> OrderBy[F]:
+    def desc(self, field: OF) -> OrderBy[OF]:
         return OrderBy(field, "desc")
 
-    def count(self, name: Optional[str] = None) -> Metric[F]:
+    def count(self, name: Optional[str] = None) -> Metric[OF]:
         return Metric("count", None, name)
 
-    def sum(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def sum(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("sum", field, name)
 
-    def avg(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def avg(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("avg", field, name)
 
-    def min(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def min(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("min", field, name)
 
-    def count_distinct(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def count_distinct(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("countDistinct", field, name)
 
-    def percentile(self, field: F, p: float, name: Optional[str] = None) -> Metric[F]:
+    def percentile(self, field: OF, p: float, name: Optional[str] = None) -> Metric[OF]:
         return Metric("percentile", field, name, p)
 
-    def max(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def max(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("max", field, name)
+
+    def date_histogram(self, field: OF, interval: str = "day", *, name: Optional[str] = None,
+                       time_zone: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "dateHistogram", name=name, interval=interval, time_zone=time_zone)
+
+    def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "range", name=name, ranges=ranges)
 
 
 class InterfaceSet(Generic[P, F]):
@@ -1136,7 +1283,7 @@ class InterfaceSet(Generic[P, F]):
 
     def search(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
                page_size: Optional[int] = None, page_token: Optional[str] = None,
-               ontology_version: Optional[int] = None) -> Page[OntologyObject[P]]:
+               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[P]]:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -1148,14 +1295,16 @@ class InterfaceSet(Generic[P, F]):
             body["pageToken"] = page_token
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
+        if as_of:
+            body["asOf"] = as_of
         return _page(self._t.request("query", "POST", self._path("search"), body), self._obj)
 
     def all(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
-            page_size: Optional[int] = None) -> Iterator[OntologyObject[P]]:
+            page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Iterator[OntologyObject[P]]:
         """Iterates over every matching object implementing this interface, following scatter page tokens."""
         token: Optional[str] = None
         while True:
-            page = self.search(where, order_by, page_size, token)
+            page = self.search(where, order_by, page_size, token, as_of=as_of)
             yield from page.data
             token = page.next_page_token
             if not token:
@@ -1164,20 +1313,23 @@ class InterfaceSet(Generic[P, F]):
     def aggregate(self, where: Optional[Where[F]] = None, metrics: Sequence[Metric[F]] = (),
                   group_by: Sequence[F] = (), limit: Optional[int] = None,
                   ontology_version: Optional[int] = None,
-                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
+                  group_by_buckets: Sequence[Union[GroupBucket[F], JSONObject]] = (), *,
+                  as_of: Optional[str] = None) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
         if group_by:
             body["groupBy"] = list(group_by)
         if group_by_buckets:
-            body["groupByBuckets"] = list(group_by_buckets)
+            body["groupByBuckets"] = [_bucket_json(b) for b in group_by_buckets]
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:
             body["limit"] = limit
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
+        if as_of:
+            body["asOf"] = as_of
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
             groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
@@ -1242,32 +1394,39 @@ class InterfaceSet(Generic[P, F]):
     def not_(self, cond: Where[F]) -> Where[F]:
         return Where({"not": cond.to_json()})
 
-    def asc(self, field: F) -> OrderBy[F]:
+    def asc(self, field: OF) -> OrderBy[OF]:
         return OrderBy(field, "asc")
 
-    def desc(self, field: F) -> OrderBy[F]:
+    def desc(self, field: OF) -> OrderBy[OF]:
         return OrderBy(field, "desc")
 
-    def count(self, name: Optional[str] = None) -> Metric[F]:
+    def count(self, name: Optional[str] = None) -> Metric[OF]:
         return Metric("count", None, name)
 
-    def sum(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def sum(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("sum", field, name)
 
-    def avg(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def avg(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("avg", field, name)
 
-    def min(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def min(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("min", field, name)
 
-    def count_distinct(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def count_distinct(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("countDistinct", field, name)
 
-    def percentile(self, field: F, p: float, name: Optional[str] = None) -> Metric[F]:
+    def percentile(self, field: OF, p: float, name: Optional[str] = None) -> Metric[OF]:
         return Metric("percentile", field, name, p)
 
-    def max(self, field: F, name: Optional[str] = None) -> Metric[F]:
+    def max(self, field: OF, name: Optional[str] = None) -> Metric[OF]:
         return Metric("max", field, name)
+
+    def date_histogram(self, field: OF, interval: str = "day", *, name: Optional[str] = None,
+                       time_zone: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "dateHistogram", name=name, interval=interval, time_zone=time_zone)
+
+    def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "range", name=name, ranges=ranges)
 
 
 def _object_set_handle(d: Mapping[str, Any]) -> ObjectSetHandle:
@@ -1317,12 +1476,13 @@ class ObjectSetExpr:
         return _object_set_handle(self._t.request("query", "POST", "/objectSets", {"objectSet": self._ast}))
 
     def search(self, order_by: Sequence[OrderBy[Any]] = (), page_size: Optional[int] = None,
-               page_token: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
-        return ObjectSetsAPI(self._t).search(self._ast, order_by=order_by, page_size=page_size, page_token=page_token)
+               page_token: Optional[str] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
+        return ObjectSetsAPI(self._t).search(self._ast, order_by=order_by, page_size=page_size, page_token=page_token, as_of=as_of)
 
     def aggregate(self, group_by: Sequence[str] = (), metrics: Sequence[Metric[Any]] = (),
-                  limit: Optional[int] = None, group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
-        return ObjectSetsAPI(self._t).aggregate(self._ast, group_by=group_by, metrics=metrics, limit=limit, group_by_buckets=group_by_buckets)
+                  limit: Optional[int] = None, group_by_buckets: Sequence[Union[GroupBucket[Any], JSONObject]] = (), *,
+                  as_of: Optional[str] = None) -> AggregateResult:
+        return ObjectSetsAPI(self._t).aggregate(self._ast, group_by=group_by, metrics=metrics, limit=limit, group_by_buckets=group_by_buckets, as_of=as_of)
 
     def subscribe(self, *, last_event_id: Optional[int] = None,
                   ontology_version: Optional[int] = None) -> Iterator[WatchEvent]:
@@ -1369,7 +1529,8 @@ class ObjectSetsAPI:
         return ObjectSetExpr(self._t, {"ref": {"objectSetId": object_set_id}})
 
     def search(self, object_set: Union[ObjectSetExpr, JSONObject], order_by: Sequence[OrderBy[Any]] = (),
-               page_size: Optional[int] = None, page_token: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
+               page_size: Optional[int] = None, page_token: Optional[str] = None, *,
+               as_of: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
         body: JSONObject = {"objectSet": _unwrap_object_set(object_set)}
         if order_by:
             body["orderBy"] = [o.to_json() for o in order_by]
@@ -1377,21 +1538,26 @@ class ObjectSetsAPI:
             body["pageSize"] = page_size
         if page_token:
             body["pageToken"] = page_token
+        if as_of:
+            body["asOf"] = as_of
         d = self._t.request("query", "POST", "/objectSets/search", body)
         return _page(d, lambda x: _object(x, _dict))
 
     def aggregate(self, object_set: Union[ObjectSetExpr, JSONObject], group_by: Sequence[str] = (),
                   metrics: Sequence[Metric[Any]] = (), limit: Optional[int] = None,
-                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
+                  group_by_buckets: Sequence[Union[GroupBucket[Any], JSONObject]] = (), *,
+                  as_of: Optional[str] = None) -> AggregateResult:
         body: JSONObject = {"objectSet": _unwrap_object_set(object_set)}
         if group_by:
             body["groupBy"] = list(group_by)
         if group_by_buckets:
-            body["groupByBuckets"] = list(group_by_buckets)
+            body["groupByBuckets"] = [_bucket_json(b) for b in group_by_buckets]
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:
             body["limit"] = limit
+        if as_of:
+            body["asOf"] = as_of
         d = self._t.request("query", "POST", "/objectSets/aggregate", body)
         return AggregateResult(
             groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
@@ -1447,8 +1613,11 @@ class Action:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return _action_result(self._t.request("action", "POST", self._path(op), body, headers))
 
-    def _batch(self, items: Sequence[JSONObject]) -> List[BatchItem]:
-        d = self._t.request("action", "POST", self._path("applyBatch"), {"requests": [{"parameters": p} for p in items]})
+    def _batch(self, items: Sequence[JSONObject], atomic: bool = False) -> List[BatchItem]:
+        body: JSONObject = {"requests": [{"parameters": p} for p in items]}
+        if atomic:
+            body["atomic"] = True
+        d = self._t.request("action", "POST", self._path("applyBatch"), body)
         out: List[BatchItem] = []
         for x in (_dict(y) for y in _list(d.get("results"))):
             err = x.get("error")
@@ -1458,6 +1627,186 @@ class Action:
                 error=_error(0, err, "") if err is not None else None,
             ))
         return out
+
+    def undo(self, action_rid: str, *, reason: Optional[str] = None, force: bool = False,
+             skip_writeback: bool = False) -> UndoActionResult:
+        """Reverts a previously committed action run by RID."""
+        return ActionRunsAPI(self._t).undo(action_rid, reason=reason, force=force, skip_writeback=skip_writeback)
+
+
+class ActionRunsAPI:
+    """Client operations for committed action runs (/actionRuns)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def undo(self, action_rid: str, *, reason: Optional[str] = None, force: bool = False,
+             skip_writeback: bool = False) -> UndoActionResult:
+        body: JSONObject = {}
+        if reason:
+            body["reason"] = reason
+        if force:
+            body["force"] = True
+        if skip_writeback:
+            body["skipWriteback"] = True
+        d = self._t.request("action", "POST", "/actionRuns/" + _q(action_rid) + "/undo", body)
+        return UndoActionResult(
+            undo_action_rid=str(d.get("undoActionRid", "")),
+            reverted_action_rid=str(d.get("revertedActionRid", action_rid)),
+            status=str(d.get("status", "")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            edits=_edit_summary(_dict(d.get("edits"))),
+            consistency_token=_str(d.get("consistencyToken")),
+            compensated_writebacks=tuple(str(w) for w in _list(d.get("compensatedWritebacks"))),
+            notices=tuple(str(n) for n in _list(d.get("notices"))),
+        )
+
+
+def _saved_object_set(d: Mapping[str, Any]) -> SavedObjectSet:
+    os_raw = d.get("objectSet")
+    return SavedObjectSet(
+        object_set_id=str(d.get("objectSetId", "")),
+        ontology=str(d.get("ontology", "")),
+        name=str(d.get("name", "")),
+        kind=str(d.get("kind", "")),
+        visibility=str(d.get("visibility", "")),
+        created_by=str(d.get("createdBy", "")),
+        created_at=str(d.get("createdAt", "")),
+        updated_at=str(d.get("updatedAt", "")),
+        org_id=_str(d.get("orgId")),
+        description=_str(d.get("description")),
+        tags=tuple(str(t) for t in _list(d.get("tags"))),
+        project_id=_str(d.get("projectId")),
+        object_set=_dict(os_raw) if isinstance(os_raw, dict) else None,
+        static_target_type=_str(d.get("staticTargetType")),
+        static_pks=tuple(str(p) for p in _list(d.get("staticPks"))),
+        static_count=_int(d.get("staticCount")),
+        result_kind=_str(d.get("resultKind")),
+        result_type=_str(d.get("resultType")),
+        updated_by=_str(d.get("updatedBy")),
+        my_role=_str(d.get("myRole")),
+    )
+
+
+class SavedObjectSetsAPI:
+    """Client operations for permanent shareable SavedObjectSets (/savedObjectSets)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def list(self, *, q: Optional[str] = None, kind: Optional[str] = None,
+             visibility: Optional[str] = None, project_id: Optional[str] = None) -> List[SavedObjectSet]:
+        params: Dict[str, str] = {}
+        if q:
+            params["q"] = q
+        if kind:
+            params["kind"] = kind
+        if visibility:
+            params["visibility"] = visibility
+        if project_id:
+            params["projectId"] = project_id
+        qs = "?" + urllib.parse.urlencode(params) if params else ""
+        d = self._t.request("query", "GET", "/savedObjectSets" + qs)
+        return [_saved_object_set(_dict(x)) for x in _list(d.get("data"))]
+
+    def get(self, object_set_id: str) -> SavedObjectSet:
+        return _saved_object_set(self._t.request("query", "GET", "/savedObjectSets/" + _q(object_set_id)))
+
+    def search(self, object_set_id: str, *, order_by: Sequence[OrderBy[Any]] = (),
+               page_size: Optional[int] = None, page_token: Optional[str] = None,
+               ontology_version: Optional[int] = None, as_of: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
+        body: JSONObject = {}
+        if order_by:
+            body["orderBy"] = [o.to_json() for o in order_by]
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        if as_of:
+            body["asOf"] = as_of
+        d = self._t.request("query", "POST", "/savedObjectSets/" + _q(object_set_id) + "/search", body)
+        return _page(d, lambda x: _object(x, _dict))
+
+    def aggregate(self, object_set_id: str, *, group_by: Sequence[str] = (),
+                  group_by_buckets: Sequence[Union[GroupBucket[Any], JSONObject]] = (),
+                  metrics: Sequence[Metric[Any]] = (), limit: Optional[int] = None,
+                  ontology_version: Optional[int] = None, as_of: Optional[str] = None) -> AggregateResult:
+        body: JSONObject = {}
+        if group_by:
+            body["groupBy"] = list(group_by)
+        if group_by_buckets:
+            body["groupByBuckets"] = [_bucket_json(b) for b in group_by_buckets]
+        if metrics:
+            body["metrics"] = [m.to_json() for m in metrics]
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        if as_of:
+            body["asOf"] = as_of
+        d = self._t.request("query", "POST", "/savedObjectSets/" + _q(object_set_id) + "/aggregate", body)
+        return AggregateResult(
+            groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
+                    for g in (_dict(x) for x in _list(d.get("groups")))],
+            truncated=bool(d.get("truncated", False)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            visibility=_str(d.get("visibility")),
+        )
+
+
+class TimeSeriesAPI:
+    """Client operations for multi-step timeseries formula pipelines (/timeseries/formula)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def formula(self, series: Sequence[Union[TimeSeriesFormulaRef, JSONObject]],
+                steps: Sequence[Union[TimeSeriesFormulaStep, JSONObject]], *,
+                from_ts: Optional[str] = None, to_ts: Optional[str] = None,
+                limit: Optional[int] = None, ontology_version: Optional[int] = None) -> TimeSeriesFormulaResult:
+        body: JSONObject = {
+            "series": [s.to_json() if isinstance(s, TimeSeriesFormulaRef) else dict(s) for s in series],
+            "steps": [st.to_json() if isinstance(st, TimeSeriesFormulaStep) else dict(st) for st in steps],
+        }
+        if from_ts:
+            body["from"] = from_ts
+        if to_ts:
+            body["to"] = to_ts
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/timeseries/formula", body)
+        out_series: List[TimeSeriesFormulaSeries] = []
+        for s in (_dict(x) for x in _list(d.get("series"))):
+            pts: List[TimeSeriesFormulaPoint] = []
+            for p in (_dict(y) for y in _list(s.get("points"))):
+                mean_raw = p.get("mean")
+                ub_raw = p.get("upperBand")
+                lb_raw = p.get("lowerBand")
+                zs_raw = p.get("zscore")
+                pts.append(TimeSeriesFormulaPoint(
+                    ts=str(p.get("ts", "")),
+                    value=_float(p.get("value")),
+                    mean=_float(mean_raw) if isinstance(mean_raw, (int, float)) and not isinstance(mean_raw, bool) else None,
+                    upper_band=_float(ub_raw) if isinstance(ub_raw, (int, float)) and not isinstance(ub_raw, bool) else None,
+                    lower_band=_float(lb_raw) if isinstance(lb_raw, (int, float)) and not isinstance(lb_raw, bool) else None,
+                    zscore=_float(zs_raw) if isinstance(zs_raw, (int, float)) and not isinstance(zs_raw, bool) else None,
+                    anomaly=bool(p.get("anomaly", False)),
+                ))
+            out_series.append(TimeSeriesFormulaSeries(
+                alias=str(s.get("alias", "")),
+                points=pts,
+                op=_str(s.get("op")),
+                unit=_str(s.get("unit")),
+                anomaly_count=_int(s.get("anomalyCount")),
+            ))
+        return TimeSeriesFormulaResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            series=out_series,
+        )
 
 
 def _drop_none(d: JSONObject) -> JSONObject:
@@ -1707,82 +2056,6 @@ class ApprovalsAPI:
         return ApprovalDecisionResult(
             request=_approval_request(_dict(d.get("request"))),
             apply_result=_action_result(_dict(ar)) if isinstance(ar, dict) else None,
-        )
-
-
-class MediaAPI:
-    """Client operations for governed Media Sets & pgvector RAG search (/media-sets)."""
-
-    def __init__(self, t: Transport) -> None:
-        self._t = t
-
-    def list_sets(self) -> List[MediaSet]:
-        d = self._t.request("query", "GET", "/media-sets")
-        out: List[MediaSet] = []
-        for x in (_dict(y) for y in _list(d.get("mediaSets"))):
-            out.append(MediaSet(
-                id=str(x.get("id", "")),
-                org_id=str(x.get("orgId", "")),
-                ontology=str(x.get("ontology", "")),
-                api_name=str(x.get("apiName", "")),
-                display_name=str(x.get("displayName", "")),
-                embedding_dim=_int(x.get("embeddingDim")),
-                document_count=_int(x.get("documentCount")),
-                chunk_count=_int(x.get("chunkCount")),
-                created_at=str(x.get("createdAt", "")),
-                updated_at=str(x.get("updatedAt", "")),
-                description=_str(x.get("description")),
-                markings=tuple(str(m) for m in _list(x.get("markings"))),
-                created_by=_str(x.get("createdBy")),
-            ))
-        return out
-
-    def search(self, query: str, *, media_set_id: Optional[str] = None, object_type: Optional[str] = None,
-               object_pk: Optional[str] = None, mode: Optional[str] = None,
-               embedding_mode: Optional[str] = None, top_k: Optional[int] = None) -> MediaSearchResponse:
-        body: JSONObject = {"query": query}
-        if media_set_id:
-            body["mediaSetId"] = media_set_id
-        if object_type:
-            body["objectType"] = object_type
-        if object_pk:
-            body["objectPk"] = object_pk
-        if mode:
-            body["mode"] = mode
-        if embedding_mode:
-            body["embeddingMode"] = embedding_mode
-        if top_k is not None:
-            body["topK"] = top_k
-        hdrs = {"X-Embedding-Mode": embedding_mode} if embedding_mode else None
-        d = self._t.request("query", "POST", "/media-sets/search", body, hdrs)
-        hits = [
-            MediaChunkHit(
-                chunk_id=str(h.get("chunkId", "")),
-                media_set_id=str(h.get("mediaSetId", "")),
-                media_set_name=str(h.get("mediaSetName", "")),
-                document_id=str(h.get("documentId", "")),
-                filename=str(h.get("filename", "")),
-                chunk_index=_int(h.get("chunkIndex")),
-                content=str(h.get("content", "")),
-                source_locator=str(h.get("sourceLocator", "")),
-                citation=str(h.get("citation", "")),
-                score=_float(h.get("score")),
-                page_number=_int(h.get("pageNumber")),
-                sheet_name=_str(h.get("sheetName")),
-                row_range=_str(h.get("rowRange")),
-                object_type=_str(h.get("objectType")),
-                object_pk=_str(h.get("objectPk")),
-                markings=tuple(str(m) for m in _list(h.get("markings"))),
-                vector_score=_float(h.get("vectorScore")),
-                text_score=_float(h.get("textScore")),
-            )
-            for h in (_dict(x) for x in _list(d.get("hits")))
-        ]
-        return MediaSearchResponse(
-            query=str(d.get("query", query)),
-            mode=str(d.get("mode", "")),
-            hits=hits,
-            embedding_mode=_str(d.get("embeddingMode")),
         )
 
 

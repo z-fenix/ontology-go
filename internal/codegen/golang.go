@@ -15,22 +15,33 @@ import (
 //go:embed runtime_go.txt
 var runtimeGo string
 
+//go:embed runtime_mediasets_go.txt
+var runtimeMediaSetsGo string
+
+//go:embed runtime_agents_go.txt
+var runtimeAgentsGo string
+
 var reGoPkg = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 var goRuntimeNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, w := range strings.Fields(
 		"ObjectRef GeoPoint GeoShape OntologyError OntologyObject Page SearchHit SearchResultPage Where OrderBy Metric " +
+			"FacetBucket RangeBucket FacetRequest GroupBucket " +
 			"SearchRequest TextSearchRequest SemanticSearchRequest HybridSearchRequest AggregateRequest AggregateGroup AggregateResult " +
 			"ObjectSnapshot ObjectHistoryResult TimeSeriesPoint TimeSeriesPointsOptions TimeSeriesPointsResult " +
-			"ObjectSetDef ObjectSetHandle WatchEvent WatchOptions CriterionResult LinkEdit EditSummary ActionValidation " +
-			"ActionResult ApplyOptions BatchItem ApprovalDecision ApprovalRequest ApprovalDecisionResult " +
+			"TimeSeriesFormulaRef TimeSeriesFormulaStep TimeSeriesFormulaRequest TimeSeriesFormulaPoint TimeSeriesFormulaSeries TimeSeriesFormulaResult TimeSeriesClient " +
+			"ObjectSetDef ObjectSetHandle SavedObjectSet SavedObjectSetListOptions SavedObjectSetsClient WatchEvent WatchOptions " +
+			"CriterionResult LinkEdit EditSummary ActionValidation ActionResult ApplyOptions BatchOptions BatchItem " +
+			"UndoActionOptions UndoActionResult ActionRunsClient " +
+			"ApprovalDecision ApprovalRequest ApprovalDecisionResult " +
 			"Scenario ScenarioActionEntry ScenarioDetail ScenarioCompareMetricSpec ScenarioMetricValue " +
 			"ScenarioCompareColumn ScenarioObjectCell ScenarioObjectDiffRow CompareScenariosResult " +
-			"Attachment AttachmentDownload MediaSet MediaSearchRequest MediaChunkHit MediaSearchResponse " +
+			"Attachment AttachmentDownload MediaSet MediaDocument MediaUploadRequest MediaSearchRequest MediaChunkHit MediaSearchResponse MediaSetsClient MediaClient " +
+			"AgentContentBlock AgentSession AgentMessage AgentFeedback AgentSessionCreateOptions AgentSendOptions AgentSendResult AgentSessionDetail AgentFeedbackInput TypedAgentClient AgentsClient " +
 			"FunctionOptions FunctionResult ContextRequest ContextCitation ContextResult ClientOptions Transport " +
 			"ObjectSet InterfaceSet ObjectSetExpr ObjectSetClient Action QueryFunction ScenarioClient ApprovalClient " +
-			"AttachmentClient MediaClient ObjectsClient InterfacesClient FunctionsClient ActionsClient Client",
+			"AttachmentClient ObjectsClient InterfacesClient FunctionsClient ActionsClient Client",
 	) {
 		m[w] = true
 	}
@@ -207,6 +218,8 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		return nil, err
 	}
 	ont = sub
+	withMedia := mediaSetsEnabled(opts)
+	agents := sortedKeys(ont.AgentTypes)
 	pkg := opts.GoPackage
 	if pkg == "" {
 		pkg = GoPackageName(ont)
@@ -222,11 +235,11 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "// %s\n", strings.ReplaceAll(opts.Header, "\n", " "))
 	}
 	fmt.Fprintf(&b, "package %s\n\n", pkg)
-	b.WriteString(`import (
-	"bufio"
-	"bytes"
-	"context"
-	"encoding/json"
+	b.WriteString("import (\n\t\"bufio\"\n\t\"bytes\"\n\t\"context\"\n")
+	if withMedia {
+		b.WriteString("\t\"encoding/base64\"\n")
+	}
+	b.WriteString(`	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -241,6 +254,14 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	fmt.Fprintf(&b, "const (\n\tOntology = %s\n\tOntologyVersion int64 = %d\n\tOntologyChecksum = %s\n)\n\n",
 		quote(ont.APIName), ont.Version, quote(ont.Checksum))
 	b.WriteString(runtimeGo)
+	if withMedia {
+		b.WriteString("\n")
+		b.WriteString(runtimeMediaSetsGo)
+	}
+	if len(agents) > 0 {
+		b.WriteString("\n")
+		b.WriteString(runtimeAgentsGo)
+	}
 
 	b.WriteString("\n// ---------------------------------------------------------------------------\n")
 	b.WriteString("// Ontology types\n")
@@ -299,6 +320,23 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		b.WriteString("}\n")
 		fmt.Fprintf(&b, "\ntype %sObject = OntologyObject[%sProperties]\n", tn, tn)
+		if linked := linkedFieldsOf(ont, name); len(linked) > 0 {
+			fmt.Fprintf(&b, "\n// %sLinkedFields lists validated 1-hop single-valued FK fields for %s orderBy and groupBy.\n", tn, name)
+			fmt.Fprintf(&b, "var %sLinkedFields = struct {\n", tn)
+			ltaken := map[string]bool{}
+			type lfPair struct{ field, path string }
+			var pairs []lfPair
+			for _, lf := range linked {
+				fname := goFieldName(goExportedIdent(lf.NavName)+goExportedIdent(lf.PropName), ltaken)
+				pairs = append(pairs, lfPair{field: fname, path: lf.Path})
+				fmt.Fprintf(&b, "\t%s string\n", fname)
+			}
+			b.WriteString("}{\n")
+			for _, pr := range pairs {
+				fmt.Fprintf(&b, "\t%s: %s,\n", pr.field, quote(pr.path))
+			}
+			b.WriteString("}\n")
+		}
 	}
 
 	// ObjectSets with typed link traversal helpers.
@@ -323,7 +361,10 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			target := typeOf[n.Target]
 			mname := goFieldName("Links"+goExportedIdent(nav), taken)
 			fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mname, target)
-			b.WriteString("\tq := \"\"\n\tif pageSize > 0 {\n\t\tq = \"?pageSize=\" + strconv.Itoa(pageSize)\n\t}\n")
+			fmt.Fprintf(&b, "\treturn s.%sAt(ctx, pk, pageSize, \"\")\n}\n", mname)
+			mnameAt := goFieldName(mname+"At", taken)
+			fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mnameAt, target)
+			b.WriteString("\tv := url.Values{}\n\tif pageSize > 0 {\n\t\tv.Set(\"pageSize\", strconv.Itoa(pageSize))\n\t}\n\tif asOf != \"\" {\n\t\tv.Set(\"asOf\", asOf)\n\t}\n\tq := \"\"\n\tif enc := v.Encode(); enc != \"\" {\n\t\tq = \"?\" + enc\n\t}\n")
 			fmt.Fprintf(&b, "\tvar out Page[OntologyObject[%sProperties]]\n", target)
 			fmt.Fprintf(&b, "\tif err := s.t.doJSON(ctx, \"query\", http.MethodGet, s.path(pk, \"links\", %s)+q, nil, nil, &out); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &out, nil\n}\n", quote(nav))
 		}
@@ -487,24 +528,48 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		actField[name] = f
 		fmt.Fprintf(&b, "\t%s *Action[%sParams]\n", f, actTypeOf[name])
 	}
-	b.WriteString(`}
-
+	b.WriteString("}\n")
+	agentField := map[string]string{}
+	if len(agents) > 0 {
+		b.WriteString("\ntype AgentsClient struct {\n")
+		taken = map[string]bool{}
+		for _, agName := range agents {
+			f := goFieldName(agName, taken)
+			agentField[agName] = f
+			fmt.Fprintf(&b, "\t%s *TypedAgentClient\n", f)
+		}
+		b.WriteString("}\n")
+	}
+	b.WriteString(`
 // Client is the strongly-typed Go OSDK client for this ontology.
 type Client struct {
-	t           *Transport
-	Objects     ObjectsClient
-	Interfaces  InterfacesClient
-	ObjectSets  *ObjectSetClient
-	Scenarios   *ScenarioClient
-	Approvals   *ApprovalClient
-	Attachments *AttachmentClient
-	Media       *MediaClient
-	Functions   FunctionsClient
-	Actions     ActionsClient
+	t               *Transport
+	Objects         ObjectsClient
+	Interfaces      InterfacesClient
+	ObjectSets      *ObjectSetClient
+	SavedObjectSets *SavedObjectSetsClient
+	TimeSeries      *TimeSeriesClient
+	Scenarios       *ScenarioClient
+	Approvals       *ApprovalClient
+	Attachments     *AttachmentClient
+	ActionRuns      *ActionRunsClient
+`)
+	if withMedia {
+		b.WriteString("\tMediaSets       *MediaSetsClient\n\tMedia           *MediaSetsClient\n")
+	}
+	if len(agents) > 0 {
+		b.WriteString("\tAgents          AgentsClient\n")
+	}
+	b.WriteString(`	Functions       FunctionsClient
+	Actions         ActionsClient
 }
 
 func buildClient(t *Transport) *Client {
-	return &Client{
+`)
+	if withMedia {
+		b.WriteString("\tmediaSets := &MediaSetsClient{t: t}\n")
+	}
+	b.WriteString(`	return &Client{
 		t: t,
 		Objects: ObjectsClient{
 `)
@@ -517,7 +582,18 @@ func buildClient(t *Transport) *Client {
 		fmt.Fprintf(&b, "\t\t\t%s: &InterfaceSet[%sProperties]{t: t, APIName: %s},\n",
 			ifaceField[iname], ifaceTypeOf[iname], quote(iname))
 	}
-	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tMedia: &MediaClient{t: t},\n\t\tFunctions: FunctionsClient{\n")
+	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tSavedObjectSets: &SavedObjectSetsClient{t: t},\n\t\tTimeSeries: &TimeSeriesClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tActionRuns: &ActionRunsClient{t: t},\n")
+	if withMedia {
+		b.WriteString("\t\tMediaSets: mediaSets,\n\t\tMedia: mediaSets,\n")
+	}
+	if len(agents) > 0 {
+		b.WriteString("\t\tAgents: AgentsClient{\n")
+		for _, agName := range agents {
+			fmt.Fprintf(&b, "\t\t\t%s: &TypedAgentClient{t: t, APIName: %s},\n", agentField[agName], quote(agName))
+		}
+		b.WriteString("\t\t},\n")
+	}
+	b.WriteString("\t\tFunctions: FunctionsClient{\n")
 	for _, fname := range functions {
 		fn := fnTypeOf[fname]
 		fmt.Fprintf(&b, "\t\t\t%s: &QueryFunction[%sParams, %sOutput]{t: t, APIName: %s},\n",
@@ -530,6 +606,11 @@ func buildClient(t *Transport) *Client {
 	}
 	b.WriteString(`		},
 	}
+}
+
+// UndoAction reverts a previously committed action run by RID with optimistic concurrency checks.
+func (c *Client) UndoAction(ctx context.Context, actionRID string, opts ...UndoActionOptions) (*UndoActionResult, error) {
+	return c.ActionRuns.Undo(ctx, actionRID, opts...)
 }
 
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.

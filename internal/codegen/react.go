@@ -17,10 +17,14 @@ func React(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		return nil, err
 	}
 	ont = sub
+	withMedia := mediaSetsEnabled(opts)
+	agents := sortedKeys(ont.AgentTypes)
 
 	var b bytes.Buffer
 	if opts.ClientImportPath == "" {
-		clientSrc, err := TypeScript(ont, opts)
+		clientOpts := opts
+		clientOpts.Subset = nil
+		clientSrc, err := TypeScript(ont, clientOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -36,7 +40,7 @@ func React(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fmt.Fprintf(&b, "// %s\n", strings.ReplaceAll(opts.Header, "\n", " "))
 		}
 		b.WriteString("/* eslint-disable */\n\n")
-		writeReactClientImports(&b, ont, opts.ClientImportPath)
+		writeReactClientImports(&b, ont, opts.ClientImportPath, withMedia)
 	}
 
 	b.WriteString(`import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -86,6 +90,8 @@ export interface OntologyWatchState<T extends string, P> {
 
 export interface OntologyActionState<A> {
   apply: (params: A, opts?: ApplyOptions) => Promise<ActionResult>;
+  applyBatch: (items: A[], opts?: BatchApplyOptions) => Promise<{ atomic?: boolean; results: Array<{ index: number; result?: ActionResult; error?: { errorCode: string; message: string } }> }>;
+  undo: (actionRid: string, opts?: UndoActionOptions) => Promise<UndoActionResult>;
   validate: (params: A, opts?: ApplyOptions) => Promise<ActionResult>;
   loading: boolean;
   error: Error | null;
@@ -547,12 +553,60 @@ function useTypedAction<A>(
     [client],
   );
 
+  const applyBatch = useCallback(
+    async (items: A[], batchOpts?: BatchApplyOptions) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await actionOfRef.current(client).applyBatch(items, batchOpts);
+        const touched = new Set<string>(staticKey ? staticKey.split(",") : []);
+        for (const item of res.results ?? []) {
+          for (const ref of item.result?.edits?.created ?? []) touched.add(ref.type);
+          for (const ref of item.result?.edits?.modified ?? []) touched.add(ref.type);
+          for (const ref of item.result?.edits?.deleted ?? []) touched.add(ref.type);
+        }
+        bus.invalidate(Array.from(touched));
+        return res;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client, bus, staticKey],
+  );
+
+  const undo = useCallback(
+    async (actionRid: string, undoOpts?: UndoActionOptions): Promise<UndoActionResult> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await actionOfRef.current(client).undo(actionRid, undoOpts);
+        const touched = new Set<string>(staticKey ? staticKey.split(",") : []);
+        for (const ref of res.edits?.created ?? []) touched.add(ref.type);
+        for (const ref of res.edits?.modified ?? []) touched.add(ref.type);
+        for (const ref of res.edits?.deleted ?? []) touched.add(ref.type);
+        bus.invalidate(Array.from(touched));
+        return res;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client, bus, staticKey],
+  );
+
   const reset = useCallback(() => {
     setError(null);
     setData(null);
   }, []);
 
-  return { apply, validate, loading, error, data, reset };
+  return { apply, applyBatch, undo, validate, loading, error, data, reset };
 }
 
 function useTypedFunction<A, R>(
@@ -649,10 +703,10 @@ function useTypedFunction<A, R>(
 
 		doc(&b, "", fmt.Sprintf("Searches %s objects with automatic cache invalidation on actions.", name), depLine)
 		fmt.Fprintf(&b, `export function use%sSearch(
-  req: SearchRequest<keyof %sProperties & string, %sWhere> = {},
+  req: SearchRequest<%sOrderField, %sWhere> = {},
   opts?: OntologyHookOptions,
 ): OntologySearchState<%s> {
-  return useTypedSearch<%s, SearchRequest<keyof %sProperties & string, %sWhere>>(
+  return useTypedSearch<%s, SearchRequest<%sOrderField, %sWhere>>(
     [%s],
     (c, r) => c.objects.%s.search(r),
     req,
@@ -662,12 +716,12 @@ function useTypedFunction<A, R>(
 
 `, tn, tn, tn, tn, tn, tn, tn, quote(name), key(name))
 
-		doc(&b, "", fmt.Sprintf("Runs server-side aggregations over %s objects.", name), depLine)
+		doc(&b, "", fmt.Sprintf("Runs server-side aggregations over %s objects (including 1-hop linked groupBy and buckets).", name), depLine)
 		fmt.Fprintf(&b, `export function use%sAggregate(
-  req: AggregateRequest<keyof %sProperties & string, %sWhere> = {},
+  req: AggregateRequest<%sOrderField, %sWhere> = {},
   opts?: OntologyHookOptions,
 ): OntologyQueryState<AggregateResult> {
-  return useTypedAggregate<AggregateRequest<keyof %sProperties & string, %sWhere>>(
+  return useTypedAggregate<AggregateRequest<%sOrderField, %sWhere>>(
     [%s],
     (c, r) => c.objects.%s.aggregate(r),
     req,
@@ -758,28 +812,206 @@ function useTypedFunction<A, R>(
 `, an, an, an, strings.Join(quotedTouched, ", "), key(aname))
 	}
 
+	// SavedObjectSet & TimeSeries Formula hooks.
+	b.WriteString(`/** Searches live objects in a permanent SavedObjectSet under the caller's permissions. */
+export function useSavedObjectSetSearch<T extends string = string, P = Record<string, unknown>>(
+  objectSetId: string | null | undefined,
+  req: SavedObjectSetSearchRequest = {},
+  opts?: OntologyHookOptions,
+): OntologySearchState<OntologyObject<T, P>> {
+  return useTypedSearch<OntologyObject<T, P>, SavedObjectSetSearchRequest>(
+    [],
+    (c, r) => c.savedObjectSets.search<T, P>(objectSetId ?? "", r),
+    req,
+    { ...opts, enabled: (opts?.enabled ?? true) && Boolean(objectSetId) },
+  );
+}
+
+/** Runs aggregations over a permanent SavedObjectSet. */
+export function useSavedObjectSetAggregate(
+  objectSetId: string | null | undefined,
+  req: SavedObjectSetAggregateRequest = {},
+  opts?: OntologyHookOptions,
+): OntologyQueryState<AggregateResult> {
+  return useTypedAggregate<SavedObjectSetAggregateRequest>(
+    [],
+    (c, r) => c.savedObjectSets.aggregate(objectSetId ?? "", r),
+    req,
+    { ...opts, enabled: (opts?.enabled ?? true) && Boolean(objectSetId) },
+  );
+}
+
+/** Evaluates a deterministic multi-step timeseries formula pipeline. */
+export function useTimeSeriesFormula(
+  req: TimeSeriesFormulaRequest | null | undefined,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<TimeSeriesFormulaResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req);
+  const reqKey = stableKey(req);
+  const [data, setData] = useState<TimeSeriesFormulaResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.timeseries.formula(reqRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.timeseries
+      .formula(reqRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
+`)
+
+	if withMedia {
+		b.WriteString(`/** Executes permission-filtered hybrid/semantic/keyword RAG search over governed Media Sets. */
+export function useMediaSetsSearch(
+  req: MediaSearchRequest | null | undefined,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<MediaSearchResponse> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req?.query);
+  const reqKey = stableKey(req);
+  const [data, setData] = useState<MediaSearchResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.mediaSets.search(reqRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.mediaSets
+      .search(reqRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
+`)
+	}
+
+	for _, agName := range agents {
+		hookName := typeName(strings.ToUpper(agName[:1]) + agName[1:])
+		ag := ont.AgentTypes[agName]
+		agDisp := agName
+		if ag != nil && ag.DisplayName != "" {
+			agDisp = ag.DisplayName
+		}
+		doc(&b, "", fmt.Sprintf("Returns the strongly-typed %s (%s) AI Agent client bound to the active OntologyClient.", agName, agDisp))
+		fmt.Fprintf(&b, `export function use%sAgent(opts?: { scenarioId?: string; branch?: string }): TypedAgentClient {
+  const client = useOntologyClient(opts?.scenarioId, opts?.branch);
+  return client.agents.%s;
+}
+
+`, hookName, key(agName))
+	}
+
 	return b.Bytes(), nil
 }
 
-func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, importPath string) {
+func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, importPath string, withMedia bool) {
 	typeImports := []string{
 		"Action",
 		"ActionResult",
 		"AggregateRequest",
 		"AggregateResult",
 		"ApplyOptions",
+		"BatchApplyOptions",
 		"OntologyClient",
 		"OntologyObject",
 		"PK",
 		"Page",
 		"QueryFunction",
+		"SavedObjectSetAggregateRequest",
+		"SavedObjectSetSearchRequest",
 		"SearchRequest",
+		"TimeSeriesFormulaRequest",
+		"TimeSeriesFormulaResult",
+		"UndoActionOptions",
+		"UndoActionResult",
 		"WatchEvent",
 		"Where",
 	}
+	if withMedia {
+		typeImports = append(typeImports, "MediaSearchRequest", "MediaSearchResponse")
+	}
+	if len(ont.AgentTypes) > 0 {
+		typeImports = append(typeImports, "TypedAgentClient")
+	}
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		tn := typeName(name)
-		typeImports = append(typeImports, tn, tn+"Properties", tn+"Where")
+		typeImports = append(typeImports, tn, tn+"OrderField", tn+"Properties", tn+"Where")
 	}
 	for _, iname := range sortedKeys(ont.InterfaceTypes) {
 		itn := typeName(iname)

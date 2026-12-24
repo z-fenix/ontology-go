@@ -688,6 +688,64 @@
         }
     }
 
+    /** Half-open numeric interval [from, to) for range bucketing. */
+    public record RangeBucket(String label, Double from, Double to) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (label != null && !label.isEmpty()) {
+                m.put("label", label);
+            }
+            if (from != null) {
+                m.put("from", from);
+            }
+            if (to != null) {
+                m.put("to", to);
+            }
+            return m;
+        }
+    }
+
+    /** Structured grouping bucket (exact, dateHistogram, or range). */
+    public record GroupBucket<F extends Name>(F field, String kind, String name, String interval,
+            String timeZone, List<RangeBucket> ranges) implements Params {
+        public static <F extends Name> GroupBucket<F> dateHistogram(F field, String interval, String timeZone, String name) {
+            return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
+                    "dateHistogram", name, interval, timeZone, null);
+        }
+
+        public static <F extends Name> GroupBucket<F> range(F field, String name, List<RangeBucket> ranges) {
+            return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
+                    "range", name, null, null, ranges);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            if (kind != null && !kind.isEmpty()) {
+                m.put("kind", kind);
+            }
+            if (name != null && !name.isEmpty()) {
+                m.put("name", name);
+            }
+            if (interval != null && !interval.isEmpty()) {
+                m.put("interval", interval);
+            }
+            if (timeZone != null && !timeZone.isEmpty()) {
+                m.put("timeZone", timeZone);
+            }
+            if (ranges != null && !ranges.isEmpty()) {
+                List<Object> rs = new ArrayList<>();
+                for (RangeBucket rb : ranges) {
+                    rs.add(rb.toJson());
+                }
+                m.put("ranges", rs);
+            }
+            return m;
+        }
+    }
+
     /** An object as returned by the query service. Hidden properties are null and listed in redacted. */
     public record OntologyObject<P>(String type, String pk, String rid, long version, P properties,
             List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
@@ -878,6 +936,86 @@
             List<TimeSeriesPoint> points) {
     }
 
+    /** Input series reference for POST /timeseries/formula. */
+    public record TimeSeriesFormulaRef(String alias, String objectType, String pk, String property,
+            String interval, String agg) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("alias", java.util.Objects.requireNonNull(alias, "alias is required"));
+            m.put("objectType", java.util.Objects.requireNonNull(objectType, "objectType is required"));
+            m.put("pk", java.util.Objects.requireNonNull(pk, "pk is required"));
+            m.put("property", java.util.Objects.requireNonNull(property, "property is required"));
+            if (interval != null && !interval.isEmpty()) {
+                m.put("interval", interval);
+            }
+            if (agg != null && !agg.isEmpty()) {
+                m.put("agg", agg);
+            }
+            return m;
+        }
+    }
+
+    /** One operator step in a timeseries formula pipeline. */
+    public record TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
+            String binaryOp, Integer window, String shift, Double sigma) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("output", java.util.Objects.requireNonNull(output, "output is required"));
+            m.put("op", java.util.Objects.requireNonNull(op, "op is required"));
+            if (input != null && !input.isEmpty()) {
+                m.put("input", input);
+            }
+            if (left != null && !left.isEmpty()) {
+                m.put("left", left);
+            }
+            if (right != null && !right.isEmpty()) {
+                m.put("right", right);
+            }
+            if (binaryOp != null && !binaryOp.isEmpty()) {
+                m.put("binaryOp", binaryOp);
+            }
+            if (window != null) {
+                m.put("window", window);
+            }
+            if (shift != null && !shift.isEmpty()) {
+                m.put("shift", shift);
+            }
+            if (sigma != null) {
+                m.put("sigma", sigma);
+            }
+            return m;
+        }
+    }
+
+    /** One point returned by POST /timeseries/formula. */
+    public record TimeSeriesFormulaPoint(String ts, double value, Double mean, Double upperBand, Double lowerBand,
+            Double zscore, boolean anomaly) {
+    }
+
+    /** One named series returned by POST /timeseries/formula. */
+    public record TimeSeriesFormulaSeries(String alias, String op, String unit, int anomalyCount,
+            List<TimeSeriesFormulaPoint> points) {
+    }
+
+    /** Result of POST /timeseries/formula. */
+    public record TimeSeriesFormulaResult(long ontologyVersion, List<TimeSeriesFormulaSeries> series) {
+    }
+
+    /** Permanent shareable SavedObjectSet metadata. */
+    public record SavedObjectSet(String objectSetId, String orgId, String ontology, String name, String description,
+            List<String> tags, String projectId, String kind, Map<String, Object> objectSet, String staticTargetType,
+            List<String> staticPks, int staticCount, String resultKind, String resultType, String visibility,
+            String createdBy, String updatedBy, String createdAt, String updatedAt, String myRole) {
+    }
+
+    /** Result of POST /actionRuns/{rid}/undo. */
+    public record UndoActionResult(String undoActionRid, String revertedActionRid, String status, long ontologyVersion,
+            List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted, List<Map<String, Object>> links,
+            String consistencyToken, List<String> compensatedWritebacks, List<String> notices) {
+    }
+
     /** Live ObjectSet SSE delta event. */
     public record WatchEvent(String event, long seq, String op, String type, String pk,
             OntologyObject<Map<String, Object>> object, Map<String, Object> raw) {
@@ -941,23 +1079,6 @@
             List<ScenarioCompareColumn> scenarios, List<ScenarioObjectDiffRow> objectDiffs) {
     }
 
-    /** Governed unstructured Media Set metadata. */
-    public record MediaSet(String id, String orgId, String ontology, String apiName, String displayName,
-            String description, List<String> markings, int embeddingDim, int documentCount, int chunkCount,
-            String createdBy, String createdAt, String updatedAt) {
-    }
-
-    /** Ranked pgvector/hybrid RAG chunk hit with citation metadata. */
-    public record MediaChunkHit(String chunkId, String mediaSetId, String mediaSetName, String documentId,
-            String filename, int chunkIndex, String content, int pageNumber, String sheetName, String rowRange,
-            String sourceLocator, String citation, String objectType, String objectPk, List<String> markings,
-            double score, double vectorScore, double textScore) {
-    }
-
-    /** Result of POST /media-sets/search. */
-    public record MediaSearchResponse(String query, String mode, String embeddingMode, List<MediaChunkHit> hits) {
-    }
-
     /** Result of executing a read-only FunctionType. */
     public record FunctionResult<R>(String function, R output, long ontologyVersion) {
     }
@@ -980,6 +1101,7 @@
     public static final class ClientOptions {
         final String queryUrl;
         String actionUrl;
+        String agentUrl;
         Supplier<String> token;
         String scenarioId;
         String branch;
@@ -995,6 +1117,7 @@
         ClientOptions(ClientOptions src, String scenarioId, String branch) {
             this.queryUrl = src.queryUrl;
             this.actionUrl = src.actionUrl;
+            this.agentUrl = src.agentUrl;
             this.token = src.token;
             this.scenarioId = scenarioId;
             this.branch = branch;
@@ -1006,6 +1129,12 @@
         /** action-service base URL (default: queryUrl). */
         public ClientOptions actionUrl(String url) {
             this.actionUrl = url;
+            return this;
+        }
+
+        /** agent-service base URL (default: queryUrl). */
+        public ClientOptions agentUrl(String url) {
+            this.agentUrl = url;
             return this;
         }
 
@@ -1090,6 +1219,19 @@
             return u;
         }
 
+        String ontologyName() {
+            return ontology;
+        }
+
+        private String urlFor(String service, String path) {
+            if ("agent".equals(service)) {
+                String base = options.agentUrl != null ? options.agentUrl : options.queryUrl;
+                return trim(base) + "/api/v1/agent" + path;
+            }
+            String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
+            return trim(base) + "/api/v1/ontologies/" + enc(ontology) + path;
+        }
+
         Map<String, Object> request(String service, String method, String path, Object body, Map<String, String> extra) {
             Map<String, String> hdrs = new LinkedHashMap<>();
             if (extra != null) {
@@ -1111,7 +1253,6 @@
 
         void streamSSE(String service, String method, String path, Object body, Map<String, String> extra,
                 Consumer<WatchEvent> onEvent) {
-            String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
             Map<String, String> merged = new LinkedHashMap<>(options.headers);
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
@@ -1129,7 +1270,7 @@
                 merged.put("Content-Type", "application/json");
                 pub = HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8);
             }
-            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(trim(base) + "/api/v1/ontologies/" + enc(ontology) + path))
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(urlFor(service, path)))
                     .header("Accept", "text/event-stream");
             for (Map.Entry<String, String> h : merged.entrySet()) {
                 rb.header(h.getKey(), h.getValue());
@@ -1207,7 +1348,6 @@
         }
 
         private Map<String, Object> send(String service, String method, String path, HttpRequest.BodyPublisher pub, Map<String, String> extra) {
-            String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
             Map<String, String> merged = new LinkedHashMap<>(options.headers);
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
@@ -1218,7 +1358,7 @@
             if (extra != null) {
                 merged.putAll(extra);
             }
-            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(trim(base) + "/api/v1/ontologies/" + enc(ontology) + path))
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(urlFor(service, path)))
                     .timeout(options.timeout)
                     .header("Accept", "application/json");
             for (Map.Entry<String, String> h : merged.entrySet()) {
@@ -1452,7 +1592,7 @@
     }
 
     /** Typed access to one object type. */
-    public static class ObjectSet<P, F extends Name, L extends Name> {
+    public static class ObjectSet<P, F extends OF, L extends Name, OF extends Name> {
         protected final Transport transport;
         /** The object type's apiName. */
         public final String type;
@@ -1555,18 +1695,24 @@
         }
 
         public Page<OntologyObject<P>> search(Where<F> where) {
-            return search(where, new ArrayList<>(), null, null);
+            return search(where, new ArrayList<>(), null, null, null);
         }
 
         /** where, orderBy, pageSize and pageToken may be null. */
-        public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken) {
+        public Page<OntologyObject<P>> search(Where<F> where, List<? extends OrderBy<? extends OF>> orderBy, Integer pageSize, String pageToken) {
+            return search(where, orderBy, pageSize, pageToken, null);
+        }
+
+        /** where, orderBy, pageSize, pageToken and asOf (RFC 3339 point-in-time) may be null. */
+        public Page<OntologyObject<P>> search(Where<F> where, List<? extends OrderBy<? extends OF>> orderBy,
+                Integer pageSize, String pageToken, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
             }
             if (orderBy != null && !orderBy.isEmpty()) {
                 List<Object> keys = new ArrayList<>();
-                for (OrderBy<F> o : orderBy) {
+                for (OrderBy<? extends OF> o : orderBy) {
                     keys.add(o.toJson());
                 }
                 body.put("orderBy", keys);
@@ -1577,19 +1723,22 @@
             if (pageToken != null && !pageToken.isEmpty()) {
                 body.put("pageToken", pageToken);
             }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
+            }
             return Conv.page(transport.request("query", "POST", path("search"), body, null), this::toObject);
         }
 
         /** Every matching object, fetching pages lazily. */
         public Iterable<OntologyObject<P>> all(Where<F> where) {
             return () -> new Iterator<OntologyObject<P>>() {
-                private Page<OntologyObject<P>> page = search(where, null, null, null);
+                private Page<OntologyObject<P>> page = search(where, null, null, null, null);
                 private int next;
 
                 @Override
                 public boolean hasNext() {
                     while (next >= page.data().size() && page.nextPageToken() != null) {
-                        page = search(where, null, null, page.nextPageToken());
+                        page = search(where, null, null, page.nextPageToken(), null);
                         next = 0;
                     }
                     return next < page.data().size();
@@ -1606,24 +1755,44 @@
         }
 
         /** where, groupBy and metrics may be null. */
-        public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<Metric<F>> metrics) {
+        public AggregateResult aggregate(Where<F> where, List<? extends OF> groupBy, List<? extends Metric<? extends OF>> metrics) {
+            return aggregate(where, groupBy, null, metrics, null, null);
+        }
+
+        /** Full aggregation supporting 1-hop linked groupBy, dateHistogram/range groupByBuckets, higher-order metrics, limit and asOf. */
+        public AggregateResult aggregate(Where<F> where, List<? extends OF> groupBy,
+                List<? extends GroupBucket<? extends OF>> groupByBuckets, List<? extends Metric<? extends OF>> metrics,
+                Integer limit, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
             }
             if (groupBy != null && !groupBy.isEmpty()) {
                 List<Object> names = new ArrayList<>();
-                for (F f : groupBy) {
+                for (OF f : groupBy) {
                     names.add(f.apiName());
                 }
                 body.put("groupBy", names);
             }
+            if (groupByBuckets != null && !groupByBuckets.isEmpty()) {
+                List<Object> bs = new ArrayList<>();
+                for (GroupBucket<? extends OF> gb : groupByBuckets) {
+                    bs.add(gb.toJson());
+                }
+                body.put("groupByBuckets", bs);
+            }
             if (metrics != null && !metrics.isEmpty()) {
                 List<Object> ms = new ArrayList<>();
-                for (Metric<F> m : metrics) {
+                for (Metric<? extends OF> m : metrics) {
                     ms.add(m.toJson());
                 }
                 body.put("metrics", ms);
+            }
+            if (limit != null) {
+                body.put("limit", limit);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
             }
             Map<String, Object> d = transport.request("query", "POST", path("aggregate"), body, null);
             List<AggregateGroup> groups = new ArrayList<>();
@@ -1686,12 +1855,28 @@
 
         /** Objects linked through link (untyped; the generated linksXxx methods are typed). pageSize may be null. */
         public Page<OntologyObject<Map<String, Object>>> links(String pk, L link, Integer pageSize) {
-            return linksOf(pk, link.apiName(), Json::obj, pageSize);
+            return linksOf(pk, link.apiName(), Json::obj, pageSize, null);
+        }
+
+        /** Objects linked through link at a historical RFC 3339 asOf timestamp. pageSize and asOf may be null. */
+        public Page<OntologyObject<Map<String, Object>>> links(String pk, L link, Integer pageSize, String asOf) {
+            return linksOf(pk, link.apiName(), Json::obj, pageSize, asOf);
         }
 
         protected <T> Page<OntologyObject<T>> linksOf(String pk, String link, Function<Map<String, Object>, T> parser, Integer pageSize) {
-            String q = pageSize == null ? "" : "?pageSize=" + pageSize;
-            Map<String, Object> d = transport.request("query", "GET", path(pk, "links", link) + q, null, null);
+            return linksOf(pk, link, parser, pageSize, null);
+        }
+
+        protected <T> Page<OntologyObject<T>> linksOf(String pk, String link, Function<Map<String, Object>, T> parser,
+                Integer pageSize, String asOf) {
+            StringBuilder qs = new StringBuilder();
+            if (pageSize != null) {
+                qs.append("?pageSize=").append(pageSize);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("asOf=").append(Transport.enc(asOf));
+            }
+            Map<String, Object> d = transport.request("query", "GET", path(pk, "links", link) + qs, null, null);
             return Conv.page(d, x -> Conv.object(x, parser));
         }
 
@@ -1723,11 +1908,16 @@
         }
 
         public Page<OntologyObject<P>> search(Where<F> where) {
-            return search(where, new ArrayList<>(), null, null);
+            return search(where, new ArrayList<>(), null, null, null);
         }
 
         /** where, orderBy, pageSize and pageToken may be null. */
         public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken) {
+            return search(where, orderBy, pageSize, pageToken, null);
+        }
+
+        /** where, orderBy, pageSize, pageToken and asOf may be null. */
+        public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -1745,19 +1935,22 @@
             if (pageToken != null && !pageToken.isEmpty()) {
                 body.put("pageToken", pageToken);
             }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
+            }
             return Conv.page(transport.request("query", "POST", path("search"), body, null), this::toObject);
         }
 
         /** Every matching object implementing this interface, fetching scatter pages lazily. */
         public Iterable<OntologyObject<P>> all(Where<F> where) {
             return () -> new Iterator<OntologyObject<P>>() {
-                private Page<OntologyObject<P>> page = search(where, null, null, null);
+                private Page<OntologyObject<P>> page = search(where, null, null, null, null);
                 private int next;
 
                 @Override
                 public boolean hasNext() {
                     while (next >= page.data().size() && page.nextPageToken() != null) {
-                        page = search(where, null, null, page.nextPageToken());
+                        page = search(where, null, null, page.nextPageToken(), null);
                         next = 0;
                     }
                     return next < page.data().size();
@@ -1775,11 +1968,17 @@
 
         /** where and metrics may be null. */
         public AggregateResult aggregate(Where<F> where, List<Metric<F>> metrics) {
-            return aggregate(where, null, metrics);
+            return aggregate(where, null, null, metrics, null, null);
         }
 
         /** where, groupBy and metrics may be null. */
         public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<Metric<F>> metrics) {
+            return aggregate(where, groupBy, null, metrics, null, null);
+        }
+
+        /** Full interface aggregation supporting groupByBuckets, limit, and asOf. */
+        public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<GroupBucket<F>> groupByBuckets,
+                List<Metric<F>> metrics, Integer limit, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -1791,12 +1990,25 @@
                 }
                 body.put("groupBy", names);
             }
+            if (groupByBuckets != null && !groupByBuckets.isEmpty()) {
+                List<Object> bs = new ArrayList<>();
+                for (GroupBucket<F> gb : groupByBuckets) {
+                    bs.add(gb.toJson());
+                }
+                body.put("groupByBuckets", bs);
+            }
             if (metrics != null && !metrics.isEmpty()) {
                 List<Object> ms = new ArrayList<>();
                 for (Metric<F> m : metrics) {
                     ms.add(m.toJson());
                 }
                 body.put("metrics", ms);
+            }
+            if (limit != null) {
+                body.put("limit", limit);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
             }
             Map<String, Object> d = transport.request("query", "POST", path("aggregate"), body, null);
             List<AggregateGroup> groups = new ArrayList<>();
@@ -1842,6 +2054,11 @@
 
         public Page<OntologyObject<Map<String, Object>>> search(ObjectSetExpr objectSet, List<? extends OrderBy<?>> orderBy,
                 Integer pageSize, String pageToken) {
+            return search(objectSet, orderBy, pageSize, pageToken, null);
+        }
+
+        public Page<OntologyObject<Map<String, Object>>> search(ObjectSetExpr objectSet, List<? extends OrderBy<?>> orderBy,
+                Integer pageSize, String pageToken, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("objectSet", java.util.Objects.requireNonNull(objectSet, "objectSet is required").toJson());
             if (orderBy != null && !orderBy.isEmpty()) {
@@ -1857,14 +2074,30 @@
             if (pageToken != null && !pageToken.isEmpty()) {
                 body.put("pageToken", pageToken);
             }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
+            }
             return Conv.page(transport.request("query", "POST", "/objectSets/search", body, null), x -> Conv.object(x, Json::obj));
         }
 
         public AggregateResult aggregate(ObjectSetExpr objectSet, List<String> groupBy, List<? extends Metric<?>> metrics, Integer limit) {
+            return aggregate(objectSet, groupBy, null, metrics, limit, null);
+        }
+
+        public AggregateResult aggregate(ObjectSetExpr objectSet, List<String> groupBy,
+                List<? extends GroupBucket<?>> groupByBuckets, List<? extends Metric<?>> metrics,
+                Integer limit, String asOf) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("objectSet", java.util.Objects.requireNonNull(objectSet, "objectSet is required").toJson());
             if (groupBy != null && !groupBy.isEmpty()) {
                 body.put("groupBy", new ArrayList<Object>(groupBy));
+            }
+            if (groupByBuckets != null && !groupByBuckets.isEmpty()) {
+                List<Object> bs = new ArrayList<>();
+                for (GroupBucket<?> gb : groupByBuckets) {
+                    bs.add(gb.toJson());
+                }
+                body.put("groupByBuckets", bs);
             }
             if (metrics != null && !metrics.isEmpty()) {
                 List<Object> ms = new ArrayList<>();
@@ -1875,6 +2108,9 @@
             }
             if (limit != null) {
                 body.put("limit", limit);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
             }
             Map<String, Object> d = transport.request("query", "POST", "/objectSets/aggregate", body, null);
             List<AggregateGroup> groups = new ArrayList<>();
@@ -1955,6 +2191,11 @@
 
         /** Runs the action for each parameter set; each item commits or fails independently. */
         public List<BatchItem> applyBatch(List<A> items) {
+            return applyBatch(items, false);
+        }
+
+        /** Runs the action for each parameter set; when atomic is true, all items commit or roll back in one transaction. */
+        public List<BatchItem> applyBatch(List<A> items, boolean atomic) {
             List<Object> requests = new ArrayList<>();
             for (A p : items) {
                 Map<String, Object> r = new LinkedHashMap<>();
@@ -1963,6 +2204,9 @@
             }
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("requests", requests);
+            if (atomic) {
+                body.put("atomic", Boolean.TRUE);
+            }
             Map<String, Object> d = transport.request("action", "POST", path("applyBatch"), body, null);
             List<BatchItem> out = new ArrayList<>();
             for (Object x : Json.list(d.get("results"))) {
@@ -1975,6 +2219,209 @@
                         error == null ? null : Conv.error(0, error, "")));
             }
             return out;
+        }
+
+        /** Reverts a previously committed action run by RID. */
+        public UndoActionResult undo(String actionRid, String reason, boolean force, boolean skipWriteback) {
+            return new ActionRunsApi(transport).undo(actionRid, reason, force, skipWriteback);
+        }
+    }
+
+    /** Client operations for committed action runs (/actionRuns). */
+    public static final class ActionRunsApi {
+        private final Transport transport;
+
+        ActionRunsApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
+        public UndoActionResult undo(String actionRid, String reason, boolean force, boolean skipWriteback) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (reason != null && !reason.isEmpty()) {
+                body.put("reason", reason);
+            }
+            if (force) {
+                body.put("force", Boolean.TRUE);
+            }
+            if (skipWriteback) {
+                body.put("skipWriteback", Boolean.TRUE);
+            }
+            Map<String, Object> d = transport.request("action", "POST",
+                    "/actionRuns/" + Transport.enc(actionRid) + "/undo", body, null);
+            Map<String, Object> e = Json.obj(d.get("edits"));
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            List<ObjectRef> created = Json.refList(e.get("created"));
+            List<ObjectRef> modified = Json.refList(e.get("modified"));
+            List<ObjectRef> deleted = Json.refList(e.get("deleted"));
+            List<Map<String, Object>> links = new ArrayList<>();
+            for (Object x : Json.list(e.get("links"))) {
+                links.add(Json.obj(x));
+            }
+            List<String> comp = Json.strList(d.get("compensatedWritebacks"));
+            List<String> notices = Json.strList(d.get("notices"));
+            return new UndoActionResult(Json.str(d.get("undoActionRid")), Json.str(d.get("revertedActionRid")),
+                    Json.str(d.get("status")), ver == null ? 0L : ver.longValue(),
+                    created == null ? new ArrayList<>() : created,
+                    modified == null ? new ArrayList<>() : modified,
+                    deleted == null ? new ArrayList<>() : deleted,
+                    links, Json.str(d.get("consistencyToken")),
+                    comp == null ? new ArrayList<>() : comp,
+                    notices == null ? new ArrayList<>() : notices);
+        }
+    }
+
+    /** Client operations for multi-step timeseries formula pipelines (/timeseries/formula). */
+    public static final class TimeSeriesApi {
+        private final Transport transport;
+
+        TimeSeriesApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public TimeSeriesFormulaResult formula(List<TimeSeriesFormulaRef> series, List<TimeSeriesFormulaStep> steps,
+                String from, String to, Integer limit) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("series", java.util.Objects.requireNonNull(series, "series is required"));
+            body.put("steps", java.util.Objects.requireNonNull(steps, "steps is required"));
+            if (from != null && !from.isEmpty()) {
+                body.put("from", from);
+            }
+            if (to != null && !to.isEmpty()) {
+                body.put("to", to);
+            }
+            if (limit != null) {
+                body.put("limit", limit);
+            }
+            Map<String, Object> d = transport.request("query", "POST", "/timeseries/formula", body, null);
+            List<TimeSeriesFormulaSeries> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("series"))) {
+                Map<String, Object> s = Json.obj(x);
+                List<TimeSeriesFormulaPoint> pts = new ArrayList<>();
+                for (Object y : Json.list(s.get("points"))) {
+                    Map<String, Object> p = Json.obj(y);
+                    Double v = Json.dbl(p.get("value"));
+                    pts.add(new TimeSeriesFormulaPoint(Json.str(p.get("ts")), v == null ? 0.0 : v.doubleValue(),
+                            Json.dbl(p.get("mean")), Json.dbl(p.get("upperBand")), Json.dbl(p.get("lowerBand")),
+                            Json.dbl(p.get("zscore")), Boolean.TRUE.equals(p.get("anomaly"))));
+                }
+                Long ac = Json.lng(s.get("anomalyCount"));
+                out.add(new TimeSeriesFormulaSeries(Json.str(s.get("alias")), Json.str(s.get("op")),
+                        Json.str(s.get("unit")), ac == null ? 0 : ac.intValue(), pts));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new TimeSeriesFormulaResult(ver == null ? 0L : ver.longValue(), out);
+        }
+    }
+
+    /** Client operations for permanent shareable SavedObjectSets (/savedObjectSets). */
+    public static final class SavedObjectSetApi {
+        private final Transport transport;
+
+        SavedObjectSetApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        private static SavedObjectSet parseSaved(Map<String, Object> d) {
+            List<String> tags = Json.strList(d.get("tags"));
+            List<String> pks = Json.strList(d.get("staticPks"));
+            Long sc = Json.lng(d.get("staticCount"));
+            return new SavedObjectSet(Json.str(d.get("objectSetId")), Json.str(d.get("orgId")),
+                    Json.str(d.get("ontology")), Json.str(d.get("name")), Json.str(d.get("description")),
+                    tags == null ? new ArrayList<>() : tags, Json.str(d.get("projectId")),
+                    Json.str(d.get("kind")), Json.anyObj(d.get("objectSet")), Json.str(d.get("staticTargetType")),
+                    pks == null ? new ArrayList<>() : pks, sc == null ? 0 : sc.intValue(),
+                    Json.str(d.get("resultKind")), Json.str(d.get("resultType")), Json.str(d.get("visibility")),
+                    Json.str(d.get("createdBy")), Json.str(d.get("updatedBy")),
+                    Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")), Json.str(d.get("myRole")));
+        }
+
+        public List<SavedObjectSet> list(String q, String kind, String visibility, String projectId) {
+            StringBuilder qs = new StringBuilder();
+            if (q != null && !q.isEmpty()) {
+                qs.append("?q=").append(Transport.enc(q));
+            }
+            if (kind != null && !kind.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("kind=").append(Transport.enc(kind));
+            }
+            if (visibility != null && !visibility.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("visibility=").append(Transport.enc(visibility));
+            }
+            if (projectId != null && !projectId.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("projectId=").append(Transport.enc(projectId));
+            }
+            Map<String, Object> d = transport.request("query", "GET", "/savedObjectSets" + qs, null, null);
+            List<SavedObjectSet> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("data"))) {
+                out.add(parseSaved(Json.obj(x)));
+            }
+            return out;
+        }
+
+        public SavedObjectSet get(String objectSetId) {
+            return parseSaved(transport.request("query", "GET", "/savedObjectSets/" + Transport.enc(objectSetId), null, null));
+        }
+
+        public Page<OntologyObject<Map<String, Object>>> search(String objectSetId, List<? extends OrderBy<?>> orderBy,
+                Integer pageSize, String pageToken, String asOf) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (orderBy != null && !orderBy.isEmpty()) {
+                List<Object> keys = new ArrayList<>();
+                for (OrderBy<?> o : orderBy) {
+                    keys.add(o.toJson());
+                }
+                body.put("orderBy", keys);
+            }
+            if (pageSize != null) {
+                body.put("pageSize", pageSize);
+            }
+            if (pageToken != null && !pageToken.isEmpty()) {
+                body.put("pageToken", pageToken);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
+            }
+            return Conv.page(transport.request("query", "POST",
+                    "/savedObjectSets/" + Transport.enc(objectSetId) + "/search", body, null), x -> Conv.object(x, Json::obj));
+        }
+
+        public AggregateResult aggregate(String objectSetId, List<String> groupBy,
+                List<? extends GroupBucket<?>> groupByBuckets, List<? extends Metric<?>> metrics,
+                Integer limit, String asOf) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (groupBy != null && !groupBy.isEmpty()) {
+                body.put("groupBy", new ArrayList<Object>(groupBy));
+            }
+            if (groupByBuckets != null && !groupByBuckets.isEmpty()) {
+                List<Object> bs = new ArrayList<>();
+                for (GroupBucket<?> gb : groupByBuckets) {
+                    bs.add(gb.toJson());
+                }
+                body.put("groupByBuckets", bs);
+            }
+            if (metrics != null && !metrics.isEmpty()) {
+                List<Object> ms = new ArrayList<>();
+                for (Metric<?> m : metrics) {
+                    ms.add(m.toJson());
+                }
+                body.put("metrics", ms);
+            }
+            if (limit != null) {
+                body.put("limit", limit);
+            }
+            if (asOf != null && !asOf.isEmpty()) {
+                body.put("asOf", asOf);
+            }
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/savedObjectSets/" + Transport.enc(objectSetId) + "/aggregate", body, null);
+            List<AggregateGroup> groups = new ArrayList<>();
+            for (Object x : Json.list(d.get("groups"))) {
+                Map<String, Object> g = Json.obj(x);
+                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+            }
+            Long version = Json.lng(d.get("ontologyVersion"));
+            return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
+                    Json.str(d.get("visibility")));
         }
     }
 
@@ -2170,85 +2617,6 @@
             Object ar = d.get("applyResult");
             return new ApprovalDecisionResult(Conv.approvalRequest(Json.obj(d.get("request"))),
                     ar instanceof Map<?, ?> ? Conv.actionResult(Json.obj(ar)) : null);
-        }
-    }
-
-    /** Client operations for governed Media Sets & pgvector RAG search (/media-sets). */
-    public static final class MediaApi {
-        private final Transport transport;
-
-        MediaApi(Transport transport) {
-            this.transport = transport;
-        }
-
-        public List<MediaSet> listSets() {
-            Map<String, Object> d = transport.request("query", "GET", "/media-sets", null, null);
-            List<MediaSet> out = new ArrayList<>();
-            for (Object x : Json.list(d.get("mediaSets"))) {
-                Map<String, Object> m = Json.obj(x);
-                List<String> marks = Json.strList(m.get("markings"));
-                Long dim = Json.lng(m.get("embeddingDim"));
-                Long docs = Json.lng(m.get("documentCount"));
-                Long chunks = Json.lng(m.get("chunkCount"));
-                out.add(new MediaSet(Json.str(m.get("id")), Json.str(m.get("orgId")), Json.str(m.get("ontology")),
-                        Json.str(m.get("apiName")), Json.str(m.get("displayName")), Json.str(m.get("description")),
-                        marks == null ? new ArrayList<>() : marks,
-                        dim == null ? 0 : dim.intValue(),
-                        docs == null ? 0 : docs.intValue(),
-                        chunks == null ? 0 : chunks.intValue(),
-                        Json.str(m.get("createdBy")), Json.str(m.get("createdAt")), Json.str(m.get("updatedAt"))));
-            }
-            return out;
-        }
-
-        public MediaSearchResponse search(String query, String mediaSetId, String objectType, String objectPk,
-                String mode, String embeddingMode, Integer topK) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
-            if (mediaSetId != null && !mediaSetId.isEmpty()) {
-                body.put("mediaSetId", mediaSetId);
-            }
-            if (objectType != null && !objectType.isEmpty()) {
-                body.put("objectType", objectType);
-            }
-            if (objectPk != null && !objectPk.isEmpty()) {
-                body.put("objectPk", objectPk);
-            }
-            if (mode != null && !mode.isEmpty()) {
-                body.put("mode", mode);
-            }
-            if (embeddingMode != null && !embeddingMode.isEmpty()) {
-                body.put("embeddingMode", embeddingMode);
-            }
-            if (topK != null) {
-                body.put("topK", topK);
-            }
-            Map<String, String> hdrs = new LinkedHashMap<>();
-            if (embeddingMode != null && !embeddingMode.isEmpty()) {
-                hdrs.put("X-Embedding-Mode", embeddingMode);
-            }
-            Map<String, Object> d = transport.request("query", "POST", "/media-sets/search", body, hdrs.isEmpty() ? null : hdrs);
-            List<MediaChunkHit> hits = new ArrayList<>();
-            for (Object x : Json.list(d.get("hits"))) {
-                Map<String, Object> h = Json.obj(x);
-                Long ci = Json.lng(h.get("chunkIndex"));
-                Long pn = Json.lng(h.get("pageNumber"));
-                Double sc = Json.dbl(h.get("score"));
-                Double vs = Json.dbl(h.get("vectorScore"));
-                Double ts = Json.dbl(h.get("textScore"));
-                List<String> marks = Json.strList(h.get("markings"));
-                hits.add(new MediaChunkHit(Json.str(h.get("chunkId")), Json.str(h.get("mediaSetId")),
-                        Json.str(h.get("mediaSetName")), Json.str(h.get("documentId")), Json.str(h.get("filename")),
-                        ci == null ? 0 : ci.intValue(), Json.str(h.get("content")), pn == null ? 0 : pn.intValue(),
-                        Json.str(h.get("sheetName")), Json.str(h.get("rowRange")), Json.str(h.get("sourceLocator")),
-                        Json.str(h.get("citation")), Json.str(h.get("objectType")), Json.str(h.get("objectPk")),
-                        marks == null ? new ArrayList<>() : marks,
-                        sc == null ? 0.0 : sc.doubleValue(),
-                        vs == null ? 0.0 : vs.doubleValue(),
-                        ts == null ? 0.0 : ts.doubleValue()));
-            }
-            return new MediaSearchResponse(Json.str(d.get("query")), Json.str(d.get("mode")),
-                    Json.str(d.get("embeddingMode")), hits);
         }
     }
 

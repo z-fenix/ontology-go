@@ -148,6 +148,8 @@ export interface SearchRequest<F extends string = string, W = Where<F>> {
   pageSize?: number;
   pageToken?: string;
   ontologyVersion?: number;
+  /** Optional RFC 3339 point-in-time historical slice timestamp. */
+  asOf?: string;
 }
 
 export interface TextSearchRequest<W = Where<string>> {
@@ -201,6 +203,8 @@ export interface AggregateRequest<F extends string = string, W = Where<F>> {
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;
+  /** Optional RFC 3339 point-in-time historical slice timestamp. */
+  asOf?: string;
 }
 
 export interface InterfaceAggregateRequest<F extends string = string, W = Where<F>> {
@@ -210,6 +214,8 @@ export interface InterfaceAggregateRequest<F extends string = string, W = Where<
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;
+  /** Optional RFC 3339 point-in-time historical slice timestamp. */
+  asOf?: string;
 }
 
 /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, union, intersect, subtract). */
@@ -237,6 +243,8 @@ export interface ObjectSetSearchRequest<F extends string = string> {
   pageSize?: number;
   pageToken?: string;
   ontologyVersion?: number;
+  /** Optional RFC 3339 point-in-time historical slice timestamp. */
+  asOf?: string;
 }
 
 export interface ObjectSetAggregateRequest<F extends string = string> {
@@ -246,6 +254,55 @@ export interface ObjectSetAggregateRequest<F extends string = string> {
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;
+  /** Optional RFC 3339 point-in-time historical slice timestamp. */
+  asOf?: string;
+}
+
+export interface SavedObjectSet {
+  objectSetId: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  description?: string;
+  tags?: string[];
+  projectId?: string;
+  kind: "DYNAMIC" | "STATIC" | string;
+  objectSet?: ObjectSetDef;
+  staticTargetType?: string;
+  staticPks?: string[];
+  staticCount?: number;
+  resultKind?: string;
+  resultType?: string;
+  visibility: "PRIVATE" | "SHARED" | "ORG" | string;
+  createdBy: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  myRole?: string;
+}
+
+export interface SavedObjectSetListOptions {
+  q?: string;
+  kind?: "DYNAMIC" | "STATIC" | string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG" | string;
+  projectId?: string;
+}
+
+export interface SavedObjectSetSearchRequest<F extends string = string> {
+  orderBy?: OrderBy<F>[];
+  pageSize?: number;
+  pageToken?: string;
+  ontologyVersion?: number;
+  asOf?: string;
+}
+
+export interface SavedObjectSetAggregateRequest<F extends string = string> {
+  groupBy?: F[];
+  groupByBuckets?: GroupBucket<F>[];
+  metrics?: Metric<F>[];
+  limit?: number;
+  ontologyVersion?: number;
+  asOf?: string;
 }
 
 export interface AggregateResult {
@@ -382,6 +439,69 @@ export interface TimeSeriesPointsResult {
   points: TimeSeriesPoint[];
 }
 
+export interface TimeSeriesFormulaRef {
+  alias: string;
+  objectType: string;
+  pk: PK;
+  property: string;
+  interval?: string;
+  agg?: string;
+}
+
+export interface TimeSeriesFormulaStep {
+  output: string;
+  op:
+    | "rollingMean"
+    | "rollingStd"
+    | "rollingMin"
+    | "rollingMax"
+    | "derivative"
+    | "cumsum"
+    | "shift"
+    | "binaryOp"
+    | "zscoreAnomaly"
+    | string;
+  input?: string;
+  left?: string;
+  right?: string;
+  binaryOp?: "add" | "sub" | "mul" | "div" | string;
+  window?: number;
+  shift?: string;
+  sigma?: number;
+}
+
+export interface TimeSeriesFormulaRequest {
+  series: TimeSeriesFormulaRef[];
+  steps: TimeSeriesFormulaStep[];
+  from?: string;
+  to?: string;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesFormulaPoint {
+  ts: string;
+  value: number;
+  mean?: number;
+  upperBand?: number;
+  lowerBand?: number;
+  zscore?: number;
+  anomaly?: boolean;
+}
+
+export interface TimeSeriesFormulaSeries {
+  alias: string;
+  op?: string;
+  unit?: string;
+  anomalyCount?: number;
+  points: TimeSeriesFormulaPoint[];
+}
+
+export interface TimeSeriesFormulaResult {
+  ontologyVersion: number;
+  series: TimeSeriesFormulaSeries[];
+}
+
 export interface WatchEvent<T extends string = string, P = Record<string, unknown>> {
   event: string;
   seq: number;
@@ -490,58 +610,28 @@ export interface CompareScenariosResult {
   objectDiffs: ScenarioObjectDiffRow[];
 }
 
-export interface MediaSet {
-  id: string;
-  orgId: string;
-  ontology: string;
-  apiName: string;
-  displayName: string;
-  description?: string;
-  markings?: string[];
-  embeddingDim: number;
-  documentCount: number;
-  chunkCount: number;
-  createdBy?: string;
-  createdAt: string;
-  updatedAt: string;
+export interface BatchApplyOptions {
+  /** When true, commit every request in a single atomic database transaction. */
+  atomic?: boolean;
 }
 
-export interface MediaSearchRequest {
-  query: string;
-  mediaSetId?: string;
-  objectType?: string;
-  objectPk?: string;
-  mode?: "hybrid" | "semantic" | "keyword" | string;
-  embeddingMode?: "live" | "deterministic" | string;
-  topK?: number;
+export interface UndoActionOptions {
+  reason?: string;
+  /** Admin-only: override optimistic concurrency conflict checks. */
+  force?: boolean;
+  /** Admin-only: skip external writeback compensation and revert local edits only. */
+  skipWriteback?: boolean;
 }
 
-export interface MediaChunkHit {
-  chunkId: string;
-  mediaSetId: string;
-  mediaSetName: string;
-  documentId: string;
-  filename: string;
-  chunkIndex: number;
-  content: string;
-  pageNumber?: number;
-  sheetName?: string;
-  rowRange?: string;
-  sourceLocator: string;
-  citation: string;
-  objectType?: string;
-  objectPk?: string;
-  markings?: string[];
-  score: number;
-  vectorScore?: number;
-  textScore?: number;
-}
-
-export interface MediaSearchResponse {
-  query: string;
-  mode: string;
-  embeddingMode?: string;
-  hits: MediaChunkHit[];
+export interface UndoActionResult {
+  undoActionRid: string;
+  revertedActionRid: string;
+  status: string;
+  ontologyVersion: number;
+  edits: EditSummary;
+  consistencyToken?: string;
+  compensatedWritebacks?: string[];
+  notices?: string[];
 }
 
 export interface FunctionResult<R> {
@@ -602,6 +692,8 @@ export interface ClientOptions {
   queryUrl: string;
   /** action-service base URL; defaults to queryUrl (when both sit behind one gateway). */
   actionUrl?: string;
+  /** agent-service base URL; defaults to queryUrl (when sitting behind one gateway). */
+  agentUrl?: string;
   /** Returns a bearer token for each request (OIDC access token). */
   token?: () => string | Promise<string>;
   /** Optional Copy-on-Write Scenario ID forwarded as X-Onto-Scenario on reads and action applies. */
@@ -656,18 +748,27 @@ export class Transport {
     return h;
   }
 
-  async request<T>(service: "query" | "action", method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  private urlFor(service: "query" | "action" | "agent", path: string): string {
+    if (service === "agent") {
+      const base = this.opts.agentUrl ?? this.opts.queryUrl;
+      return base.replace(/\/+$/, "") + "/api/v1/agent" + path;
+    }
+    const base = service === "action" ? (this.opts.actionUrl ?? this.opts.queryUrl) : this.opts.queryUrl;
+    return base.replace(/\/+$/, "") + `/api/v1/ontologies/${encodeURIComponent(this.ontology)}` + path;
+  }
+
+  async request<T>(service: "query" | "action" | "agent", method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
     const h = this.buildHeaders(headers, body !== undefined);
     return this.send<T>(service, method, path, body === undefined ? undefined : JSON.stringify(body), h);
   }
 
-  async requestRaw<T>(service: "query" | "action", method: string, path: string, body: BodyInit, headers?: Record<string, string>): Promise<T> {
+  async requestRaw<T>(service: "query" | "action" | "agent", method: string, path: string, body: BodyInit, headers?: Record<string, string>): Promise<T> {
     const h = this.buildHeaders(headers, false);
     return this.send<T>(service, method, path, body, h);
   }
 
   async *streamSSE(
-    service: "query" | "action",
+    service: "query" | "action" | "agent",
     method: string,
     path: string,
     body?: unknown,
@@ -675,9 +776,8 @@ export class Transport {
     signal?: AbortSignal,
   ): AsyncGenerator<{ event: string; id?: string; data: string }> {
     const h = this.buildHeaders({ Accept: "text/event-stream", ...(headers ?? {}) }, body !== undefined);
-    const base = service === "action" ? (this.opts.actionUrl ?? this.opts.queryUrl) : this.opts.queryUrl;
     if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
-    const res = await this.f(base.replace(/\/+$/, "") + `/api/v1/ontologies/${encodeURIComponent(this.ontology)}` + path, {
+    const res = await this.f(this.urlFor(service, path), {
       method,
       headers: h,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -729,10 +829,9 @@ export class Transport {
     }
   }
 
-  private async send<T>(service: "query" | "action", method: string, path: string, body: BodyInit | undefined, h: Record<string, string>): Promise<T> {
-    const base = service === "action" ? (this.opts.actionUrl ?? this.opts.queryUrl) : this.opts.queryUrl;
+  private async send<T>(service: "query" | "action" | "agent", method: string, path: string, body: BodyInit | undefined, h: Record<string, string>): Promise<T> {
     if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
-    const res = await this.f(base.replace(/\/+$/, "") + `/api/v1/ontologies/${encodeURIComponent(this.ontology)}` + path, {
+    const res = await this.f(this.urlFor(service, path), {
       method,
       headers: h,
       body,
@@ -754,7 +853,7 @@ export class Transport {
 }
 
 /** Typed access to one object type. */
-export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P & string>> {
+export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P & string>, OF extends string = keyof P & string> {
   constructor(private readonly t: Transport, readonly type: T) {}
 
   private path(...parts: string[]): string {
@@ -805,12 +904,12 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     }
   }
 
-  search(req: SearchRequest<keyof P & string, W> = {}): Promise<Page<OntologyObject<T, P>>> {
+  search(req: SearchRequest<OF, W> = {}): Promise<Page<OntologyObject<T, P>>> {
     return this.t.request("query", "POST", this.path("search"), req);
   }
 
   /** Iterates over every matching object, following page tokens. */
-  async *all(req: Omit<SearchRequest<keyof P & string, W>, "pageToken"> = {}): AsyncGenerator<OntologyObject<T, P>> {
+  async *all(req: Omit<SearchRequest<OF, W>, "pageToken"> = {}): AsyncGenerator<OntologyObject<T, P>> {
     let pageToken: string | undefined;
     do {
       const page = await this.search({ ...req, pageToken });
@@ -819,7 +918,7 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     } while (pageToken);
   }
 
-  aggregate(req: AggregateRequest<keyof P & string, W> = {}): Promise<AggregateResult> {
+  aggregate(req: AggregateRequest<OF, W> = {}): Promise<AggregateResult> {
     return this.t.request("query", "POST", this.path("aggregate"), req);
   }
 
@@ -838,9 +937,17 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     return this.t.request("query", "POST", this.path("search", "hybrid"), req);
   }
 
-  /** Objects linked through navigation name `link`. */
-  links<R = OntologyObject<string, Record<string, unknown>>>(pk: PK, link: L, pageSize?: number): Promise<Page<R>> {
-    const q = pageSize ? `?pageSize=${pageSize}` : "";
+  /** Objects linked through navigation name `link`, optionally at a historical RFC 3339 `asOf` timestamp. */
+  links<R = OntologyObject<string, Record<string, unknown>>>(
+    pk: PK,
+    link: L,
+    pageSize?: number,
+    opts?: { asOf?: string },
+  ): Promise<Page<R>> {
+    const qs = new URLSearchParams();
+    if (pageSize) qs.set("pageSize", String(pageSize));
+    if (opts?.asOf) qs.set("asOf", opts.asOf);
+    const q = qs.toString() ? `?${qs.toString()}` : "";
     return this.t.request("query", "GET", this.path(pk, "links", link) + q);
   }
 
@@ -1035,9 +1142,70 @@ export class Action<A> {
     return this.t.request("action", "POST", this.path("apply"), { parameters: params, ontologyVersion: opts.ontologyVersion }, headers);
   }
 
-  /** Runs the action for each parameter set; each item commits or fails independently. */
-  applyBatch(items: A[]): Promise<{ results: Array<{ index: number; result?: ActionResult; error?: { errorCode: string; message: string } }> }> {
-    return this.t.request("action", "POST", this.path("applyBatch"), { requests: items.map((p) => ({ parameters: p })) });
+  /** Runs the action for each parameter set; set `{ atomic: true }` for a single all-or-nothing transaction. */
+  applyBatch(
+    items: A[],
+    opts?: BatchApplyOptions,
+  ): Promise<{ atomic?: boolean; results: Array<{ index: number; result?: ActionResult; error?: { errorCode: string; message: string } }> }> {
+    const body: Record<string, unknown> = { requests: items.map((p) => ({ parameters: p })) };
+    if (opts?.atomic) body.atomic = true;
+    return this.t.request("action", "POST", this.path("applyBatch"), body);
+  }
+
+  /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
+  undo(actionRid: string, opts: UndoActionOptions = {}): Promise<UndoActionResult> {
+    return new ActionRunsClient(this.t).undo(actionRid, opts);
+  }
+}
+
+/** Client operations for committed action runs (/actionRuns). */
+export class ActionRunsClient {
+  constructor(private readonly t: Transport) {}
+
+  /** Reverts a previously committed action run by RID. */
+  undo(actionRid: string, opts: UndoActionOptions = {}): Promise<UndoActionResult> {
+    return this.t.request("action", "POST", `/actionRuns/${encodeURIComponent(actionRid)}/undo`, opts);
+  }
+}
+
+/** Client operations for multi-step timeseries formula pipelines (/timeseries/formula). */
+export class TimeSeriesClient {
+  constructor(private readonly t: Transport) {}
+
+  /** Evaluates a deterministic timeseries formula pipeline over authorized timeseries inputs. */
+  formula(req: TimeSeriesFormulaRequest): Promise<TimeSeriesFormulaResult> {
+    return this.t.request("query", "POST", "/timeseries/formula", req);
+  }
+}
+
+/** Client operations for permanent, shareable SavedObjectSets (/savedObjectSets). */
+export class SavedObjectSetsClient {
+  constructor(private readonly t: Transport) {}
+
+  async list(opts: SavedObjectSetListOptions = {}): Promise<SavedObjectSet[]> {
+    const qs = new URLSearchParams();
+    if (opts.q) qs.set("q", opts.q);
+    if (opts.kind) qs.set("kind", opts.kind);
+    if (opts.visibility) qs.set("visibility", opts.visibility);
+    if (opts.projectId) qs.set("projectId", opts.projectId);
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await this.t.request<{ data?: SavedObjectSet[] }>("query", "GET", `/savedObjectSets${q}`);
+    return res?.data ?? [];
+  }
+
+  get(objectSetId: string): Promise<SavedObjectSet> {
+    return this.t.request("query", "GET", `/savedObjectSets/${encodeURIComponent(objectSetId)}`);
+  }
+
+  search<T extends string = string, P = Record<string, unknown>>(
+    objectSetId: string,
+    req: SavedObjectSetSearchRequest = {},
+  ): Promise<Page<OntologyObject<T, P>>> {
+    return this.t.request("query", "POST", `/savedObjectSets/${encodeURIComponent(objectSetId)}/search`, req);
+  }
+
+  aggregate(objectSetId: string, req: SavedObjectSetAggregateRequest = {}): Promise<AggregateResult> {
+    return this.t.request("query", "POST", `/savedObjectSets/${encodeURIComponent(objectSetId)}/aggregate`, req);
   }
 }
 
@@ -1136,21 +1304,6 @@ export class ApprovalClient {
 
   reject(id: string, comment?: string): Promise<ApprovalDecisionResult> {
     return this.t.request("action", "POST", `/approvals/${encodeURIComponent(id)}/reject`, { comment: comment ?? "" });
-  }
-}
-
-/** Client operations for governed Media Sets & pgvector RAG search (/media-sets). */
-export class MediaClient {
-  constructor(private readonly t: Transport) {}
-
-  async listSets(): Promise<MediaSet[]> {
-    const res = await this.t.request<{ mediaSets?: MediaSet[] }>("query", "GET", "/media-sets");
-    return res?.mediaSets ?? [];
-  }
-
-  search(req: MediaSearchRequest): Promise<MediaSearchResponse> {
-    const headers = req.embeddingMode ? { "X-Embedding-Mode": req.embeddingMode } : undefined;
-    return this.t.request("query", "POST", "/media-sets/search", req, headers);
   }
 }
 

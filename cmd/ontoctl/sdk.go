@@ -260,7 +260,8 @@ func newSDKAppsListCmd(stdout io.Writer) *cobra.Command {
 func newSDKAppsCreateCmd(stdout, stderr io.Writer) *cobra.Command {
 	var (
 		omsURL, ontology, apiName, displayName, description, oauthClientID, sdkVersion, actor, orgID string
-		objects, ifaces, links, actions, functions                                                   []string
+		objects, ifaces, links, actions, functions, agents                                           []string
+		includeMediaSets                                                                             bool
 		asJSON                                                                                       bool
 		timeout                                                                                      time.Duration
 	)
@@ -281,6 +282,8 @@ func newSDKAppsCreateCmd(stdout, stderr io.Writer) *cobra.Command {
 				"linkTypes":        links,
 				"actionTypes":      actions,
 				"functionTypes":    functions,
+				"agentTypes":       agents,
+				"includeMediaSets": includeMediaSets,
 				"latestSdkVersion": sdkVersion,
 			}
 			rawBody, err := json.Marshal(payload)
@@ -337,6 +340,8 @@ func newSDKAppsCreateCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringSliceVar(&links, "link", nil, "allowed linkTypes")
 	cmd.Flags().StringSliceVar(&actions, "action", nil, "allowed actionTypes")
 	cmd.Flags().StringSliceVar(&functions, "function", nil, "allowed functionTypes")
+	cmd.Flags().StringSliceVar(&agents, "agent", nil, "allowed agentTypes")
+	cmd.Flags().BoolVar(&includeMediaSets, "include-media-sets", false, "include Media Sets upload and hybrid search client")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")

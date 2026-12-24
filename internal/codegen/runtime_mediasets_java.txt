@@ -1,0 +1,154 @@
+    // -----------------------------------------------------------------------
+    // Multimodal Media Sets Runtime (emitted only when Media Sets are in SDK scope)
+    // -----------------------------------------------------------------------
+
+    /** Governed unstructured Media Set metadata. */
+    public record MediaSet(String id, String orgId, String ontology, String apiName, String displayName,
+            String description, List<String> markings, int embeddingDim, int documentCount, int chunkCount,
+            String createdBy, String createdAt, String updatedAt) {
+    }
+
+    /** Ingested document record inside a Media Set. */
+    public record MediaDocument(String id, String orgId, String mediaSetId, String ontology, String filename,
+            String logicalDocKey, int versionNum, String contentType, String fileExt, long byteSize, String sha256,
+            String objectType, String objectPk, List<String> markings, int pageCount, int chunkCount,
+            String embeddingMode, String status, String errorMessage, String uploadedBy,
+            String createdAt, String updatedAt) {
+    }
+
+    /** Ranked pgvector/hybrid RAG chunk hit with citation metadata. */
+    public record MediaChunkHit(String chunkId, String mediaSetId, String mediaSetName, String documentId,
+            String filename, int chunkIndex, String content, int pageNumber, String sheetName, String rowRange,
+            String sourceLocator, String citation, String objectType, String objectPk, List<String> markings,
+            double score, double vectorScore, double textScore) {
+    }
+
+    /** Result of POST /media-sets/search. */
+    public record MediaSearchResponse(String query, String mode, String embeddingMode, List<MediaChunkHit> hits) {
+    }
+
+    /** Client operations for governed Media Sets document upload & pgvector/hybrid RAG search (/media-sets). */
+    public static final class MediaSetsApi {
+        private final Transport transport;
+
+        MediaSetsApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public List<MediaSet> listSets() {
+            Map<String, Object> d = transport.request("query", "GET", "/media-sets", null, null);
+            List<MediaSet> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("mediaSets"))) {
+                Map<String, Object> m = Json.obj(x);
+                List<String> marks = Json.strList(m.get("markings"));
+                Long dim = Json.lng(m.get("embeddingDim"));
+                Long docs = Json.lng(m.get("documentCount"));
+                Long chunks = Json.lng(m.get("chunkCount"));
+                out.add(new MediaSet(Json.str(m.get("id")), Json.str(m.get("orgId")), Json.str(m.get("ontology")),
+                        Json.str(m.get("apiName")), Json.str(m.get("displayName")), Json.str(m.get("description")),
+                        marks == null ? new ArrayList<>() : marks,
+                        dim == null ? 0 : dim.intValue(),
+                        docs == null ? 0 : docs.intValue(),
+                        chunks == null ? 0 : chunks.intValue(),
+                        Json.str(m.get("createdBy")), Json.str(m.get("createdAt")), Json.str(m.get("updatedAt"))));
+            }
+            return out;
+        }
+
+        /** Uploads a document (raw bytes or plain text) into a governed Media Set. */
+        public MediaDocument upload(String mediaSetId, String filename, byte[] contentBytes, String textContent,
+                String contentType, String objectType, String objectPk, List<String> markings, String embeddingMode) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("filename", java.util.Objects.requireNonNull(filename, "filename is required"));
+            if (contentType != null && !contentType.isEmpty()) {
+                body.put("contentType", contentType);
+            }
+            if (objectType != null && !objectType.isEmpty()) {
+                body.put("objectType", objectType);
+            }
+            if (objectPk != null && !objectPk.isEmpty()) {
+                body.put("objectPk", objectPk);
+            }
+            if (markings != null && !markings.isEmpty()) {
+                body.put("markings", new ArrayList<Object>(markings));
+            }
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                body.put("embeddingMode", embeddingMode);
+            }
+            if (contentBytes != null) {
+                body.put("contentBase64", java.util.Base64.getEncoder().encodeToString(contentBytes));
+            } else if (textContent != null) {
+                body.put("textContent", textContent);
+            }
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                hdrs.put("X-Embedding-Mode", embeddingMode);
+            }
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/media-sets/" + Transport.enc(mediaSetId) + "/documents", body, hdrs.isEmpty() ? null : hdrs);
+            Long vn = Json.lng(d.get("versionNum"));
+            Long bs = Json.lng(d.get("byteSize"));
+            Long pc = Json.lng(d.get("pageCount"));
+            Long cc = Json.lng(d.get("chunkCount"));
+            List<String> marks = Json.strList(d.get("markings"));
+            return new MediaDocument(Json.str(d.get("id")), Json.str(d.get("orgId")), Json.str(d.get("mediaSetId")),
+                    Json.str(d.get("ontology")), Json.str(d.get("filename")), Json.str(d.get("logicalDocKey")),
+                    vn == null ? 0 : vn.intValue(), Json.str(d.get("contentType")), Json.str(d.get("fileExt")),
+                    bs == null ? 0L : bs.longValue(), Json.str(d.get("sha256")),
+                    Json.str(d.get("objectType")), Json.str(d.get("objectPk")),
+                    marks == null ? new ArrayList<>() : marks,
+                    pc == null ? 0 : pc.intValue(), cc == null ? 0 : cc.intValue(),
+                    Json.str(d.get("embeddingMode")), Json.str(d.get("status")), Json.str(d.get("errorMessage")),
+                    Json.str(d.get("uploadedBy")), Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")));
+        }
+
+        public MediaSearchResponse search(String query, String mediaSetId, String objectType, String objectPk,
+                String mode, String embeddingMode, Integer topK) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (mediaSetId != null && !mediaSetId.isEmpty()) {
+                body.put("mediaSetId", mediaSetId);
+            }
+            if (objectType != null && !objectType.isEmpty()) {
+                body.put("objectType", objectType);
+            }
+            if (objectPk != null && !objectPk.isEmpty()) {
+                body.put("objectPk", objectPk);
+            }
+            if (mode != null && !mode.isEmpty()) {
+                body.put("mode", mode);
+            }
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                body.put("embeddingMode", embeddingMode);
+            }
+            if (topK != null) {
+                body.put("topK", topK);
+            }
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                hdrs.put("X-Embedding-Mode", embeddingMode);
+            }
+            Map<String, Object> d = transport.request("query", "POST", "/media-sets/search", body, hdrs.isEmpty() ? null : hdrs);
+            List<MediaChunkHit> hits = new ArrayList<>();
+            for (Object x : Json.list(d.get("hits"))) {
+                Map<String, Object> h = Json.obj(x);
+                Long ci = Json.lng(h.get("chunkIndex"));
+                Long pn = Json.lng(h.get("pageNumber"));
+                Double sc = Json.dbl(h.get("score"));
+                Double vs = Json.dbl(h.get("vectorScore"));
+                Double ts = Json.dbl(h.get("textScore"));
+                List<String> marks = Json.strList(h.get("markings"));
+                hits.add(new MediaChunkHit(Json.str(h.get("chunkId")), Json.str(h.get("mediaSetId")),
+                        Json.str(h.get("mediaSetName")), Json.str(h.get("documentId")), Json.str(h.get("filename")),
+                        ci == null ? 0 : ci.intValue(), Json.str(h.get("content")), pn == null ? 0 : pn.intValue(),
+                        Json.str(h.get("sheetName")), Json.str(h.get("rowRange")), Json.str(h.get("sourceLocator")),
+                        Json.str(h.get("citation")), Json.str(h.get("objectType")), Json.str(h.get("objectPk")),
+                        marks == null ? new ArrayList<>() : marks,
+                        sc == null ? 0.0 : sc.doubleValue(),
+                        vs == null ? 0.0 : vs.doubleValue(),
+                        ts == null ? 0.0 : ts.doubleValue()));
+            }
+            return new MediaSearchResponse(Json.str(d.get("query")), Json.str(d.get("mode")),
+                    Json.str(d.get("embeddingMode")), hits);
+        }
+    }

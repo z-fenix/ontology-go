@@ -164,11 +164,14 @@ func LinkFilter(path string, where Where) Where {
 	return Where{"link": m}
 }
 
-// OrderBy specifies a sort key.
+// OrderBy specifies a sort key (own property, struct subfield, or 1-hop single-valued FK "<link>.<prop>").
 type OrderBy struct {
 	Field     string `json:"field"`
 	Direction string `json:"direction,omitempty"`
 }
+
+func Asc(field string) OrderBy  { return OrderBy{Field: field, Direction: "asc"} }
+func Desc(field string) OrderBy { return OrderBy{Field: field, Direction: "desc"} }
 
 // Metric specifies an aggregation metric (count, sum, avg, min, max, countDistinct, percentile, p50, p90, p95, p99).
 type Metric struct {
@@ -178,6 +181,18 @@ type Metric struct {
 	Percentile *float64 `json:"percentile,omitempty"`
 }
 
+func CountMetric(name string) Metric               { return Metric{Op: "count", Name: name} }
+func CountDistinctMetric(field, name string) Metric { return Metric{Op: "countDistinct", Field: field, Name: name} }
+func PercentileMetric(field string, p float64, name string) Metric {
+	return Metric{Op: "percentile", Field: field, Name: name, Percentile: &p}
+}
+func DateHistogramBucket(field, interval, timeZone, name string) GroupBucket {
+	return GroupBucket{Field: field, Kind: "dateHistogram", Interval: interval, TimeZone: timeZone, Name: name}
+}
+func RangeGroupBucket(field, name string, ranges ...RangeBucket) GroupBucket {
+	return GroupBucket{Field: field, Kind: "range", Name: name, Ranges: ranges}
+}
+
 // SearchRequest parameterizes an object or interface search.
 type SearchRequest struct {
 	Where           Where     `json:"where,omitempty"`
@@ -185,6 +200,7 @@ type SearchRequest struct {
 	PageSize        int       `json:"pageSize,omitempty"`
 	PageToken       string    `json:"pageToken,omitempty"`
 	OntologyVersion *int64    `json:"ontologyVersion,omitempty"`
+	AsOf            string    `json:"asOf,omitempty"`
 }
 
 // TextSearchRequest parameterizes full-text BM25 search.
@@ -235,6 +251,7 @@ type AggregateRequest struct {
 	Metrics         []Metric      `json:"metrics,omitempty"`
 	Limit           int           `json:"limit,omitempty"`
 	OntologyVersion *int64        `json:"ontologyVersion,omitempty"`
+	AsOf            string        `json:"asOf,omitempty"`
 }
 
 // AggregateGroup is one grouped aggregation bucket.
@@ -303,6 +320,121 @@ type TimeSeriesPointsResult struct {
 	Agg             string            `json:"agg,omitempty"`
 	OntologyVersion int64             `json:"ontologyVersion"`
 	Points          []TimeSeriesPoint `json:"points"`
+}
+
+// TimeSeriesFormulaRef identifies one timeseries property input to POST /timeseries/formula.
+type TimeSeriesFormulaRef struct {
+	Alias      string `json:"alias"`
+	ObjectType string `json:"objectType"`
+	PK         string `json:"pk"`
+	Property   string `json:"property"`
+	Interval   string `json:"interval,omitempty"`
+	Agg        string `json:"agg,omitempty"`
+}
+
+// TimeSeriesFormulaStep declares one operator step in a timeseries formula pipeline.
+type TimeSeriesFormulaStep struct {
+	Output   string  `json:"output"`
+	Op       string  `json:"op"`
+	Input    string  `json:"input,omitempty"`
+	Left     string  `json:"left,omitempty"`
+	Right    string  `json:"right,omitempty"`
+	BinaryOp string  `json:"binaryOp,omitempty"`
+	Window   int     `json:"window,omitempty"`
+	Shift    string  `json:"shift,omitempty"`
+	Sigma    float64 `json:"sigma,omitempty"`
+}
+
+// TimeSeriesFormulaRequest evaluates a deterministic multi-step timeseries formula pipeline.
+type TimeSeriesFormulaRequest struct {
+	Series          []TimeSeriesFormulaRef  `json:"series"`
+	Steps           []TimeSeriesFormulaStep `json:"steps"`
+	From            string                  `json:"from,omitempty"`
+	To              string                  `json:"to,omitempty"`
+	Limit           int                     `json:"limit,omitempty"`
+	OntologyVersion *int64                  `json:"ontologyVersion,omitempty"`
+}
+
+// TimeSeriesFormulaPoint is one point returned by POST /timeseries/formula.
+type TimeSeriesFormulaPoint struct {
+	TS        string   `json:"ts"`
+	Value     float64  `json:"value"`
+	Mean      *float64 `json:"mean,omitempty"`
+	UpperBand *float64 `json:"upperBand,omitempty"`
+	LowerBand *float64 `json:"lowerBand,omitempty"`
+	ZScore    *float64 `json:"zscore,omitempty"`
+	Anomaly   bool     `json:"anomaly,omitempty"`
+}
+
+// TimeSeriesFormulaSeries is one named input or derived series returned by POST /timeseries/formula.
+type TimeSeriesFormulaSeries struct {
+	Alias        string                   `json:"alias"`
+	Op           string                   `json:"op,omitempty"`
+	Unit         string                   `json:"unit,omitempty"`
+	AnomalyCount int                      `json:"anomalyCount,omitempty"`
+	Points       []TimeSeriesFormulaPoint `json:"points"`
+}
+
+// TimeSeriesFormulaResult is returned by TimeSeriesClient.Formula.
+type TimeSeriesFormulaResult struct {
+	OntologyVersion int64                     `json:"ontologyVersion"`
+	Series          []TimeSeriesFormulaSeries `json:"series"`
+}
+
+// SavedObjectSet represents a permanent, shareable ObjectSet definition.
+type SavedObjectSet struct {
+	ObjectSetID      string       `json:"objectSetId"`
+	OrgID            string       `json:"orgId,omitempty"`
+	Ontology         string       `json:"ontology"`
+	Name             string       `json:"name"`
+	Description      string       `json:"description,omitempty"`
+	Tags             []string     `json:"tags,omitempty"`
+	ProjectID        string       `json:"projectId,omitempty"`
+	Kind             string       `json:"kind"`
+	ObjectSet        ObjectSetDef `json:"objectSet,omitempty"`
+	StaticTargetType string       `json:"staticTargetType,omitempty"`
+	StaticPKs        []string     `json:"staticPks,omitempty"`
+	StaticCount      int          `json:"staticCount,omitempty"`
+	ResultKind       string       `json:"resultKind,omitempty"`
+	ResultType       string       `json:"resultType,omitempty"`
+	Visibility       string       `json:"visibility"`
+	CreatedBy        string       `json:"createdBy"`
+	UpdatedBy        string       `json:"updatedBy,omitempty"`
+	CreatedAt        string       `json:"createdAt"`
+	UpdatedAt        string       `json:"updatedAt"`
+	MyRole           string       `json:"myRole,omitempty"`
+}
+
+// SavedObjectSetListOptions filters SavedObjectSetsClient.List.
+type SavedObjectSetListOptions struct {
+	Query      string
+	Kind       string
+	Visibility string
+	ProjectID  string
+}
+
+// BatchOptions controls Action.ApplyBatch execution mode.
+type BatchOptions struct {
+	Atomic bool
+}
+
+// UndoActionOptions controls reverting a committed action run.
+type UndoActionOptions struct {
+	Reason        string `json:"reason,omitempty"`
+	Force         bool   `json:"force,omitempty"`
+	SkipWriteback bool   `json:"skipWriteback,omitempty"`
+}
+
+// UndoActionResult is returned by POST /actionRuns/{rid}/undo.
+type UndoActionResult struct {
+	UndoActionRID         string      `json:"undoActionRid"`
+	RevertedActionRID     string      `json:"revertedActionRid"`
+	Status                string      `json:"status"`
+	OntologyVersion       int64       `json:"ontologyVersion"`
+	Edits                 EditSummary `json:"edits"`
+	ConsistencyToken      string      `json:"consistencyToken,omitempty"`
+	CompensatedWritebacks []string    `json:"compensatedWritebacks,omitempty"`
+	Notices               []string    `json:"notices,omitempty"`
 }
 
 // ObjectSetDef is a composable ObjectSet algebra AST.
@@ -548,64 +680,6 @@ type AttachmentDownload struct {
 	ExpiresAt    string `json:"expiresAt"`
 }
 
-// MediaSet represents a governed unstructured Media Set.
-type MediaSet struct {
-	ID            string   `json:"id"`
-	OrgID         string   `json:"orgId"`
-	Ontology      string   `json:"ontology"`
-	APIName       string   `json:"apiName"`
-	DisplayName   string   `json:"displayName"`
-	Description   string   `json:"description,omitempty"`
-	Markings      []string `json:"markings,omitempty"`
-	EmbeddingDim  int      `json:"embeddingDim"`
-	DocumentCount int      `json:"documentCount"`
-	ChunkCount    int      `json:"chunkCount"`
-	CreatedBy     string   `json:"createdBy,omitempty"`
-	CreatedAt     string   `json:"createdAt"`
-	UpdatedAt     string   `json:"updatedAt"`
-}
-
-// MediaSearchRequest queries Media Set chunks via hybrid/semantic/keyword RAG.
-type MediaSearchRequest struct {
-	Query         string `json:"query"`
-	MediaSetID    string `json:"mediaSetId,omitempty"`
-	ObjectType    string `json:"objectType,omitempty"`
-	ObjectPK      string `json:"objectPk,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	EmbeddingMode string `json:"embeddingMode,omitempty"`
-	TopK          int    `json:"topK,omitempty"`
-}
-
-// MediaChunkHit is one ranked RAG retrieval hit with citation metadata.
-type MediaChunkHit struct {
-	ChunkID       string   `json:"chunkId"`
-	MediaSetID    string   `json:"mediaSetId"`
-	MediaSetName  string   `json:"mediaSetName"`
-	DocumentID    string   `json:"documentId"`
-	Filename      string   `json:"filename"`
-	ChunkIndex    int      `json:"chunkIndex"`
-	Content       string   `json:"content"`
-	PageNumber    int      `json:"pageNumber,omitempty"`
-	SheetName     string   `json:"sheetName,omitempty"`
-	RowRange      string   `json:"rowRange,omitempty"`
-	SourceLocator string   `json:"sourceLocator"`
-	Citation      string   `json:"citation"`
-	ObjectType    string   `json:"objectType,omitempty"`
-	ObjectPK      string   `json:"objectPk,omitempty"`
-	Markings      []string `json:"markings,omitempty"`
-	Score         float64  `json:"score"`
-	VectorScore   float64  `json:"vectorScore,omitempty"`
-	TextScore     float64  `json:"textScore,omitempty"`
-}
-
-// MediaSearchResponse wraps RAG search hits.
-type MediaSearchResponse struct {
-	Query         string          `json:"query"`
-	Mode          string          `json:"mode"`
-	EmbeddingMode string          `json:"embeddingMode,omitempty"`
-	Hits          []MediaChunkHit `json:"hits"`
-}
-
 // FunctionOptions parameterizes QueryFunction.Execute.
 type FunctionOptions struct {
 	OntologyVersion *int64
@@ -655,6 +729,7 @@ type ContextResult struct {
 type ClientOptions struct {
 	QueryURL   string
 	ActionURL  string
+	AgentURL   string
 	Token      func() (string, error)
 	ScenarioID string
 	Branch     string
@@ -736,6 +811,13 @@ func (t *Transport) applyContextHeaders(ctx context.Context, req *http.Request) 
 }
 
 func (t *Transport) baseURL(service string) string {
+	if service == "agent" {
+		base := t.opts.AgentURL
+		if base == "" {
+			base = t.opts.QueryURL
+		}
+		return strings.TrimRight(base, "/") + "/api/v1/agent"
+	}
 	base := t.opts.QueryURL
 	if service == "action" && t.opts.ActionURL != "" {
 		base = t.opts.ActionURL
@@ -1102,9 +1184,20 @@ func (s *ObjectSet[P]) HybridSearch(ctx context.Context, req HybridSearchRequest
 }
 
 func (s *ObjectSet[P]) Links(ctx context.Context, pk, link string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {
-	q := ""
+	return s.LinksAt(ctx, pk, link, pageSize, "")
+}
+
+func (s *ObjectSet[P]) LinksAt(ctx context.Context, pk, link string, pageSize int, asOf string) (*Page[OntologyObject[map[string]any]], error) {
+	v := url.Values{}
 	if pageSize > 0 {
-		q = "?pageSize=" + strconv.Itoa(pageSize)
+		v.Set("pageSize", strconv.Itoa(pageSize))
+	}
+	if asOf != "" {
+		v.Set("asOf", asOf)
+	}
+	q := ""
+	if enc := v.Encode(); enc != "" {
+		q = "?" + enc
 	}
 	var out Page[OntologyObject[map[string]any]]
 	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "links", link)+q, nil, nil, &out); err != nil {
@@ -1230,6 +1323,9 @@ func (c *ObjectSetClient) Search(ctx context.Context, def ObjectSetDef, req Sear
 	if req.OntologyVersion != nil {
 		body["ontologyVersion"] = *req.OntologyVersion
 	}
+	if req.AsOf != "" {
+		body["asOf"] = req.AsOf
+	}
 	var out Page[OntologyObject[map[string]any]]
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objectSets/search", body, nil, &out); err != nil {
 		return nil, err
@@ -1253,6 +1349,9 @@ func (c *ObjectSetClient) Aggregate(ctx context.Context, def ObjectSetDef, req A
 	}
 	if req.OntologyVersion != nil {
 		body["ontologyVersion"] = *req.OntologyVersion
+	}
+	if req.AsOf != "" {
+		body["asOf"] = req.AsOf
 	}
 	var out AggregateResult
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objectSets/aggregate", body, nil, &out); err != nil {
@@ -1323,18 +1422,144 @@ func (a *Action[A]) Apply(ctx context.Context, params A, opts ...ApplyOptions) (
 	return &out, nil
 }
 
-func (a *Action[A]) ApplyBatch(ctx context.Context, items []A) ([]BatchItem, error) {
+func (a *Action[A]) ApplyBatch(ctx context.Context, items []A, opts ...BatchOptions) ([]BatchItem, error) {
 	reqs := make([]map[string]any, len(items))
 	for i, p := range items {
 		reqs[i] = map[string]any{"parameters": p}
 	}
+	body := map[string]any{"requests": reqs}
+	if len(opts) > 0 && opts[0].Atomic {
+		body["atomic"] = true
+	}
 	var resp struct {
 		Results []BatchItem `json:"results"`
 	}
-	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/applyBatch", map[string]any{"requests": reqs}, nil, &resp); err != nil {
+	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/applyBatch", body, nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Results, nil
+}
+
+func (a *Action[A]) Undo(ctx context.Context, actionRID string, opts ...UndoActionOptions) (*UndoActionResult, error) {
+	return (&ActionRunsClient{t: a.t}).Undo(ctx, actionRID, opts...)
+}
+
+// ActionRunsClient manages committed action runs (/actionRuns).
+type ActionRunsClient struct{ t *Transport }
+
+func (c *ActionRunsClient) Undo(ctx context.Context, actionRID string, opts ...UndoActionOptions) (*UndoActionResult, error) {
+	var body UndoActionOptions
+	if len(opts) > 0 {
+		body = opts[0]
+	}
+	var out UndoActionResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/actionRuns/"+url.PathEscape(actionRID)+"/undo", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// TimeSeriesClient evaluates multi-step timeseries formula pipelines (/timeseries/formula).
+type TimeSeriesClient struct{ t *Transport }
+
+func (c *TimeSeriesClient) Formula(ctx context.Context, req TimeSeriesFormulaRequest) (*TimeSeriesFormulaResult, error) {
+	var out TimeSeriesFormulaResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/formula", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SavedObjectSetsClient manages permanent shareable SavedObjectSets (/savedObjectSets).
+type SavedObjectSetsClient struct{ t *Transport }
+
+func (c *SavedObjectSetsClient) List(ctx context.Context, opts ...SavedObjectSetListOptions) ([]SavedObjectSet, error) {
+	v := url.Values{}
+	if len(opts) > 0 {
+		o := opts[0]
+		if o.Query != "" {
+			v.Set("q", o.Query)
+		}
+		if o.Kind != "" {
+			v.Set("kind", o.Kind)
+		}
+		if o.Visibility != "" {
+			v.Set("visibility", o.Visibility)
+		}
+		if o.ProjectID != "" {
+			v.Set("projectId", o.ProjectID)
+		}
+	}
+	q := ""
+	if enc := v.Encode(); enc != "" {
+		q = "?" + enc
+	}
+	var resp struct {
+		Data []SavedObjectSet `json:"data"`
+	}
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/savedObjectSets"+q, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+func (c *SavedObjectSetsClient) Get(ctx context.Context, objectSetID string) (*SavedObjectSet, error) {
+	var out SavedObjectSet
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/savedObjectSets/"+url.PathEscape(objectSetID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *SavedObjectSetsClient) Search(ctx context.Context, objectSetID string, req SearchRequest) (*Page[OntologyObject[map[string]any]], error) {
+	body := map[string]any{}
+	if len(req.OrderBy) > 0 {
+		body["orderBy"] = req.OrderBy
+	}
+	if req.PageSize > 0 {
+		body["pageSize"] = req.PageSize
+	}
+	if req.PageToken != "" {
+		body["pageToken"] = req.PageToken
+	}
+	if req.OntologyVersion != nil {
+		body["ontologyVersion"] = *req.OntologyVersion
+	}
+	if req.AsOf != "" {
+		body["asOf"] = req.AsOf
+	}
+	var out Page[OntologyObject[map[string]any]]
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/savedObjectSets/"+url.PathEscape(objectSetID)+"/search", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *SavedObjectSetsClient) Aggregate(ctx context.Context, objectSetID string, req AggregateRequest) (*AggregateResult, error) {
+	body := map[string]any{}
+	if len(req.GroupBy) > 0 {
+		body["groupBy"] = req.GroupBy
+	}
+	if len(req.GroupByBuckets) > 0 {
+		body["groupByBuckets"] = req.GroupByBuckets
+	}
+	if len(req.Metrics) > 0 {
+		body["metrics"] = req.Metrics
+	}
+	if req.Limit > 0 {
+		body["limit"] = req.Limit
+	}
+	if req.OntologyVersion != nil {
+		body["ontologyVersion"] = *req.OntologyVersion
+	}
+	if req.AsOf != "" {
+		body["asOf"] = req.AsOf
+	}
+	var out AggregateResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/savedObjectSets/"+url.PathEscape(objectSetID)+"/aggregate", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // QueryFunction executes one read-only FunctionType or AIP Logic function.
@@ -1519,31 +1744,6 @@ func (c *AttachmentClient) Get(ctx context.Context, attachmentID string) (*Attac
 func (c *AttachmentClient) Download(ctx context.Context, attachmentID string) (*AttachmentDownload, error) {
 	var out AttachmentDownload
 	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/attachments/"+url.PathEscape(attachmentID)+"/download", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// MediaClient manages governed Media Sets & pgvector RAG search.
-type MediaClient struct{ t *Transport }
-
-func (c *MediaClient) ListSets(ctx context.Context) ([]MediaSet, error) {
-	var resp struct {
-		MediaSets []MediaSet `json:"mediaSets"`
-	}
-	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/media-sets", nil, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp.MediaSets, nil
-}
-
-func (c *MediaClient) Search(ctx context.Context, req MediaSearchRequest) (*MediaSearchResponse, error) {
-	var hdrs map[string]string
-	if req.EmbeddingMode != "" {
-		hdrs = map[string]string{"X-Embedding-Mode": req.EmbeddingMode}
-	}
-	var out MediaSearchResponse
-	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/media-sets/search", req, hdrs, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

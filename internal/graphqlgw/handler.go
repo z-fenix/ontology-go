@@ -75,8 +75,8 @@ type Gateway struct {
 	cached map[string]*built
 }
 
-// forwardedHeaders carry the caller's identity, tenant org, markings, consistency preference, branch, and scenario overlay ID to the backends.
-var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Consistency", "X-Onto-Scenario", "X-Onto-Branch"}
+// forwardedHeaders carry the caller's identity, tenant org, markings, consistency preference, branch, asOf timestamp, and scenario overlay ID to the backends.
+var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Consistency", "X-Onto-Scenario", "X-Onto-Branch", "X-Onto-As-Of"}
 
 // Routes mounts /graphql, /api/v1/ontologies/{ont}/graphql, and /healthz.
 func (g *Gateway) Routes() http.Handler {

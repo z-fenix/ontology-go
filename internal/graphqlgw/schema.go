@@ -27,7 +27,9 @@ import (
 // Backend is the subset of the query/action client the resolvers use (satisfied by *mcp.Backend).
 type Backend interface {
 	GetObject(ctx context.Context, h http.Header, typ, pk string) (map[string]any, error)
+	GetObjectAt(ctx context.Context, h http.Header, typ, pk, asOf string) (map[string]any, error)
 	Links(ctx context.Context, h http.Header, typ, pk, link string, pageSize int) (map[string]any, error)
+	LinksAt(ctx context.Context, h http.Header, typ, pk, link string, pageSize int, asOf string) (map[string]any, error)
 	Search(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	Aggregate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	TextSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
@@ -38,10 +40,17 @@ type Backend interface {
 	GetObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error)
 	ObjectSetSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ObjectSetAggregate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	ListSavedObjectSets(ctx context.Context, h http.Header, q, kind, visibility, projectID string) (map[string]any, error)
+	GetSavedObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error)
+	SavedObjectSetSearch(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
+	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
+	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
 	Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error)
+	ApplyBatch(ctx context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error)
+	UndoAction(ctx context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error)
 }
 
 var _ Backend = (*mcp.Backend)(nil)
@@ -202,6 +211,11 @@ var reservedTypes = map[string]bool{
 	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
 	"GeoPoint": true, "GeoPointInput": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
 	"ContextCitation": true, "ContextResult": true,
+	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true,
+	"SavedObjectSet":            true,
+	"TimeSeriesFormulaRefInput": true, "TimeSeriesFormulaStepInput": true,
+	"TimeSeriesFormulaPoint": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
+	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
 }
 
 // built is a generated schema plus what the query analyzer needs.
@@ -246,13 +260,49 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	sortDir := gql.NewEnum(gql.EnumConfig{Name: "SortDirection", Values: gql.EnumValueConfigMap{
 		"ASC": &gql.EnumValueConfig{Value: "asc"}, "DESC": &gql.EnumValueConfig{Value: "desc"}}})
 	metricOp := gql.NewEnum(gql.EnumConfig{Name: "MetricOp", Values: gql.EnumValueConfigMap{
-		"COUNT": &gql.EnumValueConfig{Value: "count"}, "SUM": &gql.EnumValueConfig{Value: "sum"},
-		"AVG": &gql.EnumValueConfig{Value: "avg"}, "MIN": &gql.EnumValueConfig{Value: "min"},
-		"MAX": &gql.EnumValueConfig{Value: "max"}}})
+		"COUNT":          &gql.EnumValueConfig{Value: "count"},
+		"SUM":            &gql.EnumValueConfig{Value: "sum"},
+		"AVG":            &gql.EnumValueConfig{Value: "avg"},
+		"MIN":            &gql.EnumValueConfig{Value: "min"},
+		"MAX":            &gql.EnumValueConfig{Value: "max"},
+		"COUNT_DISTINCT": &gql.EnumValueConfig{Value: "countDistinct"},
+		"PERCENTILE":     &gql.EnumValueConfig{Value: "percentile"},
+		"P50":            &gql.EnumValueConfig{Value: "p50"},
+		"P90":            &gql.EnumValueConfig{Value: "p90"},
+		"P95":            &gql.EnumValueConfig{Value: "p95"},
+		"P99":            &gql.EnumValueConfig{Value: "p99"},
+	}})
 	metricInput := gql.NewInputObject(gql.InputObjectConfig{Name: "MetricInput", Fields: gql.InputObjectConfigFieldMap{
-		"op":    &gql.InputObjectFieldConfig{Type: gql.NewNonNull(metricOp)},
-		"field": &gql.InputObjectFieldConfig{Type: gql.String, Description: "Property apiName (all ops but COUNT)."},
-		"name":  &gql.InputObjectFieldConfig{Type: gql.String, Description: "Result key."},
+		"op":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(metricOp)},
+		"field":      &gql.InputObjectFieldConfig{Type: gql.String, Description: "Property apiName or 1-hop linked property (<link>.<property>) (all ops but COUNT)."},
+		"name":       &gql.InputObjectFieldConfig{Type: gql.String, Description: "Result key."},
+		"percentile": &gql.InputObjectFieldConfig{Type: gql.Float, Description: "Quantile in (0, 1) when op is PERCENTILE."},
+	}})
+	rangeBucketInput := gql.NewInputObject(gql.InputObjectConfig{Name: "RangeBucketInput", Fields: gql.InputObjectConfigFieldMap{
+		"label": &gql.InputObjectFieldConfig{Type: gql.String, Description: "Optional display label for the interval [from, to)."},
+		"from":  &gql.InputObjectFieldConfig{Type: gql.Float, Description: "Inclusive lower bound (omit for -infinity)."},
+		"to":    &gql.InputObjectFieldConfig{Type: gql.Float, Description: "Exclusive upper bound (omit for +infinity)."},
+	}})
+	groupBucketKind := gql.NewEnum(gql.EnumConfig{Name: "GroupBucketKind", Values: gql.EnumValueConfigMap{
+		"EXACT":          &gql.EnumValueConfig{Value: "exact"},
+		"DATE_HISTOGRAM": &gql.EnumValueConfig{Value: "dateHistogram"},
+		"RANGE":          &gql.EnumValueConfig{Value: "range"},
+	}})
+	dateHistogramInterval := gql.NewEnum(gql.EnumConfig{Name: "DateHistogramInterval", Values: gql.EnumValueConfigMap{
+		"HOUR":    &gql.EnumValueConfig{Value: "hour"},
+		"DAY":     &gql.EnumValueConfig{Value: "day"},
+		"WEEK":    &gql.EnumValueConfig{Value: "week"},
+		"MONTH":   &gql.EnumValueConfig{Value: "month"},
+		"QUARTER": &gql.EnumValueConfig{Value: "quarter"},
+		"YEAR":    &gql.EnumValueConfig{Value: "year"},
+	}})
+	groupBucketInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GroupBucketInput", Fields: gql.InputObjectConfigFieldMap{
+		"field":    &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "Property apiName or 1-hop linked property (<link>.<property>)."},
+		"kind":     &gql.InputObjectFieldConfig{Type: groupBucketKind, Description: "EXACT (default), DATE_HISTOGRAM, or RANGE."},
+		"name":     &gql.InputObjectFieldConfig{Type: gql.String, Description: "Output group key (defaults to field)."},
+		"interval": &gql.InputObjectFieldConfig{Type: dateHistogramInterval, Description: "Time bucket interval for DATE_HISTOGRAM."},
+		"timeZone": &gql.InputObjectFieldConfig{Type: gql.String, Description: "IANA timezone for DATE_HISTOGRAM (default UTC)."},
+		"ranges":   &gql.InputObjectFieldConfig{Type: gql.NewList(gql.NewNonNull(rangeBucketInput)), Description: "Half-open numeric intervals [from, to) for RANGE."},
 	}})
 	aggGroup := gql.NewObject(gql.ObjectConfig{Name: "AggregateGroup", Fields: gql.Fields{
 		"group":   &gql.Field{Type: jsonScalar},
@@ -361,14 +411,20 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					fields[fname] = &gql.Field{
 						Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(target))),
 						Description: n.Target + " objects linked through " + nav + " (visible to you).",
-						Args:        gql.FieldConfigArgument{"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage}},
-						Resolve:     linkResolver(be, name, nav, true),
+						Args: gql.FieldConfigArgument{
+							"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+							"asOf":     &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+						},
+						Resolve: linkResolver(be, name, nav, true),
 					}
 				} else {
 					fields[fname] = &gql.Field{
 						Type:        target,
 						Description: "The " + n.Target + " linked through " + nav + " (null when none is visible).",
-						Resolve:     linkResolver(be, name, nav, false),
+						Args: gql.FieldConfigArgument{
+							"asOf": &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+						},
+						Resolve: linkResolver(be, name, nav, false),
 					}
 				}
 			}
@@ -391,14 +447,30 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		obj := objects[name]
 		fieldValues := gql.EnumValueConfigMap{}
 		for _, pn := range ot.PropertyOrder {
-			if ot.Properties[pn].Type.Base == spec.TVector {
+			p := ot.Properties[pn]
+			if p.Type.Base == spec.TVector {
 				continue
 			}
 			if ev := enumValueName(pn); ev != "" {
 				fieldValues[ev] = &gql.EnumValueConfig{Value: pn}
 			}
+			if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
+				addStructEnumValues(fieldValues, pn, p.Fields, p.FieldOrder)
+			}
 		}
-		fieldEnum := gql.NewEnum(gql.EnumConfig{Name: tn + "Field", Values: fieldValues, Description: "Properties of " + name + "."})
+		for _, lf := range linkedScalarFields(ont, name) {
+			ev := gqlName(lf.navName) + "_" + gqlName(lf.propName)
+			if _, taken := fieldValues[ev]; taken {
+				ev = "link_" + ev
+			}
+			if valid := enumValueName(ev); valid != "" {
+				fieldValues[valid] = &gql.EnumValueConfig{
+					Value:       lf.navName + "." + lf.propName,
+					Description: "1-hop linked property " + lf.navName + "." + lf.propName + " (" + lf.targetType + ").",
+				}
+			}
+		}
+		fieldEnum := gql.NewEnum(gql.EnumConfig{Name: tn + "Field", Values: fieldValues, Description: "Properties and 1-hop single-valued FK linked properties of " + name + "."})
 		orderBy := gql.NewInputObject(gql.InputObjectConfig{Name: tn + "OrderBy", Fields: gql.InputObjectConfigFieldMap{
 			"field":     &gql.InputObjectFieldConfig{Type: gql.NewNonNull(fieldEnum)},
 			"direction": &gql.InputObjectFieldConfig{Type: sortDir, DefaultValue: "asc"},
@@ -419,10 +491,22 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		query[base] = &gql.Field{
 			Type:        obj,
 			Description: "One " + name + " by primary key (null when it does not exist or is not visible to you).",
-			Args:        gql.FieldConfigArgument{"pk": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}},
+			Args: gql.FieldConfigArgument{
+				"pk":   &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"asOf": &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				pk, _ := p.Args["pk"].(string)
-				out, err := be.GetObject(p.Context, headersFrom(p.Context), name, pk)
+				asOf, _ := p.Args["asOf"].(string)
+				var (
+					out map[string]any
+					err error
+				)
+				if strings.TrimSpace(asOf) != "" {
+					out, err = be.GetObjectAt(p.Context, headersFrom(p.Context), name, pk, asOf)
+				} else {
+					out, err = be.GetObject(p.Context, headersFrom(p.Context), name, pk)
+				}
 				if isNotFound(err) {
 					return nil, nil
 				}
@@ -441,6 +525,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(orderBy))},
 				"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
 				"pageToken": &gql.ArgumentConfig{Type: gql.String},
+				"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				body := map[string]any{}
@@ -456,6 +541,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
 					body["pageToken"] = tok
 				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
+				}
 				out, err := be.Search(p.Context, headersFrom(p.Context), name, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -465,12 +553,14 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 		query[base+"Aggregate"] = &gql.Field{
 			Type:        gql.NewNonNull(aggResult),
-			Description: "Aggregate " + name + " objects (count, sum, avg, min, max), optionally grouped.",
+			Description: "Aggregate " + name + " objects (count, sum, avg, min, max, countDistinct, percentile), optionally grouped or bucketed.",
 			Args: gql.FieldConfigArgument{
-				"where":   &gql.ArgumentConfig{Type: jsonScalar},
-				"groupBy": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(fieldEnum))},
-				"metrics": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
-				"limit":   &gql.ArgumentConfig{Type: gql.Int},
+				"where":          &gql.ArgumentConfig{Type: jsonScalar},
+				"groupBy":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(fieldEnum))},
+				"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+				"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+				"limit":          &gql.ArgumentConfig{Type: gql.Int},
+				"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				body := map[string]any{}
@@ -480,11 +570,17 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
 					body["groupBy"] = g
 				}
+				if b, ok := p.Args["groupByBuckets"].([]any); ok && len(b) > 0 {
+					body["groupByBuckets"] = b
+				}
 				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
 					body["metrics"] = ms
 				}
 				if n, ok := p.Args["limit"].(int); ok && n > 0 {
 					body["limit"] = n
+				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
 				}
 				out, err := be.Aggregate(p.Context, headersFrom(p.Context), name, body)
 				if err != nil {
@@ -691,11 +787,14 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			"where":     &gql.ArgumentConfig{Type: jsonScalar},
 			"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
 			"pageToken": &gql.ArgumentConfig{Type: gql.String},
+			"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 		}
 		aggArgs := gql.FieldConfigArgument{
-			"where":   &gql.ArgumentConfig{Type: jsonScalar},
-			"metrics": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
-			"limit":   &gql.ArgumentConfig{Type: gql.Int},
+			"where":          &gql.ArgumentConfig{Type: jsonScalar},
+			"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+			"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+			"limit":          &gql.ArgumentConfig{Type: gql.Int},
+			"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 		}
 		if len(fieldValues) > 0 {
 			ifieldEnum := gql.NewEnum(gql.EnumConfig{Name: itn + "Field", Values: fieldValues})
@@ -725,6 +824,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
 					body["pageToken"] = tok
 				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
+				}
 				out, err := be.InterfaceSearch(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -744,11 +846,17 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
 					body["groupBy"] = g
 				}
+				if b, ok := p.Args["groupByBuckets"].([]any); ok && len(b) > 0 {
+					body["groupByBuckets"] = b
+				}
 				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
 					body["metrics"] = ms
 				}
 				if n, ok := p.Args["limit"].(int); ok && n > 0 {
 					body["limit"] = n
+				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
 				}
 				out, err := be.InterfaceAggregate(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
@@ -834,6 +942,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(osOrderBy))},
 				"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
 				"pageToken": &gql.ArgumentConfig{Type: gql.String},
+				"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				body := map[string]any{"objectSet": p.Args["objectSet"]}
@@ -845,6 +954,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				}
 				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
 					body["pageToken"] = tok
+				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
 				}
 				out, err := be.ObjectSetSearch(p.Context, headersFrom(p.Context), body)
 				if err != nil {
@@ -859,15 +971,20 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			Type:        gql.NewNonNull(aggResult),
 			Description: "Aggregate over a composable ObjectSet AST.",
 			Args: gql.FieldConfigArgument{
-				"objectSet": &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
-				"groupBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
-				"metrics":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
-				"limit":     &gql.ArgumentConfig{Type: gql.Int},
+				"objectSet":      &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"groupBy":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+				"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+				"limit":          &gql.ArgumentConfig{Type: gql.Int},
+				"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
 			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				body := map[string]any{"objectSet": p.Args["objectSet"]}
 				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
 					body["groupBy"] = g
+				}
+				if b, ok := p.Args["groupByBuckets"].([]any); ok && len(b) > 0 {
+					body["groupByBuckets"] = b
 				}
 				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
 					body["metrics"] = ms
@@ -875,7 +992,222 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if n, ok := p.Args["limit"].(int); ok && n > 0 {
 					body["limit"] = n
 				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
+				}
 				out, err := be.ObjectSetAggregate(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	savedOSObj := gql.NewObject(gql.ObjectConfig{Name: "SavedObjectSet", Fields: gql.Fields{
+		"objectSetId":      &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("objectSetId")},
+		"ontology":         &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
+		"name":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("name")},
+		"description":      &gql.Field{Type: gql.String, Resolve: srcField("description")},
+		"tags":             &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("tags")},
+		"projectId":        &gql.Field{Type: gql.String, Resolve: srcField("projectId")},
+		"kind":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("kind")},
+		"objectSet":        &gql.Field{Type: jsonScalar, Resolve: srcField("objectSet")},
+		"staticTargetType": &gql.Field{Type: gql.String, Resolve: srcField("staticTargetType")},
+		"staticPks":        &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("staticPks")},
+		"staticCount":      &gql.Field{Type: gql.Int, Resolve: srcField("staticCount")},
+		"resultKind":       &gql.Field{Type: gql.String, Resolve: srcField("resultKind")},
+		"resultType":       &gql.Field{Type: gql.String, Resolve: srcField("resultType")},
+		"visibility":       &gql.Field{Type: gql.String, Resolve: srcField("visibility")},
+		"createdBy":        &gql.Field{Type: gql.String, Resolve: srcField("createdBy")},
+		"updatedBy":        &gql.Field{Type: gql.String, Resolve: srcField("updatedBy")},
+		"createdAt":        &gql.Field{Type: gql.String, Resolve: srcField("createdAt")},
+		"updatedAt":        &gql.Field{Type: gql.String, Resolve: srcField("updatedAt")},
+		"myRole":           &gql.Field{Type: gql.String, Resolve: srcField("myRole")},
+	}})
+	if _, dup := query["savedObjectSets"]; !dup {
+		query["savedObjectSets"] = &gql.Field{
+			Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(savedOSObj))),
+			Description: "List permanent shareable SavedObjectSets visible to the caller.",
+			Args: gql.FieldConfigArgument{
+				"q":          &gql.ArgumentConfig{Type: gql.String},
+				"kind":       &gql.ArgumentConfig{Type: gql.String, Description: "DYNAMIC or STATIC."},
+				"visibility": &gql.ArgumentConfig{Type: gql.String, Description: "PRIVATE, SHARED, or ORG."},
+				"projectId":  &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				qStr, _ := p.Args["q"].(string)
+				kind, _ := p.Args["kind"].(string)
+				vis, _ := p.Args["visibility"].(string)
+				proj, _ := p.Args["projectId"].(string)
+				out, err := be.ListSavedObjectSets(p.Context, headersFrom(p.Context), qStr, kind, vis, proj)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				if data, ok := out["data"].([]any); ok {
+					return data, nil
+				}
+				return []any{}, nil
+			},
+		}
+	}
+	if _, dup := query["savedObjectSet"]; !dup {
+		query["savedObjectSet"] = &gql.Field{
+			Type:        savedOSObj,
+			Description: "Read one SavedObjectSet by ID (null when missing or not visible).",
+			Args:        gql.FieldConfigArgument{"id": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				id, _ := p.Args["id"].(string)
+				out, err := be.GetSavedObjectSet(p.Context, headersFrom(p.Context), id)
+				if err != nil {
+					if isNotFound(err) {
+						return nil, nil
+					}
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["savedObjectSetSearch"]; !dup {
+		res.listFields["savedObjectSetSearch"] = true
+		query["savedObjectSetSearch"] = &gql.Field{
+			Type:        gql.NewNonNull(osPage),
+			Description: "Search live objects matching a permanent SavedObjectSet under the caller's permissions.",
+			Args: gql.FieldConfigArgument{
+				"id":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(osOrderBy))},
+				"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+				"pageToken": &gql.ArgumentConfig{Type: gql.String},
+				"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				id, _ := p.Args["id"].(string)
+				body := map[string]any{}
+				if ob, ok := p.Args["orderBy"].([]any); ok && len(ob) > 0 {
+					body["orderBy"] = ob
+				}
+				if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+					body["pageSize"] = n
+				}
+				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
+					body["pageToken"] = tok
+				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
+				}
+				out, err := be.SavedObjectSetSearch(p.Context, headersFrom(p.Context), id, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["savedObjectSetAggregate"]; !dup {
+		query["savedObjectSetAggregate"] = &gql.Field{
+			Type:        gql.NewNonNull(aggResult),
+			Description: "Aggregate objects matching a permanent SavedObjectSet.",
+			Args: gql.FieldConfigArgument{
+				"id":             &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"groupBy":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+				"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+				"limit":          &gql.ArgumentConfig{Type: gql.Int},
+				"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				id, _ := p.Args["id"].(string)
+				body := map[string]any{}
+				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
+					body["groupBy"] = g
+				}
+				if b, ok := p.Args["groupByBuckets"].([]any); ok && len(b) > 0 {
+					body["groupByBuckets"] = b
+				}
+				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
+					body["metrics"] = ms
+				}
+				if n, ok := p.Args["limit"].(int); ok && n > 0 {
+					body["limit"] = n
+				}
+				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
+					body["asOf"] = strings.TrimSpace(asOf)
+				}
+				out, err := be.SavedObjectSetAggregate(p.Context, headersFrom(p.Context), id, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	tsRefInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesFormulaRefInput", Fields: gql.InputObjectConfigFieldMap{
+		"alias":      &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"objectType": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"pk":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.ID)},
+		"property":   &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"interval":   &gql.InputObjectFieldConfig{Type: gql.String},
+		"agg":        &gql.InputObjectFieldConfig{Type: gql.String},
+	}})
+	tsStepInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesFormulaStepInput", Fields: gql.InputObjectConfigFieldMap{
+		"output":   &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"op":       &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, or zscoreAnomaly."},
+		"input":    &gql.InputObjectFieldConfig{Type: gql.String},
+		"left":     &gql.InputObjectFieldConfig{Type: gql.String},
+		"right":    &gql.InputObjectFieldConfig{Type: gql.String},
+		"binaryOp": &gql.InputObjectFieldConfig{Type: gql.String, Description: "add, sub, mul, or div."},
+		"window":   &gql.InputObjectFieldConfig{Type: gql.Int},
+		"shift":    &gql.InputObjectFieldConfig{Type: gql.String},
+		"sigma":    &gql.InputObjectFieldConfig{Type: gql.Float},
+	}})
+	tsFormulaPoint := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaPoint", Fields: gql.Fields{
+		"ts":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
+		"value":     &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("value")},
+		"mean":      &gql.Field{Type: gql.Float, Resolve: srcField("mean")},
+		"upperBand": &gql.Field{Type: gql.Float, Resolve: srcField("upperBand")},
+		"lowerBand": &gql.Field{Type: gql.Float, Resolve: srcField("lowerBand")},
+		"zscore":    &gql.Field{Type: gql.Float, Resolve: srcField("zscore")},
+		"anomaly":   &gql.Field{Type: gql.Boolean, Resolve: srcField("anomaly")},
+	}})
+	tsFormulaSeries := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaSeries", Fields: gql.Fields{
+		"alias":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("alias")},
+		"op":           &gql.Field{Type: gql.String, Resolve: srcField("op")},
+		"unit":         &gql.Field{Type: gql.String, Resolve: srcField("unit")},
+		"anomalyCount": &gql.Field{Type: gql.Int, Resolve: srcField("anomalyCount")},
+		"points":       &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsFormulaPoint))), Resolve: srcField("points")},
+	}})
+	tsFormulaResult := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaResult", Fields: gql.Fields{
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"series":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsFormulaSeries))), Resolve: srcField("series")},
+	}})
+	if _, dup := query["timeseriesFormula"]; !dup {
+		query["timeseriesFormula"] = &gql.Field{
+			Type:        gql.NewNonNull(tsFormulaResult),
+			Description: "Evaluate a deterministic multi-step timeseries formula pipeline over authorized timeseries inputs.",
+			Args: gql.FieldConfigArgument{
+				"series": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsRefInput)))},
+				"steps":  &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsStepInput)))},
+				"from":   &gql.ArgumentConfig{Type: gql.String},
+				"to":     &gql.ArgumentConfig{Type: gql.String},
+				"limit":  &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{
+					"series": p.Args["series"],
+					"steps":  p.Args["steps"],
+				}
+				if from, ok := p.Args["from"].(string); ok && from != "" {
+					body["from"] = from
+				}
+				if to, ok := p.Args["to"].(string); ok && to != "" {
+					body["to"] = to
+				}
+				if lim, ok := p.Args["limit"].(int); ok && lim > 0 {
+					body["limit"] = lim
+				}
+				out, err := be.TimeSeriesFormula(p.Context, headersFrom(p.Context), body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}
@@ -981,6 +1313,31 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 	}
 
+	batchErrObj := gql.NewObject(gql.ObjectConfig{Name: "BatchActionError", Fields: gql.Fields{
+		"errorCode": &gql.Field{Type: gql.String, Resolve: srcField("errorCode")},
+		"message":   &gql.Field{Type: gql.String, Resolve: srcField("message")},
+		"details":   &gql.Field{Type: jsonScalar, Resolve: srcField("details")},
+	}})
+	batchItemObj := gql.NewObject(gql.ObjectConfig{Name: "BatchActionItem", Fields: gql.Fields{
+		"index":  &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("index")},
+		"result": &gql.Field{Type: actionResult, Resolve: srcField("result")},
+		"error":  &gql.Field{Type: batchErrObj, Resolve: srcField("error")},
+	}})
+	batchResultObj := gql.NewObject(gql.ObjectConfig{Name: "BatchActionResult", Fields: gql.Fields{
+		"atomic":  &gql.Field{Type: gql.Boolean, Resolve: srcField("atomic")},
+		"results": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(batchItemObj))), Resolve: srcField("results")},
+	}})
+	undoResultObj := gql.NewObject(gql.ObjectConfig{Name: "UndoActionResult", Fields: gql.Fields{
+		"undoActionRid":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("undoActionRid")},
+		"revertedActionRid":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("revertedActionRid")},
+		"status":                &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+		"ontologyVersion":       &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"edits":                 &gql.Field{Type: jsonScalar, Resolve: srcField("edits")},
+		"consistencyToken":      &gql.Field{Type: gql.String, Resolve: srcField("consistencyToken")},
+		"compensatedWritebacks": &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("compensatedWritebacks")},
+		"notices":               &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("notices")},
+	}})
+
 	cfg := gql.SchemaConfig{Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Fields: query})}
 	mutation := gql.Fields{}
 	for _, name := range sortedKeys(ont.ActionTypes) {
@@ -995,6 +1352,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			"idempotencyKey": &gql.ArgumentConfig{Type: gql.String, Description: "Makes retries safe."},
 		}
 		wireName := map[string]string{}
+		var inObj *gql.InputObject
 		if len(at.ParamOrder) > 0 {
 			in := gqlName(upperFirst(name)) + "Input"
 			if err := names.take(in, "action type "+name); err != nil {
@@ -1025,7 +1383,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				}
 				fields[f] = &gql.InputObjectFieldConfig{Type: t, Description: desc}
 			}
-			var pt gql.Input = gql.NewInputObject(gql.InputObjectConfig{Name: in, Fields: fields})
+			inObj = gql.NewInputObject(gql.InputObjectConfig{Name: in, Fields: fields})
+			var pt gql.Input = inObj
 			if required {
 				pt = gql.NewNonNull(pt)
 			}
@@ -1054,6 +1413,79 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					idem, _ := p.Args["idempotencyKey"].(string)
 					out, err = be.Apply(p.Context, h, name, params, idem)
 				}
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+
+		batchField := fname + "Batch"
+		if _, dup := mutation[batchField]; !dup {
+			var inputElemType gql.Input = jsonScalar
+			if inObj != nil {
+				inputElemType = inObj
+			}
+			mutation[batchField] = &gql.Field{
+				Type:        gql.NewNonNull(batchResultObj),
+				Description: "Execute a batch of " + name + " invocations, optionally in a single atomic transaction.",
+				Args: gql.FieldConfigArgument{
+					"inputs": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(inputElemType)))},
+					"atomic": &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: false, Description: "When true, commit all items in one atomic transaction or roll back entirely."},
+				},
+				Resolve: func(p gql.ResolveParams) (any, error) {
+					rawInputs, _ := p.Args["inputs"].([]any)
+					requests := make([]map[string]any, 0, len(rawInputs))
+					for _, item := range rawInputs {
+						params := map[string]any{}
+						if rawMap, ok := item.(map[string]any); ok {
+							if len(wireName) > 0 {
+								for k, v := range rawMap {
+									if w, ok := wireName[k]; ok {
+										params[w] = v
+									}
+								}
+							} else {
+								for k, v := range rawMap {
+									params[k] = v
+								}
+							}
+						}
+						requests = append(requests, map[string]any{"parameters": params})
+					}
+					atomic, _ := p.Args["atomic"].(bool)
+					out, err := be.ApplyBatch(p.Context, headersFrom(p.Context), name, requests, atomic)
+					if err != nil {
+						return nil, toGraphQLError(err)
+					}
+					return out, nil
+				},
+			}
+		}
+	}
+	if _, dup := mutation["undoAction"]; !dup {
+		mutation["undoAction"] = &gql.Field{
+			Type:        gql.NewNonNull(undoResultObj),
+			Description: "Revert a previously committed action run by actionRid with optimistic concurrency checks.",
+			Args: gql.FieldConfigArgument{
+				"actionRid":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"reason":        &gql.ArgumentConfig{Type: gql.String},
+				"force":         &gql.ArgumentConfig{Type: gql.Boolean, Description: "Admin-only: override optimistic version conflict check."},
+				"skipWriteback": &gql.ArgumentConfig{Type: gql.Boolean, Description: "Admin-only: skip external writeback compensation and revert local edits only."},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				rid, _ := p.Args["actionRid"].(string)
+				body := map[string]any{}
+				if reason, ok := p.Args["reason"].(string); ok && reason != "" {
+					body["reason"] = reason
+				}
+				if force, ok := p.Args["force"].(bool); ok && force {
+					body["force"] = true
+				}
+				if skipWB, ok := p.Args["skipWriteback"].(bool); ok && skipWB {
+					body["skipWriteback"] = true
+				}
+				out, err := be.UndoAction(p.Context, headersFrom(p.Context), rid, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}
@@ -1304,7 +1736,8 @@ func linkResolver(be Backend, typ, nav string, many bool) gql.FieldResolveFn {
 		if many {
 			size, _ = p.Args["pageSize"].(int)
 		}
-		out, err := be.Links(p.Context, headersFrom(p.Context), typ, pk, nav, size)
+		asOf, _ := p.Args["asOf"].(string)
+		out, err := be.LinksAt(p.Context, headersFrom(p.Context), typ, pk, nav, size, asOf)
 		if err != nil {
 			return nil, toGraphQLError(err)
 		}
@@ -1319,5 +1752,75 @@ func linkResolver(be Backend, typ, nav string, many bool) gql.FieldResolveFn {
 			data = []any{}
 		}
 		return data, nil
+	}
+}
+
+type linkedFieldEntry struct {
+	navName    string
+	targetType string
+	propName   string
+}
+
+func isLinkedScalarBase(b spec.BaseType) bool {
+	switch b {
+	case spec.TString, spec.TUUID, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal,
+		spec.TBoolean, spec.TDate, spec.TTimestamp:
+		return true
+	default:
+		return false
+	}
+}
+
+// linkedScalarFields returns deterministic 1-hop single-valued FK scalar properties on rootType,
+// matching objstore.ResolveLinkedField semantics.
+func linkedScalarFields(ont *spec.CompiledOntology, rootType string) []linkedFieldEntry {
+	ot := ont.ObjectTypes[rootType]
+	if ot == nil {
+		return nil
+	}
+	var out []linkedFieldEntry
+	for _, navName := range ont.NavigationNames(rootType) {
+		if p := ot.Properties[navName]; p != nil && p.Type.Base == spec.TStruct {
+			continue
+		}
+		nav, ok := ont.Navigate(rootType, navName)
+		if !ok || nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
+			continue
+		}
+		tgtOT := ont.ObjectTypes[nav.Target]
+		if tgtOT == nil {
+			continue
+		}
+		for _, pn := range tgtOT.PropertyOrder {
+			tp := tgtOT.Properties[pn]
+			if tp == nil || tp.IsDerived() || !isLinkedScalarBase(tp.Type.Base) {
+				continue
+			}
+			out = append(out, linkedFieldEntry{navName: navName, targetType: nav.Target, propName: pn})
+		}
+	}
+	return out
+}
+
+func addStructEnumValues(dst gql.EnumValueConfigMap, prefix string, fields map[string]*spec.StructField, order []string) {
+	keys := order
+	if len(keys) == 0 {
+		keys = sortedKeys(fields)
+	}
+	for _, k := range keys {
+		sf := fields[k]
+		if sf == nil {
+			continue
+		}
+		wire := prefix + "." + k
+		ev := gqlName(strings.ReplaceAll(wire, ".", "_"))
+		if _, taken := dst[ev]; !taken {
+			if valid := enumValueName(ev); valid != "" {
+				dst[valid] = &gql.EnumValueConfig{Value: wire}
+			}
+		}
+		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
+			addStructEnumValues(dst, wire, sf.Fields, sf.FieldOrder)
+		}
 	}
 }

@@ -263,16 +263,90 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
     }
   }, [protocol, loadGraphQLSchema]);
 
+  const gqlPresetDocs = useMemo(() => {
+    const lowerFirst = (s: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);
+    const primaryOT = objectTypes.includes("WorkOrder") ? "WorkOrder" : (objectTypes[0] || "WorkOrder");
+    const otLower = lowerFirst(primaryOT);
+    const primaryOTDef = ontology?.objectTypes?.[primaryOT];
+    const pkProp = primaryOTDef?.primaryKey || "id";
+    const numProp =
+      (primaryOTDef?.propertyOrder ?? []).find((p) => {
+        const b = primaryOTDef?.properties?.[p]?.type?.base;
+        return b === "integer" || b === "long" || b === "double" || b === "decimal";
+      }) || pkProp;
+    // Discover a 1-hop single-valued FK linked field if present in ontology (matching CompiledOntology.Navigate).
+    let linkedGroupField = (primaryOTDef?.propertyOrder ?? [])[1] || pkProp;
+    const sortedLinkNames = Object.keys(ontology?.linkTypes ?? {}).sort();
+    for (const ln of sortedLinkNames) {
+      const lt = ontology?.linkTypes?.[ln];
+      if (!lt || !lt.foreignKey || lt.viaObjectType) continue;
+      let navName = "";
+      let tgtType = "";
+      if (lt.from?.objectType === primaryOT && lt.from?.cardinality === "ONE") {
+        navName = lt.from.apiName || "";
+        tgtType = lt.to?.objectType || "";
+      } else if (lt.to?.objectType === primaryOT && lt.to?.cardinality === "ONE") {
+        navName = lt.to.apiName || "";
+        tgtType = lt.from?.objectType || "";
+      }
+      if (!navName || !tgtType) continue;
+      const tgt = ontology?.objectTypes?.[tgtType];
+      if (!tgt) continue;
+      const order = tgt.propertyOrder ?? Object.keys(tgt.properties ?? {});
+      const tgtProp =
+        (order.includes("baseAirport") ? "baseAirport" : "") ||
+        order.find((p) => p !== tgt.primaryKey && !["struct", "array", "vector", "geoPoint", "geoShape", "attachment", "timeseries"].includes(tgt.properties?.[p]?.type?.base || "")) ||
+        tgt.primaryKey;
+      if (tgtProp) {
+        linkedGroupField = `${navName}_${tgtProp}`;
+        break;
+      }
+    }
+    const primaryAction = actionTypes.includes("assignWorkOrder") ? "assignWorkOrder" : (actionTypes[0] || "assignWorkOrder");
+    const actLower = lowerFirst(primaryAction);
+    const nowIso = new Date().toISOString();
+
+    return {
+      ontology: `query InspectOntology {\n  ontology {\n    apiName\n    version\n  }\n}`,
+      linkedAgg: `query LinkedHigherOrderAggregate {\n  ${otLower}Aggregate(\n    groupBy: [${linkedGroupField}]\n    metrics: [\n      { op: COUNT, name: "total" }\n      { op: COUNT_DISTINCT, field: "${pkProp}", name: "uniqueCount" }\n      { op: PERCENTILE, field: "${numProp}", percentile: 0.95, name: "p95" }\n    ]\n  ) {\n    ontologyVersion\n    groups {\n      group\n      metrics\n    }\n  }\n}`,
+      asOf: `query PointInTimeSnapshot {\n  ${otLower}Search(asOf: "${nowIso}", pageSize: 5) {\n    ontologyVersion\n    data {\n      pk\n      version\n    }\n  }\n}`,
+      savedSets: `query ListSavedObjectSets {\n  savedObjectSets {\n    objectSetId\n    name\n    kind\n    visibility\n    resultType\n  }\n}`,
+      tsFormula: `query EvaluateTimeSeriesFormula {\n  timeseriesFormula(\n    series: [\n      { alias: "egt", objectType: "Aircraft", pk: "B-1234", property: "engineEgtSeries", interval: "1h", agg: "avg" }\n    ]\n    steps: [\n      { output: "avg6", op: "rollingMean", input: "egt", window: 6 }\n    ]\n    limit: 50\n  ) {\n    ontologyVersion\n    series {\n      alias\n      op\n      points { ts value }\n    }\n  }\n}`,
+      batchAction: `mutation AtomicBatchAction {\n  ${actLower}Batch(\n    atomic: true\n    inputs: [{}]\n  ) {\n    atomic\n    results {\n      index\n      result {\n        actionRid\n        status\n      }\n    }\n  }\n}`,
+      undoAction: `mutation UndoCommittedAction {\n  undoAction(actionRid: "ri.ontology.action-run.replace-me", reason: "Revert via GraphQL Playground") {\n    undoActionRid\n    revertedActionRid\n    status\n    ontologyVersion\n  }\n}`,
+    };
+  }, [objectTypes, actionTypes, ontology]);
+
   const insertGraphQLSample = (fieldName: string, isMutation: boolean) => {
     if (fieldName === "ontology") {
-      setGqlQuery(`query InspectOntology {\n  ontology {\n    apiName\n    version\n  }\n}`);
+      setGqlQuery(gqlPresetDocs.ontology);
+      return;
+    }
+    if (fieldName === "savedObjectSets") {
+      setGqlQuery(gqlPresetDocs.savedSets);
+      return;
+    }
+    if (fieldName === "timeseriesFormula") {
+      setGqlQuery(gqlPresetDocs.tsFormula);
+      return;
+    }
+    if (fieldName === "undoAction") {
+      setGqlQuery(gqlPresetDocs.undoAction);
       return;
     }
     if (isMutation) {
+      if (fieldName.endsWith("Batch")) {
+        setGqlQuery(`mutation Run_${fieldName} {\n  ${fieldName}(atomic: true, inputs: [{}]) {\n    atomic\n    results {\n      index\n      result {\n        actionRid\n        status\n      }\n    }\n  }\n}`);
+        return;
+      }
       setGqlQuery(`mutation Run_${fieldName} {\n  ${fieldName}(parameters: {}) {\n    status\n    actionRid\n  }\n}`);
       return;
     }
-    setGqlQuery(`query Query_${fieldName} {\n  ${fieldName}(pageSize: 5) {\n    data {\n      pk\n      type\n    }\n    ontologyVersion\n  }\n}`);
+    if (fieldName.endsWith("Aggregate")) {
+      setGqlQuery(`query Agg_${fieldName} {\n  ${fieldName}(metrics: [{ op: COUNT, name: "total" }]) {\n    ontologyVersion\n    groups {\n      group\n      metrics\n    }\n  }\n}`);
+      return;
+    }
+    setGqlQuery(`query Query_${fieldName} {\n  ${fieldName}(pageSize: 5) {\n    data {\n      pk\n      version\n    }\n    ontologyVersion\n  }\n}`);
   };
 
   const handleRunGraphQL = async () => {
@@ -946,6 +1020,31 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
               <CardHeader title={t("playground.tabGraphql")} />
               <CardBody className="flex flex-col gap-3">
                 {gqlErr && <Callout tone="danger">{gqlErr}</Callout>}
+                <div>
+                  <FieldLabel>{t("playground.gqlPresetsLabel")}</FieldLabel>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: "ontology", label: t("playground.gqlPresetOntology"), doc: gqlPresetDocs.ontology },
+                        { id: "linked-agg", label: t("playground.gqlPresetLinkedAgg"), doc: gqlPresetDocs.linkedAgg },
+                        { id: "as-of", label: t("playground.gqlPresetAsOf"), doc: gqlPresetDocs.asOf },
+                        { id: "saved-sets", label: t("playground.gqlPresetSavedSets"), doc: gqlPresetDocs.savedSets },
+                        { id: "ts-formula", label: t("playground.gqlPresetTsFormula"), doc: gqlPresetDocs.tsFormula },
+                        { id: "batch-action", label: t("playground.gqlPresetBatchAction"), doc: gqlPresetDocs.batchAction },
+                        { id: "undo-action", label: t("playground.gqlPresetUndoAction"), doc: gqlPresetDocs.undoAction },
+                      ] as const
+                    ).map((preset) => (
+                      <Button
+                        key={preset.id}
+                        size="xs"
+                        onClick={() => setGqlQuery(preset.doc)}
+                        data-testid={`gql-preset-${preset.id}`}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
                 <div>
                   <FieldLabel>{t("playground.gqlQueryLabel")}</FieldLabel>
                   <Textarea

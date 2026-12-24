@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.Map;
 
 import com.acme.ontology.mro.MroOntology.ActionResult;
+import com.acme.ontology.mro.MroOntology.AgentFeedback;
+import com.acme.ontology.mro.MroOntology.AgentSendResult;
+import com.acme.ontology.mro.MroOntology.AgentSession;
 import com.acme.ontology.mro.MroOntology.AggregateResult;
 import com.acme.ontology.mro.MroOntology.AircraftField;
 import com.acme.ontology.mro.MroOntology.AircraftLink;
@@ -13,6 +16,7 @@ import com.acme.ontology.mro.MroOntology.ApprovalRequest;
 import com.acme.ontology.mro.MroOntology.AssignWorkOrderParams;
 import com.acme.ontology.mro.MroOntology.Attachment;
 import com.acme.ontology.mro.MroOntology.AttachmentDownload;
+import com.acme.ontology.mro.MroOntology.BatchItem;
 import com.acme.ontology.mro.MroOntology.Client;
 import com.acme.ontology.mro.MroOntology.ClientOptions;
 import com.acme.ontology.mro.MroOntology.CompareScenariosResult;
@@ -21,6 +25,8 @@ import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicOutput;
 import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicParams;
 import com.acme.ontology.mro.MroOntology.FunctionResult;
 import com.acme.ontology.mro.MroOntology.GeoShape;
+import com.acme.ontology.mro.MroOntology.GroupBucket;
+import com.acme.ontology.mro.MroOntology.MediaDocument;
 import com.acme.ontology.mro.MroOntology.MediaSearchResponse;
 import com.acme.ontology.mro.MroOntology.Metric;
 import com.acme.ontology.mro.MroOntology.ObjectHistoryResult;
@@ -31,15 +37,23 @@ import com.acme.ontology.mro.MroOntology.OntologyException;
 import com.acme.ontology.mro.MroOntology.OntologyObject;
 import com.acme.ontology.mro.MroOntology.OrderBy;
 import com.acme.ontology.mro.MroOntology.Page;
+import com.acme.ontology.mro.MroOntology.RangeBucket;
+import com.acme.ontology.mro.MroOntology.SavedObjectSet;
 import com.acme.ontology.mro.MroOntology.Scenario;
 import com.acme.ontology.mro.MroOntology.ScenarioCompareMetricSpec;
 import com.acme.ontology.mro.MroOntology.SearchHit;
 import com.acme.ontology.mro.MroOntology.SearchResultPage;
 import com.acme.ontology.mro.MroOntology.StatusTrackedField;
 import com.acme.ontology.mro.MroOntology.StatusTrackedProperties;
+import com.acme.ontology.mro.MroOntology.TimeSeriesFormulaRef;
+import com.acme.ontology.mro.MroOntology.TimeSeriesFormulaResult;
+import com.acme.ontology.mro.MroOntology.TimeSeriesFormulaStep;
 import com.acme.ontology.mro.MroOntology.TimeSeriesPointsResult;
+import com.acme.ontology.mro.MroOntology.UndoActionResult;
 import com.acme.ontology.mro.MroOntology.Where;
 import com.acme.ontology.mro.MroOntology.WorkOrderField;
+import com.acme.ontology.mro.MroOntology.WorkOrderLinkedField;
+import com.acme.ontology.mro.MroOntology.WorkOrderOrderField;
 import com.acme.ontology.mro.MroOntology.WorkOrderProperties;
 import com.acme.ontology.mro.MroOntology.WorkOrderSet;
 
@@ -58,14 +72,18 @@ public final class Usage {
     public static void main(String[] args) {
         Client client = MroOntology.create(new ClientOptions("http://localhost:8082")
                 .actionUrl("http://localhost:8081")
+                .agentUrl("http://localhost:8086")
                 .header("X-Actor", "alice")); // dev backend; use .token(() -> accessToken) in production
         WorkOrderSet wo = client.objects.WorkOrder;
 
-        // Typed filters: WorkOrder search accepts WorkOrderField names, and linkAircraft enforces AircraftField.
+        // Typed filters: WorkOrder search accepts WorkOrderField names, and orderBy also accepts 1-hop linked fields + asOf.
         Where<WorkOrderField> open = Where.and(
                 Where.eq(WorkOrderField.status, "OPEN"),
                 wo.linkAircraft(Where.eq(AircraftField.baseAirport, "SIN")));
-        Page<OntologyObject<WorkOrderProperties>> page = wo.search(open, List.of(OrderBy.desc(WorkOrderField.priority)), 20, null);
+        List<OrderBy<? extends WorkOrderOrderField>> sort = List.of(
+                OrderBy.asc(WorkOrderLinkedField.aircraft_baseAirport),
+                OrderBy.desc(WorkOrderField.priority));
+        Page<OntologyObject<WorkOrderProperties>> page = wo.search(open, sort, 20, null, "2026-01-01T00:00:00Z");
         System.out.println(page.visibility() + " " + page.scanLimited());
 
         if (!page.data().isEmpty()) {
@@ -73,7 +91,7 @@ public final class Usage {
             String status = first.properties().status();
             String cost = first.properties().estimatedCost(); // null when redacted
             System.out.println(first.pk() + " " + status + " " + cost + " " + first.redacted());
-            Page<OntologyObject<AircraftProperties>> aircraft = wo.linksAircraft(first.pk());
+            Page<OntologyObject<AircraftProperties>> aircraft = wo.linksAircraft(first.pk(), 10, "2026-01-01T00:00:00Z");
             for (OntologyObject<AircraftProperties> a : aircraft.data()) {
                 System.out.println(a.properties().tailNumber() + " " + a.properties().flightHours() + " " + a.linkProperties());
             }
@@ -102,16 +120,48 @@ public final class Usage {
         CompareScenariosResult cmp = client.scenarios.compare(
                 List.of("sc-1", "sc-2"),
                 List.of(new ScenarioCompareMetricSpec("m1", "Avg Priority", "WorkOrder", "priority", "avg")));
-        MediaSearchResponse mediaHits = client.media.search("EGT temperature threshold", null, null, null, "hybrid", null, 5);
-        System.out.println(cmp.scenarios().size() + " " + mediaHits.hits().size());
+        MediaDocument uploadedDoc = client.mediaSets.upload("ms-manuals", "amm.txt",
+                "EGT threshold 700C".getBytes(StandardCharsets.UTF_8), null, "text/plain", "Aircraft", "B-1234", null, null);
+        MediaSearchResponse mediaHits = client.mediaSets.search("EGT temperature threshold", null, null, null, "hybrid", null, 5);
+        System.out.println(cmp.scenarios().size() + " " + uploadedDoc.id() + " " + mediaHits.hits().size());
+
+        // Scoped AI Agent client (createSession, sendMessage, submitFeedback).
+        AgentSession copilotSession = client.agents.mroCopilot.createSession("Shift Handoff", "plan", null, null);
+        AgentSendResult copilotReply = client.agents.mroCopilot.sendMessage(copilotSession.sessionId(), "Summarize urgent work orders");
+        if (!copilotReply.messages().isEmpty()) {
+            AgentFeedback fb = client.agents.mroCopilot.submitFeedback(
+                    copilotSession.sessionId(), copilotReply.messages().get(0).messageId(), "UP", List.of("accurate"), "Good summary", null);
+            System.out.println(fb.id());
+        }
 
         for (OntologyObject<WorkOrderProperties> o : wo.all(Where.isNull(WorkOrderField.technicianId))) {
             System.out.println(o.pk());
         }
 
-        List<Metric<WorkOrderField>> metrics = List.of(Metric.count(), Metric.<WorkOrderField>sum(WorkOrderField.priority).as("p"));
-        AggregateResult stats = wo.aggregate(null, List.of(WorkOrderField.tailNumber), metrics);
+        // Higher-order aggregation over 1-hop linked field + countDistinct + percentile + range buckets + asOf.
+        List<Metric<? extends WorkOrderOrderField>> metrics = List.of(
+                Metric.count(),
+                Metric.countDistinct(WorkOrderLinkedField.aircraft_tailNumber).as("uniqueAircraft"),
+                Metric.percentile(WorkOrderField.priority, 0.95).as("p95Priority"));
+        List<GroupBucket<? extends WorkOrderOrderField>> buckets = List.of(
+                GroupBucket.range(WorkOrderField.priority, "priorityBand", List.of(new RangeBucket("urgent", 1.0, 3.0))));
+        AggregateResult stats = wo.aggregate(null, List.of(WorkOrderLinkedField.aircraft_baseAirport), buckets, metrics, 50, "2026-01-01T00:00:00Z");
         System.out.println(stats.groups().size());
+
+        // Saved ObjectSets & Time-Series Formula Engine.
+        List<SavedObjectSet> savedSets = client.savedObjectSets.list(null, null, null, null);
+        if (!savedSets.isEmpty()) {
+            Page<OntologyObject<Map<String, Object>>> savedPage = client.savedObjectSets.search(
+                    savedSets.get(0).objectSetId(), null, 10, null, "2026-01-01T00:00:00Z");
+            AggregateResult savedAgg = client.savedObjectSets.aggregate(
+                    savedSets.get(0).objectSetId(), null, null, List.of(Metric.count()), 10, "2026-01-01T00:00:00Z");
+            System.out.println(savedPage.data().size() + " " + savedAgg.groups().size());
+        }
+        TimeSeriesFormulaResult tsFormula = client.timeseries.formula(
+                List.of(new TimeSeriesFormulaRef("egt", "Aircraft", "B-1234", "engineEgtSeries", "1h", "avg")),
+                List.of(new TimeSeriesFormulaStep("avg6", "rolling_mean", "egt", null, null, null, Integer.valueOf(6), null, null)),
+                null, null, Integer.valueOf(100));
+        System.out.println(tsFormula.series().size());
 
         SearchResultPage<WorkOrderProperties> hits = wo.hybridSearch(
                 "hydraulic leak", Where.eq(WorkOrderField.status, "OPEN"), 10, null, null, null);
@@ -163,7 +213,10 @@ public final class Usage {
         try {
             ActionResult res = client.actions.assignWorkOrder.apply(
                     new AssignWorkOrderParams("WO-1", "T-1", "night shift"), "assign-WO-1-T-1");
-            System.out.println(res.status() + " " + res.modified());
+            List<BatchItem> batch = client.actions.assignWorkOrder.applyBatch(
+                    List.of(new AssignWorkOrderParams("WO-1", "T-1", "night shift")), true);
+            UndoActionResult undone = client.undoAction(res.actionRid(), "reassigned shift", false, false);
+            System.out.println(res.status() + " " + res.modified() + " " + batch.size() + " " + undone.status());
         } catch (OntologyException e) {
             if ("SUBMISSION_CRITERIA_FAILED".equals(e.errorCode)) {
                 System.out.println("precondition failed: " + e.getMessage());

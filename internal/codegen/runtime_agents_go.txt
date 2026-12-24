@@ -1,0 +1,192 @@
+// ---------------------------------------------------------------------------
+// Governed AI Agents Runtime (emitted only when AgentTypes are in SDK scope)
+// ---------------------------------------------------------------------------
+
+// AgentContentBlock represents one structured content item inside an agent message.
+type AgentContentBlock struct {
+	Type       string         `json:"type"`
+	Text       string         `json:"text,omitempty"`
+	Thinking   string         `json:"thinking,omitempty"`
+	ToolUseID  string         `json:"toolUseId,omitempty"`
+	ToolName   string         `json:"toolName,omitempty"`
+	ToolInput  map[string]any `json:"toolInput,omitempty"`
+	ToolOutput string         `json:"toolOutput,omitempty"`
+	IsError    bool           `json:"isError,omitempty"`
+}
+
+// AgentSession represents a persistent multi-turn AI Agent session.
+type AgentSession struct {
+	SessionID         string  `json:"sessionId"`
+	OrgID             string  `json:"orgId,omitempty"`
+	Ontology          string  `json:"ontology"`
+	AgentType         string  `json:"agentType,omitempty"`
+	AgentVersion      int64   `json:"agentVersion,omitempty"`
+	TaskID            string  `json:"taskId,omitempty"`
+	ActorID           string  `json:"actorId"`
+	PermissionMode    string  `json:"permissionMode"`
+	ProviderName      string  `json:"providerName,omitempty"`
+	ModelName         string  `json:"modelName,omitempty"`
+	ActiveScenarioID  string  `json:"activeScenarioId,omitempty"`
+	Status            string  `json:"status"`
+	Title             string  `json:"title"`
+	TotalInputTokens  int64   `json:"totalInputTokens,omitempty"`
+	TotalOutputTokens int64   `json:"totalOutputTokens,omitempty"`
+	TotalCostCNY      float64 `json:"totalCostCny,omitempty"`
+	CreatedAt         string  `json:"createdAt"`
+	UpdatedAt         string  `json:"updatedAt"`
+}
+
+// AgentMessage represents one message in an Agent session.
+type AgentMessage struct {
+	MessageID string              `json:"messageId"`
+	SessionID string              `json:"sessionId"`
+	TurnID    string              `json:"turnId,omitempty"`
+	Seq       int                 `json:"seq"`
+	Role      string              `json:"role"`
+	Content   []AgentContentBlock `json:"content"`
+	CreatedAt string              `json:"createdAt"`
+}
+
+// AgentFeedback captures thumbs up/down feedback and optional golden correction with PII redaction.
+type AgentFeedback struct {
+	ID               string   `json:"id"`
+	Ontology         string   `json:"ontology"`
+	SessionID        string   `json:"sessionId"`
+	MessageID        string   `json:"messageId"`
+	AgentType        string   `json:"agentType,omitempty"`
+	Actor            string   `json:"actor"`
+	Rating           string   `json:"rating"`
+	ReasonTags       []string `json:"reasonTags"`
+	Comment          string   `json:"comment,omitempty"`
+	GoldenCorrection string   `json:"goldenCorrection,omitempty"`
+	RedactedInput    string   `json:"redactedInput"`
+	RedactedOutput   string   `json:"redactedOutput"`
+	Status           string   `json:"status"`
+	CreatedAt        string   `json:"createdAt"`
+	UpdatedAt        string   `json:"updatedAt"`
+}
+
+// AgentSessionCreateOptions configures creating a new Agent session.
+type AgentSessionCreateOptions struct {
+	Title          string
+	PermissionMode string
+	Provider       string
+	Model          string
+	TaskID         string
+	AgentVersion   int64
+}
+
+// AgentSendOptions configures sending a message to an Agent session.
+type AgentSendOptions struct {
+	Async          bool
+	PermissionMode string
+	Provider       string
+	Model          string
+}
+
+// AgentSendResult is returned by TypedAgentClient.SendMessage.
+type AgentSendResult struct {
+	Session   AgentSession     `json:"session"`
+	Answer    string           `json:"answer,omitempty"`
+	Status    string           `json:"status,omitempty"`
+	Messages  []AgentMessage   `json:"messages,omitempty"`
+	Approvals []map[string]any `json:"approvals,omitempty"`
+}
+
+// AgentSessionDetail is returned by TypedAgentClient.GetSession.
+type AgentSessionDetail struct {
+	Session  AgentSession    `json:"session"`
+	Messages []AgentMessage  `json:"messages"`
+	Feedback []AgentFeedback `json:"feedback,omitempty"`
+}
+
+// AgentFeedbackInput submits user feedback for one assistant message.
+type AgentFeedbackInput struct {
+	Rating           string   `json:"rating"`
+	ReasonTags       []string `json:"reasonTags,omitempty"`
+	Comment          string   `json:"comment,omitempty"`
+	GoldenCorrection string   `json:"goldenCorrection,omitempty"`
+}
+
+// TypedAgentClient talks to one declared AgentType on agent-service (/api/v1/agent).
+type TypedAgentClient struct {
+	t       *Transport
+	APIName string
+}
+
+func (a *TypedAgentClient) CreateSession(ctx context.Context, opts ...AgentSessionCreateOptions) (*AgentSession, error) {
+	body := map[string]any{
+		"ontology":  a.t.ontology,
+		"agentType": a.APIName,
+	}
+	if len(opts) > 0 {
+		o := opts[0]
+		if o.Title != "" {
+			body["title"] = o.Title
+		}
+		if o.PermissionMode != "" {
+			body["permissionMode"] = o.PermissionMode
+		}
+		if o.Provider != "" {
+			body["provider"] = o.Provider
+		}
+		if o.Model != "" {
+			body["model"] = o.Model
+		}
+		if o.TaskID != "" {
+			body["taskId"] = o.TaskID
+		}
+		if o.AgentVersion > 0 {
+			body["agentVersion"] = o.AgentVersion
+		}
+	}
+	var out AgentSession
+	if err := a.t.doJSON(ctx, "agent", http.MethodPost, "/sessions", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *TypedAgentClient) GetSession(ctx context.Context, sessionID string) (*AgentSessionDetail, error) {
+	var out AgentSessionDetail
+	if err := a.t.doJSON(ctx, "agent", http.MethodGet, "/sessions/"+url.PathEscape(sessionID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *TypedAgentClient) SendMessage(ctx context.Context, sessionID, text string, opts ...AgentSendOptions) (*AgentSendResult, error) {
+	body := map[string]any{
+		"text": text,
+		"sync": true,
+	}
+	if len(opts) > 0 {
+		o := opts[0]
+		if o.Async {
+			body["sync"] = false
+		}
+		if o.PermissionMode != "" {
+			body["permissionMode"] = o.PermissionMode
+		}
+		if o.Provider != "" {
+			body["provider"] = o.Provider
+		}
+		if o.Model != "" {
+			body["model"] = o.Model
+		}
+	}
+	var out AgentSendResult
+	if err := a.t.doJSON(ctx, "agent", http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/messages", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *TypedAgentClient) SubmitFeedback(ctx context.Context, sessionID, messageID string, input AgentFeedbackInput) (*AgentFeedback, error) {
+	var out AgentFeedback
+	path := "/sessions/" + url.PathEscape(sessionID) + "/messages/" + url.PathEscape(messageID) + "/feedback"
+	if err := a.t.doJSON(ctx, "agent", http.MethodPost, path, input, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

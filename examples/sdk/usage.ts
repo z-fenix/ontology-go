@@ -6,10 +6,12 @@ async function main(): Promise<void> {
   const client = createClient({
     queryUrl: "http://localhost:8082",
     actionUrl: "http://localhost:8081",
+    agentUrl: "http://localhost:8086",
     headers: { "X-Actor": "alice" }, // dev backend; use `token: () => accessToken` in production
   });
 
   // Typed filters: field names are checked against WorkOrderProperties.
+  // 1-hop single-valued FK linked fields are strictly typed for orderBy, groupBy, and metrics.
   const page = await client.objects.WorkOrder.search({
     where: {
       and: [
@@ -17,7 +19,8 @@ async function main(): Promise<void> {
         { link: { path: "aircraft", where: { eq: { field: "baseAirport", value: "SIN" } } } },
       ],
     },
-    orderBy: [{ field: "priority", direction: "desc" }],
+    orderBy: [{ field: "aircraft.baseAirport", direction: "asc" }, { field: "priority", direction: "desc" }],
+    asOf: "2026-01-01T00:00:00Z",
     pageSize: 20,
   });
 
@@ -26,7 +29,7 @@ async function main(): Promise<void> {
     const status: "OPEN" | "IN_PROGRESS" | "DONE" | "CANCELLED" | null = first.properties.status;
     const cost: string | null = first.properties.estimatedCost; // null when redacted
     console.log(first.pk, status, cost, first.__redacted ?? []);
-    const aircraft = await client.objects.WorkOrder.links(first.pk, "aircraft");
+    const aircraft = await client.objects.WorkOrder.links(first.pk, "aircraft", 10, { asOf: "2026-01-01T00:00:00Z" });
     console.log(aircraft.data.length, aircraft.data[0]?.linkProperties, aircraft.data[0]?.__linkRedacted ?? []);
   }
 
@@ -57,15 +60,58 @@ async function main(): Promise<void> {
     scenarioIds: ["sc-1", "sc-2"],
     metrics: [{ id: "m1", objectType: "WorkOrder", property: "priority", op: "avg" }],
   });
-  const mediaHits = await client.media.search({ query: "EGT temperature threshold", mode: "hybrid", topK: 5 });
-  console.log(cmp.scenarios.length, mediaHits.hits.length);
+  const mediaDoc = await client.mediaSets.upload("ms-manuals", {
+    filename: "amm-excerpt.txt",
+    contentType: "text/plain",
+    contentBase64: "RUdUIHRocmVzaG9sZCA3MDBD",
+  });
+  const mediaHits = await client.mediaSets.search({ query: "EGT temperature threshold", mode: "hybrid", topK: 5 });
+  console.log(cmp.scenarios.length, mediaDoc.id, mediaHits.hits.length);
+
+  // Scoped AI Agent client (createSession, sendMessage, submitFeedback).
+  const copilotSession = await client.agents.mroCopilot.createSession({ title: "Shift Handoff" });
+  const copilotReply = await client.agents.mroCopilot.sendMessage(
+    copilotSession.sessionId,
+    "Summarize high-priority open work orders",
+    { permissionMode: "plan" },
+  );
+  const firstMsg = copilotReply.messages?.[0];
+  if (firstMsg) {
+    await client.agents.mroCopilot.submitFeedback(copilotSession.sessionId, firstMsg.messageId, {
+      rating: "UP",
+      comment: "Accurate triage",
+    });
+  }
 
   for await (const wo of client.objects.WorkOrder.all({ where: { isNull: { field: "technicianId" } } })) {
     console.log(wo.pk);
   }
 
-  const stats = await client.objects.WorkOrder.aggregate({ groupBy: ["tailNumber"], metrics: [{ op: "count" }] });
+  // Higher-order aggregation over 1-hop linked field + countDistinct + percentile + range buckets + asOf.
+  const stats = await client.objects.WorkOrder.aggregate({
+    groupBy: ["aircraft.baseAirport"],
+    groupByBuckets: [{ kind: "range", field: "priority", name: "priorityBand", ranges: [{ label: "urgent", from: 1, to: 3 }] }],
+    metrics: [
+      { op: "count", name: "total" },
+      { op: "countDistinct", field: "aircraft.tailNumber", name: "uniqueAircraft" },
+      { op: "percentile", field: "priority", percentile: 0.95, name: "p95Priority" },
+    ],
+    asOf: "2026-01-01T00:00:00Z",
+  });
   console.log(stats.groups.length);
+
+  // Saved ObjectSets & Time-Series Formula Engine.
+  const savedSets = await client.savedObjectSets.list({ visibility: "SHARED" });
+  if (savedSets[0]) {
+    const savedPage = await client.savedObjectSets.search(savedSets[0].objectSetId, { asOf: "2026-01-01T00:00:00Z", pageSize: 10 });
+    const savedAgg = await client.savedObjectSets.aggregate(savedSets[0].objectSetId, { metrics: [{ op: "count", name: "total" }] });
+    console.log(savedPage.data.length, savedAgg.groups.length);
+  }
+  const tsFormula = await client.timeseries.formula({
+    series: [{ alias: "egt", objectType: "Aircraft", pk: "B-1234", property: "engineEgtSeries" }],
+    steps: [{ op: "rollingMean", input: "egt", window: 6, output: "avg6" }],
+  });
+  console.log(tsFormula.series.length);
 
   // Full-text, semantic, and hybrid RRF search with typed scalar pre-filters.
   const hits = await client.objects.WorkOrder.hybridSearch({
@@ -149,7 +195,15 @@ async function main(): Promise<void> {
       { workOrder: "WO-1", technician: "T-1", note: "night shift" },
       { idempotencyKey: "assign-WO-1-T-1" },
     );
-    console.log(res.status, res.edits.modified);
+    const batch = await client.actions.assignWorkOrder.applyBatch(
+      [{ workOrder: "WO-1", technician: "T-1" }],
+      { atomic: true },
+    );
+    if (res.actionRid) {
+      const undone = await client.undoAction(res.actionRid, { reason: "reassigned shift" });
+      console.log(undone.status);
+    }
+    console.log(res.status, res.edits.modified, batch.results.length);
   } catch (e) {
     if (e instanceof OntologyError && e.errorCode === "SUBMISSION_CRITERIA_FAILED") {
       console.log("precondition failed:", e.message);
@@ -171,3 +225,7 @@ void (() => createClient({ queryUrl: "" }).interfaces.StatusTracked.search({ whe
 void (() => createClient({ queryUrl: "" }).actions.assignWorkOrder.apply({ workOrder: "WO-1" }));
 // @ts-expect-error unknown link name
 void (() => createClient({ queryUrl: "" }).objects.Aircraft.links("B-1", "engines"));
+// @ts-expect-error 1-hop linked field must not be used in scalar Where filter
+void (() => createClient({ queryUrl: "" }).objects.WorkOrder.search({ where: { eq: { field: "aircraft.baseAirport", value: "SIN" } } }));
+// @ts-expect-error unknown 1-hop linked field in orderBy
+void (() => createClient({ queryUrl: "" }).objects.WorkOrder.search({ orderBy: [{ field: "aircraft.unknownProp", direction: "asc" }] }));

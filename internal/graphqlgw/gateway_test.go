@@ -82,8 +82,20 @@ func (f *fakeBackend) GetObject(_ context.Context, h http.Header, typ, pk string
 	return nil, &mcp.BackendError{Status: http.StatusNotFound, Code: "OBJECT_NOT_FOUND", Message: "not found"}
 }
 
-func (f *fakeBackend) Links(_ context.Context, h http.Header, typ, pk, link string, pageSize int) (map[string]any, error) {
-	f.record(call{op: "links:" + link, typ: typ, auth: h.Get("Authorization"), body: map[string]any{"pageSize": pageSize}})
+func (f *fakeBackend) GetObjectAt(_ context.Context, h http.Header, typ, pk, asOf string) (map[string]any, error) {
+	f.record(call{op: "getAt", typ: typ, auth: h.Get("Authorization"), body: map[string]any{"pk": pk, "asOf": asOf}})
+	if typ == "WorkOrder" && pk == "WO-1" {
+		return workOrder(pk), nil
+	}
+	return nil, &mcp.BackendError{Status: http.StatusNotFound, Code: "OBJECT_NOT_FOUND", Message: "not found"}
+}
+
+func (f *fakeBackend) Links(ctx context.Context, h http.Header, typ, pk, link string, pageSize int) (map[string]any, error) {
+	return f.LinksAt(ctx, h, typ, pk, link, pageSize, "")
+}
+
+func (f *fakeBackend) LinksAt(_ context.Context, h http.Header, typ, pk, link string, pageSize int, asOf string) (map[string]any, error) {
+	f.record(call{op: "links:" + link, typ: typ, auth: h.Get("Authorization"), body: map[string]any{"pageSize": pageSize, "asOf": asOf}})
 	switch link {
 	case "aircraft":
 		return map[string]any{"data": []any{map[string]any{"type": "Aircraft", "pk": "B-1234", "version": float64(1),
@@ -156,6 +168,50 @@ func (f *fakeBackend) ObjectSetAggregate(_ context.Context, _ http.Header, body 
 		"truncated": false, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
 }
 
+func (f *fakeBackend) ListSavedObjectSets(_ context.Context, h http.Header, q, kind, visibility, projectID string) (map[string]any, error) {
+	f.record(call{op: "listSavedObjectSets", auth: h.Get("Authorization"), body: map[string]any{"q": q, "kind": kind, "visibility": visibility, "projectId": projectID}})
+	return map[string]any{
+		"data": []any{
+			map[string]any{"objectSetId": "sos_1", "ontology": "mro", "name": "Open SIN Orders", "kind": "DYNAMIC", "resultType": "WorkOrder", "visibility": "ORG"},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) GetSavedObjectSet(_ context.Context, h http.Header, id string) (map[string]any, error) {
+	f.record(call{op: "getSavedObjectSet", typ: id, auth: h.Get("Authorization")})
+	if id == "sos_1" {
+		return map[string]any{"objectSetId": "sos_1", "ontology": "mro", "name": "Open SIN Orders", "kind": "DYNAMIC", "resultType": "WorkOrder", "visibility": "ORG"}, nil
+	}
+	return nil, &mcp.BackendError{Status: http.StatusNotFound, Code: "OBJECT_SET_NOT_FOUND", Message: "not found"}
+}
+
+func (f *fakeBackend) SavedObjectSetSearch(_ context.Context, h http.Header, id string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "savedObjectSetSearch", typ: id, auth: h.Get("Authorization"), body: body})
+	return map[string]any{"data": []any{workOrder("WO-1")}, "nextPageToken": "sos-t2", "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) SavedObjectSetAggregate(_ context.Context, h http.Header, id string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "savedObjectSetAggregate", typ: id, auth: h.Get("Authorization"), body: body})
+	return map[string]any{"groups": []any{map[string]any{"group": map[string]any{"aircraft.baseAirport": "SIN"}, "metrics": map[string]any{"p95": float64(4)}}},
+		"truncated": false, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) TimeSeriesFormula(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "timeseriesFormula", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontologyVersion": float64(5),
+		"series": []any{
+			map[string]any{
+				"alias":        "egt_ma",
+				"op":           "rollingMean",
+				"unit":         "C",
+				"anomalyCount": float64(0),
+				"points":       []any{map[string]any{"ts": "2026-01-01T00:00:00Z", "value": 642.5}},
+			},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) ObjectsContext(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	f.record(call{op: "objectsContext", auth: h.Get("Authorization"), scenario: h.Get("X-Onto-Scenario"), body: body})
 	return map[string]any{
@@ -196,6 +252,37 @@ func (f *fakeBackend) Apply(_ context.Context, h http.Header, action string, par
 	return map[string]any{"actionRid": "ri.run.1", "status": "COMMITTED", "ontologyVersion": float64(5),
 		"validation": map[string]any{"result": "VALID", "criteria": []any{map[string]any{"index": float64(0), "passed": true}}},
 		"edits":      map[string]any{"modified": []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}}}}, nil
+}
+
+func (f *fakeBackend) ApplyBatch(_ context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error) {
+	f.record(call{op: "applyBatch:" + action, auth: h.Get("Authorization"), body: map[string]any{"atomic": atomic, "requests": requests}})
+	return map[string]any{
+		"atomic": atomic,
+		"results": []any{
+			map[string]any{
+				"index": float64(0),
+				"result": map[string]any{
+					"actionRid":       "ri.run.batch.0",
+					"status":          "COMMITTED",
+					"ontologyVersion": float64(5),
+					"validation":      map[string]any{"result": "VALID", "criteria": []any{}},
+					"edits":           map[string]any{"modified": []any{}},
+				},
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) UndoAction(_ context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "undo:" + actionRID, auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"undoActionRid":     "ri.run.undo.1",
+		"revertedActionRid": actionRID,
+		"status":            "COMMITTED",
+		"ontologyVersion":   float64(5),
+		"edits":             map[string]any{"modified": []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}}},
+		"notices":           []any{"reverted cleanly"},
+	}, nil
 }
 
 // authFunc accepts a request when the function returns nil.
@@ -670,5 +757,145 @@ func TestTokensOfOtherOntologiesAreRefused(t *testing.T) {
 	defer srv.Close()
 	if out := do(t, srv.URL, `{ ontology { apiName } }`, nil); out.Status != http.StatusForbidden {
 		t.Errorf("signed in without the right: %d, want 403", out.Status)
+	}
+}
+
+func TestLinkedFieldsAnalyticsAsOfSavedObjectSetsFormulaBatchAndUndo(t *testing.T) {
+	_, be, base := newGateway(t, Limits{})
+
+	// 1. 1-hop single-valued FK linked orderBy & groupBy + COUNT_DISTINCT + PERCENTILE + groupByBuckets + asOf.
+	out := do(t, base, `{
+		workOrder(pk: "WO-1", asOf: "2026-01-01T00:00:00Z") {
+			pk
+			aircraft(asOf: "2026-01-01T00:00:00Z") { pk tailNumber }
+		}
+		workOrderSearch(
+			orderBy: [{ field: aircraft_baseAirport, direction: ASC }, { field: priority, direction: DESC }],
+			pageSize: 5,
+			asOf: "2026-01-01T00:00:00Z"
+		) {
+			data { pk }
+		}
+		workOrderAggregate(
+			groupBy: [aircraft_baseAirport],
+			groupByBuckets: [
+				{ field: "dueAt", kind: DATE_HISTOGRAM, interval: MONTH, timeZone: "UTC", name: "dueMonth" },
+				{ field: "priority", kind: RANGE, name: "prioBand", ranges: [{ label: "low", to: 3 }, { label: "high", from: 3 }] }
+			],
+			metrics: [
+				{ op: COUNT, name: "total" },
+				{ op: COUNT_DISTINCT, field: "tailNumber", name: "distinctTails" },
+				{ op: PERCENTILE, field: "priority", percentile: 0.95, name: "p95Priority" }
+			],
+			asOf: "2026-01-01T00:00:00Z"
+		) {
+			groups { group metrics }
+		}
+	}`, nil)
+	if out.Status != 200 || len(out.Errors) > 0 {
+		t.Fatalf("linked/analytics/asOf query: %d %+v", out.Status, out.Errors)
+	}
+	getAtCall, ok := be.lastOp("getAt")
+	if !ok || getAtCall.body["asOf"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("expected getAt with asOf, got %+v", getAtCall)
+	}
+	linkCall, ok := be.lastOp("links:aircraft")
+	if !ok || linkCall.body["asOf"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("expected links:aircraft with asOf, got %+v", linkCall)
+	}
+	searchCall, ok := be.lastOp("search")
+	if !ok {
+		t.Fatalf("missing search call")
+	}
+	rawSearch, _ := json.Marshal(searchCall.body)
+	if !strings.Contains(string(rawSearch), `"field":"aircraft.baseAirport"`) || !strings.Contains(string(rawSearch), `"asOf":"2026-01-01T00:00:00Z"`) {
+		t.Errorf("search body = %s", rawSearch)
+	}
+	aggCall, ok := be.lastOp("aggregate")
+	if !ok {
+		t.Fatalf("missing aggregate call")
+	}
+	rawAgg, _ := json.Marshal(aggCall.body)
+	for _, want := range []string{
+		`"groupBy":["aircraft.baseAirport"]`,
+		`"kind":"dateHistogram"`,
+		`"interval":"month"`,
+		`"kind":"range"`,
+		`"op":"countDistinct"`,
+		`"op":"percentile"`,
+		`"percentile":0.95`,
+		`"asOf":"2026-01-01T00:00:00Z"`,
+	} {
+		if !strings.Contains(string(rawAgg), want) {
+			t.Errorf("aggregate body missing %s: %s", want, rawAgg)
+		}
+	}
+
+	// 2. SavedObjectSets list/get/search/aggregate + timeseriesFormula.
+	sosOut := do(t, base, `{
+		savedObjectSets(kind: "DYNAMIC", visibility: "ORG") { objectSetId name kind resultType }
+		found: savedObjectSet(id: "sos_1") { objectSetId name }
+		missing: savedObjectSet(id: "sos_404") { objectSetId }
+		savedObjectSetSearch(id: "sos_1", orderBy: [{ field: "aircraft.baseAirport", direction: ASC }], pageSize: 5, asOf: "2026-01-01T00:00:00Z") {
+			nextPageToken
+			data { pk }
+		}
+		savedObjectSetAggregate(id: "sos_1", groupBy: ["aircraft.baseAirport"], metrics: [{ op: P95, field: "priority", name: "p95" }], asOf: "2026-01-01T00:00:00Z") {
+			groups { group metrics }
+		}
+		timeseriesFormula(
+			series: [{ alias: "egt", objectType: "Aircraft", pk: "B-1234", property: "engineEgtSeries", interval: "1h", agg: "avg" }],
+			steps: [{ output: "egt_ma", op: "rollingMean", input: "egt", window: 3 }],
+			limit: 50
+		) {
+			ontologyVersion
+			series { alias op unit points { ts value } }
+		}
+	}`, nil)
+	if sosOut.Status != 200 || len(sosOut.Errors) > 0 {
+		t.Fatalf("savedObjectSets & formula query: %d %+v", sosOut.Status, sosOut.Errors)
+	}
+	if sosOut.Data["missing"] != nil || sosOut.Data["found"].(map[string]any)["objectSetId"] != "sos_1" {
+		t.Errorf("savedObjectSet lookup = %v / %v", sosOut.Data["found"], sosOut.Data["missing"])
+	}
+	tsRes := sosOut.Data["timeseriesFormula"].(map[string]any)
+	if len(tsRes["series"].([]any)) != 1 {
+		t.Errorf("timeseriesFormula = %v", tsRes)
+	}
+
+	// 3. Atomic batch action & undoAction mutations.
+	mutOut := do(t, base, `mutation {
+		assignWorkOrderBatch(
+			inputs: [{ workOrder: "WO-1", technician: "T-1" }, { workOrder: "WO-2", technician: "T-2" }],
+			atomic: true
+		) {
+			atomic
+			results { index result { actionRid status } }
+		}
+		undoAction(actionRid: "ri.run.batch.0", reason: "rollback test", force: true) {
+			undoActionRid
+			revertedActionRid
+			status
+			notices
+		}
+	}`, nil)
+	if mutOut.Status != 200 || len(mutOut.Errors) > 0 {
+		t.Fatalf("batch/undo mutation: %d %+v", mutOut.Status, mutOut.Errors)
+	}
+	batchRes := mutOut.Data["assignWorkOrderBatch"].(map[string]any)
+	if batchRes["atomic"] != true || len(batchRes["results"].([]any)) != 1 {
+		t.Errorf("batchRes = %v", batchRes)
+	}
+	batchCall, ok := be.lastOp("applyBatch:assignWorkOrder")
+	if !ok || batchCall.body["atomic"] != true {
+		t.Errorf("batchCall = %+v", batchCall)
+	}
+	undoRes := mutOut.Data["undoAction"].(map[string]any)
+	if undoRes["undoActionRid"] != "ri.run.undo.1" || undoRes["revertedActionRid"] != "ri.run.batch.0" {
+		t.Errorf("undoRes = %v", undoRes)
+	}
+	undoCall, ok := be.lastOp("undo:ri.run.batch.0")
+	if !ok || undoCall.body["reason"] != "rollback test" || undoCall.body["force"] != true {
+		t.Errorf("undoCall = %+v", undoCall)
 	}
 }

@@ -74,7 +74,7 @@ func TestSubsetTransitiveClosureAndLeastPrivilegeAcrossLanguages(t *testing.T) {
 			t.Errorf("TypeScript output missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"AircraftProperties", "CompleteWorkOrderParams"} {
+	for _, forbid := range []string{"AircraftProperties", "CompleteWorkOrderParams", "TypedAgentClient", "MediaSetsClient", "MediaSet", "mroCopilot"} {
 		if strings.Contains(string(tsOut), forbid) {
 			t.Errorf("TypeScript output leaked unselected symbol %q", forbid)
 		}
@@ -84,33 +84,71 @@ func TestSubsetTransitiveClosureAndLeastPrivilegeAcrossLanguages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Python subset: %v", err)
 	}
-	if strings.Contains(string(pyOut), "class Aircraft") {
-		t.Errorf("Python subset leaked unselected Aircraft")
+	for _, forbid := range []string{"class Aircraft", "class TypedAgentClient", "class MediaSetsAPI", "mroCopilot"} {
+		if strings.Contains(string(pyOut), forbid) {
+			t.Errorf("Python subset leaked unselected symbol %q", forbid)
+		}
 	}
 
 	javaOut, err := Java(ont, opts)
 	if err != nil {
 		t.Fatalf("Java subset: %v", err)
 	}
-	if strings.Contains(string(javaOut), "record Aircraft(") {
-		t.Errorf("Java subset leaked unselected Aircraft")
+	for _, forbid := range []string{"record Aircraft(", "class TypedAgentClient", "class MediaSetsApi", "mroCopilot"} {
+		if strings.Contains(string(javaOut), forbid) {
+			t.Errorf("Java subset leaked unselected symbol %q", forbid)
+		}
 	}
 
 	goOut, err := Go(ont, opts)
 	if err != nil {
 		t.Fatalf("Go subset: %v", err)
 	}
-	if strings.Contains(string(goOut), "type AircraftProperties struct") {
-		t.Errorf("Go subset leaked unselected Aircraft")
+	for _, forbid := range []string{"type AircraftProperties struct", "type TypedAgentClient struct", "type MediaSetsClient struct", "mroCopilot"} {
+		if strings.Contains(string(goOut), forbid) {
+			t.Errorf("Go subset leaked unselected symbol %q", forbid)
+		}
 	}
 
-	// Drift detection catches removed assets.
+	// Explicitly opting into mroCopilot + IncludeMediaSets must emit ONLY those AI/MediaSets symbols across all 5 languages.
+	aiMediaSpec := &SubsetSpec{
+		AppID:            "copilot-workbench",
+		SDKVersion:       "1.3.0",
+		AgentTypes:       []string{"mroCopilot"},
+		IncludeMediaSets: true,
+	}
+	aiSub, aiReport, err := Subset(ont, aiMediaSpec)
+	if err != nil {
+		t.Fatalf("Subset AI/Media: %v", err)
+	}
+	if len(aiSub.ObjectTypes) != 0 || len(aiSub.AgentTypes) != 1 || aiSub.AgentTypes["mroCopilot"] == nil || !aiReport.IncludeMediaSets {
+		t.Fatalf("unexpected AI/Media subset closure: %+v", aiReport)
+	}
+	aiOpts := Options{Subset: aiMediaSpec}
+	if out, err := TypeScript(ont, aiOpts); err != nil || !strings.Contains(string(out), "mroCopilot: new TypedAgentClient") || !strings.Contains(string(out), "mediaSets,") {
+		t.Fatalf("TS AI/Media subset failed: err=%v", err)
+	}
+	if out, err := React(ont, aiOpts); err != nil || !strings.Contains(string(out), "export function useMroCopilotAgent(") || !strings.Contains(string(out), "export function useMediaSetsSearch(") {
+		t.Fatalf("React AI/Media subset failed: err=%v", err)
+	}
+	if out, err := Python(ont, aiOpts); err != nil || !strings.Contains(string(out), "self.mroCopilot = TypedAgentClient") || !strings.Contains(string(out), "self.media_sets = MediaSetsAPI") {
+		t.Fatalf("Python AI/Media subset failed: err=%v", err)
+	}
+	if out, err := Java(ont, aiOpts); err != nil || !strings.Contains(string(out), "this.mroCopilot = new TypedAgentClient") || !strings.Contains(string(out), "this.mediaSets = new MediaSetsApi") {
+		t.Fatalf("Java AI/Media subset failed: err=%v", err)
+	}
+	if out, err := Go(ont, aiOpts); err != nil || !strings.Contains(string(out), `MroCopilot: &TypedAgentClient{t: t, APIName: "mroCopilot"}`) || !strings.Contains(string(out), "MediaSets:") || !strings.Contains(string(out), "mediaSets := &MediaSetsClient{t: t}") {
+		t.Fatalf("Go AI/Media subset failed: err=%v", err)
+	}
+
+	// Drift detection catches removed assets including agentTypes.
 	drift := DetectDrift(ont, SubsetSpec{
 		ObjectTypes: []string{"WorkOrder", "DeletedLegacyType"},
 		ActionTypes: []string{"nonExistentAction"},
+		AgentTypes:  []string{"retiredAgent"},
 	})
-	if len(drift) != 2 {
-		t.Fatalf("expected 2 drift issues, got %+v", drift)
+	if len(drift) != 3 {
+		t.Fatalf("expected 3 drift issues, got %+v", drift)
 	}
 }
 

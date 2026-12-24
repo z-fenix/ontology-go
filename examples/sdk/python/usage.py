@@ -4,25 +4,36 @@
     cd examples/sdk/python && mypy usage.py
 """
 
-from mro import GeoShape, OntologyError, WorkOrder, create_client
+from mro import (
+    AssignWorkOrderParams,
+    GeoShape,
+    OntologyError,
+    RangeBucket,
+    TimeSeriesFormulaRef,
+    TimeSeriesFormulaStep,
+    WorkOrder,
+    create_client,
+)
 
 
 def main() -> None:
     client = create_client(
         "http://localhost:8082",
         action_url="http://localhost:8081",
+        agent_url="http://localhost:8086",
         headers={"X-Actor": "alice"},  # dev backend; use token=lambda: access_token in production
     )
     wo = client.objects.WorkOrder
     aircraft = client.objects.Aircraft
 
-    # Typed filters: field names are checked against WorkOrderField.
+    # Typed filters: field names are checked against WorkOrderField; order_by also accepts 1-hop linked fields.
     page = wo.search(
         where=wo.and_(
             wo.eq("status", "OPEN"),
             wo.link("aircraft", aircraft.eq("baseAirport", "SIN")),
         ),
-        order_by=[wo.desc("priority")],
+        order_by=[wo.asc("aircraft.baseAirport"), wo.desc("priority")],
+        as_of="2026-01-01T00:00:00Z",
         page_size=20,
     )
     print(page.visibility, page.scan_limited)
@@ -32,7 +43,7 @@ def main() -> None:
         status = first.properties.status  # Optional[Literal["OPEN", "IN_PROGRESS", "DONE", "CANCELLED"]]
         cost = first.properties.estimatedCost  # None when redacted
         print(first.pk, status, cost, first.redacted)
-        linked = wo.links_aircraft(first.pk)
+        linked = wo.links_aircraft(first.pk, as_of="2026-01-01T00:00:00Z")
         for a in linked.data:
             print(a.properties.tailNumber, a.properties.flightHours, a.link_properties, a.link_redacted)
 
@@ -56,14 +67,52 @@ def main() -> None:
     if approvals:
         client.approvals.approve(approvals[0].id, "Approved via Python OSDK")
     cmp = client.scenarios.compare(["sc-1", "sc-2"])
-    media_hits = client.media.search("EGT temperature threshold", mode="hybrid", top_k=5)
-    print(len(cmp.scenarios), len(media_hits.hits))
+    media_doc = client.media_sets.upload("ms-manuals", "amm.txt", content_bytes=b"EGT threshold 700C", content_type="text/plain")
+    media_hits = client.media_sets.search("EGT temperature threshold", mode="hybrid", top_k=5)
+    print(len(cmp.scenarios), media_doc.id, len(media_hits.hits))
+
+    # Scoped AI Agent client (create_session, send_message, submit_feedback).
+    copilot_session = client.agents.mroCopilot.create_session(title="Shift Handoff")
+    copilot_reply = client.agents.mroCopilot.send_message(
+        copilot_session.session_id,
+        "Summarize high-priority open work orders",
+        permission_mode="plan",
+    )
+    if copilot_reply.messages:
+        client.agents.mroCopilot.submit_feedback(
+            copilot_session.session_id,
+            copilot_reply.messages[0].message_id,
+            rating="UP",
+            comment="Accurate triage",
+        )
 
     for o in wo.all(where=wo.is_null("technicianId")):
         print(o.pk)
 
-    stats = wo.aggregate(group_by=["tailNumber"], metrics=[wo.count()])
+    # Higher-order aggregation over 1-hop linked field + count_distinct + percentile + range buckets + as_of.
+    stats = wo.aggregate(
+        group_by=["aircraft.baseAirport"],
+        group_by_buckets=[wo.range_bucket("priority", [RangeBucket(label="urgent", from_val=1.0, to_val=3.0)], name="priorityBand")],
+        metrics=[
+            wo.count("total"),
+            wo.count_distinct("aircraft.tailNumber", "uniqueAircraft"),
+            wo.percentile("priority", 0.95, "p95Priority"),
+        ],
+        as_of="2026-01-01T00:00:00Z",
+    )
     print(len(stats.groups))
+
+    # Saved ObjectSets & Time-Series Formula Engine.
+    saved_sets = client.saved_object_sets.list(visibility="SHARED")
+    if saved_sets:
+        saved_page = client.saved_object_sets.search(saved_sets[0].object_set_id, as_of="2026-01-01T00:00:00Z", page_size=10)
+        saved_agg = client.saved_object_sets.aggregate(saved_sets[0].object_set_id, metrics=[wo.count("total")])
+        print(len(saved_page.data), len(saved_agg.groups))
+    ts_formula = client.timeseries.formula(
+        series=[TimeSeriesFormulaRef(alias="egt", object_type="Aircraft", pk="B-1234", property="engineEgtSeries")],
+        steps=[TimeSeriesFormulaStep(output="avg6", op="rollingMean", input="egt", window=6)],
+    )
+    print(len(ts_formula.series))
 
     hits = wo.hybrid_search("hydraulic leak", where=wo.eq("status", "OPEN"), page_size=10)
     for hit in hits.data:
@@ -124,7 +173,12 @@ def main() -> None:
     try:
         res = client.actions.assignWorkOrder.apply(
             workOrder="WO-1", technician="T-1", note="night shift", idempotency_key="assign-WO-1-T-1")
-        print(res.status, res.edits.modified)
+        batch = client.actions.assignWorkOrder.apply_batch(
+            [AssignWorkOrderParams(workOrder="WO-1", technician="T-1")], atomic=True)
+        if res.action_rid:
+            undone = client.undo_action(res.action_rid, reason="reassigned shift")
+            print(undone.status)
+        print(res.status, res.edits.modified, len(batch))
     except OntologyError as e:
         if e.error_code == "SUBMISSION_CRITERIA_FAILED":
             print("precondition failed:", e.message)
@@ -141,6 +195,8 @@ def wrong_names_do_not_type_check() -> None:
     client.interfaces.StatusTracked.eq("tailNumber", "B-1")  # type: ignore[arg-type]
     client.actions.assignWorkOrder.apply(workOrder="WO-1")  # type: ignore[call-arg]
     client.objects.Aircraft.links("B-1", "engines")  # type: ignore[arg-type]
+    wo.eq("aircraft.baseAirport", "SIN")  # type: ignore[arg-type]
+    wo.asc("aircraft.unknownProp")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

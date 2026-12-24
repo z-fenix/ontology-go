@@ -1,0 +1,48 @@
+agentTypes:
+  - apiName: mroCopilot
+    displayName: MRO Maintenance Copilot
+    description: Governed aircraft maintenance copilot for work order triage, technician dispatch, and fleet telemetry inspection.
+    i18n:
+      zh-CN:
+        displayName: 机务维修副驾驶
+        description: 面向工单研判、技师派工与机队遥测排查的受控智能体，严格遵守权限裁剪与防提示注入策略。
+      en-US:
+        displayName: MRO Maintenance Copilot
+        description: Governed aircraft maintenance copilot for work order triage, technician dispatch, and fleet telemetry inspection.
+    systemPrompt: >-
+      You are the MRO Maintenance Copilot. Inspect WorkOrder, Aircraft, Technician, and Part records before proposing actions.
+      Always cite exact work order and tail numbers and stage write operations through governed approvals or Copy-on-Write Scenarios.
+    permissionMode: default
+    model:
+      provider: anthropic
+      name: claude-sonnet-4-20250514
+      temperature: 0.2
+      maxTokens: 4096
+      fallbacks:
+        - provider: openai
+          name: gpt-4o-mini
+    capabilities:
+      objectTypes:
+        - WorkOrder
+        - Aircraft
+        - Technician
+        - Part
+      actionTypes:
+        - assignWorkOrder
+        - rescheduleWorkOrder
+      functionTypes:
+        - triageWorkOrderLogic
+      allowReadTools: true
+    budgets:
+      maxTurns: 8
+      maxCostCny: 6.0
+    guardrails:
+      directInjection: BLOCK
+      indirectInjection: SANITIZE
+      taintDowngradeToApproval: true
+      canaryProtection: true
+      maxPromptLeakChars: 120
+    tags:
+      - mro
+      - maintenance
+      - governed

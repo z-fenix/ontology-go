@@ -30,6 +30,7 @@ var forwardedHeaders = []string{
 	"X-Onto-Scenario",
 	"X-Onto-Branch",
 	"X-Onto-Consistency",
+	"X-Onto-As-Of",
 }
 
 // Backend calls query-service and action-service on behalf of the MCP caller.
@@ -144,6 +145,22 @@ func (b *Backend) objectSetsPath(parts ...string) string {
 	return p
 }
 
+func (b *Backend) savedObjectSetsPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/savedObjectSets"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
+}
+
+func (b *Backend) actionRunsPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/actionRuns"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
+}
+
 func (b *Backend) actionPath(action, op string) string {
 	return "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/actions/" + url.PathEscape(action) + "/" + op
 }
@@ -173,11 +190,32 @@ func (b *Backend) GetObject(ctx context.Context, h http.Header, typ, pk string) 
 	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.objectsPath(typ, pk), nil, nil)
 }
 
+// GetObjectAt reads one object, optionally at a historical RFC 3339 point-in-time asOf timestamp.
+func (b *Backend) GetObjectAt(ctx context.Context, h http.Header, typ, pk, asOf string) (map[string]any, error) {
+	if strings.TrimSpace(asOf) == "" {
+		return b.GetObject(ctx, h, typ, pk)
+	}
+	p := b.objectsPath(typ, pk) + "?asOf=" + url.QueryEscape(strings.TrimSpace(asOf))
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
+}
+
 // Links follows a link from an object.
 func (b *Backend) Links(ctx context.Context, h http.Header, typ, pk, link string, pageSize int) (map[string]any, error) {
+	return b.LinksAt(ctx, h, typ, pk, link, pageSize, "")
+}
+
+// LinksAt follows a link from an object, optionally at a historical RFC 3339 point-in-time asOf timestamp.
+func (b *Backend) LinksAt(ctx context.Context, h http.Header, typ, pk, link string, pageSize int, asOf string) (map[string]any, error) {
 	p := b.objectsPath(typ, pk, "links", link)
+	q := url.Values{}
 	if pageSize > 0 {
-		p += fmt.Sprintf("?pageSize=%d", pageSize)
+		q.Set("pageSize", fmt.Sprintf("%d", pageSize))
+	}
+	if strings.TrimSpace(asOf) != "" {
+		q.Set("asOf", strings.TrimSpace(asOf))
+	}
+	if enc := q.Encode(); enc != "" {
+		p += "?" + enc
 	}
 	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
 }
@@ -237,6 +275,49 @@ func (b *Backend) ObjectSetAggregate(ctx context.Context, h http.Header, body ma
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectSetsPath("aggregate"), body, nil)
 }
 
+// ListSavedObjectSets lists saved permanent ObjectSets visible to the caller.
+func (b *Backend) ListSavedObjectSets(ctx context.Context, h http.Header, q, kind, visibility, projectID string) (map[string]any, error) {
+	p := b.savedObjectSetsPath()
+	vals := url.Values{}
+	if strings.TrimSpace(q) != "" {
+		vals.Set("q", strings.TrimSpace(q))
+	}
+	if strings.TrimSpace(kind) != "" {
+		vals.Set("kind", strings.TrimSpace(kind))
+	}
+	if strings.TrimSpace(visibility) != "" {
+		vals.Set("visibility", strings.TrimSpace(visibility))
+	}
+	if strings.TrimSpace(projectID) != "" {
+		vals.Set("projectId", strings.TrimSpace(projectID))
+	}
+	if enc := vals.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
+}
+
+// GetSavedObjectSet fetches one saved permanent ObjectSet definition by ID.
+func (b *Backend) GetSavedObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.savedObjectSetsPath(id), nil, nil)
+}
+
+// SavedObjectSetSearch executes a search over a saved permanent ObjectSet.
+func (b *Backend) SavedObjectSetSearch(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.savedObjectSetsPath(id, "search"), body, nil)
+}
+
+// SavedObjectSetAggregate executes an aggregation over a saved permanent ObjectSet.
+func (b *Backend) SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.savedObjectSetsPath(id, "aggregate"), body, nil)
+}
+
+// TimeSeriesFormula evaluates a multi-step timeseries formula pipeline on query-service.
+func (b *Backend) TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/formula"
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.
 func (b *Backend) ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("context"), body, nil)
@@ -260,6 +341,23 @@ func (b *Backend) Apply(ctx context.Context, h http.Header, action string, param
 		extra["Idempotency-Key"] = idemKey
 	}
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), map[string]any{"parameters": params}, extra)
+}
+
+// ApplyBatch executes a batch of action invocations, optionally in a single atomic transaction.
+func (b *Backend) ApplyBatch(ctx context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error) {
+	body := map[string]any{"requests": requests}
+	if atomic {
+		body["atomic"] = true
+	}
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "applyBatch"), body, nil)
+}
+
+// UndoAction reverts a previously committed action run by RID.
+func (b *Backend) UndoAction(ctx context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error) {
+	if body == nil {
+		body = map[string]any{}
+	}
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionRunsPath(actionRID, "undo"), body, nil)
 }
 
 // ApplyInScenario simulates an action inside a Copy-on-Write Scenario sandbox (intercepting external writebacks).

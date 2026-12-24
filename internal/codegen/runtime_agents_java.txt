@@ -1,0 +1,176 @@
+    // -----------------------------------------------------------------------
+    // Governed AI Agents Runtime (emitted only when AgentTypes are in SDK scope)
+    // -----------------------------------------------------------------------
+
+    /** One structured block inside an agent message. */
+    public record AgentContentBlock(String type, String text, String thinking, String toolUseId, String toolName,
+            Map<String, Object> toolInput, String toolOutput, boolean isError) {
+    }
+
+    /** Persistent multi-turn Agent session metadata. */
+    public record AgentSession(String sessionId, String orgId, String ontology, String agentType, long agentVersion,
+            String taskId, String actorId, String permissionMode, String providerName, String modelName,
+            String activeScenarioId, String status, String title, long totalInputTokens, long totalOutputTokens,
+            double totalCostCny, String createdAt, String updatedAt) {
+    }
+
+    /** One message in an Agent session. */
+    public record AgentMessage(String messageId, String sessionId, String turnId, int seq, String role,
+            List<AgentContentBlock> content, String createdAt) {
+    }
+
+    /** User feedback record on an assistant response with PII-redacted snapshots. */
+    public record AgentFeedback(String id, String ontology, String sessionId, String messageId, String agentType,
+            String actor, String rating, List<String> reasonTags, String comment, String goldenCorrection,
+            String redactedInput, String redactedOutput, String status, String createdAt, String updatedAt) {
+    }
+
+    /** Result of sending a message to an Agent session. */
+    public record AgentSendResult(AgentSession session, String answer, String status, List<AgentMessage> messages,
+            List<Map<String, Object>> approvals) {
+    }
+
+    /** Full session detail including messages and recorded feedback. */
+    public record AgentSessionDetail(AgentSession session, List<AgentMessage> messages, List<AgentFeedback> feedback) {
+    }
+
+    /** Strongly-typed client bound to one declared AgentType on agent-service (/api/v1/agent). */
+    public static final class TypedAgentClient {
+        private final Transport transport;
+        public final String apiName;
+
+        TypedAgentClient(Transport transport, String apiName) {
+            this.transport = transport;
+            this.apiName = apiName;
+        }
+
+        private static AgentSession parseSession(Map<String, Object> d) {
+            Long av = Json.lng(d.get("agentVersion"));
+            Long inTok = Json.lng(d.get("totalInputTokens"));
+            Long outTok = Json.lng(d.get("totalOutputTokens"));
+            Double cost = Json.dbl(d.get("totalCostCny"));
+            return new AgentSession(Json.str(d.get("sessionId")), Json.str(d.get("orgId")),
+                    Json.str(d.get("ontology")), Json.str(d.get("agentType")),
+                    av == null ? 0L : av.longValue(), Json.str(d.get("taskId")),
+                    Json.str(d.get("actorId")), Json.str(d.get("permissionMode")),
+                    Json.str(d.get("providerName")), Json.str(d.get("modelName")),
+                    Json.str(d.get("activeScenarioId")), Json.str(d.get("status")), Json.str(d.get("title")),
+                    inTok == null ? 0L : inTok.longValue(), outTok == null ? 0L : outTok.longValue(),
+                    cost == null ? 0.0 : cost.doubleValue(),
+                    Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")));
+        }
+
+        private static AgentMessage parseMessage(Map<String, Object> d) {
+            List<AgentContentBlock> blocks = new ArrayList<>();
+            for (Object x : Json.list(d.get("content"))) {
+                Map<String, Object> b = Json.obj(x);
+                blocks.add(new AgentContentBlock(Json.str(b.get("type")), Json.str(b.get("text")),
+                        Json.str(b.get("thinking")), Json.str(b.get("toolUseId")), Json.str(b.get("toolName")),
+                        Json.anyObj(b.get("toolInput")), Json.str(b.get("toolOutput")),
+                        Boolean.TRUE.equals(b.get("isError"))));
+            }
+            Long seq = Json.lng(d.get("seq"));
+            return new AgentMessage(Json.str(d.get("messageId")), Json.str(d.get("sessionId")),
+                    Json.str(d.get("turnId")), seq == null ? 0 : seq.intValue(), Json.str(d.get("role")),
+                    blocks, Json.str(d.get("createdAt")));
+        }
+
+        private static AgentFeedback parseFeedback(Map<String, Object> d) {
+            List<String> tags = Json.strList(d.get("reasonTags"));
+            return new AgentFeedback(Json.str(d.get("id")), Json.str(d.get("ontology")),
+                    Json.str(d.get("sessionId")), Json.str(d.get("messageId")), Json.str(d.get("agentType")),
+                    Json.str(d.get("actor")), Json.str(d.get("rating")),
+                    tags == null ? new ArrayList<>() : tags,
+                    Json.str(d.get("comment")), Json.str(d.get("goldenCorrection")),
+                    Json.str(d.get("redactedInput")), Json.str(d.get("redactedOutput")),
+                    Json.str(d.get("status")), Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")));
+        }
+
+        /** Creates a governed session bound to this ontology and AgentType. Nullable args are omitted. */
+        public AgentSession createSession(String title, String permissionMode, String provider, String model) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("ontology", transport.ontologyName());
+            body.put("agentType", apiName);
+            if (title != null && !title.isEmpty()) {
+                body.put("title", title);
+            }
+            if (permissionMode != null && !permissionMode.isEmpty()) {
+                body.put("permissionMode", permissionMode);
+            }
+            if (provider != null && !provider.isEmpty()) {
+                body.put("provider", provider);
+            }
+            if (model != null && !model.isEmpty()) {
+                body.put("model", model);
+            }
+            return parseSession(transport.request("agent", "POST", "/sessions", body, null));
+        }
+
+        /** Reads session metadata, message history, and recorded feedback. */
+        public AgentSessionDetail getSession(String sessionId) {
+            Map<String, Object> d = transport.request("agent", "GET", "/sessions/" + Transport.enc(sessionId), null, null);
+            List<AgentMessage> msgs = new ArrayList<>();
+            for (Object x : Json.list(d.get("messages"))) {
+                msgs.add(parseMessage(Json.obj(x)));
+            }
+            List<AgentFeedback> fbs = new ArrayList<>();
+            for (Object x : Json.list(d.get("feedback"))) {
+                fbs.add(parseFeedback(Json.obj(x)));
+            }
+            return new AgentSessionDetail(parseSession(Json.obj(d.get("session"))), msgs, fbs);
+        }
+
+        /** Sends a user message to the session synchronously (sync=true). */
+        public AgentSendResult sendMessage(String sessionId, String text) {
+            return sendMessage(sessionId, text, true, null, null, null);
+        }
+
+        /** Sends a user message to the session with optional permissionMode/provider/model overrides. */
+        public AgentSendResult sendMessage(String sessionId, String text, boolean sync,
+                String permissionMode, String provider, String model) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("text", java.util.Objects.requireNonNull(text, "text is required"));
+            body.put("sync", Boolean.valueOf(sync));
+            if (permissionMode != null && !permissionMode.isEmpty()) {
+                body.put("permissionMode", permissionMode);
+            }
+            if (provider != null && !provider.isEmpty()) {
+                body.put("provider", provider);
+            }
+            if (model != null && !model.isEmpty()) {
+                body.put("model", model);
+            }
+            Map<String, Object> d = transport.request("agent", "POST",
+                    "/sessions/" + Transport.enc(sessionId) + "/messages", body, null);
+            List<AgentMessage> msgs = new ArrayList<>();
+            for (Object x : Json.list(d.get("messages"))) {
+                msgs.add(parseMessage(Json.obj(x)));
+            }
+            List<Map<String, Object>> approvals = new ArrayList<>();
+            for (Object x : Json.list(d.get("approvals"))) {
+                approvals.add(Json.obj(x));
+            }
+            return new AgentSendResult(parseSession(Json.obj(d.get("session"))),
+                    Json.str(d.get("answer")), Json.str(d.get("status")), msgs, approvals);
+        }
+
+        /** Submits thumbs up/down feedback and optional golden correction for PII-redacted EvalSuite promotion. */
+        public AgentFeedback submitFeedback(String sessionId, String messageId, String rating,
+                List<String> reasonTags, String comment, String goldenCorrection) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("rating", java.util.Objects.requireNonNull(rating, "rating is required"));
+            if (reasonTags != null && !reasonTags.isEmpty()) {
+                body.put("reasonTags", new ArrayList<Object>(reasonTags));
+            }
+            if (comment != null) {
+                body.put("comment", comment);
+            }
+            if (goldenCorrection != null) {
+                body.put("goldenCorrection", goldenCorrection);
+            }
+            Map<String, Object> d = transport.request("agent", "POST",
+                    "/sessions/" + Transport.enc(sessionId) + "/messages/" + Transport.enc(messageId) + "/feedback",
+                    body, null);
+            return parseFeedback(d);
+        }
+    }

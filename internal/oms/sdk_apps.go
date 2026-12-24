@@ -45,6 +45,8 @@ type SDKApplication struct {
 	LinkTypes        []string  `json:"linkTypes"`
 	ActionTypes      []string  `json:"actionTypes"`
 	FunctionTypes    []string  `json:"functionTypes"`
+	AgentTypes       []string  `json:"agentTypes"`
+	IncludeMediaSets bool      `json:"includeMediaSets"`
 	LatestSDKVersion string    `json:"latestSdkVersion"`
 	CreatedBy        string    `json:"createdBy"`
 	UpdatedBy        string    `json:"updatedBy"`
@@ -63,6 +65,8 @@ type SDKApplicationInput struct {
 	LinkTypes        []string `json:"linkTypes"`
 	ActionTypes      []string `json:"actionTypes"`
 	FunctionTypes    []string `json:"functionTypes"`
+	AgentTypes       []string `json:"agentTypes"`
+	IncludeMediaSets bool     `json:"includeMediaSets"`
 	LatestSDKVersion string   `json:"latestSdkVersion,omitempty"`
 }
 
@@ -162,14 +166,16 @@ func (a SDKApplication) toSubsetSpec(overrideVer string) codegen.SubsetSpec {
 		ver = "0.1.0"
 	}
 	return codegen.SubsetSpec{
-		AppID:         a.APIName,
-		SDKVersion:    ver,
-		OAuthClientID: a.OAuthClientID,
-		ObjectTypes:   a.ObjectTypes,
-		Interfaces:    a.Interfaces,
-		LinkTypes:     a.LinkTypes,
-		ActionTypes:   a.ActionTypes,
-		FunctionTypes: a.FunctionTypes,
+		AppID:            a.APIName,
+		SDKVersion:       ver,
+		OAuthClientID:    a.OAuthClientID,
+		ObjectTypes:      a.ObjectTypes,
+		Interfaces:       a.Interfaces,
+		LinkTypes:        a.LinkTypes,
+		ActionTypes:      a.ActionTypes,
+		FunctionTypes:    a.FunctionTypes,
+		AgentTypes:       a.AgentTypes,
+		IncludeMediaSets: a.IncludeMediaSets,
 	}
 }
 
@@ -188,6 +194,7 @@ func (s *Store) ListSDKApplications(ctx context.Context, ontology string) ([]SDK
 	rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, oauth_client_id,
        object_types, interfaces, link_types, action_types, function_types,
+       agent_types, include_media_sets,
        latest_sdk_version, created_by, updated_by, created_at, updated_at
 FROM oms.sdk_application
 WHERE org_id = $1 AND ontology = $2
@@ -202,6 +209,7 @@ ORDER BY updated_at DESC, api_name ASC`, orgID, ontology)
 		if err := rows.Scan(
 			&rec.ID, &rec.OrgID, &rec.Ontology, &rec.APIName, &rec.DisplayName, &rec.Description, &rec.OAuthClientID,
 			&rec.ObjectTypes, &rec.Interfaces, &rec.LinkTypes, &rec.ActionTypes, &rec.FunctionTypes,
+			&rec.AgentTypes, &rec.IncludeMediaSets,
 			&rec.LatestSDKVersion, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -229,12 +237,14 @@ func (s *Store) GetSDKApplication(ctx context.Context, ontology, idOrAPIName str
 	err = tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, oauth_client_id,
        object_types, interfaces, link_types, action_types, function_types,
+       agent_types, include_media_sets,
        latest_sdk_version, created_by, updated_by, created_at, updated_at
 FROM oms.sdk_application
 WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)
 LIMIT 1`, orgID, ontology, idOrAPIName).Scan(
 		&rec.ID, &rec.OrgID, &rec.Ontology, &rec.APIName, &rec.DisplayName, &rec.Description, &rec.OAuthClientID,
 		&rec.ObjectTypes, &rec.Interfaces, &rec.LinkTypes, &rec.ActionTypes, &rec.FunctionTypes,
+		&rec.AgentTypes, &rec.IncludeMediaSets,
 		&rec.LatestSDKVersion, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -269,11 +279,13 @@ func (s *Store) CreateSDKApplication(ctx context.Context, rec SDKApplication) (*
 INSERT INTO oms.sdk_application
   (id, org_id, ontology, api_name, display_name, description, oauth_client_id,
    object_types, interfaces, link_types, action_types, function_types,
+   agent_types, include_media_sets,
    latest_sdk_version, created_by, updated_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 RETURNING created_at, updated_at`,
 		rec.ID, orgID, rec.Ontology, rec.APIName, rec.DisplayName, rec.Description, rec.OAuthClientID,
 		rec.ObjectTypes, rec.Interfaces, rec.LinkTypes, rec.ActionTypes, rec.FunctionTypes,
+		rec.AgentTypes, rec.IncludeMediaSets,
 		rec.LatestSDKVersion, rec.CreatedBy, rec.UpdatedBy,
 	).Scan(&rec.CreatedAt, &rec.UpdatedAt)
 	if err != nil {
@@ -311,13 +323,16 @@ SET api_name = $4,
     link_types = $10,
     action_types = $11,
     function_types = $12,
-    latest_sdk_version = $13,
-    updated_by = $14,
+    agent_types = $13,
+    include_media_sets = $14,
+    latest_sdk_version = $15,
+    updated_by = $16,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
 RETURNING created_by, created_at, updated_at`,
 		orgID, rec.Ontology, rec.ID, rec.APIName, rec.DisplayName, rec.Description, rec.OAuthClientID,
 		rec.ObjectTypes, rec.Interfaces, rec.LinkTypes, rec.ActionTypes, rec.FunctionTypes,
+		rec.AgentTypes, rec.IncludeMediaSets,
 		rec.LatestSDKVersion, rec.UpdatedBy,
 	).Scan(&rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -455,6 +470,7 @@ func (a *SDKApplication) normalizeSlices() {
 	a.LinkTypes = cleanStringSlice(a.LinkTypes)
 	a.ActionTypes = cleanStringSlice(a.ActionTypes)
 	a.FunctionTypes = cleanStringSlice(a.FunctionTypes)
+	a.AgentTypes = cleanStringSlice(a.AgentTypes)
 }
 
 // --- Service layer ---
@@ -486,8 +502,9 @@ func validateSDKAppInput(in SDKApplicationInput) error {
 		return apperr.BadRequest("INVALID_SDK_APP_NAME", "apiName must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 	}
 	if len(in.ObjectTypes) == 0 && len(in.Interfaces) == 0 && len(in.LinkTypes) == 0 &&
-		len(in.ActionTypes) == 0 && len(in.FunctionTypes) == 0 {
-		return apperr.BadRequest("EMPTY_SDK_SCOPE", "at least one objectType, interface, linkType, actionType, or functionType must be selected")
+		len(in.ActionTypes) == 0 && len(in.FunctionTypes) == 0 &&
+		len(in.AgentTypes) == 0 && !in.IncludeMediaSets {
+		return apperr.BadRequest("EMPTY_SDK_SCOPE", "at least one objectType, interface, linkType, actionType, functionType, agentType, or includeMediaSets must be selected")
 	}
 	if v := strings.TrimSpace(in.LatestSDKVersion); v != "" {
 		if _, err := pkgbundle.ParseSemVer(v); err != nil {
@@ -550,6 +567,8 @@ func (s *Service) CreateSDKApplication(ctx context.Context, ontology string, in 
 		LinkTypes:        in.LinkTypes,
 		ActionTypes:      in.ActionTypes,
 		FunctionTypes:    in.FunctionTypes,
+		AgentTypes:       in.AgentTypes,
+		IncludeMediaSets: in.IncludeMediaSets,
 		LatestSDKVersion: ver,
 		CreatedBy:        actor,
 		UpdatedBy:        actor,
@@ -592,6 +611,8 @@ func (s *Service) UpdateSDKApplication(ctx context.Context, ontology, idOrAPINam
 		LinkTypes:        in.LinkTypes,
 		ActionTypes:      in.ActionTypes,
 		FunctionTypes:    in.FunctionTypes,
+		AgentTypes:       in.AgentTypes,
+		IncludeMediaSets: in.IncludeMediaSets,
 		LatestSDKVersion: ver,
 		UpdatedBy:        actor,
 	})
