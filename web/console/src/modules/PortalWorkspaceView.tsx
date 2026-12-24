@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Bell,
   BookOpen,
+  ClipboardCheck,
   Download,
   Edit3,
   Globe,
@@ -20,7 +21,7 @@ import {
   Trash2,
   UserCheck,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createPortalWorkspace,
@@ -59,15 +60,18 @@ import type {
   I18nMap,
   LiveReport,
   NotificationInboxItem,
+  OntologySummary,
   PortalMeResponse,
   PortalPinnedAgent,
   PortalPinnedApp,
   PortalPinnedReport,
   PortalWorkspace,
 } from "../types";
+import { resolvePortalLink, type ApprovalTarget, type ConsolePage } from "../utils/portalLink";
 import { WorkshopAipAgentWidget } from "../views/AdvancedWorkshopWidgets";
 import { WorkshopAppRenderer } from "../views/ViewEngine";
 import { NotificationsView } from "./NotificationsView";
+import { PortalApprovalsView } from "./PortalApprovalsView";
 
 const DEMO_PERSONAS = [
   { username: "alice", zh: "Alice · 平台管理员", en: "Alice · Platform Admin", clearance: "RESTRICTED" },
@@ -81,7 +85,20 @@ type PortalStage =
   | { kind: "home" }
   | { kind: "app"; ontology: string; appName: string; pageId?: string; label?: string }
   | { kind: "report"; ontology: string; reportId: string; label?: string }
-  | { kind: "inbox" };
+  | { kind: "inbox" }
+  | { kind: "approvals"; target?: ApprovalTarget };
+
+/** Says that a link leads to the console, on the stage where it was opened. */
+interface ConsoleOnlyNotice {
+  page: ConsolePage;
+  stage: PortalStage;
+}
+
+/** Follows a link from the given stage. */
+function followLink(link: string, ontology: string, from: PortalStage): { stage: PortalStage; notice: ConsoleOnlyNotice | null } {
+  const to = resolvePortalLink(link, ontology);
+  return to.kind === "console" ? { stage: from, notice: { page: to.page, stage: from } } : { stage: to, notice: null };
+}
 
 function localizedLabel(i18n: I18nMap | undefined, fallback: string, locale: string): string {
   const entry = i18n?.[locale] ?? i18n?.[locale.startsWith("en") ? "en-US" : "zh-CN"];
@@ -96,12 +113,16 @@ function localizedDesc(i18n: I18nMap | undefined, fallback: string | undefined, 
 export interface PortalWorkspaceViewProps {
   session: SessionConfig;
   portalMe: PortalMeResponse;
+  ontologies: OntologySummary[];
+  /** The link ("?page=…") that the user came with, if the portal has to answer it. */
+  initialLink?: string;
   userDisplayName?: string;
   userClearance?: string;
   userOrgId?: string;
   unreadNotifications: number;
   notifyLiveConnected: boolean;
   onInboxChanged: (items: NotificationInboxItem[], unread: number) => void;
+  /** Called for every opened notification. Without onSwitchToConsole the portal then follows its link itself. */
   onOpenNotification: (item: NotificationInboxItem) => void;
   onSessionChange: (patch: Partial<SessionConfig>) => void;
   onSwitchToConsole?: () => void;
@@ -115,6 +136,8 @@ export interface PortalWorkspaceViewProps {
 export function PortalWorkspaceView({
   session,
   portalMe,
+  ontologies,
+  initialLink = "",
   userDisplayName,
   userClearance = "INTERNAL",
   userOrgId = "default",
@@ -136,7 +159,10 @@ export function PortalWorkspaceView({
   const { toast } = useToast();
 
   const [selectedWsId, setSelectedWsId] = useState<string>(() => portalMe.workspaces[0]?.id || "");
-  const [stage, setStage] = useState<PortalStage>({ kind: "home" });
+  const [opened] = useState(() => followLink(initialLink, session.ontology, { kind: "home" }));
+  const [stage, setStage] = useState<PortalStage>(opened.stage);
+  const [notice, setNotice] = useState<ConsoleOnlyNotice | null>(opened.notice);
+  const noticeRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
@@ -209,6 +235,19 @@ export function PortalWorkspaceView({
     },
     [compiledCache, session, t],
   );
+
+  const handleOpenNotification = (item: NotificationInboxItem) => {
+    onOpenNotification(item);
+    if (onSwitchToConsole) return;
+    const next = followLink(item.deepLink ?? "", item.ontology ?? "", stage);
+    setStage(next.stage);
+    setNotice(next.notice);
+  };
+
+  // The inbox can be scrolled far down when the notice appears above it.
+  useEffect(() => {
+    if (notice) noticeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [notice]);
 
   // Load compiled ontology whenever launching an app stage or opening Copilot
   useEffect(() => {
@@ -560,6 +599,31 @@ export function PortalWorkspaceView({
                 )}
               </button>
             )}
+
+            <button
+              type="button"
+              data-testid="portal-nav-approvals"
+              onClick={() => setStage({ kind: "approvals" })}
+              className="flex items-center gap-2.5 w-full rounded-[8px] px-2.5 py-2 text-[13px] border text-left cursor-pointer transition-colors"
+              style={
+                stage.kind === "approvals"
+                  ? {
+                      background: "var(--accent-soft)",
+                      color: "var(--accent-text)",
+                      borderColor: "var(--accent-border)",
+                      fontWeight: 600,
+                    }
+                  : {
+                      background: "transparent",
+                      color: "var(--text-secondary)",
+                      borderColor: "transparent",
+                      fontWeight: 500,
+                    }
+              }
+            >
+              <ClipboardCheck size={15} />
+              <span className="truncate">{t("portal.navApprovals")}</span>
+            </button>
           </div>
 
           {/* Pinned Apps */}
@@ -879,6 +943,19 @@ export function PortalWorkspaceView({
 
         {/* STAGE CONTENT */}
         <main className="flex-1 min-h-0 overflow-y-auto p-5">
+          {notice?.stage === stage && (
+            <div ref={noticeRef} role="alert" className="max-w-[1280px] mx-auto mb-4" data-testid="portal-console-only-notice">
+              <Callout tone="warning" title={t("portal.consoleOnlyTitle")}>
+                <div>{t(`portal.consoleOnly_${notice.page}`)}</div>
+                <div className="mt-1">
+                  {activeWorkspace
+                    ? t("portal.consoleOnlyAskWorkspace", { workspace: activeWorkspace.displayName })
+                    : t("portal.consoleOnlyAskNoWorkspace")}
+                </div>
+              </Callout>
+            </div>
+          )}
+
           {stage.kind === "home" && (
             <div className="max-w-[1280px] mx-auto flex flex-col gap-5">
               {/* Hero Welcome Card */}
@@ -1218,7 +1295,17 @@ export function PortalWorkspaceView({
               session={session}
               liveConnected={notifyLiveConnected}
               onInboxChanged={onInboxChanged}
-              onOpenNotification={onOpenNotification}
+              onOpenNotification={handleOpenNotification}
+            />
+          )}
+
+          {/* APPROVALS STAGE */}
+          {stage.kind === "approvals" && (
+            <PortalApprovalsView
+              key={stage.target ? `${stage.target.kind}:${stage.target.id}` : "all"}
+              session={session}
+              ontologies={ontologies}
+              target={stage.target}
             />
           )}
         </main>

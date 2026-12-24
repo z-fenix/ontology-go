@@ -103,12 +103,33 @@ export async function fetchUserInfo(accessToken: string): Promise<OidcUserInfo> 
   };
 }
 
+/** What the tab remembers while the user signs in at IAM. */
+interface PendingLogin {
+  verifier: string;
+  state: string;
+  redirectUri: string;
+  /** The query of the address that the user came to, such as the link of a notification. */
+  search?: string;
+}
+
+function readPendingLogin(clientId: string): PendingLogin | null {
+  const raw = sessionStorage.getItem(pkceKey(clientId));
+  return raw ? (JSON.parse(raw) as PendingLogin) : null;
+}
+
+/** The query that the page was opened with, also when the user had to sign in first. */
+export function initialSearch(clientId: string): string {
+  if (window.location.pathname !== "/auth/callback") return window.location.search;
+  return readPendingLogin(clientId)?.search ?? "";
+}
+
 export async function startPKCELogin(clientId: string, prompt?: string): Promise<void> {
   const verifier = randomBase64Url(32);
   const challenge = await sha256Base64Url(verifier);
   const state = randomBase64Url(16);
   const redirectUri = `${window.location.origin}/auth/callback`;
-  sessionStorage.setItem(pkceKey(clientId), JSON.stringify({ verifier, state, redirectUri }));
+  const pending: PendingLogin = { verifier, state, redirectUri, search: window.location.search };
+  sessionStorage.setItem(pkceKey(clientId), JSON.stringify(pending));
 
   const params = new URLSearchParams({
     response_type: "code",
@@ -127,20 +148,20 @@ export async function startPKCELogin(clientId: string, prompt?: string): Promise
 export async function handleOidcCallback(clientId: string): Promise<StoredOidcSession | null> {
   if (window.location.pathname !== "/auth/callback") return null;
   const qs = new URLSearchParams(window.location.search);
+  const pkce = readPendingLogin(clientId);
+  const home = `/${pkce?.search ?? ""}`;
   const err = qs.get("error");
   if (err) {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", home);
     throw new Error(`${err}: ${qs.get("error_description") || "SSO authorization failed"}`);
   }
   const code = qs.get("code");
   const state = qs.get("state");
   if (!code) return null;
 
-  const rawPkce = sessionStorage.getItem(pkceKey(clientId));
   sessionStorage.removeItem(pkceKey(clientId));
-  const pkce = rawPkce ? (JSON.parse(rawPkce) as { verifier: string; state: string; redirectUri: string }) : null;
   if (!pkce || (state && pkce.state !== state)) {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", home);
     throw new Error("Invalid OIDC state or missing PKCE verifier");
   }
 
@@ -158,7 +179,7 @@ export async function handleOidcCallback(clientId: string): Promise<StoredOidcSe
   });
   const data = (await resp.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; error_description?: string };
   if (!resp.ok || !data.access_token) {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", home);
     throw new Error(data.error_description || `Token exchange failed (HTTP ${resp.status})`);
   }
   const user = await fetchUserInfo(data.access_token);
@@ -170,7 +191,7 @@ export async function handleOidcCallback(clientId: string): Promise<StoredOidcSe
     user,
   };
   saveStoredSession(sess);
-  window.history.replaceState({}, "", "/");
+  window.history.replaceState({}, "", home);
   return sess;
 }
 

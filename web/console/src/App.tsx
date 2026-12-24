@@ -38,7 +38,7 @@ import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { LiveReportsView } from "./modules/LiveReportsView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
-import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
+import { demoQuickLogin, ensureValidSession, impersonateSession, initialSearch, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import type { BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, PortalMeResponse, ScenarioMeta } from "./types";
 
 
@@ -47,8 +47,9 @@ export function App() {
   const locale = getCurrentLocale();
   const { toast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam }] = useState(() => {
-    const urlParams = new URLSearchParams(window.location.search);
+  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialLink }] = useState(() => {
+    const search = initialSearch(OIDC_CLIENT_ID);
+    const urlParams = new URLSearchParams(search);
     return {
       initialAppParam: urlParams.get("app") || "",
       initialPageParam: urlParams.get("page") || "",
@@ -58,6 +59,8 @@ export function App() {
       initialTypeParam: urlParams.get("type") || "",
       initialPkParam: urlParams.get("pk") || "",
       initialTabParam: urlParams.get("tab") || "",
+      // With "app", the page is one of that app.
+      initialLink: urlParams.get("app") ? "" : search,
     };
   });
   const [portalMe, setPortalMe] = useState<PortalMeResponse | null>(null);
@@ -265,16 +268,22 @@ export function App() {
     };
   }, [authReady, session.token, session.actor, session.groups, refreshInbox, toast, t]);
 
+  const markOpenedNotificationRead = useCallback(
+    (item: NotificationInboxItem) => {
+      if (item.readAt) return;
+      void markNotificationRead(session, item.id)
+        .then(() => {
+          setRecentNotifications((prev) => prev.map((it) => (it.id === item.id ? { ...it, readAt: new Date().toISOString() } : it)));
+          setUnreadNotifications((c) => Math.max(0, c - 1));
+        })
+        .catch(() => {});
+    },
+    [session],
+  );
+
   const handleOpenNotification = useCallback(
     (item: NotificationInboxItem) => {
-      if (!item.readAt) {
-        void markNotificationRead(session, item.id)
-          .then(() => {
-            setRecentNotifications((prev) => prev.map((it) => (it.id === item.id ? { ...it, readAt: new Date().toISOString() } : it)));
-            setUnreadNotifications((c) => Math.max(0, c - 1));
-          })
-          .catch(() => {});
-      }
+      markOpenedNotificationRead(item);
       const raw = (item.deepLink || "").trim();
       const query = raw.startsWith("?") ? raw.slice(1) : raw.includes("?") ? raw.split("?")[1] : "";
       const params = new URLSearchParams(query);
@@ -314,7 +323,7 @@ export function App() {
           break;
       }
     },
-    [session],
+    [session, markOpenedNotificationRead],
   );
 
   const handleInboxChanged = useCallback((items: NotificationInboxItem[], unread: number) => {
@@ -375,6 +384,8 @@ export function App() {
       <PortalWorkspaceView
         session={session}
         portalMe={portalMe}
+        ontologies={ontologies}
+        initialLink={portalMe.canSwitchConsole ? "" : initialLink}
         userDisplayName={userDisplayName}
         userClearance={userClearance}
         userOrgId={userOrgId}
@@ -382,11 +393,13 @@ export function App() {
         notifyLiveConnected={notifyLiveConnected}
         onInboxChanged={handleInboxChanged}
         onOpenNotification={(item) => {
-          handleOpenNotification(item);
-          if (portalMe.canSwitchConsole) {
-            setUserChoseMode(true);
-            setUiMode("console");
+          if (!portalMe.canSwitchConsole) {
+            markOpenedNotificationRead(item);
+            return;
           }
+          handleOpenNotification(item);
+          setUserChoseMode(true);
+          setUiMode("console");
         }}
         onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
         onSwitchToConsole={

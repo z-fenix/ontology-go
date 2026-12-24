@@ -283,6 +283,16 @@ export function NotificationsView({
     }
   };
 
+  // Whoever opens the notification marks it as read; this only shows it, in case the inbox stays on screen.
+  const handleOpen = (item: NotificationInboxItem) => {
+    if (!item.readAt) {
+      const readAt = new Date().toISOString();
+      setInboxItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, readAt } : it)));
+      setUnreadCount((n) => Math.max(0, n - 1));
+    }
+    onOpenNotification?.(item);
+  };
+
   const handleMarkAllRead = async () => {
     try {
       const res = await markAllNotificationsRead(session);
@@ -584,7 +594,7 @@ export function NotificationsView({
                             size="xs"
                             variant="primary"
                             icon={<ExternalLink size={12} />}
-                            onClick={() => onOpenNotification(item)}
+                            onClick={() => handleOpen(item)}
                           >
                             {t("notifications.openTarget")}
                           </Button>
