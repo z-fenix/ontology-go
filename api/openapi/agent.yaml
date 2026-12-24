@@ -136,6 +136,16 @@ paths:
   /api/v1/agent/approvals:
     get:
       summary: List pending or historical agent tool/scenario approvals
+      parameters:
+        - { name: ontology, in: query, schema: { type: string } }
+        - { name: sessionId, in: query, schema: { type: string } }
+        - { name: taskId, in: query, schema: { type: string } }
+        - name: status
+          in: query
+          description: >-
+            WAITING_FOR_REQUESTER lists the approved requests that the caller has to carry out, because their
+            sign-in had expired when the request was approved.
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED, WAITING_FOR_REQUESTER] }
       responses:
         "200": { $ref: "#/components/responses/OK" }
   /api/v1/agent/approvals/{id}/decide:

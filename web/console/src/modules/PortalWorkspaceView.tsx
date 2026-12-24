@@ -95,8 +95,13 @@ interface ConsoleOnlyNotice {
 }
 
 /** Follows a link from the given stage. */
-function followLink(link: string, ontology: string, from: PortalStage): { stage: PortalStage; notice: ConsoleOnlyNotice | null } {
-  const to = resolvePortalLink(link, ontology);
+function followLink(
+  link: string,
+  ontology: string,
+  from: PortalStage,
+  apps: PortalMeResponse["accessibleApps"],
+): { stage: PortalStage; notice: ConsoleOnlyNotice | null } {
+  const to = resolvePortalLink(link, ontology, apps);
   return to.kind === "console" ? { stage: from, notice: { page: to.page, stage: from } } : { stage: to, notice: null };
 }
 
@@ -159,7 +164,7 @@ export function PortalWorkspaceView({
   const { toast } = useToast();
 
   const [selectedWsId, setSelectedWsId] = useState<string>(() => portalMe.workspaces[0]?.id || "");
-  const [opened] = useState(() => followLink(initialLink, session.ontology, { kind: "home" }));
+  const [opened] = useState(() => followLink(initialLink, session.ontology, { kind: "home" }, portalMe.accessibleApps));
   const [stage, setStage] = useState<PortalStage>(opened.stage);
   const [notice, setNotice] = useState<ConsoleOnlyNotice | null>(opened.notice);
   const noticeRef = useRef<HTMLDivElement | null>(null);
@@ -239,7 +244,7 @@ export function PortalWorkspaceView({
   const handleOpenNotification = (item: NotificationInboxItem) => {
     onOpenNotification(item);
     if (onSwitchToConsole) return;
-    const next = followLink(item.deepLink ?? "", item.ontology ?? "", stage);
+    const next = followLink(item.deepLink ?? "", item.ontology ?? "", stage, portalMe.accessibleApps);
     setStage(next.stage);
     setNotice(next.notice);
   };
@@ -1172,7 +1177,7 @@ export function PortalWorkspaceView({
           {/* FULL-BLEED WORKSHOP APP STAGE */}
           {stage.kind === "app" && (
             <div className="flex flex-col gap-4" data-testid={`portal-stage-app-${stage.appName}`}>
-              {loadingOnt && !activeAppCompiled ? (
+              {!activeAppCompiled && (loadingOnt || !appLoadErr) ? (
                 <div className="py-16 text-center">
                   <Spinner label={t("portal.loadingApp")} />
                 </div>

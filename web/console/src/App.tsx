@@ -59,8 +59,7 @@ export function App() {
       initialTypeParam: urlParams.get("type") || "",
       initialPkParam: urlParams.get("pk") || "",
       initialTabParam: urlParams.get("tab") || "",
-      // With "app", the page is one of that app.
-      initialLink: urlParams.get("app") ? "" : search,
+      initialLink: search,
     };
   });
   const [portalMe, setPortalMe] = useState<PortalMeResponse | null>(null);

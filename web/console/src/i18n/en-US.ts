@@ -3000,6 +3000,11 @@ export const enUS = {
     approvedAndWaiting: "Approved; it goes on when {{requester}} signs in again",
     approvedButFailed: "Approved, but it could not be carried out",
     rejected: "Rejected",
+    waitsForYou: "Approved, and waiting for you: your sign-in had expired by then, and what follows runs with your identity.",
+    startedVia: "{{agent}} started this workflow for you. From here on it runs with all your rights.",
+    continue: "Continue",
+    continued: "Continued",
+    continueFailed: "It could not be carried out",
     linkedMissing: "The approval {{id}} that the link points to was not found: it may no longer exist, or you may not be allowed to see it. Steps that only the requester has to confirm are not shown to other approvers.",
   },
   workshopWidgets: {

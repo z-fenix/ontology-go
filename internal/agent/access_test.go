@@ -20,9 +20,14 @@ import (
 func agentAPI(t *testing.T, cfg RuntimeConfig) (*Runtime, func(caller Caller, method, path, body string) (int, map[string]any)) {
 	t.Helper()
 	rt := NewRuntime(NewMemoryStore(), staticOntSource{sampleLogicOntology()}, &ProviderRouter{Planner: &DeterministicPlannerProvider{}}, cfg)
+	return rt, apiOf(t, rt)
+}
+
+func apiOf(t *testing.T, rt *Runtime) func(caller Caller, method, path, body string) (int, map[string]any) {
+	t.Helper()
 	srv := httptest.NewServer((&Handler{Runtime: rt}).Routes())
 	t.Cleanup(srv.Close)
-	return rt, func(caller Caller, method, path, body string) (int, map[string]any) {
+	return func(caller Caller, method, path, body string) (int, map[string]any) {
 		t.Helper()
 		req, _ := http.NewRequest(method, srv.URL+"/api/v1/agent"+path, strings.NewReader(body))
 		req.Header = caller.Headers("")
@@ -443,6 +448,39 @@ func TestApprovedActionsRunAsTheirRequester(t *testing.T) {
 				t.Errorf("action applied by %q, want %q", *applied, tc.want)
 			}
 		})
+	}
+}
+
+func TestRequestersFindTheApprovalsThatWaitForThem(t *testing.T) {
+	rt, _, approve := requesterSession(t, &auth.RequesterTokens{}, "")
+	pendingApproval(t, rt, "undecided", "bob", "approvers")
+	call := apiOf(t, rt)
+	waitingFor := func(who Caller) string {
+		t.Helper()
+		_, out := call(who, "GET", "/approvals?ontology=mro&status=WAITING_FOR_REQUESTER", "")
+		var ids []string
+		list, _ := out["approvals"].([]any)
+		for _, a := range list {
+			ids = append(ids, a.(map[string]any)["approvalId"].(string))
+		}
+		return strings.Join(ids, " ")
+	}
+	bob, approver := someone("bob"), someone("sue", "approvers")
+	if got := waitingFor(bob); got != "" {
+		t.Errorf("before the approval %q waits for bob", got)
+	}
+	approve()
+	if got := waitingFor(bob); got != "apr-x" {
+		t.Errorf("after the approval %q waits for bob, want apr-x", got)
+	}
+	if got := waitingFor(approver); got != "" {
+		t.Errorf("%q waits for the approver, who cannot carry it out", got)
+	}
+	if status, out := call(bob, "POST", "/approvals/apr-x/execute?sync=true", ""); status != http.StatusOK {
+		t.Fatalf("execute = %d %v", status, out)
+	}
+	if got := waitingFor(bob); got != "" {
+		t.Errorf("%q still waits for bob after it was carried out", got)
 	}
 }
 

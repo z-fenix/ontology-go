@@ -68,6 +68,22 @@ func TestIntegrationApprovalListingVisibility(t *testing.T) {
 		}
 	}
 
+	for id, callStatus := range map[string]string{"gated": "PENDING", "private": "SUCCEEDED"} {
+		callID := "call-" + id
+		if err := rt.Store.SaveToolCall(ctx, &ToolCallRecord{CallID: callID, SessionID: "ags-" + id, ToolName: "action_x", Decision: "PENDING_APPROVAL", Status: callStatus}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE agent.approval SET call_id = $1, status = 'APPROVED' WHERE approval_id = $2`, callID, "apr-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for who, want := range map[string]int{"bob": 1, "sue": 0} {
+		list, err := rt.Store.ListApprovals(ctx, ApprovalFilter{WaitingFor: who})
+		if err != nil || len(list) != want || want == 1 && list[0].ApprovalID != "apr-gated" {
+			t.Errorf("%d approvals wait for %s (%v), want %d", len(list), who, err, want)
+		}
+	}
+
 	m, err := rt.DomainGov.UpsertDomainMemory(ctx, DomainMemory{Ontology: "mro", Title: "t", Content: "c", CreatedBy: "bob"}, nil)
 	if err != nil {
 		t.Fatal(err)

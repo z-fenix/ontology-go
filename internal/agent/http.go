@@ -488,6 +488,9 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, caller C
 			Markings: authz.NormalizeMarkings(caller.Markings),
 		},
 	}
+	if f.Status == waitingForRequester { // no stored status: approved, but the caller has to come back for it
+		f.Status, f.WaitingFor = "", caller.ID
+	}
 	list, err := h.Runtime.Store.ListApprovals(r.Context(), f)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "LIST_APPROVALS_FAILED", "message": err.Error()})

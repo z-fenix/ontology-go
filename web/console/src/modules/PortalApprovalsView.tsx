@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { listActionApprovals, listAgentApprovals, listAgentWorkflowRuns, type SessionConfig } from "../api";
+import { listActionApprovals, type SessionConfig } from "../api";
 import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
-import { AgentApprovalCenter } from "../components/AgentApprovalCenter";
+import { AgentApprovalCenter, listAgentItems } from "../components/AgentApprovalCenter";
 import { SegmentedControl, Select, Spinner } from "../design-system";
 import type { OntologySummary } from "../types";
 import type { ApprovalTarget } from "../utils/portalLink";
@@ -14,9 +14,7 @@ type PendingCounts = Partial<Record<ApprovalKind, number>>;
 async function countPending(cfg: SessionConfig): Promise<PendingCounts> {
   const [actions, agents] = await Promise.allSettled([
     listActionApprovals(cfg, "PENDING_APPROVAL").then((list) => list.length),
-    Promise.all([listAgentApprovals(cfg), listAgentWorkflowRuns(cfg, { status: "WAITING_APPROVAL", limit: 100 })]).then(
-      ([requests, runs]) => requests.length + runs.length,
-    ),
+    listAgentItems(cfg, "pending").then((list) => list.length),
   ]);
   return {
     actions: actions.status === "fulfilled" ? actions.value : undefined,
