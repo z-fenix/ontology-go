@@ -511,8 +511,11 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 	for k, v := range req.FieldResolutions {
 		mergedTargetProps[k] = v
 	}
-	if err := m.checkWritePolicy(actor, ot, "MODIFY", req.TargetPK, mergedTargetProps); err != nil {
-		return nil, err
+	// The current properties count too: the resolutions may change the very ones that the policy depends on.
+	for _, props := range []map[string]any{objs[0].Props, mergedTargetProps} {
+		if err := m.checkWritePolicy(actor, ot, "MODIFY", req.TargetPK, props); err != nil {
+			return nil, err
+		}
 	}
 	for _, o := range objs[1:] {
 		if err := m.checkWritePolicy(actor, ot, "DELETE", o.Ref.PK, o.Props); err != nil {

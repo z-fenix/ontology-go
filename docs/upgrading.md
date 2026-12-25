@@ -4,7 +4,7 @@
 
 ## 升级到下一版本（从 0.7.0 升级，尚未发布）
 
-- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
+- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **租户清退：没有删完就不再标记为已清退（无需迁移）**：
   - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
   - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。

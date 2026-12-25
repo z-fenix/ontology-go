@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -520,4 +521,37 @@ func TestIntegrationMergeAndUnmergeNeedTheMainBranch(t *testing.T) {
 	if status, _, raw := f.unmerge(id, false, "alice", "X-Onto-Branch", "main"); status != http.StatusOK {
 		t.Errorf("unmerge on main = %d %s", status, raw)
 	}
+}
+
+func TestIntegrationMergeChecksTheWritePolicyBeforeAndAfter(t *testing.T) {
+	fixture := func(t *testing.T, expr string) *mergeFixture {
+		f := newMergeFixture(t) // the kept object has 10 lead days
+		f.ont.ObjectTypes["Material"].WritePolicy = &spec.WritePolicy{Rules: []spec.WritePolicyRule{{Operations: []string{"MODIFY"}, Expr: expr}}}
+		return f
+	}
+	for _, c := range []struct {
+		name, expr  string
+		resolutions map[string]any
+	}{
+		{"the current values are refused", "leadDays > 15", nil},
+		{"the resolutions would make the current values pass", "leadDays > 15", map[string]any{"leadDays": 99}},
+		{"the resolutions would move the object out of reach", "leadDays < 15", map[string]any{"leadDays": 99}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := fixture(t, c.expr)
+			status, code, raw := f.merge(c.resolutions, "alice")
+			if status != http.StatusForbidden || code != "WRITE_POLICY_DENIED" {
+				t.Errorf("merge = %d %s, want 403 WRITE_POLICY_DENIED", status, raw)
+			}
+			if !f.exists() || fmt.Sprint(f.target().Props["leadDays"]) != "10" {
+				t.Fatalf("the refused merge was done: %v", f.target().Props)
+			}
+		})
+	}
+	t.Run("the values before and after pass", func(t *testing.T) {
+		f := fixture(t, "leadDays < 15")
+		if status, _, raw := f.merge(map[string]any{"leadDays": 12}, "alice"); status != http.StatusOK || f.exists() {
+			t.Errorf("merge = %d %s, want 200", status, raw)
+		}
+	})
 }
