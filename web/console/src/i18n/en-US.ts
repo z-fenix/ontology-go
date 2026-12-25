@@ -3540,6 +3540,14 @@ export const enUS = {
       ENDPOINT_CREDENTIALS_REMOVED:
         "Disabled by the upgrade: the user name and password in the endpoint were removed. Store user:password in your organization's vault, choose Basic authentication, enter vault://name, and enable the sink again. Audit entries recorded in the meantime are then delivered.",
     },
+    failure: {
+      EGRESS_DENIED: "Blocked by the egress allowlist. Check that the endpoint, the address it resolves to, and any redirect target are allowed.",
+      CONNECTION_FAILED: "Cannot connect to the receiver. Check the endpoint, the port, the network, and the CA certificate.",
+      SECRET_UNAVAILABLE: "The secret cannot be read. Check that your organization's vault has the referenced secret and field.",
+      SECRET_MALFORMED: "The secret has the wrong format. Basic authentication needs user:password.",
+      AUTH_REJECTED: "The receiver rejected the authentication (HTTP {{status}}). Check the authentication type and the content of the secret.",
+      RECEIVER_ERROR: "The receiver answered with an error (HTTP {{status}}).",
+    },
     toastCreated: "Audit SIEM sink created",
     toastUpdated: "Audit SIEM sink updated",
     toastDeleted: "Audit SIEM sink deleted",

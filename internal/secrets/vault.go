@@ -514,26 +514,37 @@ LIMIT $2`, orgID, limit)
 // Resolve decrypts a secret by name (with optional `#field` JSON extraction) for the active tenant
 // and writes a RESOLVE audit record.
 func (s *Store) Resolve(ctx context.Context, refName, actor, consumer string) (string, error) {
+	value, _, err := s.ResolveSince(ctx, refName, actor, consumer, "")
+	return value, err
+}
+
+// ResolveSince is Resolve for a consumer that reads a secret over and over, such as for every batch it sends. It writes
+// the audit record only if the secret is no longer at knownVersion, the version that an earlier call returned. The
+// version also comes with an error if the read was recorded, but the secret cannot be decrypted or lacks the field.
+func (s *Store) ResolveSince(ctx context.Context, refName, actor, consumer, knownVersion string) (value, version string, err error) {
 	if s == nil || s.Pool == nil || (len(s.MasterKey) != 32 && s.KMS == nil) {
-		return "", ErrMasterKeyNotConfigured
+		return "", "", ErrMasterKeyNotConfigured
 	}
 	name, field, _ := strings.Cut(strings.Trim(strings.TrimSpace(refName), "/"), "#")
 	if err := ValidateSecretName(name); err != nil {
-		return "", err
+		return "", "", err
 	}
 	orgID := tenant.OrgFrom(ctx)
 	var ct, nonce []byte
 	var keyVer int
-	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-SELECT ciphertext, nonce, key_version
+SELECT ciphertext, nonce, key_version, `+secretVersion+`
 FROM oms.tenant_secret
-WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
+WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer, &version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if version == knownVersion {
+			return nil
 		}
 		if consumer == "" {
 			consumer = "runtime"
@@ -542,14 +553,18 @@ WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	pt, _, err := s.DecryptSecret(ctx, ct, nonce)
 	if err != nil {
-		return "", err
+		return "", version, err
 	}
-	return extractField(string(pt), name, field)
+	value, err = extractField(string(pt), name, field)
+	return value, version, err
 }
+
+// secretVersion is an SQL expression over oms.tenant_secret that changes whenever a secret gets a new value.
+const secretVersion = `id || '/' || key_version || '/' || updated_at`
 
 // Version returns a value that changes whenever the secret behind refName gets a new value. Unlike Resolve it does not
 // reveal anything, so it leaves no trace in the audit log.
@@ -563,7 +578,7 @@ func (s *Store) Version(ctx context.Context, refName string) (string, error) {
 	}
 	var version string
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT id || '/' || key_version || '/' || updated_at FROM oms.tenant_secret WHERE org_id = $1 AND name = $2`,
+		err := tx.QueryRow(ctx, `SELECT `+secretVersion+` FROM oms.tenant_secret WHERE org_id = $1 AND name = $2`,
 			tenant.OrgFrom(ctx), name).Scan(&version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -652,14 +667,20 @@ func (p *Provider) Secret(ctx context.Context, ref string) (string, error) {
 // active tenant has stored itself. Unlike Secret it uses nothing that belongs to the deployment, neither the
 // environment nor an external Vault.
 func (p *Provider) OrganizationSecret(ctx context.Context, ref string) (string, error) {
+	value, _, err := p.OrganizationSecretSince(ctx, ref, "")
+	return value, err
+}
+
+// OrganizationSecretSince is OrganizationSecret with the audit records of Store.ResolveSince.
+func (p *Provider) OrganizationSecretSince(ctx context.Context, ref, knownVersion string) (value, version string, err error) {
 	name, ok := strings.CutPrefix(strings.TrimSpace(ref), "vault://")
 	if !ok {
-		return "", ErrNotOrganizationSecret
+		return "", "", ErrNotOrganizationSecret
 	}
 	if p == nil {
-		return "", ErrMasterKeyNotConfigured
+		return "", "", ErrMasterKeyNotConfigured
 	}
-	return p.BuiltIn.Resolve(ctx, name, "system", p.Consumer)
+	return p.BuiltIn.ResolveSince(ctx, name, "system", p.Consumer, knownVersion)
 }
 
 // ResolveValue resolves raw if it starts with vault:// or env://; otherwise returns raw unchanged.
