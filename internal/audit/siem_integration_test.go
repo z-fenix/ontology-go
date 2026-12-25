@@ -161,7 +161,7 @@ ON CONFLICT (id) DO NOTHING`, org, "SIEM Test "+org); err != nil {
 		want    int64
 	}{{false, 0}, {true, 1}} {
 		reqA.Enabled = &step.enabled
-		if _, err := mgr.UpdateSink(ctxA, sinkA.ID, reqA); err != nil {
+		if _, _, err := mgr.UpdateSink(ctxA, sinkA.ID, reqA); err != nil {
 			t.Fatal(err)
 		}
 		if !step.enabled {
@@ -263,6 +263,199 @@ func TestIntegrationSIEMConnectivityTestLeavesTheDeliveryStatus(t *testing.T) {
 	}
 }
 
+// The ledger of secret reads is streamed as well: a record for every delivery would itself have to be delivered.
+func TestIntegrationSIEMIsNotKeptSendingByReadsOfItsOwnSecret(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	ctx := tenant.WithOrg(context.Background(), org)
+	vault, err := secrets.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := func(name, value string) {
+		t.Helper()
+		if _, err := vault.Set(ctx, "alice", secrets.SetSecretRequest{Name: name, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("soc/token", "t0ken")
+	store("soc/other", "other-t0ken")
+	var gotAuth string
+	srv, caPEM := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) { gotAuth = r.Header.Get("Authorization") })
+	manager := func() *audit.SIEMManager {
+		return &audit.SIEMManager{Pool: pool, Secrets: &secrets.Provider{BuiltIn: vault}, Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+	}
+	api, worker := manager(), manager() // iam-service changes and tests the sinks, automate-service sends
+
+	req := audit.UpsertSIEMSinkRequest{
+		Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM, Tables: []string{audit.TableSecretAudit}, AuthSecretRef: "vault://soc/token",
+	}
+	sink, err := api.CreateSink(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := func(change func()) {
+		t.Helper()
+		change()
+		if _, _, err := api.UpdateSink(ctx, sink.ID, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := func() (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM oms.secret_audit WHERE org_id = $1 AND action = 'RESOLVE'`, org).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, step := range []struct {
+		name  string
+		do    func()
+		reads int
+		auth  string
+	}{
+		{"first deliveries", func() {}, 1, "Bearer t0ken"},
+		{"new content", func() { store("soc/token", "new-t0ken") }, 2, "Bearer new-t0ken"},
+		{"another reference", func() { store("unrelated", "w"); update(func() { req.AuthSecretRef = "vault://soc/other" }) }, 3, "Bearer other-t0ken"},
+		{"renamed", func() { update(func() { req.Name = "soc-2" }) }, 3, ""},
+		{"disabled", func() { update(func() { req.Enabled = new(false) }) }, 3, ""},
+		{"enabled again", func() { store("unrelated", "x"); update(func() { req.Enabled = new(true) }) }, 4, "Bearer other-t0ken"},
+		{"tested", func() {
+			if res, err := api.TestSink(ctx, sink.ID, "alice"); err != nil || !res.Delivered {
+				t.Fatalf("%+v, %v", res, err)
+			}
+		}, 5, "Bearer other-t0ken"},
+	} {
+		gotAuth = ""
+		step.do()
+		var last int64
+		for range 5 { // a pass delivers what the one before it recorded
+			sum, err := worker.DrainOrgOnce(ctx, org)
+			if err != nil || sum.Failures != 0 {
+				t.Fatalf("%s: %+v, %v", step.name, sum, err)
+			}
+			last = sum.EventsDelivered
+		}
+		if last != 0 {
+			t.Errorf("%s: the sink keeps sending without anything new to send", step.name)
+		}
+		if got := reads(); got != step.reads {
+			t.Errorf("%s: %d reads of the secret are recorded, want %d", step.name, got, step.reads)
+		}
+		if gotAuth != step.auth {
+			t.Errorf("%s: sent %q, want %q", step.name, gotAuth, step.auth)
+		}
+	}
+
+	// Retries with a secret that cannot be used are not recorded over and over either.
+	before := reads()
+	update(func() { req.AuthSecretRef = "vault://soc/other#password" })
+	store("unrelated", "y")
+	for range 3 {
+		if sum, err := worker.DrainOrgOnce(ctx, org); err != nil || sum.Failures != 1 {
+			t.Fatalf("a secret without the field: %+v, %v", sum, err)
+		}
+	}
+	if got := reads() - before; got != 1 {
+		t.Errorf("%d failed reads are recorded, want 1", got)
+	}
+	store("soc/other", `{"password": "field-t0ken"}`)
+	if sum, err := worker.DrainOrgOnce(ctx, org); err != nil || sum.Failures != 0 || gotAuth != "Bearer field-t0ken" {
+		t.Errorf("after the correction: %+v, %v, sent %q", sum, err, gotAuth)
+	}
+}
+
+func TestIntegrationSIEMSinkShowsTheKindOfItsLastFailure(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	ctx := tenant.WithOrg(context.Background(), org)
+	status := http.StatusOK
+	srv, caPEM := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+	mgr := &audit.SIEMManager{Pool: pool, Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+	sink, err := mgr.CreateSink(ctx, audit.UpsertSIEMSinkRequest{Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered *time.Time
+	for _, step := range []struct {
+		status, shown int
+		kind          string
+	}{{200, 0, ""}, {503, 503, audit.SIEMFailureReceiver}, {401, 401, audit.SIEMFailureAuthRejected}, {200, 0, ""}} {
+		status = step.status
+		addAuditEntry(t, pool, org)
+		if _, err := mgr.DrainOrgOnce(ctx, org); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.GetSink(ctx, sink.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastErrorKind != step.kind || got.LastErrorStatus != step.shown || (got.LastError == "") != (step.kind == "") {
+			t.Errorf("answered with %d: %q, %d, %q; want %q", step.status, got.LastErrorKind, got.LastErrorStatus, got.LastError, step.kind)
+		}
+		if step.kind == "" {
+			delivered = got.LastDeliveredAt
+		}
+		if delivered == nil || got.LastDeliveredAt == nil || !got.LastDeliveredAt.Equal(*delivered) {
+			t.Errorf("answered with %d: last delivery %v, want %v", step.status, got.LastDeliveredAt, delivered)
+		}
+	}
+}
+
+func TestIntegrationSIEMSinkKeepsWhyItWasDisabledUntilItIsEnabled(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	ctx := tenant.WithOrg(context.Background(), org)
+	mgr := &audit.SIEMManager{Pool: pool}
+	req := audit.UpsertSIEMSinkRequest{Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com", Enabled: new(false)}
+	sink, err := mgr.CreateSink(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE iam.audit_siem_sink SET disabled_reason = $2 WHERE id = $1`, sink.ID, audit.SIEMDisabledPlaintextSecret); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name    string
+		enabled *bool
+		reason  string
+	}{
+		{"renamed", nil, audit.SIEMDisabledPlaintextSecret},
+		{"saved as disabled", new(false), audit.SIEMDisabledPlaintextSecret},
+		{"enabled", new(true), ""},
+		{"disabled by an administrator", new(false), ""},
+	} {
+		req.Name, req.Enabled = step.name, step.enabled
+		if _, _, err := mgr.UpdateSink(ctx, sink.ID, req); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := mgr.GetSink(ctx, sink.ID); err != nil || got.DisabledReason != step.reason {
+			t.Errorf("%s: reason %q, %v; want %q", step.name, got.DisabledReason, err, step.reason)
+		}
+	}
+}
+
+func TestIntegrationSIEMSyslogSinkDoesNotKeepASecretReference(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	ctx := tenant.WithOrg(context.Background(), org)
+	mgr := &audit.SIEMManager{Pool: pool}
+	syslog := audit.UpsertSIEMSinkRequest{Name: "soc", Kind: audit.SIEMKindSyslogTLS, Endpoint: "siem.example.com:6514", AuthSecretRef: "vault://soc/hec"}
+	sink, err := mgr.CreateSink(ctx, syslog)
+	if err != nil || sink.AuthSecretRef != "" {
+		t.Fatalf("created: %+v, %v", sink, err)
+	}
+	webhook := syslog
+	webhook.Kind, webhook.Endpoint = audit.SIEMKindWebhook, "https://siem.example.com"
+	for _, step := range []struct {
+		req  audit.UpsertSIEMSinkRequest
+		want string
+	}{{webhook, "vault://soc/hec"}, {syslog, ""}} {
+		if _, _, err := mgr.UpdateSink(ctx, sink.ID, step.req); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := mgr.GetSink(ctx, sink.ID); err != nil || got.AuthSecretRef != step.want {
+			t.Errorf("changed to %s: reference %q, %v; want %q", step.req.Kind, got.AuthSecretRef, err, step.want)
+		}
+	}
+}
+
 // TestMigrationDisablesSIEMSinksWithUnsafeSecretsOrEndpoints upgrades a database whose sinks were saved when any text
 // was accepted as the secret and http as the protocol.
 func TestMigrationDisablesSIEMSinksWithUnsafeSecretsOrEndpoints(t *testing.T) {
@@ -317,7 +510,9 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
   ('basic-http', 'basic-http', 'WEBHOOK', 'http://hec:pass@siem.example.com', ''),
   ('basic-unused', 'basic-unused', 'WEBHOOK', 'https://hec:pass@siem.example.com', 'vault://soc/hec'),
   ('basic-plaintext', 'basic-plaintext', 'WEBHOOK', 'https://hec:pass@siem.example.com', 's3cr3t'),
-  ('basic-syslog', 'basic-syslog', 'SYSLOG_TLS', 'tls://hec:pass@siem.example.com:6514', '')`); err != nil {
+  ('basic-syslog', 'basic-syslog', 'SYSLOG_TLS', 'tls://hec:pass@siem.example.com:6514', ''),
+  ('vault-syslog', 'vault-syslog', 'SYSLOG_TLS', 'siem.example.com:6514', 'vault://soc/hec');
+UPDATE iam.audit_siem_sink SET last_error = 'SIEM webhook HTTP 500: you sent Bearer s3cr3t'`); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -352,6 +547,7 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
 		"basic-unused":    {true, "", "vault://soc/hec", endpoint},
 		"basic-plaintext": {false, audit.SIEMDisabledPlaintextSecret, "", endpoint},
 		"basic-syslog":    {true, "", "", "tls://siem.example.com:6514"},
+		"vault-syslog":    {true, "", "", "siem.example.com:6514"}, // never used the secret
 	}
 	mgr := &audit.SIEMManager{Pool: pool}
 	sinks, err := mgr.ListSinks(ctx)
@@ -362,6 +558,9 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
 		if got := (state{s.Enabled, s.DisabledReason, s.AuthSecretRef, s.Endpoint}); got != want[s.ID] {
 			t.Errorf("%s: %+v, want %+v", s.ID, got, want[s.ID])
 		}
+		if s.LastError != "" {
+			t.Errorf("%s: the answer of a receiver is still saved: %q", s.ID, s.LastError)
+		}
 		if s.AuthType != audit.SIEMAuthBearer {
 			t.Errorf("%s: auth type %q, want the previous behaviour", s.ID, s.AuthType)
 		}
@@ -369,7 +568,7 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
 
 	// A corrected sink works again; the database itself refuses what the service of the previous release still accepts.
 	for id, authType := range map[string]string{"plaintext": audit.SIEMAuthBearer, "basic": audit.SIEMAuthBasic} {
-		if _, err := mgr.UpdateSink(ctx, id, audit.UpsertSIEMSinkRequest{
+		if _, _, err := mgr.UpdateSink(ctx, id, audit.UpsertSIEMSinkRequest{
 			Name: id, Kind: audit.SIEMKindWebhook, Endpoint: endpoint, AuthSecretRef: "vault://soc/hec", AuthType: authType, Enabled: new(true),
 		}); err != nil {
 			t.Errorf("correct %s: %v", id, err)

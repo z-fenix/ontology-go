@@ -198,6 +198,55 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
     }
   });
 
+  it("says in the language of the user why a delivery or a test failed", async () => {
+    const failed = { ...SAMPLE_SINKS[0], lastError: "server text" };
+    listAuditSIEMSinksMock.mockResolvedValue({
+      sinks: [
+        { ...failed, id: "egress", lastErrorKind: "EGRESS_DENIED" },
+        { ...failed, id: "connection", lastErrorKind: "CONNECTION_FAILED" },
+        { ...failed, id: "secret", lastErrorKind: "SECRET_UNAVAILABLE" },
+        { ...failed, id: "format", lastErrorKind: "SECRET_MALFORMED" },
+        { ...failed, id: "auth", lastErrorKind: "AUTH_REJECTED", lastErrorStatusCode: 403 },
+        { ...failed, id: "receiver", lastErrorKind: "RECEIVER_ERROR", lastErrorStatusCode: 503 },
+        { ...failed, id: "platform" },
+      ],
+      supportedTables: ["iam.audit_log"],
+    });
+    testAuditSIEMSinkMock.mockResolvedValue({
+      sinkId: "auth",
+      kind: "WEBHOOK",
+      endpoint: "https://siem.corp.internal/ingest",
+      delivered: false,
+      statusCode: 401,
+      latencyMs: 18,
+      error: "server text",
+      errorKind: "AUTH_REJECTED",
+      testedAt: "2026-12-24T04:05:00Z",
+    });
+    for (const [locale, texts, tested] of [
+      [
+        "zh-CN",
+        { egress: "被出站白名单拦截", connection: "无法连接目标", secret: "读取密钥失败", format: "密钥内容格式不对", auth: "对方拒绝了鉴权（HTTP 403）", receiver: "对方返回了错误（HTTP 503）", platform: "server text" },
+        /对方拒绝了鉴权（HTTP 401）/,
+      ],
+      [
+        "en-US",
+        { egress: "Blocked by the egress allowlist", connection: "Cannot connect to the receiver", secret: "The secret cannot be read", format: "The secret has the wrong format", auth: "rejected the authentication (HTTP 403)", receiver: "answered with an error (HTTP 503)", platform: "server text" },
+        /rejected the authentication \(HTTP 401\)/,
+      ],
+    ] as const) {
+      setAppLocale(locale);
+      const { unmount } = renderPanel();
+      await screen.findByTestId("siem-sinks-table");
+      for (const [id, text] of Object.entries(texts)) {
+        expect(screen.getByTestId(`siem-last-error-${id}`).textContent).toContain(text);
+      }
+      fireEvent.click(screen.getByTestId("siem-test-btn-auth"));
+      expect(await screen.findByText(tested)).toBeTruthy();
+      unmount();
+    }
+  });
+
   it("describes the secret reference as the server accepts it and explains a refusal", async () => {
     for (const [locale, secretRefused, endpointRefused, credentialsRefused] of [
       ["zh-CN", "请填写 vault:// 开头的密钥引用，不要填写明文", "Webhook 目标地址只支持 https://", "目标地址不能包含用户名或密码，请存入本组织密钥库并引用"],
@@ -245,18 +294,20 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
       );
     });
 
-    // Syslog has no HTTP authentication, so a choice made before does not stay behind.
+    // Syslog neither authenticates nor signs, so a choice made before does not stay behind.
     fireEvent.click(await screen.findByTestId("siem-new-sink-btn"));
     fireEvent.change(screen.getByTestId("siem-input-name"), { target: { value: "syslog" } });
     fireEvent.change(screen.getByTestId("siem-select-auth-type"), { target: { value: "BASIC" } });
+    fireEvent.change(screen.getByTestId("siem-input-secret-ref"), { target: { value: "vault://soc/hec" } });
     fireEvent.change(screen.getByTestId("siem-select-kind"), { target: { value: "SYSLOG_TLS" } });
     fireEvent.change(screen.getByTestId("siem-input-endpoint"), { target: { value: "siem.corp:6514" } });
     expect(screen.queryByTestId("siem-select-auth-type")).toBeNull();
+    expect(screen.queryByTestId("siem-input-secret-ref")).toBeNull();
     fireEvent.click(screen.getByTestId("siem-save-sink-btn"));
     await waitFor(() => {
       expect(createAuditSIEMSinkMock).toHaveBeenLastCalledWith(
         expect.anything(),
-        expect.objectContaining({ kind: "SYSLOG_TLS", authType: "BEARER" }),
+        expect.objectContaining({ kind: "SYSLOG_TLS", authType: "BEARER", authSecretRef: "" }),
       );
     });
   });

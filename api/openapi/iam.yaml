@@ -3930,8 +3930,8 @@ components:
         authSecretRef:
           type: string
           description: >-
-            A vault:// reference. A sink that an upgrade disabled for ENV_SECRET_REF still shows its former env://
-            reference; a secret itself is never returned.
+            A vault:// reference, never the secret itself. A webhook that an upgrade disabled for ENV_SECRET_REF still
+            shows its former env:// reference. SYSLOG_TLS has none.
         authType:
           $ref: "#/components/schemas/SIEMAuthType"
         tlsCaPem:
@@ -3945,7 +3945,7 @@ components:
           type: boolean
         disabledReason:
           type: string
-          description: Why an upgrade disabled the sink. Absent once the sink is saved again.
+          description: Why an upgrade disabled the sink. It stays until the sink is enabled again.
           enum:
             - ENV_SECRET_REF
             - PLAINTEXT_SECRET_REMOVED
@@ -3953,6 +3953,12 @@ components:
             - ENDPOINT_CREDENTIALS_REMOVED
         lastError:
           type: string
+          description: Why the last delivery failed. It never repeats what the receiver answered.
+        lastErrorKind:
+          $ref: "#/components/schemas/SIEMFailureKind"
+        lastErrorStatusCode:
+          type: integer
+          description: The HTTP status of the receiver, if the last delivery failed with one.
         lastDeliveredAt:
           type: string
           format: date-time
@@ -3966,6 +3972,21 @@ components:
         updatedAt:
           type: string
           format: date-time
+    SIEMFailureKind:
+      type: string
+      description: >-
+        Why a delivery failed. EGRESS_DENIED: the egress policy blocks the endpoint, the address it resolves to, or the
+        target of its redirect. CONNECTION_FAILED: the receiver cannot be reached, or its certificate is not trusted.
+        SECRET_UNAVAILABLE: the secret of authSecretRef cannot be read. SECRET_MALFORMED: it is not user:password, as
+        BASIC needs. AUTH_REJECTED: the receiver answered 401 or 403. RECEIVER_ERROR: it answered with another status
+        that is not 2xx. Absent without a failure, and if the platform itself failed.
+      enum:
+        - EGRESS_DENIED
+        - CONNECTION_FAILED
+        - SECRET_UNAVAILABLE
+        - SECRET_MALFORMED
+        - AUTH_REJECTED
+        - RECEIVER_ERROR
     SIEMAuthType:
       type: string
       description: >-
@@ -4002,7 +4023,7 @@ components:
           type: string
           description: >-
             Names a secret in the vault of the organization: vault://<name> or vault://<name>#<field>. A webhook sends
-            it as authType says and signs with it.
+            it as authType says and signs with it. SYSLOG_TLS has no use for it: it is not saved.
           pattern: ^(vault://[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}(#\S+)?)?$
         authType:
           $ref: "#/components/schemas/SIEMAuthType"
@@ -4042,6 +4063,9 @@ components:
           format: int64
         error:
           type: string
+          description: Why the probe failed. It never repeats what the receiver answered.
+        errorKind:
+          $ref: "#/components/schemas/SIEMFailureKind"
         testedAt:
           type: string
           format: date-time

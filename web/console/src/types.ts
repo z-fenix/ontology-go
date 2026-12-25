@@ -4091,6 +4091,15 @@ export interface AuditSIEMCursor {
   updatedAt: string;
 }
 
+/** Why a delivery failed. It is absent if the platform itself failed. */
+export type AuditSIEMFailureKind =
+  | "EGRESS_DENIED"
+  | "CONNECTION_FAILED"
+  | "SECRET_UNAVAILABLE"
+  | "SECRET_MALFORMED"
+  | "AUTH_REJECTED"
+  | "RECEIVER_ERROR";
+
 export interface AuditSIEMSink {
   id: string;
   orgId: string;
@@ -4104,9 +4113,11 @@ export interface AuditSIEMSink {
   tlsCaPem?: string;
   hmacAlg: "SHA256" | "SM3";
   enabled: boolean;
-  /** Why an upgrade disabled the sink; empty once it is saved again. */
+  /** Why an upgrade disabled the sink; empty once it is enabled again. */
   disabledReason?: "ENV_SECRET_REF" | "PLAINTEXT_SECRET_REMOVED" | "ENDPOINT_NOT_HTTPS" | "ENDPOINT_CREDENTIALS_REMOVED";
   lastError?: string;
+  lastErrorKind?: AuditSIEMFailureKind;
+  lastErrorStatusCode?: number;
   lastDeliveredAt?: string;
   cursors?: AuditSIEMCursor[];
   createdAt: string;
@@ -4134,6 +4145,7 @@ export interface AuditSIEMTestResult {
   statusCode?: number;
   latencyMs: number;
   error?: string;
+  errorKind?: AuditSIEMFailureKind;
   testedAt: string;
 }
 

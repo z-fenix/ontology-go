@@ -71,11 +71,11 @@ func generateSelfSignedLoopbackTLS(t *testing.T) (tls.Certificate, string) {
 // organizationVault holds the secrets of organizations by organization and reference.
 type organizationVault map[string]map[string]string
 
-func (v organizationVault) OrganizationSecret(ctx context.Context, ref string) (string, error) {
+func (v organizationVault) OrganizationSecretSince(ctx context.Context, ref, _ string) (secret, version string, err error) {
 	if secret, ok := v[tenant.OrgFrom(ctx)][ref]; ok {
-		return secret, nil
+		return secret, "1", nil
 	}
-	return "", secrets.ErrNotFound
+	return "", "", secrets.ErrNotFound
 }
 
 // tlsServer serves h on 127.0.0.1 with a certificate that also names localhost, and returns the CA to trust.
@@ -306,7 +306,7 @@ func TestSIEMSinkIsNotSavedWithAnUnsafeSecretOrEndpoint(t *testing.T) {
 			req.Kind = audit.SIEMKindSyslogTLS
 		}
 		_, createErr := mgr.CreateSink(context.Background(), req)
-		_, updateErr := mgr.UpdateSink(context.Background(), "siem_1", req)
+		_, _, updateErr := mgr.UpdateSink(context.Background(), "siem_1", req)
 		for op, err := range map[string]error{"create": createErr, "update": updateErr} {
 			ae := apperr.As(err)
 			if ae.HTTPStatus != http.StatusBadRequest || ae.Code != tc.code {
@@ -405,12 +405,12 @@ func TestSIEMWebhookNeverSendsWithoutTLS(t *testing.T) {
 		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
 	})
 	mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, "127.0.0.1")}
-	for name, endpoint := range map[string]string{"endpoint": plain.URL, "redirect": srv.URL} {
+	for endpoint, code := range map[string]string{plain.URL: "SIEM_ENDPOINT_NOT_HTTPS", srv.URL: audit.SIEMFailureReceiver} {
 		_, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
 			ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: endpoint, TLSCAPem: caPEM,
 		}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
-		if err == nil || !strings.Contains(err.Error(), "SIEM_ENDPOINT_NOT_HTTPS") || reached != 0 {
-			t.Errorf("%s over http: err = %v, reached = %d", name, err, reached)
+		if err == nil || apperr.As(err).Code != code || reached != 0 {
+			t.Errorf("%s: err = %v, reached = %d; want %s", endpoint, err, reached, code)
 		}
 	}
 }
@@ -456,4 +456,139 @@ func TestSIEMSyslogChecksTheAddressItConnectsTo(t *testing.T) {
 		ID: "s", OrgID: "acme", Kind: audit.SIEMKindSyslogTLS, Endpoint: hostOf(t, byLocalhost(srv.URL)), TLSCAPem: caPEM,
 	}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
 	wantEgressDenied(t, err)
+}
+
+func TestSIEMDeliveryErrorsDoNotRepeatWhatTheReceiverAnswers(t *testing.T) {
+	const token = "s3cr3t-t0ken"
+	// Each path answers with the credentials it was sent, as debug pages of receivers and proxies do.
+	srv, caPEM := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		echo := r.Header.Get("Authorization")
+		if status, err := strconv.Atoi(r.URL.Path[1:]); err == nil {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, "you sent "+echo)
+			return
+		}
+		switch r.URL.Path {
+		case "/redirect-to-http":
+			w.Header().Set("Location", "http://"+strings.TrimPrefix(echo, "Bearer ")+".example.com/")
+		case "/redirect-outside-the-policy":
+			w.Header().Set("Location", "https://"+strings.TrimPrefix(echo, "Bearer ")+".example.com/")
+		case "/redirect-to-nowhere":
+			w.Header().Set("Location", "https://["+echo)
+		case "/not-http":
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_, _ = io.WriteString(conn, echo+"\r\n\r\n")
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	mgr := &audit.SIEMManager{
+		Egress:  secrets.NewEgressStore(nil, hostOf(t, srv.URL)),
+		Secrets: organizationVault{"acme": {"vault://soc/hec": token}},
+	}
+	for _, tc := range []struct {
+		path, kind string
+		status     int
+	}{
+		{"/401", "AUTH_REJECTED", 401},
+		{"/403", "AUTH_REJECTED", 403},
+		{"/302", "RECEIVER_ERROR", 302},
+		{"/400", "RECEIVER_ERROR", 400},
+		{"/503", "RECEIVER_ERROR", 503},
+		{"/redirect-to-http", "RECEIVER_ERROR", 307},
+		{"/redirect-to-nowhere", "CONNECTION_FAILED", 0},
+		{"/redirect-outside-the-policy", "EGRESS_DENIED", 0},
+		{"/not-http", "CONNECTION_FAILED", 0},
+	} {
+		code, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+			ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL + tc.path, TLSCAPem: caPEM, AuthSecretRef: "vault://soc/hec",
+		}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
+		if err == nil {
+			t.Errorf("%s: delivered", tc.path)
+			continue
+		}
+		if strings.Contains(strings.ToLower(err.Error()), token) {
+			t.Errorf("%s: the error repeats the answer: %v", tc.path, err)
+		}
+		if got := apperr.As(err).Code; got != tc.kind || code != tc.status {
+			t.Errorf("%s: %s with status %d, want %s with %d (%v)", tc.path, got, code, tc.kind, tc.status, err)
+		}
+	}
+}
+
+func TestSIEMDeliveryErrorsSayWhatFailed(t *testing.T) {
+	srv, caPEM := tlsServer(t, func(http.ResponseWriter, *http.Request) {})
+	closed, _ := tlsServer(t, func(http.ResponseWriter, *http.Request) {})
+	closed.Close()
+	vault := organizationVault{"acme": {"vault://soc/token": "t0ken"}}
+	sink := func(change func(*audit.SIEMSink)) *audit.SIEMSink {
+		s := &audit.SIEMSink{ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM}
+		change(s)
+		return s
+	}
+	allowed := []string{hostOf(t, srv.URL), hostOf(t, closed.URL)}
+	for name, tc := range map[string]struct {
+		allowed []string
+		secrets audit.SIEMSecretResolver
+		sink    *audit.SIEMSink
+		kind    string
+	}{
+		"webhook outside the policy": {nil, vault, sink(func(*audit.SIEMSink) {}), "EGRESS_DENIED"},
+		"syslog outside the policy": {nil, vault, sink(func(s *audit.SIEMSink) {
+			s.Kind, s.Endpoint = audit.SIEMKindSyslogTLS, hostOf(t, srv.URL)
+		}), "EGRESS_DENIED"},
+		"webhook refuses the connection":  {allowed, vault, sink(func(s *audit.SIEMSink) { s.Endpoint = closed.URL }), "CONNECTION_FAILED"},
+		"webhook has another certificate": {allowed, vault, sink(func(s *audit.SIEMSink) { s.TLSCAPem = "" }), "CONNECTION_FAILED"},
+		"syslog refuses the connection": {allowed, vault, sink(func(s *audit.SIEMSink) {
+			s.Kind, s.Endpoint = audit.SIEMKindSyslogTLS, hostOf(t, closed.URL)
+		}), "CONNECTION_FAILED"},
+		"syslog has another certificate": {allowed, vault, sink(func(s *audit.SIEMSink) {
+			s.Kind, s.Endpoint, s.TLSCAPem = audit.SIEMKindSyslogTLS, hostOf(t, srv.URL), ""
+		}), "CONNECTION_FAILED"},
+		"no such secret": {allowed, vault, sink(func(s *audit.SIEMSink) { s.AuthSecretRef = "vault://soc/none" }), "SECRET_UNAVAILABLE"},
+		"no vault":       {allowed, nil, sink(func(s *audit.SIEMSink) { s.AuthSecretRef = "vault://soc/token" }), "SECRET_UNAVAILABLE"},
+		"secret without a user name": {allowed, vault, sink(func(s *audit.SIEMSink) {
+			s.AuthSecretRef, s.AuthType = "vault://soc/token", audit.SIEMAuthBasic
+		}), "SECRET_MALFORMED"},
+	} {
+		mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, tc.allowed...), Secrets: tc.secrets}
+		code, err := mgr.DeliverEvents(context.Background(), tc.sink, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
+		if err == nil || apperr.As(err).Code != tc.kind || code != 0 {
+			t.Errorf("%s: status %d, %v; want %s without a status", name, code, err, tc.kind)
+		}
+	}
+}
+
+func TestSIEMSyslogDoesNotReadASecret(t *testing.T) {
+	cert, caPEM := generateSelfSignedLoopbackTLS(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	received := make(chan struct{}, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := bufio.NewReader(conn).ReadString(' '); err == nil {
+			received <- struct{}{}
+		}
+	}()
+	mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, ln.Addr().String()), Secrets: organizationVault{}}
+	if _, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+		ID: "s", OrgID: "acme", Kind: audit.SIEMKindSyslogTLS, Endpoint: ln.Addr().String(), TLSCAPem: caPEM, AuthSecretRef: "vault://soc/deleted",
+	}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent}); err != nil {
+		t.Fatalf("a secret that syslog has no use for prevents the delivery: %v", err)
+	}
+	select {
+	case <-received:
+	case <-time.After(3 * time.Second):
+		t.Error("nothing was delivered")
+	}
 }

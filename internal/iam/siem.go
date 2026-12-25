@@ -12,6 +12,14 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
+// siemSinkAuditDetail is what the audit log keeps of a sink. Of its secret that is the reference only.
+func siemSinkAuditDetail(s *audit.SIEMSink) map[string]any {
+	return map[string]any{
+		"name": s.Name, "kind": s.Kind, "endpoint": s.Endpoint, "authType": s.AuthType, "authSecretRef": s.AuthSecretRef,
+		"hmacAlg": s.HMACAlg, "enabled": s.Enabled,
+	}
+}
+
 func (h *Handler) handleListSIEMSinks(w http.ResponseWriter, r *http.Request) {
 	if h.Svc.SIEM == nil {
 		writeErr(w, http.StatusServiceUnavailable, "SIEM_UNAVAILABLE", "audit SIEM streaming store is not configured")
@@ -50,7 +58,7 @@ func (h *Handler) handleCreateSIEMSink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Svc.audit(r.Context(), cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.siem_sink_created", "audit_siem_sink", sink.ID, "SUCCESS",
-		clientIP(r), r.UserAgent(), map[string]any{"name": sink.Name, "kind": sink.Kind, "endpoint": sink.Endpoint, "hmacAlg": sink.HMACAlg})
+		clientIP(r), r.UserAgent(), siemSinkAuditDetail(sink))
 	writeJSON(w, http.StatusCreated, sink)
 }
 
@@ -67,14 +75,16 @@ func (h *Handler) handleUpdateSIEMSink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgCtx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
-	sink, err := h.Svc.SIEM.UpdateSink(orgCtx, sinkID, req)
+	before, sink, err := h.Svc.SIEM.UpdateSink(orgCtx, sinkID, req)
 	if err != nil {
 		ae := apperr.As(err)
 		writeErr(w, ae.HTTPStatus, ae.Code, ae.Message)
 		return
 	}
+	detail := siemSinkAuditDetail(sink)
+	detail["before"] = siemSinkAuditDetail(before)
 	h.Svc.audit(r.Context(), cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.siem_sink_updated", "audit_siem_sink", sink.ID, "SUCCESS",
-		clientIP(r), r.UserAgent(), map[string]any{"name": sink.Name, "kind": sink.Kind, "enabled": sink.Enabled, "hmacAlg": sink.HMACAlg})
+		clientIP(r), r.UserAgent(), detail)
 	writeJSON(w, http.StatusOK, sink)
 }
 
@@ -111,10 +121,12 @@ func (h *Handler) handleTestSIEMSink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outcome := "SUCCESS"
+	detail := map[string]any{"delivered": res.Delivered, "latencyMs": res.LatencyMs, "statusCode": res.StatusCode}
 	if !res.Delivered {
 		outcome = "FAILURE"
+		detail["errorKind"], detail["error"] = res.ErrorKind, res.Error
 	}
 	h.Svc.audit(r.Context(), cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.siem_sink_tested", "audit_siem_sink", sinkID, outcome,
-		clientIP(r), r.UserAgent(), map[string]any{"delivered": res.Delivered, "latencyMs": res.LatencyMs, "error": res.Error})
+		clientIP(r), r.UserAgent(), detail)
 	writeJSON(w, http.StatusOK, res)
 }
