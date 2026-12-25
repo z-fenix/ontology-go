@@ -600,6 +600,9 @@ func extractField(plaintext, name, field string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("secret %q has no field %q", name, field)
 	}
+	if val == nil { // an error for every consumer, like a field that is missing
+		return "", fmt.Errorf("secret %q has no value in field %q", name, field)
+	}
 	if s, ok := val.(string); ok {
 		return s, nil
 	}

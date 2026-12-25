@@ -365,10 +365,11 @@ func TestIntegrationSIEMIsNotKeptSendingByReadsOfItsOwnSecret(t *testing.T) {
 }
 
 func TestIntegrationSIEMSinkWaitsUntilItsSecretIsNoLongerEmpty(t *testing.T) {
-	for name, tc := range map[string]struct{ ref, authType, empty, corrected, auth string }{
-		"blank secret":           {"vault://soc", audit.SIEMAuthBearer, " \n", "t0ken", "Bearer t0ken"},
-		"empty field":            {"vault://soc#token", audit.SIEMAuthBearer, `{"token": ""}`, `{"token": "t0ken"}`, "Bearer t0ken"},
-		"blank field with basic": {"vault://soc#login", audit.SIEMAuthBasic, `{"login": "  "}`, `{"login": "hec:"}`, "Basic aGVjOg=="},
+	for name, tc := range map[string]struct{ ref, authType, empty, corrected, auth, kind string }{
+		"blank secret":           {"vault://soc", audit.SIEMAuthBearer, " \n", "t0ken", "Bearer t0ken", audit.SIEMFailureSecretMalformed},
+		"empty field":            {"vault://soc#token", audit.SIEMAuthBearer, `{"token": ""}`, `{"token": "t0ken"}`, "Bearer t0ken", audit.SIEMFailureSecretMalformed},
+		"field without a value":  {"vault://soc#token", audit.SIEMAuthBearer, `{"token": null}`, `{"token": "t0ken"}`, "Bearer t0ken", audit.SIEMFailureSecretUnavailable},
+		"blank field with basic": {"vault://soc#login", audit.SIEMAuthBasic, `{"login": "  "}`, `{"login": "hec:"}`, "Basic aGVjOg==", audit.SIEMFailureSecretMalformed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool, org := siemTestOrg(t)
@@ -396,14 +397,14 @@ func TestIntegrationSIEMSinkWaitsUntilItsSecretIsNoLongerEmpty(t *testing.T) {
 			store(tc.empty)
 			addAuditEntry(t, pool, org)
 
-			if res, err := mgr.TestSink(ctx, sink.ID, "alice"); err != nil || res.Delivered || res.ErrorKind != audit.SIEMFailureSecretMalformed {
-				t.Errorf("test: %+v, %v; want %s", res, err, audit.SIEMFailureSecretMalformed)
+			if res, err := mgr.TestSink(ctx, sink.ID, "alice"); err != nil || res.Delivered || res.ErrorKind != tc.kind {
+				t.Errorf("test: %+v, %v; want %s", res, err, tc.kind)
 			}
 			if sum, err := mgr.DrainOrgOnce(ctx, org); err != nil || sum.Failures != 1 || sum.EventsDelivered != 0 {
 				t.Errorf("%+v, %v; want a failure", sum, err)
 			}
-			if got, err := mgr.GetSink(ctx, sink.ID); err != nil || got.LastErrorKind != audit.SIEMFailureSecretMalformed || len(got.Cursors) != 0 || got.LastDeliveredAt != nil {
-				t.Errorf("sink %+v, %v; want %s and nothing delivered", got, err, audit.SIEMFailureSecretMalformed)
+			if got, err := mgr.GetSink(ctx, sink.ID); err != nil || got.LastErrorKind != tc.kind || len(got.Cursors) != 0 || got.LastDeliveredAt != nil {
+				t.Errorf("sink %+v, %v; want %s and nothing delivered", got, err, tc.kind)
 			}
 			if len(received) != 0 {
 				t.Errorf("%d requests were sent, the first with %v", len(received), received[0])

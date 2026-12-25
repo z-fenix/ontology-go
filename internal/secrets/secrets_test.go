@@ -69,6 +69,18 @@ func TestMaskSecretAndExtractField(t *testing.T) {
 	}
 }
 
+func TestSecretFieldWithoutAValueIsAnError(t *testing.T) {
+	const secret = `{"token": null, "empty": "", "text": "null", "port": 8443, "tls": false, "nested": {"x": null}}`
+	if got, err := extractField(secret, "erp", "token"); err == nil || got != "" {
+		t.Errorf("null = %q, %v; want an error, as for a field that is missing", got, err)
+	}
+	for field, want := range map[string]string{"empty": "", "text": "null", "port": "8443", "tls": "false", "nested": `{"x":null}`} {
+		if got, err := extractField(secret, "erp", field); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", field, got, err, want)
+		}
+	}
+}
+
 func TestEvaluateEgressPolicy(t *testing.T) {
 	pol := &EgressPolicy{
 		OrgID:           "default",
