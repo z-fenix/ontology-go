@@ -156,32 +156,11 @@ func (w *Watcher) watch(ctx context.Context, ont *spec.CompiledOntology, at *spe
 
 func (w *Watcher) evaluateSet(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, l *watchLeaseHeld) error {
 	tr := at.Trigger.ObjectSet
-	rawTypes := targetObjectTypesFor(ont, tr.ObjectType, tr.InterfaceType)
-	slices.Sort(rawTypes)
-	var targetTypes []string
-	for _, tn := range rawTypes {
-		if ot := ont.ObjectTypes[tn]; ot != nil && !ot.IsVirtual() {
-			targetTypes = append(targetTypes, tn)
-		}
-	}
+	targetTypes := TriggerObjectTypesOf(ont, at).Participating
 	if len(targetTypes) == 0 {
-		subject := tr.ObjectType
-		if subject == "" {
-			subject = "@" + tr.InterfaceType
-		}
-		return fmt.Errorf("objects of %s are not stored here and cannot be watched", subject)
+		return fmt.Errorf("objects of %s are not stored here and cannot be watched", SubjectLabel(at))
 	}
-	wheres := make(map[string]*objstore.Where, len(targetTypes))
-	allPushdown := true
-	for _, tn := range targetTypes {
-		where, ok := TranslateConditionToWhere(ont.ObjectTypes[tn], tr.Condition)
-		if !ok {
-			allPushdown = false
-			break
-		}
-		wheres[tn] = where
-	}
-	if allPushdown {
+	if wheres, ok := conditionWheres(ont, targetTypes, tr.Condition); ok {
 		matched := 0
 		for _, tn := range targetTypes {
 			if err := l.renew(ctx); err != nil {
@@ -273,7 +252,7 @@ func (w *Watcher) evaluateSeries(ctx context.Context, ont *spec.CompiledOntology
 
 // eachObject pages through the live objects of typ, keeping the lease alive.
 func (w *Watcher) eachObject(ctx context.Context, ont *spec.CompiledOntology, typ string, size int, l *watchLeaseHeld, fn func([]*objstore.Object) error) error {
-	if ot := ont.ObjectTypes[typ]; ot == nil || ot.IsVirtual() {
+	if !ont.ObjectTypes[typ].HasMaterializedTable() {
 		return fmt.Errorf("objects of type %s are not stored here and cannot be watched", typ)
 	}
 	page := objstore.Page{Size: size}
@@ -345,12 +324,8 @@ func (w *Watcher) runForObject(ctx context.Context, ont *spec.CompiledOntology, 
 // otherwise once.
 func (w *Watcher) runForSet(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, ep episode, run launcher, l *watchLeaseHeld) error {
 	tr := at.Trigger.ObjectSet
-	subject := tr.ObjectType
-	if subject == "" {
-		subject = "@" + tr.InterfaceType
-	}
 	o := occasion{
-		cause: fmt.Sprintf("episode:%d", ep.id), trigger: "objectSet:" + subject + ":THRESHOLD",
+		cause: fmt.Sprintf("episode:%d", ep.id), trigger: "objectSet:" + SubjectLabel(at) + ":THRESHOLD",
 		triggerKind: "OBJECT_SET", objectType: tr.ObjectType,
 	}
 	o.vars = eventVars(Event{ObjectType: tr.ObjectType, Op: "MODIFY"})
@@ -361,12 +336,7 @@ func (w *Watcher) runForSet(ctx context.Context, ont *spec.CompiledOntology, at 
 	if !needsPerMember {
 		return run.launch(ctx, ont, at, o)
 	}
-	targetTypes := targetObjectTypesFor(ont, tr.ObjectType, tr.InterfaceType)
-	slices.Sort(targetTypes)
-	for _, tn := range targetTypes {
-		if ot := ont.ObjectTypes[tn]; ot == nil || ot.IsVirtual() {
-			continue
-		}
+	for _, tn := range TriggerObjectTypesOf(ont, at).Participating {
 		if err := w.eachObject(ctx, ont, tn, setPage, l, func(objs []*objstore.Object) error {
 			var set setEvaluation
 			for _, obj := range objs {

@@ -1162,6 +1162,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **风暴抑制与边沿触发**：`trigger.event` 支持 `sources: [ACTION, DATASOURCE]` 过滤来源，以及 `includeInitialSync`（默认 `false`，跳过新对象类型首次全量同步）。`condition` CEL 环境提供 `object`、`previous`、`changedFields`、`source` 与 `changed("field")` 宏（如 `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`）。
 - **多副本与防死循环**：事件轮询基于 `automate.partition_cursor` 分区租约，支持多副本水平扩展且严格保持单对象事件顺序；通过 `X-Onto-Causal-Depth` 追踪自动化级联深度，达到 `ONTO_AUTOMATE_MAX_DEPTH` 自动熔断。
 - **阈值与时序触发器**：条件从不成立变为成立时触发一次，持续成立期间不重复触发；重启或多副本不会重复或丢失。首次评估只记录现状，不触发。阈值规则的参数引用 `{{pk}}` 或 `{{object.*}}` 时，对集合内每个对象各执行一次，否则只执行一次。时序规则可用 `{{metricValue}}`；`cooldownMinutes` 内再次成立时，等冷却结束后仍成立才触发。时序规则只能读取 HTTP 连接器，主机要在出站白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。每次评估会读取该类型的全部对象，对象很多时应调大间隔。
+- **按接口触发**：`trigger.event` 与 `trigger.objectSet` 可以用 `interfaceType` 代替 `objectType`，由实现该接口的全部对象类型共同触发。虚拟表（`mode: VIRTUAL`）的数据留在源系统，不参与触发，其他对象类型照常评估；规则列表的 `participatingObjectTypes` 和 `excludedObjectTypes` 写明参与和不参与的对象类型及原因。
+- **模拟触发**：`POST /api/v1/ontologies/{ont}/automations/{name}/dry-run` 不执行动作，返回每个对象类型检查和符合的数量，不按调用者的权限过滤；明细最多 25 条，只列调用者能查看的对象，每个有这类对象的类型至少一条，动作参数里受限字段的值置为 null，并列在 `redactedParams`。OMS 带着调用者的身份向 query-service 核对权限，地址是 `ONTO_QUERY_URL`（默认 `http://query-service:8082`）；核对不了时返回 `503 OBJECT_ACCESS_UNAVAILABLE`，不返回结果。
 - **故障与重试**：授权服务、本体服务或数据库不可用时，事件留在原位，恢复后继续，同一事件对同一规则只执行一次。动作本身失败则记为 `FAILED` 并进入死信队列。
 - **审批**：动作需要审批时，自动化提交审批申请，执行记为 `PENDING_APPROVAL`，通过后以该自动化的身份执行。同一事件重复投递只产生一份申请。
 - **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。

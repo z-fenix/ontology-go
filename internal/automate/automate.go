@@ -167,22 +167,6 @@ func triggerMatchesObjectType(ont *spec.CompiledOntology, wantObj, wantIface, ac
 	return false
 }
 
-func targetObjectTypesFor(ont *spec.CompiledOntology, objectType, interfaceType string) []string {
-	if objectType != "" {
-		return []string{objectType}
-	}
-	if interfaceType == "" || ont == nil {
-		return nil
-	}
-	var out []string
-	for name, ot := range ont.ObjectTypes {
-		if ot != nil && ot.ImplementsInterface(interfaceType) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
 func matchesEvent(at *spec.AutomationType, ev Event) bool {
 	return matchesEventInOntology(nil, at, ev)
 }

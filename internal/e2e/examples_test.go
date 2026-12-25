@@ -89,6 +89,23 @@ func (p *platform) aircraftMaintenance(t *testing.T) {
 		}
 	})
 
+	t.Run("an administrator tries an automation out", func(t *testing.T) {
+		const admin = "sys_admin_lin"
+		res := p.must(t, admin, http.MethodPost, "oms", "/api/v1/ontologies/mro/automations/egtOverheatWatch/dry-run", nil)
+		visible := p.objects(t, admin, ont, "Aircraft", nil)
+		matches, _ := res["matches"].([]any)
+		for _, m := range matches {
+			if pk, _ := at(m, "pk").(string); visible[pk] == nil {
+				t.Errorf("the dry run lists %s, which %s may not view", pk, admin)
+			}
+		}
+		matched, _ := res["matchedCount"].(float64)
+		hidden, _ := res["hiddenCount"].(float64)
+		if res["evaluatedCount"] != 5.0 || matched < 1 || int(matched) != len(matches)+int(hidden) {
+			t.Errorf("dry run = %v, want it to count all 5 aircraft; %s sees %s", res, admin, keysOf(visible))
+		}
+	})
+
 	t.Run("assigning a work order updates the external system", func(t *testing.T) {
 		params := map[string]any{"workOrder": "WO-20261201-0001", "technician": "engineer_li", "note": "night shift"}
 		p.refused(t, http.StatusForbidden, "PERMISSION_DENIED", "bob", "action-service", applyPath(ont, "assignWorkOrder"), map[string]any{"parameters": params})

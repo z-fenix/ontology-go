@@ -89,13 +89,13 @@ func TestObjectSetTransitionAndTimeSeriesDryRun(t *testing.T) {
 		},
 		Action: spec.AutomationAction{Type: "escalate", Parameters: map[string]string{"order": "{{pk}}"}},
 	}
-	drSet, err := DryRunObjects(context.Background(), ont, thAuto, []*objstore.Object{
+	drSet, err := newDryRun(ont, thAuto, viewer{}).scan(context.Background(), []dryRunBatch{{objectType: "SupplyOrder", objects: []*objstore.Object{
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-1"}, Props: map[string]any{"shortageRiskScore": 90}},
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-2"}, Props: map[string]any{"shortageRiskScore": 84}},
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-3"}, Props: map[string]any{"shortageRiskScore": 30}},
-	}, SeriesReader{HTTP: tsSrv.Client()})
+	}}}, SeriesReader{HTTP: tsSrv.Client()})
 	if err != nil {
-		t.Fatalf("DryRunObjects objectSet: %v", err)
+		t.Fatalf("dry run objectSet: %v", err)
 	}
 	if !drSet.WouldTrigger || drSet.MatchedCount != 2 {
 		t.Fatalf("expected THRESHOLD dry-run trigger=true matched=2, got %+v", drSet)
@@ -116,12 +116,12 @@ func TestObjectSetTransitionAndTimeSeriesDryRun(t *testing.T) {
 		},
 		Action: spec.AutomationAction{Type: "groundAircraft", Parameters: map[string]string{"aircraft": "{{pk}}"}},
 	}
-	drTS, err := DryRunObjects(context.Background(), ont, tsAuto, []*objstore.Object{
+	drTS, err := newDryRun(ont, tsAuto, viewer{}).scan(context.Background(), []dryRunBatch{{objectType: "Aircraft", objects: []*objstore.Object{
 		{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "9V-SKA"}, Props: map[string]any{"engineEgtSeries": map[string]any{"seriesId": "egt-HOT"}}},
 		{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "9V-SKB"}, Props: map[string]any{"engineEgtSeries": map[string]any{"seriesId": "egt-COOL"}}},
-	}, SeriesReader{HTTP: tsSrv.Client()})
+	}}}, SeriesReader{HTTP: tsSrv.Client()})
 	if err != nil {
-		t.Fatalf("DryRunObjects timeseries: %v", err)
+		t.Fatalf("dry run timeseries: %v", err)
 	}
 	if !drTS.WouldTrigger || drTS.MatchedCount != 1 || drTS.Matches[0].PK != "9V-SKA" {
 		t.Fatalf("expected timeseries dry-run match 9V-SKA, got %+v", drTS)

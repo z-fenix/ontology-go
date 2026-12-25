@@ -214,11 +214,11 @@ func TestIntegrationPolymorphicInterfaceAutomationTriggersAndAutoBind(t *testing
 		t.Fatalf("expected both AutoPlane:PL-1 and AutoTruck:TR-1 to fire, got %+v", seenTargets)
 	}
 
-	// 3. Verify DryRunWithStore SQL COUNT(*) aggregate pushdown across heterogeneous implementing types for THRESHOLD trigger!
+	// 3. Verify the dry run's SQL COUNT(*) aggregate pushdown across heterogeneous implementing types for THRESHOLD trigger!
 	thAuto := ont.Automations["thresholdCriticalTrackable"]
-	dr, err := DryRunWithStore(ctx, ont, thAuto, store, nil, SeriesReader{})
+	dr, err := DryRun(ctx, ont, thAuto, store, SeriesReader{}, viewer{})
 	if err != nil {
-		t.Fatalf("DryRunWithStore polymorphic threshold: %v", err)
+		t.Fatalf("dry run polymorphic threshold: %v", err)
 	}
 	if dr.EvaluationMode != EvalModeSQLAggregate || dr.MatchedCount != 2 || !dr.WouldTrigger {
 		raw, _ := json.Marshal(dr)
