@@ -159,6 +159,7 @@ func (e *PGObjectEraser) EraseObject(
 		"snapshotsDeleted":      pgRes.SnapshotsDeleted,
 		"overlaysDeleted":       pgRes.OverlaysDeleted,
 		"editsScrubbed":         pgRes.EditsScrubbed,
+		"mergeRecordsScrubbed":  pgRes.MergeRecordsScrubbed,
 		"outboxScrubbed":        pgRes.OutboxScrubbed,
 		"attachmentsDeleted":    pgRes.AttachmentsDeleted,
 		"s3BlobsDeleted":        s3Deleted,
