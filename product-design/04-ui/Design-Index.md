@@ -448,6 +448,14 @@
 | D-7017 | 地址已修改 | 1440×900 | p6QbKD | screenshots/D-7017-1440-900-p6QbKD.png | AC-760 | B09 |
 | D-7017 | 没有权限 | 1440×900 | y8LqNQ | screenshots/D-7017-1440-900-y8LqNQ.png | AC-753 | B09 |
 | D-7017 | 没有目标 | 1440×900 | e0pf0W | screenshots/D-7017-1440-900-e0pf0W.png | AC-754 | B09 |
+| D-7017 | 选择用户名密码鉴权 | 1440×900 | lpE9A | screenshots/D-7017-1440-900-lpE9A.png | AC-781 | B12 |
+| D-7017 | 鉴权测试成功 | 1440×900 | pr7pk | screenshots/D-7017-1440-900-pr7pk.png | AC-781 | B12 |
+| D-7017 | 地址里有用户名或密码 | 1440×900 | fVOEv | screenshots/D-7017-1440-900-fVOEv.png | AC-782 | B12 |
+| D-7017 | 密钥内容格式不对 | 1440×900 | LT9zB | screenshots/D-7017-1440-900-LT9zB.png | AC-783 | B12 |
+| D-7017 | 对方拒绝鉴权 | 1440×900 | qTBf9 | screenshots/D-7017-1440-900-qTBf9.png | AC-784 | B12 |
+| D-7017 | 升级后清除了密码 | 1440×900 | cd4Lf | screenshots/D-7017-1440-900-cd4Lf.png | AC-785 | B12 |
+| D-7017 | 发送时对方拒绝鉴权 | 1440×900 | lVtev | screenshots/D-7017-1440-900-lVtev.png | AC-786 | B12 |
+| D-7017 | 旧目标没有密钥引用 | 1440×900 | To1dW | screenshots/D-7017-1440-900-To1dW.png | AC-787 | B12 |
 | D-7018 | 外部保管 | 1440×900 | y12lXs | screenshots/D-7018-1440-900-y12lXs.png | AC-755 | B09 |
 | D-7018 | 读取失败 | 1440×900 | fb2iU | screenshots/D-7018-1440-900-fb2iU.png | AC-756 | B09 |
 | D-7019 | 恢复文件夹 | 1440×900 | EzEeM | screenshots/D-7019-1440-900-EzEeM.png | AC-765 | B10 |
