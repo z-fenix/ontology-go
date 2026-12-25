@@ -160,7 +160,7 @@ func TestDuckDBRESTConnectorAndPythonTransformNode(t *testing.T) {
 		Mode:     "PREVIEW",
 		Limit:    10,
 		Connectors: map[string]engine.ConnectorSecret{
-			"erp_rest": {Name: "erp_rest", Kind: "rest", BaseURL: extSrv.URL, AuthHeader: "Bearer ext-token"},
+			"erp_rest": {Name: "erp_rest", DeploymentAddress: true, Kind: "rest", BaseURL: extSrv.URL, AuthHeader: "Bearer ext-token"},
 		},
 		PythonTargets: map[string]engine.PythonTarget{
 			"py_pricing": {RuntimeName: "py_pricing", BaseURL: extSrv.URL},

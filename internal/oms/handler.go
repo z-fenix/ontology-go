@@ -156,6 +156,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Use(branchSlashMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Post("/internal/pipelines/runs/{runId}/materialize", h.materializePipelineRun)
+	r.Post("/internal/pipelines/egress/check", h.checkPipelineEgress)
 	r.Get("/api/v1/internal/runtimes/routing", h.getInternalRuntimeRouting)
 	r.Post("/api/v1/internal/runtimes/auto-rollback", h.postInternalRuntimeAutoRollback)
 	r.Post("/api/v1/ingest/{ont}/{objectType}", h.pushIngest)

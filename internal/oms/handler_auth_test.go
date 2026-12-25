@@ -97,6 +97,9 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 	hmacAuthenticated := map[string]bool{ // authenticated by per-connector HMAC-SHA256 + timestamp replay window (tested in ingest_push_test.go)
 		"/api/v1/ingest/{ont}/{objectType}": true,
 	}
+	runnerTokenOnly := map[string]bool{ // refuses every user, owners included (tested in pipeline_egress_test.go)
+		"/internal/pipelines/egress/check": true,
+	}
 
 	routes := NewHandler(nil, nil, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
 	status := func(method, path, group string) (code int) {
@@ -115,7 +118,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 	checked := 0
 	err := chi.Walk(routes.(chi.Routes), func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		read := method == http.MethodGet
-		if read && !ownerReads[pattern] || !read && (computeOnly[pattern] || callerOwnState[pattern] || hmacAuthenticated[pattern]) {
+		if read && !ownerReads[pattern] || !read && (computeOnly[pattern] || callerOwnState[pattern] || hmacAuthenticated[pattern] || runnerTokenOnly[pattern]) {
 			return nil
 		}
 		checked++
