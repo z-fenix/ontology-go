@@ -70,6 +70,11 @@ func relayedAddress(kind, dsn string, relay func(host string) (port string, err 
 	} else {
 		settings["hostaddr"] = strings.Join(loopback, ",") // and the names for the check of the certificate
 	}
+	return formatDatabaseAddress(kind, settings), nil
+}
+
+// formatDatabaseAddress writes settings as key=value pairs, which parseAddressPairs reads.
+func formatDatabaseAddress(kind string, settings map[string]string) string {
 	pairs := make([]string, 0, len(settings))
 	for key, value := range settings {
 		quote := addressQuote(kind)
@@ -77,7 +82,7 @@ func relayedAddress(kind, dsn string, relay func(host string) (port string, err 
 		pairs = append(pairs, key+"="+quote+value+quote)
 	}
 	slices.Sort(pairs)
-	return strings.Join(pairs, " "), nil
+	return strings.Join(pairs, " ")
 }
 
 func addressQuote(kind string) string {

@@ -50,7 +50,8 @@ type Config struct {
 	Threads      int    // e.g. 4
 	TempBaseDir  string // scratch directory mounted as PVC/volume
 	ExtensionDir string // pre-bundled offline extensions directory
-	LocalPGDSN   string // read-only DSN to local ontology PG for OBJECT_TYPE / PG_TABLE sources
+	LocalPGDSN   string // address of the platform's own database, for OBJECT_TYPE / PG_TABLE sources
+	StrictRLS    bool   // read objects as the role that row-level security applies to (ONTO_STRICT_RLS)
 	RunnerID     string
 }
 
@@ -651,17 +652,21 @@ func (e *Engine) loadSourceNode(
 				selectCols = strings.Join(quoted, ", ")
 			}
 		}
-		orgID := req.OrgID
-		if orgID == "" {
-			orgID = "default"
+		org, err := organizationOf(req)
+		if err != nil {
+			return 0, "", 0, err
 		}
-		where := fmt.Sprintf(`"_org_id" = '%s' AND NOT COALESCE("_deleted", false)`, escLit(orgID))
+		address, err := e.platformAddress(org, true)
+		if err != nil {
+			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
+		}
+		where := ofOrganization(org) + ` AND NOT COALESCE("_deleted", false)`
 		if wmClause != "" {
 			where += " AND " + wmClause
 		}
 		pgTbl := qualifyAttachedTable(alias, meta.TableName)
 		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s WHERE %s`, tblName, selectCols, pgTbl, where)
-		if err := readDatabase(ctx, db, "postgres", e.Cfg.LocalPGDSN, alias, q); err != nil {
+		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
 			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE OBJECT_TYPE %s.%s", req.Ontology, n.Config.ObjectType), 0, nil
@@ -673,14 +678,33 @@ func (e *Engine) loadSourceNode(
 		if !reSafeTblPath.MatchString(n.Config.TableName) {
 			return 0, "", 0, fmt.Errorf("unsafe tableName %q", n.Config.TableName)
 		}
+		org, err := organizationOf(req)
+		if err != nil {
+			return 0, "", 0, err
+		}
+		ofObjects, err := platformTable(org, n.Config.TableName)
+		if err != nil {
+			return 0, "", 0, err
+		}
+		address, err := e.platformAddress(org, ofObjects)
+		if err != nil {
+			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
+		}
 		alias := "src_local_pg"
-		where := ""
+		var conditions []string
+		if ofObjects {
+			conditions = append(conditions, ofOrganization(org))
+		}
 		if wmClause != "" {
-			where = " WHERE " + wmClause
+			conditions = append(conditions, wmClause)
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		pgTbl := qualifyAttachedTable(alias, n.Config.TableName)
 		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, pgTbl, where)
-		if err := readDatabase(ctx, db, "postgres", e.Cfg.LocalPGDSN, alias, q); err != nil {
+		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
 			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE PG_TABLE %s", n.Config.TableName), 0, nil

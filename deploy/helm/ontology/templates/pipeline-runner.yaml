@@ -47,6 +47,8 @@ spec:
             {{- end }}
             - name: ONTO_PIPELINE_RUNNER_ADDR
               value: {{ printf ":%v" ($pr.port | default 8092) | quote }}
+            - name: ONTO_STRICT_RLS
+              value: {{ .Values.security.strictRls | quote }}
             - name: ONTO_ICEBERG_PG_SCHEMA
               value: {{ $pr.iceberg.pgSchema | default "iceberg_catalog" | quote }}
             - name: ONTO_ICEBERG_PREFIX

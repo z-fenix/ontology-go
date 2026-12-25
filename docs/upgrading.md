@@ -42,6 +42,12 @@
   - `pipeline-runner` 每次连接前向 `oms` 询问，因此 `oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 必须是 `pipeline-runner` 能访问的地址，三个服务的 `ONTO_PIPELINE_RUNNER_TOKEN` 必须相同且不能为空。Helm Chart 和开发环境已自动填写地址；使用 Helm 时请确认 Secret 里有这个令牌。
   - 需要检查的数据库地址只支持常用参数。`hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity` 不再可用，返回 `400 CONNECTOR_ADDRESS_INVALID`；运维配置的地址不受影响。
   - 默认组织以外的组织，`s3_parquet` 连接器必须写明 `bucket`，不再使用部署的 `ONTO_S3_BUCKET`。
+- **流水线读取平台数据库时按组织隔离（无需迁移，多组织部署升级后可能需要处理）**：
+  - “PostgreSQL 只读表”（`PG_TABLE`）来源读取 `obj` 里的表时，只返回本组织的行，此前没有这个限制。
+  - `staging` 和 `public` 里的表不区分组织，现在只有默认组织能用。其他组织预览和运行时返回 `403 PIPELINE_TABLE_NOT_PERMITTED`，也不能再保存启用状态的这类流水线，请改用自己的连接器。
+  - 升级后请用此语句列出其他组织的这类流水线，换掉来源，并检查它们以前写出的对象和数据集里有没有不属于本组织的数据：`SELECT org_id, ontology, api_name, status FROM pipeline.definition WHERE org_id <> 'default' AND nodes::text ILIKE '%"PG_TABLE"%';`
+  - 数据库登录账号不是超级用户时，默认组织以外的组织用“对象类型”作来源会读到 0 行，也不报错，现已修正。以前因此没有写出数据的流水线，请重新运行。
+  - `pipeline-runner` 现在也读取 `ONTO_STRICT_RLS`，Helm Chart 和开发环境已自动填写。开启后，它的数据库登录账号必须能切换到 `onto_tenant_rls`，否则拒绝启动，并打印需要执行的 `GRANT` 语句。它与其他服务使用同一个账号时，不需要处理。
 - **流水线的错误不再包含数据库地址（无需迁移，请检查历史记录）**：此前连接 PostgreSQL 或 MySQL 失败时，运行记录和 `pipeline-runner` 日志里的错误可能带有完整的连接地址，包括密码。可用此语句查找，并轮换其中的密码：`SELECT org_id, id, started_at FROM pipeline.run WHERE error_message LIKE '%Unable to connect to Postgres at%' OR error_message LIKE '%Failed to connect to MySQL database with parameters%';`
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **自动化模拟触发按调用者的权限返回明细（无需迁移，自行部署时需要配置）**：
