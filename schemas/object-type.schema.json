@@ -172,6 +172,9 @@
     "entityResolution": {
      "$ref": "object-type.schema.json#/$defs/entityResolution"
     },
+    "stateMachine": {
+     "$ref": "object-type.schema.json#/$defs/stateMachine"
+    },
     "tenantScope": {
      "type": "string",
      "enum": [
@@ -240,6 +243,73 @@
     "CRITICAL"
    ]
   },
+  "healthOnFailure": {
+   "type": "string",
+   "enum": [
+    "ALERT_ONLY",
+    "BLOCK_DOWNSTREAM"
+   ]
+  },
+  "numericBoundsCheck": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "property"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "property": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "min": {
+     "type": "number"
+    },
+    "max": {
+     "type": "number"
+    },
+    "maxOutlierRatio": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
+    },
+    "severity": {
+     "$ref": "object-type.schema.json#/$defs/healthSeverity"
+    },
+    "onFailure": {
+     "$ref": "object-type.schema.json#/$defs/healthOnFailure"
+    }
+   }
+  },
+  "customPredicateCheck": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "where"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1
+    },
+    "where": {
+     "type": "object"
+    },
+    "maxViolationRatio": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
+    },
+    "severity": {
+     "$ref": "object-type.schema.json#/$defs/healthSeverity"
+    },
+    "onFailure": {
+     "$ref": "object-type.schema.json#/$defs/healthOnFailure"
+    }
+   }
+  },
   "index": {
    "type": "object",
    "additionalProperties": false,
@@ -277,7 +347,7 @@
    }
   },
   "healthChecks": {
-   "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC004).",
+   "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC005).",
    "type": "object",
    "additionalProperties": false,
    "properties": {
@@ -294,6 +364,9 @@
       },
       "severity": {
        "$ref": "object-type.schema.json#/$defs/healthSeverity"
+      },
+      "onFailure": {
+       "$ref": "object-type.schema.json#/$defs/healthOnFailure"
       }
      }
     },
@@ -317,6 +390,9 @@
        },
        "severity": {
         "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       },
+       "onFailure": {
+        "$ref": "object-type.schema.json#/$defs/healthOnFailure"
        }
       }
      }
@@ -335,6 +411,9 @@
        },
        "severity": {
         "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       },
+       "onFailure": {
+        "$ref": "object-type.schema.json#/$defs/healthOnFailure"
        }
       }
      }
@@ -353,9 +432,67 @@
        },
        "severity": {
         "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       },
+       "onFailure": {
+        "$ref": "object-type.schema.json#/$defs/healthOnFailure"
        }
       }
      }
+    },
+    "volumeDrift": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "maxDropPercent": {
+       "type": "number",
+       "exclusiveMinimum": 0,
+       "maximum": 100
+      },
+      "maxSpikePercent": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "windowRuns": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50
+      },
+      "minBaselineRows": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "severity": {
+       "$ref": "object-type.schema.json#/$defs/healthSeverity"
+      },
+      "onFailure": {
+       "$ref": "object-type.schema.json#/$defs/healthOnFailure"
+      }
+     }
+    },
+    "numericBounds": {
+     "type": "array",
+     "items": {
+      "$ref": "object-type.schema.json#/$defs/numericBoundsCheck"
+     }
+    },
+    "distribution": {
+     "type": "array",
+     "items": {
+      "$ref": "object-type.schema.json#/$defs/numericBoundsCheck"
+     }
+    },
+    "customPredicate": {
+     "oneOf": [
+      {
+       "$ref": "object-type.schema.json#/$defs/customPredicateCheck"
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "object-type.schema.json#/$defs/customPredicateCheck"
+       }
+      }
+     ]
     }
    }
   },
@@ -896,6 +1033,82 @@
          "trigram",
          "levenshtein"
         ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "stateMachine": {
+   "description": "Declarative object lifecycle state machine bound to a stored string property (OT040).",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "property",
+    "initial",
+    "transitions"
+   ],
+   "properties": {
+    "property": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "initial": {
+     "type": "string",
+     "minLength": 1
+    },
+    "terminalStates": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "enforceOnSync": {
+     "type": "string",
+     "enum": [
+      "WARN",
+      "BLOCK"
+     ]
+    },
+    "transitions": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "from",
+       "to"
+      ],
+      "properties": {
+       "from": {
+        "oneOf": [
+         {
+          "type": "string",
+          "minLength": 1
+         },
+         {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        ]
+       },
+       "to": {
+        "type": "string",
+        "minLength": 1
+       },
+       "allowedActions": {
+        "type": "array",
+        "items": {
+         "$ref": "common.schema.json#/$defs/memberName"
+        }
+       },
+       "description": {
+        "type": "string"
        }
       }
      }

@@ -61,6 +61,8 @@ type LogicExecuteRequest struct {
 	ScenarioID             string                 `json:"scenarioId,omitempty"`
 	ReplayFixture          *spec.LLMReplayFixture `json:"replayFixture,omitempty"`
 	SourceKind             UsageSourceKind        `json:"-"`
+	// SkipTrace suppresses trace persistence (used during read-only trace replay comparisons).
+	SkipTrace bool `json:"-"`
 	// LiveProviderOverride allows unit tests to inject a mock live Provider without touching env vars.
 	LiveProviderOverride Provider `json:"-"`
 }
@@ -212,6 +214,70 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 				CostCNY:       cost,
 				LatencyMS:     latMS,
 			})
+		}
+		if !req.SkipTrace {
+			spans := []ExecutionSpan{
+				{
+					SpanKind:   SpanKindPromptRender,
+					Name:       ft.APIName + "_prompt_render",
+					InputJSON:  map[string]any{"parameters": req.Parameters, "promptVersion": promptVersion},
+					OutputJSON: map[string]any{"mode": ProviderModeReplay},
+					DurationMS: 1,
+					Status:     "SUCCEEDED",
+				},
+			}
+			for _, tc := range traces {
+				sk := SpanKindToolCall
+				if strings.Contains(strings.ToLower(tc.Tool), "media") || strings.Contains(strings.ToLower(tc.Tool), "rag") {
+					sk = SpanKindRAGRetrieve
+				}
+				spans = append(spans, ExecutionSpan{
+					SpanKind:   sk,
+					Name:       tc.Tool,
+					InputJSON:  tc.Input,
+					OutputJSON: map[string]any{"output": tc.Output},
+					DurationMS: 1,
+					Status:     "SUCCEEDED",
+				})
+			}
+			spans = append(spans,
+				ExecutionSpan{
+					SpanKind:     SpanKindLLMCall,
+					Name:         "replay/" + modelName,
+					InputJSON:    map[string]any{"parameters": req.Parameters},
+					OutputJSON:   map[string]any{"output": normOut},
+					DurationMS:   max64(1, int64(latMS)),
+					InputTokens:  inTok,
+					OutputTokens: outTok,
+					CostCNY:      cost,
+					Status:       "SUCCEEDED",
+				},
+				ExecutionSpan{
+					SpanKind:   SpanKindGuardrail,
+					Name:       "json_schema_validation",
+					OutputJSON: map[string]any{"valid": true},
+					DurationMS: 1,
+					Status:     "SUCCEEDED",
+				},
+			)
+			rt.recordExecutionTrace(ctx, ExecutionTrace{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        ont.APIName,
+				Kind:            TraceKindAIPLogic,
+				FunctionName:    ft.APIName,
+				PromptVersion:   promptVersion,
+				ProviderMode:    ProviderModeReplay,
+				Model:           modelName,
+				ActorID:         caller.ID,
+				Markings:        caller.Markings,
+				InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
+				OutputJSON:      map[string]any{"output": normOut},
+				Status:          "SUCCEEDED",
+				TotalDurationMS: max64(1, int64(latMS)),
+				InputTokens:     inTok,
+				OutputTokens:    outTok,
+				CostCNY:         cost,
+			}, spans)
 		}
 		return &LogicExecuteResult{
 			Function:        ft.APIName,
@@ -456,6 +522,74 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 						OutputPayload: validated,
 						ToolTrace:     traces,
 					})
+				}
+				if !req.SkipTrace {
+					spans := []ExecutionSpan{
+						{
+							SpanKind:   SpanKindPromptRender,
+							Name:       ft.APIName + "_prompt_render",
+							InputJSON:  map[string]any{"parameters": req.Parameters, "promptVersion": promptVersion},
+							OutputJSON: map[string]any{"renderedPrompt": truncateString(renderedPrompt, 800)},
+							DurationMS: 1,
+							Status:     "SUCCEEDED",
+						},
+					}
+					for _, tc := range traces {
+						sk := SpanKindToolCall
+						if strings.Contains(strings.ToLower(tc.Tool), "media") || strings.Contains(strings.ToLower(tc.Tool), "rag") {
+							sk = SpanKindRAGRetrieve
+						}
+						st := "SUCCEEDED"
+						if tc.IsError {
+							st = "FAILED"
+						}
+						spans = append(spans, ExecutionSpan{
+							SpanKind:   sk,
+							Name:       tc.Tool,
+							InputJSON:  tc.Input,
+							OutputJSON: map[string]any{"output": tc.Output, "isError": tc.IsError},
+							DurationMS: 1,
+							Status:     st,
+						})
+					}
+					spans = append(spans,
+						ExecutionSpan{
+							SpanKind:     SpanKindLLMCall,
+							Name:         prov.Name() + "/" + modelName,
+							InputJSON:    map[string]any{"attempts": attempts},
+							OutputJSON:   map[string]any{"output": validated},
+							DurationMS:   max64(1, int64(latMS)),
+							InputTokens:  totalIn,
+							OutputTokens: totalOut,
+							CostCNY:      totalCost,
+							Status:       "SUCCEEDED",
+						},
+						ExecutionSpan{
+							SpanKind:   SpanKindGuardrail,
+							Name:       "json_schema_validation",
+							OutputJSON: map[string]any{"valid": true, "attempts": attempts},
+							DurationMS: 1,
+							Status:     "SUCCEEDED",
+						},
+					)
+					rt.recordExecutionTrace(ctx, ExecutionTrace{
+						OrgID:           tenant.OrgFrom(ctx),
+						Ontology:        ont.APIName,
+						Kind:            TraceKindAIPLogic,
+						FunctionName:    ft.APIName,
+						PromptVersion:   promptVersion,
+						ProviderMode:    ProviderModeLive,
+						Model:           modelName,
+						ActorID:         caller.ID,
+						Markings:        caller.Markings,
+						InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
+						OutputJSON:      map[string]any{"output": validated},
+						Status:          "SUCCEEDED",
+						TotalDurationMS: max64(1, int64(latMS)),
+						InputTokens:     totalIn,
+						OutputTokens:    totalOut,
+						CostCNY:         totalCost,
+					}, spans)
 				}
 				return outRes, nil
 			}

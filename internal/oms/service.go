@@ -25,6 +25,7 @@ type Service struct {
 	pipelines       *pipeline.Executor
 	notifySvc       *notify.Service
 	pkgVerifyPolicy pkgbundle.VerifyPolicy
+	copilotGen      CopilotGenerator
 }
 
 // NewService builds the OMS service.

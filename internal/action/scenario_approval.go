@@ -52,7 +52,11 @@ func (e *Engine) scenarioStages(ctx context.Context, ont *spec.CompiledOntology,
 			return nil, apperr.Conflict("SCENARIO_APPROVAL_UNRESOLVED",
 				"step %d (%s) needs approval, but ontology v%d no longer says by whom", step.Seq, step.ActionType, ont.Version)
 		}
-		for _, st := range requestStages(ctx, ont, at, step.Parameters) {
+		stages, err := e.resolveRequestStages(ctx, ont, at, step.Parameters, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, st := range stages {
 			known := false
 			for _, o := range out {
 				known = known || reflect.DeepEqual(o, st)

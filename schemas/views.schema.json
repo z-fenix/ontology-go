@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Ontology definitions: declarative Object Views and Workshop Apps",
-  "description": "Declarative 360-degree ObjectView layouts and reactive multi-page WorkshopApp specifications with charts, events, cross-app navigation, tree tables, editable Gantt timelines, markdown interpolation, object diff comparison, and access policies validated with the Ontology version (VW001-VW013).",
+  "description": "Declarative 360-degree ObjectView layouts and reactive multi-page WorkshopApp specifications with charts, events, cross-app navigation, tree tables, multi-layer spatial maps, operational SLA triage queues, editable Gantt timelines, markdown interpolation, object diff comparison, and access policies validated with the Ontology version (VW001-VW014).",
   "type": "object",
   "additionalProperties": false,
   "minProperties": 1,
@@ -312,6 +312,56 @@
         }
       }
     },
+    "workshopMapLayer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "inputVariable"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "inputVariable": { "$ref": "common.schema.json#/$defs/memberName" },
+        "geoProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "colorProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "color": { "type": "string" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "workshopQueueAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionType", "objectParam"],
+      "properties": {
+        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "assigneeParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "paramBindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "label": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" }
+      }
+    },
+    "workshopOperationalQueueConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slaDueProperty"],
+      "properties": {
+        "priorityProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "slaDueProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "assigneeProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "statusProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "atRiskMinutes": { "type": "integer", "minimum": 0 },
+        "completedValues": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "claimAction": { "$ref": "views.schema.json#/$defs/workshopQueueAction" },
+        "reassignAction": { "$ref": "views.schema.json#/$defs/workshopQueueAction" },
+        "resolveAction": { "$ref": "views.schema.json#/$defs/workshopQueueAction" }
+      }
+    },
     "workshopWidget": {
       "type": "object",
       "additionalProperties": false,
@@ -330,6 +380,8 @@
             "object_list",
             "object_view",
             "map",
+            "spatial_map",
+            "operational_queue",
             "pivot_table",
             "aip_agent",
             "action_panel",
@@ -397,6 +449,12 @@
         "mediaSet": { "type": "string" },
         "geoProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "geofenceTargetVariable": { "$ref": "common.schema.json#/$defs/memberName" },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "views.schema.json#/$defs/workshopMapLayer" }
+        },
+        "queue": { "$ref": "views.schema.json#/$defs/workshopOperationalQueueConfig" },
         "agentType": { "$ref": "common.schema.json#/$defs/memberName" },
         "contextVariables": {
           "type": "array",

@@ -36,15 +36,35 @@ type HealthCheckResult struct {
 	Ontology       string            `json:"ontology"`
 	ObjectType     string            `json:"objectType"`
 	CheckName      string            `json:"checkName"`
-	CheckKind      string            `json:"checkKind"` // FRESHNESS | COMPLETENESS | REFERENTIAL_INTEGRITY | UNIQUENESS
+	CheckKind      string            `json:"checkKind"` // FRESHNESS | COMPLETENESS | REFERENTIAL_INTEGRITY | UNIQUENESS | VOLUME_DRIFT | NUMERIC_BOUNDS | DISTRIBUTION | CUSTOM_PREDICATE
 	Status         HealthCheckStatus `json:"status"`
 	Severity       string            `json:"severity"`
+	OnFailure      string            `json:"onFailure,omitempty"` // ALERT_ONLY | BLOCK_DOWNSTREAM
+	CircuitOpen    bool              `json:"circuitOpen"`
 	Message        string            `json:"message"`
 	ObservedValue  *float64          `json:"observedValue,omitempty"`
 	ThresholdValue *float64          `json:"thresholdValue,omitempty"`
 	SampleCount    int64             `json:"sampleCount"`
 	Details        map[string]any    `json:"details,omitempty"`
 	CheckedAt      time.Time         `json:"checkedAt"`
+}
+
+// HealthCircuitOverride records one single-use emergency bypass of an open BLOCK_DOWNSTREAM circuit breaker.
+type HealthCircuitOverride struct {
+	ID            string     `json:"id"`
+	OrgID         string     `json:"orgId,omitempty"`
+	Ontology      string     `json:"ontology"`
+	ObjectType    string     `json:"objectType"`
+	CheckName     string     `json:"checkName,omitempty"`
+	TargetKind    string     `json:"targetKind,omitempty"`
+	TargetID      string     `json:"targetId,omitempty"`
+	Justification string     `json:"justification"`
+	CheckpointID  string     `json:"checkpointId,omitempty"`
+	OverriddenBy  string     `json:"overriddenBy"`
+	ConsumedAt    *time.Time `json:"consumedAt,omitempty"`
+	ConsumedByRun string     `json:"consumedByRun,omitempty"`
+	ExpiresAt     time.Time  `json:"expiresAt"`
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 // healthCheckFailed is the message of a check that could not be carried out. Why is in its details.
@@ -63,7 +83,10 @@ func (rep *OntologyHealthReport) WithoutData() {
 			*message = healthCheckFailed
 		}
 		kept := map[string]any{}
-		for _, k := range []string{"lastUpdatedAt", "total", "nullCount", "orphanCount", "targetObjectType", "duplicateGroups"} {
+		for _, k := range []string{
+			"lastUpdatedAt", "total", "nullCount", "orphanCount", "targetObjectType", "duplicateGroups",
+			"currentRows", "baselineAvg", "baselineWindow", "deltaPercent", "outlierCount", "violationCount", "min", "max",
+		} {
 			if v, ok := (*details)[k]; ok {
 				kept[k] = v
 			}
@@ -102,6 +125,7 @@ type ObjectHealthSummary struct {
 	ObjectType     string              `json:"objectType"`
 	DisplayName    string              `json:"displayName"`
 	Status         HealthCheckStatus   `json:"status"`
+	CircuitOpen    bool                `json:"circuitOpen"`
 	HealthyCount   int                 `json:"healthyCount"`
 	WarningCount   int                 `json:"warningCount"`
 	UnhealthyCount int                 `json:"unhealthyCount"`
@@ -110,16 +134,18 @@ type ObjectHealthSummary struct {
 
 // OntologyHealthReport is returned by GET /health and POST /health/run.
 type OntologyHealthReport struct {
-	Ontology       string                `json:"ontology"`
-	OrgID          string                `json:"orgId"`
-	OverallStatus  HealthCheckStatus     `json:"overallStatus"`
-	EvaluatedAt    time.Time             `json:"evaluatedAt"`
-	TotalChecks    int                   `json:"totalChecks"`
-	HealthyCount   int                   `json:"healthyCount"`
-	WarningCount   int                   `json:"warningCount"`
-	UnhealthyCount int                   `json:"unhealthyCount"`
-	Objects        []ObjectHealthSummary `json:"objects"`
-	Alerts         []HealthAlert         `json:"alerts"`
+	Ontology        string                  `json:"ontology"`
+	OrgID           string                  `json:"orgId"`
+	OverallStatus   HealthCheckStatus       `json:"overallStatus"`
+	CircuitOpen     bool                    `json:"circuitOpen"`
+	EvaluatedAt     time.Time               `json:"evaluatedAt"`
+	TotalChecks     int                     `json:"totalChecks"`
+	HealthyCount    int                     `json:"healthyCount"`
+	WarningCount    int                     `json:"warningCount"`
+	UnhealthyCount  int                     `json:"unhealthyCount"`
+	Objects         []ObjectHealthSummary   `json:"objects"`
+	Alerts          []HealthAlert           `json:"alerts"`
+	ActiveOverrides []HealthCircuitOverride `json:"activeOverrides,omitempty"`
 }
 
 // HealthEvaluator evaluates declarative ObjectType.HealthChecks against PostgreSQL and persists
@@ -179,12 +205,13 @@ func (e *HealthEvaluator) LoadReport(ctx context.Context, ont *spec.CompiledOnto
 	orgID := tenant.OrgFrom(ctx)
 	latest := map[string][]HealthCheckResult{}
 	var alerts []HealthAlert
+	var overrides []HealthCircuitOverride
 
 	err := tenant.WithReadTx(ctx, e.DB, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT DISTINCT ON (object_type, check_name)
        id, org_id, ontology, object_type, check_name, check_kind, status, severity,
-       message, observed_value, threshold_value, sample_count, details, checked_at
+       on_failure, circuit_open, message, observed_value, threshold_value, sample_count, details, checked_at
 FROM ops.health_check_result
 WHERE org_id = $1 AND ontology = $2
 ORDER BY object_type, check_name, checked_at DESC, id DESC`, orgID, ont.APIName)
@@ -196,8 +223,8 @@ ORDER BY object_type, check_name, checked_at DESC, id DESC`, orgID, ont.APIName)
 			var r HealthCheckResult
 			var rawDetails []byte
 			if err := rows.Scan(&r.ID, &r.OrgID, &r.Ontology, &r.ObjectType, &r.CheckName,
-				&r.CheckKind, &r.Status, &r.Severity, &r.Message, &r.ObservedValue,
-				&r.ThresholdValue, &r.SampleCount, &rawDetails, &r.CheckedAt); err != nil {
+				&r.CheckKind, &r.Status, &r.Severity, &r.OnFailure, &r.CircuitOpen, &r.Message,
+				&r.ObservedValue, &r.ThresholdValue, &r.SampleCount, &rawDetails, &r.CheckedAt); err != nil {
 				return err
 			}
 			if len(rawDetails) > 0 {
@@ -233,13 +260,73 @@ LIMIT 100`, orgID, ont.APIName)
 			}
 			alerts = append(alerts, a)
 		}
-		return arows.Err()
+		if err := arows.Err(); err != nil {
+			return err
+		}
+
+		orows, err := tx.Query(ctx, `
+SELECT id, org_id, ontology, object_type, check_name, target_kind, target_id,
+       justification, checkpoint_id, overridden_by, consumed_at, consumed_by_run, expires_at, created_at
+FROM ops.health_circuit_override
+WHERE org_id = $1 AND ontology = $2 AND consumed_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC
+LIMIT 50`, orgID, ont.APIName)
+		if err != nil {
+			return err
+		}
+		defer orows.Close()
+		for orows.Next() {
+			var ov HealthCircuitOverride
+			if err := orows.Scan(&ov.ID, &ov.OrgID, &ov.Ontology, &ov.ObjectType, &ov.CheckName,
+				&ov.TargetKind, &ov.TargetID, &ov.Justification, &ov.CheckpointID, &ov.OverriddenBy,
+				&ov.ConsumedAt, &ov.ConsumedByRun, &ov.ExpiresAt, &ov.CreatedAt); err != nil {
+				return err
+			}
+			overrides = append(overrides, ov)
+		}
+		return orows.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	return BuildHealthReport(ont, orgID, e.now(), latest, alerts), nil
+	rep := BuildHealthReport(ont, orgID, e.now(), latest, alerts)
+	rep.ActiveOverrides = overrides
+	return rep, nil
+}
+
+// CreateCircuitOverride inserts a single-use emergency bypass into ops.health_circuit_override under strict RLS.
+func (e *HealthEvaluator) CreateCircuitOverride(ctx context.Context, ov HealthCircuitOverride) (*HealthCircuitOverride, error) {
+	if e == nil || e.DB == nil {
+		return nil, errors.New("health evaluator requires database pool")
+	}
+	orgID := tenant.OrgFrom(ctx)
+	if ov.ID == "" {
+		ov.ID = "hcov_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	ov.OrgID = orgID
+	if ov.ExpiresAt.IsZero() {
+		ov.ExpiresAt = e.now().Add(time.Hour)
+	}
+	var saved HealthCircuitOverride
+	err := tenant.WithTx(ctx, e.DB, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO ops.health_circuit_override (
+  id, org_id, ontology, object_type, check_name, target_kind, target_id,
+  justification, checkpoint_id, overridden_by, expires_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+RETURNING id, org_id, ontology, object_type, check_name, target_kind, target_id,
+          justification, checkpoint_id, overridden_by, consumed_at, consumed_by_run, expires_at, created_at`,
+			ov.ID, orgID, ov.Ontology, ov.ObjectType, ov.CheckName, ov.TargetKind, ov.TargetID,
+			ov.Justification, ov.CheckpointID, ov.OverriddenBy, ov.ExpiresAt,
+		).Scan(&saved.ID, &saved.OrgID, &saved.Ontology, &saved.ObjectType, &saved.CheckName,
+			&saved.TargetKind, &saved.TargetID, &saved.Justification, &saved.CheckpointID, &saved.OverriddenBy,
+			&saved.ConsumedAt, &saved.ConsumedByRun, &saved.ExpiresAt, &saved.CreatedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
 }
 
 // UpdateAlertStatus transitions an ops.health_alert row to ACKNOWLEDGED or RESOLVED.
@@ -313,6 +400,10 @@ func BuildHealthReport(ont *spec.CompiledOntology, orgID string, now time.Time, 
 		}
 		for _, c := range checks {
 			rep.TotalChecks++
+			if c.CircuitOpen {
+				sum.CircuitOpen = true
+				rep.CircuitOpen = true
+			}
 			switch c.Status {
 			case HealthHealthy:
 				sum.HealthyCount++
@@ -346,33 +437,89 @@ func (e *HealthEvaluator) evaluateObjectType(ctx context.Context, ont *spec.Comp
 
 	err := tenant.WithReadTx(ctx, e.DB, func(tx pgx.Tx) error {
 		tableSQL := quoteQualifiedTable(ot.TableName)
+		runIsolated := func(fn func(sub pgx.Tx) HealthCheckResult) {
+			sub, serr := tx.Begin(ctx)
+			if serr != nil {
+				return
+			}
+			res := fn(sub)
+			if res.Status == HealthError {
+				_ = sub.Rollback(ctx)
+			} else if cerr := sub.Commit(ctx); cerr != nil {
+				_ = sub.Rollback(ctx)
+			}
+			out = append(out, res)
+		}
 
 		// 1. Freshness
 		if hc.Freshness != nil {
-			res := e.evalFreshness(ctx, tx, ont.APIName, orgID, ot, tableSQL, hc.Freshness, now)
-			out = append(out, res)
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalFreshness(ctx, sub, ont.APIName, orgID, ot, tableSQL, hc.Freshness, now)
+			})
 		}
 
 		// 2. Completeness
 		for _, chk := range hc.Completeness {
-			res := e.evalCompleteness(ctx, tx, ont.APIName, orgID, ot, tableSQL, chk, now)
-			out = append(out, res)
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalCompleteness(ctx, sub, ont.APIName, orgID, ot, tableSQL, chk, now)
+			})
 		}
 
 		// 3. Referential Integrity
 		for _, chk := range hc.ReferentialIntegrity {
-			res := e.evalRefIntegrity(ctx, tx, ont, orgID, ot, tableSQL, chk, now)
-			out = append(out, res)
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalRefIntegrity(ctx, sub, ont, orgID, ot, tableSQL, chk, now)
+			})
 		}
 
 		// 4. Uniqueness
 		for _, chk := range hc.Uniqueness {
-			res := e.evalUniqueness(ctx, tx, ont.APIName, orgID, ot, tableSQL, chk, now)
-			out = append(out, res)
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalUniqueness(ctx, sub, ont.APIName, orgID, ot, tableSQL, chk, now)
+			})
+		}
+
+		// 5. Volume Drift (sliding baseline against historical ops.health_check_result)
+		if hc.VolumeDrift != nil {
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalVolumeDrift(ctx, sub, ont.APIName, orgID, ot, tableSQL, hc.VolumeDrift, now)
+			})
+		}
+
+		// 6. Numeric Bounds & Distribution checks
+		for _, chk := range hc.NumericBounds {
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalNumericBounds(ctx, sub, ont.APIName, orgID, ot, tableSQL, "NUMERIC_BOUNDS", chk, now)
+			})
+		}
+		for _, chk := range hc.Distribution {
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalNumericBounds(ctx, sub, ont.APIName, orgID, ot, tableSQL, "DISTRIBUTION", chk, now)
+			})
+		}
+
+		// 7. Declarative Custom Predicate invariants (compiled safely via objstore.Where)
+		for _, chk := range hc.CustomPredicate {
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalCustomPredicate(ctx, sub, ont, orgID, ot, chk, now)
+			})
 		}
 		return nil
 	})
 	return out, err
+}
+
+func finalizeCircuitState(res HealthCheckResult, onFailure spec.HealthOnFailure) HealthCheckResult {
+	eff := onFailure.Effective()
+	res.OnFailure = string(eff)
+	res.CircuitOpen = eff == spec.HealthOnFailureBlockDownstream && (res.Status == HealthUnhealthy || res.Status == HealthError)
+	return res
 }
 
 func (e *HealthEvaluator) evalFreshness(ctx context.Context, tx pgx.Tx, ontName, orgID string, ot *spec.ObjectType, tableSQL string, chk *spec.FreshnessCheck, now time.Time) HealthCheckResult {
@@ -414,7 +561,7 @@ func (e *HealthEvaluator) evalFreshness(ctx context.Context, tx pgx.Tx, ontName,
 		res.Status = HealthHealthy
 		res.Message = fmt.Sprintf("fresh (lag %.1f min <= %d min)", lagMin, chk.MaxSyncLagMinutes)
 	}
-	return res
+	return finalizeCircuitState(res, chk.OnFailure)
 }
 
 func (e *HealthEvaluator) evalCompleteness(ctx context.Context, tx pgx.Tx, ontName, orgID string, ot *spec.ObjectType, tableSQL string, chk spec.CompletenessCheck, now time.Time) HealthCheckResult {
@@ -459,7 +606,7 @@ func (e *HealthEvaluator) evalCompleteness(ctx context.Context, tx pgx.Tx, ontNa
 		res.Status = HealthHealthy
 		res.Message = fmt.Sprintf("%s.%s null ratio %.2f%% (%d/%d) within %.2f%%", ot.APIName, chk.Property, ratio*100, nulls, total, threshold*100)
 	}
-	return res
+	return finalizeCircuitState(res, chk.OnFailure)
 }
 
 func (e *HealthEvaluator) evalRefIntegrity(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, orgID string, ot *spec.ObjectType, tableSQL string, chk spec.RefIntegrityCheck, now time.Time) HealthCheckResult {
@@ -534,7 +681,7 @@ WHERE NOT s."_deleted" AND s.%s IS NOT NULL AND NOT EXISTS (
 		res.Status = HealthHealthy
 		res.Message = fmt.Sprintf("all %d references in %s.%s resolve to live %s", total, ot.APIName, fkProp.APIName, targetName)
 	}
-	return res
+	return finalizeCircuitState(res, chk.OnFailure)
 }
 
 func (e *HealthEvaluator) evalUniqueness(ctx context.Context, tx pgx.Tx, ontName, orgID string, ot *spec.ObjectType, tableSQL string, chk spec.UniquenessCheck, now time.Time) HealthCheckResult {
@@ -578,7 +725,237 @@ SELECT COUNT(*) FROM (
 		res.Status = HealthHealthy
 		res.Message = fmt.Sprintf("%s.%s is unique across %d live objects", ot.APIName, chk.Property, total)
 	}
-	return res
+	return finalizeCircuitState(res, chk.OnFailure)
+}
+
+func (e *HealthEvaluator) evalVolumeDrift(ctx context.Context, tx pgx.Tx, ontName, orgID string, ot *spec.ObjectType, tableSQL string, chk *spec.VolumeDriftCheck, now time.Time) HealthCheckResult {
+	sev := chk.Severity.Effective()
+	window := chk.WindowRuns
+	if window <= 0 {
+		window = 5
+	}
+	minBaseline := chk.MinBaselineRows
+	if minBaseline <= 0 {
+		minBaseline = 1
+	}
+	res := HealthCheckResult{
+		OrgID:      orgID,
+		Ontology:   ontName,
+		ObjectType: ot.APIName,
+		CheckName:  "volumeDrift",
+		CheckKind:  "VOLUME_DRIFT",
+		Severity:   string(sev),
+		CheckedAt:  now,
+	}
+	var current int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE NOT "_deleted"`, tableSQL)).Scan(&current); err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	res.SampleCount = current
+
+	rows, err := tx.Query(ctx, `
+SELECT sample_count
+FROM ops.health_check_result
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND check_name = 'volumeDrift'
+ORDER BY checked_at DESC, id DESC
+LIMIT $4`, orgID, ontName, ot.APIName, window)
+	if err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	var hist []int64
+	for rows.Next() {
+		var cnt int64
+		if rows.Scan(&cnt) == nil {
+			hist = append(hist, cnt)
+		}
+	}
+	rows.Close()
+
+	if len(hist) == 0 {
+		zero := 0.0
+		res.ObservedValue = &zero
+		res.Status = HealthHealthy
+		res.Message = fmt.Sprintf("volume baseline initialized for %s (%d live rows)", ot.APIName, current)
+		res.Details = map[string]any{"currentRows": current, "baselineAvg": float64(current), "baselineWindow": 0, "deltaPercent": 0.0}
+		return finalizeCircuitState(res, chk.OnFailure)
+	}
+
+	var sum int64
+	for _, h := range hist {
+		sum += h
+	}
+	baselineAvg := float64(sum) / float64(len(hist))
+	if baselineAvg < float64(minBaseline) {
+		zero := 0.0
+		res.ObservedValue = &zero
+		res.Status = HealthHealthy
+		res.Message = fmt.Sprintf("volume baseline %.1f below minBaselineRows (%d); skipped drift alert", baselineAvg, minBaseline)
+		res.Details = map[string]any{"currentRows": current, "baselineAvg": math.Round(baselineAvg*100) / 100, "baselineWindow": len(hist), "deltaPercent": 0.0}
+		return finalizeCircuitState(res, chk.OnFailure)
+	}
+
+	deltaPct := math.Round(((float64(current)-baselineAvg)/baselineAvg)*10000) / 100
+	absPct := math.Abs(deltaPct)
+	res.ObservedValue = &absPct
+	res.Details = map[string]any{
+		"currentRows":    current,
+		"baselineAvg":    math.Round(baselineAvg*100) / 100,
+		"baselineWindow": len(hist),
+		"deltaPercent":   deltaPct,
+	}
+
+	if deltaPct < 0 && chk.MaxDropPercent != nil {
+		dropPct := -deltaPct
+		th := *chk.MaxDropPercent
+		res.ThresholdValue = &th
+		if dropPct > th {
+			res.Status = statusForSeverity(sev)
+			res.Message = fmt.Sprintf("%s row volume dropped %.2f%% (%d vs baseline %.1f), exceeding maxDropPercent %.2f%%", ot.APIName, dropPct, current, baselineAvg, th)
+			return finalizeCircuitState(res, chk.OnFailure)
+		}
+	}
+	if deltaPct > 0 && chk.MaxSpikePercent != nil {
+		spikePct := deltaPct
+		th := *chk.MaxSpikePercent
+		res.ThresholdValue = &th
+		if spikePct > th {
+			res.Status = statusForSeverity(sev)
+			res.Message = fmt.Sprintf("%s row volume spiked %.2f%% (%d vs baseline %.1f), exceeding maxSpikePercent %.2f%%", ot.APIName, spikePct, current, baselineAvg, th)
+			return finalizeCircuitState(res, chk.OnFailure)
+		}
+	}
+	res.Status = HealthHealthy
+	res.Message = fmt.Sprintf("%s row volume %d within baseline %.1f (%+.2f%%)", ot.APIName, current, baselineAvg, deltaPct)
+	return finalizeCircuitState(res, chk.OnFailure)
+}
+
+func (e *HealthEvaluator) evalNumericBounds(ctx context.Context, tx pgx.Tx, ontName, orgID string, ot *spec.ObjectType, tableSQL, checkKind string, chk spec.NumericBoundsCheck, now time.Time) HealthCheckResult {
+	sev := chk.Severity.Effective()
+	threshold := chk.MaxOutlierRatio
+	prefix := "numericBounds:"
+	if checkKind == "DISTRIBUTION" {
+		prefix = "distribution:"
+	}
+	checkName := prefix + chk.Property
+	if strings.TrimSpace(chk.Name) != "" {
+		checkName = prefix + strings.TrimSpace(chk.Name)
+	}
+	res := HealthCheckResult{
+		OrgID:          orgID,
+		Ontology:       ontName,
+		ObjectType:     ot.APIName,
+		CheckName:      checkName,
+		CheckKind:      checkKind,
+		Severity:       string(sev),
+		ThresholdValue: &threshold,
+		CheckedAt:      now,
+	}
+	prop := ot.Properties[chk.Property]
+	if prop == nil {
+		res.Status = HealthError
+		res.Message = fmt.Sprintf("unknown property %q", chk.Property)
+		return finalizeCircuitState(res, chk.OnFailure)
+	}
+	col := pgx.Identifier{objstore.ColumnName(prop)}.Sanitize()
+	var conds []string
+	var args []any
+	if chk.Min != nil {
+		args = append(args, *chk.Min)
+		conds = append(conds, fmt.Sprintf("%s::double precision < $%d", col, len(args)))
+	}
+	if chk.Max != nil {
+		args = append(args, *chk.Max)
+		conds = append(conds, fmt.Sprintf("%s::double precision > $%d", col, len(args)))
+	}
+	outlierCond := fmt.Sprintf("(%s IS NOT NULL AND (%s))", col, strings.Join(conds, " OR "))
+	var total, outliers int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*), COUNT(*) FILTER (WHERE %s) FROM %s WHERE NOT "_deleted"`, outlierCond, tableSQL), args...).Scan(&total, &outliers); err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	res.SampleCount = total
+	ratio := 0.0
+	if total > 0 {
+		ratio = math.Round((float64(outliers)/float64(total))*10000) / 10000
+	}
+	res.ObservedValue = &ratio
+	details := map[string]any{"total": total, "outlierCount": outliers}
+	if chk.Min != nil {
+		details["min"] = *chk.Min
+	}
+	if chk.Max != nil {
+		details["max"] = *chk.Max
+	}
+	if outliers > 0 {
+		var samplePKs []string
+		rows, serr := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk" FROM %s WHERE NOT "_deleted" AND %s ORDER BY "_pk" LIMIT 10`, tableSQL, outlierCond), args...)
+		if serr == nil {
+			for rows.Next() {
+				var pk string
+				if rows.Scan(&pk) == nil {
+					samplePKs = append(samplePKs, pk)
+				}
+			}
+			rows.Close()
+		}
+		if len(samplePKs) > 0 {
+			details["samplePKs"] = samplePKs
+		}
+	}
+	res.Details = details
+	if ratio > threshold {
+		res.Status = statusForSeverity(sev)
+		res.Message = fmt.Sprintf("%s.%s numeric bounds outlier ratio %.2f%% (%d/%d) exceeds %.2f%%", ot.APIName, chk.Property, ratio*100, outliers, total, threshold*100)
+	} else {
+		res.Status = HealthHealthy
+		res.Message = fmt.Sprintf("%s.%s numeric bounds outlier ratio %.2f%% (%d/%d) within %.2f%%", ot.APIName, chk.Property, ratio*100, outliers, total, threshold*100)
+	}
+	return finalizeCircuitState(res, chk.OnFailure)
+}
+
+func (e *HealthEvaluator) evalCustomPredicate(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, orgID string, ot *spec.ObjectType, chk spec.CustomPredicateCheck, now time.Time) HealthCheckResult {
+	sev := chk.Severity.Effective()
+	threshold := chk.MaxViolationRatio
+	res := HealthCheckResult{
+		OrgID:          orgID,
+		Ontology:       ont.APIName,
+		ObjectType:     ot.APIName,
+		CheckName:      "customPredicate:" + strings.TrimSpace(chk.Name),
+		CheckKind:      "CUSTOM_PREDICATE",
+		Severity:       string(sev),
+		ThresholdValue: &threshold,
+		CheckedAt:      now,
+	}
+	raw, err := json.Marshal(chk.Where)
+	if err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	var w objstore.Where
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	total, violations, samplePKs, err := objstore.CountHealthPredicateViolations(ctx, tx, ont, ot.APIName, &w)
+	if err != nil {
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	res.SampleCount = total
+	ratio := 0.0
+	if total > 0 {
+		ratio = math.Round((float64(violations)/float64(total))*10000) / 10000
+	}
+	res.ObservedValue = &ratio
+	details := map[string]any{"total": total, "violationCount": violations}
+	if len(samplePKs) > 0 {
+		details["samplePKs"] = samplePKs
+	}
+	res.Details = details
+	if ratio > threshold {
+		res.Status = statusForSeverity(sev)
+		res.Message = fmt.Sprintf("%s customPredicate %q violation ratio %.2f%% (%d/%d) exceeds %.2f%%", ot.APIName, chk.Name, ratio*100, violations, total, threshold*100)
+	} else {
+		res.Status = HealthHealthy
+		res.Message = fmt.Sprintf("%s customPredicate %q violation ratio %.2f%% (%d/%d) within %.2f%%", ot.APIName, chk.Name, ratio*100, violations, total, threshold*100)
+	}
+	return finalizeCircuitState(res, chk.OnFailure)
 }
 
 func (e *HealthEvaluator) persistResultsAndAlerts(ctx context.Context, results []HealthCheckResult) error {
@@ -594,14 +971,18 @@ func (e *HealthEvaluator) persistResultsAndAlerts(ctx context.Context, results [
 			if len(detailsJSON) == 0 || string(detailsJSON) == "null" {
 				detailsJSON = []byte("{}")
 			}
+			onFailure := r.OnFailure
+			if onFailure == "" {
+				onFailure = string(spec.HealthOnFailureAlertOnly)
+			}
 			if _, err := tx.Exec(ctx, `
 INSERT INTO ops.health_check_result
-  (org_id, ontology, object_type, check_name, check_kind, status, severity, message,
-   observed_value, threshold_value, sample_count, details, checked_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+  (org_id, ontology, object_type, check_name, check_kind, status, severity,
+   on_failure, circuit_open, message, observed_value, threshold_value, sample_count, details, checked_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 				r.OrgID, r.Ontology, r.ObjectType, r.CheckName, r.CheckKind, string(r.Status),
-				r.Severity, r.Message, r.ObservedValue, r.ThresholdValue, r.SampleCount,
-				detailsJSON, r.CheckedAt); err != nil {
+				r.Severity, onFailure, r.CircuitOpen, r.Message, r.ObservedValue, r.ThresholdValue,
+				r.SampleCount, detailsJSON, r.CheckedAt); err != nil {
 				return err
 			}
 

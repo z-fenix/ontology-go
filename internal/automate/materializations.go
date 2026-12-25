@@ -3,12 +3,14 @@ package automate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -26,6 +28,7 @@ type MaterializationScheduler struct {
 	Store            *Store
 	Ontologies       OntologySource
 	Materializations *pipeline.MaterializationExecutor
+	CircuitBreaker   pipeline.CircuitBreaker
 	Tick             time.Duration
 	TTLArchiveCron   string
 
@@ -113,6 +116,16 @@ func (s *MaterializationScheduler) check(ctx context.Context, from, to time.Time
 	return errors.Join(failed...)
 }
 
+func (s *MaterializationScheduler) circuitBreaker() pipeline.CircuitBreaker {
+	if s.CircuitBreaker != nil {
+		return s.CircuitBreaker
+	}
+	if s.Store != nil && s.Store.Pool != nil {
+		return pipeline.NewPGCircuitBreaker(s.Store.Pool)
+	}
+	return nil
+}
+
 func (s *MaterializationScheduler) runJobLocked(ctx context.Context, ont *spec.CompiledOntology, job *pipeline.MaterializationJob) {
 	select {
 	case s.slots <- struct{}{}:
@@ -126,6 +139,37 @@ func (s *MaterializationScheduler) runJobLocked(ctx context.Context, ont *spec.C
 		return
 	}
 	defer unlock()
+
+	if cb := s.circuitBreaker(); cb != nil {
+		var mats []pipeline.MaterializationJob
+		if s.Materializations != nil && s.Materializations.Store != nil {
+			mats, _ = s.Materializations.Store.ListJobs(ctx, ont.APIName)
+		}
+		upOTs := pipeline.ResolveUpstreamObjectTypesForMaterialization(ont, job, mats)
+		blk, cerr := cb.CheckAndConsume(ctx, ont.APIName, upOTs, pipeline.OrchestrationTargetMaterialization, job.ID, "schedule:"+job.ID)
+		if cerr != nil {
+			slog.WarnContext(ctx, "materialization: circuit breaker check failed", "ontology", ont.APIName, "job", job.ID, "err", cerr)
+		} else if blk.Blocked {
+			targetName := job.ObjectType + "->" + job.DatasetName
+			metrics.CountPipelineCircuitOpenBlock(tenant.OrgFrom(ctx), ont.APIName, pipeline.OrchestrationTargetMaterialization, targetName, blk.ObjectType)
+			reason := fmt.Sprintf("data health circuit open on %s (%s): %s", blk.ObjectType, blk.CheckName, blk.Message)
+			slog.WarnContext(ctx, "materialization: scheduled run skipped because Data Health circuit is open",
+				"ontology", ont.APIName, "job", job.ID, "objectType", blk.ObjectType, "check", blk.CheckName)
+			if s.Store != nil && s.Store.Pool != nil {
+				_, _ = pipeline.NewPGOrchestrationStore(s.Store.Pool).EnqueueEvent(ctx, pipeline.OrchestrationEvent{
+					Ontology:           ont.APIName,
+					UpstreamDataset:    "schedule:" + blk.ObjectType,
+					UpstreamSnapshotID: pipeline.SnapshotID(time.Now().UTC().UnixNano()),
+					TargetKind:         pipeline.OrchestrationTargetMaterialization,
+					TargetID:           job.ID,
+					TargetName:         targetName,
+					Status:             pipeline.OrchestrationEventSkippedCircuitOpen,
+					Reason:             reason,
+				})
+			}
+			return
+		}
+	}
 
 	run, err := s.Materializations.RunJob(ctx, ont, job, "schedule")
 	if err != nil {

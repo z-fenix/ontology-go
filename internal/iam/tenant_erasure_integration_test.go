@@ -32,12 +32,14 @@ var organizationSeed = []string{
 	`INSERT INTO edits.attachment (org_id, attachment_id, ontology, s3_key, filename, status, uploader_id, expires_at) VALUES ($1, $1 || '-att', 'probe', $1 || '/probe/x', 'passport.pdf', 'STAGING', 'alice', now())`,
 	`INSERT INTO edits.scenario (org_id, scenario_id, ontology, base_ontology_ver, status, created_by) VALUES ($1, $1 || '-scn', 'probe', 1, 'OPEN', 'alice')`,
 	`INSERT INTO edits.scenario_object_overlay (org_id, scenario_id, object_type, object_pk, op) VALUES ($1, $1 || '-scn', 'Person', 'P-1', 'MODIFY')`,
+	`INSERT INTO edits.scenario_share (org_id, id, scenario_id, subject_type, subject_id, role, granted_by) VALUES ($1, $1 || '-share', $1 || '-scn', 'USER', 'bob', 'VIEWER', 'alice')`,
 	`INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload) VALUES ($1, 'probe', 'Person', 'P-1', 'ObjectEdited', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind, request_hash, parameters, status) VALUES ($1, $1 || '-act', 'probe', 1, 'rename', 'alice', 'USER', '', '{"name":"Jane Doe"}', 'COMMITTED')`,
 	`INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes) VALUES ($1, 'probe', $1 || '-act', 'Person', 'P-1', 'MODIFY', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, status) VALUES ($1, $1 || '-act', 'webhook', 'crm', 'WRITEBACK', 'SUCCEEDED')`,
 	`INSERT INTO edits.approval_request (org_id, id, rid, ontology, action_type, params) VALUES ($1, $1 || '-apr', $1 || '-apr', 'probe', 'rename', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, decision) VALUES ($1, $1 || '-apr', 0, 'bob', 'APPROVE')`,
+	`INSERT INTO edits.approval_delegation (org_id, id, delegator_id, delegate_id, starts_at, ends_at) VALUES ($1, $1 || '-dlg', 'bob', 'carol', now(), now() + interval '1 day')`,
 	`INSERT INTO media.media_set (org_id, id, ontology, api_name) VALUES ($1, $1 || '-set', 'probe', 'passports')`,
 	`INSERT INTO media.document (org_id, id, media_set_id, ontology, filename) VALUES ($1, $1 || '-doc', $1 || '-set', 'probe', 'passport.pdf')`,
 	`INSERT INTO oms.tenant_secret (org_id, id, name, ciphertext, nonce) VALUES ($1, $1 || '-sec', 'erp', 'x', 'x')`,
@@ -49,9 +51,17 @@ var organizationSeed = []string{
 	`INSERT INTO oms.project (org_id, id, slug, display_name, parent_id) VALUES ($1, $1 || '-a', 'a', 'A', NULL), ($1, $1 || '-b', 'b', 'B', $1 || '-a'), ($1, $1 || '-c', 'c', 'C', $1 || '-b')`,
 	`INSERT INTO pipeline.definition (org_id, id, ontology, api_name) VALUES ($1, $1 || '-pipe', 'probe', 'people')`,
 	`INSERT INTO pipeline.run (org_id, id, pipeline_id, ontology, pipeline_name, mode, status) VALUES ($1, $1 || '-run', $1 || '-pipe', 'probe', 'people', 'RUN', 'SUCCEEDED')`,
+	`INSERT INTO indexer.sync_quarantine (org_id, id, ontology, object_type, row_pk, row_payload, failure_reason) VALUES ($1, $1 || '-quar', 'probe', 'Person', 'P-1', '{"name":"Jane Doe"}', 'state')`,
+	`INSERT INTO ops.health_circuit_override (org_id, id, ontology, object_type, justification, overridden_by, expires_at) VALUES ($1, $1 || '-ovr', 'probe', 'Person', 'incident', 'alice', now())`,
 	`INSERT INTO agent.session (org_id, session_id, ontology, actor_id) VALUES ($1, $1 || '-agent', 'probe', 'alice')`,
 	`INSERT INTO agent.message (org_id, message_id, session_id, seq, role, content_json) VALUES ($1, $1 || '-msg', $1 || '-agent', 1, 'user', '{"text":"Who is Jane Doe?"}')`,
+	`INSERT INTO agent.execution_trace (org_id, id, ontology, kind, actor_id, status, input_json) VALUES ($1, $1 || '-trace', 'probe', 'AGENT_TURN', 'alice', 'SUCCEEDED', '{"text":"Who is Jane Doe?"}')`,
+	`INSERT INTO agent.execution_span (org_id, id, trace_id, span_kind, name) VALUES ($1, $1 || '-span', $1 || '-trace', 'LLM_CALL', 'model')`,
 	`INSERT INTO query.saved_object_set (org_id, id, ontology, name, kind, result_kind, result_type, created_by) VALUES ($1, $1 || '-oset', 'probe', 'x', 'STATIC', 'OBJECT_TYPE', 'Person', 'alice')`,
+	`INSERT INTO query.live_report (org_id, id, ontology, title, created_by) VALUES ($1, $1 || '-rep', 'probe', 'Staff', 'alice')`,
+	`INSERT INTO query.live_report_subscription (org_id, id, report_id, ontology, name, cron_expr, created_by) VALUES ($1, $1 || '-sub', $1 || '-rep', 'probe', 'weekly', '0 8 * * 1', 'alice')`,
+	`INSERT INTO query.live_report_subscription_tick (org_id, subscription_id, tick_minute) VALUES ($1, $1 || '-sub', now())`,
+	`INSERT INTO query.live_report_snapshot (org_id, id, subscription_id, report_id, ontology, recipient_id, s3_key, watermark_text, sha256, expires_at) VALUES ($1, $1 || '-snap', $1 || '-sub', $1 || '-rep', 'probe', 'alice', $1 || '/snap.pdf', 'alice', 'x', now())`,
 	`INSERT INTO iam.audit_siem_sink (org_id, id, name, kind, endpoint, tls_ca_pem) VALUES ($1, $1 || '-sink', 'splunk', 'WEBHOOK', 'https://siem.customer.example', '')`,
 	`INSERT INTO iam.audit_siem_cursor (org_id, sink_id, table_name) VALUES ($1, $1 || '-sink', 'iam.audit_log')`,
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,
@@ -143,7 +153,8 @@ func (e erasureEnv) organization(name string) string {
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
 			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "media.media_set", "oms.tenant_secret",
 			"oms.ontology_version", "oms.branch", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
-			"agent.session", "query.saved_object_set", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
+			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
+			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
 			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger"} {
 			e.exec(`DELETE FROM `+table+` WHERE org_id = $1`, org)
 		}
@@ -247,7 +258,7 @@ func TestIntegrationOffboardingErasesEveryTable(t *testing.T) {
 				t.Errorf("of the other organization:\n%v, want\n%v", got, others)
 			}
 			for category, want := range map[string]int64{"objects": 2, "objectHistory": 2, "entityMerges": 2, "auditSinks": 2,
-				"secrets": 1, "projects": 3, "actionRuns": 3, "approvals": 2, "users": 1, "roleAssignments": 2, "notifications": 0} {
+				"secrets": 1, "projects": 3, "actionRuns": 3, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
 				if got, ok := receipt.ErasedSummary[category]; !ok || got != want {
 					t.Errorf("receipt: %s = %d (%v), want %d", category, got, ok, want)
 				}

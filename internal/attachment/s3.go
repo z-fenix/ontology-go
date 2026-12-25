@@ -296,6 +296,34 @@ func (c *S3Client) GetObject(ctx context.Context, key string, maxBytes int64) ([
 	return data, nil
 }
 
+// GetObjectRange downloads an inclusive byte range [start, end] of an S3 object via HTTP Range GET.
+// Used for zero-row metadata inspection (e.g. reading only Apache Parquet Footer FileMetaData).
+func (c *S3Client) GetObjectRange(ctx context.Context, key string, start, end int64) ([]byte, error) {
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("invalid S3 byte range [%d, %d]", start, end)
+	}
+	cli, err := c.client()
+	if err != nil {
+		return nil, err
+	}
+	cleanKey := strings.TrimLeft(key, "/")
+	rangeHdr := fmt.Sprintf("bytes=%d-%d", start, end)
+	out, err := cli.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(c.Bucket),
+		Key:    aws.String(cleanKey),
+		Range:  aws.String(rangeHdr),
+	})
+	if err != nil {
+		if isS3NotFound(err) {
+			return nil, fmt.Errorf("S3 object %q not found", key)
+		}
+		return nil, err
+	}
+	defer out.Body.Close()
+	want := end - start + 1
+	return io.ReadAll(io.LimitReader(out.Body, want))
+}
+
 // HeadObject checks whether key exists in S3 and returns its byte length.
 func (c *S3Client) HeadObject(ctx context.Context, key string) (int64, bool, error) {
 	cli, err := c.client()
@@ -446,6 +474,27 @@ func (m *MemBlobStorage) GetObject(_ context.Context, key string, maxBytes int64
 	}
 	cp := make([]byte, len(b))
 	copy(cp, b)
+	return cp, nil
+}
+
+func (m *MemBlobStorage) GetObjectRange(_ context.Context, key string, start, end int64) ([]byte, error) {
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("invalid blob byte range [%d, %d]", start, end)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.blobs[key]
+	if !ok {
+		return nil, fmt.Errorf("blob %q not found", key)
+	}
+	if start >= int64(len(b)) {
+		return nil, io.EOF
+	}
+	if end >= int64(len(b)) {
+		end = int64(len(b)) - 1
+	}
+	cp := make([]byte, end-start+1)
+	copy(cp, b[start:end+1])
 	return cp, nil
 }
 

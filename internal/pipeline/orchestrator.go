@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -26,11 +27,12 @@ const (
 	OrchestrationTargetPipeline        = "PIPELINE"
 	OrchestrationTargetMaterialization = "MATERIALIZATION"
 
-	OrchestrationEventPending         = "PENDING"
-	OrchestrationEventDispatched      = "DISPATCHED"
-	OrchestrationEventSkippedCooldown = "SKIPPED_COOLDOWN"
-	OrchestrationEventSkippedMaxDepth = "SKIPPED_MAX_DEPTH"
-	OrchestrationEventFailed          = "FAILED"
+	OrchestrationEventPending            = "PENDING"
+	OrchestrationEventDispatched         = "DISPATCHED"
+	OrchestrationEventSkippedCooldown    = "SKIPPED_COOLDOWN"
+	OrchestrationEventSkippedMaxDepth    = "SKIPPED_MAX_DEPTH"
+	OrchestrationEventSkippedCircuitOpen = "SKIPPED_CIRCUIT_OPEN"
+	OrchestrationEventFailed             = "FAILED"
 
 	BackfillStatusPlanned   = "PLANNED"
 	BackfillStatusRunning   = "RUNNING"
@@ -782,12 +784,13 @@ func (m *MemoryOrchestrationStore) UpdateBackfillJob(_ context.Context, job Back
 // ---------- Event-Driven Cascade Orchestrator & Topological Backfill Runner ----------
 
 // Orchestrator coordinates static cross-asset cycle validation, event-driven Iceberg snapshot
-// cascading with cooldown & maxCascadeDepth=8 protection, and controlled topological backfills.
+// cascading with cooldown & maxCascadeDepth=8 protection, Data Health circuit-breaking, and controlled topological backfills.
 type Orchestrator struct {
 	Store            OrchestrationStore
 	Pipelines        *Executor
 	Materializations *MaterializationExecutor
 	Datasets         DatasetStore
+	CircuitBreaker   CircuitBreaker
 	MaxCascadeDepth  int
 	NowFn            func() time.Time
 }
@@ -796,9 +799,11 @@ type Orchestrator struct {
 func NewOrchestrator(pool *pgxpool.Pool, pipelines *Executor, mats *MaterializationExecutor) *Orchestrator {
 	var st OrchestrationStore
 	var ds DatasetStore
+	var cb CircuitBreaker
 	if pool != nil {
 		st = NewPGOrchestrationStore(pool)
 		ds = NewPGDatasetStore(pool)
+		cb = NewPGCircuitBreaker(pool)
 	} else {
 		st = NewMemoryOrchestrationStore()
 		if pipelines != nil && pipelines.Datasets != nil {
@@ -810,6 +815,7 @@ func NewOrchestrator(pool *pgxpool.Pool, pipelines *Executor, mats *Materializat
 		Pipelines:        pipelines,
 		Materializations: mats,
 		Datasets:         ds,
+		CircuitBreaker:   cb,
 		MaxCascadeDepth:  DefaultMaxCascadeDepth,
 	}
 }
@@ -1012,6 +1018,11 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 		pending[i], pending[j] = pending[j], pending[i]
 	}
 
+	var mats []MaterializationJob
+	if o.Materializations != nil && o.Materializations.Store != nil {
+		mats, _ = o.Materializations.Store.ListJobs(ctx, ont.APIName)
+	}
+
 	dispatched := 0
 	for _, ev := range pending {
 		if ev.CascadeDepth >= o.maxDepth() {
@@ -1030,6 +1041,20 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 			if err != nil {
 				_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventFailed, "", err.Error())
 				continue
+			}
+			if o.CircuitBreaker != nil {
+				upOTs := ResolveUpstreamObjectTypesForPipeline(ont, def, mats)
+				blk, cerr := o.CircuitBreaker.CheckAndConsume(ctx, ont.APIName, upOTs, ev.TargetKind, ev.TargetID, ev.ID)
+				if cerr != nil {
+					_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventFailed, "", "circuit breaker check failed: "+cerr.Error())
+					continue
+				}
+				if blk.Blocked {
+					metrics.CountPipelineCircuitOpenBlock(tenant.OrgFrom(ctx), ont.APIName, ev.TargetKind, def.APIName, blk.ObjectType)
+					_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventSkippedCircuitOpen, "",
+						fmt.Sprintf("data health circuit open on %s (%s): %s", blk.ObjectType, blk.CheckName, blk.Message))
+					continue
+				}
 			}
 			if def.CooldownSeconds > 0 {
 				lastTS, _ := o.Store.LastDispatchedAt(ctx, ont.APIName, ev.TargetKind, ev.TargetID)
@@ -1064,6 +1089,20 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 			if err != nil {
 				_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventFailed, "", err.Error())
 				continue
+			}
+			if o.CircuitBreaker != nil {
+				upOTs := ResolveUpstreamObjectTypesForMaterialization(ont, job, mats)
+				blk, cerr := o.CircuitBreaker.CheckAndConsume(ctx, ont.APIName, upOTs, ev.TargetKind, ev.TargetID, ev.ID)
+				if cerr != nil {
+					_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventFailed, "", "circuit breaker check failed: "+cerr.Error())
+					continue
+				}
+				if blk.Blocked {
+					metrics.CountPipelineCircuitOpenBlock(tenant.OrgFrom(ctx), ont.APIName, ev.TargetKind, job.ObjectType+"->"+job.DatasetName, blk.ObjectType)
+					_ = o.Store.UpdateEventStatus(ctx, ev.ID, OrchestrationEventSkippedCircuitOpen, "",
+						fmt.Sprintf("data health circuit open on %s (%s): %s", blk.ObjectType, blk.CheckName, blk.Message))
+					continue
+				}
 			}
 			if job.CooldownSeconds > 0 {
 				lastTS, _ := o.Store.LastDispatchedAt(ctx, ont.APIName, ev.TargetKind, ev.TargetID)

@@ -400,7 +400,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}
 		schemas[tn+"Properties"] = m{"type": "object", "properties": props, "additionalProperties": false}
 		schemas[tn+"Field"] = m{"type": "string", "enum": fields, "description": "A property of " + name + "."}
-		schemas[tn] = m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties"},
+		objSchema := m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties"},
 			"description": strings.TrimSpace(ot.DisplayName + " (primary key " + ot.PrimaryKey + ")"),
 			"properties": m{
 				"type":       m{"type": "string", "const": name},
@@ -410,6 +410,10 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				"properties": ref(tn + "Properties"),
 				"__redacted": m{"type": "array", "items": ref(tn + "Field")},
 			}}
+		if ot.StateMachine != nil {
+			objSchema["x-ontology-state-machine"] = ot.StateMachine
+		}
+		schemas[tn] = objSchema
 		schemas[tn+"Page"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
 			"data":            m{"type": "array", "items": ref(tn)},
 			"nextPageToken":   m{"type": "string"},

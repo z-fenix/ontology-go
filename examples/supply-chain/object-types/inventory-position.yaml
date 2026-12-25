@@ -66,3 +66,25 @@ objectType:
     connector: erp_db
     table: public.sc_inventory_positions
     conflictStrategy: APPLY_USER_EDITS
+  healthChecks:
+    volumeDrift:
+      maxDropPercent: 40
+      maxSpikePercent: 150
+      windowRuns: 5
+      severity: WARNING
+      onFailure: ALERT_ONLY
+    numericBounds:
+      - name: non_negative_on_hand_stock
+        property: onHandQty
+        min: 0
+        max: 1000000
+        maxOutlierRatio: 0
+        severity: CRITICAL
+        onFailure: ALERT_ONLY
+    customPredicate:
+      - name: positive_available_stock_invariant
+        where:
+          gte: { field: availableQty, value: 0 }
+        maxViolationRatio: 0
+        severity: WARNING
+        onFailure: ALERT_ONLY

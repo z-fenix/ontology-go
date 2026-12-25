@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -23,11 +22,13 @@ var ErrSchemaDrift = errors.New("datasource schema drift blocked sync")
 
 // SchemaDriftReport captures column differences between expected Ontology mappings and actual source schema.
 type SchemaDriftReport struct {
-	Detected       bool     `json:"detected"`
-	Policy         string   `json:"policy"` // WARN | BLOCK | IGNORE
-	MissingColumns []string `json:"missingColumns,omitempty"`
-	ExtraColumns   []string `json:"extraColumns,omitempty"`
-	SourceColumns  []string `json:"sourceColumns,omitempty"`
+	Detected          bool              `json:"detected"`
+	ConnectorKind     string            `json:"connectorKind,omitempty"`
+	Policy            string            `json:"policy"` // WARN | BLOCK | IGNORE
+	MissingColumns    []string          `json:"missingColumns,omitempty"`
+	ExtraColumns      []string          `json:"extraColumns,omitempty"`
+	SourceColumns     []string          `json:"sourceColumns,omitempty"`
+	SourceColumnTypes map[string]string `json:"sourceColumnTypes,omitempty"`
 }
 
 // SyncRunRecord is one row in oms.sync_run tracking pipeline / indexer synchronization execution & drift.
@@ -57,57 +58,9 @@ func InspectPostgresSchemaDrift(ctx context.Context, q Querier, ot *spec.ObjectT
 	return InspectPostgresDatasourceDrift(ctx, q, ot, dss[0], 0)
 }
 
-// InspectPostgresDatasourceDrift probes schema drift for one specific datasource binding of ot.
+// InspectPostgresDatasourceDrift probes schema drift for one specific PostgreSQL datasource binding of ot.
 func InspectPostgresDatasourceDrift(ctx context.Context, q Querier, ot *spec.ObjectType, ds *spec.Datasource, idx int) (SchemaDriftReport, error) {
-	plan, err := planForDatasource(ot, ds, idx)
-	if err != nil {
-		return SchemaDriftReport{}, err
-	}
-	rep := SchemaDriftReport{Policy: plan.driftPolicy}
-	if plan.driftPolicy == "IGNORE" {
-		return rep, nil
-	}
-	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT * FROM %s WHERE false`, plan.fromClause()))
-	if err != nil {
-		return rep, err
-	}
-	defer rows.Close()
-
-	descs := rows.FieldDescriptions()
-	actualSet := map[string]bool{}
-	actualList := make([]string, 0, len(descs))
-	for _, fd := range descs {
-		name := strings.ToLower(string(fd.Name))
-		actualSet[name] = true
-		actualList = append(actualList, string(fd.Name))
-	}
-	sort.Strings(actualList)
-	rep.SourceColumns = actualList
-
-	expectedSet := map[string]bool{}
-	for _, c := range plan.columns {
-		lc := strings.ToLower(c.col)
-		expectedSet[lc] = true
-		if !actualSet[lc] {
-			rep.MissingColumns = append(rep.MissingColumns, c.col)
-		}
-	}
-	if plan.tsCol != "" {
-		lc := strings.ToLower(plan.tsCol)
-		expectedSet[lc] = true
-		if !actualSet[lc] {
-			rep.MissingColumns = append(rep.MissingColumns, plan.tsCol)
-		}
-	}
-	for _, col := range actualList {
-		if !expectedSet[strings.ToLower(col)] {
-			rep.ExtraColumns = append(rep.ExtraColumns, col)
-		}
-	}
-	sort.Strings(rep.MissingColumns)
-	sort.Strings(rep.ExtraColumns)
-	rep.Detected = len(rep.MissingColumns) > 0 || len(rep.ExtraColumns) > 0
-	return rep, nil
+	return InspectDatasourceSchemaDrift(ctx, "postgres", &PostgresSource{Q: q}, ot, ds, idx)
 }
 
 // RecordSyncRun inserts one finished pipeline synchronization record into oms.sync_run under tenant RLS.

@@ -22,6 +22,27 @@ type ParamType struct {
 	Interface string `json:"interface,omitempty"`
 }
 
+// String renders a canonical human/wire label for ParamType.
+func (p ParamType) String() string {
+	switch p.Kind {
+	case KindObjectRef:
+		if p.Interface != "" {
+			return "objectRef<@" + p.Interface + ">"
+		}
+		return "objectRef<" + p.ObjectType + ">"
+	case KindObjectRefList:
+		if p.Interface != "" {
+			return "objectRefList<@" + p.Interface + ">"
+		}
+		return "objectRefList<" + p.ObjectType + ">"
+	default:
+		if p.Base != "" {
+			return string(p.Base)
+		}
+		return string(p.Kind)
+	}
+}
+
 // ParamOptionsFrom declares cascading object-set dropdown options for an ActionParam.
 type ParamOptionsFrom struct {
 	ObjectType string            `yaml:"objectType" json:"objectType"`
@@ -69,13 +90,14 @@ type ApprovalStage struct {
 	DisplayName string `yaml:"displayName,omitempty" json:"displayName,omitempty"`
 	// Mode ANY (default) accepts any RequiredApprovals approvers. ALL also needs a different person for every
 	// approver group and for ApproverRelation.
-	Mode              string   `yaml:"mode,omitempty" json:"mode,omitempty"`
-	RequiredApprovals int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
-	ApproverGroups    []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
-	ApproverRelation  string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
-	TimeoutMinutes    int      `yaml:"timeoutMinutes,omitempty" json:"timeoutMinutes,omitempty"`
-	OnTimeout         string   `yaml:"onTimeout,omitempty" json:"onTimeout,omitempty"` // EXPIRE (default) | ESCALATE
-	EscalateToGroups  []string `yaml:"escalateToGroups,omitempty" json:"escalateToGroups,omitempty"`
+	Mode                 string   `yaml:"mode,omitempty" json:"mode,omitempty"`
+	RequiredApprovals    int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
+	ApproverGroups       []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
+	ApproverRelation     string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
+	ApproverFromProperty string   `yaml:"approverFromProperty,omitempty" json:"approverFromProperty,omitempty"`
+	TimeoutMinutes       int      `yaml:"timeoutMinutes,omitempty" json:"timeoutMinutes,omitempty"`
+	OnTimeout            string   `yaml:"onTimeout,omitempty" json:"onTimeout,omitempty"` // EXPIRE (default) | ESCALATE
+	EscalateToGroups     []string `yaml:"escalateToGroups,omitempty" json:"escalateToGroups,omitempty"`
 }
 
 // ActionApproval declares an optional multi-stage approval policy on an ActionType.

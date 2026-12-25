@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -30,6 +31,31 @@ func (h *Handler) requirePipelines(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
+func (h *Handler) enforcePipelineCompass(w http.ResponseWriter, r *http.Request, ont, id, apiName string, requireEdit bool) bool {
+	p := principalFrom(r)
+	if strings.EqualFold(p.Kind, "SERVICE") {
+		return true
+	}
+	g := h.compassGuard()
+	if g == nil {
+		return true
+	}
+	dec, err := g.Evaluate(r.Context(), h.compassSubject(r), compassguard.KindPipeline, ont, id, apiName)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return false
+	}
+	if !dec.Allowed {
+		httpx.WriteError(w, r, dec.Err())
+		return false
+	}
+	if requireEdit && dec.Mounted && !h.isOwner(r) && compassguard.RoleRank(dec.GrantedRole) < compassguard.RoleRank(compassguard.RoleEditor) {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "COMPASS_ROLE_DENIED", "Compass EDITOR or OWNER role required to modify pipeline %q", id))
+		return false
+	}
+	return true
+}
+
 func (h *Handler) listPipelineDefs(w http.ResponseWriter, r *http.Request) {
 	if !h.requirePipelines(w, r) {
 		return
@@ -41,6 +67,20 @@ func (h *Handler) listPipelineDefs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	if p := principalFrom(r); !strings.EqualFold(p.Kind, "SERVICE") {
+		if g := h.compassGuard(); g != nil {
+			if snap, serr := g.LoadSnapshot(r.Context(), compassguard.KindPipeline); serr == nil {
+				subj := h.compassSubject(r)
+				visible := make([]pipeline.PipelineDefinition, 0, len(defs))
+				for _, d := range defs {
+					if dec := snap.Evaluate(subj, compassguard.KindPipeline, ont, d.ID, d.APIName); dec.Allowed {
+						visible = append(visible, d)
+					}
+				}
+				defs = visible
+			}
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"branch": branch, "pipelines": defs})
 }
@@ -62,6 +102,9 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	def.Ontology = ontName
 	def.Branch = branch
 	def.CreatedBy = principalFrom(r).ID
+	if !h.enforcePipelineCompass(w, r, ontName, def.ID, def.APIName, true) {
+		return
+	}
 	ctx := tenant.WithBranch(r.Context(), branch)
 	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
@@ -110,6 +153,9 @@ func (h *Handler) getPipelineDef(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.enforcePipelineCompass(w, r, ont, def.ID, def.APIName, false) {
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, def)
 }
 
@@ -124,6 +170,13 @@ func (h *Handler) deletePipelineDef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := tenant.WithBranch(r.Context(), branch)
+	if def, lerr := h.pipelines.Store.GetDefinition(ctx, ont, id); lerr == nil && def != nil {
+		if !h.enforcePipelineCompass(w, r, ont, def.ID, def.APIName, true) {
+			return
+		}
+	} else if !h.enforcePipelineCompass(w, r, ont, id, id, true) {
+		return
+	}
 	compiled, err := h.loadCompiledForBranch(ctx, ont, branch)
 	if err != nil && !errors.Is(err, ErrNoActive) {
 		httpx.WriteError(w, r, err)
@@ -178,6 +231,9 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 		}
 		def = loaded
 	}
+	if !h.enforcePipelineCompass(w, r, ontName, def.ID, def.APIName, false) {
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	res, err := h.pipelines.Preview(ctx, compiled, def, limit)
 	if err != nil {
@@ -207,6 +263,9 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.enforcePipelineCompass(w, r, ontName, def.ID, def.APIName, true) {
 		return
 	}
 	if branch != MainBranch {

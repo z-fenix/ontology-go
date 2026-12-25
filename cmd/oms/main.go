@@ -197,6 +197,7 @@ func main() {
 	pipeExec.CallbackBaseURL = cbBase
 	pipeExec.CallbackToken = runnerToken
 	pipeExec.AgentBaseURL = strings.TrimSpace(os.Getenv("ONTO_AGENT_URL"))
+	svc.SetAgentURL(pipeExec.AgentBaseURL)
 	matExec := pipeline.NewMaterializationExecutor(pool, pipeExec.Runner)
 	orch := pipeline.NewOrchestrator(pool, pipeExec, matExec)
 	onSnap := func(c context.Context, ont, dataset string, snapID int64) {

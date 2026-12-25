@@ -67,6 +67,7 @@ function statusBadgeTone(status: string): BadgeTone {
     case "SKIPPED_MAX_DEPTH":
     case "CANCELLED":
       return "amber";
+    case "SKIPPED_CIRCUIT_OPEN":
     case "FAILED":
       return "red";
     default:

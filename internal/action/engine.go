@@ -71,6 +71,8 @@ type Engine struct {
 	CodeGen *idgen.Engine
 	// Approvals stores native multi-stage Action approval requests (edits.approval_request).
 	Approvals ApprovalStore
+	// Delegations stores single-hop approval vacation delegations (edits.approval_delegation).
+	Delegations ApprovalDelegationStore
 	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
 	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
@@ -943,6 +945,27 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 				m[k] = v
 			}
 			m[ot.PrimaryKey] = ed.Ref.PK
+			if ot.StateMachine != nil {
+				gotState := formatStateVal(m[ot.StateMachine.Property])
+				if gotState != ot.StateMachine.Initial {
+					actName := ""
+					if at != nil {
+						actName = at.APIName
+					}
+					return nil, nil, nil, apperr.New(http.StatusConflict, "INVALID_STATE_TRANSITION",
+						"creating %s requires initial state %s=%q, got %q", ed.Ref, ot.StateMachine.Property, ot.StateMachine.Initial, gotState).
+						WithDetails(map[string]any{
+							"objectType":      ot.APIName,
+							"primaryKey":      ed.Ref.PK,
+							"property":        ot.StateMachine.Property,
+							"from":            "",
+							"to":              gotState,
+							"expectedInitial": ot.StateMachine.Initial,
+							"allowedTargets":  []string{ot.StateMachine.Initial},
+							"actionType":      actName,
+						})
+				}
+			}
 			state[ed.Ref] = m
 
 			// Evaluate MarkingInheritance (defaultMarkings + inheritFromLinks union).
@@ -1043,8 +1066,53 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 					return nil, nil, nil, err
 				}
 			}
+			prevState := ""
+			if ot.StateMachine != nil {
+				prevState = formatStateVal(m[ot.StateMachine.Property])
+			}
 			for k, v := range ed.Changes {
 				m[k] = v
+			}
+			if ot.StateMachine != nil {
+				nextState := formatStateVal(m[ot.StateMachine.Property])
+				if nextState != prevState {
+					if at != nil {
+						ok, allowed := ot.StateMachine.ValidateTransition(prevState, nextState, at.APIName)
+						if !ok {
+							if allowed == nil {
+								allowed = []string{}
+							}
+							return nil, nil, nil, apperr.New(http.StatusConflict, "INVALID_STATE_TRANSITION",
+								"invalid state transition on %s.%s: %q -> %q via action %q",
+								ed.Ref, ot.StateMachine.Property, prevState, nextState, at.APIName).
+								WithDetails(map[string]any{
+									"objectType":     ot.APIName,
+									"primaryKey":     ed.Ref.PK,
+									"property":       ot.StateMachine.Property,
+									"from":           prevState,
+									"to":             nextState,
+									"allowedTargets": allowed,
+									"actionType":     at.APIName,
+								})
+						}
+					} else if !ot.StateMachine.IsReachable(prevState, nextState) {
+						allowed := ot.StateMachine.AllowedTargets(prevState, "")
+						if allowed == nil {
+							allowed = []string{}
+						}
+						return nil, nil, nil, apperr.New(http.StatusConflict, "INVALID_STATE_TRANSITION",
+							"unreachable state transition on %s.%s: %q -> %q",
+							ed.Ref, ot.StateMachine.Property, prevState, nextState).
+							WithDetails(map[string]any{
+								"objectType":     ot.APIName,
+								"primaryKey":     ed.Ref.PK,
+								"property":       ot.StateMachine.Property,
+								"from":           prevState,
+								"to":             nextState,
+								"allowedTargets": allowed,
+							})
+					}
+				}
 			}
 			state[ed.Ref] = m
 
@@ -1107,6 +1175,16 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 }
 
 func reqActorOr(a Actor) Actor { return a }
+
+func formatStateVal(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
+}
 
 func collectParentMarkingsForEdit(
 	ont *spec.CompiledOntology,

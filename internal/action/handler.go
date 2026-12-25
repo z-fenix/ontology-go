@@ -93,6 +93,14 @@ func (h *Handler) Routes() http.Handler {
 	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
 		return h.withOntology(fn)
 	}
+	wrapActor := func(fn http.HandlerFunc) http.HandlerFunc {
+		return h.withActor(fn)
+	}
+	r.Route("/api/v1/approvals/delegations", func(r chi.Router) {
+		r.Get("/", wrapActor(h.listApprovalDelegations))
+		r.Post("/", wrapActor(h.createApprovalDelegation))
+		r.Delete("/{id}", wrapActor(h.revokeApprovalDelegation))
+	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Post("/actions/{action}/validate", wrap(h.run(ModeValidate)))
 		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
@@ -112,6 +120,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/scenarios", wrap(h.listScenarios))
 		r.Post("/scenarios/compare", wrap(h.compareScenarios))
 		r.Get("/scenarios/{scenarioId}", wrap(h.getScenario))
+		r.Get("/scenarios/{scenarioId}/shares", wrap(h.listScenarioShares))
+		r.Post("/scenarios/{scenarioId}/shares", wrap(h.upsertScenarioShare))
+		r.Delete("/scenarios/{scenarioId}/shares/{shareId}", wrap(h.deleteScenarioShare))
+		r.Post("/scenarios/{scenarioId}/fork", wrap(h.forkScenario))
+		r.Post("/scenarios/{scenarioId}/rebase", wrap(h.rebaseScenario))
 		r.Post("/scenarios/{scenarioId}/propose", wrap(h.proposeScenario))
 		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))
 		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
@@ -199,6 +212,35 @@ func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
 		ctx = context.WithValue(ctx, actorCtxKey{}, actor)
 		next(w, r.WithContext(ctx))
 	}
+}
+
+func (h *Handler) withActor(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, err := h.Identity(r)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		ctx := r.Context()
+		if actor.OrgID != "" {
+			ctx = tenant.WithOrg(ctx, actor.OrgID)
+		}
+		ctx = objstore.WithCallerMarkings(ctx, actor.Markings)
+		ctx = context.WithValue(ctx, actorCtxKey{}, actor)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (h *Handler) prepareActor(w http.ResponseWriter, r *http.Request) (Actor, bool) {
+	if actor, ok := r.Context().Value(actorCtxKey{}).(Actor); ok {
+		return actor, true
+	}
+	actor, err := h.Identity(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return Actor{}, false
+	}
+	return actor, true
 }
 
 func (h *Handler) prepare(w http.ResponseWriter, r *http.Request) (Actor, bool) {

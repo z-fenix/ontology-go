@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -79,6 +80,17 @@ func FilterWorkshopAppForPrincipal(p auth.Principal, app *spec.WorkshopApp) (*sp
 // FilterCompiledWorkshopApps returns a shallow clone of ont whose WorkshopApps map contains
 // only apps and pages visible to p, plus a short deterministic fingerprint for ETag isolation.
 func FilterCompiledWorkshopApps(p auth.Principal, ont *spec.CompiledOntology) (*spec.CompiledOntology, string) {
+	return FilterCompiledWorkshopAppsWithCompass(p, ont, nil, compassguard.Subject{})
+}
+
+// FilterCompiledWorkshopAppsWithCompass applies both WorkshopApp access policies and Compass folder
+// effectiveMarkings / trash enforcement (when snap is non-nil).
+func FilterCompiledWorkshopAppsWithCompass(
+	p auth.Principal,
+	ont *spec.CompiledOntology,
+	snap *compassguard.Snapshot,
+	subj compassguard.Subject,
+) (*spec.CompiledOntology, string) {
 	if ont == nil || len(ont.WorkshopApps) == 0 {
 		return ont, "all"
 	}
@@ -91,6 +103,11 @@ func FilterCompiledWorkshopApps(p auth.Principal, ont *spec.CompiledOntology) (*
 	filtered := make(map[string]*spec.WorkshopApp, len(ont.WorkshopApps))
 	h := sha256.New()
 	for _, name := range names {
+		if snap != nil {
+			if dec := snap.Evaluate(subj, compassguard.KindWorkshopApp, ont.APIName, name, ""); !dec.Allowed {
+				continue
+			}
+		}
 		if app, ok := FilterWorkshopAppForPrincipal(p, ont.WorkshopApps[name]); ok {
 			filtered[name] = app
 			_, _ = h.Write([]byte(name))
@@ -115,6 +132,13 @@ func (h *Handler) listWorkshopApps(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principalFrom(r)
 	includeAll := strings.EqualFold(r.URL.Query().Get("includeRestrictedApps"), "true") && (h.isOwner(r) || strings.EqualFold(p.Kind, "SERVICE"))
+	var snap *compassguard.Snapshot
+	if !strings.EqualFold(p.Kind, "SERVICE") {
+		if g := h.compassGuard(); g != nil {
+			snap, _ = g.LoadSnapshot(r.Context(), compassguard.KindWorkshopApp)
+		}
+	}
+	subj := h.compassSubject(r)
 
 	names := make([]string, 0, len(c.WorkshopApps))
 	for k := range c.WorkshopApps {
@@ -125,6 +149,11 @@ func (h *Handler) listWorkshopApps(w http.ResponseWriter, r *http.Request) {
 	apps := make([]*spec.WorkshopApp, 0, len(names))
 	for _, name := range names {
 		raw := c.WorkshopApps[name]
+		if snap != nil {
+			if dec := snap.Evaluate(subj, compassguard.KindWorkshopApp, c.APIName, name, ""); !dec.Allowed {
+				continue
+			}
+		}
 		if includeAll {
 			cp := *raw
 			apps = append(apps, &cp)
@@ -156,6 +185,19 @@ func (h *Handler) getWorkshopApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r)
+	if !strings.EqualFold(p.Kind, "SERVICE") {
+		if g := h.compassGuard(); g != nil {
+			dec, cerr := g.Evaluate(r.Context(), h.compassSubject(r), compassguard.KindWorkshopApp, c.APIName, appName, "")
+			if cerr != nil {
+				httpx.WriteError(w, r, cerr)
+				return
+			}
+			if !dec.Allowed {
+				httpx.WriteError(w, r, dec.Err())
+				return
+			}
+		}
+	}
 	includeAll := strings.EqualFold(r.URL.Query().Get("includeRestrictedApps"), "true") && (h.isOwner(r) || strings.EqualFold(p.Kind, "SERVICE"))
 	if includeAll {
 		cp := *raw

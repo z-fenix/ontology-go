@@ -390,9 +390,19 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 		}
 		res.OutputRows = len(accepted)
 		if out != nil && len(accepted) > 0 {
-			ins, upd, merr := e.materializeRows(ctx, tx, ont, out, accepted, req.TriggeredBy, now)
+			ins, upd, smQuarantined, merr := e.materializeRowsWithQuarantine(ctx, tx, ont, dag, req.RunID, out, accepted, req.TriggeredBy, now)
 			if merr != nil {
 				return merr
+			}
+			if len(smQuarantined) > 0 {
+				if qerr := insertQuarantineRows(ctx, tx, smQuarantined); qerr != nil {
+					return fmt.Errorf("persist state machine quarantine rows: %w", qerr)
+				}
+				res.QuarantinedRows += len(smQuarantined)
+				res.OutputRows -= len(smQuarantined)
+				if res.OutputRows < 0 {
+					res.OutputRows = 0
+				}
 			}
 			res.InsertedRows = ins
 			res.UpdatedRows = upd

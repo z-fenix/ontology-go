@@ -60,10 +60,12 @@ func (h *Handler) Routes() http.Handler {
 		r.Put("/memory", h.requireAuth(h.putMemory))
 		r.Delete("/memory/{key}", h.requireAuth(h.deleteMemory))
 
-		// Cross-session Domain Memory (pgvector semantic recall)
+		// Cross-session Domain Memory (pgvector semantic recall, CBAC markings, verification & 428 physical erasure)
 		r.Get("/domain-memory", h.requireAuth(h.listDomainMemories))
 		r.Post("/domain-memory", h.requireAuth(h.createDomainMemory))
 		r.Post("/domain-memory/search", h.requireAuth(h.searchDomainMemories))
+		r.Post("/domain-memory/{id}/verify", h.requireAuth(h.verifyDomainMemory))
+		r.Delete("/domain-memory/{id}/erase", h.requireAuth(h.eraseDomainMemory))
 		r.Delete("/domain-memory/{id}", h.requireAuth(h.deleteDomainMemory))
 
 		// Prompt Version Registry & Prompt A/B Eval Compare
@@ -90,10 +92,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/workflows/{id}", h.requireAuth(h.deleteWorkflowDef))
 		r.Post("/workflows/{id}/run", h.requireAuth(h.runWorkflowDef))
 
-		// AIP Logic (read-only declarative LLM functions) & NL2ObjectSet
+		// AIP Logic (read-only declarative LLM functions), NL2ObjectSet & Branch-Only YAML Modeling Copilot
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
 		r.Post("/logic/{ont}/{fn}/batch", h.requireAuth(h.executeLogicBatch))
 		r.Post("/nl2query", h.requireAuth(h.nl2query))
+		r.Post("/copilot/generate", h.requireAuth(h.generateCopilotPatch))
 
 		// AIP Evals suites, LLM-as-a-Judge & Online Evaluation Policies
 		r.Get("/evals/suites", h.requireAuth(h.listEvalSuites))
@@ -113,6 +116,13 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/quotas/{id}", h.requireAdmin(h.deleteQuota))
 		r.Get("/usage", h.requireAuth(h.usageSummary))
 	})
+	// Ontology-scoped governance aliases for DomainMemory verification and HTTP 428 physical erasure
+	r.Post("/api/v1/ontologies/{ont}/memories/{id}/verify", h.requireAuth(h.verifyDomainMemory))
+	r.Delete("/api/v1/ontologies/{ont}/memories/{id}/erase", h.requireAuth(h.eraseDomainMemory))
+	// AIP Execution Trace Waterfall Debugger & Read-Only Candidate Replay
+	r.Get("/api/v1/ontologies/{ont}/traces", h.requireAuth(h.listOntologyTraces))
+	r.Get("/api/v1/ontologies/{ont}/traces/{traceId}", h.requireAuth(h.getOntologyTrace))
+	r.Post("/api/v1/ontologies/{ont}/traces/{traceId}/replay", h.requireAuth(h.replayOntologyTrace))
 	return r
 }
 

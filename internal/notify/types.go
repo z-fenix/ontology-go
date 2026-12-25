@@ -20,13 +20,14 @@ const (
 
 // Category classifies platform notification events for filtering and user subscription preferences.
 const (
-	CategoryActionApproval   = "ACTION_APPROVAL"
-	CategoryScenarioApproval = "SCENARIO_APPROVAL"
-	CategoryAgentApproval    = "AGENT_APPROVAL"
-	CategoryProposalReview   = "PROPOSAL_REVIEW"
-	CategoryActionNotify     = "ACTION_NOTIFY"
-	CategoryCommentMention   = "COMMENT_MENTION"
-	CategoryExtractionReview = "EXTRACTION_REVIEW"
+	CategoryActionApproval     = "ACTION_APPROVAL"
+	CategoryScenarioApproval   = "SCENARIO_APPROVAL"
+	CategoryAgentApproval      = "AGENT_APPROVAL"
+	CategoryProposalReview     = "PROPOSAL_REVIEW"
+	CategoryActionNotify       = "ACTION_NOTIFY"
+	CategoryCommentMention     = "COMMENT_MENTION"
+	CategoryExtractionReview   = "EXTRACTION_REVIEW"
+	CategoryReportSubscription = "REPORT_SUBSCRIPTION"
 )
 
 // AllCategories enumerates every valid notification category in stable display order.
@@ -38,6 +39,7 @@ var AllCategories = []string{
 	CategoryActionNotify,
 	CategoryCommentMention,
 	CategoryExtractionReview,
+	CategoryReportSubscription,
 }
 
 // Severity classifies notification urgency.
@@ -66,7 +68,7 @@ func ValidChannelKind(kind string) bool {
 // ValidCategory reports whether cat is a supported notification category.
 func ValidCategory(cat string) bool {
 	switch cat {
-	case CategoryActionApproval, CategoryScenarioApproval, CategoryAgentApproval, CategoryProposalReview, CategoryActionNotify, CategoryCommentMention, CategoryExtractionReview:
+	case CategoryActionApproval, CategoryScenarioApproval, CategoryAgentApproval, CategoryProposalReview, CategoryActionNotify, CategoryCommentMention, CategoryExtractionReview, CategoryReportSubscription:
 		return true
 	default:
 		return false

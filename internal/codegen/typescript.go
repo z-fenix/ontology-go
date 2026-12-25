@@ -370,7 +370,33 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fmt.Fprintf(&b, "\n  | { link: %s }", strings.Join(linkBranches, " | "))
 		}
 		b.WriteString(";\n")
-		fmt.Fprintf(&b, "export type %s = OntologyObject<%s, %sProperties>;\n\n", tn, quote(name), tn)
+		fmt.Fprintf(&b, "export type %s = OntologyObject<%s, %sProperties>;\n", tn, quote(name), tn)
+		if sm := ot.StateMachine; sm != nil {
+			states := sm.AllStates()
+			if len(states) > 0 {
+				fmt.Fprintf(&b, "export type %sState = %s;\n", tn, union(states))
+			}
+			var termParts []string
+			for _, ts := range sm.TerminalStates {
+				termParts = append(termParts, quote(ts))
+			}
+			var trParts []string
+			for _, tr := range sm.Transitions {
+				fromParts := make([]string, len(tr.From))
+				for i, f := range tr.From {
+					fromParts[i] = quote(f)
+				}
+				actParts := make([]string, len(tr.AllowedActions))
+				for i, a := range tr.AllowedActions {
+					actParts[i] = quote(a)
+				}
+				trParts = append(trParts, fmt.Sprintf("{ from: [%s] as const, to: %s as const, allowedActions: [%s] as const }",
+					strings.Join(fromParts, ", "), quote(tr.To), strings.Join(actParts, ", ")))
+			}
+			fmt.Fprintf(&b, "export const %sStateMachine = {\n  property: %s,\n  initial: %s,\n  terminalStates: [%s] as const,\n  enforceOnSync: %s,\n  transitions: [%s] as const,\n} as const;\n",
+				tn, quote(sm.Property), quote(sm.Initial), strings.Join(termParts, ", "), quote(sm.EffectiveEnforceOnSync()), strings.Join(trParts, ", "))
+		}
+		b.WriteString("\n")
 	}
 
 	ifaces := sortedKeys(ont.InterfaceTypes)

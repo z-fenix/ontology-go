@@ -38,6 +38,7 @@ const (
 	ChangeAgentType    ChangeKind = "change_agent_type"
 	AddIndex           ChangeKind = "add_index"
 	DropIndex          ChangeKind = "drop_index"
+	ChangeStateMachine ChangeKind = "change_state_machine"
 )
 
 // Change is one difference. Breaking changes require a matching migration to publish.
@@ -285,6 +286,9 @@ func diffObjectType(o, no *ObjectType, path string, add func(ChangeKind, string,
 		}
 	}
 	diffIndexes(o.Indexes, no.Indexes, path, add)
+	if fmt.Sprint(o.StateMachine) != fmt.Sprint(no.StateMachine) {
+		add(ChangeStateMachine, path+".stateMachine", false, "state machine configuration changed")
+	}
 }
 
 // diffIndexes compares declared indexes. They only change how fast searches are, and follow after the publish.

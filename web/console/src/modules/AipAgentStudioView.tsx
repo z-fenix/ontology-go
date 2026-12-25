@@ -40,6 +40,7 @@ import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
 import { AgentGuardrailsPanel } from "../components/AgentGuardrailsPanel";
 import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
 import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
+import { AgentTraceDebuggerPanel } from "../components/AgentTraceDebuggerPanel";
 import { AgentWorkflowBuilder } from "../components/AgentWorkflowBuilder";
 import { MarkdownContent } from "../components/MarkdownContent";
 import {
@@ -89,7 +90,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
   const [studioTab, setStudioTab] = useState<
-    "chat" | "workflows" | "logic" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous"
+    "chat" | "workflows" | "logic" | "traces" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous"
   >("chat");
   const [rightTab, setRightTab] = useState<"skills" | "approvals" | "hooks">("skills");
   const [busy, setBusy] = useState(false);
@@ -294,13 +295,14 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
             value={studioTab}
             onChange={(v) =>
               setStudioTab(
-                v as "chat" | "workflows" | "logic" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous",
+                v as "chat" | "workflows" | "logic" | "traces" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous",
               )
             }
             options={[
               { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
               { value: "workflows", label: isEn ? "Workflows" : "工作流编排" },
               { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AI 函数 (${llmCount})` },
+              { value: "traces", label: t("traceDebugger.tabLabel") },
               { value: "evals", label: isEn ? "Evals" : "评测回归" },
               { value: "security", label: t("agentPlatform.tabSecurity") },
               { value: "prompts", label: isEn ? "Prompt A/B" : "提示词对比" },
@@ -317,6 +319,8 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
       {studioTab === "workflows" ? (
         <AgentWorkflowBuilder ontology={ontology} session={session} />
+      ) : studioTab === "traces" ? (
+        <AgentTraceDebuggerPanel ontology={ontology} session={session} />
       ) : studioTab === "security" ? (
         <AgentGuardrailsPanel ontology={ontology} session={session} />
       ) : studioTab === "memory" || studioTab === "prompts" || studioTab === "autonomous" ? (
