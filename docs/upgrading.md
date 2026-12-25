@@ -47,6 +47,14 @@
   - `s3_parquet` 连接器：此前会改用部署的 S3 凭据。
   - 推送接入：返回 `503 PUSH_SECRET_UNAVAILABLE`，此前内容为空时返回 `401 PUSH_SIGNATURE_INVALID`。
 - **流水线里的 `s3_parquet` 连接器只使用组织自己的密钥（无需迁移，多组织部署升级后可能需要处理）**：默认组织以外的组织，`authSecretRef` 只能写成 `vault://<名称>` 并指向自己的密钥，与 REST 连接器的规则一致；不满足时流水线报错，写明缺什么。请把凭据存进各组织自己的密钥。默认组织不变。
+- **流水线读取外部数据源时遵守组织的出站白名单（无需迁移，升级后可能需要处理）**：
+  - 流水线里 `postgres`、`mysql`、`rest`、`s3_parquet` 连接器的主机，以及它们重定向到的主机，现在必须在该组织的出站白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里；主机解析到内网地址时，要有写明这个域名的规则，只有 `*` 或 `PERMISSIVE` 模式不够。否则流水线失败，返回 `403 EGRESS_DENIED` 并写明是哪个主机。
+  - **默认组织同样适用。** 只有运维用环境变量配置的地址直接放行：`ONTO_SOURCE_<连接器>_DSN`、`_URL`、`_ENDPOINT` 和 `ONTO_S3_ENDPOINT`。本体里的 `dsnRef`、`baseUrl`，以及 S3 凭据里的 `endpoint`，请在升级前加进白名单；没有写地址、直接读取 AWS S3 的连接器，请加入 `s3.<区域>.amazonaws.com`，不使用路径风格时再加 `*.s3.<区域>.amazonaws.com`。
+  - **`oms`、`automate-service` 和 `pipeline-runner` 要一起升级**，先升级前两个。旧版 `pipeline-runner` 不做检查；新版遇到旧版 `oms` 时，使用连接器的流水线会失败，全部升级后重新运行即可。
+  - `pipeline-runner` 每次连接前向 `oms` 询问，因此 `oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 必须是 `pipeline-runner` 能访问的地址，三个服务的 `ONTO_PIPELINE_RUNNER_TOKEN` 必须相同且不能为空。Helm Chart 和开发环境已自动填写地址；使用 Helm 时请确认 Secret 里有这个令牌。
+  - 需要检查的数据库地址只支持常用参数。`hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity` 不再可用，返回 `400 CONNECTOR_ADDRESS_INVALID`；运维配置的地址不受影响。
+  - 默认组织以外的组织，`s3_parquet` 连接器必须写明 `bucket`，不再使用部署的 `ONTO_S3_BUCKET`。
+- **流水线的错误不再包含数据库地址（无需迁移，请检查历史记录）**：此前连接 PostgreSQL 或 MySQL 失败时，运行记录和 `pipeline-runner` 日志里的错误可能带有完整的连接地址，包括密码。可用此语句查找，并轮换其中的密码：`SELECT org_id, id, started_at FROM pipeline.run WHERE error_message LIKE '%Unable to connect to Postgres at%' OR error_message LIKE '%Failed to connect to MySQL database with parameters%';`
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **自动化模拟触发按调用者的权限返回明细（无需迁移，自行部署时需要配置）**：
   - 此前本体管理员模拟触发时，能看到自己无权查看的对象编号，以及动作参数里没有脱敏的受限字段。现在明细只列调用者能查看的对象，受限字段的参数为 null 并列在 `redactedParams`；检查和符合的数量仍按全部对象计算，`hiddenCount` 是无权查看的数量，`unlistedCount` 是因为最多列 25 条而没有列出的数量。

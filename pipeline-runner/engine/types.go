@@ -205,7 +205,10 @@ type PipelineDefinition struct {
 }
 
 type ConnectorSecret struct {
-	Name        string            `json:"name"`
+	Name string `json:"name"`
+	// DeploymentAddress says that the operator configured the address. The egress policy decides about any other.
+	DeploymentAddress bool `json:"deploymentAddress,omitempty"`
+
 	Kind        string            `json:"kind"`
 	DSN         string            `json:"dsn,omitempty"`
 	BaseURL     string            `json:"baseUrl,omitempty"`

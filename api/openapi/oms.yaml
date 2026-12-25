@@ -2385,6 +2385,60 @@ paths:
           description: Materialization counts and Expectations quality report.
         '401':
           description: Invalid pipeline-runner service token.
+  /internal/pipelines/egress/check:
+    post:
+      operationId: checkPipelineEgress
+      summary: Internal callback in which pipeline-runner asks whether an organization may connect to the address of a connector
+      description: >-
+        pipeline-runner asks before every connection to an address that the operator did not configure, redirects
+        included, first about the host name and then about the IP address it resolved to. Only the token of
+        pipeline-runner (ONTO_PIPELINE_RUNNER_TOKEN) is accepted.
+      tags:
+      - pipelines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - orgId
+              - protocol
+              - host
+              properties:
+                orgId:
+                  type: string
+                protocol:
+                  type: string
+                  enum:
+                  - http
+                  - https
+                  - tcp
+                host:
+                  type: string
+                  description: Host name with an optional port, as configured or redirected to.
+                address:
+                  type: string
+                  description: IP address the host name resolved to. Absent before that, and if a proxy resolves the name.
+      responses:
+        '200':
+          description: The decision by the current egress policy of the organization.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - allowed
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                    description: Why the connection is refused.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Invalid pipeline-runner service token.
   /api/v1/ontologies/{ont}/datasets:
     parameters:
     - name: ont

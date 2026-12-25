@@ -34,7 +34,11 @@ func (e *RunnerAPIError) Error() string {
 // RunnerConnectorSecret carries least-privilege, per-job decrypted credentials for one referenced connector.
 // Registered as a DuckDB TEMPORARY SECRET in memory only and destroyed when the job finishes.
 type RunnerConnectorSecret struct {
-	Name        string            `json:"name"`
+	Name string `json:"name"`
+	// DeploymentAddress says that the operator configured the address, which may lead anywhere. About every other
+	// address pipeline-runner asks OMS before it connects, see RunnerEgressCheck.
+	DeploymentAddress bool `json:"deploymentAddress,omitempty"`
+
 	Kind        string            `json:"kind"` // postgres | mysql | s3_parquet | rest
 	DSN         string            `json:"dsn,omitempty"`
 	BaseURL     string            `json:"baseUrl,omitempty"`
@@ -110,6 +114,22 @@ type RunnerMaterializeRequest struct {
 	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
 	TriggeredBy      string             `json:"triggeredBy,omitempty"`
 	FinalBatch       bool               `json:"finalBatch"`
+}
+
+// RunnerEgressCheck is POSTed by pipeline-runner to OMS /internal/pipelines/egress/check before it connects to the
+// address of a connector: does the egress policy of the organization allow it? OMS answers for the policy as it is now.
+type RunnerEgressCheck struct {
+	OrgID    string `json:"orgId"`
+	Protocol string `json:"protocol"` // http | https | tcp
+	Host     string `json:"host"`     // name[:port] as configured or redirected to
+	// Address is the IP address that Host resolved to. It is empty before that, and if a proxy resolves the name.
+	Address string `json:"address,omitempty"`
+}
+
+// RunnerEgressDecision answers a RunnerEgressCheck.
+type RunnerEgressDecision struct {
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // RunnerMaterializeResult summarizes rows materialized and quarantined by OMS/objstore.
