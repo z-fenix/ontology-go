@@ -54,6 +54,18 @@ func (s *Service) schemaSensitivityAndMarkings(r *http.Request, objectTypeName s
 	return objectTypeSensitivity(ot), append([]string(nil), ot.Markings...)
 }
 
+func (s *Service) isVirtualTableObjectType(r *http.Request, objectTypeName string) bool {
+	if s == nil || s.Ontologies == nil || objectTypeName == "" {
+		return false
+	}
+	ont, err := s.ontology(r.Context(), nil)
+	if err != nil || ont == nil {
+		return false
+	}
+	ot := ont.ObjectTypes[objectTypeName]
+	return ot != nil && ot.IsVirtualTable()
+}
+
 func objectTypeSensitivity(ot *spec.ObjectType) string {
 	if ot == nil {
 		return ""
@@ -187,7 +199,11 @@ func (h *Handler) recordReadAudit(w http.ResponseWriter, r *http.Request, c Call
 		evt.Ontology = chi.URLParam(r, "ont")
 	}
 	if evt.Channel == "" {
-		evt.Channel = audit.ChannelFromRequest(r)
+		if evt.ObjectType != "" && h.Service.isVirtualTableObjectType(r, evt.ObjectType) {
+			evt.Channel = "virtual_table"
+		} else {
+			evt.Channel = audit.ChannelFromRequest(r)
+		}
 	}
 	if evt.Actor == "" {
 		evt.Actor = c.ID
@@ -225,10 +241,14 @@ func (h *Handler) recordDeniedRead(r *http.Request, c Caller, operation, objType
 	if h == nil || h.Service == nil || h.Service.ReadAudit == nil || !isForbiddenErr(err) {
 		return
 	}
+	channel := audit.ChannelFromRequest(r)
+	if objType != "" && h.Service.isVirtualTableObjectType(r, objType) {
+		channel = "virtual_table"
+	}
 	evt := audit.ReadAuditEvent{
 		OrgID:      c.OrgID,
 		Ontology:   chi.URLParam(r, "ont"),
-		Channel:    audit.ChannelFromRequest(r),
+		Channel:    channel,
 		Operation:  operation,
 		Actor:      c.ID,
 		ActorRoles: append([]string(nil), c.Roles...),

@@ -127,6 +127,8 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 		s["format"] = "date-time"
 	case spec.TGeoPoint:
 		return ref("GeoPoint")
+	case spec.TMediaReference:
+		return ref("MediaReference")
 	case spec.TGeoShape:
 		s["type"] = "object"
 		s["properties"] = map[string]any{
@@ -226,6 +228,17 @@ func sharedSchemas() m {
 		"GeoPoint": m{"type": "object", "required": []string{"lat", "lon"}, "additionalProperties": false, "properties": m{
 			"lat": m{"type": "number", "format": "double", "minimum": -90, "maximum": 90},
 			"lon": m{"type": "number", "format": "double", "minimum": -180, "maximum": 180}}},
+		"MediaReference": m{"type": "object", "required": []string{"mediaSet", "documentId"}, "properties": m{
+			"mediaSet":   m{"type": "string"},
+			"documentId": m{"type": "string"},
+			"versionNum": m{"type": "integer"},
+			"page":       m{"type": "integer"},
+			"mimeType":   m{"type": "string"},
+			"filename":   m{"type": "string"},
+			"sha256":     m{"type": "string"},
+			"locator":    m{"type": "string"},
+			"bbox":       m{"type": "object", "additionalProperties": true},
+			"_erased":    m{"type": "boolean"}}},
 		"Visibility": m{"type": "string", "enum": []string{"none", "pushdown", "per_object", "scatter"}},
 		"Where": m{"type": "object", "description": "Untyped object-set filter (used inside link conditions).", "minProperties": 1, "maxProperties": 1,
 			"additionalProperties": true},

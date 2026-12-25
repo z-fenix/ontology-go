@@ -420,6 +420,23 @@ func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string
 		s["description"] = "Decimal number as a string, e.g. \"12.50\""
 	case spec.TAttachment:
 		s["description"] = "Attachment ID"
+	case spec.TMediaReference:
+		return map[string]any{
+			"type":        "object",
+			"description": "Governed Media Set document reference envelope (mediaSet + documentId).",
+			"required":    []string{"mediaSet", "documentId"},
+			"properties": map[string]any{
+				"mediaSet":   map[string]any{"type": "string"},
+				"documentId": map[string]any{"type": "string"},
+				"versionNum": map[string]any{"type": "integer"},
+				"page":       map[string]any{"type": "integer"},
+				"mimeType":   map[string]any{"type": "string"},
+				"filename":   map[string]any{"type": "string"},
+				"sha256":     map[string]any{"type": "string"},
+				"locator":    map[string]any{"type": "string"},
+				"bbox":       map[string]any{"type": "object", "additionalProperties": true},
+			},
+		}
 	}
 	if valueType != "" {
 		if vt := ont.ValueTypes[valueType]; vt != nil && c.IsZero() {

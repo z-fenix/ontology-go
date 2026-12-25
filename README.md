@@ -137,7 +137,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FT005 | 警告 | 暴露给 Agent 的函数缺少说明：functionType 的 ai.exposeToAgents=true 时应填写 description。 |
 | FT006 | 错误 | AIP Logic (llm) 函数配置非法：kind=llm 的 functionType 必须提供 llm.prompt.template，且不能与 function/expression 同时存在。 |
 | FT007 | 错误 | AIP Logic 严禁声明写操作工具：AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。 |
-| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql 或 rest 连接器。 |
+| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql、mssql、clickhouse、rest 连接器或托管 iceberg 数据集。 |
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |
 | VW002 | 错误 | ObjectView 引用了未知本体资产：objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。 |
@@ -165,6 +165,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
 | OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
+| OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
+| OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
@@ -368,7 +370,7 @@ Webhook 执行器（`internal/webhook`）：
 - **多组织（实验性）**：`ONTO_SOURCE_<连接器>_DSN` 和 `_URL` 只给默认组织用。其他组织的虚拟表、时序（含时序触发器和自动化试运行）与回写，和索引器一样只用自己的地址：
   - 连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥，并把主机加进自己的出站白名单。REST 和 HTTP 时序连接器的密钥值为 `http(s)://<主机>[/<路径>]`。
   - REST 和 HTTP 时序连接器没有写 `dsnRef` 时使用本体里的 `baseUrl`，主机同样要在该组织的白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。共享本体可以两者都写：默认组织用 `baseUrl`，其他组织用自己的密钥。
-  - 这两类连接器的 `authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
+  - 这两类连接器和流水线里的 `s3_parquet` 连接器，`authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
   - 缺少配置时，查询返回 503 并说明缺什么；回写目标暂停，原因显示在控制台。
 - 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
 - 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）、hmac_sha256。`secretRef` 支持 `env://NAME` 和 `vault://<名称>`，见“Vault 密钥”。
@@ -828,7 +830,8 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ### Vault 密钥
 `secretRef` 写成 `vault://<路径>[#<字段>]` 时，先查平台内置的密钥（用 `ontoctl secret` 或控制台写入），没有时再从外部 Vault KV v2 读取：
-- `vault://mro/client#token` 取字段 `token`。
+- `vault://mro/client#token` 取字段 `token`。没有这个字段，或它的值是 JSON `null` 时报错。
+- 填写了密钥引用、但内容为空或只有空白时，动作 Webhook、连接器、通知渠道、推送接入和审计外送都会报错，不会改成不签名或不鉴权。
 - `vault://mro/client` 在只有一个 `value` 字段时取该值，否则返回整个密钥的 JSON（OAuth2 客户端凭证认证正好需要这种格式）。
 
 | 环境变量 | 说明 |

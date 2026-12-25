@@ -121,6 +121,8 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 		return "GeoPoint"
 	case spec.TGeoShape:
 		return "GeoShape"
+	case spec.TMediaReference:
+		return "MediaReference"
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return "Record<string, unknown>"

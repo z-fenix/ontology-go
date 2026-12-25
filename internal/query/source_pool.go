@@ -23,9 +23,11 @@ import (
 type sourcePool struct {
 	dsn string
 	// policy is the egress policy the connections were opened under, nil for an address of the operator.
-	policy *secrets.EgressPolicy
-	pg     *pgxpool.Pool
-	mysql  *sql.DB
+	policy     *secrets.EgressPolicy
+	pg         *pgxpool.Pool
+	mysql      *sql.DB
+	mssql      *sql.DB
+	clickhouse *sql.DB
 }
 
 // close returns at once; queries still running keep their connections until they finish.
@@ -35,6 +37,12 @@ func (p *sourcePool) close() {
 	}
 	if p.mysql != nil {
 		go func() { _ = p.mysql.Close() }()
+	}
+	if p.mssql != nil {
+		go func() { _ = p.mssql.Close() }()
+	}
+	if p.clickhouse != nil {
+		go func() { _ = p.clickhouse.Close() }()
 	}
 }
 
@@ -79,9 +87,18 @@ func (v *VirtualTableExecutor) source(ctx context.Context, name string, conn spe
 	if p := v.cachedSource(key, want); p != nil {
 		return p, nil
 	}
-	if kind == "mysql" {
+	switch kind {
+	case "mysql":
 		want.mysql, err = indexer.OpenMySQL(ctx, want.dsn, dial)
-	} else {
+	case "mssql":
+		want.mssql, err = indexer.OpenMSSQL(ctx, want.dsn, dial)
+	case "clickhouse":
+		var ch *indexer.ClickHouseSource
+		ch, err = indexer.OpenClickHouse(ctx, want.dsn, conn, dial)
+		if ch != nil {
+			want.clickhouse = ch.DB
+		}
+	default:
 		want.pg, err = indexer.OpenPostgres(ctx, want.dsn, dial)
 	}
 	if err != nil {

@@ -41,6 +41,7 @@ import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { MissingMarkingCallout } from "../components/MissingMarkingJitModal";
 import { NL2QueryBar } from "../components/NL2QueryBar";
@@ -505,7 +506,7 @@ export function ObjectExplorerView({
       if (textFieldSet.has(k) || /^(summary|description|notes|body|content|details|comment)$/i.test(k)) continue;
       if (p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED" || (p.markings && p.markings.length > 0)) continue;
       const base = p.type?.base;
-      if (base === "vector" || base === "geopoint" || base === "attachment" || base === "timeseries" || base === "struct") continue;
+      if (base === "vector" || base === "geopoint" || base === "attachment" || base === "mediaReference" || base === "timeseries" || base === "struct") continue;
       const hasEnum = Boolean(p.constraints?.enum?.length) || Boolean(p.valueType && ontology.valueTypes?.[p.valueType]?.constraints?.enum?.length);
       if (hasEnum || /^(status|severity|priority|category|type|stage|state|tier|region|fleet|department|tailNumber|aircraftType)$/i.test(k)) {
         prioritized.push(k);
@@ -2186,6 +2187,14 @@ export function ObjectExplorerView({
                                   <Badge tone={statusBadgeTone(enumRes.raw)} title={enumRes.raw}>
                                     {enumRes.label}
                                   </Badge>
+                                ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
+                                  <MediaReferenceBadge
+                                    session={session}
+                                    objectType={selectedObj.type}
+                                    pk={selectedObj.pk}
+                                    property={k}
+                                    value={val}
+                                  />
                                 ) : prop?.type?.base === "timeseries" && val && typeof val === "object" ? (
                                   <Badge tone="blue" mono>
                                     {String((val as Record<string, unknown>).seriesId ?? k)}

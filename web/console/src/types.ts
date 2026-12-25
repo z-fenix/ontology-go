@@ -15,6 +15,7 @@ export type BaseType =
   | "geoshape"
   | "vector"
   | "attachment"
+  | "mediaReference"
   | "timeseries"
   | "array"
   | "struct";
@@ -153,6 +154,59 @@ export interface PropertyRenderHints {
   conditionalFormatting?: ConditionalFormatRule[];
 }
 
+export interface MediaConstraint {
+  allowedMediaSets?: string[];
+  acceptMimeTypes?: string[];
+}
+
+export interface MediaReferenceValue {
+  mediaSet?: string;
+  documentId?: string;
+  versionNum?: number;
+  page?: number;
+  mimeType?: string;
+  filename?: string;
+  sha256?: string;
+  locator?: string;
+  bbox?: Record<string, unknown>;
+  _erased?: boolean;
+}
+
+export interface MediaReferenceMetaResponse {
+  objectType: string;
+  pk: string;
+  property: string;
+  reference: MediaReferenceValue;
+  mediaSet: {
+    id: string;
+    apiName: string;
+    displayName?: string;
+    markings?: string[];
+  };
+  document: {
+    id: string;
+    filename: string;
+    contentType?: string;
+    versionNum?: number;
+    pageCount?: number;
+    chunkCount?: number;
+    sha256?: string;
+    byteSize?: number;
+    markings?: string[];
+  };
+  chunks: Array<{
+    id: string;
+    chunkIndex: number;
+    content: string;
+    pageNumber?: number;
+    sheetName?: string;
+    rowRange?: string;
+    sourceLocator?: string;
+    bboxes?: Array<{ page?: number; x?: number; y?: number; w?: number; h?: number; text?: string }>;
+  }>;
+  contentUrl: string;
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -165,6 +219,7 @@ export interface Property {
   valueType?: string;
   sharedProperty?: string;
   constraints?: Constraints;
+  mediaConstraint?: MediaConstraint;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
@@ -191,8 +246,10 @@ export interface Property {
 
 export interface Datasource {
   id?: string;
-  connector: string;
-  table: string;
+  connector?: string;
+  table?: string;
+  dataset?: string;
+  datasetBranch?: string;
   primaryKeyColumn?: string;
   lifecycle?: "PRIMARY" | "ENRICHMENT" | string;
   priority?: number;

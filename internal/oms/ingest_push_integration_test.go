@@ -88,6 +88,13 @@ func TestIntegrationWebhookPushIngestHMACIdempotencyAndEditedProps(t *testing.T)
 		t.Fatalf("expected 401 PUSH_SIGNATURE_INVALID, got %d %s", recBad.Code, recBad.Body.String())
 	}
 
+	// A blank secret protects nothing, so a request signed with it is refused too.
+	t.Setenv("TEST_PUSH_HMAC_SECRET", " \n")
+	if rec := sendPush("batch-blank", now, " \n", body1); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "PUSH_SECRET_UNAVAILABLE") {
+		t.Fatalf("blank secret: expected 503 PUSH_SECRET_UNAVAILABLE, got %d %s", rec.Code, rec.Body.String())
+	}
+	t.Setenv("TEST_PUSH_HMAC_SECRET", "super-secret-webhook-key-2026")
+
 	// 2. Valid HMAC -> 200 OK, inserts 2 rows + emits edits.outbox.
 	rec1 := sendPush("batch-001", now, "super-secret-webhook-key-2026", body1)
 	if rec1.Code != http.StatusOK {

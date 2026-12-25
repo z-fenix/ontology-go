@@ -209,7 +209,7 @@ var reservedTypes = map[string]bool{
 	"ID": true, "JSON": true, "Long": true, "AggregateResult": true, "AggregateGroup": true, "MetricInput": true,
 	"MetricOp": true, "SortDirection": true, "ActionResult": true, "Validation": true, "Criterion": true, "OntologyInfo": true,
 	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
-	"GeoPoint": true, "GeoPointInput": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
+	"GeoPoint": true, "GeoPointInput": true, "MediaReference": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
 	"ContextCitation": true, "ContextResult": true,
 	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true,
 	"SavedObjectSet":            true,
@@ -340,6 +340,18 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"lat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lat")},
 		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
 	}})
+	mediaReferenceObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReference", Description: "Governed Media Set document reference envelope.", Fields: gql.Fields{
+		"mediaSet":   &gql.Field{Type: gql.String, Resolve: srcField("mediaSet")},
+		"documentId": &gql.Field{Type: gql.String, Resolve: srcField("documentId")},
+		"versionNum": &gql.Field{Type: gql.Int, Resolve: srcField("versionNum")},
+		"page":       &gql.Field{Type: gql.Int, Resolve: srcField("page")},
+		"mimeType":   &gql.Field{Type: gql.String, Resolve: srcField("mimeType")},
+		"filename":   &gql.Field{Type: gql.String, Resolve: srcField("filename")},
+		"sha256":     &gql.Field{Type: gql.String, Resolve: srcField("sha256")},
+		"locator":    &gql.Field{Type: gql.String, Resolve: srcField("locator")},
+		"bbox":       &gql.Field{Type: jsonScalar, Resolve: srcField("bbox")},
+		"erased":     &gql.Field{Type: gql.Boolean, Resolve: srcField("_erased")},
+	}})
 	geoPointInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GeoPointInput", Description: "WGS84 geographic coordinate.", Fields: gql.InputObjectConfigFieldMap{
 		"lat": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
 		"lon": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
@@ -394,7 +406,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if p.Sensitivity == spec.SensConfidential || p.Sensitivity == spec.SensRestricted {
 					desc = string(p.Sensitivity) + ": null when your clearance is lower."
 				}
-				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names, geoPointObj), Description: desc, Resolve: propField(pn)}
+				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names, geoPointObj, mediaReferenceObj), Description: desc, Resolve: propField(pn)}
 			}
 			for _, nav := range ont.NavigationNames(name) {
 				n, ok := ont.Navigate(name, nav)
@@ -765,7 +777,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			if _, clash := baseFields[fname]; clash {
 				fname = "prop_" + fname
 			}
-			baseFields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj), Resolve: propField(pn)}
+			baseFields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj, mediaReferenceObj), Resolve: propField(pn)}
 			if ev := enumValueName(pn); ev != "" {
 				fieldValues[ev] = &gql.EnumValueConfig{Value: pn}
 			}
@@ -1338,7 +1350,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			}
 			args[aname] = &gql.ArgumentConfig{Type: inType, DefaultValue: fp.Default}
 		}
-		outType, err := fnOutputType(ont, prefix+"Output", ft.Output, names, geoPointObj, ifaceRefObj)
+		outType, err := fnOutputType(ont, prefix+"Output", ft.Output, names, geoPointObj, mediaReferenceObj, ifaceRefObj)
 		if err != nil {
 			return nil, err
 		}
@@ -1580,16 +1592,18 @@ func scalarFor(b spec.BaseType) gql.Input {
 
 // propType maps a property to an output type; string enums become GraphQL enums, geopoints become GeoPoint,
 // and typed structs (with declared fields) become strongly-typed GraphQL Objects.
-func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer, geoPointObj *gql.Object) gql.Output {
-	return typeRefOutput(ont, tn+upperFirst(gqlName(pn)), p.Type, p.ValueType, p.Constraints, p.Fields, p.FieldOrder, names, geoPointObj)
+func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer, geoPointObj, mediaReferenceObj *gql.Object) gql.Output {
+	return typeRefOutput(ont, tn+upperFirst(gqlName(pn)), p.Type, p.ValueType, p.Constraints, p.Fields, p.FieldOrder, names, geoPointObj, mediaReferenceObj)
 }
 
 func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRef, valueType string, c spec.Constraints,
-	fields map[string]*spec.StructField, fieldOrder []string, names *namer, geoPointObj *gql.Object) gql.Output {
+	fields map[string]*spec.StructField, fieldOrder []string, names *namer, geoPointObj, mediaReferenceObj *gql.Object) gql.Output {
 
 	switch tr.Base {
 	case spec.TGeoPoint:
 		return geoPointObj
+	case spec.TMediaReference:
+		return mediaReferenceObj
 	case spec.TGeoShape:
 		return jsonScalar
 	case spec.TStruct:
@@ -1613,7 +1627,7 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 			if _, clash := gfields[gname]; clash {
 				gname = "field_" + gname
 			}
-			ft := typeRefOutput(ont, typePrefix+upperFirst(gname), sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder, names, geoPointObj)
+			ft := typeRefOutput(ont, typePrefix+upperFirst(gname), sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder, names, geoPointObj, mediaReferenceObj)
 			if sf.Required {
 				ft = gql.NewNonNull(ft)
 			}
@@ -1643,7 +1657,7 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 		return gql.String
 	case spec.TArray:
 		if tr.Elem != nil {
-			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj)
+			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj, mediaReferenceObj)
 			return gql.NewList(elem)
 		}
 		return jsonScalar
@@ -1736,7 +1750,7 @@ func typeRefInput(typePrefix string, tr spec.TypeRef, fields map[string]*spec.St
 }
 
 func fnOutputType(ont *spec.CompiledOntology, typePrefix string, out spec.FunctionOutput,
-	names *namer, geoPointObj, ifaceRefObj *gql.Object) (gql.Output, error) {
+	names *namer, geoPointObj, mediaReferenceObj, ifaceRefObj *gql.Object) (gql.Output, error) {
 
 	switch out.Type.Kind {
 	case spec.FKindObjectRef:
@@ -1750,7 +1764,7 @@ func fnOutputType(ont *spec.CompiledOntology, typePrefix string, out spec.Functi
 		}
 		return gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID))), nil
 	default:
-		t := typeRefOutput(ont, typePrefix, out.Type.Value, "", spec.Constraints{}, out.Fields, out.FieldOrder, names, geoPointObj)
+		t := typeRefOutput(ont, typePrefix, out.Type.Value, "", spec.Constraints{}, out.Fields, out.FieldOrder, names, geoPointObj, mediaReferenceObj)
 		return gql.NewNonNull(t), nil
 	}
 }

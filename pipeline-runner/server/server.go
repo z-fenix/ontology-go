@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/datasets/drop", s.auth(s.handleDatasetDrop))
 	mux.HandleFunc("POST /v1/datasets/inspect", s.auth(s.handleDatasetInspect))
 	mux.HandleFunc("POST /v1/datasets/preview", s.auth(s.handleDatasetPreview))
+	mux.HandleFunc("POST /v1/datasets/query", s.auth(s.handleDatasetQuery))
 	mux.HandleFunc("POST /v1/datasets/write", s.auth(s.handleDatasetWrite))
 	mux.HandleFunc("POST /v1/datasets/branches/create", s.auth(s.handleBranchCreate))
 	mux.HandleFunc("POST /v1/datasets/branches/merge", s.auth(s.handleBranchMerge))
@@ -527,6 +528,23 @@ func (s *Server) handleDatasetPreview(w http.ResponseWriter, r *http.Request) {
 		req.Limit = 50
 	}
 	res, err := s.Catalog.ScanDataset(r.Context(), req.Namespace, req.Dataset, req.Branch, int64(req.SnapshotID), req.Limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDatasetQuery(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCatalog(w) {
+		return
+	}
+	var req engine.DatasetQueryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, engine.NewAPIError(http.StatusBadRequest, "INVALID_JSON", "%v", err))
+		return
+	}
+	res, err := s.Engine.QueryDataset(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
 		return

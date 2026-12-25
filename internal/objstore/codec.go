@@ -20,7 +20,7 @@ var ErrInvalidValue = errors.New("invalid property value")
 
 func isJSONType(t spec.TypeRef) bool {
 	switch t.Base {
-	case spec.TArray, spec.TStruct, spec.TTimeSeries:
+	case spec.TArray, spec.TStruct, spec.TTimeSeries, spec.TMediaReference:
 		return true
 	}
 	return false
@@ -241,7 +241,36 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
 		}
 		return string(b), nil
+	case spec.TMediaReference:
+		m, err := ValidateMediaReferenceValue(v, p.MediaConstraint)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		return string(b), nil
 	case spec.TArray:
+		if p.Type.Elem != nil && p.Type.Elem.Base == spec.TMediaReference {
+			items, ok := v.([]any)
+			if !ok {
+				return nil, invalid(p, v, "array of mediaReference objects")
+			}
+			out := make([]map[string]any, 0, len(items))
+			for idx, item := range items {
+				m, err := ValidateMediaReferenceValue(item, p.MediaConstraint)
+				if err != nil {
+					return nil, fmt.Errorf("%w: property %q[%d]: %v", ErrInvalidValue, p.APIName, idx, err)
+				}
+				out = append(out, m)
+			}
+			b, err := json.Marshal(out)
+			if err != nil {
+				return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+			}
+			return string(b), nil
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)

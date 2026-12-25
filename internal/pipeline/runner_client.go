@@ -363,3 +363,36 @@ func (c *RunnerClient) WriteDatasetRows(ctx context.Context, req RunnerDatasetWr
 	}
 	return &out, nil
 }
+
+// RunnerDatasetQueryRequest asks pipeline-runner to execute a read-only zero-network DuckDB query
+// over a managed Apache Iceberg dataset snapshot.
+type RunnerDatasetQueryRequest struct {
+	OrgID          string     `json:"orgId,omitempty"`
+	Ontology       string     `json:"ontology,omitempty"`
+	Namespace      string     `json:"namespace"`
+	Dataset        string     `json:"dataset"`
+	Branch         string     `json:"branch,omitempty"`
+	FallbackToMain bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID     SnapshotID `json:"snapshotId,omitempty"`
+	SQL            string     `json:"sql"`
+	Args           []any      `json:"args,omitempty"`
+}
+
+// RunnerDatasetQueryResult returns ordered columns and positional row values from a DuckDB Iceberg query.
+type RunnerDatasetQueryResult struct {
+	Dataset    string     `json:"dataset"`
+	Branch     string     `json:"branch"`
+	SnapshotID SnapshotID `json:"snapshotId"`
+	Columns    []string   `json:"columns"`
+	Rows       [][]any    `json:"rows"`
+	DurationMs int64      `json:"durationMs"`
+}
+
+// QueryDataset executes a read-only parameterized DuckDB SQL query against a hosted Iceberg dataset snapshot.
+func (c *RunnerClient) QueryDataset(ctx context.Context, req RunnerDatasetQueryRequest) (*RunnerDatasetQueryResult, error) {
+	var out RunnerDatasetQueryResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/query", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

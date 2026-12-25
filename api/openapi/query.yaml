@@ -1609,6 +1609,94 @@ paths:
             buckets), points are the most recent ones and truncated is true.
         '403':
           description: Caller lacks clearance or Markings to access the timeseries property.
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: prop
+      in: path
+      required: true
+      description: mediaReference property apiName.
+      schema:
+        type: string
+    get:
+      operationId: getObjectMediaReference
+      summary: Stream or inspect a mediaReference property with dual-gate authorization
+      description: >-
+        Enforces fail-closed intersection of host object visibility (OpenFGA, Restricted View,
+        host Markings, and non-redacted property clearance) AND target MediaSet/Document Compass
+        space role and CBAC Markings. Writes a mandatory fail-closed audit.read_log entry with
+        channel=media_reference before returning metadata (?meta=true) or streaming raw content
+        with RFC 7233 HTTP Range support.
+      tags:
+      - objects
+      parameters:
+      - name: meta
+        in: query
+        description: Set to true to return JSON metadata, canonical envelope, and indexed chunks instead of raw media bytes.
+        schema:
+          type: boolean
+      - name: format
+        in: query
+        description: Optional format override (set to metadata for JSON metadata).
+        schema:
+          type: string
+          enum:
+          - metadata
+      - name: ontologyVersion
+        in: query
+        description: Optional ontology version override.
+        schema:
+          type: integer
+          format: int64
+      - name: Range
+        in: header
+        description: Optional RFC 7233 byte range header for streaming audio, video, or PDF previews.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Media metadata JSON (when meta=true) or full inline media stream.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Partial media byte range response.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          description: Referenced media document was tombstoned by compliance erasure.
+        '503':
+          description: Mandatory fail-closed read audit ledger unavailable.
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/links/{link}:
     parameters:
     - name: ont

@@ -171,7 +171,7 @@ func IsSensitiveRead(operation, sensitivity string, markings []string) bool {
 		return true
 	}
 	switch strings.ToUpper(strings.TrimSpace(operation)) {
-	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "HISTORY", "PURGE_ANCHOR":
+	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "MEDIA_REFERENCE_READ", "HISTORY", "PURGE_ANCHOR":
 		return true
 	}
 	return false
@@ -180,6 +180,10 @@ func IsSensitiveRead(operation, sensitivity string, markings []string) bool {
 // ShouldFailClosed returns true when a failure to persist the read audit record must abort the read.
 func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 	if strings.EqualFold(mode, ModeAllSync) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
+	case "media_reference", "virtual_table":
 		return true
 	}
 	return IsSensitiveRead(evt.Operation, evt.Sensitivity, evt.Markings)

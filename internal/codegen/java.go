@@ -60,7 +60,7 @@ func javaClassName(apiName string) string {
 		"TimeSeriesFormulaRef", "TimeSeriesFormulaStep", "TimeSeriesFormulaPoint", "TimeSeriesFormulaSeries", "TimeSeriesFormulaResult", "TimeSeriesApi",
 		"WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalApi",
-		"GeoPoint", "GeoShape", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
+		"GeoPoint", "GeoShape", "MediaReference", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
 		"ScenarioCompareColumn", "ScenarioObjectCell", "ScenarioObjectDiffRow", "CompareScenariosResult", "ScenarioApi",
 		"Attachment", "AttachmentDownload", "AttachmentApi",
 		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsApi", "MediaApi",
@@ -133,6 +133,8 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 		return "GeoPoint", "GeoPoint.fromJson"
 	case spec.TGeoShape:
 		return "GeoShape", "GeoShape.fromJson"
+	case spec.TMediaReference:
+		return "MediaReference", "MediaReference.fromJson"
 	case spec.TArray:
 		if t.Elem != nil {
 			switch t.Elem.Base {
@@ -144,6 +146,8 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 				return "List<Double>", "Json.dblList"
 			case spec.TGeoPoint:
 				return "List<GeoPoint>", "Json.geoList"
+			case spec.TMediaReference:
+				return "List<MediaReference>", "Json.mediaRefList"
 			}
 		}
 		return "List<Object>", "Json.anyList"

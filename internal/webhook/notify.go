@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -140,6 +141,9 @@ func (n *WebhookNotifier) sign(ctx context.Context, r *http.Request, body []byte
 	secret, err := n.Secrets.Secret(ctx, n.SecretRef)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("secret %s is empty", n.SecretRef)
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))

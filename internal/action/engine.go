@@ -57,6 +57,8 @@ type Engine struct {
 	Visible *authz.VisibleSets
 	// Attachments, when set, validates and transitions STAGING S3 attachments to BOUND on commit.
 	Attachments *attachment.Manager
+	// MediaRefs, when set, validates `mediaReference` property writes against Media Sets, constraints, and permissions.
+	MediaRefs MediaReferenceValidator
 	// Scenarios, when set, enables Copy-on-Write Scenario sandboxes (X-Onto-Scenario & /scenarios).
 	Scenarios objstore.ScenarioStore
 	// ApproverGroups may inspect, commit, or discard PENDING_APPROVAL scenarios created by other principals.
@@ -135,6 +137,7 @@ func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 		RuntimeSelector: e.RuntimeSelector,
 		Visible:         e.Visible,
 		Attachments:     e.Attachments,
+		MediaRefs:       e.MediaRefs,
 		Scenarios:       e.Scenarios,
 		ApproverGroups:  e.ApproverGroups,
 		Webhooks:        e.Webhooks,
@@ -452,6 +455,16 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err != nil {
 		return nil, err
 	}
+	if !hasWriteback(at) {
+		for _, ed := range edits {
+			if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify || ed.Op == objstore.OpCreateOrModify || ed.Op == objstore.OpDelete {
+				if ot := ont.ObjectTypes[ed.Ref.Type]; ot != nil && ot.IsVirtualTable() {
+					return nil, apperr.Conflict("VIRTUAL_OBJECT_READ_ONLY",
+						"virtual object type %q is read-only unless the action declares an external WRITEBACK effect", ot.APIName)
+				}
+			}
+		}
+	}
 	if err := e.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 		return nil, err
 	}
@@ -469,6 +482,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	}
 	if e.Attachments != nil {
 		if err := e.Attachments.ValidateEdits(ctx, ont, req.Actor.ID, edits); err != nil {
+			return nil, err
+		}
+	}
+	if e.MediaRefs != nil {
+		if err := e.MediaRefs.ValidateMediaReferenceEdits(ctx, ont, req.Actor, edits); err != nil {
 			return nil, err
 		}
 	}

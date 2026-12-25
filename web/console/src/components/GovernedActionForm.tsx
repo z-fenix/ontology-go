@@ -48,6 +48,17 @@ function coerceParamValue(raw: string, base: string | undefined): unknown {
     return Number.isNaN(n) ? raw : n;
   }
   if (base === "boolean") return raw === "true";
+  if (base === "mediaReference") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  }
   return raw;
 }
 
@@ -843,7 +854,16 @@ export function GovernedActionForm({
           )}
         </div>
 
-        {enumVals && enumVals.length > 0 ? (
+        {p.type.base === "mediaReference" ? (
+          <Input
+            type="text"
+            value={values[pn] ?? ""}
+            onChange={(e) => handleUserChange(pn, e.target.value)}
+            className="w-full h-8 text-[12px] font-mono-num"
+            data-testid={`action-param-${action.apiName}-${pn}`}
+            placeholder='{"mediaSet":"maintenance_manuals","documentId":"doc_...","page":1}'
+          />
+        ) : enumVals && enumVals.length > 0 ? (
           <Select
             value={values[pn] ?? ""}
             onChange={(e) => handleUserChange(pn, e.target.value)}

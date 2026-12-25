@@ -37,6 +37,33 @@ class GeoShape(_GeoShapeReq, total=False):
     geometries: List["GeoShape"]
 
 
+class _MediaReferenceReq(TypedDict):
+    mediaSet: str
+    documentId: str
+
+
+class MediaReference(_MediaReferenceReq, total=False):
+    versionNum: int
+    page: int
+    mimeType: str
+    filename: str
+    sha256: str
+    locator: str
+    bbox: JSONObject
+    _erased: bool
+
+
+class MediaReferenceMetadata(TypedDict, total=False):
+    objectType: str
+    pk: str
+    property: str
+    reference: MediaReference
+    mediaSet: JSONObject
+    document: JSONObject
+    chunks: List[JSONObject]
+    contentUrl: str
+
+
 class OntologyError(Exception):
     """A non-2xx response. error_code is stable (e.g. SUBMISSION_CRITERIA_FAILED, STALE_OBJECT)."""
 
@@ -1008,6 +1035,14 @@ class ObjectSet(Generic[P, F, L, OF]):
             interval=_str(d.get("interval")),
             agg=_str(d.get("agg")),
         )
+
+    def media_reference_metadata(self, pk: str, prop: str, *, ontology_version: Optional[int] = None) -> MediaReferenceMetadata:
+        """Reads governed dual-gate metadata & chunks for a mediaReference property on this object."""
+        params: Dict[str, str] = {"meta": "true"}
+        if ontology_version is not None:
+            params["ontologyVersion"] = str(ontology_version)
+        q = "?" + urllib.parse.urlencode(params)
+        return cast(MediaReferenceMetadata, self._t.request("query", "GET", self._path(pk, "media", prop) + q))
 
     def find(self, pk: str) -> Optional[OntologyObject[P]]:
         """One object, or None when it is missing or not visible."""

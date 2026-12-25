@@ -61,6 +61,7 @@ import type {
   MediaExtractionPipeline,
   MediaExtractionPipelineInput,
   MediaPipelineRunResult,
+  MediaReferenceMetaResponse,
   ObjectComment,
   ObjectCommentMutationResult,
   ObjectRef,
@@ -1707,6 +1708,56 @@ export function getTimeSeriesPoints(
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/timeseries/${enc(property)}/points${qs}`,
     cfg,
   );
+}
+
+export function objectMediaReferenceUrl(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): string {
+  return `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/media/${enc(property)}`;
+}
+
+export function getObjectMediaReferenceMeta(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): Promise<MediaReferenceMetaResponse> {
+  return requestJson<MediaReferenceMetaResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/media/${enc(property)}?meta=true`,
+    cfg,
+  );
+}
+
+export async function fetchObjectMediaReferenceContent(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): Promise<{ blob: Blob; contentType: string }> {
+  const headers = buildHeaders(cfg, true);
+  const res = await authorizedFetch(objectMediaReferenceUrl(cfg, objectType, pk, property), {
+    method: "GET",
+    headers,
+  });
+  if (!res.ok) {
+    let code = `HTTP_${res.status}`;
+    let msg = res.statusText;
+    try {
+      const data = (await res.json()) as { errorCode?: string; message?: string };
+      if (data.errorCode) code = data.errorCode;
+      if (data.message) msg = data.message;
+    } catch {
+      msg = (await res.text()) || msg;
+    }
+    throw new ApiError(res.status, code, msg);
+  }
+  const contentType = res.headers.get("Content-Type") || "application/octet-stream";
+  const blob = await res.blob();
+  return { blob, contentType };
 }
 
 // ---------- Branch-Only Model Studio ----------

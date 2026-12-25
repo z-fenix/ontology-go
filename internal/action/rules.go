@@ -75,7 +75,7 @@ func renderValue(env *expr.Env, vars map[string]any, tmpl string, prop *spec.Pro
 }
 
 // renderSet evaluates a rule's `set:` block; keys are visited in sorted order for determinism.
-func renderSet(env *expr.Env, vars map[string]any, ot *spec.ObjectType, set map[string]string) (map[string]any, error) {
+func renderSet(env *expr.Env, vars map[string]any, at *spec.ActionType, rp *resolvedParams, ot *spec.ObjectType, set map[string]string) (map[string]any, error) {
 	keys := make([]string, 0, len(set))
 	for k := range set {
 		keys = append(keys, k)
@@ -86,6 +86,16 @@ func renderSet(env *expr.Env, vars map[string]any, ot *spec.ObjectType, set map[
 		prop := ot.Properties[k]
 		if prop == nil {
 			return nil, fmt.Errorf("unknown property %q on %s", k, ot.APIName)
+		}
+		if paramName := spec.ParamRef(set[k]); paramName != "" && at != nil && rp != nil {
+			if pDef := at.Parameters[paramName]; pDef != nil && !pDef.Required {
+				if _, provided := rp.values[paramName]; !provided {
+					switch prop.Type.Base {
+					case spec.TMediaReference, spec.TStruct, spec.TGeoPoint, spec.TGeoShape:
+						continue
+					}
+				}
+			}
 		}
 		v, err := renderValue(env, vars, set[k], prop)
 		if err != nil {
@@ -155,7 +165,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				delete(localCreated, o.Ref)
 				continue
 			}
-			changes, err := renderSet(env, vars, ont.ObjectTypes[o.Ref.Type], r.Set)
+			changes, err := renderSet(env, vars, at, rp, ont.ObjectTypes[o.Ref.Type], r.Set)
 			if err != nil {
 				return nil, fail(i, err)
 			}
@@ -165,7 +175,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			if ot == nil {
 				return nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
 			}
-			changes, err := renderSet(env, vars, ot, r.Set)
+			changes, err := renderSet(env, vars, at, rp, ot, r.Set)
 			if err != nil {
 				return nil, fail(i, err)
 			}
@@ -193,7 +203,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			if ot == nil {
 				return nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
 			}
-			baseChanges, err := renderSet(env, vars, ot, r.Set)
+			baseChanges, err := renderSet(env, vars, at, rp, ot, r.Set)
 			if err != nil {
 				return nil, fail(i, err)
 			}
@@ -243,7 +253,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					modChanges[k] = v
 				}
 				if len(r.OnModify) > 0 {
-					extra, err := renderSet(env, vars, ot, r.OnModify)
+					extra, err := renderSet(env, vars, at, rp, ot, r.OnModify)
 					if err != nil {
 						return nil, fail(i, err)
 					}
@@ -275,7 +285,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					createChanges[k] = v
 				}
 				if len(r.OnCreate) > 0 {
-					extra, err := renderSet(env, vars, ot, r.OnCreate)
+					extra, err := renderSet(env, vars, at, rp, ot, r.OnCreate)
 					if err != nil {
 						return nil, fail(i, err)
 					}

@@ -530,7 +530,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   <span className="font-mono-num">
                     PK: {currentOT.primaryKey}
                     {currentOT.datasource
-                      ? ` · ${currentOT.datasource.mode === "VIRTUAL" ? "[VIRTUAL] " : ""}${currentOT.datasource.connector}.${currentOT.datasource.table}`
+                      ? currentOT.datasource.dataset
+                        ? ` · [VIRTUAL · Iceberg] dataset:${currentOT.datasource.dataset}${currentOT.datasource.datasetBranch ? `@${currentOT.datasource.datasetBranch}` : ""}`
+                        : ` · ${currentOT.datasource.mode === "VIRTUAL" ? "[VIRTUAL] " : ""}${currentOT.datasource.connector || ""}.${currentOT.datasource.table || currentOT.datasource.endpoint || ""}`
                       : ""}
                   </span>
                 </>
@@ -846,7 +848,10 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                     tone={
                                       isDerived
                                         ? "ai"
-                                        : p.type?.base === "uuid" || p.type?.base === "geopoint" || p.type?.base === "geoshape"
+                                        : p.type?.base === "uuid" ||
+                                            p.type?.base === "geopoint" ||
+                                            p.type?.base === "geoshape" ||
+                                            p.type?.base === "mediaReference"
                                           ? "blue"
                                           : "neutral"
                                     }
@@ -863,6 +868,16 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                 <td>
                                   <div className="flex items-center gap-1.5 flex-wrap text-[11.5px]">
                                     {p.required && <Badge tone="neutral">{t("common.required")}</Badge>}
+                                    {p.mediaConstraint?.allowedMediaSets && p.mediaConstraint.allowedMediaSets.length > 0 && (
+                                      <Badge tone="blue" mono title={t("mediaRef.constraintAllowedSets")}>
+                                        {t("mediaRef.constraintAllowedSets")}: {p.mediaConstraint.allowedMediaSets.join(", ")}
+                                      </Badge>
+                                    )}
+                                    {p.mediaConstraint?.acceptMimeTypes && p.mediaConstraint.acceptMimeTypes.length > 0 && (
+                                      <Badge tone="neutral" mono title={t("mediaRef.constraintMimeTypes")}>
+                                        {t("mediaRef.constraintMimeTypes")}: {p.mediaConstraint.acceptMimeTypes.join(", ")}
+                                      </Badge>
+                                    )}
                                     {p.unique && <Badge tone="blue">{t("ontology.uniqueIndexBadge")}</Badge>}
                                     {p.codeRule && (
                                       <button

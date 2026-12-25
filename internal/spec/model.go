@@ -15,22 +15,23 @@ import (
 type BaseType string
 
 const (
-	TString     BaseType = "string"
-	TUUID       BaseType = "uuid"
-	TInteger    BaseType = "integer"
-	TLong       BaseType = "long"
-	TDouble     BaseType = "double"
-	TDecimal    BaseType = "decimal"
-	TBoolean    BaseType = "boolean"
-	TDate       BaseType = "date"
-	TTimestamp  BaseType = "timestamp"
-	TGeoPoint   BaseType = "geopoint"
-	TGeoShape   BaseType = "geoshape"
-	TVector     BaseType = "vector"
-	TAttachment BaseType = "attachment"
-	TTimeSeries BaseType = "timeseries"
-	TArray      BaseType = "array"
-	TStruct     BaseType = "struct"
+	TString         BaseType = "string"
+	TUUID           BaseType = "uuid"
+	TInteger        BaseType = "integer"
+	TLong           BaseType = "long"
+	TDouble         BaseType = "double"
+	TDecimal        BaseType = "decimal"
+	TBoolean        BaseType = "boolean"
+	TDate           BaseType = "date"
+	TTimestamp      BaseType = "timestamp"
+	TGeoPoint       BaseType = "geopoint"
+	TGeoShape       BaseType = "geoshape"
+	TVector         BaseType = "vector"
+	TAttachment     BaseType = "attachment"
+	TMediaReference BaseType = "mediaReference"
+	TTimeSeries     BaseType = "timeseries"
+	TArray          BaseType = "array"
+	TStruct         BaseType = "struct"
 )
 
 // IsScalar reports whether the type can carry value-type constraints.
@@ -363,6 +364,12 @@ type TimeSeriesConfig struct {
 	DefaultInterval string `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
 }
 
+// MediaConstraint restricts which Media Sets and MIME types a `mediaReference` property may link to (OT041).
+type MediaConstraint struct {
+	AllowedMediaSets []string `yaml:"allowedMediaSets,omitempty" json:"allowedMediaSets,omitempty"`
+	AcceptMimeTypes  []string `yaml:"acceptMimeTypes,omitempty" json:"acceptMimeTypes,omitempty"`
+}
+
 // Property of an object type or interface type.
 type Property struct {
 	APIName           string                  `json:"apiName"`
@@ -381,6 +388,7 @@ type Property struct {
 	SharedProperty    string                  `json:"sharedProperty,omitempty"`
 	ValueType         string                  `json:"valueType,omitempty"`
 	Constraints       Constraints             `json:"constraints"`
+	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
@@ -484,8 +492,10 @@ func (m DatasourceSyncMode) Effective() DatasourceSyncMode {
 
 type Datasource struct {
 	ID                string              `json:"id,omitempty"`
-	Connector         string              `json:"connector"`
-	Table             string              `json:"table"`
+	Connector         string              `json:"connector,omitempty"`
+	Table             string              `json:"table,omitempty"`
+	Dataset           string              `json:"dataset,omitempty"`
+	DatasetBranch     string              `json:"datasetBranch,omitempty"`
 	PrimaryKeyColumn  string              `json:"primaryKeyColumn,omitempty"`
 	Lifecycle         DatasourceLifecycle `json:"lifecycle,omitempty"`
 	Priority          int                 `json:"priority,omitempty"`
@@ -500,6 +510,11 @@ type Datasource struct {
 	TimestampColumn   string              `json:"timestampColumn,omitempty"`
 	TransformSQL      string              `json:"transformSql,omitempty"`
 	SchemaDriftPolicy string              `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
+}
+
+// IsHostedIceberg reports whether d binds a VIRTUAL object type directly to a platform-managed Apache Iceberg dataset.
+func (d *Datasource) IsHostedIceberg() bool {
+	return d != nil && d.Mode.Effective() == DatasourceModeVirtual && strings.TrimSpace(d.Dataset) != ""
 }
 
 // EffectiveID returns the stable identifier for this datasource binding.
