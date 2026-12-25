@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,11 @@ func main() {
 	pgDSN := os.Getenv("ONTO_DB_DSN")
 	if pgDSN == "" {
 		slog.Error("ONTO_DB_DSN is required for pipeline-runner")
+		os.Exit(1)
+	}
+	strictRLS := slices.Contains([]string{"true", "1", "yes"}, strings.ToLower(envOr("ONTO_STRICT_RLS", "")))
+	if err := engine.CheckStrictRLS(ctx, pgDSN, strictRLS); err != nil {
+		slog.Error("pipeline-runner cannot read objects", "err", err)
 		os.Exit(1)
 	}
 	s3Bucket := envOr("ONTO_ICEBERG_BUCKET", envOr("ONTO_S3_BUCKET", "ontology-attachments"))
@@ -57,6 +63,7 @@ func main() {
 			TempBaseDir:  envOr("ONTO_DUCKDB_TEMP_DIR", "/var/lib/pipeline-runner/tmp"),
 			ExtensionDir: envOr("ONTO_DUCKDB_EXTENSION_DIR", "/opt/duckdb-extensions"),
 			LocalPGDSN:   pgDSN,
+			StrictRLS:    strictRLS,
 			RunnerID:     runnerID,
 		},
 		Iceberg: catMgr,

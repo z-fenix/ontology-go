@@ -68,6 +68,9 @@ func (e *Executor) buildRunnerRequest(
 	limit int,
 	actor string,
 ) (RunnerJobRequest, error) {
+	if err := CheckPlatformTables(ctx, dag.Def); err != nil {
+		return RunnerJobRequest{}, err
+	}
 	orgID := tenant.OrgFrom(ctx)
 	req := RunnerJobRequest{
 		RunID:            runID,

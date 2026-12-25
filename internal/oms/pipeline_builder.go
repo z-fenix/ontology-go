@@ -116,6 +116,13 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_PIPELINE_DAG", "%s", err.Error()))
 		return
 	}
+	// A saved pipeline can still be paused.
+	if def.Status != "PAUSED" && def.Status != "DRAFT" {
+		if err := pipeline.CheckPlatformTables(ctx, &def); err != nil {
+			writeRunnerError(w, r, "INVALID_PIPELINE_DAG", err)
+			return
+		}
+	}
 	if def.TargetObjectType == "" && dag.OutputNode != nil {
 		def.TargetObjectType = dag.OutputNode.Config.TargetObjectType
 	}
