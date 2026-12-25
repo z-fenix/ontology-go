@@ -143,20 +143,7 @@ func (a Addresses) Authorization(ctx context.Context, conn spec.Connector) (stri
 	if conn.OAuth2 != nil {
 		return a.OAuth2Authorization(ctx, conn)
 	}
-	if conn.AuthSecretRef == "" {
-		return "", nil
-	}
-	var token string
-	var err error
-	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
-		token, err = a.ownSecret(ctx, "has no credentials", "authSecretRef", conn.AuthSecretRef)
-	} else if a.Secrets != nil {
-		if token, err = a.Secrets.Secret(ctx, conn.AuthSecretRef); err != nil {
-			err = &Error{Reason: "has no credentials: its authSecretRef cannot be resolved", cause: err}
-		} else if strings.TrimSpace(token) == "" {
-			err = &Error{Reason: "has no credentials: the secret of its authSecretRef is empty"}
-		}
-	}
+	token, err := a.Credentials(ctx, conn)
 	if err != nil || token == "" {
 		return "", err
 	}
@@ -164,6 +151,28 @@ func (a Addresses) Authorization(ctx context.Context, conn spec.Connector) (stri
 		token = "Bearer " + token
 	}
 	return token, nil
+}
+
+// Credentials returns the secret of a connector's authSecretRef as it is stored, "" if the connector names none. Every
+// organization but the default one uses only its own secrets.
+func (a Addresses) Credentials(ctx context.Context, conn spec.Connector) (string, error) {
+	if conn.AuthSecretRef == "" {
+		return "", nil
+	}
+	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
+		return a.ownSecret(ctx, "has no credentials", "authSecretRef", conn.AuthSecretRef)
+	}
+	if a.Secrets == nil {
+		return "", nil
+	}
+	secret, err := a.Secrets.Secret(ctx, conn.AuthSecretRef)
+	if err != nil {
+		return "", &Error{Reason: "has no credentials: its authSecretRef cannot be resolved", cause: err}
+	}
+	if strings.TrimSpace(secret) == "" {
+		return "", &Error{Reason: "has no credentials: the secret of its authSecretRef is empty"}
+	}
+	return secret, nil
 }
 
 func (a Addresses) ownAddress(ctx context.Context, ref string) (string, error) {
