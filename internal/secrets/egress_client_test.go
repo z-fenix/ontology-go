@@ -155,3 +155,42 @@ func TestEgressClientChecksTheResolvedAddress(t *testing.T) {
 		t.Errorf("redirect to an unlisted host: err = %v, calls = %d", err, calls)
 	}
 }
+
+// Other processes that connect for a tenant get the decisions that Client and DialContext apply here.
+func TestEgressCheckConnection(t *testing.T) {
+	t.Setenv("ONTO_WEBHOOK_ALLOWED_HOSTS", "db.internal, erp.internal:5432")
+	t.Setenv("ONTO_SOURCE_API_URL", "https://api.internal")
+	s := EgressStoreFromEnv(nil)
+	for _, tc := range []struct {
+		org, protocol, host, ip string
+		allowed                 bool
+	}{
+		{"acme", "tcp", "db.internal:3306", "", true},
+		{"acme", "tcp", "DB.internal:3306", "10.1.2.3", true},
+		{"acme", "tcp", "db.internal:3306", "169.254.169.254", false},
+		{"acme", "tcp", "erp.internal:5432", "10.1.2.3", true},
+		{"acme", "tcp", "erp.internal:22", "", false},
+		{"acme", "http", "other.internal", "", false},
+		{"acme", "https", "api.internal", "", false},
+		{"default", "https", "api.internal", "10.1.2.3", true},
+		{"acme", "ftp", "db.internal", "", false},
+		{"acme", "tcp", "", "", false},
+		// Not names of db.internal, although a URL with them leads there.
+		{"acme", "tcp", "x@db.internal:3306", "", false},
+		{"acme", "tcp", "db.internal#.example.com:3306", "", false},
+		{"acme", "http", "db.internal/x", "", false},
+	} {
+		var ip netip.Addr
+		if tc.ip != "" {
+			ip = netip.MustParseAddr(tc.ip)
+		}
+		res, err := s.CheckConnection(tenant.WithOrg(context.Background(), tc.org), tc.protocol, tc.host, ip)
+		if err != nil || res.Allowed != tc.allowed || !res.Allowed && res.Reason == "" {
+			t.Errorf("%s, %s://%s at %q: %+v, %v; want allowed = %v", tc.org, tc.protocol, tc.host, tc.ip, res, err, tc.allowed)
+		}
+	}
+	var none *EgressStore
+	if res, err := none.CheckConnection(context.Background(), "tcp", "db.internal:3306", netip.Addr{}); err != nil || res.Allowed {
+		t.Errorf("without a store: %+v, %v", res, err)
+	}
+}
