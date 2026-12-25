@@ -4,6 +4,15 @@
 
 ## 未发布（从 0.8.0 升级）
 
+- **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
+  - 密钥引用只接受本组织密钥库里的条目：`vault://名称` 或 `vault://名称#字段`。此前 `env://变量名` 会把服务进程的环境变量发往外送地址，其他内容会原样当作密钥保存并在列表里返回。现在保存时返回 `400 SIEM_SECRET_REF_UNSUPPORTED`。Webhook 地址只接受 `https://`，否则返回 `400 SIEM_ENDPOINT_NOT_HTTPS`，跳转到 `http://` 也会中止。内网测试请用自签证书，并把 CA 证书填进外送目标。
+  - **已保存的不合规目标会被停用**，列表的 `disabledReason` 和控制台写明原因：`ENV_SECRET_REF`（保留原引用名）、`PLAINTEXT_SECRET_REMOVED`（明文已从库中清除，无法恢复）、`ENDPOINT_NOT_HTTPS`。请把密钥存入本组织密钥库，改好配置后重新启用；外送从上次的位置继续，停用期间的审计记录会补送。升级前可用此语句查看会受影响的目标：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE auth_secret_ref NOT LIKE 'vault://%' AND auth_secret_ref <> '' OR kind = 'WEBHOOK' AND endpoint !~* '^https://';`
+  - **曾经保存过 `env://` 引用的环境，请核对引用的是哪个变量、发往哪个地址，并轮换相应的凭据。** 曾经以明文保存的密钥也建议轮换。
+  - `vault://` 引用不再读取部署方配置的外部 HashiCorp Vault。依赖它的目标不会被停用，但会外送失败并写入 `lastError`；请把密钥存入本组织密钥库。
+  - 填写了 CA 证书的 Webhook 和所有 Syslog 目标，现在同样按出站策略检查跳转地址和解析后的地址。目标域名解析到内网地址时，出站白名单里必须有这个域名的规则，只有 `*` 或 `PERMISSIVE` 模式不够。填写了 CA 证书的 Webhook 现在也遵循 `HTTPS_PROXY` 与 `NO_PROXY`。
+  - Webhook 目标返回 301、302 或 303 时，现在算作外送失败并重试，`lastError` 里有状态码。此前请求会变成不带内容的 GET，跳转后的页面返回 200 就被误算作送达，这批记录会丢失。请直接填写最终地址；307 和 308 跳转仍可使用。要补回以前丢失的记录，请删除该目标后重新新增，会再次补送全部历史。
+  - 没有启用本体的组织现在也会外送。这些组织如果已经配置了启用中的目标，升级后会先补送全部历史审计记录。
+  - 测试连接不再改动“最近成功时间”和“最近错误”，结果只在测试的返回值和审计日志里。
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **租户清退：没有删完就不再标记为已清退（无需迁移）**：
   - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。

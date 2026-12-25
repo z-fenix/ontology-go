@@ -1457,6 +1457,8 @@ export const zhCN = {
     EGRESS_DENIED: "目标出站地址被当前组织的出站白名单策略拦截",
     SIEM_SINK_EXISTS: "当前组织下已存在同名审计 SIEM 外推目标",
     SIEM_SINK_NOT_FOUND: "未找到指定的审计 SIEM 外推目标",
+    SIEM_SECRET_REF_UNSUPPORTED: "请填写 vault:// 开头的密钥引用，不要填写明文",
+    SIEM_ENDPOINT_NOT_HTTPS: "Webhook 目标地址只支持 https://",
     NO_PREVIOUS_INSTALL: "该资产包没有可回滚的历史安装版本记录",
     SDK_APP_EXISTS: "当前本体下已存在同名的 SDK 应用",
     SDK_APP_NOT_FOUND: "未找到指定的 SDK 应用",
@@ -3512,13 +3514,21 @@ export const zhCN = {
     fieldKind: "投递协议",
     fieldEndpoint: "目标端点地址",
     fieldHmacAlg: "Webhook 加签算法",
-    fieldSecretRef: "鉴权/加签密钥引用（可选）",
+    fieldSecretRef: "Webhook 鉴权/加签密钥引用（可选）",
     fieldTlsCa: "自定义 TLS CA 证书 PEM（可选）",
     fieldTables: "订阅不可篡改审计账本",
     fieldEnabled: "启用后台实时流式投递",
     hintSyslogEndpoint: "例如：tls://siem.corp.internal:6514",
-    hintWebhookEndpoint: "例如：https://siem.corp.internal/api/audit-ingest",
-    hintSecretRef: "支持 secret://名称、vault://路径 或 env://变量名",
+    hintWebhookEndpoint: "例如：https://siem.corp.internal/api/audit-ingest（只支持 https://）",
+    hintSecretRef: "只能引用本组织密钥库中的条目：vault://名称，或 vault://名称#字段。不要填写明文。",
+    disabledReason: {
+      ENV_SECRET_REF:
+        "升级时已停用：不再支持 env:// 密钥引用。请把密钥存入本组织密钥库，改填 vault://名称 后重新启用；停用期间的审计记录会补送。",
+      PLAINTEXT_SECRET_REMOVED:
+        "升级时已停用：原来填写的明文密钥已清除。请把密钥存入本组织密钥库，填写 vault://名称 后重新启用；停用期间的审计记录会补送。",
+      ENDPOINT_NOT_HTTPS:
+        "升级时已停用：Webhook 目标地址只支持 https://。请修改地址后重新启用；停用期间的审计记录会补送。",
+    },
     toastCreated: "审计 SIEM 外推目标已创建",
     toastUpdated: "审计 SIEM 外推目标已更新",
     toastDeleted: "审计 SIEM 外推目标已删除",

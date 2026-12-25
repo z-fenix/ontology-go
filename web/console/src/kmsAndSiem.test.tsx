@@ -62,6 +62,16 @@ const SAMPLE_SINKS: AuditSIEMSink[] = [
   },
 ];
 
+function renderPanel() {
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <ToastProvider>
+        <AuditSiemPanel session={SAMPLE_SESSION} />
+      </ToastProvider>
+    </I18nextProvider>,
+  );
+}
+
 describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -126,13 +136,7 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
   it("lists SIEM sinks, executes connectivity probe, and creates a new sink in zh-CN & en-US", async () => {
     for (const locale of ["zh-CN", "en-US"] as const) {
       setAppLocale(locale);
-      const { unmount } = render(
-        <I18nextProvider i18n={i18n}>
-          <ToastProvider>
-            <AuditSiemPanel session={SAMPLE_SESSION} />
-          </ToastProvider>
-        </I18nextProvider>,
-      );
+      const { unmount } = renderPanel();
 
       await waitFor(() => {
         expect(screen.getByTestId("siem-sinks-table")).toBeTruthy();
@@ -163,6 +167,56 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
         );
       });
 
+      unmount();
+    }
+  });
+
+  it("says why an upgrade disabled a sink", async () => {
+    listAuditSIEMSinksMock.mockResolvedValue({
+      sinks: [
+        { ...SAMPLE_SINKS[0], id: "env", enabled: false, disabledReason: "ENV_SECRET_REF", authSecretRef: "env://SIEM_TOKEN" },
+        { ...SAMPLE_SINKS[0], id: "plain", enabled: false, disabledReason: "PLAINTEXT_SECRET_REMOVED" },
+        { ...SAMPLE_SINKS[0], id: "http", enabled: false, disabledReason: "ENDPOINT_NOT_HTTPS" },
+      ],
+      supportedTables: ["iam.audit_log"],
+    });
+    for (const [locale, env, plain, http] of [
+      ["zh-CN", "不再支持 env://", "明文密钥已清除", "只支持 https://"],
+      ["en-US", "env:// is no longer supported", "plain-text secret was removed", "only https:// is supported"],
+    ] as const) {
+      setAppLocale(locale);
+      const { unmount } = renderPanel();
+      await waitFor(() => {
+        expect(screen.getByTestId("siem-disabled-reason-env").textContent).toContain(env);
+      });
+      expect(screen.getByTestId("siem-disabled-reason-plain").textContent).toContain(plain);
+      expect(screen.getByTestId("siem-disabled-reason-http").textContent).toContain(http);
+      unmount();
+    }
+  });
+
+  it("describes the secret reference as the server accepts it and explains a refusal", async () => {
+    for (const [locale, secretRefused, endpointRefused] of [
+      ["zh-CN", "请填写 vault:// 开头的密钥引用，不要填写明文", "Webhook 目标地址只支持 https://"],
+      ["en-US", "Enter a secret reference that starts with vault://, not the secret itself.", "A webhook endpoint must be an https:// URL."],
+    ] as const) {
+      setAppLocale(locale);
+      const { unmount } = renderPanel();
+      fireEvent.click(await screen.findByTestId("siem-new-sink-btn"));
+      const hint = screen.getByTestId("siem-secret-ref-hint").textContent ?? "";
+      expect(hint).toContain("vault://");
+      expect(hint + screen.getByTestId("siem-input-secret-ref").getAttribute("placeholder")).not.toMatch(/env:\/\/|secret:\/\//);
+
+      fireEvent.change(screen.getByTestId("siem-input-name"), { target: { value: "soc" } });
+      fireEvent.change(screen.getByTestId("siem-input-endpoint"), { target: { value: "https://siem.corp/in" } });
+      for (const [errorCode, text] of [
+        ["SIEM_SECRET_REF_UNSUPPORTED", secretRefused],
+        ["SIEM_ENDPOINT_NOT_HTTPS", endpointRefused],
+      ]) {
+        createAuditSIEMSinkMock.mockRejectedValueOnce(Object.assign(new Error("refused"), { errorCode }));
+        fireEvent.click(screen.getByTestId("siem-save-sink-btn"));
+        expect(await screen.findByText(text)).toBeTruthy();
+      }
       unmount();
     }
   });

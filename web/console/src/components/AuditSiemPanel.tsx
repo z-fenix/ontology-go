@@ -234,6 +234,15 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
                             {sink.enabled ? t("auditSiem.statusEnabled") : t("auditSiem.statusDisabled")}
                           </Badge>
                         </div>
+                        {sink.disabledReason && (
+                          <div
+                            className="text-[11px] mt-0.5 max-w-[320px]"
+                            style={{ color: "var(--danger)" }}
+                            data-testid={`siem-disabled-reason-${sink.id}`}
+                          >
+                            {t(`auditSiem.disabledReason.${sink.disabledReason}`)}
+                          </div>
+                        )}
                         {sink.lastError && (
                           <div className="text-[11px] mt-0.5 truncate max-w-[240px]" style={{ color: "var(--danger)" }} title={sink.lastError}>
                             {sink.lastError}
@@ -395,8 +404,12 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
                 className="w-full font-mono"
                 value={authSecretRef}
                 onChange={(e) => setAuthSecretRef(e.target.value)}
-                placeholder={t("auditSiem.hintSecretRef")}
+                placeholder="vault://soc/hec-token"
+                data-testid="siem-input-secret-ref"
               />
+              <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }} data-testid="siem-secret-ref-hint">
+                {t("auditSiem.hintSecretRef")}
+              </p>
             </div>
           </div>
 
