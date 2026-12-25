@@ -2,7 +2,7 @@
 
 适用范围：新控制台和业务门户的前端，以及它需要的部署改动。服务端继续使用现有技术，要改的行为见 `01-product/Product-PRD.md` 的“服务端配合事项”。
 
-决定人：kun zhang，2026-12-24。需求版本：0.5.0。CHG-008 新增的功能沿用下面的选型，没有新增依赖。
+决定人：kun zhang，2026-12-24。需求版本：0.6.0。CHG-008、CHG-009 新增的功能沿用下面的选型，没有新增依赖。
 
 ## 前提
 
@@ -17,7 +17,7 @@
 | 语言与运行时 | TypeScript 7、React 19；构建用 Node 22（22.22.2 及以上）。服务端仍为 Go 1.26 | 通用：沿用团队现有技术，升级到当前主版本 |
 | 目标平台 | Chrome、Edge 最近两个主版本，以及内核为 Chromium 111 及以上的国产浏览器。`index.html` 最前面放一段旧内核也能运行的普通脚本，先判断内核：不合格时显示提示页，不加载主程序；合格时显示加载中，主程序加载失败时提示刷新。完全禁用脚本时由 `noscript` 显示提示页 | REQ-101、AC-140、AC-141、AC-142 |
 | 应用框架 | React 单页应用。页面地址用 TanStack Router 1，数据请求用 TanStack Query 5，样式用 Tailwind CSS 4 加设计令牌 | REQ-102、REQ-105、REQ-109、AC-112 |
-| 基础组件 | React Aria Components 1，只用它的键盘、焦点和读屏行为，外观按 `03-design/Design-Brief.md` 编写 | REQ-401、REQ-413、REQ-414、REQ-415、REQ-510 |
+| 基础组件 | React Aria Components 1，只用它的键盘、焦点和读屏行为，外观按 `03-design/Design-Brief.md` 编写 | REQ-401、REQ-413、REQ-414、REQ-415、REQ-419、REQ-510、REQ-514 |
 | 数据存储 | 不新增数据库。业务数据都在服务端；浏览器只保存语言、主题和“返回旧版”的选择，登录凭证沿用现有做法 | REQ-101、REQ-109、REQ-110 |
 | 测试工具 | Vitest 5 加 Testing Library 做组件测试；Playwright 1 加 axe 在真实浏览器里跑 5 个核心场景、键盘操作和对比度，并在 Chromium 111 里打开新旧界面的主要页面 | REQ-101、AC-140、AC-141；键盘与对比度见 Product-Spec“非功能要求” |
 | 构建与打包 | Vite 8，编译目标 Chromium 111；每个模块按需加载。CI 和镜像都用 `npm ci` 按锁文件安装。仍发布现有的控制台镜像 | 通用：保证 CI 与发布用同一组版本，并能离线安装 |

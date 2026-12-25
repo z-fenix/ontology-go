@@ -56,6 +56,7 @@
 | D-2001 | 对象类型详情 | 1440×900 | zZhbA | screenshots/D-2001-1440-900-zZhbA.png | AC-201 | B02 |
 | D-2001 | 动作已弃用 | 1440×900 | a491by | screenshots/D-2001-1440-900-a491by.png | AC-202 | B02 |
 | D-2001 | 查看状态机 | 1440×900 | YkLOT | screenshots/D-2001-1440-900-YkLOT.png | AC-226 | B10 |
+| D-2001 | 查看语义接口 | 1440×900 | g8mH4C | screenshots/D-2001-1440-900-g8mH4C.png | AC-239 | B11 |
 | D-2002 | 聚焦节点 | 1440×900 | VYonX | screenshots/D-2002-1440-900-VYonX.png | AC-203 | B02 |
 | D-2002 | 没有血缘节点 | 1440×900 | CXPcv | screenshots/D-2002-1440-900-CXPcv.png | AC-204 | B02 |
 | D-2003 | 对比上一版本 | 1440×900 | O0Wv4F | screenshots/D-2003-1440-900-O0Wv4F.png | AC-205 | B02 |
@@ -85,6 +86,7 @@
 | D-2010 | 无权查看的下游 | 1440×900 | B2mAD | screenshots/D-2010-1440-900-B2mAD.png | AC-230 | B10 |
 | D-2010 | 节点很多 | 1440×900 | Xjggj | screenshots/D-2010-1440-900-Xjggj.png | AC-231 | B10 |
 | D-2010 | 加载失败 | 1440×900 | NnnAT | screenshots/D-2010-1440-900-NnnAT.png | AC-232 | B10 |
+| D-2010 | 修改接口前看影响 | 1440×900 | mxYQ3 | screenshots/D-2010-1440-900-mxYQ3.png | AC-240 | B11 |
 | D-2011 | 生成并采用 | 1440×900 | OVELQ | screenshots/D-2011-1440-900-OVELQ.png | AC-233 | B10 |
 | D-2011 | 文件有未保存修改 | 1440×900 | O5IgC | screenshots/D-2011-1440-900-O5IgC.png | AC-234 | B10 |
 | D-2011 | 自检没有通过 | 1440×900 | uGkx7 | screenshots/D-2011-1440-900-uGkx7.png | AC-235 | B10 |
@@ -143,6 +145,7 @@
 | D-4001 | 没有结果 | 1440×900 | xqxSw | screenshots/D-4001-1440-900-xqxSw.png | AC-402 | B04 |
 | D-4001 | 字段脱敏 | 1440×900 | cj0yG | screenshots/D-4001-1440-900-cj0yG.png | AC-403 | B04 |
 | D-4001 | 检索失败 | 1440×900 | JTufm | screenshots/D-4001-1440-900-JTufm.png | AC-404 | B04 |
+| D-4001 | 使用接口的视图 | 1440×900 | PgMFj | screenshots/D-4001-1440-900-PgMFj.png | AC-498 | B11 |
 | D-4002 | 围栏筛选 | 1440×900 | ssJ1f | screenshots/D-4002-1440-900-ssJ1f.png | AC-405 | B04 |
 | D-4002 | 顶点不足 | 1440×900 | wdnmn | screenshots/D-4002-1440-900-wdnmn.png | AC-406 | B04 |
 | D-4003 | 按状态分组 | 1440×900 | cHnB3 | screenshots/D-4003-1440-900-cHnB3.png | AC-407 | B04 |
@@ -204,6 +207,7 @@
 | D-4017 | 改过推荐值 | 1440×900 | L7Mlvw | screenshots/D-4017-1440-900-L7Mlvw.png | AC-460 | B08 |
 | D-4017 | 提交条件不满足 | 1440×900 | GWki6 | screenshots/D-4017-1440-900-GWki6.png | AC-461 | B08 |
 | D-4017 | 提交后的结果 | 1440×900 | Plq9B | screenshots/D-4017-1440-900-Plq9B.png | AC-456 | B08 |
+| D-4017 | 对象参数是接口 | 1440×900 | Ik0By | screenshots/D-4017-1440-900-Ik0By.png | AC-499 | B11 |
 | D-4018 | 按状态执行动作 | 1440×900 | oq97Z | screenshots/D-4018-1440-900-oq97Z.png | AC-462 | B10 |
 | D-4018 | 不允许的变化 | 1440×900 | u5Kb0r | screenshots/D-4018-1440-900-u5Kb0r.png | AC-463 | B10 |
 | D-4018 | 已到终态 | 1440×900 | BxWc3 | screenshots/D-4018-1440-900-BxWc3.png | AC-464 | B10 |
@@ -233,6 +237,16 @@
 | D-4020 | 我的快照 | 1440×900 | XiTKO | screenshots/D-4020-1440-900-XiTKO.png | AC-477 | B10 |
 | D-4020 | 快照已失效 | 1440×900 | c9crcc | screenshots/D-4020-1440-900-c9crcc.png | AC-481 | B10 |
 | D-4020 | 只有查看权限 | 1440×900 | L9znAX | screenshots/D-4020-1440-900-L9znAX.png | AC-480 | B10 |
+| D-4021 | 默认 | 1440×900 | xN6Um | screenshots/D-4021-1440-900-xN6Um.png | AC-490 | B11 |
+| D-4021 | 沿关系查看 | 1440×900 | ZdCOg | screenshots/D-4021-1440-900-ZdCOg.png | AC-492 | B11 |
+| D-4021 | 选择接口 | 1440×900 | IRtoF | screenshots/D-4021-1440-900-IRtoF.png | AC-490 | B11 |
+| D-4021 | 收窄到一个类型 | 1440×900 | akiVh | screenshots/D-4021-1440-900-akiVh.png | AC-491 | B11 |
+| D-4021 | 筛选字段没有权限 | 1440×900 | N9KcYN | screenshots/D-4021-1440-900-N9KcYN.png | AC-494 | B11 |
+| D-4021 | 没有声明关系 | 1440×900 | Rf6M3 | screenshots/D-4021-1440-900-Rf6M3.png | AC-493 | B11 |
+| D-4021 | 没有对象类型实现 | 1440×900 | oOQpX | screenshots/D-4021-1440-900-oOQpX.png | AC-495 | B11 |
+| D-4021 | 加载失败 | 1440×900 | EsPq9 | screenshots/D-4021-1440-900-EsPq9.png | AC-496 | B11 |
+| D-4021 | 结果不含虚拟表 | 1440×900 | l0QeB | screenshots/D-4021-1440-900-l0QeB.png | AC-497 | B11 |
+| D-4021 | 历史数据超过上限 | 1440×900 | IA7uP | screenshots/D-4021-1440-900-IA7uP.png | AC-500 | B11 |
 | D-5001 | 运行 | 1440×900 | zuOHK | screenshots/D-5001-1440-900-zuOHK.png | AC-501 | B05 |
 | D-5001 | 访问受限 | 1440×900 | FcT6o | screenshots/D-5001-1440-900-FcT6o.png | AC-502 | B05 |
 | D-5001 | 没有应用 | 1440×900 | Nsz2p | screenshots/D-5001-1440-900-Nsz2p.png | AC-503 | B05 |
@@ -302,6 +316,14 @@
 | D-5013 | 没有设置到期时间 | 1440×900 | GkO96 | screenshots/D-5013-1440-900-GkO96.png | AC-559 | B10 |
 | D-5013 | 到期已脱敏 | 1440×900 | X4STY | screenshots/D-5013-1440-900-X4STY.png | AC-560 | B10 |
 | D-5013 | 已被别人认领 | 1440×900 | dSUIP | screenshots/D-5013-1440-900-dSUIP.png | AC-562 | B10 |
+| D-5014 | 绑定到接口 | 1440×900 | hldO8 | screenshots/D-5014-1440-900-hldO8.png | AC-564 | B11 |
+| D-5014 | 运行时按类型收窄 | 1440×900 | Z09vM | screenshots/D-5014-1440-900-Z09vM.png | AC-565 | B11 |
+| D-5014 | 用了没有声明的属性 | 1440×900 | b2ZUc | screenshots/D-5014-1440-900-b2ZUc.png | AC-566 | B11 |
+| D-5014 | 组件不支持接口变量 | 1440×900 | c6QaGd | screenshots/D-5014-1440-900-c6QaGd.png | AC-567 | B11 |
+| D-5014 | 批量动作含两种类型 | 1440×900 | kjzTP | screenshots/D-5014-1440-900-kjzTP.png | AC-568 | B11 |
+| D-5014 | 看不到其中一个类型 | 1440×900 | E1QzZj | screenshots/D-5014-1440-900-E1QzZj.png | AC-569 | B11 |
+| D-5014 | 没有某个类型的字段权限 | 1440×900 | xjEYT | screenshots/D-5014-1440-900-xjEYT.png | AC-570 | B11 |
+| D-5014 | 动作不接受该接口 | 1440×900 | J3IkuC | screenshots/D-5014-1440-900-J3IkuC.png | AC-571 | B11 |
 | D-6001 | 有依据的回答 | 1440×900 | UNqIe | screenshots/D-6001-1440-900-UNqIe.png | AC-601 | B06 |
 | D-6001 | 未配置模型 | 1440×900 | IW17E | screenshots/D-6001-1440-900-IW17E.png | AC-602 | B06 |
 | D-6001 | 已中止 | 1440×900 | m6rxg | screenshots/D-6001-1440-900-m6rxg.png | AC-603 | B06 |
@@ -405,6 +427,8 @@
 | D-7012 | 服务离线 | 1440×900 | l1JJv | screenshots/D-7012-1440-900-l1JJv.png | AC-731 | B07 |
 | D-7013 | 重放成功 | 1440×900 | R3lj4e | screenshots/D-7013-1440-900-R3lj4e.png | AC-732、AC-742 | B07 |
 | D-7013 | 没有死信 | 1440×900 | vWgRP | screenshots/D-7013-1440-900-vWgRP.png | AC-733 | B07 |
+| D-7013 | 按接口触发 | 1440×900 | GdDdW | screenshots/D-7013-1440-900-GdDdW.png | AC-778、AC-779 | B11 |
+| D-7013 | 有无权查看的对象 | 1440×900 | w8U8dj | screenshots/D-7013-1440-900-w8U8dj.png | AC-780 | B11 |
 | D-7014 | 编号不一致 | 1440×900 | hWNTP | screenshots/D-7014-1440-900-hWNTP.png | AC-716 | B07 |
 | D-7014 | 不能擦除自己 | 1440×900 | FJxgH | screenshots/D-7014-1440-900-FJxgH.png | AC-737 | B07 |
 | D-7014 | 用户擦除完成 | 1440×900 | SHbq7 | screenshots/D-7014-1440-900-SHbq7.png | AC-736 | B07 |
