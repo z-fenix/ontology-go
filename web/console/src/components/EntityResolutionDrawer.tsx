@@ -1,4 +1,4 @@
-import { GitMerge, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { GitMerge, Lock, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -153,6 +153,13 @@ export function EntityResolutionDrawer({
     });
   }, [objectType]);
 
+  // A field that is hidden on either object comes as null and cannot be resolved: the object to keep retains its value.
+  const hiddenProperties = useMemo(
+    () => new Set([...(selectedPair?.left.__redacted ?? []), ...(selectedPair?.right.__redacted ?? [])]),
+    [selectedPair],
+  );
+  const chosenSide = (propName: string) => (hiddenProperties.has(propName) ? targetSide : fieldChoices[propName] ?? targetSide);
+
   const handleMerge = async () => {
     if (!selectedPair) return;
     const trimmedReason = mergeReason.trim();
@@ -164,7 +171,7 @@ export function EntityResolutionDrawer({
       const source = targetSide === "left" ? selectedPair.right : selectedPair.left;
       const fieldResolutions: Record<string, unknown> = {};
       for (const propName of editableProperties) {
-        const chosen = fieldChoices[propName] ?? targetSide;
+        const chosen = chosenSide(propName);
         if (chosen !== targetSide) {
           const val = (chosen === "left" ? selectedPair.left : selectedPair.right).properties[propName];
           if (val !== undefined) {
@@ -395,36 +402,42 @@ export function EntityResolutionDrawer({
                             </thead>
                             <tbody>
                               {editableProperties.map((propName) => {
-                                const lv = selectedPair.left.properties[propName];
-                                const rv = selectedPair.right.properties[propName];
-                                const chosen = fieldChoices[propName] ?? targetSide;
+                                const hidden = hiddenProperties.has(propName);
+                                const chosen = chosenSide(propName);
                                 const propMeta = objectType.properties?.[propName];
                                 const propLabel = propMeta ? resolveLabel(propMeta, locale, propName) : propName;
                                 return (
                                   <tr key={propName} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                                    <td className="py-1.5 px-2 font-medium whitespace-nowrap">{propLabel}</td>
-                                    <td className="py-1.5 px-2">
-                                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                        <input
-                                          type="radio"
-                                          name={`merge-field-${propName}`}
-                                          checked={chosen === "left"}
-                                          onChange={() => setFieldChoices((prev) => ({ ...prev, [propName]: "left" }))}
-                                        />
-                                        <span className="font-mono-num break-all">{formatArbitrationValue(lv)}</span>
-                                      </label>
+                                    <td className="py-1.5 px-2 font-medium whitespace-nowrap">
+                                      {propLabel}
+                                      {hidden && (
+                                        <div className="text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                                          {t("entityResolution.hiddenKeepsValue", { pk: selectedPair[targetSide].pk })}
+                                        </div>
+                                      )}
                                     </td>
-                                    <td className="py-1.5 px-2">
-                                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                        <input
-                                          type="radio"
-                                          name={`merge-field-${propName}`}
-                                          checked={chosen === "right"}
-                                          onChange={() => setFieldChoices((prev) => ({ ...prev, [propName]: "right" }))}
-                                        />
-                                        <span className="font-mono-num break-all">{formatArbitrationValue(rv)}</span>
-                                      </label>
-                                    </td>
+                                    {(["left", "right"] as const).map((side) => (
+                                      <td key={side} className="py-1.5 px-2">
+                                        <label className={`inline-flex items-center gap-1.5 ${hidden ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                                          <input
+                                            type="radio"
+                                            name={`merge-field-${propName}`}
+                                            checked={chosen === side}
+                                            disabled={hidden}
+                                            onChange={() => setFieldChoices((prev) => ({ ...prev, [propName]: side }))}
+                                          />
+                                          {selectedPair[side].__redacted?.includes(propName) ? (
+                                            <span className="inline-flex items-center gap-1" style={{ color: "var(--text-muted)" }}>
+                                              <Lock size={11} /> {t("explorer.redactedLabel")}
+                                            </span>
+                                          ) : (
+                                            <span className="font-mono-num break-all">
+                                              {formatArbitrationValue(selectedPair[side].properties[propName])}
+                                            </span>
+                                          )}
+                                        </label>
+                                      </td>
+                                    ))}
                                   </tr>
                                 );
                               })}
