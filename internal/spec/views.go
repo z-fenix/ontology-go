@@ -190,6 +190,18 @@ type WorkshopMapLayer struct {
 	ColorProperty string  `yaml:"colorProperty,omitempty" json:"colorProperty,omitempty"`
 	Color         string  `yaml:"color,omitempty" json:"color,omitempty"`
 	Opacity       float64 `yaml:"opacity,omitempty" json:"opacity,omitempty"`
+	// Events run on a click in this layer, instead of the events of the widget.
+	Events *WorkshopMapLayerEvents `yaml:"events,omitempty" json:"events,omitempty"`
+}
+
+// WorkshopMapLayerEvents are the events of one spatial_map layer. Layers show different object
+// types, so an action that fits one layer often does not fit the others.
+type WorkshopMapLayerEvents struct {
+	OnRowClick []WorkshopEventAction `yaml:"onRowClick,omitempty" json:"onRowClick,omitempty"`
+}
+
+func (l WorkshopMapLayer) hasOwnClickEvents() bool {
+	return l.Events != nil && len(l.Events.OnRowClick) > 0
 }
 
 // WorkshopQueueAction binds a governed ActionType to a triage operation (claim, reassign, resolve)

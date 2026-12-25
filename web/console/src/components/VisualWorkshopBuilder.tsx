@@ -35,7 +35,7 @@ import type {
   WorkshopVariableSpec,
   WorkshopWidgetSpec,
 } from "../types";
-import { parseWorkshopAppYaml, serializeWorkshopAppYaml } from "../utils/workshopYaml";
+import { parseWorkshopAppYaml, updateWorkshopAppYaml } from "../utils/workshopYaml";
 import { WorkshopAppRenderer } from "../views/ViewEngine";
 
 interface VisualWorkshopBuilderProps {
@@ -131,13 +131,15 @@ export function VisualWorkshopBuilder({
     );
   }
 
-  const { app, asList } = parsed;
+  const { app } = parsed;
   const isMultiPage = Boolean(app.pages && app.pages.length > 0);
   const pages: WorkshopPageSpec[] = isMultiPage
     ? (app.pages as WorkshopPageSpec[])
     : [{ id: "main", title: app.displayName || app.apiName || "Overview", widgets: app.widgets ?? [] }];
   const safePageIdx = Math.min(selectedPageIdx, Math.max(0, pages.length - 1));
   const activePage = pages[safePageIdx] ?? pages[0];
+  // The widgets of a single-page app move to its first page; widgets beside existing pages stay.
+  const pagedAppWidgets = isMultiPage ? app.widgets : undefined;
   const widgets = activePage?.widgets ?? [];
   const variables = app.variables ?? [];
   const safeIdx = Math.min(selectedWidgetIdx, Math.max(0, widgets.length - 1));
@@ -145,13 +147,13 @@ export function VisualWorkshopBuilder({
 
   const commitApp = (nextApp: WorkshopAppSpec) => {
     if (readOnly) return;
-    onChangeYaml(serializeWorkshopAppYaml(nextApp, asList));
+    onChangeYaml(updateWorkshopAppYaml(yamlText, nextApp));
   };
 
   const commitActivePageWidgets = (nextWidgets: WorkshopWidgetSpec[]) => {
     if (isMultiPage) {
       const nextPages = pages.map((pg, idx) => (idx === safePageIdx ? { ...pg, widgets: nextWidgets } : pg));
-      commitApp({ ...app, pages: nextPages, widgets: undefined });
+      commitApp({ ...app, pages: nextPages, widgets: pagedAppWidgets });
     } else {
       commitApp({ ...app, widgets: nextWidgets });
     }
@@ -165,20 +167,20 @@ export function VisualWorkshopBuilder({
       widgets: [],
     };
     const nextPages = [...pages, newPage];
-    commitApp({ ...app, navigation: app.navigation || "tabs", pages: nextPages, widgets: undefined });
+    commitApp({ ...app, navigation: app.navigation || "tabs", pages: nextPages, widgets: pagedAppWidgets });
     setSelectedPageIdx(nextPages.length - 1);
     setSelectedWidgetIdx(0);
   };
 
   const updatePage = (idx: number, patch: Partial<WorkshopPageSpec>) => {
     const nextPages = pages.map((pg, i) => (i === idx ? { ...pg, ...patch } : pg));
-    commitApp({ ...app, pages: nextPages, widgets: undefined });
+    commitApp({ ...app, pages: nextPages, widgets: pagedAppWidgets });
   };
 
   const removePage = (idx: number) => {
     if (pages.length <= 1) return;
     const nextPages = pages.filter((_, i) => i !== idx);
-    commitApp({ ...app, pages: nextPages, widgets: undefined });
+    commitApp({ ...app, pages: nextPages, widgets: pagedAppWidgets });
     setSelectedPageIdx(Math.max(0, Math.min(safePageIdx, nextPages.length - 1)));
     setSelectedWidgetIdx(0);
   };
@@ -1033,7 +1035,7 @@ export function VisualWorkshopBuilder({
                                 chartType: activeWidget.chart?.chartType || "bar",
                                 groupBy: activeWidget.chart?.groupBy || widgetOTProps[0] || "id",
                                 ...(activeWidget.chart ?? {}),
-                                limit: Number(e.target.value) || 12,
+                                limit: Math.round(Number(e.target.value)) || 12,
                               },
                             })
                           }
@@ -1147,7 +1149,7 @@ export function VisualWorkshopBuilder({
                               type="number"
                               value={String(activeWidget.stepHours ?? 6)}
                               disabled={readOnly}
-                              onChange={(e) => updateWidget(safeIdx, { stepHours: Number(e.target.value) || undefined })}
+                              onChange={(e) => updateWidget(safeIdx, { stepHours: Math.round(Number(e.target.value)) || undefined })}
                             />
                           </div>
                         </div>
@@ -1188,7 +1190,7 @@ export function VisualWorkshopBuilder({
                         className="w-full"
                         value={String(activeWidget.maxDepth ?? 5)}
                         disabled={readOnly}
-                        onChange={(e) => updateWidget(safeIdx, { maxDepth: Number(e.target.value) || undefined })}
+                        onChange={(e) => updateWidget(safeIdx, { maxDepth: Math.round(Number(e.target.value)) || undefined })}
                       />
                     </div>
                   </div>

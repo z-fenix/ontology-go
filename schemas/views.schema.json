@@ -330,7 +330,18 @@
         "geoProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "colorProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "color": { "type": "string" },
-        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "events": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Events of this layer. A click on one of its objects runs them instead of the events of the widget.",
+          "properties": {
+            "onRowClick": {
+              "type": "array",
+              "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
+            }
+          }
+        }
       }
     },
     "workshopQueueAction": {

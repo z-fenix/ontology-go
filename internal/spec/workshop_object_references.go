@@ -8,9 +8,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Primary keys are unique within one object type only. A Workshop variable bound to an interface
-// holds objects of several types, so every place that hands its object to an action parameter or
-// to a variable of another app must accept all of them (VW015).
+// Primary keys are unique within one object type only: a factory and a warehouse may both be "100".
+// Every place that hands an object to an action parameter or to a variable of another app must
+// accept its type, and for a variable bound to an interface every type it can hold.
 
 var reWorkshopWholeToken = regexp.MustCompile(`^\{\{([^{}]+)\}\}$`)
 
@@ -44,23 +44,37 @@ func (c *compiler) workshopVariableSource(v WorkshopVariable, label string) work
 	return src
 }
 
+// workshopLayerSources returns what `row` is on a click in layer.
+func (c *compiler) workshopLayerSources(layer WorkshopMapLayer, vars map[string]WorkshopVariable, label string) []workshopObjectSource {
+	v, ok := vars[strings.TrimSpace(layer.InputVariable)]
+	if !ok || v.Kind != "objectSet" {
+		return nil
+	}
+	return []workshopObjectSource{c.workshopVariableSource(v, label)}
+}
+
+func workshopLayerOwner(layer WorkshopMapLayer, w WorkshopWidget) string {
+	return fmt.Sprintf("layer %q in widget %q", layer.ID, w.ID)
+}
+
 // workshopRowSources returns what `row` can be in the events and row actions of w. The rows come
 // from the bound variable, also when the widget names an objectType of its own; only tree_table
-// queries that type instead.
+// and semantic_search query that type instead. Map layers with click events of their own do not
+// run those of the widget.
 func (c *compiler) workshopRowSources(w WorkshopWidget, vars map[string]WorkshopVariable) []workshopObjectSource {
 	var out []workshopObjectSource
 	if w.Kind == "spatial_map" {
 		for _, layer := range w.Layers {
-			if v, ok := vars[strings.TrimSpace(layer.InputVariable)]; ok && v.Kind == "objectSet" {
-				out = append(out, c.workshopVariableSource(v, fmt.Sprintf("layer %q", layer.ID)))
+			if !layer.hasOwnClickEvents() {
+				out = append(out, c.workshopLayerSources(layer, vars, fmt.Sprintf("layer %q", layer.ID))...)
 			}
 		}
 		return out
 	}
 	v, ok := vars[w.InputVariable]
 	bound := ok && v.Kind == "objectSet"
-	if w.ObjectType != "" && (!bound || v.InterfaceType == "" || w.Kind == "tree_table") {
-		return []workshopObjectSource{{ot: c.out.ObjectTypes[w.ObjectType], label: fmt.Sprintf("objectType %q", w.ObjectType)}}
+	if w.ObjectType != "" && (!bound || w.Kind == "tree_table" || w.Kind == "semantic_search") {
+		return []workshopObjectSource{{ot: c.out.ObjectTypes[w.ObjectType], label: "the row"}}
 	}
 	if bound {
 		out = append(out, c.workshopVariableSource(v, fmt.Sprintf("variable %q", v.Name)))
@@ -94,19 +108,25 @@ func (c *compiler) workshopBindingSources(head string, rows []workshopObjectSour
 	return nil
 }
 
-// workshopTargetAccepts reports whether target takes every object of an interface source that is
-// identified by path. A property other than the key is a plain value, often a foreign key, unless
-// it is the primary key of an implementing type: there it is the object itself again.
-func (c *compiler) workshopTargetAccepts(target ParamType, it *InterfaceType, path string) bool {
-	if path == "" || path == "pk" {
-		return actionParamMatchesInterfaceType(target, it)
-	}
-	for _, ot := range c.out.ObjectTypes {
-		if ot.PrimaryKey == path && ot.ImplementsInterface(it.APIName) && !actionParamMatchesObjectType(target, ot) {
-			return false
+// workshopTargetAccepts reports whether target takes every object of src that is identified by path.
+// A property other than the key is a plain value, often a foreign key. For an interface it is the
+// object itself again where it is the primary key of an implementing type. Types that share keys on
+// purpose can bind that property, so for one object type it stays a plain value.
+func (c *compiler) workshopTargetAccepts(target ParamType, src workshopObjectSource, path string) bool {
+	isObject := path == "" || path == "pk"
+	switch {
+	case src.it != nil && isObject:
+		return actionParamMatchesInterfaceType(target, src.it)
+	case src.it != nil:
+		for _, ot := range c.out.ObjectTypes {
+			if ot.PrimaryKey == path && ot.ImplementsInterface(src.it.APIName) && !actionParamMatchesObjectType(target, ot) {
+				return false
+			}
 		}
+		return true
+	default: // actionParamMatchesObjectType accepts an unknown type, which has its own diagnostic
+		return !isObject || actionParamMatchesObjectType(target, src.ot)
 	}
-	return true
 }
 
 func workshopReferenceTarget(target ParamType) string {
@@ -116,13 +136,23 @@ func workshopReferenceTarget(target ParamType) string {
 	return target.ObjectType
 }
 
-// checkWorkshopActionObjects requires the object parameters of an action to accept the interface
-// of the object bound to them. owner names the widget, and the button when there is one.
+// describe names the type of the source, for diagnostics.
+func (src workshopObjectSource) describe() string {
+	if src.it != nil {
+		return "interface @" + src.it.APIName
+	}
+	return "objectType " + src.ot.APIName
+}
+
+// checkWorkshopActionObjects requires the object parameters of an action to accept the object
+// bound to them. owner names the widget, and the button when there is one. code is reported for an
+// object of one type; an interface variable reports VW015.
 func (c *compiler) checkWorkshopActionObjects(
 	f string,
 	n *yaml.Node,
 	field string,
 	p string,
+	code string,
 	owner string,
 	at *ActionType,
 	bindings map[string]string,
@@ -139,18 +169,57 @@ func (c *compiler) checkWorkshopActionObjects(
 			continue
 		}
 		for _, src := range c.workshopBindingSources(head, rows, vars) {
-			if src.it == nil || c.workshopTargetAccepts(param.Type, src.it, path) {
+			if c.workshopTargetAccepts(param.Type, src, path) {
 				continue
 			}
-			c.errf("VW015", fieldPos(f, n, field), p+".paramBindings."+paramName,
-				"%s: parameter %q of actionType %s accepts only %s, but %s is bound to interface @%s; use an action that accepts @%s or one of its ancestor interfaces",
-				owner, paramName, at.APIName, workshopReferenceTarget(param.Type), src.label, src.it.APIName, src.it.APIName)
+			errCode, hint := code, "use an action that accepts this objectType"
+			if src.it != nil {
+				errCode, hint = "VW015", "use an action that accepts this interface or one of its ancestors"
+			}
+			c.errf(errCode, fieldPos(f, n, field), p+".paramBindings."+paramName,
+				"%s: parameter %q of actionType %s accepts only %s, but %s is bound to %s; %s",
+				owner, paramName, at.APIName, workshopReferenceTarget(param.Type), src.label, src.describe(), hint)
 		}
 	}
 }
 
+// checkWorkshopBoardAction checks the action that a board, timeline or grid runs on an edited row.
+// Without an objectParam the console takes the first object parameter that accepts the row.
+func (c *compiler) checkWorkshopBoardAction(f string, n *yaml.Node, field, wp string, w WorkshopWidget, at *ActionType, rows []workshopObjectSource) {
+	runs := w.Kind == "kanban_board" || w.Kind == "editable_grid" || (w.Kind == "gantt_timeline" && w.Editable)
+	if !runs || len(rows) != 1 || rows[0].ot == nil {
+		return
+	}
+	ot := rows[0].ot
+	if w.ObjectParam != "" {
+		param := at.Parameters[w.ObjectParam]
+		if param != nil && param.Type.Kind == KindObjectRef && !actionParamMatchesObjectType(param.Type, ot) {
+			c.errf("VW003", fieldPos(f, n, field), wp+".objectParam",
+				"widget %q: objectParam %q of actionType %s accepts only %s, but %s is bound to objectType %s; use an action that accepts this objectType",
+				w.ID, w.ObjectParam, at.APIName, workshopReferenceTarget(param.Type), rows[0].label, ot.APIName)
+		}
+		return
+	}
+	objectParams := 0
+	for _, param := range at.Parameters {
+		if param.Type.Kind != KindObjectRef {
+			continue
+		}
+		if actionParamMatchesObjectType(param.Type, ot) {
+			return
+		}
+		objectParams++
+	}
+	if objectParams > 0 {
+		c.errf("VW003", fieldPos(f, n, field), wp+".actionType",
+			"widget %q: no object parameter of actionType %s accepts objectType %s, to which %s is bound",
+			w.ID, at.APIName, ot.APIName, rows[0].label)
+	}
+}
+
 // checkWorkshopNavigationObject requires a selectedObject variable of the target app to accept the
-// object bound to it: the same interface, a sub-interface or an implementing object type.
+// object bound to it: the same object type, or for an interface the same interface, a sub-interface
+// or an implementing object type.
 func (c *compiler) checkWorkshopNavigationObject(
 	f string,
 	n *yaml.Node,
@@ -176,17 +245,15 @@ func (c *compiler) checkWorkshopNavigationObject(
 		return
 	}
 	for _, src := range sources {
-		from := ""
-		switch {
-		case src.it != nil && !c.workshopTargetAccepts(target, src.it, path):
-			from = "interface @" + src.it.APIName
-		case src.ot != nil && target.Interface != "" && !src.ot.ImplementsInterface(target.Interface):
-			from = "objectType " + src.ot.APIName
-		default:
+		if c.workshopTargetAccepts(target, src, path) {
 			continue
 		}
-		c.errf("VW015", fieldPos(f, n, field), p,
+		code := "VW007"
+		if src.it != nil || target.Interface != "" {
+			code = "VW015"
+		}
+		c.errf(code, fieldPos(f, n, field), p,
 			"%s: variable %q of app %q accepts only %s, but %s is bound to %s",
-			owner, tv.Name, targetApp, workshopReferenceTarget(target), src.label, from)
+			owner, tv.Name, targetApp, workshopReferenceTarget(target), src.label, src.describe())
 	}
 }

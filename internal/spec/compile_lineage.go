@@ -1206,6 +1206,11 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				addEventEdges(w.Events.OnCardClick)
 				addEventEdges(w.Events.OnActionSuccess)
 			}
+			for _, layer := range w.Layers {
+				if layer.Events != nil {
+					addEventEdges(layer.Events.OnRowClick)
+				}
+			}
 			for _, btn := range w.Buttons {
 				addEventEdges(btn.Events)
 			}

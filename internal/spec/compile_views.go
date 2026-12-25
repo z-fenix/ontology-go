@@ -552,8 +552,8 @@ func (c *compiler) validateWorkshopWidget(
 	// Actions on a row must match what the rows are, which is not always the objectType the widget names.
 	rowSources := c.workshopRowSources(w, vars)
 	rowOT, rowIT := ot, it
-	if len(rowSources) == 1 && rowSources[0].it != nil {
-		rowOT, rowIT = nil, rowSources[0].it
+	if len(rowSources) == 1 && (rowSources[0].ot != nil || rowSources[0].it != nil) {
+		rowOT, rowIT = rowSources[0].ot, rowSources[0].it
 	}
 
 	var targetProps map[string]*Property
@@ -776,7 +776,8 @@ func (c *compiler) validateWorkshopWidget(
 					}
 				}
 			}
-			c.checkWorkshopActionObjects(f, n, field, wp, fmt.Sprintf("widget %q", w.ID), at, w.ParamBindings, rowSources, vars)
+			c.checkWorkshopActionObjects(f, n, field, wp, "VW003", fmt.Sprintf("widget %q", w.ID), at, w.ParamBindings, rowSources, vars)
+			c.checkWorkshopBoardAction(f, n, field, wp, w, at, rowSources)
 		}
 	}
 
@@ -787,6 +788,12 @@ func (c *compiler) validateWorkshopWidget(
 		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rowSources, vars, pageIDs)
 		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rowSources, vars, pageIDs)
 		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rowSources, vars, pageIDs)
+	}
+	for li, layer := range w.Layers {
+		if layer.Events != nil {
+			rows := c.workshopLayerSources(layer, vars, "the row")
+			c.validateWorkshopEvents(f, n, field, fmt.Sprintf("%s.layers[%d].events.onRowClick", wp, li), w.ID, workshopLayerOwner(layer, w), layer.Events.OnRowClick, rows, vars, pageIDs)
+		}
 	}
 	if w.Kind == "button_group" && len(w.Buttons) == 0 {
 		c.errf("VW007", fieldPos(f, n, field), wp+".buttons",
@@ -1456,7 +1463,7 @@ func (c *compiler) validateWorkshopEvents(
 				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
 					"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
 			} else if ev.ActionType != "" && ev.ObjectView == "" {
-				c.checkWorkshopActionObjects(f, n, field, p, owner, c.out.ActionTypes[ev.ActionType], ev.ParamBindings, rows, vars)
+				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, c.out.ActionTypes[ev.ActionType], ev.ParamBindings, rows, vars)
 			}
 		case "openActionDrawer":
 			at := c.out.ActionTypes[ev.ActionType]
@@ -1476,7 +1483,7 @@ func (c *compiler) validateWorkshopEvents(
 						}
 					}
 				}
-				c.checkWorkshopActionObjects(f, n, field, p, owner, at, ev.ParamBindings, rows, vars)
+				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, at, ev.ParamBindings, rows, vars)
 			}
 		case "runAction":
 			at := c.out.ActionTypes[ev.ActionType]
@@ -1490,7 +1497,7 @@ func (c *compiler) validateWorkshopEvents(
 							"widget %q runAction binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
 					}
 				}
-				c.checkWorkshopActionObjects(f, n, field, p, owner, at, ev.ParamBindings, rows, vars)
+				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, at, ev.ParamBindings, rows, vars)
 			}
 		}
 	}
@@ -1552,6 +1559,12 @@ func (c *compiler) checkWorkshopCrossAppNavigation() {
 			checkActions(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rows, vars)
 			checkActions(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rows, vars)
 			checkActions(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rows, vars)
+		}
+		for li, layer := range w.Layers {
+			if layer.Events != nil {
+				rows := c.workshopLayerSources(layer, vars, "the row")
+				checkActions(f, n, field, fmt.Sprintf("%s.layers[%d].events.onRowClick", wp, li), w.ID, workshopLayerOwner(layer, w), layer.Events.OnRowClick, rows, vars)
+			}
 		}
 		for bi, btn := range w.Buttons {
 			checkActions(f, n, field, fmt.Sprintf("%s.buttons[%d].events", wp, bi), w.ID, fmt.Sprintf("button %q in widget %q", btn.ID, w.ID), btn.Events, nil, vars)

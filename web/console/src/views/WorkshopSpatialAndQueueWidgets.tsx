@@ -130,7 +130,7 @@ export function WorkshopSpatialMapWidget({
   const { markers, shapes, rowByKey, layerStats } = useMemo(() => {
     const outMarkers: GeoMapMarker[] = [];
     const outShapes: GeoMapShape[] = [];
-    const lookup = new Map<string, ObjectView>();
+    const lookup = new Map<string, { row: ObjectView; events?: WorkshopEventActionSpec[] }>();
     const stats: Array<{ id: string; label: string; color: string; count: number; hidden: boolean }> = [];
 
     layers.forEach((layer, idx) => {
@@ -171,7 +171,7 @@ export function WorkshopSpatialMapWidget({
             if (!g || typeof g.lat !== "number" || typeof g.lon !== "number") continue;
             count++;
             if (!hidden) {
-              lookup.set(featureKey, r);
+              lookup.set(featureKey, { row: r, events: layer.events?.onRowClick });
               outMarkers.push({
                 id: featureKey,
                 objectType: r.type,
@@ -188,7 +188,7 @@ export function WorkshopSpatialMapWidget({
             if (!geom || typeof geom !== "object" || typeof geom.type !== "string") continue;
             count++;
             if (!hidden) {
-              lookup.set(featureKey, r);
+              lookup.set(featureKey, { row: r, events: layer.events?.onRowClick });
               outShapes.push({
                 id: featureKey,
                 objectType: r.type,
@@ -231,10 +231,11 @@ export function WorkshopSpatialMapWidget({
     : undefined;
 
   const handleFeatureSelect = (featureKey: string) => {
-    const row = rowByKey.get(featureKey);
-    if (!row) return;
+    const feature = rowByKey.get(featureKey);
+    if (!feature) return;
+    const { row, events } = feature;
     onSelectObject?.(row);
-    void onExecuteEvents?.(widget.events?.onRowClick, { row });
+    void onExecuteEvents?.(events?.length ? events : widget.events?.onRowClick, { row });
   };
 
   return (
