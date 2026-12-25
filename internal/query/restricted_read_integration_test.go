@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -80,6 +81,23 @@ func TestIntegrationRestrictedViewOnSQLReads(t *testing.T) {
 			}
 		}
 	}
+
+	// A part of the rule that is the same for all rows takes nothing away from the arguments of the others.
+	policy := ont.ObjectTypes["WorkOrder"].RestrictedView
+	for expr, want := range map[string]int64{
+		"tailNumber == actor.attributes.tail OR actor.id == 'alice'":  22, // all but the marked one
+		"tailNumber == actor.attributes.tail AND actor.id == 'alice'": 2,
+		"tailNumber == actor.attributes.tail AND actor.id == 'bob'":   0,
+	} {
+		ont.ObjectTypes["WorkOrder"].RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+		if page, err := s.Search(ctx, tailOne, "WorkOrder", SearchRequest{}); err != nil || int64(len(page.Data)) != want {
+			t.Errorf("%s: search = %+v, %v, want %d", expr, page, err, want)
+		}
+		if res, err := s.Aggregate(ctx, tailOne, "WorkOrder", AggregateRequest{}); err != nil || res.Groups[0].Metrics["count"] != want {
+			t.Errorf("%s: aggregate = %+v, %v, want %d", expr, res, err, want)
+		}
+	}
+	ont.ObjectTypes["WorkOrder"].RestrictedView = policy
 
 	del := func(pk string) objstore.Edit {
 		return objstore.Edit{Op: objstore.OpDelete, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: pk}}
