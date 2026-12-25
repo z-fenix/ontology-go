@@ -72,10 +72,11 @@ type RunnerAIPLogicTarget struct {
 
 // RunnerObjectSourceMeta tells pipeline-runner how to read an Ontology OBJECT_TYPE source table safely.
 type RunnerObjectSourceMeta struct {
-	ObjectType string   `json:"objectType"`
-	TableName  string   `json:"tableName"` // e.g. obj.mro_work_order
-	PKColumn   string   `json:"pkColumn"`
-	Columns    []string `json:"columns,omitempty"`
+	ObjectType  string            `json:"objectType"`
+	TableName   string            `json:"tableName"` // e.g. obj.mro_work_order
+	PKColumn    string            `json:"pkColumn"`
+	Columns     []string          `json:"columns,omitempty"`     // the stored properties
+	ColumnNames map[string]string `json:"columnNames,omitempty"` // property -> column of TableName
 }
 
 // RunnerJobRequest is the complete self-contained execution payload sent from OMS/Automate to pipeline-runner.

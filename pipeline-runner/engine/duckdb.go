@@ -621,7 +621,11 @@ func (e *Engine) loadSourceNode(
 	if sk == "" {
 		sk = "OBJECT_TYPE"
 	}
-	wmClause := buildWatermarkPredicate(req.Definition.WatermarkColumn, n.Config.WatermarkColumn, req.Definition.WatermarkValue)
+	wmCol := strings.TrimSpace(n.Config.WatermarkColumn)
+	if wmCol == "" {
+		wmCol = strings.TrimSpace(req.Definition.WatermarkColumn)
+	}
+	wmClause := buildWatermarkPredicate(wmCol, req.Definition.WatermarkValue)
 
 	switch sk {
 	case "INLINE":
@@ -640,17 +644,12 @@ func (e *Engine) loadSourceNode(
 			return 0, "", 0, fmt.Errorf("missing object source metadata for %q", n.Config.ObjectType)
 		}
 		alias := "src_ont_pg"
-		selectCols := "*"
-		if len(meta.Columns) > 0 {
-			quoted := make([]string, 0, len(meta.Columns))
-			for _, c := range meta.Columns {
-				if reSafeIdent.MatchString(c) {
-					quoted = append(quoted, qIdent(c))
-				}
-			}
-			if len(quoted) > 0 {
-				selectCols = strings.Join(quoted, ", ")
-			}
+		selectCols, err := selectProperties(meta)
+		if err != nil {
+			return 0, "", 0, err
+		}
+		if !strings.HasPrefix(wmCol, "_") { // the columns of the platform, such as _updated_at, are no properties
+			wmClause = buildWatermarkPredicate(meta.ColumnNames[wmCol], req.Definition.WatermarkValue)
 		}
 		org, err := organizationOf(req)
 		if err != nil {
@@ -768,6 +767,21 @@ func (e *Engine) loadSourceNode(
 	default:
 		return 0, "", 0, fmt.Errorf("unsupported sourceKind %q", sk)
 	}
+}
+
+// selectProperties lists the columns of an object table under the names of their properties, which the other nodes use.
+func selectProperties(meta ObjectSourceMeta) (string, error) {
+	list := make([]string, 0, len(meta.Columns))
+	for _, property := range meta.Columns {
+		if column := meta.ColumnNames[property]; column != "" {
+			list = append(list, qIdent(column)+" AS "+qIdent(property))
+		}
+	}
+	if len(list) == 0 || len(list) < len(meta.Columns) {
+		return "", NewAPIError(http.StatusBadGateway, "OBJECT_COLUMNS_MISSING",
+			"the request does not name the database columns of object type %q: upgrade oms and automate-service to the version of pipeline-runner", meta.ObjectType)
+	}
+	return strings.Join(list, ", "), nil
 }
 
 // readDatabase attaches a database under alias while it runs query. Its errors do not contain the address.
@@ -1331,11 +1345,7 @@ func rhsNum(r, lit string) string {
 	return fmt.Sprintf(`TRY_CAST('%s' AS DOUBLE)`, escLit(lit))
 }
 
-func buildWatermarkPredicate(defCol, nodeCol, wmVal string) string {
-	col := strings.TrimSpace(nodeCol)
-	if col == "" {
-		col = strings.TrimSpace(defCol)
-	}
+func buildWatermarkPredicate(col, wmVal string) string {
 	if col == "" || strings.TrimSpace(wmVal) == "" || !reSafeIdent.MatchString(col) {
 		return ""
 	}

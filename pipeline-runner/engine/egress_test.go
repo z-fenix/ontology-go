@@ -322,7 +322,7 @@ func TestDatabaseErrorsDoNotContainThePassword(t *testing.T) {
 	eng := &engine.Engine{Cfg: engine.Config{ExtensionDir: os.Getenv("ONTO_DUCKDB_EXTENSION_DIR"), LocalPGDSN: "postgres://onto:" + password + "@" + s.host + "/ontology?sslmode=disable"}}
 	for _, cfg := range []engine.NodeConfig{{SourceKind: "OBJECT_TYPE", ObjectType: "Order"}, {SourceKind: "PG_TABLE", TableName: "staging.orders"}} {
 		_, err := eng.Execute(context.Background(), engine.JobRequest{Mode: "PREVIEW",
-			ObjectSources: map[string]engine.ObjectSourceMeta{"Order": {TableName: "obj.orders"}},
+			ObjectSources: map[string]engine.ObjectSourceMeta{"Order": {TableName: "obj.orders", Columns: []string{"id"}, ColumnNames: map[string]string{"id": "id"}}},
 			Definition:    engine.PipelineDefinition{Nodes: []engine.PipelineNode{{ID: "src", Kind: engine.NodeSource, Config: cfg}}}})
 		if err == nil || strings.Contains(err.Error(), password) {
 			t.Errorf("%s: %v", cfg.SourceKind, err)
