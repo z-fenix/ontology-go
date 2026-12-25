@@ -2,9 +2,9 @@
 
 ---
 
-## 未发布（从 0.7.0 升级）
+## 未发布（从 0.8.0 升级）
 
-- **迁移 `000079`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
+- **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
   - 密钥引用只接受本组织密钥库里的条目：`vault://名称` 或 `vault://名称#字段`。此前 `env://变量名` 会把服务进程的环境变量发往外送地址，其他内容会原样当作密钥保存并在列表里返回。现在保存时返回 `400 SIEM_SECRET_REF_UNSUPPORTED`。Webhook 地址只接受 `https://`，否则返回 `400 SIEM_ENDPOINT_NOT_HTTPS`，跳转到 `http://` 也会中止。内网测试请用自签证书，并把 CA 证书填进外送目标。
   - **已保存的不合规目标会被停用**，列表的 `disabledReason` 和控制台写明原因：`ENV_SECRET_REF`（保留原引用名）、`PLAINTEXT_SECRET_REMOVED`（明文已从库中清除，无法恢复）、`ENDPOINT_NOT_HTTPS`。请把密钥存入本组织密钥库，改好配置后重新启用；外送从上次的位置继续，停用期间的审计记录会补送。升级前可用此语句查看会受影响的目标：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE auth_secret_ref NOT LIKE 'vault://%' AND auth_secret_ref <> '' OR kind = 'WEBHOOK' AND endpoint !~* '^https://';`
   - **曾经保存过 `env://` 引用的环境，请核对引用的是哪个变量、发往哪个地址，并轮换相应的凭据。** 曾经以明文保存的密钥也建议轮换。
@@ -13,6 +13,18 @@
   - Webhook 目标返回 301、302 或 303 时，现在算作外送失败并重试，`lastError` 里有状态码。此前请求会变成不带内容的 GET，跳转后的页面返回 200 就被误算作送达，这批记录会丢失。请直接填写最终地址；307 和 308 跳转仍可使用。要补回以前丢失的记录，请删除该目标后重新新增，会再次补送全部历史。
   - 没有启用本体的组织现在也会外送。这些组织如果已经配置了启用中的目标，升级后会先补送全部历史审计记录。
   - 测试连接不再改动“最近成功时间”和“最近错误”，结果只在测试的返回值和审计日志里。
+
+---
+
+## 升级到 0.8.0（从 0.7.0 升级）
+
+**0.8.0** 在 0.7.0 基础上补齐了 Compass 全链路强制鉴权与 30 天回收站、`DomainMemory` CBAC 密级/人工核验/HTTP 428 物理擦除、声明式对象状态机与协作沙箱 Fork/Rebase/限时审批代理、7 层属性级列血缘与 5 类数据源零行 Schema Drift 预检/下游级联熔断器、Workshop 空间态势地图与 SLA 分诊队列、逐收件人安全裁剪活文档定时水印订阅，以及 AIP 瀑布流执行追踪调试重放器与仅限草稿分支的 YAML 建模副驾驶（数据库迁移 `000079`–`000083`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置项与第 44 条 Prometheus 告警，执行迁移 `000079`–`000083`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。
+
+- **迁移 `000079`（Compass 全链路强制鉴权、30 天回收站与 `DomainMemory` 企业治理）**：为 `oms.project` 与 `oms.project_resource` 新增软删回收站字段（`trashed_at`/`trashed_by`/`purge_after`，保留 30 天，恢复或清扫接口均受控）；扩展 `oms.project_resource` 资源种类支持 `ONTOLOGY`/`PIPELINE`/`WORKSHOP_APP`/`AGENT_WORKFLOW`/`MEDIA_SET`/`QUIVER_ANALYSIS`/`LIVE_REPORT`；新增统一只读 `internal/compassguard` 强制守门（挂载至 Compass 空间的资源严格执行祖先单调 CBAC Markings、密级及角色校验，未挂载资源 100% 向后兼容）；为 `agent.domain_memory` 新增 `markings`、`verification_status`（`PROPOSED`/`VERIFIED`/`REJECTED`）、`verified_by`/`verified_at`/`expires_at`，并扩展 `iam.erasure_receipt` 允许对 `DOMAIN_MEMORY` 执行强制 HTTP 428 事由确认的物理擦除（`DELETE /api/v1/ontologies/{ont}/memories/{id}/erase`）。
+- **迁移 `000080`（声明式状态机 `OT040`、协作沙箱 Fork/Rebase 与限时审批委托）**：元模型 `ObjectType` 新增 `stateMachine`（`property`、`initialState`、`states[]`、`transitions[]`，由规则 `OT040` 静态校验并在 `action-service` 写回前强制校验合法转移 `409 INVALID_STATE_TRANSITION`）；新增启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表 `edits.scenario_collaborator` 与 `edits.approval_delegation`，扩展 `edits.scenario` 支持只读共享协作与分支 `POST /scenarios/{id}/fork` + 三方 `POST /scenarios/{id}/rebase`（同字段冲突报 `409 SCENARIO_REBASE_CONFLICT`）；支持审批人配置带过期时间与范围限定的限时审批代理（`/api/v1/ontologies/{ont}/approvals/delegations`，严禁自批与代理链式转委托，审批回执同时落盘 `decided_by` 与 `on_behalf_of`）。
+- **迁移 `000081`（7 层属性/列级血缘、5 类数据源零行 Schema Drift 预检与 `BLOCK_DOWNSTREAM` 级联熔断）**：升级 `GET /api/v1/ontologies/{ont}/lineage` 至 7 层字段/列级有向图（L1 数据源列 → L2 管道节点列 → L3 Iceberg 列 → L4 语义属性/派生/外键/状态机 → L5 动作参数与写回 → L6 视图/Quiver/LiveReport → L7 智能体与 OSDK）；`internal/indexer` 统一零行元数据 Schema Drift 预检补齐 PostgreSQL、MySQL、SQL Server、ClickHouse 与 S3 Apache Parquet（Range GET 仅读 Footer）；元模型 `ObjectType.healthChecks` 新增 `volumeDrift`、`numericBounds`、`customPredicate` 与 `onFailure: ALERT_ONLY | BLOCK_DOWNSTREAM`（规则 `HC005`）；扩展 `ops.health_check_result` 新增 `on_failure`/`circuit_open` 并新增 PG 19 严格 RLS 表 `ops.health_circuit_override`；上游触发熔断时自动阻断管道级联与反向物化派发、记录 `SKIPPED_CIRCUIT_OPEN`、累加 `onto_pipeline_circuit_open_blocks_total` 并触发第 **44 条** Prometheus/Helm 告警 `OntologyDataHealthCircuitOpen`；紧急排障支持强制 HTTP 428 确认的单次人工放行（`POST /api/v1/ontologies/{ont}/health/circuit-override`）。
+- **迁移 `000082`（Workshop 空间态势地图与分诊队列 `VW014`、逐收件人安全裁剪活文档定时水印订阅）**：Workshop 新增离线可用多图层空间态势地图控件 `spatial_map`（`geopoint`/`geoshape` 叠加、矩形/多边形电子围栏圈选回写 `objectSet` 变量与要素事件）与一线 SLA 分诊队列控件 `operational_queue`（`OVERDUE`/`AT_RISK`/`ON_TRACK` 实时倒计时泳道与受控认领/转派/闭环动作，由规则 `VW014` 校验）；扩展 `notify.inbox_item` 与 `notify.user_preference` 支持 `REPORT_SUBSCRIPTION` 分类；新增 3 张启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表：`query.live_report_subscription`、`query.live_report_subscription_tick` 与 `query.live_report_snapshot`；`automate-service` 新增定时订阅调度器（新增配置项 `ONTO_REPORT_SUBSCRIPTION_POLL_INTERVAL`，默认 `30s`），按活跃 IAM 成员逐收件人独立加载权限并生成含本人专属水印的 PDF 快照（写入 `audit.read_log(channel='report_subscription')`），站内箱与 1 对 1 个人邮件推送专属下载深链（支持可选直附本人水印 PDF），飞书/钉钉群机器人强制零泄密（严禁附带明细数值或附件），下载端点严格校验 `caller.ID == snapshot.RecipientID`（他人访问一律返回 `403 SNAPSHOT_RECIPIENT_MISMATCH`）。
+- **迁移 `000083`（AIP 瀑布流执行追踪重放器与草稿分支 YAML 建模副驾驶）**：新增启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表 `agent.execution_trace` 与 `agent.execution_span`，自动落盘并脱敏（PII 与凭据零明文）`AGENT_TURN`、`AIP_LOGIC` 与 `WORKFLOW_STEP` 的全阶段瀑布流 Span（`PROMPT_RENDER`/`LLM_CALL`/`RAG_RETRIEVE`/`TOOL_CALL`/`SUBAGENT_DELEGATE`/`GUARDRAIL`）；提供 `GET /api/v1/ontologies/{ont}/traces`、`/traces/{traceId}` 与只读沙箱重放对比 `POST /traces/{traceId}/replay`（支持候选 `promptVersionId` / `model` 逐 Span 输出 Diff 与 Token/耗时/费用差值，`live` 缺密钥严格 `503 LLM_PROVIDER_NOT_CONFIGURED`）；OMS 新增 `POST /api/v1/ontologies/{ont}/branches/{branch}/copilot/propose` 仅限草稿分支的 YAML 建模副驾驶（对 `main` 或空分支硬锁 `403 COPILOT_MAIN_BRANCH_FORBIDDEN`，`live` 缺密钥严格 `503`，内置 `spec.Compile` + JSON Schema 至多 2 轮自动修复，严禁自动落盘，仅返回候选文件、统一 Diff、诊断与影响面供人工审阅应用）。
 
 ---
 

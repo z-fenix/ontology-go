@@ -26,6 +26,14 @@ type ParquetObjectReader interface {
 	GetObject(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 }
 
+// ParquetRangeReader is an optional zero-row metadata capability implemented by *attachment.S3Client,
+// *attachment.MemBlobStorage, and LocalParquetDir so Schema Drift inspection only fetches the trailing
+// Parquet Footer FileMetaData bytes via HTTP Range GET without scanning row groups.
+type ParquetRangeReader interface {
+	HeadObject(ctx context.Context, key string) (size int64, exists bool, err error)
+	GetObjectRange(ctx context.Context, key string, start, end int64) ([]byte, error)
+}
+
 // LocalParquetDir implements ParquetObjectReader over a local directory for CLI / tests.
 type LocalParquetDir struct {
 	Root string
@@ -61,6 +69,39 @@ func (d LocalParquetDir) GetObject(_ context.Context, key string, maxBytes int64
 		return nil, fmt.Errorf("parquet file %q exceeds maxBytes %d", key, maxBytes)
 	}
 	return b, nil
+}
+
+func (d LocalParquetDir) HeadObject(_ context.Context, key string) (int64, bool, error) {
+	p := filepath.Join(d.Root, filepath.FromSlash(key))
+	info, err := os.Stat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return info.Size(), true, nil
+}
+
+func (d LocalParquetDir) GetObjectRange(_ context.Context, key string, start, end int64) ([]byte, error) {
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("invalid parquet byte range [%d, %d]", start, end)
+	}
+	p := filepath.Join(d.Root, filepath.FromSlash(key))
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, end-start+1)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:n], nil
 }
 
 // ParquetSource reads Apache Parquet datasets from S3 (or S3-compatible MinIO/RustFS/R2) into

@@ -75,7 +75,17 @@ func ComputeErasureReceiptSHA256(r ErasureReceipt) string {
 // DataErasurePolicyRequirement queries active DATA_ERASURE checkpoint policies in PostgreSQL and returns
 // the effective minimum justification length (never less than 12) and matched policy ID.
 func DataErasurePolicyRequirement(ctx context.Context, pool *pgxpool.Pool, orgID string) (minLen int, policyID string) {
-	minLen = 12
+	return checkpointScopePolicyRequirement(ctx, pool, orgID, "DATA_ERASURE", 12)
+}
+
+// HealthCircuitOverridePolicyRequirement queries active HEALTH_CIRCUIT_OVERRIDE checkpoint policies in PostgreSQL
+// and returns the effective minimum justification length (never less than 10) and matched policy ID.
+func HealthCircuitOverridePolicyRequirement(ctx context.Context, pool *pgxpool.Pool, orgID string) (minLen int, policyID string) {
+	return checkpointScopePolicyRequirement(ctx, pool, orgID, "HEALTH_CIRCUIT_OVERRIDE", 10)
+}
+
+func checkpointScopePolicyRequirement(ctx context.Context, pool *pgxpool.Pool, orgID, scopeKind string, floorLen int) (minLen int, policyID string) {
+	minLen = floorLen
 	if pool == nil {
 		return minLen, ""
 	}
@@ -87,8 +97,8 @@ func DataErasurePolicyRequirement(ctx context.Context, pool *pgxpool.Pool, orgID
 		rows, err := tx.Query(ctx, `
 SELECT id, min_length
 FROM iam.checkpoint_policy
-WHERE org_id = $1 AND enabled = true AND scope_kind = 'DATA_ERASURE' AND require_justification = true
-ORDER BY updated_at DESC`, orgID)
+WHERE org_id = $1 AND enabled = true AND scope_kind = $2 AND require_justification = true
+ORDER BY updated_at DESC`, orgID, scopeKind)
 		if err != nil {
 			return err
 		}

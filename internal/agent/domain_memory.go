@@ -18,29 +18,108 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	pgvector "github.com/pgvector/pgvector-go"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
 )
 
+const (
+	MemoryStatusProposed = "PROPOSED"
+	MemoryStatusVerified = "VERIFIED"
+	MemoryStatusRejected = "REJECTED"
+)
+
+// MemoryAccessScope configures context-bound CBAC marking, TTL expiry, and verification-status
+// filtering for DomainMemory reads and semantic recall without changing DomainGovernanceStore signatures.
+type MemoryAccessScope struct {
+	Enforce         bool
+	CallerMarkings  []string
+	ExcludeExpired  bool
+	ExcludeRejected bool
+	AllowedStatuses []string
+}
+
+type memoryAccessKey struct{}
+
+// WithMemoryAccess binds a MemoryAccessScope onto ctx for DomainMemory listing and search.
+func WithMemoryAccess(ctx context.Context, scope MemoryAccessScope) context.Context {
+	scope.Enforce = true
+	scope.CallerMarkings = authz.NormalizeMarkings(scope.CallerMarkings)
+	if scope.CallerMarkings == nil {
+		scope.CallerMarkings = []string{}
+	}
+	return context.WithValue(ctx, memoryAccessKey{}, scope)
+}
+
+// MemoryAccessFrom retrieves the bound MemoryAccessScope from ctx, if any.
+func MemoryAccessFrom(ctx context.Context) (MemoryAccessScope, bool) {
+	sc, ok := ctx.Value(memoryAccessKey{}).(MemoryAccessScope)
+	return sc, ok && sc.Enforce
+}
+
+func normalizeMemoryStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case MemoryStatusProposed:
+		return MemoryStatusProposed
+	case MemoryStatusRejected:
+		return MemoryStatusRejected
+	default:
+		return MemoryStatusVerified
+	}
+}
+
+func memoryMatchesScope(m DomainMemory, sc MemoryAccessScope, now time.Time) bool {
+	if !sc.Enforce {
+		return true
+	}
+	if !authz.SatisfiesMarkings(sc.CallerMarkings, m.Markings) {
+		return false
+	}
+	if sc.ExcludeExpired && m.ExpiresAt != nil && !m.ExpiresAt.After(now) {
+		return false
+	}
+	st := normalizeMemoryStatus(m.VerificationStatus)
+	if len(sc.AllowedStatuses) > 0 {
+		matched := false
+		for _, want := range sc.AllowedStatuses {
+			if st == strings.ToUpper(strings.TrimSpace(want)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	} else if sc.ExcludeRejected && st == MemoryStatusRejected {
+		return false
+	}
+	return true
+}
+
 // DomainMemory is a cross-session long-term tenant/ontology/object knowledge record indexed with pgvector.
 type DomainMemory struct {
-	ID              string    `json:"id"`
-	OrgID           string    `json:"orgId"`
-	Ontology        string    `json:"ontology"`
-	Scope           string    `json:"scope"` // ONTOLOGY | OBJECT | ORG
-	ObjectType      string    `json:"objectType,omitempty"`
-	ObjectPK        string    `json:"objectPk,omitempty"`
-	Title           string    `json:"title"`
-	Content         string    `json:"content"`
-	Tags            []string  `json:"tags,omitempty"`
-	Confidence      float64   `json:"confidence"`
-	SourceSessionID string    `json:"sourceSessionId,omitempty"`
-	EmbeddingMode   string    `json:"embeddingMode"`
-	CreatedBy       string    `json:"createdBy,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
-	Score           float64   `json:"score,omitempty"`
+	ID                 string     `json:"id"`
+	OrgID              string     `json:"orgId"`
+	Ontology           string     `json:"ontology"`
+	Scope              string     `json:"scope"` // ONTOLOGY | OBJECT | ORG
+	ObjectType         string     `json:"objectType,omitempty"`
+	ObjectPK           string     `json:"objectPk,omitempty"`
+	Title              string     `json:"title"`
+	Content            string     `json:"content"`
+	Tags               []string   `json:"tags,omitempty"`
+	Markings           []string   `json:"markings,omitempty"`
+	VerificationStatus string     `json:"verificationStatus"` // PROPOSED | VERIFIED | REJECTED
+	VerifiedBy         string     `json:"verifiedBy,omitempty"`
+	VerifiedAt         *time.Time `json:"verifiedAt,omitempty"`
+	ExpiresAt          *time.Time `json:"expiresAt,omitempty"`
+	Confidence         float64    `json:"confidence"`
+	SourceSessionID    string     `json:"sourceSessionId,omitempty"`
+	EmbeddingMode      string     `json:"embeddingMode"`
+	CreatedBy          string     `json:"createdBy,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
+	Score              float64    `json:"score,omitempty"`
 }
 
 // PromptVersion tracks one immutable version of an AIP Logic function's system prompt & template.
@@ -137,6 +216,7 @@ type DomainGovernanceStore interface {
 	SearchDomainMemories(ctx context.Context, ontology, query string, qVec QueryVector, objectType, objectPK string, topK int) ([]DomainMemory, error)
 	// GetDomainMemory returns ErrNotFound when the organization has no such memory.
 	GetDomainMemory(ctx context.Context, id string) (*DomainMemory, error)
+	VerifyDomainMemory(ctx context.Context, id, status, verifiedBy string) (*DomainMemory, error)
 	DeleteDomainMemory(ctx context.Context, id string) error
 
 	UpsertPromptVersion(ctx context.Context, pv PromptVersion) (*PromptVersion, error)
@@ -182,6 +262,11 @@ func (s *PGDomainGovernanceStore) UpsertDomainMemory(ctx context.Context, m Doma
 	if tags == nil {
 		tags = []string{}
 	}
+	marks := authz.NormalizeMarkings(m.Markings)
+	if marks == nil {
+		marks = []string{}
+	}
+	vStatus := normalizeMemoryStatus(m.VerificationStatus)
 	var vecArg any
 	if len(vec) > 0 {
 		vecArg = pgvector.NewVector(fitDim1024(vec))
@@ -190,25 +275,35 @@ func (s *PGDomainGovernanceStore) UpsertDomainMemory(ctx context.Context, m Doma
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO agent.domain_memory
-  (id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+  (id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+   verification_status, verified_by, verified_at, expires_at, confidence,
    source_session_id, embedding, embedding_mode, created_by, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, now(), now())
 ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
   content = EXCLUDED.content,
   tags = EXCLUDED.tags,
+  markings = EXCLUDED.markings,
+  verification_status = EXCLUDED.verification_status,
+  verified_by = EXCLUDED.verified_by,
+  verified_at = EXCLUDED.verified_at,
+  expires_at = EXCLUDED.expires_at,
   confidence = EXCLUDED.confidence,
   embedding = EXCLUDED.embedding,
   embedding_mode = EXCLUDED.embedding_mode,
   updated_at = now()
 WHERE agent.domain_memory.org_id = EXCLUDED.org_id
-RETURNING id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+RETURNING id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+          verification_status, verified_by, verified_at, expires_at, confidence,
           source_session_id, embedding_mode, created_by, created_at, updated_at`,
 			m.ID, m.OrgID, m.Ontology, m.Scope, m.ObjectType, m.ObjectPK,
-			strings.TrimSpace(m.Title), strings.TrimSpace(m.Content), tags, m.Confidence,
+			strings.TrimSpace(m.Title), strings.TrimSpace(m.Content), tags, marks,
+			vStatus, m.VerifiedBy, m.VerifiedAt, m.ExpiresAt, m.Confidence,
 			m.SourceSessionID, vecArg, m.EmbeddingMode, m.CreatedBy,
 		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.Scope, &out.ObjectType, &out.ObjectPK,
-			&out.Title, &out.Content, &out.Tags, &out.Confidence, &out.SourceSessionID,
+			&out.Title, &out.Content, &out.Tags, &out.Markings,
+			&out.VerificationStatus, &out.VerifiedBy, &out.VerifiedAt, &out.ExpiresAt,
+			&out.Confidence, &out.SourceSessionID,
 			&out.EmbeddingMode, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if err != nil {
@@ -222,18 +317,37 @@ func (s *PGDomainGovernanceStore) ListDomainMemories(ctx context.Context, ontolo
 		limit = 50
 	}
 	orgID := tenant.OrgFrom(ctx)
+	sc, enforce := MemoryAccessFrom(ctx)
+	callerMarks := sc.CallerMarkings
+	if callerMarks == nil {
+		callerMarks = []string{}
+	}
+	allowedStatuses := sc.AllowedStatuses
+	if allowedStatuses == nil {
+		allowedStatuses = []string{}
+	}
 	out := []DomainMemory{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+       verification_status, verified_by, verified_at, expires_at, confidence,
        source_session_id, embedding_mode, created_by, created_at, updated_at
 FROM agent.domain_memory
 WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
   AND ($3 = '' OR object_type = $3)
   AND ($4 = '' OR object_pk = $4)
+  AND (NOT $6 OR markings <@ $7::text[])
+  AND (NOT $8 OR expires_at IS NULL OR expires_at > now())
+  AND (NOT $6 OR (
+    CASE
+      WHEN cardinality($9::text[]) > 0 THEN verification_status = ANY($9::text[])
+      WHEN $10 THEN verification_status <> 'REJECTED'
+      ELSE true
+    END
+  ))
 ORDER BY updated_at DESC
-LIMIT $5`, orgID, ontology, objectType, objectPK, limit)
+LIMIT $5`, orgID, ontology, objectType, objectPK, limit, enforce, callerMarks, enforce && sc.ExcludeExpired, allowedStatuses, sc.ExcludeRejected)
 		if err != nil {
 			return err
 		}
@@ -241,7 +355,9 @@ LIMIT $5`, orgID, ontology, objectType, objectPK, limit)
 		for rows.Next() {
 			var m DomainMemory
 			if err := rows.Scan(&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK,
-				&m.Title, &m.Content, &m.Tags, &m.Confidence, &m.SourceSessionID,
+				&m.Title, &m.Content, &m.Tags, &m.Markings,
+				&m.VerificationStatus, &m.VerifiedBy, &m.VerifiedAt, &m.ExpiresAt,
+				&m.Confidence, &m.SourceSessionID,
 				&m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt); err != nil {
 				return err
 			}
@@ -257,13 +373,23 @@ func (s *PGDomainGovernanceStore) SearchDomainMemories(ctx context.Context, onto
 		topK = 8
 	}
 	orgID := tenant.OrgFrom(ctx)
+	sc, enforce := MemoryAccessFrom(ctx)
+	callerMarks := sc.CallerMarkings
+	if callerMarks == nil {
+		callerMarks = []string{}
+	}
+	allowedStatuses := sc.AllowedStatuses
+	if allowedStatuses == nil {
+		allowedStatuses = []string{}
+	}
 	likePat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSpace(query)) + "%"
 	out := []DomainMemory{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		if len(qVec.Values) > 0 {
 			qv := pgvector.NewVector(fitDim1024(qVec.Values))
 			rows, err := tx.Query(ctx, `
-SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+       verification_status, verified_by, verified_at, expires_at, confidence,
        source_session_id, embedding_mode, created_by, created_at, updated_at,
        (CASE WHEN embedding IS NOT NULL AND embedding_mode = $8 THEN GREATEST(0.0, 1.0 - (embedding <=> $1)) * 0.7 ELSE 0.0 END
         + CASE WHEN (title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\') THEN 0.3 ELSE 0.0 END) AS score
@@ -273,8 +399,17 @@ WHERE org_id = $2
   AND ($4 = '' OR object_type = $4)
   AND ($5 = '' OR object_pk = $5)
   AND ((embedding IS NOT NULL AND embedding_mode = $8) OR title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\')
+  AND (NOT $9 OR markings <@ $10::text[])
+  AND (NOT $11 OR expires_at IS NULL OR expires_at > now())
+  AND (NOT $9 OR (
+    CASE
+      WHEN cardinality($12::text[]) > 0 THEN verification_status = ANY($12::text[])
+      WHEN $13 THEN verification_status <> 'REJECTED'
+      ELSE true
+    END
+  ))
 ORDER BY score DESC, updated_at DESC
-LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK, qVec.Mode)
+LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK, qVec.Mode, enforce, callerMarks, enforce && sc.ExcludeExpired, allowedStatuses, sc.ExcludeRejected)
 			if err != nil {
 				return err
 			}
@@ -282,7 +417,9 @@ LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK, qVec.Mode)
 			for rows.Next() {
 				var m DomainMemory
 				if err := rows.Scan(&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK,
-					&m.Title, &m.Content, &m.Tags, &m.Confidence, &m.SourceSessionID,
+					&m.Title, &m.Content, &m.Tags, &m.Markings,
+					&m.VerificationStatus, &m.VerifiedBy, &m.VerifiedAt, &m.ExpiresAt,
+					&m.Confidence, &m.SourceSessionID,
 					&m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt, &m.Score); err != nil {
 					return err
 				}
@@ -291,7 +428,8 @@ LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK, qVec.Mode)
 			return rows.Err()
 		}
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+       verification_status, verified_by, verified_at, expires_at, confidence,
        source_session_id, embedding_mode, created_by, created_at, updated_at,
        (ts_rank_cd(tsv, plainto_tsquery('simple', $1))
         + CASE WHEN (title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\') THEN 0.5 ELSE 0.0 END) AS score
@@ -301,8 +439,17 @@ WHERE org_id = $2
   AND ($4 = '' OR object_type = $4)
   AND ($5 = '' OR object_pk = $5)
   AND (tsv @@ plainto_tsquery('simple', $1) OR title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\')
+  AND (NOT $8 OR markings <@ $9::text[])
+  AND (NOT $10 OR expires_at IS NULL OR expires_at > now())
+  AND (NOT $8 OR (
+    CASE
+      WHEN cardinality($11::text[]) > 0 THEN verification_status = ANY($11::text[])
+      WHEN $12 THEN verification_status <> 'REJECTED'
+      ELSE true
+    END
+  ))
 ORDER BY score DESC, updated_at DESC
-LIMIT $7`, query, orgID, ontology, objectType, objectPK, likePat, topK)
+LIMIT $7`, query, orgID, ontology, objectType, objectPK, likePat, topK, enforce, callerMarks, enforce && sc.ExcludeExpired, allowedStatuses, sc.ExcludeRejected)
 		if err != nil {
 			return err
 		}
@@ -310,7 +457,9 @@ LIMIT $7`, query, orgID, ontology, objectType, objectPK, likePat, topK)
 		for rows.Next() {
 			var m DomainMemory
 			if err := rows.Scan(&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK,
-				&m.Title, &m.Content, &m.Tags, &m.Confidence, &m.SourceSessionID,
+				&m.Title, &m.Content, &m.Tags, &m.Markings,
+				&m.VerificationStatus, &m.VerifiedBy, &m.VerifiedAt, &m.ExpiresAt,
+				&m.Confidence, &m.SourceSessionID,
 				&m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt, &m.Score); err != nil {
 				return err
 			}
@@ -325,10 +474,37 @@ func (s *PGDomainGovernanceStore) GetDomainMemory(ctx context.Context, id string
 	var m DomainMemory
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+       verification_status, verified_by, verified_at, expires_at, confidence,
        source_session_id, embedding_mode, created_by, created_at, updated_at
 FROM agent.domain_memory WHERE org_id = $1 AND id = $2`, tenant.OrgFrom(ctx), id).Scan(
-			&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK, &m.Title, &m.Content, &m.Tags, &m.Confidence,
+			&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK, &m.Title, &m.Content, &m.Tags, &m.Markings,
+			&m.VerificationStatus, &m.VerifiedBy, &m.VerifiedAt, &m.ExpiresAt, &m.Confidence,
+			&m.SourceSessionID, &m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (s *PGDomainGovernanceStore) VerifyDomainMemory(ctx context.Context, id, status, verifiedBy string) (*DomainMemory, error) {
+	vStatus := normalizeMemoryStatus(status)
+	var m DomainMemory
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+UPDATE agent.domain_memory
+SET verification_status = $3, verified_by = $4, verified_at = now(), updated_at = now()
+WHERE org_id = $1 AND id = $2
+RETURNING id, org_id, ontology, scope, object_type, object_pk, title, content, tags, markings,
+          verification_status, verified_by, verified_at, expires_at, confidence,
+          source_session_id, embedding_mode, created_by, created_at, updated_at`,
+			tenant.OrgFrom(ctx), id, vStatus, strings.TrimSpace(verifiedBy),
+		).Scan(&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK, &m.Title, &m.Content, &m.Tags, &m.Markings,
+			&m.VerificationStatus, &m.VerifiedBy, &m.VerifiedAt, &m.ExpiresAt, &m.Confidence,
 			&m.SourceSessionID, &m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -641,6 +817,8 @@ func (s *MemoryDomainGovernanceStore) UpsertDomainMemory(ctx context.Context, m 
 	if m.EmbeddingMode != media.EmbeddingModeLive {
 		m.EmbeddingMode = media.EmbeddingModeDeterministic
 	}
+	m.Markings = authz.NormalizeMarkings(m.Markings)
+	m.VerificationStatus = normalizeMemoryStatus(m.VerificationStatus)
 	now := time.Now().UTC()
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = now
@@ -655,6 +833,8 @@ func (s *MemoryDomainGovernanceStore) ListDomainMemories(ctx context.Context, on
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgID := tenant.OrgFrom(ctx)
+	sc, _ := MemoryAccessFrom(ctx)
+	now := time.Now().UTC()
 	var out []DomainMemory
 	for _, it := range s.memories {
 		m := it.mem
@@ -670,6 +850,9 @@ func (s *MemoryDomainGovernanceStore) ListDomainMemories(ctx context.Context, on
 		if objectPK != "" && m.ObjectPK != objectPK {
 			continue
 		}
+		if !memoryMatchesScope(m, sc, now) {
+			continue
+		}
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
@@ -683,6 +866,8 @@ func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgID := tenant.OrgFrom(ctx)
+	sc, _ := MemoryAccessFrom(ctx)
+	now := time.Now().UTC()
 	lowQ := strings.ToLower(strings.TrimSpace(query))
 	var out []DomainMemory
 	for _, it := range s.memories {
@@ -699,16 +884,19 @@ func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, 
 		if objectPK != "" && m.ObjectPK != objectPK {
 			continue
 		}
-		sc := 0.0
+		if !memoryMatchesScope(m, sc, now) {
+			continue
+		}
+		scScore := 0.0
 		near := len(qVec.Values) > 0 && len(it.vec) == len(qVec.Values) && m.EmbeddingMode == qVec.Mode
 		if near {
-			sc = cosineSim(qVec.Values, it.vec) * 0.7
+			scScore = cosineSim(qVec.Values, it.vec) * 0.7
 		}
 		if lowQ != "" && (strings.Contains(strings.ToLower(m.Title), lowQ) || strings.Contains(strings.ToLower(m.Content), lowQ)) {
-			sc += 0.3
+			scScore += 0.3
 		}
-		if sc > 0 || near {
-			m.Score = sc
+		if scScore > 0 || near {
+			m.Score = scScore
 			out = append(out, m)
 		}
 	}
@@ -726,7 +914,25 @@ func (s *MemoryDomainGovernanceStore) GetDomainMemory(ctx context.Context, id st
 	if !ok || it.mem.OrgID != tenant.OrgFrom(ctx) {
 		return nil, ErrNotFound
 	}
-	return &it.mem, nil
+	cp := it.mem
+	return &cp, nil
+}
+
+func (s *MemoryDomainGovernanceStore) VerifyDomainMemory(ctx context.Context, id, status, verifiedBy string) (*DomainMemory, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.memories[id]
+	if !ok || it.mem.OrgID != tenant.OrgFrom(ctx) {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	it.mem.VerificationStatus = normalizeMemoryStatus(status)
+	it.mem.VerifiedBy = strings.TrimSpace(verifiedBy)
+	it.mem.VerifiedAt = &now
+	it.mem.UpdatedAt = now
+	s.memories[id] = it
+	cp := it.mem
+	return &cp, nil
 }
 
 func (s *MemoryDomainGovernanceStore) DeleteDomainMemory(ctx context.Context, id string) error {
@@ -1149,16 +1355,18 @@ func (rt *Runtime) ExecuteAutonomousTask(ctx context.Context, caller Caller, req
 			slog.WarnContext(ctx, "memory saved without a vector, so only its words can be searched", "automation", autoName, "err", err)
 		}
 		_, _ = rt.DomainGov.UpsertDomainMemory(ctx, DomainMemory{
-			Ontology:        ontName,
-			ObjectType:      req.ObjectType,
-			ObjectPK:        req.ObjectPK,
-			Title:           fmt.Sprintf("自主任务洞察：%s", autoName),
-			Content:         summary,
-			Tags:            []string{"autonomous", autoName},
-			Confidence:      0.85,
-			SourceSessionID: sess.SessionID,
-			EmbeddingMode:   vec.Mode,
-			CreatedBy:       caller.ID,
+			Ontology:           ontName,
+			ObjectType:         req.ObjectType,
+			ObjectPK:           req.ObjectPK,
+			Title:              fmt.Sprintf("自主任务洞察：%s", autoName),
+			Content:            summary,
+			Tags:               []string{"autonomous", autoName},
+			Markings:           authz.NormalizeMarkings(caller.Markings),
+			VerificationStatus: MemoryStatusProposed,
+			Confidence:         0.85,
+			SourceSessionID:    sess.SessionID,
+			EmbeddingMode:      vec.Mode,
+			CreatedBy:          caller.ID,
 		}, vec.Values)
 	}
 

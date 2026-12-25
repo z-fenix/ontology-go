@@ -40,13 +40,14 @@ const (
 
 // ApprovalDecision records one approver's vote on a stage of an ApprovalRequest.
 type ApprovalDecision struct {
-	ID           int64  `json:"id,omitempty"`
-	RequestID    string `json:"requestId"`
-	StageIndex   int    `json:"stageIndex"`
-	ApproverID   string `json:"approverId"`
-	ApproverName string `json:"approverName,omitempty"`
-	Decision     string `json:"decision"` // APPROVE | REJECT | ESCALATE
-	Comment      string `json:"comment,omitempty"`
+	ID            int64  `json:"id,omitempty"`
+	RequestID     string `json:"requestId"`
+	StageIndex    int    `json:"stageIndex"`
+	ApproverID    string `json:"approverId"`
+	ApproverName  string `json:"approverName,omitempty"`
+	DelegatedFrom string `json:"delegatedFrom,omitempty"`
+	Decision      string `json:"decision"` // APPROVE | REJECT | ESCALATE
+	Comment       string `json:"comment,omitempty"`
 	// Satisfies lists the stage requirements (see RequestStage.requirements) this approver meets.
 	Satisfies []string  `json:"satisfies,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -57,12 +58,14 @@ type RequestStage struct {
 	spec.ApprovalStage
 	// Object is the OpenFGA object ApproverRelation is checked on.
 	Object string `json:"object,omitempty"`
+	// ApproverUsers lists specific user IDs resolved dynamically from ApproverFromProperty when the request was opened.
+	ApproverUsers []string `json:"approverUsers,omitempty"`
 	// AllOf lists the groups that must each be represented when Mode is ALL. Groups a timeout escalation adds
 	// to ApproverGroups stand in for any of them.
 	AllOf []string `json:"allOf,omitempty"`
 }
 
-// requestStages resolves at's approval stages for one set of parameters.
+// requestStages resolves at's static approval stages for one set of parameters.
 func requestStages(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, params map[string]any) []RequestStage {
 	object := ""
 	if at.Permission != nil {
@@ -88,7 +91,135 @@ func requestStages(ctx context.Context, ont *spec.CompiledOntology, at *spec.Act
 	return out
 }
 
-// requirements names everyone the stage asks for: its groups and, if declared, its relation.
+// resolveRequestStages resolves static stages plus dynamic ApproverFromProperty (direct or 1-hop FK) targets.
+func (e *Engine) resolveRequestStages(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, params map[string]any, known map[objstore.ObjectRef]*objstore.Object) ([]RequestStage, error) {
+	stages := requestStages(ctx, ont, at, params)
+	var rp *resolvedParams
+	for i := range stages {
+		path := strings.TrimSpace(stages[i].ApproverFromProperty)
+		if path == "" {
+			continue
+		}
+		if rp == nil {
+			var err error
+			rp, err = resolveParams(ont, at, params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		users, groups, err := e.resolveApproverFromPropertyPath(ctx, ont, rp, known, path)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range groups {
+			if !slices.Contains(stages[i].ApproverGroups, g) {
+				stages[i].ApproverGroups = append(stages[i].ApproverGroups, g)
+				if stages[i].Mode == "ALL" && !slices.Contains(stages[i].AllOf, g) {
+					stages[i].AllOf = append(stages[i].AllOf, g)
+				}
+			}
+		}
+		for _, u := range users {
+			if !slices.Contains(stages[i].ApproverUsers, u) {
+				stages[i].ApproverUsers = append(stages[i].ApproverUsers, u)
+			}
+		}
+		if len(stages[i].ApproverGroups) == 0 && stages[i].ApproverRelation == "" && len(stages[i].ApproverUsers) == 0 {
+			return nil, apperr.New(http.StatusUnprocessableEntity, "APPROVAL_TARGET_EMPTY",
+				"approverFromProperty %q on stage %q resolved to no approvers", path, stages[i].Name)
+		}
+	}
+	return stages, nil
+}
+
+func (e *Engine) resolveApproverFromPropertyPath(ctx context.Context, ont *spec.CompiledOntology, rp *resolvedParams, known map[objstore.ObjectRef]*objstore.Object, path string) (users []string, groups []string, err error) {
+	raw := strings.TrimSpace(path)
+	if strings.HasPrefix(raw, "{{") && strings.HasSuffix(raw, "}}") {
+		raw = strings.TrimSpace(raw[2 : len(raw)-2])
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 2 && len(parts) != 3 {
+		return nil, nil, apperr.BadRequest("INVALID_APPROVER_PATH", "invalid approverFromProperty %q", path)
+	}
+	ref, ok := rp.refs[parts[0]]
+	if !ok {
+		return nil, nil, nil
+	}
+	obj := known[ref]
+	if obj == nil && e.Objects != nil {
+		if loaded, lerr := e.loader(ctx).GetMany(ctx, ont, []objstore.ObjectRef{ref}); lerr == nil {
+			obj = loaded[ref]
+		}
+	}
+	if obj == nil {
+		return nil, nil, nil
+	}
+	var propVal any
+	if len(parts) == 2 {
+		propVal = obj.Props[parts[1]]
+	} else {
+		nav, ok := ont.Navigate(ref.Type, parts[1])
+		if !ok || nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil {
+			return nil, nil, nil
+		}
+		fkRaw := obj.Props[nav.Link.ForeignKey.Property]
+		if fkRaw == nil {
+			return nil, nil, nil
+		}
+		targetPK := strings.TrimSpace(fmtPK(fkRaw))
+		if targetPK == "" {
+			return nil, nil, nil
+		}
+		targetRef := objstore.ObjectRef{Type: nav.Target, PK: targetPK}
+		targetObj := known[targetRef]
+		if targetObj == nil && e.Objects != nil {
+			loaded, lerr := e.loader(ctx).GetMany(ctx, ont, []objstore.ObjectRef{targetRef})
+			if lerr != nil {
+				return nil, nil, lerr
+			}
+			targetObj = loaded[targetRef]
+		}
+		if targetObj == nil {
+			return nil, nil, nil
+		}
+		propVal = targetObj.Props[parts[2]]
+	}
+	addVal := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if strings.HasPrefix(s, "group:") {
+			if g := strings.TrimSpace(strings.TrimPrefix(s, "group:")); g != "" {
+				groups = append(groups, g)
+			}
+			return
+		}
+		s = strings.TrimSpace(strings.TrimPrefix(s, "user:"))
+		if s != "" {
+			users = append(users, s)
+		}
+	}
+	switch v := propVal.(type) {
+	case string:
+		for _, tok := range strings.Split(v, ",") {
+			addVal(tok)
+		}
+	case []string:
+		for _, s := range v {
+			addVal(s)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				addVal(s)
+			}
+		}
+	}
+	return users, groups, nil
+}
+
+// requirements names everyone the stage asks for: its groups, resolved dynamic users, and, if declared, its relation.
 func (st RequestStage) requirements() []string {
 	groups := st.AllOf
 	if groups == nil {
@@ -101,6 +232,9 @@ func (st RequestStage) requirements() []string {
 	var out []string
 	for _, g := range groups {
 		out = append(out, "group:"+g)
+	}
+	for _, u := range st.ApproverUsers {
+		out = append(out, "user:"+u)
 	}
 	if st.ApproverRelation != "" {
 		out = append(out, "relation:"+st.ApproverRelation)
@@ -317,9 +451,9 @@ func (s *PGApprovalStore) AddDecision(ctx context.Context, d ApprovalDecision) e
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at, satisfies)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-			orgID, d.RequestID, d.StageIndex, d.ApproverID, d.ApproverName, d.Decision, d.Comment, d.CreatedAt, append([]string{}, d.Satisfies...))
+INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, approver_name, delegated_from, decision, comment, created_at, satisfies)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			orgID, d.RequestID, d.StageIndex, d.ApproverID, d.ApproverName, d.DelegatedFrom, d.Decision, d.Comment, d.CreatedAt, append([]string{}, d.Satisfies...))
 		return err
 	})
 }
@@ -363,7 +497,7 @@ func scanApprovalRequest(row pgx.Row) (*ApprovalRequest, error) {
 
 func loadApprovalDecisions(ctx context.Context, tx pgx.Tx, orgID, reqID string) ([]ApprovalDecision, error) {
 	rows, err := tx.Query(ctx, `
-SELECT id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at, satisfies
+SELECT id, request_id, stage_index, approver_id, approver_name, delegated_from, decision, comment, created_at, satisfies
 FROM edits.approval_decision
 WHERE org_id = $1 AND request_id = $2
 ORDER BY created_at ASC, id ASC`, orgID, reqID)
@@ -374,7 +508,7 @@ ORDER BY created_at ASC, id ASC`, orgID, reqID)
 	out := []ApprovalDecision{}
 	for rows.Next() {
 		var d ApprovalDecision
-		if err := rows.Scan(&d.ID, &d.RequestID, &d.StageIndex, &d.ApproverID, &d.ApproverName, &d.Decision, &d.Comment, &d.CreatedAt, &d.Satisfies); err != nil {
+		if err := rows.Scan(&d.ID, &d.RequestID, &d.StageIndex, &d.ApproverID, &d.ApproverName, &d.DelegatedFrom, &d.Decision, &d.Comment, &d.CreatedAt, &d.Satisfies); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -571,7 +705,10 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		}
 	}
 
-	stages := requestStages(ctx, ont, at, req.Parameters)
+	stages, serr := e.resolveRequestStages(ctx, ont, at, req.Parameters, objs)
+	if serr != nil {
+		return nil, serr
+	}
 	orgID := tenant.OrgFrom(ctx)
 	ar := &ApprovalRequest{
 		ID:               id,
@@ -693,6 +830,12 @@ func (e *Engine) approverStanding(ctx context.Context, approver Actor, stage Req
 		}
 		met = append(met, "group:"+g)
 	}
+	voter := person(approver)
+	for _, u := range stage.ApproverUsers {
+		if u == voter || u == approver.ID {
+			met = append(met, "user:"+u)
+		}
+	}
 	if stage.ApproverRelation != "" && stage.Object != "" && e.Authz != nil {
 		ok, err := e.allowed(ctx, approver, stage.ApproverRelation, stage.Object)
 		if err != nil {
@@ -705,35 +848,102 @@ func (e *Engine) approverStanding(ctx context.Context, approver Actor, stage Req
 	return met, nil
 }
 
-// authorizeVote returns the requirements of the current stage that approver meets, or why they may not decide it.
-func (e *Engine) authorizeVote(ctx context.Context, ar *ApprovalRequest, approver Actor, stage *RequestStage) ([]string, error) {
+// delegatedStanding evaluates single-hop active vacation delegations for approver on ar/stage.
+// It NEVER chains delegations and rejects delegators in requesters or already voted on this stage.
+func (e *Engine) delegatedStanding(ctx context.Context, ar *ApprovalRequest, approver Actor, stage RequestStage, requesters map[string]bool) (standing []string, delegatedFrom string, blockedBySelfApproval bool, err error) {
+	if e.Delegations == nil {
+		return nil, "", false, nil
+	}
+	voter := person(approver)
+	dels, err := e.Delegations.FindActiveForDelegate(ctx, voter, ar.Ontology, ar.ActionType, e.nowTime())
+	if err != nil || len(dels) == 0 {
+		return nil, "", false, err
+	}
+	for _, del := range dels {
+		// Prevent duplicate vote on behalf of the same delegator on the current stage.
+		alreadyUsed := false
+		for _, d := range ar.Decisions {
+			if d.StageIndex == ar.CurrentStage && (d.ApproverID == del.DelegatorID || d.DelegatedFrom == del.DelegatorID) {
+				alreadyUsed = true
+				break
+			}
+		}
+		if alreadyUsed {
+			continue
+		}
+		groups, active, rerr := e.Delegations.ResolveUserGroups(ctx, del.DelegatorID, del.DelegatorGroups)
+		if rerr != nil {
+			return nil, "", false, rerr
+		}
+		if !active {
+			continue
+		}
+		delegatorActor := Actor{
+			ID:     del.DelegatorID,
+			OrgID:  approver.OrgID,
+			Kind:   ActorUser,
+			Groups: groups,
+		}
+		st, serr := e.approverStanding(ctx, delegatorActor, stage)
+		if serr != nil {
+			return nil, "", false, serr
+		}
+		if len(st) == 0 {
+			continue
+		}
+		// Strict anti-self-approval: delegator must NEVER be a requester on this request!
+		if requesters != nil && requesters[del.DelegatorID] {
+			blockedBySelfApproval = true
+			continue
+		}
+		return st, del.DelegatorID, false, nil
+	}
+	return nil, "", blockedBySelfApproval, nil
+}
+
+// authorizeVote returns the requirements of the current stage that approver meets (directly or via single-hop delegation),
+// plus delegatedFrom when acting under a vacation delegation.
+func (e *Engine) authorizeVote(ctx context.Context, ar *ApprovalRequest, approver Actor, stage *RequestStage) ([]string, string, error) {
 	// Opened before the object was recorded, or before its name included the organization.
 	if stage.ApproverRelation != "" && !authz.NamesOwnObject(ctx, stage.Object) {
 		if err := e.resolveStageObject(ctx, ar, stage); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-	}
-	standing, err := e.approverStanding(ctx, approver, *stage)
-	if err != nil {
-		return nil, err
-	}
-	if len(standing) == 0 {
-		return nil, apperr.New(http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor %q is not authorized to decide stage %q", approver.ID, stage.Name)
 	}
 	requesters, err := e.requesters(ctx, ar)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	voter := person(approver)
+	standing, err := e.approverStanding(ctx, approver, *stage)
+	if err != nil {
+		return nil, "", err
+	}
+	delegatedFrom := ""
+	if len(standing) == 0 {
+		delStanding, delFrom, blockedSelf, derr := e.delegatedStanding(ctx, ar, approver, *stage, requesters)
+		if derr != nil {
+			return nil, "", derr
+		}
+		if len(delStanding) == 0 {
+			if blockedSelf {
+				return nil, "", apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN",
+					"cannot use vacation delegation from requester on stage %q", stage.Name)
+			}
+			return nil, "", apperr.New(http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor %q is not authorized to decide stage %q", approver.ID, stage.Name)
+		}
+		standing = delStanding
+		delegatedFrom = delFrom
+	}
 	if requesters[voter] || requesters[approver.ID] {
-		return nil, apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
+		return nil, "", apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
 	}
 	for _, d := range ar.Decisions {
-		if d.StageIndex == ar.CurrentStage && d.ApproverID == voter {
-			return nil, apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
+		if d.StageIndex == ar.CurrentStage && (d.ApproverID == voter || d.DelegatedFrom == voter) {
+			return nil, "", apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
 		}
 	}
-	return standing, nil
+	return standing, delegatedFrom, nil
 }
 
 // ApprovalView is a request as one caller sees it.
@@ -754,7 +964,7 @@ func (e *Engine) viewFor(ctx context.Context, actor Actor, ar *ApprovalRequest) 
 		return view
 	}
 	stage := ar.Stages[ar.CurrentStage]
-	if _, err := e.authorizeVote(actorCtx(ctx, actor), ar, actor, &stage); err != nil {
+	if _, _, err := e.authorizeVote(actorCtx(ctx, actor), ar, actor, &stage); err != nil {
 		view.CannotDecideCode = apperr.As(err).Code
 		return view
 	}
@@ -782,14 +992,17 @@ func (e *Engine) ListApprovals(ctx context.Context, ontology, status, actionType
 	return list, nil
 }
 
-// canSeeApproval tells who may read a request and its parameters: whoever stands behind it, the approvers of any
-// of its stages, auditors and administrators.
+// canSeeApproval tells who may read a request and its parameters: whoever stands behind it, the approvers
+// (or their active single-hop vacation delegates) of any of its stages, auditors and administrators.
 func (e *Engine) canSeeApproval(ctx context.Context, actor Actor, ar *ApprovalRequest) (bool, error) {
 	if person(actor) == person(ar.Actor) || auth.HasAnyGroup(actorPrincipal(actor), []string{"auditors"}) {
 		return true, nil
 	}
 	for _, stage := range ar.Stages {
 		if standing, err := e.approverStanding(ctx, actor, stage); err != nil || len(standing) > 0 {
+			return err == nil, err
+		}
+		if delStanding, _, _, err := e.delegatedStanding(ctx, ar, actor, stage, nil); err != nil || len(delStanding) > 0 {
 			return err == nil, err
 		}
 	}
@@ -830,21 +1043,22 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	}
 	stage := ar.Stages[ar.CurrentStage]
 	voter := person(approver)
-	standing, err := e.authorizeVote(ctx, ar, approver, &stage)
+	standing, delegatedFrom, err := e.authorizeVote(ctx, ar, approver, &stage)
 	if err != nil {
 		return nil, err
 	}
 
 	now := e.nowTime()
 	dec := ApprovalDecision{
-		RequestID:    ar.ID,
-		StageIndex:   ar.CurrentStage,
-		ApproverID:   voter,
-		ApproverName: approver.ID,
-		Decision:     decision,
-		Comment:      comment,
-		Satisfies:    standing,
-		CreatedAt:    now,
+		RequestID:     ar.ID,
+		StageIndex:    ar.CurrentStage,
+		ApproverID:    voter,
+		ApproverName:  approver.ID,
+		DelegatedFrom: delegatedFrom,
+		Decision:      decision,
+		Comment:       comment,
+		Satisfies:     standing,
+		CreatedAt:     now,
 	}
 	if err := e.Approvals.AddDecision(ctx, dec); err != nil {
 		return nil, apperr.Conflict("ALREADY_DECIDED", "could not record approval decision: %v", err)

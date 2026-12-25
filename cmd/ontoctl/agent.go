@@ -227,6 +227,8 @@ func newAgentCmd(stdout, stderr io.Writer) *cobra.Command {
 	probeCmd.Flags().StringVar(&probeAgent, "agent-type", "", "optional AgentType apiName whose guardrail policy applies")
 	agentCmd.AddCommand(probeCmd)
 
+	attachAgentTraceCommands(agentCmd, stdout, stderr, &ontology, &asJSON, callAgent)
+
 	return agentCmd
 }
 

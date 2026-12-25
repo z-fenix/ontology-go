@@ -56,11 +56,13 @@ func (o SyncOptions) origin() (source, actor string) {
 
 // SyncStats counts what a sync did.
 type SyncStats struct {
-	Inserted  int `json:"inserted"`
-	Updated   int `json:"updated"`
-	Unchanged int `json:"unchanged"`
-	Skipped   int `json:"skipped"`
-	Deleted   int `json:"deleted"`
+	Inserted           int `json:"inserted"`
+	Updated            int `json:"updated"`
+	Unchanged          int `json:"unchanged"`
+	Skipped            int `json:"skipped"`
+	Deleted            int `json:"deleted"`
+	StateMachineDrifts int `json:"stateMachineDrifts,omitempty"`
+	Quarantined        int `json:"quarantined,omitempty"`
 }
 
 // Add accumulates b into s.
@@ -70,6 +72,8 @@ func (s *SyncStats) Add(b SyncStats) {
 	s.Unchanged += b.Unchanged
 	s.Skipped += b.Skipped
 	s.Deleted += b.Deleted
+	s.StateMachineDrifts += b.StateMachineDrifts
+	s.Quarantined += b.Quarantined
 }
 
 type currentState struct {
@@ -250,10 +254,12 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	for _, r := range rows {
 		pks = append(pks, r.PK)
 	}
-	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox)
+	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox || m.ot.StateMachine != nil)
 	if err != nil {
 		return st, err
 	}
+	var driftSamples []StateMachineDriftSample
+	var quarantineRows []StateMachineDriftSample
 	erased, err := loadErasedPKs(ctx, tx, ont.APIName, typ, pks)
 	if err != nil {
 		return st, err
@@ -289,6 +295,21 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			next := pendingWrite{row: SourceRow{PK: r.PK, Props: props, TS: r.TS}, state: cur[r.PK]}
 			var w rowWrite
 			if state := next.state; state == nil {
+				if violated, fromSt, toSt, reason := CheckStateMachineSyncTransition(m.ot, nil, false, true, props); violated {
+					sample := StateMachineDriftSample{PK: r.PK, FromState: fromSt, ToState: toSt, Reason: reason, Payload: props}
+					if len(driftSamples) < 10 {
+						driftSamples = append(driftSamples, sample)
+					}
+					if m.ot.StateMachine.EffectiveEnforceOnSync() == "BLOCK" {
+						st.Skipped++
+						st.Quarantined++
+						if !fromPipeline {
+							quarantineRows = append(quarantineRows, sample)
+						}
+						continue
+					}
+					st.StateMachineDrifts++
+				}
 				w, err = insertSource(ctx, m, next.row, !fromPipeline)
 			} else {
 				next.plan = planMerge(strategy, next.row, state)
@@ -307,6 +328,21 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 					state.sourced = false
 				default:
 					next.plan.only(state.unsourced)
+				}
+				if violated, fromSt, toSt, reason := CheckStateMachineSyncTransition(m.ot, state.props, state.deleted, false, next.plan.write); violated {
+					sample := StateMachineDriftSample{PK: r.PK, FromState: fromSt, ToState: toSt, Reason: reason, Payload: props}
+					if len(driftSamples) < 10 {
+						driftSamples = append(driftSamples, sample)
+					}
+					if m.ot.StateMachine.EffectiveEnforceOnSync() == "BLOCK" {
+						st.Skipped++
+						st.Quarantined++
+						if !fromPipeline {
+							quarantineRows = append(quarantineRows, sample)
+						}
+						continue
+					}
+					st.StateMachineDrifts++
 				}
 				note(r.PK, props, state.unsourced)
 				next.trackTS = !fromPipeline && (strategy == spec.MostRecentValue || !state.sourced)
@@ -379,6 +415,16 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			return st, err
 		}
 		if err := log.write(ctx, tx, typ, opts); err != nil {
+			return st, err
+		}
+	}
+	if len(quarantineRows) > 0 {
+		if err := insertSyncQuarantineRows(ctx, tx, ont.APIName, typ, opts.SourceID, quarantineRows); err != nil {
+			return st, err
+		}
+	}
+	if st.StateMachineDrifts > 0 || st.Quarantined > 0 {
+		if err := RecordStateMachineDriftAlert(ctx, tx, ont.APIName, m.ot, st.StateMachineDrifts, st.Quarantined, driftSamples); err != nil {
 			return st, err
 		}
 	}

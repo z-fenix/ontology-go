@@ -15,13 +15,16 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/writeback"
 )
 
 // PipelineConfigSummary describes one ObjectType's configured datasource/transform pipeline.
 type PipelineConfigSummary struct {
 	ObjectType        string `json:"objectType"`
+	SourceID          string `json:"sourceId,omitempty"`
 	Connector         string `json:"connector"`
+	ConnectorKind     string `json:"connectorKind,omitempty"`
 	Table             string `json:"table"`
 	Mode              string `json:"mode"`
 	TransformSQL      string `json:"transformSql,omitempty"`
@@ -69,23 +72,60 @@ func (h *Handler) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(names)
 	for _, n := range names {
 		ot := ont.ObjectTypes[n]
-		if ot == nil || ot.Datasource == nil || ot.IsVirtual() {
+		if ot == nil || ot.IsVirtual() {
 			continue
 		}
-		pipelines = append(pipelines, PipelineConfigSummary{
-			ObjectType:        ot.APIName,
-			Connector:         ot.Datasource.Connector,
-			Table:             ot.Datasource.Table,
-			Mode:              string(ot.Datasource.Mode.Effective()),
-			TransformSQL:      ot.Datasource.TransformSQL,
-			SchemaDriftPolicy: ot.Datasource.SchemaDriftPolicy,
-		})
+		for idx, ds := range ot.EffectiveDatasources() {
+			if ds == nil {
+				continue
+			}
+			connKind := ont.Connectors[ds.Connector].Kind
+			if connKind == "" {
+				connKind = "postgres"
+			}
+			srcID := ""
+			if ot.IsMultiDatasource() {
+				srcID = ds.EffectiveID(idx)
+			}
+			pipelines = append(pipelines, PipelineConfigSummary{
+				ObjectType:        ot.APIName,
+				SourceID:          srcID,
+				Connector:         ds.Connector,
+				ConnectorKind:     connKind,
+				Table:             ds.Table,
+				Mode:              string(ds.Mode.Effective()),
+				TransformSQL:      ds.TransformSQL,
+				SchemaDriftPolicy: ds.SchemaDriftPolicy,
+			})
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ontology":  ont.APIName,
 		"pipelines": pipelines,
 		"runs":      runs,
 	})
+}
+
+func (h *Handler) openDriftRowSource(r *http.Request, pool *pgxpool.Pool, name string, conn spec.Connector) (indexer.RowSource, func(), error) {
+	ctx := r.Context()
+	kind := conn.Kind
+	if kind == "" {
+		kind = "postgres"
+	}
+	var addrs indexer.Addresses
+	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
+		addrs = indexer.OrganizationAddresses{Secrets: h.vault, Egress: h.egress}
+	} else {
+		addrs = indexer.OperatorAddresses{}
+	}
+	opened, err := addrs.Open(ctx, name, conn)
+	if err == nil && opened.Rows != nil {
+		return opened.Rows, opened.Close, nil
+	}
+	if kind == "postgres" && tenant.OrgFrom(ctx) == tenant.DefaultOrgID && errors.Is(err, indexer.ErrNotConfigured) {
+		return &indexer.PostgresSource{Q: pool}, nil, nil
+	}
+	return nil, nil, err
 }
 
 func (h *Handler) runPipelineDriftCheck(w http.ResponseWriter, r *http.Request) {
@@ -113,40 +153,62 @@ func (h *Handler) runPipelineDriftCheck(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		ot := ont.ObjectTypes[n]
-		if ot == nil || ot.Datasource == nil || ot.IsVirtual() || ot.Datasource.Mode.Effective() == spec.DatasourceModeVirtual {
+		if ot == nil || ot.IsVirtual() {
 			continue
 		}
-		conn := ont.Connectors[ot.Datasource.Connector]
-		if conn.Kind != "" && conn.Kind != "postgres" {
-			continue
-		}
-		start := time.Now().UTC()
-		drift, derr := indexer.InspectPostgresSchemaDrift(r.Context(), pool, ot)
-		mode := "INCREMENTAL"
-		if ot.Datasource.TransformSQL != "" {
-			mode = "TRANSFORM"
-		}
-		status := "SUCCEEDED"
-		errMsg := ""
-		if derr != nil {
-			status = "FAILED"
-			errMsg = derr.Error()
-		} else if drift.Detected {
-			status = "DRIFT_DETECTED"
-		}
-		rec, rerr := indexer.RecordSyncRun(r.Context(), pool, indexer.SyncRunRecord{
-			Ontology:     ont.APIName,
-			ObjectType:   ot.APIName,
-			Connector:    ot.Datasource.Connector,
-			Mode:         mode,
-			Status:       status,
-			SchemaDrift:  drift,
-			ErrorMessage: errMsg,
-			TriggeredBy:  actor,
-			StartedAt:    start,
-		})
-		if rerr == nil && rec != nil {
-			results = append(results, *rec)
+		for idx, ds := range ot.EffectiveDatasources() {
+			if ds == nil || ds.Mode.Effective() == spec.DatasourceModeVirtual {
+				continue
+			}
+			conn := ont.Connectors[ds.Connector]
+			kind := conn.Kind
+			if kind == "" {
+				kind = "postgres"
+			}
+			switch kind {
+			case "postgres", "mysql", "mssql", "clickhouse", "s3_parquet":
+			default:
+				continue
+			}
+			start := time.Now().UTC()
+			rowSrc, closeFn, openErr := h.openDriftRowSource(r, pool, ds.Connector, conn)
+			var drift indexer.SchemaDriftReport
+			var derr error
+			if openErr != nil {
+				derr = openErr
+				drift = indexer.SchemaDriftReport{ConnectorKind: kind, Policy: ds.SchemaDriftPolicy}
+			} else {
+				if closeFn != nil {
+					defer closeFn()
+				}
+				drift, derr = indexer.InspectDatasourceSchemaDrift(r.Context(), kind, rowSrc, ot, ds, idx)
+			}
+			mode := "INCREMENTAL"
+			if ds.TransformSQL != "" {
+				mode = "TRANSFORM"
+			}
+			status := "SUCCEEDED"
+			errMsg := ""
+			if derr != nil {
+				status = "FAILED"
+				errMsg = derr.Error()
+			} else if drift.Detected {
+				status = "DRIFT_DETECTED"
+			}
+			rec, rerr := indexer.RecordSyncRun(r.Context(), pool, indexer.SyncRunRecord{
+				Ontology:     ont.APIName,
+				ObjectType:   ot.APIName,
+				Connector:    ds.Connector,
+				Mode:         mode,
+				Status:       status,
+				SchemaDrift:  drift,
+				ErrorMessage: errMsg,
+				TriggeredBy:  actor,
+				StartedAt:    start,
+			})
+			if rerr == nil && rec != nil {
+				results = append(results, *rec)
+			}
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": results})

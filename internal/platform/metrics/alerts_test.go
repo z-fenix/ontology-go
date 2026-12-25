@@ -55,7 +55,7 @@ func registeredMetricNames(t *testing.T) map[string]bool {
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
-		PipelineRuns, PipelineQuarantinedRows,
+		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,

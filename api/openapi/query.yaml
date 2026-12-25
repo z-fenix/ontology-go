@@ -3213,6 +3213,163 @@ paths:
           description: Watermarked PDF attachment stream.
         '428':
           description: Checkpoint justification required for sensitive/marking-protected reports.
+  /api/v1/ontologies/{ont}/reports/{reportId}/subscriptions:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listLiveReportSubscriptions
+      summary: List scheduled per-recipient watermarked subscriptions for a Live Report
+      tags:
+      - reports
+      responses:
+        '200':
+          description: List of scheduled subscriptions.
+        '403':
+          description: Permission denied.
+    post:
+      operationId: createLiveReportSubscription
+      summary: Create a scheduled per-recipient watermarked Live Report subscription
+      tags:
+      - reports
+      responses:
+        '201':
+          description: Created report subscription.
+        '400':
+          description: Invalid Cron expression, timezone, or recipient configuration.
+        '403':
+          description: Editor or Owner role required.
+  /api/v1/ontologies/{ont}/reports/{reportId}/subscriptions/{subscriptionId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: subscriptionId
+      in: path
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: updateLiveReportSubscription
+      summary: Update a scheduled Live Report subscription
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Updated report subscription.
+        '400':
+          description: Invalid schedule or fields.
+        '404':
+          description: Subscription not found.
+    delete:
+      operationId: deleteLiveReportSubscription
+      summary: Delete a scheduled Live Report subscription
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Deletion confirmation.
+        '404':
+          description: Subscription not found.
+  /api/v1/ontologies/{ont}/reports/{reportId}/subscriptions/{subscriptionId}/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: subscriptionId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runLiveReportSubscription
+      summary: Manually trigger immediate per-recipient security-trimmed PDF snapshot generation for a subscription
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Dispatch summary including created per-recipient snapshots.
+        '503':
+          description: Object storage unconfigured.
+  /api/v1/ontologies/{ont}/reports/{reportId}/snapshots:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listLiveReportSnapshots
+      summary: List unexpired personal watermarked PDF snapshots bound to the authenticated caller
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Caller-bound snapshots.
+        '401':
+          description: Authentication required.
+  /api/v1/ontologies/{ont}/reports/snapshots/{snapshotId}/download:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: snapshotId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: downloadLiveReportSnapshot
+      summary: Download a recipient-bound watermarked PDF snapshot (enforces caller == recipientId)
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Watermarked PDF stream bound to the authenticated caller.
+        '403':
+          description: SNAPSHOT_RECIPIENT_MISMATCH when caller is not the snapshot recipient.
+        '410':
+          description: SNAPSHOT_EXPIRED when snapshot TTL has elapsed.
+  /internal/report-subscriptions/dispatch:
+    post:
+      operationId: dispatchInternalReportSubscriptions
+      summary: Internal automate-service endpoint that executes due report subscriptions and sweeps expired snapshots
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Count of dispatched subscriptions and swept snapshots.
+        '401':
+          description: Invalid or missing X-IAM-Service-Token.
 components:
   securitySchemes:
     bearerAuth:

@@ -17,6 +17,7 @@ import (
 	"maps"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/acme/ontology/internal/action"
@@ -24,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
@@ -163,14 +165,22 @@ type Service struct {
 	ActionServiceURL string
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
-	Attachments  *attachment.Manager
-	TenantPolicy *auth.RuntimePolicy
+	Attachments *attachment.Manager
+	// ReportBlobs overrides S3 blob storage for scheduled Live Report PDF snapshots (falls back to Attachments.Blobs).
+	ReportBlobs attachment.BlobStorage
+	// RecipientAuth resolves active IAM users and their real-time groups, roles, clearance, and CBAC markings
+	// during per-recipient scheduled Live Report subscription evaluation.
+	RecipientAuth RecipientAuthResolver
+	TenantPolicy  *auth.RuntimePolicy
 
 	// Notify emits in-app & multi-channel notifications for extraction review alerts and object @mentions.
 	Notify *notify.Service
 
 	// Comments persists object-level collaboration comments with tenant RLS (oms.object_comment).
 	Comments CommentStore
+
+	// Compass enforces Compass folder CBAC markings, 30-day trash isolation, and inherited member roles.
+	Compass *compassguard.Guard
 
 	// ReadAudit persists tamper-evident read-access audit records (audit.read_log).
 	ReadAudit audit.ReadAuditStore
@@ -215,6 +225,15 @@ type Page struct {
 	// ScanLimited reports that a per-object search stopped after MaxScan candidates with fewer
 	// results than requested; the page token continues the scan.
 	ScanLimited bool `json:"scanLimited,omitempty"`
+}
+
+func (s *Service) compassSubject(c Caller) compassguard.Subject {
+	return compassguard.Subject{
+		ID:       c.ID,
+		Groups:   c.Groups,
+		Markings: c.Markings,
+		IsAdmin:  s.isSavedSetAdmin(c) || strings.EqualFold(c.Kind, "SERVICE"),
+	}
 }
 
 func notFound(ref objstore.ObjectRef) error {

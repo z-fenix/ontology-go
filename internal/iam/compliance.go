@@ -241,6 +241,7 @@ type ComplianceStore interface {
 	// Immutable physical data erasure receipts
 	InsertErasureReceipt(ctx context.Context, rec ErasureReceipt) (*ErasureReceipt, error)
 	ListErasureReceipts(ctx context.Context, orgID string, limit int) ([]ErasureReceipt, error)
+	DeleteUserDomainMemories(ctx context.Context, orgID, userID, username string) (int64, error)
 }
 
 var ErrComplianceNotFound = errors.New("compliance resource not found")
@@ -988,15 +989,21 @@ func (s *Service) EraseUser(
 	_, _ = s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "user_erased:"+target.Username)
 
+	domainMemoriesDeleted, err := s.Compliance.DeleteUserDomainMemories(orgCtx, target.OrgID, target.ID, target.Username)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "MEMORY_ERASURE_FAILED", err
+	}
+
 	summary := map[string]any{
-		"username":           target.Username,
-		"revokedSessions":    len(activeSessions),
-		"revokedPats":        revokedPATs,
-		"revokedJits":        revokedJITs,
-		"unlinkedIdentities": unlinkedIdentities,
-		"removedRoles":       removedRoles,
-		"removedMarkings":    removedMarkings,
-		"scrubbedFields":     []string{"email", "phone", "displayName", "avatarUrl", "passwordHash", "mfaSecret", "mfaRecoveryHashes", "attributes"},
+		"username":              target.Username,
+		"revokedSessions":       len(activeSessions),
+		"revokedPats":           revokedPATs,
+		"revokedJits":           revokedJITs,
+		"unlinkedIdentities":    unlinkedIdentities,
+		"removedRoles":          removedRoles,
+		"removedMarkings":       removedMarkings,
+		"domainMemoriesDeleted": domainMemoriesDeleted,
+		"scrubbedFields":        []string{"email", "phone", "displayName", "avatarUrl", "passwordHash", "mfaSecret", "mfaRecoveryHashes", "attributes"},
 	}
 	receipt, err := s.Compliance.InsertErasureReceipt(orgCtx, ErasureReceipt{
 		OrgID:          target.OrgID,
@@ -2418,6 +2425,25 @@ func (s *PGComplianceStore) PurgeExpiredAudits(ctx context.Context, orgID, actor
 	return res, nil
 }
 
+func (s *PGComplianceStore) DeleteUserDomainMemories(ctx context.Context, orgID, userID, username string) (int64, error) {
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	ctx = tenant.WithOrg(ctx, orgID)
+	var deleted int64
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+DELETE FROM agent.domain_memory
+WHERE org_id = $1 AND created_by IN ($2, $3)`, orgID, userID, username)
+		if err != nil {
+			return err
+		}
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
+
 func (s *PGComplianceStore) InsertErasureReceipt(ctx context.Context, rec ErasureReceipt) (*ErasureReceipt, error) {
 	if rec.OrgID == "" {
 		rec.OrgID = platformOrgID
@@ -2857,6 +2883,10 @@ func (m *MemoryComplianceStore) PurgeExpiredAudits(_ context.Context, orgID, _ s
 		},
 		TotalDeleted: ckDel,
 	}, nil
+}
+
+func (m *MemoryComplianceStore) DeleteUserDomainMemories(_ context.Context, _, _, _ string) (int64, error) {
+	return 0, nil
 }
 
 func (m *MemoryComplianceStore) InsertErasureReceipt(_ context.Context, rec ErasureReceipt) (*ErasureReceipt, error) {

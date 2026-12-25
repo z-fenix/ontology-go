@@ -1,8 +1,14 @@
 package spec
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // BaseType is a primitive or container property type.
@@ -599,6 +605,173 @@ func (er *EntityResolutionPolicy) EffectiveThreshold() float64 {
 	return 0.7
 }
 
+// StateFromList accepts either a single state string or a list of state strings in YAML/JSON,
+// and always marshals as a canonical JSON string array.
+type StateFromList []string
+
+func (s *StateFromList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var one string
+		if err := value.Decode(&one); err != nil {
+			return err
+		}
+		*s = StateFromList{one}
+		return nil
+	case yaml.SequenceNode:
+		var many []string
+		if err := value.Decode(&many); err != nil {
+			return err
+		}
+		*s = StateFromList(many)
+		return nil
+	default:
+		return fmt.Errorf("stateMachine transition.from must be a string or list of strings")
+	}
+}
+
+func (s *StateFromList) UnmarshalJSON(data []byte) error {
+	var many []string
+	if err := json.Unmarshal(data, &many); err == nil {
+		*s = StateFromList(many)
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		*s = StateFromList{one}
+		return nil
+	}
+	return fmt.Errorf("stateMachine transition.from must be a string or string array")
+}
+
+// StateTransition declares one directed lifecycle transition on an ObjectType state machine (OT040).
+type StateTransition struct {
+	From           StateFromList `yaml:"from" json:"from"`
+	To             string        `yaml:"to" json:"to"`
+	AllowedActions []string      `yaml:"allowedActions,omitempty" json:"allowedActions,omitempty"`
+	Description    string        `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// StateMachineSpec declares a first-class lifecycle state machine bound to a stored string property (OT040).
+type StateMachineSpec struct {
+	Property       string            `yaml:"property" json:"property"`
+	Initial        string            `yaml:"initial" json:"initial"`
+	TerminalStates []string          `yaml:"terminalStates,omitempty" json:"terminalStates,omitempty"`
+	EnforceOnSync  string            `yaml:"enforceOnSync,omitempty" json:"enforceOnSync,omitempty"` // WARN (default) | BLOCK
+	Transitions    []StateTransition `yaml:"transitions" json:"transitions"`
+}
+
+// EffectiveEnforceOnSync returns "BLOCK" when explicitly set, otherwise "WARN".
+func (sm *StateMachineSpec) EffectiveEnforceOnSync() string {
+	if sm != nil && strings.EqualFold(strings.TrimSpace(sm.EnforceOnSync), "BLOCK") {
+		return "BLOCK"
+	}
+	return "WARN"
+}
+
+// IsTerminal reports whether state is declared as a terminal state.
+func (sm *StateMachineSpec) IsTerminal(state string) bool {
+	if sm == nil {
+		return false
+	}
+	return slices.Contains(sm.TerminalStates, state)
+}
+
+// AllStates returns all distinct states referenced by the state machine in deterministic order.
+func (sm *StateMachineSpec) AllStates() []string {
+	if sm == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(st string) {
+		st = strings.TrimSpace(st)
+		if st == "" || seen[st] {
+			return
+		}
+		seen[st] = true
+		out = append(out, st)
+	}
+	add(sm.Initial)
+	for _, tr := range sm.Transitions {
+		for _, f := range tr.From {
+			add(f)
+		}
+		add(tr.To)
+	}
+	for _, ts := range sm.TerminalStates {
+		add(ts)
+	}
+	return out
+}
+
+// AllowedTargets returns sorted distinct states directly reachable in one transition from fromState.
+// When actionType is non-empty, transitions restricting allowedActions must include actionType.
+func (sm *StateMachineSpec) AllowedTargets(fromState, actionType string) []string {
+	if sm == nil || sm.IsTerminal(fromState) {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, tr := range sm.Transitions {
+		if !slices.Contains(tr.From, fromState) {
+			continue
+		}
+		if actionType != "" && len(tr.AllowedActions) > 0 && !slices.Contains(tr.AllowedActions, actionType) {
+			continue
+		}
+		if !seen[tr.To] {
+			seen[tr.To] = true
+			out = append(out, tr.To)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ValidateTransition reports whether moving from fromState to toState via actionType (empty for sync)
+// is permitted in one step, along with the sorted allowed target states from fromState.
+func (sm *StateMachineSpec) ValidateTransition(fromState, toState, actionType string) (bool, []string) {
+	if sm == nil || fromState == toState {
+		return true, nil
+	}
+	allowed := sm.AllowedTargets(fromState, actionType)
+	if slices.Contains(allowed, toState) {
+		return true, allowed
+	}
+	return false, allowed
+}
+
+// IsReachable reports whether toState is reachable from fromState in zero or more valid transitions
+// without departing any terminal state (used when checking coalesced multi-step scenario commits).
+func (sm *StateMachineSpec) IsReachable(fromState, toState string) bool {
+	if sm == nil || fromState == toState {
+		return true
+	}
+	if sm.IsTerminal(fromState) {
+		return false
+	}
+	visited := map[string]bool{fromState: true}
+	queue := []string{fromState}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if sm.IsTerminal(cur) {
+			continue
+		}
+		for _, nxt := range sm.AllowedTargets(cur, "") {
+			if nxt == toState {
+				return true
+			}
+			if !visited[nxt] {
+				visited[nxt] = true
+				queue = append(queue, nxt)
+			}
+		}
+	}
+	return false
+}
+
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
 type AuthzTuple struct {
 	Relation string `yaml:"relation" json:"relation"`
@@ -726,6 +899,7 @@ type ObjectType struct {
 	MarkingInheritance *MarkingInheritancePolicy `json:"markingInheritance,omitempty"`
 	WritePolicy        *WritePolicy              `json:"writePolicy,omitempty"`
 	EntityResolution   *EntityResolutionPolicy   `json:"entityResolution,omitempty"`
+	StateMachine       *StateMachineSpec         `json:"stateMachine,omitempty"`
 	TenantScope        TenantScope               `json:"tenantScope,omitempty"`
 	PKReuse            PKReuse                   `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
@@ -760,38 +934,138 @@ func (s HealthSeverity) Effective() HealthSeverity {
 	return s
 }
 
+// HealthOnFailure controls whether a failing Data Health check only opens an alert or trips
+// the downstream pipeline/materialization circuit breaker.
+type HealthOnFailure string
+
+const (
+	HealthOnFailureAlertOnly       HealthOnFailure = "ALERT_ONLY"
+	HealthOnFailureBlockDownstream HealthOnFailure = "BLOCK_DOWNSTREAM"
+)
+
+func (f HealthOnFailure) Valid() bool {
+	return f == "" || f == HealthOnFailureAlertOnly || f == HealthOnFailureBlockDownstream
+}
+
+func (f HealthOnFailure) Effective() HealthOnFailure {
+	if f == "" {
+		return HealthOnFailureAlertOnly
+	}
+	return f
+}
+
 // FreshnessCheck verifies that an object type's data has been synced/updated within SLA.
 type FreshnessCheck struct {
-	MaxSyncLagMinutes int            `yaml:"maxSyncLagMinutes" json:"maxSyncLagMinutes"`
-	Severity          HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	MaxSyncLagMinutes int             `yaml:"maxSyncLagMinutes" json:"maxSyncLagMinutes"`
+	Severity          HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure         HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // CompletenessCheck enforces a maximum NULL ratio on a stored property.
 type CompletenessCheck struct {
-	Property     string         `yaml:"property" json:"property"`
-	MaxNullRatio float64        `yaml:"maxNullRatio" json:"maxNullRatio"`
-	Severity     HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Property     string          `yaml:"property" json:"property"`
+	MaxNullRatio float64         `yaml:"maxNullRatio" json:"maxNullRatio"`
+	Severity     HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure    HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // RefIntegrityCheck checks that every non-null foreign key points to a live target object.
 type RefIntegrityCheck struct {
-	LinkType string         `yaml:"linkType,omitempty" json:"linkType,omitempty"`
-	Property string         `yaml:"property,omitempty" json:"property,omitempty"`
-	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	LinkType  string          `yaml:"linkType,omitempty" json:"linkType,omitempty"`
+	Property  string          `yaml:"property,omitempty" json:"property,omitempty"`
+	Severity  HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // UniquenessCheck verifies that a stored property has no duplicate non-null values in a tenant.
 type UniquenessCheck struct {
-	Property string         `yaml:"property" json:"property"`
-	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Property  string          `yaml:"property" json:"property"`
+	Severity  HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// VolumeDriftCheck detects sudden row-count drops or spikes relative to the sliding historical baseline.
+type VolumeDriftCheck struct {
+	MaxDropPercent  *float64        `yaml:"maxDropPercent,omitempty" json:"maxDropPercent,omitempty"`
+	MaxSpikePercent *float64        `yaml:"maxSpikePercent,omitempty" json:"maxSpikePercent,omitempty"`
+	WindowRuns      int             `yaml:"windowRuns,omitempty" json:"windowRuns,omitempty"`
+	MinBaselineRows int64           `yaml:"minBaselineRows,omitempty" json:"minBaselineRows,omitempty"`
+	Severity        HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure       HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// NumericBoundsCheck validates numeric column bounds and caps the allowed outlier ratio.
+type NumericBoundsCheck struct {
+	Name            string          `yaml:"name,omitempty" json:"name,omitempty"`
+	Property        string          `yaml:"property" json:"property"`
+	Min             *float64        `yaml:"min,omitempty" json:"min,omitempty"`
+	Max             *float64        `yaml:"max,omitempty" json:"max,omitempty"`
+	MaxOutlierRatio float64         `yaml:"maxOutlierRatio,omitempty" json:"maxOutlierRatio,omitempty"`
+	Severity        HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure       HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// CustomPredicateCheck evaluates a safe declarative objstore.Where invariant across live objects.
+type CustomPredicateCheck struct {
+	Name              string          `yaml:"name" json:"name"`
+	Where             map[string]any  `yaml:"where" json:"where"`
+	MaxViolationRatio float64         `yaml:"maxViolationRatio,omitempty" json:"maxViolationRatio,omitempty"`
+	Severity          HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure         HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// CustomPredicateList accepts either a single customPredicate mapping or a list of mappings in YAML/JSON.
+type CustomPredicateList []CustomPredicateCheck
+
+func (l *CustomPredicateList) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.MappingNode {
+		var one CustomPredicateCheck
+		if err := value.Decode(&one); err != nil {
+			return err
+		}
+		*l = []CustomPredicateCheck{one}
+		return nil
+	}
+	var many []CustomPredicateCheck
+	if err := value.Decode(&many); err != nil {
+		return err
+	}
+	*l = many
+	return nil
+}
+
+func (l *CustomPredicateList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*l = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var one CustomPredicateCheck
+		if err := json.Unmarshal(data, &one); err != nil {
+			return err
+		}
+		*l = []CustomPredicateCheck{one}
+		return nil
+	}
+	var many []CustomPredicateCheck
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*l = many
+	return nil
 }
 
 // HealthChecksConfig declares Data Health checks attached to an ObjectType.
 type HealthChecksConfig struct {
-	Freshness            *FreshnessCheck     `yaml:"freshness,omitempty" json:"freshness,omitempty"`
-	Completeness         []CompletenessCheck `yaml:"completeness,omitempty" json:"completeness,omitempty"`
-	ReferentialIntegrity []RefIntegrityCheck `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
-	Uniqueness           []UniquenessCheck   `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
+	Freshness            *FreshnessCheck      `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	Completeness         []CompletenessCheck  `yaml:"completeness,omitempty" json:"completeness,omitempty"`
+	ReferentialIntegrity []RefIntegrityCheck  `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
+	Uniqueness           []UniquenessCheck    `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
+	VolumeDrift          *VolumeDriftCheck    `yaml:"volumeDrift,omitempty" json:"volumeDrift,omitempty"`
+	NumericBounds        []NumericBoundsCheck `yaml:"numericBounds,omitempty" json:"numericBounds,omitempty"`
+	Distribution         []NumericBoundsCheck `yaml:"distribution,omitempty" json:"distribution,omitempty"`
+	CustomPredicate      CustomPredicateList  `yaml:"customPredicate,omitempty" json:"customPredicate,omitempty"`
 }
 
 // SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).

@@ -310,6 +310,13 @@ var (
 		Help: "Rows diverted to pipeline quarantine by quality expectations.",
 	})
 
+	// PipelineCircuitOpenBlocks counts downstream pipeline or materialization dispatches blocked
+	// by an open Data Health BLOCK_DOWNSTREAM circuit breaker.
+	PipelineCircuitOpenBlocks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_pipeline_circuit_open_blocks_total",
+		Help: "Downstream pipeline or materialization dispatches blocked by an open Data Health circuit breaker, by org, ontology, target_kind, target, and object_type.",
+	}, []string{"org", "ontology", "target_kind", "target", "object_type"})
+
 	// FGASyncErrors counts permission sync failures by stage (settle|full|outbox|ontology).
 	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "onto_fga_sync_errors_total",
@@ -440,7 +447,7 @@ func init() {
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
-		PipelineRuns, PipelineQuarantinedRows,
+		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
@@ -823,6 +830,15 @@ func CountPipelineRun(status string, quarantined int) {
 	if quarantined > 0 {
 		PipelineQuarantinedRows.Add(float64(quarantined))
 	}
+}
+
+// CountPipelineCircuitOpenBlock increments onto_pipeline_circuit_open_blocks_total when an open
+// Data Health BLOCK_DOWNSTREAM circuit breaker stops a downstream dispatch.
+func CountPipelineCircuitOpenBlock(org, ontology, targetKind, target, objectType string) {
+	if org == "" {
+		org = "default"
+	}
+	PipelineCircuitOpenBlocks.WithLabelValues(org, ontology, targetKind, target, objectType).Inc()
 }
 
 // CountFGASyncError records one OpenFGA synchronization failure.

@@ -27,6 +27,17 @@ const (
 	ScenarioBranchMerged    = "BRANCH_MERGED"
 )
 
+// Scenario visibility levels and collaborative share roles.
+const (
+	ScenarioVisibilityPrivate = "PRIVATE"
+	ScenarioVisibilityShared  = "SHARED"
+	ScenarioVisibilityOrg     = "ORG"
+
+	ScenarioRoleViewer      = "VIEWER"
+	ScenarioRoleContributor = "CONTRIBUTOR"
+	ScenarioRoleOwner       = "OWNER"
+)
+
 var (
 	// ErrScenarioNotFound indicates an unknown scenario_id or ontology mismatch.
 	ErrScenarioNotFound = errors.New("scenario not found")
@@ -36,19 +47,33 @@ var (
 
 // ScenarioMeta is the header row in edits.scenario.
 type ScenarioMeta struct {
-	ScenarioID      string     `json:"scenarioId"`
-	Ontology        string     `json:"ontology"`
-	BranchName      string     `json:"branchName,omitempty"`
-	BaseOntologyVer int64      `json:"baseOntologyVersion"`
-	Name            string     `json:"name"`
-	Description     string     `json:"description,omitempty"`
-	Status          string     `json:"status"`
-	CreatedBy       string     `json:"createdBy"`
-	ApprovedBy      string     `json:"approvedBy,omitempty"`
-	CommitActionRID string     `json:"commitActionRid,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
-	CommittedAt     *time.Time `json:"committedAt,omitempty"`
+	ScenarioID       string     `json:"scenarioId"`
+	Ontology         string     `json:"ontology"`
+	BranchName       string     `json:"branchName,omitempty"`
+	ParentScenarioID string     `json:"parentScenarioId,omitempty"`
+	Visibility       string     `json:"visibility,omitempty"` // PRIVATE (default) | SHARED | ORG
+	BaseOntologyVer  int64      `json:"baseOntologyVersion"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description,omitempty"`
+	Status           string     `json:"status"`
+	CreatedBy        string     `json:"createdBy"`
+	ApprovedBy       string     `json:"approvedBy,omitempty"`
+	CommitActionRID  string     `json:"commitActionRid,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+	CommittedAt      *time.Time `json:"committedAt,omitempty"`
+}
+
+// ScenarioShare grants collaborative access to a Scenario for a USER or GROUP.
+type ScenarioShare struct {
+	ID          string    `json:"id"`
+	OrgID       string    `json:"orgId,omitempty"`
+	ScenarioID  string    `json:"scenarioId"`
+	SubjectType string    `json:"subjectType"` // USER | GROUP
+	SubjectID   string    `json:"subjectId"`
+	Role        string    `json:"role"` // VIEWER | CONTRIBUTOR | OWNER
+	GrantedBy   string    `json:"grantedBy"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // ScenarioActionEntry records one simulated action invocation inside a Scenario (edits.scenario_action).
@@ -74,6 +99,7 @@ type ScenarioObjectOverlay struct {
 	BaseVersion int64          `json:"baseVersion"`
 	SimVersion  int64          `json:"simVersion"`
 	Op          EditOp         `json:"op"` // CREATE | MODIFY | DELETE
+	BaseProps   map[string]any `json:"baseProps,omitempty"`
 	PropsDelta  map[string]any `json:"propsDelta,omitempty"`
 	FullProps   map[string]any `json:"fullProps,omitempty"`
 	Deleted     bool           `json:"deleted"`
@@ -81,6 +107,24 @@ type ScenarioObjectOverlay struct {
 	// the scenario set (MarkingsSet). Reads add those the baseline object has by now.
 	Markings    []string `json:"markings,omitempty"`
 	MarkingsSet bool     `json:"markingsSet,omitempty"`
+}
+
+// EffectiveBaseProps returns the captured baseline property snapshot when the object was first touched,
+// falling back to non-delta properties from FullProps for overlays created before base_props existed.
+func (ov ScenarioObjectOverlay) EffectiveBaseProps() map[string]any {
+	if len(ov.BaseProps) > 0 {
+		return cloneProps(ov.BaseProps)
+	}
+	if len(ov.FullProps) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(ov.FullProps))
+	for k, v := range ov.FullProps {
+		if _, inDelta := ov.PropsDelta[k]; !inDelta {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // ScenarioLinkOverlay captures one simulated M:N link edit in a Copy-on-Write Scenario sandbox.
@@ -115,6 +159,7 @@ func (o *ScenarioOverlay) Clone() *ScenarioOverlay {
 	for typ, m := range o.Objects {
 		cp := make(map[string]ScenarioObjectOverlay, len(m))
 		for pk, ov := range m {
+			ov.BaseProps = cloneProps(ov.BaseProps)
 			ov.PropsDelta = cloneProps(ov.PropsDelta)
 			ov.FullProps = cloneProps(ov.FullProps)
 			ov.Markings = slices.Clone(ov.Markings)
@@ -171,10 +216,18 @@ type ScenarioRecord struct {
 type ScenarioStore interface {
 	CreateScenario(ctx context.Context, meta ScenarioMeta) (*ScenarioMeta, error)
 	ListScenarios(ctx context.Context, ontology, createdBy string) ([]ScenarioMeta, error)
+	ListVisibleScenarios(ctx context.Context, ontology, userID string, groups []string, includeAll bool) ([]ScenarioMeta, error)
 	GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error)
 	AppendScenarioAction(ctx context.Context, ontology, scenarioID string, entry ScenarioActionEntry, objOverlays []ScenarioObjectOverlay, linkOverlays []ScenarioLinkOverlay) (*ScenarioActionEntry, error)
+	AppendScenarioActionSerial(ctx context.Context, ont *spec.CompiledOntology, scenarioID string, entry ScenarioActionEntry, baseline map[ObjectRef]*Object) (*ScenarioActionEntry, error)
 	UpdateScenarioStatus(ctx context.Context, ontology, scenarioID string, expectStatuses []string, newStatus, approvedBy, commitActionRID string) (*ScenarioMeta, error)
 	UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error)
+	ListScenarioShares(ctx context.Context, ontology, scenarioID string) ([]ScenarioShare, error)
+	UpsertScenarioShare(ctx context.Context, ontology string, share ScenarioShare) (*ScenarioShare, error)
+	DeleteScenarioShare(ctx context.Context, ontology, scenarioID, shareID string) error
+	UpdateScenarioVisibility(ctx context.Context, ontology, scenarioID, visibility string) (*ScenarioMeta, error)
+	ForkScenario(ctx context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error)
+	SaveRebasedScenario(ctx context.Context, ontology, scenarioID string, expectBaseOntVer int64, steps []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error)
 }
 
 type scenarioOverlayCtxKey struct{}
@@ -351,6 +404,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 			BaseVersion: base.Version,
 			SimVersion:  base.Version + 1,
 			Op:          OpModify,
+			BaseProps:   cloneProps(base.Props),
 			PropsDelta:  delta,
 			FullProps:   full,
 			Deleted:     false,
@@ -455,6 +509,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				BaseVersion: base.Version,
 				SimVersion:  base.Version + 1,
 				Op:          OpDelete,
+				BaseProps:   cloneProps(base.Props),
 				FullProps:   cloneProps(base.Props),
 				Deleted:     true,
 				Markings:    slices.Clone(base.Markings),
@@ -665,14 +720,19 @@ func (s *PGScenarioStore) CreateScenario(ctx context.Context, meta ScenarioMeta)
 	if meta.Status == "" {
 		meta.Status = ScenarioOpen
 	}
+	meta.Visibility = normalizeScenarioVisibility(meta.Visibility)
 	meta.BranchName = tenant.NormalizeBranch(meta.BranchName)
 	orgID := tenant.OrgFrom(ctx)
+	var parentPtr *string
+	if meta.ParentScenarioID != "" {
+		parentPtr = &meta.ParentScenarioID
+	}
 	var approvedBy, commitRID *string
 	err := s.DB.QueryRow(ctx, `
-		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
-		orgID, meta.ScenarioID, meta.Ontology, meta.BranchName, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
+		orgID, meta.ScenarioID, meta.Ontology, meta.BranchName, parentPtr, meta.Visibility, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
 	).Scan(&meta.CreatedAt, &meta.UpdatedAt, &approvedBy, &commitRID, &meta.CommittedAt)
 	if err != nil {
 		return nil, err
@@ -695,14 +755,14 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 	)
 	if createdBy != "" {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
 			WHERE org_id = $1 AND ontology = $2 AND created_by = $3
 			ORDER BY created_at DESC`, orgID, ontology, createdBy)
 	} else {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
 			WHERE org_id = $1 AND ontology = $2
@@ -725,13 +785,17 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 
 func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 	var m ScenarioMeta
-	var approvedBy, commitRID *string
-	err := scan(&m.ScenarioID, &m.Ontology, &m.BranchName, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
+	var parentID, approvedBy, commitRID *string
+	err := scan(&m.ScenarioID, &m.Ontology, &m.BranchName, &parentID, &m.Visibility, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
 		&m.CreatedBy, &approvedBy, &commitRID, &m.CreatedAt, &m.UpdatedAt, &m.CommittedAt)
 	if err != nil {
 		return ScenarioMeta{}, err
 	}
 	m.BranchName = tenant.NormalizeBranch(m.BranchName)
+	m.Visibility = normalizeScenarioVisibility(m.Visibility)
+	if parentID != nil {
+		m.ParentScenarioID = *parentID
+	}
 	if approvedBy != nil {
 		m.ApprovedBy = *approvedBy
 	}
@@ -745,7 +809,7 @@ func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error) {
 	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
-		SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
+		SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
 		       approved_by, commit_action_rid, created_at, updated_at, committed_at
 		FROM edits.scenario
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan)
@@ -790,7 +854,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 		Links:      map[string][]ScenarioLinkOverlay{},
 	}
 	orows, err := s.DB.Query(ctx, `
-		SELECT object_type, object_pk, base_version, sim_version, op, props_delta::text, full_props::text, deleted, markings, markings_set
+		SELECT object_type, object_pk, base_version, sim_version, op, base_props::text, props_delta::text, full_props::text, deleted, markings, markings_set
 		FROM edits.scenario_object_overlay
 		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID)
 	if err != nil {
@@ -798,12 +862,15 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	}
 	for orows.Next() {
 		var item ScenarioObjectOverlay
-		var opStr, rawDelta, rawFull string
-		if err := orows.Scan(&item.ObjectType, &item.ObjectPK, &item.BaseVersion, &item.SimVersion, &opStr, &rawDelta, &rawFull, &item.Deleted, &item.Markings, &item.MarkingsSet); err != nil {
+		var opStr, rawBase, rawDelta, rawFull string
+		if err := orows.Scan(&item.ObjectType, &item.ObjectPK, &item.BaseVersion, &item.SimVersion, &opStr, &rawBase, &rawDelta, &rawFull, &item.Deleted, &item.Markings, &item.MarkingsSet); err != nil {
 			orows.Close()
 			return nil, err
 		}
 		item.Op = EditOp(opStr)
+		if rawBase != "" && rawBase != "{}" {
+			_ = json.Unmarshal([]byte(rawBase), &item.BaseProps)
+		}
 		_ = json.Unmarshal([]byte(rawDelta), &item.PropsDelta)
 		_ = json.Unmarshal([]byte(rawFull), &item.FullProps)
 		if ov.Objects[item.ObjectType] == nil {
@@ -894,6 +961,10 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 	}
 
 	for _, item := range objOverlays {
+		baseJSON, err := json.Marshal(nonNilMap(item.BaseProps))
+		if err != nil {
+			return nil, err
+		}
 		deltaJSON, err := json.Marshal(nonNilMap(item.PropsDelta))
 		if err != nil {
 			return nil, err
@@ -904,12 +975,13 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO edits.scenario_object_overlay
-				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, props_delta, full_props, deleted, markings, markings_set, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, now())
+				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, base_props, props_delta, full_props, deleted, markings, markings_set, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, now())
 			ON CONFLICT (scenario_id, object_type, object_pk) DO UPDATE SET
 				base_version = EXCLUDED.base_version,
 				sim_version  = EXCLUDED.sim_version,
 				op           = EXCLUDED.op,
+				base_props   = EXCLUDED.base_props,
 				props_delta  = EXCLUDED.props_delta,
 				full_props   = EXCLUDED.full_props,
 				deleted      = EXCLUDED.deleted,
@@ -917,7 +989,7 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 				markings_set = EXCLUDED.markings_set,
 				updated_at   = now()`,
 			orgID, scenarioID, item.ObjectType, item.ObjectPK, item.BaseVersion, item.SimVersion,
-			string(item.Op), string(deltaJSON), string(fullJSON), item.Deleted, nonNilStrings(item.Markings), item.MarkingsSet)
+			string(item.Op), string(baseJSON), string(deltaJSON), string(fullJSON), item.Deleted, nonNilStrings(item.Markings), item.MarkingsSet)
 		if err != nil {
 			return nil, err
 		}
@@ -966,7 +1038,7 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 		    updated_at = now(),
 		    committed_at = CASE WHEN $4 = 'COMMITTED' THEN now() ELSE committed_at END
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status = ANY($7::text[])
-		RETURNING scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, newStatus, appPtr, cidPtr, expectStatuses).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1005,7 +1077,7 @@ func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontolog
 		    updated_at = now()
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND base_ontology_ver = $4
 		  AND status IN ('OPEN', 'PENDING_APPROVAL', 'BRANCH_MERGED')
-		RETURNING scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, expectVer, newVer).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1038,12 +1110,16 @@ func nonNilMap(m map[string]any) map[string]any {
 type MemScenarioStore struct {
 	mu      sync.Mutex
 	records map[string]*ScenarioRecord
+	shares  map[string][]ScenarioShare // scenarioID -> shares
 	nextSeq int64
 }
 
 // NewMemScenarioStore allocates an empty MemScenarioStore.
 func NewMemScenarioStore() *MemScenarioStore {
-	return &MemScenarioStore{records: map[string]*ScenarioRecord{}}
+	return &MemScenarioStore{
+		records: map[string]*ScenarioRecord{},
+		shares:  map[string][]ScenarioShare{},
+	}
 }
 
 func (m *MemScenarioStore) CreateScenario(_ context.Context, meta ScenarioMeta) (*ScenarioMeta, error) {
@@ -1055,6 +1131,7 @@ func (m *MemScenarioStore) CreateScenario(_ context.Context, meta ScenarioMeta) 
 	if meta.Status == "" {
 		meta.Status = ScenarioOpen
 	}
+	meta.Visibility = normalizeScenarioVisibility(meta.Visibility)
 	meta.BranchName = tenant.NormalizeBranch(meta.BranchName)
 	now := time.Now().UTC()
 	meta.CreatedAt = now

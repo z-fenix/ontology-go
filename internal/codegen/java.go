@@ -323,7 +323,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	seen := map[string]string{cls: "(outer class)"}
 	for _, name := range types {
 		cn := javaClassName(name)
-		for _, suffix := range []string{"Field", "LinkedField", "OrderField", "Link", "Properties", "Set"} {
+		for _, suffix := range []string{"Field", "LinkedField", "OrderField", "Link", "Properties", "Set", "State"} {
 			if prev, dup := seen[cn+suffix]; dup {
 				return nil, fmt.Errorf("object types %q and %q map to the same Java name %q", prev, name, cn+suffix)
 			}
@@ -384,6 +384,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		enumImpl(cn+"LinkedField", "Name, "+cn+"OrderField", javaDoc("1-hop single-valued FK linked properties of "+name+"."), linkedPaths)
 		enum(cn+"Link", javaDoc("Navigation names of "+name+"."), ont.NavigationNames(name))
+		if sm := ot.StateMachine; sm != nil {
+			enum(cn+"State", javaDoc("Lifecycle states of "+name+"."+sm.Property+"."), sm.AllStates())
+		}
 
 		otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
 		if otDep != "" {

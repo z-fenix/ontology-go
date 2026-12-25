@@ -238,11 +238,46 @@ func buildSanitizedMIMEMessage(fromName, fromAddr, toAddr, subject string, paylo
 		fromHeader = fmt.Sprintf("%s <%s>", encodeMIMEHeader(fromName), fromAddr)
 	}
 
+	pdfB64 := strings.TrimSpace(cfgString(payload, "pdfAttachmentBase64"))
+	pdfName := strings.TrimSpace(cfgString(payload, "pdfAttachmentFilename"))
+	if pdfName == "" {
+		pdfName = "live-report.pdf"
+	}
+	pdfName = strings.NewReplacer("\r", "", "\n", "", "\"", "", "/", "_", "\\", "_").Replace(pdfName)
+
 	var buf bytes.Buffer
 	buf.WriteString("From: " + fromHeader + "\r\n")
 	buf.WriteString("To: " + strings.ReplaceAll(strings.ReplaceAll(toAddr, "\r", ""), "\n", "") + "\r\n")
 	buf.WriteString("Subject: " + encodeMIMEHeader(title) + "\r\n")
 	buf.WriteString("MIME-Version: 1.0\r\n")
+
+	if pdfB64 != "" {
+		mixedBoundary := "onto-notify-mixed-4c2b8a"
+		buf.WriteString("Content-Type: multipart/mixed; boundary=\"" + mixedBoundary + "\"\r\n\r\n")
+		buf.WriteString("--" + mixedBoundary + "\r\n")
+		buf.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
+		buf.WriteString("--" + boundary + "\r\n")
+		buf.WriteString("Content-Type: text/plain; charset=\"UTF-8\"\r\n\r\n")
+		buf.Write(plain.Bytes())
+		buf.WriteString("\r\n--" + boundary + "\r\n")
+		buf.WriteString("Content-Type: text/html; charset=\"UTF-8\"\r\n\r\n")
+		buf.Write(htmlBody.Bytes())
+		buf.WriteString("\r\n--" + boundary + "--\r\n")
+		buf.WriteString("--" + mixedBoundary + "\r\n")
+		buf.WriteString("Content-Type: application/pdf; name=\"" + pdfName + "\"\r\n")
+		buf.WriteString("Content-Disposition: attachment; filename=\"" + pdfName + "\"\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		for i := 0; i < len(pdfB64); i += 76 {
+			end := i + 76
+			if end > len(pdfB64) {
+				end = len(pdfB64)
+			}
+			buf.WriteString(pdfB64[i:end] + "\r\n")
+		}
+		buf.WriteString("--" + mixedBoundary + "--\r\n")
+		return buf.Bytes()
+	}
+
 	buf.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n")
 	buf.WriteString("\r\n")
 	buf.WriteString("--" + boundary + "\r\n")

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -56,7 +57,23 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 	}
 	allowed := (c.ID != "" && rec.Meta.CreatedBy == c.ID) ||
 		(c.Kind == "AGENT" && c.OnBehalfOf != "" && rec.Meta.CreatedBy == c.OnBehalfOf) ||
+		rec.Meta.Visibility == objstore.ScenarioVisibilityOrg ||
 		s.isScenarioApprover(c)
+	if !allowed {
+		if shares, serr := s.Scenarios.ListScenarioShares(ctx, ontology, scenarioID); serr == nil {
+			effUser := c.ID
+			if c.Kind == "AGENT" && c.OnBehalfOf != "" {
+				effUser = c.OnBehalfOf
+			}
+			for _, sh := range shares {
+				if (sh.SubjectType == "USER" && sh.SubjectID == effUser) ||
+					(sh.SubjectType == "GROUP" && slices.Contains(c.Groups, sh.SubjectID)) {
+					allowed = true
+					break
+				}
+			}
+		}
+	}
 	if !allowed {
 		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
 	}

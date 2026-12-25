@@ -382,9 +382,19 @@ FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &rowsAt, &rec
 					return err
 				}
 			}
-			inserted, updated, err := e.materializeRows(ctx, tx, ont, out, accepted.rows, run.TriggeredBy, run.StartedAt)
+			inserted, updated, smQuarantined, err := e.materializeRowsWithQuarantine(ctx, tx, ont, dag, run.ID, out, accepted.rows, run.TriggeredBy, run.StartedAt)
 			run.InsertedRows += inserted
 			run.UpdatedRows += updated
+			if len(smQuarantined) > 0 {
+				if qerr := insertQuarantineRows(ctx, tx, smQuarantined); qerr != nil {
+					return fmt.Errorf("persist state machine quarantine rows: %w", qerr)
+				}
+				run.QuarantinedRows += len(smQuarantined)
+				run.OutputRows -= len(smQuarantined)
+				if run.OutputRows < 0 {
+					run.OutputRows = 0
+				}
+			}
 			return err
 		})
 		if err != nil {

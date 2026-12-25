@@ -463,3 +463,13 @@ groups:
         annotations:
           summary: "Tenant hard resource quota exceeded ({{ $labels.org }}/{{ $labels.dimension }})"
           description: "Organization {{ $labels.org }} hit hard quota ceiling on {{ $labels.dimension }} (HTTP 402 TENANT_QUOTA_EXCEEDED)."
+
+      - alert: OntologyDataHealthCircuitOpen
+        expr: sum by (org, ontology, object_type, target_kind, target) (increase(onto_pipeline_circuit_open_blocks_total[15m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          domain: data_health
+        annotations:
+          summary: "Data Health circuit breaker blocked downstream dispatch ({{ $labels.ontology }}/{{ $labels.object_type }} -> {{ $labels.target }})"
+          description: "Downstream {{ $labels.target_kind }} {{ $labels.target }} in {{ $labels.org }}/{{ $labels.ontology }} was skipped (SKIPPED_CIRCUIT_OPEN) because an upstream BLOCK_DOWNSTREAM Data Health check on {{ $labels.object_type }} is UNHEALTHY."

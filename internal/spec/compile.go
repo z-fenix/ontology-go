@@ -107,6 +107,7 @@ type rawObjectType struct {
 	MarkingInheritance *MarkingInheritancePolicy `yaml:"markingInheritance"`
 	WritePolicy        *WritePolicy              `yaml:"writePolicy"`
 	EntityResolution   *EntityResolutionPolicy   `yaml:"entityResolution"`
+	StateMachine       *StateMachineSpec         `yaml:"stateMachine"`
 	TenantScope        string                    `yaml:"tenantScope"`
 	PKReuse            string                    `yaml:"pkReuse"`
 	Search             *SearchConfig             `yaml:"search"`
@@ -241,6 +242,11 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c.checkTimeSeriesProperties()
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)
+	}
+	for _, l := range c.objectTypes {
+		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
+			c.checkStateMachine(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+		}
 	}
 	c.synthesizeActionLogs()
 	for _, l := range c.agentTypes {
@@ -614,7 +620,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "stateMachine", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -643,6 +649,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		MarkingInheritance: r.MarkingInheritance,
 		WritePolicy:        r.WritePolicy,
 		EntityResolution:   r.EntityResolution,
+		StateMachine:       r.StateMachine,
 		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,
