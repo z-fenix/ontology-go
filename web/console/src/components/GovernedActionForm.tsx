@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Layers, Play, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -290,6 +290,8 @@ export function GovernedActionForm({
     text: string;
     rawErr?: unknown;
   } | null>(null);
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduledLocal, setScheduledLocal] = useState("");
 
   // Reset form state when switching ActionType or explicit initialValues.
   useEffect(() => {
@@ -803,11 +805,37 @@ export function GovernedActionForm({
     setBusy(true);
     setStatusMsg(null);
     try {
-      const res = await applyAction(session, action.apiName, buildPayload());
-      if (res.status === "PENDING_APPROVAL") {
+      let scheduledAtISO: string | undefined;
+      if (scheduleEnabled && !session.scenarioId) {
+        const parsed = scheduledLocal ? new Date(scheduledLocal) : null;
+        if (!parsed || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+          setStatusMsg({ tone: "warning", text: t("scheduledActions.invalidTime") });
+          setBusy(false);
+          return;
+        }
+        scheduledAtISO = parsed.toISOString();
+      }
+      const res = await applyAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      if (res.status === "PENDING_APPROVAL" && res.scheduledActionId) {
+        setStatusMsg({
+          tone: "warning",
+          text: t("scheduledActions.scheduledPendingApproval", {
+            approvalId: res.approvalId || "pending",
+            id: res.scheduledActionId,
+          }),
+        });
+      } else if (res.status === "PENDING_APPROVAL") {
         setStatusMsg({
           tone: "warning",
           text: t("actionForm.applyPendingApproval", { id: res.approvalId || res.actionRid || "pending" }),
+        });
+      } else if (res.status === "SCHEDULED") {
+        setStatusMsg({
+          tone: "success",
+          text: t("scheduledActions.scheduledSuccess", {
+            id: res.scheduledActionId || "scheduled",
+            time: res.scheduledAt ? new Date(res.scheduledAt).toLocaleString(locale) : scheduledLocal,
+          }),
         });
       } else {
         setStatusMsg({
@@ -1075,6 +1103,48 @@ export function GovernedActionForm({
         <div className={gridCls}>{paramNames.map(renderField)}</div>
       )}
 
+      {!session.scenarioId && (
+        <div
+          className="rounded-lg border px-3 py-2 flex flex-col gap-2"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+          data-testid={`action-schedule-box-${action.apiName}`}
+        >
+          <label className="inline-flex items-center gap-2 text-[12px] font-medium cursor-pointer select-none" style={{ color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={scheduleEnabled}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setScheduleEnabled(next);
+                if (next && !scheduledLocal) {
+                  const dt = new Date(Date.now() + 30 * 60 * 1000);
+                  const pad = (n: number) => String(n).padStart(2, "0");
+                  setScheduledLocal(`${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`);
+                }
+              }}
+              data-testid={`action-schedule-toggle-${action.apiName}`}
+            />
+            <Clock size={12} style={{ color: "var(--accent)" }} />
+            <span>{t("scheduledActions.toggleLabel")}</span>
+          </label>
+          {scheduleEnabled && (
+            <div className="flex flex-col gap-1">
+              <FieldLabel>{t("scheduledActions.timeLabel")}</FieldLabel>
+              <Input
+                type="datetime-local"
+                className="w-full font-mono-num"
+                value={scheduledLocal}
+                onChange={(e) => setScheduledLocal(e.target.value)}
+                data-testid={`action-schedule-input-${action.apiName}`}
+              />
+              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {t("scheduledActions.timeHint")}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {rejectedBindings.map(({ paramName, reason }) => (
         <div key={paramName} data-testid={`action-binding-rejected-${paramName}`}>
           <Callout tone="warning">{reason}</Callout>
@@ -1119,13 +1189,15 @@ export function GovernedActionForm({
             onClick={() => void handleApply()}
             data-testid={`action-apply-${action.apiName}`}
           >
-            {compact
-              ? session.scenarioId
-                ? t("explorer.btnApplyScenario")
-                : t("explorer.btnApplyMain")
-              : session.scenarioId
-                ? t("actionForm.btnExecuteScenario")
-                : t("actionForm.btnExecuteMain")}
+            {scheduleEnabled && !session.scenarioId
+              ? t("scheduledActions.btnSchedule")
+              : compact
+                ? session.scenarioId
+                  ? t("explorer.btnApplyScenario")
+                  : t("explorer.btnApplyMain")
+                : session.scenarioId
+                  ? t("actionForm.btnExecuteScenario")
+                  : t("actionForm.btnExecuteMain")}
           </Button>
         </div>
       </div>

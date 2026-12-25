@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -116,6 +117,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/approvals/{id}/approve", wrap(h.approveRequest))
 		r.Post("/approvals/{id}/reject", wrap(h.rejectRequest))
 		r.Post("/approvals/{id}/execute", wrap(h.executeApprovedRequest))
+		r.Get("/scheduled-actions", wrap(h.listScheduledActions))
+		r.Post("/scheduled-actions/{id}/cancel", wrap(h.cancelScheduledAction))
 		r.Post("/scenarios", wrap(h.createScenario))
 		r.Get("/scenarios", wrap(h.listScenarios))
 		r.Post("/scenarios/compare", wrap(h.compareScenarios))
@@ -142,6 +145,7 @@ func (h *Handler) Routes() http.Handler {
 type applyBody struct {
 	Parameters      map[string]any `json:"parameters"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
+	ScheduledAt     string         `json:"scheduledAt,omitempty"`
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
@@ -290,19 +294,30 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 		if body.Parameters == nil {
 			body.Parameters = map[string]any{}
 		}
+		var scheduledAt *time.Time
+		if rawSched := strings.TrimSpace(body.ScheduledAt); rawSched != "" {
+			parsed, perr := time.Parse(time.RFC3339Nano, rawSched)
+			if perr != nil {
+				httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a valid RFC3339 timestamp: %v", perr))
+				return
+			}
+			utc := parsed.UTC()
+			scheduledAt = &utc
+		}
 		res, err := h.Engine.Apply(r.Context(), ApplyRequest{
 			ActionType: chi.URLParam(r, "action"), Parameters: body.Parameters, OntologyVersion: body.OntologyVersion,
 			IdempotencyKey: r.Header.Get("Idempotency-Key"),
 			ScenarioID:     strings.TrimSpace(r.Header.Get(ScenarioHeader)),
 			Actor:          actor, Mode: mode,
 			CausalDepth: causalDepthHeader(r, actor),
+			ScheduledAt: scheduledAt,
 		})
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
 		status := http.StatusOK
-		if res != nil && res.Status == StatusPendingApproval {
+		if res != nil && (res.Status == StatusPendingApproval || res.Status == StatusScheduled) {
 			status = http.StatusAccepted
 		}
 		httpx.WriteJSON(w, status, res)

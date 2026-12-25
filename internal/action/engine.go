@@ -75,6 +75,8 @@ type Engine struct {
 	Approvals ApprovalStore
 	// Delegations stores single-hop approval vacation delegations (edits.approval_delegation).
 	Delegations ApprovalDelegationStore
+	// ScheduledActions stores deferred/cancellable actions (edits.scheduled_action).
+	ScheduledActions ScheduledActionStore
 	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
 	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
@@ -505,14 +507,36 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
+	if req.ScheduledAt != nil && !req.ScheduledAt.After(e.nowTime()) {
+		return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {
 			return nil, aerr
 		}
 		if need {
-			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
+			aprRes, err := e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
+			if err != nil {
+				return nil, err
+			}
+			if req.ScheduledAt != nil {
+				sa, _, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, aprRes.ApprovalID, ScheduledStatusPendingApproval)
+				if serr != nil {
+					return nil, serr
+				}
+				aprRes.ScheduledActionID = sa.ID
+				aprRes.ScheduledAt = &sa.ScheduledAt
+			}
+			return aprRes, nil
 		}
+	}
+	if req.ScheduledAt != nil {
+		_, schedRes, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
+		if serr != nil {
+			return nil, serr
+		}
+		return schedRes, nil
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {

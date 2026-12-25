@@ -30,6 +30,8 @@ type Watcher struct {
 	Ontologies      OntologySource
 	Applier         Applier
 	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
 	Series          SeriesReader
 	// Tick is how often the watcher looks for automations that are due (default 10s).
 	Tick time.Duration
@@ -276,7 +278,7 @@ func (w *Watcher) eachObject(ctx context.Context, ont *spec.CompiledOntology, ty
 
 // runPending runs at once for every open episode.
 func (w *Watcher) runPending(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, l *watchLeaseHeld) error {
-	run := launcher{store: w.Store, applier: w.Applier, agents: w.AgentDispatcher}
+	run := launcher{store: w.Store, applier: w.Applier, agents: w.AgentDispatcher, functions: w.Functions, notifier: w.Notifier}
 	for {
 		episodes, err := l.pending(ctx)
 		if err != nil || len(episodes) == 0 {

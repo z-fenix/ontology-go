@@ -554,6 +554,29 @@ export interface ExcludedObjectType {
   reason: "VIRTUAL_TABLE" | "ACTION_LOG" | string;
 }
 
+export interface AutomationFunctionStep {
+  function: string;
+  parameters?: Record<string, string>;
+}
+
+export interface AutomationNotifyStep {
+  channel?: string;
+  recipients?: string[];
+  subject?: string;
+  body?: string;
+}
+
+export interface AutomationEffectStep {
+  id: string;
+  kind: "functionCall" | "action" | "notify" | "agentTask" | string;
+  when?: string;
+  onError?: "ABORT" | "CONTINUE" | string;
+  functionCall?: AutomationFunctionStep;
+  action?: { type?: string; parameters?: Record<string, string> };
+  notify?: AutomationNotifyStep;
+  agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string };
+}
+
 export interface AutomationType {
   apiName: string;
   displayName?: string;
@@ -585,6 +608,11 @@ export interface AutomationType {
   };
   action?: { type?: string; parameters?: Record<string, string> };
   effect?: { agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string } };
+  effects?: AutomationEffectStep[];
+  muteWindowSeconds?: number;
+  muteScope?: "OBJECT" | "AUTOMATION" | string;
+  digestWindowSeconds?: number;
+  digestNotify?: AutomationNotifyStep;
   retryPolicy?: {
     maxAttempts?: number;
     initialBackoffSeconds?: number;
@@ -892,12 +920,43 @@ export interface ApplyResult {
   approvalRid?: string;
   currentStage?: number;
   scenarioId?: string;
+  scheduledActionId?: string;
+  scheduledAt?: string;
   status: string;
   ontologyVersion: number;
   validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
+}
+
+export interface ScheduledAction {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
+  targetVersions?: Record<string, number>;
+  actorId: string;
+  approvalId?: string;
+  scheduledAt: string;
+  status:
+    | "PENDING_APPROVAL"
+    | "SCHEDULED"
+    | "EXECUTING"
+    | "COMMITTED"
+    | "CANCELLED"
+    | "FAILED_CONFLICT"
+    | "FAILED"
+    | string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  actionRunId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ---------- Governance: Lineage, Impact, Data Health, Action Approvals, Live Watch ----------
@@ -2642,6 +2701,8 @@ export interface AutomationDeadLetterEntry {
   nextRetryAt?: string;
   lastErrorCode?: string;
   retryable?: boolean;
+  failedStepIndex?: number;
+  stepOutputs?: Record<string, unknown>;
   createdAt: string;
   replayedAt?: string;
 }
