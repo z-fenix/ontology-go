@@ -52,6 +52,36 @@ type SearchAroundObjectSet struct {
 	Link string       `json:"link"`
 }
 
+// NarrowObjectSet narrows a polymorphic interface ObjectSet to one implementing ObjectType or sub-InterfaceType.
+type NarrowObjectSet struct {
+	From          ObjectSetDef `json:"from"`
+	ObjectType    string       `json:"objectType,omitempty"`
+	InterfaceType string       `json:"interfaceType,omitempty"`
+}
+
+// ResolveNarrowTarget normalizes a NarrowObjectSet target (supporting "@SubInterface" shorthand in ObjectType).
+func ResolveNarrowTarget(n *NarrowObjectSet) (objType, ifaceType string, err error) {
+	if n == nil {
+		return "", "", fmt.Errorf("%w: narrowTo is required", ErrInvalidInterfaceNarrowing)
+	}
+	objType = strings.TrimSpace(n.ObjectType)
+	ifaceType = strings.TrimSpace(n.InterfaceType)
+	if strings.HasPrefix(objType, "@") {
+		if ifaceType != "" {
+			return "", "", fmt.Errorf("%w: narrowTo cannot set both objectType and interfaceType", ErrInvalidInterfaceNarrowing)
+		}
+		ifaceType = strings.TrimSpace(strings.TrimPrefix(objType, "@"))
+		objType = ""
+	}
+	if strings.HasPrefix(ifaceType, "@") {
+		ifaceType = strings.TrimSpace(strings.TrimPrefix(ifaceType, "@"))
+	}
+	if (objType != "") == (ifaceType != "") {
+		return "", "", fmt.Errorf("%w: narrowTo must set exactly one of objectType or interfaceType", ErrInvalidInterfaceNarrowing)
+	}
+	return objType, ifaceType, nil
+}
+
 // SubtractObjectSet keeps objects in Left that are absent from Right.
 type SubtractObjectSet struct {
 	Left  ObjectSetDef `json:"left"`
@@ -65,6 +95,7 @@ type ObjectSetDef struct {
 	Ref          *RefObjectSet          `json:"ref,omitempty"`
 	Filter       *FilterObjectSet       `json:"filter,omitempty"`
 	SearchAround *SearchAroundObjectSet `json:"searchAround,omitempty"`
+	NarrowTo     *NarrowObjectSet       `json:"narrowTo,omitempty"`
 	Union        []ObjectSetDef         `json:"union,omitempty"`
 	Intersect    []ObjectSetDef         `json:"intersect,omitempty"`
 	Subtract     *SubtractObjectSet     `json:"subtract,omitempty"`
@@ -84,6 +115,7 @@ func (d *ObjectSetDef) op() (string, error) {
 	add(d.Ref != nil, "ref")
 	add(d.Filter != nil, "filter")
 	add(d.SearchAround != nil, "searchAround")
+	add(d.NarrowTo != nil, "narrowTo")
 	add(d.Union != nil, "union")
 	add(d.Intersect != nil, "intersect")
 	add(d.Subtract != nil, "subtract")
@@ -298,10 +330,13 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 
 		case SetTargetInterface:
 			it := b.ont.InterfaceTypes[target.Name]
-			if err := validateInterfaceWhere(it, def.Filter.Where); err != nil {
+			if err := validateInterfaceWhere(b.ont, it, def.Filter.Where); err != nil {
 				return "", SetTarget{}, err
 			}
 			impls := implementingTypesOf(b.ont, target.Name)
+			for _, impl := range impls {
+				collectWhereLinkTypes(b.ont, impl, def.Filter.Where, noteType)
+			}
 			unionFiltered, err := buildInterfaceUnionSQL(b, it, impls, def.Filter.Where)
 			if err != nil {
 				return "", SetTarget{}, err
@@ -312,6 +347,47 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 				ident(uAlias), ident(sAlias), ident(uAlias), ident(sAlias))
 			return sql, target, nil
 		}
+
+	case "narrowTo":
+		fromSQL, srcTarget, err := compileSetKeysSQL(b, &def.NarrowTo.From, depth+1, noteType)
+		if err != nil {
+			return "", SetTarget{}, err
+		}
+		if srcTarget.Kind != SetTargetInterface {
+			return "", SetTarget{}, fmt.Errorf("%w: narrowTo requires an interface source objectSet, got %s(%s)",
+				ErrInvalidInterfaceNarrowing, srcTarget.Kind, srcTarget.Name)
+		}
+		targetObj, targetIf, err := ResolveNarrowTarget(def.NarrowTo)
+		if err != nil {
+			return "", SetTarget{}, err
+		}
+		sAlias := b.alias()
+		if targetObj != "" {
+			ot := b.ont.ObjectTypes[targetObj]
+			if ot == nil || !ot.ImplementsInterface(srcTarget.Name) {
+				return "", SetTarget{}, fmt.Errorf("%w: objectType %q does not implement interface %q",
+					ErrInvalidInterfaceNarrowing, targetObj, srcTarget.Name)
+			}
+			noteType(ot.APIName)
+			sql := fmt.Sprintf(`(SELECT %s."_type", %s."_pk" FROM %s %s WHERE %s."_type" = %s)`,
+				ident(sAlias), ident(sAlias), fromSQL, ident(sAlias), ident(sAlias), b.raw(ot.APIName, "::text"))
+			return sql, SetTarget{Kind: SetTargetObject, Name: ot.APIName}, nil
+		}
+		subIt := b.ont.InterfaceTypes[targetIf]
+		if subIt == nil || (targetIf != srcTarget.Name && !subIt.ExtendsInterface(srcTarget.Name)) {
+			return "", SetTarget{}, fmt.Errorf("%w: interfaceType %q does not extend interface %q",
+				ErrInvalidInterfaceNarrowing, targetIf, srcTarget.Name)
+		}
+		impls := implementingTypesOf(b.ont, subIt.APIName)
+		if len(impls) == 0 {
+			return "", SetTarget{}, fmt.Errorf("%w: interface %q has no implementing object type", ErrInvalidQuery, subIt.APIName)
+		}
+		for _, impl := range impls {
+			noteType(impl)
+		}
+		sql := fmt.Sprintf(`(SELECT %s."_type", %s."_pk" FROM %s %s WHERE %s."_type" = ANY(%s))`,
+			ident(sAlias), ident(sAlias), fromSQL, ident(sAlias), ident(sAlias), b.raw(impls, "::text[]"))
+		return sql, SetTarget{Kind: SetTargetInterface, Name: subIt.APIName}, nil
 
 	case "searchAround":
 		// Support dotted multi-hop searchAround links by desugaring "a.b" into searchAround(searchAround(from, "a"), "b").
@@ -462,25 +538,83 @@ func compileInterfaceSearchAround(b *builder, fromSQL, ifaceName, linkName strin
 	return "(" + strings.Join(branches, " UNION ") + ")", target, nil
 }
 
-func validateInterfaceWhere(it *spec.InterfaceType, w *Where) error {
+func validateInterfaceWhere(ont *spec.CompiledOntology, it *spec.InterfaceType, w *Where) error {
+	return validateInterfaceWhereDepth(ont, it, w, 0)
+}
+
+func validateInterfaceWhereDepth(ont *spec.CompiledOntology, it *spec.InterfaceType, w *Where, depth int) error {
 	if w == nil {
 		return nil
 	}
 	for i := range w.And {
-		if err := validateInterfaceWhere(it, &w.And[i]); err != nil {
+		if err := validateInterfaceWhereDepth(ont, it, &w.And[i], depth); err != nil {
 			return err
 		}
 	}
 	for i := range w.Or {
-		if err := validateInterfaceWhere(it, &w.Or[i]); err != nil {
+		if err := validateInterfaceWhereDepth(ont, it, &w.Or[i], depth); err != nil {
 			return err
 		}
 	}
-	if err := validateInterfaceWhere(it, w.Not); err != nil {
+	if err := validateInterfaceWhereDepth(ont, it, w.Not, depth); err != nil {
 		return err
 	}
 	if w.Link != nil {
-		return fmt.Errorf("%w: interface filters cannot use link operator (use searchAround instead)", ErrInvalidQuery)
+		hops := strings.Split(strings.TrimSpace(w.Link.Path), ".")
+		if len(hops) == 0 || hops[0] == "" {
+			return fmt.Errorf("%w: link path is required", ErrInvalidQuery)
+		}
+		if depth+len(hops) > MaxLinkDepth {
+			return fmt.Errorf("%w: link filter exceeds maximum depth %d", ErrInvalidQuery, MaxLinkDepth)
+		}
+		curKind := SetTargetInterface
+		curName := it.APIName
+		for _, rawHop := range hops {
+			hop := strings.TrimSpace(rawHop)
+			if hop == "" {
+				return fmt.Errorf("%w: empty link path segment in %q", ErrInvalidQuery, w.Link.Path)
+			}
+			if curKind == SetTargetInterface {
+				curIt := ont.InterfaceTypes[curName]
+				if curIt == nil {
+					return fmt.Errorf("%w: interface %q not found", ErrInvalidQuery, curName)
+				}
+				var found *spec.InterfaceLink
+				for i := range curIt.Links {
+					if curIt.Links[i].APIName == hop {
+						found = &curIt.Links[i]
+						break
+					}
+				}
+				if found == nil {
+					return fmt.Errorf("%w: interface %q declares no link %q", ErrInvalidQuery, curName, hop)
+				}
+				if strings.HasPrefix(found.Target, "@") {
+					curKind = SetTargetInterface
+					curName = strings.TrimPrefix(found.Target, "@")
+				} else {
+					curKind = SetTargetObject
+					curName = found.Target
+				}
+			} else {
+				nav, ok := ont.Navigate(curName, hop)
+				if !ok {
+					return fmt.Errorf("%w: objectType %q has no link %q", ErrInvalidQuery, curName, hop)
+				}
+				curKind = SetTargetObject
+				curName = nav.Target
+			}
+		}
+		if w.Link.Where != nil && curKind == SetTargetInterface {
+			targetIt := ont.InterfaceTypes[curName]
+			if targetIt == nil {
+				return fmt.Errorf("%w: interface %q not found", ErrInvalidQuery, curName)
+			}
+			if err := validateInterfaceWhereDepth(ont, targetIt, w.Link.Where, depth+len(hops)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	check := func(field string) error {
 		root := field
@@ -516,6 +650,21 @@ func validateInterfaceWhere(it *spec.InterfaceType, w *Where) error {
 	}
 	if w.WithinBoundingBox != nil {
 		if err := check(w.WithinBoundingBox.Field); err != nil {
+			return err
+		}
+	}
+	if w.WithinPolygon != nil {
+		if err := check(w.WithinPolygon.Field); err != nil {
+			return err
+		}
+	}
+	if w.Intersects != nil {
+		if err := check(w.Intersects.Field); err != nil {
+			return err
+		}
+	}
+	if w.GeoContains != nil {
+		if err := check(w.GeoContains.Field); err != nil {
 			return err
 		}
 	}

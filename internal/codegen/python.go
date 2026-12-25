@@ -54,7 +54,7 @@ func pyClassName(apiName string) string {
 	}
 	switch n {
 	case "Where", "OrderBy", "Metric", "RangeBucket", "GroupBucket", "Page", "SearchHit", "SearchResultPage", "Transport", "ObjectSet", "InterfaceSet",
-		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "SavedObjectSet", "SavedObjectSetsAPI", "GeoPoint", "GeoShape",
+		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "SavedObjectSet", "SavedObjectSetsAPI", "GeoPoint", "GeoShape", "MediaReference", "MediaReferenceMetadata",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult",
 		"TimeSeriesFormulaRef", "TimeSeriesFormulaStep", "TimeSeriesFormulaPoint", "TimeSeriesFormulaSeries", "TimeSeriesFormulaResult", "TimeSeriesAPI",
 		"WatchEvent",
@@ -126,6 +126,8 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "GeoPoint"
 	case spec.TGeoShape:
 		return "GeoShape"
+	case spec.TMediaReference:
+		return "MediaReference"
 	case spec.TArray:
 		if t.Elem != nil {
 			return "List[" + pyType(ont, *t.Elem, spec.Constraints{}, "") + "]"
@@ -290,6 +292,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("# Ontology types\n")
 	b.WriteString("# ---------------------------------------------------------------------------\n\n")
 	fmt.Fprintf(&b, "ONTOLOGY = %s\nONTOLOGY_VERSION = %d\nONTOLOGY_CHECKSUM = %s\n", quote(ont.APIName), ont.Version, quote(ont.Checksum))
+	if opts.SDKVersion != "" {
+		fmt.Fprintf(&b, "SDK_VERSION = %s\n", quote(opts.SDKVersion))
+	}
 
 	types := sortedKeys(ont.ObjectTypes)
 	classOf := map[string]string{}

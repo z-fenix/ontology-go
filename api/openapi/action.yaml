@@ -1255,6 +1255,97 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/scheduled-actions:
+    get:
+      operationId: listScheduledActions
+      summary: List deferred/scheduled actions
+      description: Lists deferred scheduled actions for the ontology. Non-admin callers see their own scheduled actions; platform administrators see all scheduled actions in the tenant.
+      tags:
+      - actions
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - PENDING_APPROVAL
+          - SCHEDULED
+          - EXECUTING
+          - COMMITTED
+          - CANCELLED
+          - FAILED_CONFLICT
+          - FAILED
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: Scheduled actions matching the filter.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scheduledActions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ScheduledAction'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel:
+    post:
+      operationId: cancelScheduledAction
+      summary: Cancel a pending or scheduled deferred action
+      description: Cancels a PENDING_APPROVAL or SCHEDULED action prior to due execution. Permitted only for the original initiator or a platform administrator.
+      tags:
+      - actions
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Cancelled scheduled action record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledAction'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/approvals/{id}/execute:
     post:
       summary: Carry out an approved Action that waits for its requester
@@ -1321,6 +1412,9 @@ paths:
     post:
       operationId: eraseObject
       summary: Physically erase an object and scrub its edit/outbox payloads with an immutable receipt
+      description: >-
+        Also removes what entity merges recorded of the object. Merges that the object took part in cannot be undone
+        any more; they list it in erasedPks.
       tags:
       - compliance
       parameters:
@@ -1380,7 +1474,7 @@ paths:
       summary: Atomically merge duplicate source objects into a master target object
       tags:
       - governance
-      description: Validates entityResolution policy, unions CBAC markings onto the target, migrates FK/viaObjectType/M2M links, soft-deletes sources, prevents Indexer resurrection, and records an immutable merge ledger entry.
+      description: Validates entityResolution policy, unions CBAC markings onto the target, migrates FK/viaObjectType/M2M links, soft-deletes sources, prevents Indexer resurrection, and records an immutable merge ledger entry. Refused with 403 FIELD_NOT_PERMITTED if fieldResolutions names a property whose value the caller cannot see on each of the objects, with 403 WRITE_POLICY_DENIED unless the writePolicy allows MODIFY for the target both as it is and as merged and DELETE for the sources, with 409 INVALID_STATE_TRANSITION if fieldResolutions changes the state property of the target other than by a transition of its stateMachine that is open to every action, with 409 STALE_OBJECT if one of the objects changes meanwhile, and with 409 MERGE_REQUIRES_MAIN in a branch or a Scenario.
       parameters:
       - name: ont
         in: path
@@ -1423,8 +1517,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/EntityMerge'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1439,6 +1532,7 @@ paths:
       summary: List master-data entity merge ledger records in the active tenant
       tags:
       - governance
+      description: The caller's own merges; all merges of the tenant for administrators and audit groups.
       parameters:
       - name: ont
         in: path
@@ -1476,8 +1570,7 @@ paths:
                   merges:
                     type: array
                     items:
-                      type: object
-                      additionalProperties: true
+                      $ref: '#/components/schemas/EntityMerge'
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -1488,6 +1581,7 @@ paths:
       summary: Reverse an active entity merge with optimistic version conflict protection
       tags:
       - governance
+      description: Only for whoever did the merge, platform and organization administrators, and only if they may see and write all its objects. Anybody else gets the same 404 MERGE_NOT_FOUND as for an unknown merge. Only administrators may use force. Refused with 409 MERGE_REQUIRES_MAIN in a branch or a Scenario.
       parameters:
       - name: ont
         in: path
@@ -1516,8 +1610,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/EntityMerge'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -1749,6 +1842,39 @@ components:
         canExecute:
           type: boolean
           description: Whether the approved request waits for the caller to have it carried out.
+    EntityMerge:
+      type: object
+      description: A merge of duplicate objects, without the property values that the ledger keeps to be able to reverse it.
+      required: [id, orgId, ontology, objectType, targetPk, sourcePks, status, targetAfterVersion, actor, reason, mergedAt]
+      properties:
+        id: { type: string }
+        orgId: { type: string }
+        ontology: { type: string }
+        objectType: { type: string }
+        targetPk: { type: string }
+        sourcePks:
+          type: array
+          items: { type: string }
+        erasedPks:
+          type: array
+          description: Objects of the merge that were physically erased since. Such a merge cannot be undone.
+          items: { type: string }
+        status:
+          type: string
+          enum: [ACTIVE, UNMERGED]
+        targetAfterVersion: { type: integer, format: int64 }
+        migratedLinks:
+          type: array
+          description: The links moved to the target, only those between objects that the caller may see.
+          items:
+            type: object
+            additionalProperties: true
+        actor: { type: string }
+        reason: { type: string }
+        mergedAt: { type: string, format: date-time }
+        unmergedAt: { type: string, format: date-time }
+        unmergedBy: { type: string }
+        unmergeReason: { type: string }
     Error:
       type: object
       required:
@@ -1789,6 +1915,10 @@ components:
           type: integer
           format: int64
           description: 'Pin an ontology version (default: active).'
+        scheduledAt:
+          type: string
+          format: date-time
+          description: Optional future RFC3339 timestamp to defer execution; transitions to SCHEDULED only after any required approvals pass.
     BatchRequest:
       type: object
       required:
@@ -1887,6 +2017,13 @@ components:
         scenarioId:
           type: string
           description: Set when the action was simulated inside or committed from a Scenario.
+        scheduledActionId:
+          type: string
+          description: Set when the action was queued for deferred execution.
+        scheduledAt:
+          type: string
+          format: date-time
+          description: Scheduled execution timestamp (UTC).
         status:
           type: string
           enum:
@@ -1894,8 +2031,9 @@ components:
           - COMMITTED
           - WRITEBACK_PENDING
           - SCENARIO_APPLIED
-          description: VALID (validate), COMMITTED, or WRITEBACK_PENDING (the external write-back is still running;
-            poll the run).
+          - PENDING_APPROVAL
+          - SCHEDULED
+          description: VALID (validate), COMMITTED, SCHEDULED, PENDING_APPROVAL, or WRITEBACK_PENDING.
         ontologyVersion:
           type: integer
           format: int64
@@ -1926,6 +2064,68 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BatchItem'
+    ScheduledAction:
+      type: object
+      required:
+      - id
+      - ontology
+      - actionType
+      - actorId
+      - scheduledAt
+      - status
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        ontology:
+          type: string
+        actionType:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        targetVersions:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        actorId:
+          type: string
+        approvalId:
+          type: string
+        scheduledAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - PENDING_APPROVAL
+          - SCHEDULED
+          - EXECUTING
+          - COMMITTED
+          - CANCELLED
+          - FAILED_CONFLICT
+          - FAILED
+        cancelReason:
+          type: string
+        cancelledBy:
+          type: string
+        cancelledAt:
+          type: string
+          format: date-time
+        actionRunId:
+          type: string
+        errorCode:
+          type: string
+        errorMessage:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
     RunStatus:
       type: string
       enum:

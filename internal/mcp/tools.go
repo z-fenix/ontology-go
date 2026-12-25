@@ -100,6 +100,7 @@ func objectSetSchema() map[string]any {
 		"type": "object",
 		"description": "Composable ObjectSet AST. Exactly one operator: base ({objectType} or {interfaceType}), " +
 			"ref ({objectSetId}), filter ({from, where}), searchAround ({from, link}), " +
+			"narrowTo ({from, objectType} or {from, interfaceType}), " +
 			"union ([set, ...]), intersect ([set, ...]), or subtract ({left, right}).",
 		"properties": map[string]any{
 			"base": map[string]any{"type": "object", "properties": map[string]any{
@@ -117,6 +118,11 @@ func objectSetSchema() map[string]any {
 				"from": map[string]any{"type": "object"},
 				"link": map[string]any{"type": "string"},
 			}, "required": []string{"from", "link"}},
+			"narrowTo": map[string]any{"type": "object", "properties": map[string]any{
+				"from":          map[string]any{"type": "object"},
+				"objectType":    map[string]any{"type": "string"},
+				"interfaceType": map[string]any{"type": "string"},
+			}, "required": []string{"from"}},
 			"union":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 			"intersect": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 			"subtract": map[string]any{"type": "object", "properties": map[string]any{
@@ -192,7 +198,7 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 			}, "seeds"),
 			Annotations: readOnly("Assemble subgraph context")},
 		{Name: ToolObjectSetCreate, Title: "Register an ObjectSet handle",
-			Description: "Save a composable ObjectSet AST (base, filter, searchAround, union, intersect, subtract) as a 24h-TTL handle reusable via {ref: {objectSetId}}.",
+			Description: "Save a composable ObjectSet AST (base, filter, searchAround, narrowTo, union, intersect, subtract) as a 24h-TTL handle reusable via {ref: {objectSetId}}.",
 			InputSchema: schema(map[string]any{"objectSet": objectSetSchema()}, "objectSet"),
 			Annotations: readOnly("Register an ObjectSet handle")},
 		{Name: ToolObjectSetSearch, Title: "Search an ObjectSet",
@@ -414,6 +420,23 @@ func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string
 		s["description"] = "Decimal number as a string, e.g. \"12.50\""
 	case spec.TAttachment:
 		s["description"] = "Attachment ID"
+	case spec.TMediaReference:
+		return map[string]any{
+			"type":        "object",
+			"description": "Governed Media Set document reference envelope (mediaSet + documentId).",
+			"required":    []string{"mediaSet", "documentId"},
+			"properties": map[string]any{
+				"mediaSet":   map[string]any{"type": "string"},
+				"documentId": map[string]any{"type": "string"},
+				"versionNum": map[string]any{"type": "integer"},
+				"page":       map[string]any{"type": "integer"},
+				"mimeType":   map[string]any{"type": "string"},
+				"filename":   map[string]any{"type": "string"},
+				"sha256":     map[string]any{"type": "string"},
+				"locator":    map[string]any{"type": "string"},
+				"bbox":       map[string]any{"type": "object", "additionalProperties": true},
+			},
+		}
 	}
 	if valueType != "" {
 		if vt := ont.ValueTypes[valueType]; vt != nil && c.IsZero() {

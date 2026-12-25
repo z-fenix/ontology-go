@@ -15,22 +15,23 @@ import (
 type BaseType string
 
 const (
-	TString     BaseType = "string"
-	TUUID       BaseType = "uuid"
-	TInteger    BaseType = "integer"
-	TLong       BaseType = "long"
-	TDouble     BaseType = "double"
-	TDecimal    BaseType = "decimal"
-	TBoolean    BaseType = "boolean"
-	TDate       BaseType = "date"
-	TTimestamp  BaseType = "timestamp"
-	TGeoPoint   BaseType = "geopoint"
-	TGeoShape   BaseType = "geoshape"
-	TVector     BaseType = "vector"
-	TAttachment BaseType = "attachment"
-	TTimeSeries BaseType = "timeseries"
-	TArray      BaseType = "array"
-	TStruct     BaseType = "struct"
+	TString         BaseType = "string"
+	TUUID           BaseType = "uuid"
+	TInteger        BaseType = "integer"
+	TLong           BaseType = "long"
+	TDouble         BaseType = "double"
+	TDecimal        BaseType = "decimal"
+	TBoolean        BaseType = "boolean"
+	TDate           BaseType = "date"
+	TTimestamp      BaseType = "timestamp"
+	TGeoPoint       BaseType = "geopoint"
+	TGeoShape       BaseType = "geoshape"
+	TVector         BaseType = "vector"
+	TAttachment     BaseType = "attachment"
+	TMediaReference BaseType = "mediaReference"
+	TTimeSeries     BaseType = "timeseries"
+	TArray          BaseType = "array"
+	TStruct         BaseType = "struct"
 )
 
 // IsScalar reports whether the type can carry value-type constraints.
@@ -363,6 +364,12 @@ type TimeSeriesConfig struct {
 	DefaultInterval string `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
 }
 
+// MediaConstraint restricts which Media Sets and MIME types a `mediaReference` property may link to (OT041).
+type MediaConstraint struct {
+	AllowedMediaSets []string `yaml:"allowedMediaSets,omitempty" json:"allowedMediaSets,omitempty"`
+	AcceptMimeTypes  []string `yaml:"acceptMimeTypes,omitempty" json:"acceptMimeTypes,omitempty"`
+}
+
 // Property of an object type or interface type.
 type Property struct {
 	APIName           string                  `json:"apiName"`
@@ -381,6 +388,7 @@ type Property struct {
 	SharedProperty    string                  `json:"sharedProperty,omitempty"`
 	ValueType         string                  `json:"valueType,omitempty"`
 	Constraints       Constraints             `json:"constraints"`
+	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
@@ -484,8 +492,10 @@ func (m DatasourceSyncMode) Effective() DatasourceSyncMode {
 
 type Datasource struct {
 	ID                string              `json:"id,omitempty"`
-	Connector         string              `json:"connector"`
-	Table             string              `json:"table"`
+	Connector         string              `json:"connector,omitempty"`
+	Table             string              `json:"table,omitempty"`
+	Dataset           string              `json:"dataset,omitempty"`
+	DatasetBranch     string              `json:"datasetBranch,omitempty"`
 	PrimaryKeyColumn  string              `json:"primaryKeyColumn,omitempty"`
 	Lifecycle         DatasourceLifecycle `json:"lifecycle,omitempty"`
 	Priority          int                 `json:"priority,omitempty"`
@@ -500,6 +510,11 @@ type Datasource struct {
 	TimestampColumn   string              `json:"timestampColumn,omitempty"`
 	TransformSQL      string              `json:"transformSql,omitempty"`
 	SchemaDriftPolicy string              `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
+}
+
+// IsHostedIceberg reports whether d binds a VIRTUAL object type directly to a platform-managed Apache Iceberg dataset.
+func (d *Datasource) IsHostedIceberg() bool {
+	return d != nil && d.Mode.Effective() == DatasourceModeVirtual && strings.TrimSpace(d.Dataset) != ""
 }
 
 // EffectiveID returns the stable identifier for this datasource binding.
@@ -1274,7 +1289,8 @@ type AutomationTrigger struct {
 // AutomationObjectSetTrigger fires when objects enter/leave a filtered ObjectSet or its cardinality
 // crosses a configured threshold.
 type AutomationObjectSetTrigger struct {
-	ObjectType          string `json:"objectType" yaml:"objectType"`
+	ObjectType          string `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	InterfaceType       string `json:"interfaceType,omitempty" yaml:"interfaceType,omitempty"`
 	Mode                string `json:"mode" yaml:"mode"` // ADDED | REMOVED | THRESHOLD
 	Condition           string `json:"condition,omitempty" yaml:"condition,omitempty"`
 	ThresholdOp         string `json:"thresholdOp,omitempty" yaml:"thresholdOp,omitempty"` // gt | gte | lt | lte | eq
@@ -1303,7 +1319,8 @@ type AutomationTimeSeriesTrigger struct {
 // that already has internal/expr, not inside Compile). compileAutomation only checks that
 // Condition's {{ }} markers, if any are mistakenly used (CEL does not use them), are balanced.
 type AutomationEvent struct {
-	ObjectType         string   `json:"objectType" yaml:"objectType"`
+	ObjectType         string   `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	InterfaceType      string   `json:"interfaceType,omitempty" yaml:"interfaceType,omitempty"`
 	On                 string   `json:"on"` // CREATE | MODIFY | DELETE
 	Condition          string   `json:"condition,omitempty"`
 	Sources            []string `json:"sources,omitempty" yaml:"sources,omitempty"` // ACTION | DATASOURCE (empty = both)
@@ -1342,6 +1359,33 @@ type AutomationEffect struct {
 	AgentTask *AutomationAgentTask `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
 }
 
+// AutomationFunctionStep invokes a declared read-only FunctionType or AIP Logic function and binds
+// its return value into `steps.<id>.output` for subsequent effect steps.
+type AutomationFunctionStep struct {
+	Function   string            `yaml:"function" json:"function"`
+	Parameters map[string]string `yaml:"parameters,omitempty" json:"parameters,omitempty"`
+}
+
+// AutomationNotifyStep sends a governed notification (or digest summary) with templated subject/body.
+type AutomationNotifyStep struct {
+	Channel    string   `yaml:"channel,omitempty" json:"channel,omitempty"` // IN_APP | EMAIL | WEBHOOK | FEISHU | DINGTALK
+	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+	Subject    string   `yaml:"subject,omitempty" json:"subject,omitempty"`
+	Body       string   `yaml:"body,omitempty" json:"body,omitempty"`
+}
+
+// AutomationEffectStep is one ordered step inside an AutomationType.Effects pipeline.
+type AutomationEffectStep struct {
+	ID           string                  `yaml:"id" json:"id"`
+	Kind         string                  `yaml:"kind" json:"kind"`                           // functionCall | action | notify | agentTask
+	When         string                  `yaml:"when,omitempty" json:"when,omitempty"`       // optional CEL predicate with `steps` context
+	OnError      string                  `yaml:"onError,omitempty" json:"onError,omitempty"` // ABORT (default) | CONTINUE
+	FunctionCall *AutomationFunctionStep `yaml:"functionCall,omitempty" json:"functionCall,omitempty"`
+	Action       *AutomationAction       `yaml:"action,omitempty" json:"action,omitempty"`
+	Notify       *AutomationNotifyStep   `yaml:"notify,omitempty" json:"notify,omitempty"`
+	AgentTask    *AutomationAgentTask    `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
+}
+
 // AutomationRetryPolicy configures exponential-backoff automatic retries for transient action failures.
 type AutomationRetryPolicy struct {
 	MaxAttempts           int     `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
@@ -1367,7 +1411,7 @@ func (p *AutomationRetryPolicy) Effective() AutomationRetryPolicy {
 	if out.InitialBackoffSeconds <= 0 {
 		out.InitialBackoffSeconds = 5
 	}
-	if out.MaxBackoffSeconds <= 0 {
+	if out.MaxBackoffSeconds == 0 {
 		out.MaxBackoffSeconds = 300
 	}
 	if out.MaxBackoffSeconds < out.InitialBackoffSeconds {
@@ -1379,17 +1423,22 @@ func (p *AutomationRetryPolicy) Effective() AutomationRetryPolicy {
 	return out
 }
 
-// AutomationType is an event- or schedule-triggered rule that runs an action or governed autonomous
-// agentTask without a human initiating it (Spec 7.2's Automate).
+// AutomationType is an event- or schedule-triggered rule that runs an action, autonomous agentTask,
+// or ordered multi-step effects[] pipeline without a human initiating it (Spec 7.2's Automate).
 type AutomationType struct {
-	APIName     string                 `json:"apiName"`
-	DisplayName string                 `json:"displayName"`
-	Description string                 `json:"description,omitempty"`
-	I18n        I18nMap                `json:"i18n,omitempty"`
-	Enabled     bool                   `json:"enabled"`
-	Trigger     AutomationTrigger      `json:"trigger"`
-	Action      AutomationAction       `json:"action,omitempty"`
-	Effect      *AutomationEffect      `json:"effect,omitempty"`
-	RetryPolicy *AutomationRetryPolicy `json:"retryPolicy,omitempty"`
-	Pos         SourcePos              `json:"-"`
+	APIName             string                 `json:"apiName"`
+	DisplayName         string                 `json:"displayName"`
+	Description         string                 `json:"description,omitempty"`
+	I18n                I18nMap                `json:"i18n,omitempty"`
+	Enabled             bool                   `json:"enabled"`
+	Trigger             AutomationTrigger      `json:"trigger"`
+	Action              AutomationAction       `json:"action,omitempty"`
+	Effect              *AutomationEffect      `json:"effect,omitempty"`
+	Effects             []AutomationEffectStep `json:"effects,omitempty"`
+	MuteWindowSeconds   int                    `json:"muteWindowSeconds,omitempty"`
+	MuteScope           string                 `json:"muteScope,omitempty"` // OBJECT | AUTOMATION
+	DigestWindowSeconds int                    `json:"digestWindowSeconds,omitempty"`
+	DigestNotify        *AutomationNotifyStep  `json:"digestNotify,omitempty"`
+	RetryPolicy         *AutomationRetryPolicy `json:"retryPolicy,omitempty"`
+	Pos                 SourcePos              `json:"-"`
 }

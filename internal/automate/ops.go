@@ -5,17 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/robfig/cron"
 
-	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -41,47 +37,26 @@ type RunHistoryEntry struct {
 
 // DeadLetterEntry mirrors one row of automate.dead_letter.
 type DeadLetterEntry struct {
-	ID             string         `json:"id"`
-	Ontology       string         `json:"ontology"`
-	AutomationName string         `json:"automationName"`
-	TriggerKind    string         `json:"triggerKind"`
-	ObjectType     string         `json:"objectType,omitempty"`
-	PK             string         `json:"pk,omitempty"`
-	ActionType     string         `json:"actionType"`
-	RenderedParams map[string]any `json:"renderedParams"`
-	ErrorMessage   string         `json:"errorMessage"`
-	Attempts       int            `json:"attempts"`
-	MaxAttempts    int            `json:"maxAttempts"`
-	Status         string         `json:"status"` // PENDING | RETRYING | REPLAYED | DISCARDED
-	NextRetryAt    *time.Time     `json:"nextRetryAt,omitempty"`
-	LastErrorCode  string         `json:"lastErrorCode,omitempty"`
-	Retryable      bool           `json:"retryable"`
-	CreatedAt      time.Time      `json:"createdAt"`
-	ReplayedAt     *time.Time     `json:"replayedAt,omitempty"`
-}
-
-// DryRunMatch describes one candidate object or schedule tick that would fire the automation.
-type DryRunMatch struct {
-	ObjectType     string         `json:"objectType,omitempty"`
-	PK             string         `json:"pk,omitempty"`
-	MetricValue    *float64       `json:"metricValue,omitempty"`
-	RenderedParams map[string]any `json:"renderedParams,omitempty"`
-	Note           string         `json:"note,omitempty"`
-}
-
-// DryRunResult summarizes simulating an AutomationType without executing any side effects.
-type DryRunResult struct {
-	Ontology       string        `json:"ontology"`
-	AutomationName string        `json:"automationName"`
-	TriggerKind    string        `json:"triggerKind"`
-	ActionType     string        `json:"actionType"`
-	EvaluationMode string        `json:"evaluationMode,omitempty"` // SQL_AGGREGATE | CEL_SCAN
-	EvaluatedCount int           `json:"evaluatedCount"`
-	MatchedCount   int           `json:"matchedCount"`
-	WouldTrigger   bool          `json:"wouldTrigger"`
-	Matches        []DryRunMatch `json:"matches"`
-	Summary        string        `json:"summary"`
-	NextFireTimes  []time.Time   `json:"nextFireTimes,omitempty"`
+	ID              string         `json:"id"`
+	Ontology        string         `json:"ontology"`
+	AutomationName  string         `json:"automationName"`
+	TriggerKind     string         `json:"triggerKind"`
+	ObjectType      string         `json:"objectType,omitempty"`
+	PK              string         `json:"pk,omitempty"`
+	ActionType      string         `json:"actionType"`
+	RenderedParams  map[string]any `json:"renderedParams"`
+	ErrorMessage    string         `json:"errorMessage"`
+	Attempts        int            `json:"attempts"`
+	MaxAttempts     int            `json:"maxAttempts"`
+	Status          string         `json:"status"` // PENDING | RETRYING | REPLAYED | DISCARDED
+	NextRetryAt     *time.Time     `json:"nextRetryAt,omitempty"`
+	LastErrorCode   string         `json:"lastErrorCode,omitempty"`
+	Retryable       bool           `json:"retryable"`
+	FailedStepIndex int            `json:"failedStepIndex"`
+	StepOutputs     map[string]any `json:"stepOutputs,omitempty"`
+	OccasionVars    map[string]any `json:"occasionVars,omitempty"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	ReplayedAt      *time.Time     `json:"replayedAt,omitempty"`
 }
 
 // TriggerKindOf classifies an AutomationType's trigger block.
@@ -103,8 +78,14 @@ func TriggerKindOf(at *spec.AutomationType) string {
 // EvaluateObjectSetTransition checks whether an outbox edit causes an object to enter (ADDED)
 // or leave (REMOVED) a CEL-defined ObjectSet.
 func EvaluateObjectSetTransition(cc *conditionCache, at *spec.AutomationType, ev Event) (bool, error) {
+	return EvaluateObjectSetTransitionInOntology(nil, cc, at, ev)
+}
+
+// EvaluateObjectSetTransitionInOntology checks whether an outbox edit causes an object (concrete
+// ObjectType or any type implementing trigger.objectSet.interfaceType) to enter or leave a CEL-defined ObjectSet.
+func EvaluateObjectSetTransitionInOntology(ont *spec.CompiledOntology, cc *conditionCache, at *spec.AutomationType, ev Event) (bool, error) {
 	tr := at.Trigger.ObjectSet
-	if tr == nil || tr.ObjectType != ev.ObjectType {
+	if tr == nil || !triggerMatchesObjectType(ont, tr.ObjectType, tr.InterfaceType, ev.ObjectType) {
 		return false, nil
 	}
 	mode := strings.ToUpper(tr.Mode)
@@ -230,10 +211,11 @@ func tenantRows[T any](ctx context.Context, pool *pgxpool.Pool, query string, ar
 }
 
 func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
-	var raw []byte
+	var raw, rawSteps, rawVars []byte
 	if err := row.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
 		&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
 		&d.Attempts, &d.MaxAttempts, &d.Status, &d.NextRetryAt, &d.LastErrorCode, &d.Retryable,
+		&d.FailedStepIndex, &rawSteps, &rawVars,
 		&d.CreatedAt, &d.ReplayedAt); err != nil {
 		return d, err
 	}
@@ -242,6 +224,12 @@ func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &d.RenderedParams)
+	}
+	if len(rawSteps) > 0 {
+		_ = json.Unmarshal(rawSteps, &d.StepOutputs)
+	}
+	if len(rawVars) > 0 {
+		_ = json.Unmarshal(rawVars, &d.OccasionVars)
 	}
 	return d, nil
 }
@@ -275,15 +263,33 @@ func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) er
 	if err != nil {
 		return err
 	}
+	stepOutputs := entry.StepOutputs
+	if stepOutputs == nil {
+		stepOutputs = map[string]any{}
+	}
+	rawSteps, err := json.Marshal(stepOutputs)
+	if err != nil {
+		return err
+	}
+	occVars := entry.OccasionVars
+	if occVars == nil {
+		occVars = map[string]any{}
+	}
+	rawVars, err := json.Marshal(occVars)
+	if err != nil {
+		return err
+	}
 	if err := tx.QueryRow(ctx, `
 INSERT INTO automate.dead_letter
   (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params,
-   error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+   error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable,
+   failed_step_index, step_outputs_json, occasion_vars_json)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 RETURNING created_at`,
 		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
 		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage,
 		entry.Attempts, entry.MaxAttempts, entry.Status, entry.NextRetryAt, entry.LastErrorCode, entry.Retryable,
+		entry.FailedStepIndex, rawSteps, rawVars,
 	).Scan(&entry.CreatedAt); err != nil {
 		return err
 	}
@@ -308,7 +314,9 @@ func ListDeadLetters(ctx context.Context, pool *pgxpool.Pool, ontology, status s
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND status = $3
 ORDER BY created_at DESC LIMIT $4`
@@ -317,7 +325,9 @@ ORDER BY created_at DESC LIMIT $4`
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at DESC LIMIT $3`
@@ -331,7 +341,9 @@ func GetDeadLetter(ctx context.Context, pool *pgxpool.Pool, ontology, id string)
 	found, err := tenantRows(ctx, pool, `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, []any{tenant.OrgFrom(ctx), ontology, id}, scanDeadLetter)
 	if err != nil {
@@ -376,199 +388,26 @@ func UpdateDeadLetterStatus(ctx context.Context, pool *pgxpool.Pool, ontology, i
 	return tx.Commit(ctx)
 }
 
-// DryRunObjects simulates an AutomationType against a slice of candidate objects without invoking side effects.
-func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, candidates []*objstore.Object, series SeriesReader) (*DryRunResult, error) {
-	return DryRunWithStore(ctx, ont, at, nil, candidates, series)
-}
-
-// DryRunWithStore simulates an AutomationType, pushing OBJECT_SET THRESHOLD rules down to
-// objects.Aggregate SQL COUNT(*) whenever the CEL condition translates to objstore.Where.
-func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, objects *objstore.Store, candidates []*objstore.Object, series SeriesReader) (*DryRunResult, error) {
-	cc, err := newConditionCache()
-	if err != nil {
-		return nil, err
-	}
-	kind := TriggerKindOf(at)
-	actionLabel := at.Action.Type
-	if actionLabel == "" && at.Effect != nil && at.Effect.AgentTask != nil {
-		actionLabel = "agentTask:" + at.Effect.AgentTask.GuardrailMode
-	}
-	res := &DryRunResult{
-		Ontology:       ont.APIName,
-		AutomationName: at.APIName,
-		TriggerKind:    kind,
-		ActionType:     actionLabel,
-		Matches:        []DryRunMatch{},
-	}
-
-	switch kind {
-	case "SCHEDULE":
-		parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-		sched, perr := parser.Parse(at.Trigger.Schedule.Cron)
-		if perr != nil {
-			return nil, perr
+// RequeueDeadLetterForStepReplay schedules an immediate step-indexed replay from entry.FailedStepIndex
+// preserving entry.StepOutputs so automate-service resumes the remaining effects[] pipeline cleanly.
+func RequeueDeadLetterForStepReplay(ctx context.Context, pool *pgxpool.Pool, ontology, id string) error {
+	orgID := tenant.OrgFrom(ctx)
+	return tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx, `
+UPDATE automate.dead_letter
+SET status = 'RETRYING',
+    next_retry_at = now(),
+    max_attempts = GREATEST(max_attempts, attempts + 1),
+    retryable = TRUE
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id)
+		if err != nil {
+			return err
 		}
-		loc := time.UTC
-		if at.Trigger.Schedule.Timezone != "" {
-			if l, lerr := time.LoadLocation(at.Trigger.Schedule.Timezone); lerr == nil {
-				loc = l
-			}
+		if ct.RowsAffected() == 0 {
+			return pgx.ErrNoRows
 		}
-		cur := time.Now().In(loc)
-		for i := 0; i < 3; i++ {
-			cur = sched.Next(cur)
-			res.NextFireTimes = append(res.NextFireTimes, cur.UTC())
-		}
-		params, _ := renderParams(at.Action.Parameters, map[string]any{"now": time.Now().UTC().Format(time.RFC3339)})
-		res.EvaluatedCount = 1
-		res.MatchedCount = 1
-		res.WouldTrigger = at.Enabled
-		res.Matches = append(res.Matches, DryRunMatch{
-			RenderedParams: params,
-			Note:           fmt.Sprintf("Cron %q next fire at %s", at.Trigger.Schedule.Cron, res.NextFireTimes[0].Format(time.RFC3339)),
-		})
-		res.Summary = fmt.Sprintf("Schedule %q active; next trigger at %s", at.Trigger.Schedule.Cron, res.NextFireTimes[0].Format(time.RFC3339))
-		return res, nil
-
-	case "EVENT":
-		tr := at.Trigger.Event
-		for _, obj := range candidates {
-			res.EvaluatedCount++
-			ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: tr.On, Source: objstore.OutboxSourceAction, Object: obj.Props}
-			ok, cerr := cc.evalEvent(at.APIName, tr.Condition, ev)
-			if cerr != nil {
-				return nil, cerr
-			}
-			if ok {
-				res.MatchedCount++
-				params, _ := renderParams(at.Action.Parameters, eventVars(ev))
-				if len(res.Matches) < 25 {
-					res.Matches = append(res.Matches, DryRunMatch{
-						ObjectType:     tr.ObjectType,
-						PK:             obj.Ref.PK,
-						RenderedParams: params,
-					})
-				}
-			}
-		}
-		res.WouldTrigger = res.MatchedCount > 0
-		res.Summary = fmt.Sprintf("Matched %d / %d %s objects against event condition", res.MatchedCount, res.EvaluatedCount, tr.ObjectType)
-		return res, nil
-
-	case "OBJECT_SET":
-		tr := at.Trigger.ObjectSet
-		ot := ont.ObjectTypes[tr.ObjectType]
-		if tr.Mode == "THRESHOLD" && objects != nil && ot != nil && !ot.IsVirtual() {
-			if where, ok := TranslateConditionToWhere(ot, tr.Condition); ok {
-				rows, _, aggErr := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
-					Where:   where,
-					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
-				})
-				if aggErr != nil {
-					return nil, aggErr
-				}
-				totalRows, _, _ := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
-					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
-				})
-				matched := extractAggCount(rows)
-				evaluated := extractAggCount(totalRows)
-				if evaluated < matched {
-					evaluated = matched
-				}
-				res.EvaluationMode = EvalModeSQLAggregate
-				res.EvaluatedCount = evaluated
-				res.MatchedCount = matched
-				if tr.ThresholdValue != nil {
-					res.WouldTrigger = CompareThreshold(float64(matched), tr.ThresholdOp, float64(*tr.ThresholdValue))
-					res.Summary = fmt.Sprintf("SQL COUNT(*) ObjectSet size %d (threshold %s %d) -> trigger=%v",
-						matched, tr.ThresholdOp, *tr.ThresholdValue, res.WouldTrigger)
-				}
-				if sample, _, sErr := objects.Search(ctx, ont, tr.ObjectType, objstore.SearchQuery{Where: where, Limit: 25}); sErr == nil {
-					for _, obj := range sample {
-						ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
-						params, _ := renderParams(at.Action.Parameters, eventVars(ev))
-						res.Matches = append(res.Matches, DryRunMatch{
-							ObjectType:     tr.ObjectType,
-							PK:             obj.Ref.PK,
-							RenderedParams: params,
-							Note:           "ObjectSet member (THRESHOLD/SQL_AGGREGATE)",
-						})
-					}
-				}
-				return res, nil
-			}
-		}
-		res.EvaluationMode = EvalModeCELScan
-		var set setEvaluation
-		for _, obj := range candidates {
-			if set.add(cc, at, obj.Props) {
-				ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
-				params, _ := renderParams(at.Action.Parameters, eventVars(ev))
-				if len(res.Matches) < 25 {
-					res.Matches = append(res.Matches, DryRunMatch{
-						ObjectType:     tr.ObjectType,
-						PK:             obj.Ref.PK,
-						RenderedParams: params,
-						Note:           "ObjectSet member (" + tr.Mode + ")",
-					})
-				}
-			}
-		}
-		if err := set.check(); err != nil {
-			return nil, err
-		}
-		res.EvaluatedCount, res.MatchedCount = set.evaluated, set.matched
-		if tr.Mode == "THRESHOLD" && tr.ThresholdValue != nil {
-			res.WouldTrigger = set.reached(tr)
-			res.Summary = fmt.Sprintf("ObjectSet size %d (threshold %s %d) -> trigger=%v",
-				res.MatchedCount, tr.ThresholdOp, *tr.ThresholdValue, res.WouldTrigger)
-		} else {
-			res.WouldTrigger = res.MatchedCount > 0
-			res.Summary = fmt.Sprintf("ObjectSet (%s) contains %d / %d matching %s objects",
-				tr.Mode, res.MatchedCount, res.EvaluatedCount, tr.ObjectType)
-		}
-		return res, nil
-
-	case "TIMESERIES":
-		tr := at.Trigger.TimeSeries
-		unread, unreadErr := 0, error(nil)
-		for _, obj := range candidates {
-			res.EvaluatedCount++
-			val, hasVal, ferr := series.metric(ctx, ont, obj, tr)
-			if ferr != nil {
-				unread++
-				unreadErr = ferr
-			}
-			if ferr != nil || !hasVal {
-				continue
-			}
-			if CompareThreshold(val, tr.Op, tr.Threshold) {
-				res.MatchedCount++
-				ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
-				vars := eventVars(ev)
-				vars["metricValue"] = val
-				params, _ := renderParams(at.Action.Parameters, vars)
-				vCopy := math.Round(val*100) / 100
-				if len(res.Matches) < 25 {
-					res.Matches = append(res.Matches, DryRunMatch{
-						ObjectType:     tr.ObjectType,
-						PK:             obj.Ref.PK,
-						MetricValue:    &vCopy,
-						RenderedParams: params,
-						Note:           fmt.Sprintf("%s(%s)=%.2f %s %.2f", tr.Agg, tr.Property, vCopy, tr.Op, tr.Threshold),
-					})
-				}
-			}
-		}
-		res.WouldTrigger = res.MatchedCount > 0
-		res.Summary = fmt.Sprintf("Evaluated %d %s series; %d breached %s(%s) %s %.2f",
-			res.EvaluatedCount, tr.ObjectType, res.MatchedCount, tr.Agg, tr.Property, tr.Op, tr.Threshold)
-		if unread > 0 {
-			res.Summary += fmt.Sprintf("; %d could not be read: %v", unread, unreadErr)
-		}
-		return res, nil
-	}
-	return res, errors.New("unsupported trigger kind")
+		return nil
+	})
 }
 
 func newAutoID(prefix string) string {

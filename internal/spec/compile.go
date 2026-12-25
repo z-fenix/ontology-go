@@ -61,6 +61,7 @@ type rawProperty struct {
 	DerivedFrom       string               `yaml:"derivedFrom"`
 	Derived           *DerivedSpec         `yaml:"derived"`
 	RenderHints       *PropertyRenderHints `yaml:"renderHints"`
+	MediaConstraint   *MediaConstraint     `yaml:"mediaConstraint"`
 	TimeSeries        *TimeSeriesConfig    `yaml:"timeseries"`
 }
 
@@ -68,6 +69,8 @@ type rawDatasource struct {
 	ID                string            `yaml:"id"`
 	Connector         string            `yaml:"connector"`
 	Table             string            `yaml:"table"`
+	Dataset           string            `yaml:"dataset"`
+	DatasetBranch     string            `yaml:"datasetBranch"`
 	PrimaryKeyColumn  string            `yaml:"primaryKeyColumn"`
 	Lifecycle         string            `yaml:"lifecycle"`
 	Priority          int               `yaml:"priority"`
@@ -747,7 +750,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -767,6 +770,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			CodeRule:          rp.CodeRule,
 			ValueType:         rp.ValueType,
 			Constraints:       rp.Constraints,
+			MediaConstraint:   rp.MediaConstraint,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
 			Markings:          c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
 			VisibleToRelation: rp.VisibleToRelation,
@@ -816,6 +820,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 				c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 			}
 			c.validateRenderHints(f, e.val, pp+".renderHints", prop.Type, prop.RenderHints)
+			c.validateMediaConstraint(f, e.val, pp+".mediaConstraint", prop.Type, prop.MediaConstraint)
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
 			}
@@ -950,7 +955,7 @@ func (c *compiler) compileDatasources(f string, n *yaml.Node, p string, ot *Obje
 }
 
 func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *ObjectType, rd *rawDatasource, multi bool) *Datasource {
-	c.checkKeys(f, dn, dp, "id", "connector", "table", "primaryKeyColumn", "lifecycle", "priority", "mode", "syncMode", "replicationSlot", "publication", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
+	c.checkKeys(f, dn, dp, "id", "connector", "table", "dataset", "datasetBranch", "primaryKeyColumn", "lifecycle", "priority", "mode", "syncMode", "replicationSlot", "publication", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
 	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
 	if mode == "" {
 		mode = DatasourceModeMaterialized
@@ -999,10 +1004,14 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 			c.errf("OT030", fieldPos(f, dn, "transformSql"), dp+".transformSql", "%v", err)
 		}
 	}
+	dataset := strings.TrimSpace(rd.Dataset)
+	datasetBranch := strings.TrimSpace(rd.DatasetBranch)
 	ds := &Datasource{
 		ID:                strings.TrimSpace(rd.ID),
-		Connector:         rd.Connector,
-		Table:             rd.Table,
+		Connector:         strings.TrimSpace(rd.Connector),
+		Table:             strings.TrimSpace(rd.Table),
+		Dataset:           dataset,
+		DatasetBranch:     datasetBranch,
 		PrimaryKeyColumn:  strings.TrimSpace(rd.PrimaryKeyColumn),
 		Lifecycle:         lifecycle,
 		Priority:          rd.Priority,
@@ -1024,22 +1033,58 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	if ds.ConflictStrategy != ApplyUserEdits && ds.ConflictStrategy != MostRecentValue {
 		c.errf("G005", fieldPos(f, dn, "conflictStrategy"), dp+".conflictStrategy", "conflictStrategy must be APPLY_USER_EDITS or MOST_RECENT_VALUE; got %q", ds.ConflictStrategy)
 	}
-	conn, connOK := c.out.Connectors[ds.Connector]
-	if !connOK {
-		c.errf("OT005", fieldPos(f, dn, "connector"), dp+".connector", "connector %q is not declared in ontology.connectors%s", ds.Connector, didYouMean(ds.Connector, keys(c.out.Connectors)))
-	} else {
-		if ds.Mode == DatasourceModeVirtual {
-			switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
-			case "postgres", "mysql", "rest":
-			default:
-				c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode VIRTUAL only supports postgres, mysql, or rest connectors; got %q", conn.Kind)
+	if ds.Dataset != "" || ds.DatasetBranch != "" {
+		if ds.Mode != DatasourceModeVirtual {
+			c.errf("OT042", fieldPos(f, dn, "dataset"), dp+".dataset", "datasource.dataset and datasetBranch are only supported when datasource.mode is VIRTUAL")
+		}
+		if ds.Dataset == "" && ds.DatasetBranch != "" {
+			c.errf("OT042", fieldPos(f, dn, "datasetBranch"), dp+".datasetBranch", "datasource.datasetBranch requires datasource.dataset")
+		}
+		if ds.Dataset != "" {
+			if !reDatasetIdent.MatchString(ds.Dataset) {
+				c.errf("OT042", fieldPos(f, dn, "dataset"), dp+".dataset", "datasource.dataset %q must be a valid dataset identifier", ds.Dataset)
+			}
+			if ds.Connector != "" {
+				c.errf("OT042", fieldPos(f, dn, "connector"), dp+".connector", "hosted iceberg virtual datasource with dataset %q cannot also declare connector %q", ds.Dataset, ds.Connector)
+			}
+			if ds.Endpoint != "" || ds.ItemsPath != "" {
+				c.errf("OT042", fieldPos(f, dn, "endpoint"), dp+".endpoint", "hosted iceberg virtual datasource cannot declare endpoint or itemsPath")
+			}
+			if ds.TransformSQL != "" {
+				c.errf("OT042", fieldPos(f, dn, "transformSql"), dp+".transformSql", "hosted iceberg virtual datasource cannot declare transformSql")
+			}
+			if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+				c.errf("OT042", fieldPos(f, dn, "syncMode"), dp+".syncMode", "hosted iceberg virtual datasource cannot use logical_replication")
 			}
 		}
-		if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+	} else {
+		conn, connOK := c.out.Connectors[ds.Connector]
+		if !connOK {
+			c.errf("OT005", fieldPos(f, dn, "connector"), dp+".connector", "connector %q is not declared in ontology.connectors%s", ds.Connector, didYouMean(ds.Connector, keys(c.out.Connectors)))
+		} else {
 			kind := strings.ToLower(strings.TrimSpace(conn.Kind))
-			if kind != "" && kind != "postgres" {
-				c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication only supports postgres connectors; got %q", conn.Kind)
+			if ds.Mode == DatasourceModeVirtual {
+				switch kind {
+				case "postgres", "mysql", "rest":
+				case "clickhouse", "mssql":
+					if ds.Table == "" {
+						c.errf("OT042", fieldPos(f, dn, "table"), dp+".table", "virtual %s datasource requires a non-empty table", kind)
+					}
+					if ds.Endpoint != "" || ds.ItemsPath != "" {
+						c.errf("OT042", fieldPos(f, dn, "endpoint"), dp+".endpoint", "virtual %s datasource does not support endpoint or itemsPath", kind)
+					}
+				default:
+					c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode VIRTUAL only supports postgres, mysql, mssql, clickhouse, or rest connectors (or hosted iceberg dataset); got %q", conn.Kind)
+				}
 			}
+			if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+				if kind != "" && kind != "postgres" {
+					c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication only supports postgres connectors; got %q", conn.Kind)
+				}
+			}
+		}
+		if ds.Table == "" && ds.Endpoint == "" {
+			c.errf("G005", posOf(f, dn), dp+".table", "datasource.table is required")
 		}
 	}
 	if ds.SyncMode == DatasourceSyncModeLogicalReplication {
@@ -1049,9 +1094,6 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 		if ds.TransformSQL != "" {
 			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication cannot be combined with transformSql")
 		}
-	}
-	if ds.Table == "" && ds.Endpoint == "" {
-		c.errf("G005", posOf(f, dn), dp+".table", "datasource.table is required")
 	}
 	if ds.ConflictStrategy == MostRecentValue && ds.TimestampColumn == "" {
 		c.errf("OT006", fieldPos(f, dn, "conflictStrategy"), dp+".timestampColumn", "timestampColumn is required when conflictStrategy is MOST_RECENT_VALUE")
@@ -1066,6 +1108,55 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 		}
 	}
 	return ds
+}
+
+var (
+	reMediaSetIdent = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	reMimePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+-]*/(\*|[a-zA-Z0-9][a-zA-Z0-9.+-]*)$`)
+	reDatasetIdent  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+)
+
+func (c *compiler) validateMediaConstraint(f string, propNode *yaml.Node, path string, tr TypeRef, mc *MediaConstraint) {
+	if mc == nil {
+		return
+	}
+	isMediaRef := tr.Base == TMediaReference || (tr.Base == TArray && tr.Elem != nil && tr.Elem.Base == TMediaReference)
+	pos := fieldPos(f, propNode, "mediaConstraint")
+	if !isMediaRef {
+		c.errf("OT041", pos, path, "mediaConstraint can only be declared on mediaReference (or array<mediaReference>) properties; got %s", tr)
+		return
+	}
+	if mn := fieldNode(propNode, "mediaConstraint"); mn != nil {
+		c.checkKeys(f, mn, path, "allowedMediaSets", "acceptMimeTypes")
+	}
+	seenSet := map[string]bool{}
+	for i, ms := range mc.AllowedMediaSets {
+		s := strings.TrimSpace(ms)
+		if s == "" || !reMediaSetIdent.MatchString(s) {
+			c.errf("OT041", pos, fmt.Sprintf("%s.allowedMediaSets[%d]", path, i), "allowedMediaSets entry %q must be a valid Media Set identifier", ms)
+			continue
+		}
+		if seenSet[s] {
+			c.errf("OT041", pos, fmt.Sprintf("%s.allowedMediaSets[%d]", path, i), "duplicate allowedMediaSets entry %q", s)
+			continue
+		}
+		seenSet[s] = true
+		mc.AllowedMediaSets[i] = s
+	}
+	seenMime := map[string]bool{}
+	for i, mt := range mc.AcceptMimeTypes {
+		s := strings.ToLower(strings.TrimSpace(mt))
+		if s == "" || !reMimePattern.MatchString(s) {
+			c.errf("OT041", pos, fmt.Sprintf("%s.acceptMimeTypes[%d]", path, i), "acceptMimeTypes entry %q must be a valid MIME type or wildcard (e.g. application/pdf, image/*)", mt)
+			continue
+		}
+		if seenMime[s] {
+			c.errf("OT041", pos, fmt.Sprintf("%s.acceptMimeTypes[%d]", path, i), "duplicate acceptMimeTypes entry %q", s)
+			continue
+		}
+		seenMime[s] = true
+		mc.AcceptMimeTypes[i] = s
+	}
 }
 
 func (c *compiler) checkTimeSeriesProperties() {
@@ -1180,8 +1271,10 @@ func (c *compiler) checkPrimaryKeyAndTitle(f string, n *yaml.Node, p string, ot 
 	tPos := fieldPos(f, n, "titleProperty")
 	if ot.TitleProperty == "" {
 		c.errf("OT002", tPos, p+".titleProperty", "titleProperty is required")
-	} else if _, ok := ot.Properties[ot.TitleProperty]; !ok {
+	} else if tp, ok := ot.Properties[ot.TitleProperty]; !ok {
 		c.errf("OT002", tPos, p+".titleProperty", "titleProperty %q is not a declared property%s", ot.TitleProperty, didYouMean(ot.TitleProperty, ot.PropertyOrder))
+	} else if tp.Type.Base == TMediaReference {
+		c.errf("OT041", tPos, p+".titleProperty", "titleProperty %q cannot be of type mediaReference", ot.TitleProperty)
 	}
 }
 

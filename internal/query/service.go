@@ -89,6 +89,7 @@ func callerCtx(ctx context.Context, c Caller) context.Context {
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 	}
 	actor := c.ActorContext()
+	ctx = withVirtualActor(ctx, actor)
 	ctx = objstore.WithRestrictedViewCompiler(ctx, func(
 		ot *spec.ObjectType,
 		colFn func(string) (string, *spec.Property, error),
@@ -648,6 +649,8 @@ func queryErr(err error) error {
 		return ae
 	case errors.Is(err, objstore.ErrAsOfScanLimitExceeded):
 		return apperr.New(http.StatusUnprocessableEntity, "ASOF_SCAN_LIMIT_EXCEEDED", "%v", err)
+	case errors.Is(err, objstore.ErrInvalidInterfaceNarrowing):
+		return apperr.New(http.StatusBadRequest, "INVALID_INTERFACE_NARROWING", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidLinkedField):
 		return apperr.BadRequest("INVALID_LINKED_FIELD", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):

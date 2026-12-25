@@ -14,7 +14,8 @@ import (
 
 // NewConnectorResolver builds a least-privilege per-job ConnectorResolver using internal/connector.Addresses.
 // Vault master keys never leave the control plane; only credentials for connectors explicitly referenced by a
-// pipeline are resolved and passed for temporary in-memory DuckDB session registration.
+// pipeline are resolved and passed for temporary in-memory DuckDB session registration. pipeline-runner makes the
+// connections, so it is also the one that has the egress policy checked, for every address that is not the operator's.
 func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 	return func(ctx context.Context, ont *spec.CompiledOntology, name string) (RunnerConnectorSecret, error) {
 		if ont == nil {
@@ -31,11 +32,11 @@ func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 		sec := RunnerConnectorSecret{Name: name, Kind: kind}
 		switch kind {
 		case "postgres", "mysql":
-			dsn, _, err := addr.DSN(ctx, name, conn)
+			dsn, dial, err := addr.DSN(ctx, name, conn)
 			if err != nil {
 				return sec, err
 			}
-			sec.DSN = dsn
+			sec.DSN, sec.DeploymentAddress = dsn, dial == nil
 		case "s3_parquet":
 			sec.S3Bucket = strings.TrimSpace(conn.Bucket)
 			sec.S3Prefix = strings.TrimSpace(conn.Prefix)
@@ -45,13 +46,17 @@ func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 			}
 			sec.S3Endpoint = strings.TrimSpace(conn.BaseURL)
 			sec.S3PathStyle = strings.EqualFold(envOr("ONTO_S3_PATH_STYLE", "true"), "true")
-			// Default organization may inherit deployment S3 credentials if no dedicated authSecretRef is set.
+			// The default organization may inherit the bucket of the deployment, and its S3 credentials if no dedicated
+			// authSecretRef is set.
 			if tenant.OrgFrom(ctx) == tenant.DefaultOrgID {
+				if sec.S3Bucket == "" {
+					sec.S3Bucket = strings.TrimSpace(os.Getenv("ONTO_S3_BUCKET"))
+				}
 				envPrefix := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 				if v := strings.TrimSpace(os.Getenv(envPrefix + "_ENDPOINT")); v != "" {
-					sec.S3Endpoint = v
-				} else if sec.S3Endpoint == "" {
-					sec.S3Endpoint = strings.TrimSpace(os.Getenv("ONTO_S3_ENDPOINT"))
+					sec.S3Endpoint, sec.DeploymentAddress = v, true
+				} else if v := strings.TrimSpace(os.Getenv("ONTO_S3_ENDPOINT")); v != "" && sec.S3Endpoint == "" {
+					sec.S3Endpoint, sec.DeploymentAddress = v, true
 				}
 				if v := strings.TrimSpace(os.Getenv(envPrefix + "_ACCESS_KEY")); v != "" {
 					sec.S3AccessKey = v
@@ -64,16 +69,11 @@ func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 					sec.S3SecretKey = strings.TrimSpace(os.Getenv("ONTO_S3_SECRET_KEY"))
 				}
 			}
-			if conn.AuthSecretRef != "" && addr.Secrets != nil {
-				raw, err := addr.Secrets.Secret(ctx, conn.AuthSecretRef)
-				if err != nil {
-					return sec, fmt.Errorf("resolve S3 connector authSecretRef %q: %w", conn.AuthSecretRef, err)
-				}
-				applyS3AuthSecret(&sec, raw)
+			raw, err := addr.Credentials(ctx, conn)
+			if err != nil {
+				return sec, err
 			}
-			if sec.S3Bucket == "" {
-				sec.S3Bucket = strings.TrimSpace(os.Getenv("ONTO_S3_BUCKET"))
-			}
+			applyS3AuthSecret(&sec, raw)
 		case "rest":
 			base, err := addr.BaseURL(ctx, name, conn)
 			if err != nil {
@@ -83,7 +83,7 @@ func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 			if err != nil {
 				return sec, err
 			}
-			sec.BaseURL = joined.String()
+			sec.BaseURL, sec.DeploymentAddress = joined.String(), base.Deployment
 			authHdr, err := addr.Authorization(ctx, conn)
 			if err != nil {
 				return sec, err
@@ -122,7 +122,7 @@ func applyS3AuthSecret(sec *RunnerConnectorSecret, raw string) {
 			sec.S3SecretKey = parsed.SecretKey
 		}
 		if parsed.Endpoint != "" {
-			sec.S3Endpoint = parsed.Endpoint
+			sec.S3Endpoint, sec.DeploymentAddress = parsed.Endpoint, false
 		}
 		if parsed.Region != "" {
 			sec.S3Region = parsed.Region

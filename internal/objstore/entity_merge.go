@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ type MergeSourceSnapshot struct {
 	Version  int64          `json:"version"`
 	Props    map[string]any `json:"props"`
 	Markings []string       `json:"markings,omitempty"`
+	Erased   bool           `json:"erased,omitempty"` // the object was physically erased since, and its state with it
 }
 
 // MigratedLinkRecord records one foreign-key, via-object, or many-to-many link moved from sourcePk to targetPk.
@@ -71,7 +73,8 @@ type MergeLedgerRecord struct {
 	ObjectType           string                `json:"objectType"`
 	TargetPK             string                `json:"targetPk"`
 	SourcePKs            []string              `json:"sourcePks"`
-	Status               string                `json:"status"` // ACTIVE | UNMERGED
+	ErasedPKs            []string              `json:"erasedPks,omitempty"` // physically erased since; such a merge cannot be undone
+	Status               string                `json:"status"`              // ACTIVE | UNMERGED
 	FieldResolutions     map[string]any        `json:"fieldResolutions,omitempty"`
 	TargetBeforeProps    map[string]any        `json:"targetBeforeProps,omitempty"`
 	TargetBeforeMarkings []string              `json:"targetBeforeMarkings,omitempty"`
@@ -92,6 +95,9 @@ type EntityMergeTxInput struct {
 	TargetPK         string
 	SourcePKs        []string
 	FieldResolutions map[string]any
+	// ExpectedVersions are the versions of the objects, by primary key, that the caller has checked. The merge fails
+	// with ErrStale if one of them has changed since; an object that is missing here may have any version.
+	ExpectedVersions map[string]int64
 	Actor            string
 	Reason           string
 }
@@ -102,6 +108,16 @@ type EntityUnmergeTxInput struct {
 	Actor   string
 	Reason  string
 	Force   bool
+	// Authorize is asked before anything is changed, and before an error tells about the state of the merge.
+	Authorize func(EntityUnmergePlan) error
+}
+
+// EntityUnmergePlan is what an unmerge is about to do.
+type EntityUnmergePlan struct {
+	Merge       *MergeLedgerRecord
+	Target      *Object        // as it is now; as it was before the merge if it no longer exists
+	TargetAfter map[string]any // its properties after the unmerge
+	Sources     []*Object      // the merged-away objects as they were, and as they will be again
 }
 
 // LoadActiveMergedSourcePKs returns a map of sourcePK -> targetPK for any PKs currently merged away in this tenant.
@@ -219,6 +235,14 @@ func scanMergeLedgerRow(sc snapshotScanner) (MergeLedgerRecord, error) {
 	}
 	if len(rawLinks) > 0 {
 		_ = json.Unmarshal(rawLinks, &rec.MigratedLinks)
+	}
+	for _, snap := range rec.SourceSnapshots {
+		if snap.Erased {
+			rec.ErasedPKs = append(rec.ErasedPKs, snap.PK)
+		}
+	}
+	if rec.TargetBeforeProps["_erased"] == true {
+		rec.ErasedPKs, rec.TargetBeforeProps = append(rec.ErasedPKs, rec.TargetPK), nil
 	}
 	if rec.SourcePKs == nil {
 		rec.SourcePKs = []string{}
@@ -341,6 +365,11 @@ func ExecuteEntityMergeTx(
 		unionMarks = append(unionMarks, so.Markings...)
 	}
 	mergedMarkings := dedupeSortedStrings(unionMarks)
+	for _, pk := range allPKs {
+		if want, ok := in.ExpectedVersions[pk]; ok && locked[pk].Version != want {
+			return nil, fmt.Errorf("%w: %s/%s has version %d, expected %d", ErrStale, in.ObjectType, pk, locked[pk].Version, want)
+		}
+	}
 
 	// Validate field resolutions (never allow PK changes).
 	changes := make(map[string]any, len(in.FieldResolutions))
@@ -860,32 +889,77 @@ FOR UPDATE`, orgID, ont.APIName, in.MergeID)
 	if err != nil {
 		return nil, err
 	}
-	if rec.Status != "ACTIVE" {
-		return nil, fmt.Errorf("%w: merge %s is already %s", ErrAlreadyUnmerged, rec.ID, rec.Status)
-	}
-
-	allPKs := append([]string{rec.TargetPK}, rec.SourcePKs...)
-	erased, err := loadErasedPKs(ctx, tx, ont.APIName, rec.ObjectType, allPKs)
-	if err != nil {
-		return nil, err
-	}
-	for _, pk := range allPKs {
-		if erased[pk] {
-			return nil, fmt.Errorf("%w: cannot unmerge because %s/%s was physically erased", ErrObjectPhysicallyErased, rec.ObjectType, pk)
-		}
-	}
-
 	m, err := meta(ont, rec.ObjectType)
+	if errors.Is(err, ErrUnknownType) {
+		return nil, fmt.Errorf("%w: merge %s", ErrNotFound, in.MergeID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	tRow := tx.QueryRow(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "_pk" = $2 FOR UPDATE`, m.selectList(), m.ident), orgID, rec.TargetPK)
 	curTarget, err := m.scan(tRow.Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: target %s/%s", ErrNotFound, rec.ObjectType, rec.TargetPK)
+		curTarget = nil
+	} else if err != nil {
+		return nil, err
 	}
+
+	// The target gets back its properties; with Force only those that the merge changed, to keep later changes.
+	restoreChanges := make(map[string]any)
+	restoredBefore := normalizeSnapshotProps(m.ot, rec.TargetBeforeProps, rec.TargetPK)
+	if !in.Force {
+		for k, v := range restoredBefore {
+			if k == m.ot.PrimaryKey {
+				continue
+			}
+			if _, ok := m.byProp[k]; ok {
+				restoreChanges[k] = v
+			}
+		}
+	} else {
+		for k := range rec.FieldResolutions {
+			if k == m.ot.PrimaryKey {
+				continue
+			}
+			if _, ok := m.byProp[k]; ok {
+				restoreChanges[k] = restoredBefore[k]
+			}
+		}
+	}
+
+	if in.Authorize != nil {
+		plan := EntityUnmergePlan{Merge: &rec, Target: curTarget}
+		if plan.Target == nil {
+			plan.Target = &Object{Ref: ObjectRef{Type: rec.ObjectType, PK: rec.TargetPK}, Props: restoredBefore, Markings: rec.TargetBeforeMarkings}
+		}
+		plan.TargetAfter = cloneMap(plan.Target.Props)
+		for k, v := range restoreChanges {
+			plan.TargetAfter[k] = v
+		}
+		for _, snap := range rec.SourceSnapshots {
+			plan.Sources = append(plan.Sources, &Object{Ref: ObjectRef{Type: rec.ObjectType, PK: snap.PK},
+				Props: normalizeSnapshotProps(m.ot, snap.Props, snap.PK), Markings: snap.Markings})
+		}
+		if err := in.Authorize(plan); err != nil {
+			return nil, err
+		}
+	}
+
+	if rec.Status != "ACTIVE" {
+		return nil, fmt.Errorf("%w: merge %s is already %s", ErrAlreadyUnmerged, rec.ID, rec.Status)
+	}
+	allPKs := append([]string{rec.TargetPK}, rec.SourcePKs...)
+	erased, err := loadErasedPKs(ctx, tx, ont.APIName, rec.ObjectType, allPKs)
 	if err != nil {
 		return nil, err
+	}
+	for _, pk := range allPKs {
+		if erased[pk] || slices.Contains(rec.ErasedPKs, pk) { // there may be no tombstone, or not any more
+			return nil, fmt.Errorf("%w: cannot unmerge because %s/%s was physically erased", ErrObjectPhysicallyErased, rec.ObjectType, pk)
+		}
+	}
+	if curTarget == nil {
+		return nil, fmt.Errorf("%w: target %s/%s", ErrNotFound, rec.ObjectType, rec.TargetPK)
 	}
 	if curTarget.Version != rec.TargetAfterVersion && !in.Force {
 		return nil, &UnmergeConflictError{
@@ -934,28 +1008,7 @@ FOR UPDATE`, orgID, ont.APIName, in.MergeID)
 		}
 	}
 
-	// 2. Restore target object pre-merge properties & markings (preserving non-merged concurrent changes when Force=true).
-	restoreChanges := make(map[string]any)
-	restoredBefore := normalizeSnapshotProps(m.ot, rec.TargetBeforeProps, rec.TargetPK)
-	if !in.Force {
-		for k, v := range restoredBefore {
-			if k == m.ot.PrimaryKey {
-				continue
-			}
-			if _, ok := m.byProp[k]; ok {
-				restoreChanges[k] = v
-			}
-		}
-	} else {
-		for k := range rec.FieldResolutions {
-			if k == m.ot.PrimaryKey {
-				continue
-			}
-			if _, ok := m.byProp[k]; ok {
-				restoreChanges[k] = restoredBefore[k]
-			}
-		}
-	}
+	// 2. Restore target object pre-merge properties & markings.
 	afterTargetProps := cloneMap(curTarget.Props)
 	for k, v := range restoreChanges {
 		afterTargetProps[k] = v

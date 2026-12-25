@@ -137,22 +137,23 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FT005 | 警告 | 暴露给 Agent 的函数缺少说明：functionType 的 ai.exposeToAgents=true 时应填写 description。 |
 | FT006 | 错误 | AIP Logic (llm) 函数配置非法：kind=llm 的 functionType 必须提供 llm.prompt.template，且不能与 function/expression 同时存在。 |
 | FT007 | 错误 | AIP Logic 严禁声明写操作工具：AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。 |
-| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql 或 rest 连接器。 |
+| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql、mssql、clickhouse、rest 连接器或托管 iceberg 数据集。 |
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |
 | VW002 | 错误 | ObjectView 引用了未知本体资产：objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。 |
-| VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。 |
+| VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明，动作的对象参数必须接受所绑定对象的类型。 |
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
 | VW011 | 错误 | Workshop 实时订阅、批量动作或行内直改绑定非法：live/debounceMs 仅适用于 objectSet 变量；bulkActions 与 inlineEdit 必须绑定已声明的 ActionType 及合法对象/值参数，且行内直改禁止绑定主键或派生属性。 |
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
 | VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
-| VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
+| VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet，图层可用 events.onRowClick 设置自己的点击事件；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
+| VW015 | 错误 | 多态接口视图或工作台绑定配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
@@ -164,12 +165,15 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
 | OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
+| OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
+| OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |
 | AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
+| AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知资产：agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
@@ -364,10 +368,15 @@ make run-oms && make run-action   # action-service --role=all：HTTP + Temporal 
 Webhook 执行器（`internal/webhook`）：
 - 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`（只对默认组织放行）、模型服务地址，以及控制台“出站域名白名单”里的主机。
 - 虚拟表和 PostgreSQL 时序的数据库连接遵守同一规则：`ONTO_SOURCE_<连接器>_DSN`（query-service 也要配置）由运维指定，直接放行；本体 `dsnRef` 指向的主机必须在出站白名单里，且不能是平台数据库。没有可用地址时返回 503 `VIRTUAL_CONNECTOR_UNAVAILABLE`，不会改读平台数据库。
+- 流水线读取外部数据源（`postgres`、`mysql`、`rest`、`s3_parquet` 连接器）遵守同一规则。连接由 `pipeline-runner` 建立，它在每次连接前（包括重定向）用 `ONTO_PIPELINE_RUNNER_TOKEN` 询问 OMS，先问主机名，再问解析到的 IP；被拒绝时返回 403 `EGRESS_DENIED`，OMS 没有答复时不连接。
+  - 默认组织由运维配置的 `ONTO_SOURCE_<连接器>_DSN`、`_URL`、`_ENDPOINT` 和 `ONTO_S3_ENDPOINT` 直接放行；`_URL` 重定向到的其他主机仍要检查。
+  - 需要检查的数据库地址只支持常用参数，不支持 `hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity`；不支持时返回 400 `CONNECTOR_ADDRESS_INVALID`。
+- 流水线的“PostgreSQL 只读表”（`PG_TABLE`）来源读取平台自己的数据库，只接受三个 schema：`obj` 里的表只返回本组织的行；`staging` 和 `public` 里的表不区分组织，只有默认组织能用，其他组织返回 403 `PIPELINE_TABLE_NOT_PERMITTED`，请改用自己的连接器。
 - **多组织（实验性）**：`ONTO_SOURCE_<连接器>_DSN` 和 `_URL` 只给默认组织用。其他组织的虚拟表、时序（含时序触发器和自动化试运行）与回写，和索引器一样只用自己的地址：
   - 连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥，并把主机加进自己的出站白名单。REST 和 HTTP 时序连接器的密钥值为 `http(s)://<主机>[/<路径>]`。
   - REST 和 HTTP 时序连接器没有写 `dsnRef` 时使用本体里的 `baseUrl`，主机同样要在该组织的白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。共享本体可以两者都写：默认组织用 `baseUrl`，其他组织用自己的密钥。
-  - 这两类连接器的 `authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
+  - 这两类连接器和流水线里的 `s3_parquet` 连接器，`authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
+  - 流水线里的 `s3_parquet` 连接器要写明 `bucket`；部署的 `ONTO_S3_BUCKET` 只给默认组织用。
   - 缺少配置时，查询返回 503 并说明缺什么；回写目标暂停，原因显示在控制台。
 - 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
 - 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）、hmac_sha256。`secretRef` 支持 `env://NAME` 和 `vault://<名称>`，见“Vault 密钥”。
@@ -827,7 +836,8 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ### Vault 密钥
 `secretRef` 写成 `vault://<路径>[#<字段>]` 时，先查平台内置的密钥（用 `ontoctl secret` 或控制台写入），没有时再从外部 Vault KV v2 读取：
-- `vault://mro/client#token` 取字段 `token`。
+- `vault://mro/client#token` 取字段 `token`。没有这个字段，或它的值是 JSON `null` 时报错。
+- 填写了密钥引用、但内容为空或只有空白时，动作 Webhook、连接器、通知渠道、推送接入和审计外送都会报错，不会改成不签名或不鉴权。
 - `vault://mro/client` 在只有一个 `value` 字段时取该值，否则返回整个密钥的 JSON（OAuth2 客户端凭证认证正好需要这种格式）。
 
 | 环境变量 | 说明 |
@@ -941,7 +951,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
   - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
   - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
-  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务拒绝启动并打印该语句。
+  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务（包括 `pipeline-runner`）拒绝启动并打印该语句。
   - 每个组件只得到 `components.<name>.secretKeys` 列出的密钥。连接器地址（`ONTO_SOURCE_<CONNECTOR>_DSN`）和 `env://` 引用的变量要加到对应组件的 `extraSecretKeys`；Secret 里没有的键会被忽略。
   - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。
@@ -1161,6 +1171,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **风暴抑制与边沿触发**：`trigger.event` 支持 `sources: [ACTION, DATASOURCE]` 过滤来源，以及 `includeInitialSync`（默认 `false`，跳过新对象类型首次全量同步）。`condition` CEL 环境提供 `object`、`previous`、`changedFields`、`source` 与 `changed("field")` 宏（如 `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`）。
 - **多副本与防死循环**：事件轮询基于 `automate.partition_cursor` 分区租约，支持多副本水平扩展且严格保持单对象事件顺序；通过 `X-Onto-Causal-Depth` 追踪自动化级联深度，达到 `ONTO_AUTOMATE_MAX_DEPTH` 自动熔断。
 - **阈值与时序触发器**：条件从不成立变为成立时触发一次，持续成立期间不重复触发；重启或多副本不会重复或丢失。首次评估只记录现状，不触发。阈值规则的参数引用 `{{pk}}` 或 `{{object.*}}` 时，对集合内每个对象各执行一次，否则只执行一次。时序规则可用 `{{metricValue}}`；`cooldownMinutes` 内再次成立时，等冷却结束后仍成立才触发。时序规则只能读取 HTTP 连接器，主机要在出站白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。每次评估会读取该类型的全部对象，对象很多时应调大间隔。
+- **按接口触发**：`trigger.event` 与 `trigger.objectSet` 可以用 `interfaceType` 代替 `objectType`，由实现该接口的全部对象类型共同触发。虚拟表（`mode: VIRTUAL`）的数据留在源系统，不参与触发，其他对象类型照常评估；规则列表的 `participatingObjectTypes` 和 `excludedObjectTypes` 写明参与和不参与的对象类型及原因。
+- **模拟触发**：`POST /api/v1/ontologies/{ont}/automations/{name}/dry-run` 不执行动作，返回每个对象类型检查和符合的数量，不按调用者的权限过滤；明细最多 25 条，只列调用者能查看的对象，每个有这类对象的类型至少一条，动作参数里受限字段的值置为 null，并列在 `redactedParams`。OMS 带着调用者的身份向 query-service 核对权限，地址是 `ONTO_QUERY_URL`（默认 `http://query-service:8082`）；核对不了时返回 `503 OBJECT_ACCESS_UNAVAILABLE`，不返回结果。
 - **故障与重试**：授权服务、本体服务或数据库不可用时，事件留在原位，恢复后继续，同一事件对同一规则只执行一次。动作本身失败则记为 `FAILED` 并进入死信队列。
 - **审批**：动作需要审批时，自动化提交审批申请，执行记为 `PENDING_APPROVAL`，通过后以该自动化的身份执行。同一事件重复投递只产生一份申请。
 - **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。

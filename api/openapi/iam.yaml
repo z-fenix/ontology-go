@@ -1662,6 +1662,11 @@ paths:
     post:
       operationId: offboardOrganization
       summary: Offboard a tenant, revoke active sessions/PATs, and emit signed receipt
+      description: >-
+        Erases the data of the organization by category and keeps its audit ledgers, receipts, governance and security
+        records, and model usage. If a category cannot be erased, the organization keeps its status, no receipt is
+        written, and the answer is 500 ORG_OFFBOARD_INCOMPLETE with the erased and the failed categories. Send the
+        request again to erase the rest.
       tags:
         - organizations
       responses:
@@ -1675,6 +1680,18 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "428":
+          description: The confirmation does not match the organization or the justification is missing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Data is left (ORG_OFFBOARD_INCOMPLETE); the organization is not offboarded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OffboardIncompleteError"
       requestBody:
         required: false
         content:
@@ -3424,6 +3441,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SIEMSink"
+        "400":
+          description: >-
+            The sink is not saved. SIEM_SECRET_REF_UNSUPPORTED: authSecretRef is not a vault:// reference.
+            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. SIEM_ENDPOINT_HAS_CREDENTIALS: the
+            endpoint contains a user name or password. INVALID_SIEM_SINK: another field is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -3454,6 +3480,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SIEMSink"
+        "400":
+          description: >-
+            The sink is not saved. SIEM_SECRET_REF_UNSUPPORTED: authSecretRef is not a vault:// reference.
+            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. SIEM_ENDPOINT_HAS_CREDENTIALS: the
+            endpoint contains a user name or password. INVALID_SIEM_SINK: another field is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -3491,6 +3526,7 @@ paths:
     post:
       operationId: testSIEMSink
       summary: Send a signed/TLS connectivity probe to a SIEM sink without advancing audit cursors
+      description: The probe changes neither lastDeliveredAt nor lastError of the sink.
       tags:
         - siem
       responses:
@@ -3805,6 +3841,37 @@ components:
           type: string
         requestId:
           type: string
+    OffboardIncompleteError:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required:
+            - details
+          properties:
+            details:
+              type: object
+              required:
+                - erased
+                - failed
+              properties:
+                erased:
+                  type: object
+                  description: Records removed in this run, by category.
+                  additionalProperties:
+                    type: integer
+                failed:
+                  type: array
+                  description: Categories whose data is left, in full.
+                  items:
+                    type: object
+                    required:
+                      - category
+                      - reason
+                    properties:
+                      category:
+                        type: string
+                      reason:
+                        type: string
     GenericObject:
       type: object
       additionalProperties: true
@@ -3837,6 +3904,7 @@ components:
         - kind
         - endpoint
         - tables
+        - authType
         - hmacAlg
         - enabled
       properties:
@@ -3853,12 +3921,19 @@ components:
             - WEBHOOK
         endpoint:
           type: string
+          description: >-
+            An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS. It holds no user name or password.
         tables:
           type: array
           items:
             type: string
         authSecretRef:
           type: string
+          description: >-
+            A vault:// reference, never the secret itself. A webhook that an upgrade disabled for ENV_SECRET_REF still
+            shows its former env:// reference. SYSLOG_TLS has none.
+        authType:
+          $ref: "#/components/schemas/SIEMAuthType"
         tlsCaPem:
           type: string
         hmacAlg:
@@ -3868,8 +3943,22 @@ components:
             - SM3
         enabled:
           type: boolean
+        disabledReason:
+          type: string
+          description: Why an upgrade disabled the sink. It stays until the sink is enabled again.
+          enum:
+            - ENV_SECRET_REF
+            - PLAINTEXT_SECRET_REMOVED
+            - ENDPOINT_NOT_HTTPS
+            - ENDPOINT_CREDENTIALS_REMOVED
         lastError:
           type: string
+          description: Why the last delivery failed. It never repeats what the receiver answered.
+        lastErrorKind:
+          $ref: "#/components/schemas/SIEMFailureKind"
+        lastErrorStatusCode:
+          type: integer
+          description: The HTTP status of the receiver, if the last delivery failed with one.
         lastDeliveredAt:
           type: string
           format: date-time
@@ -3883,6 +3972,31 @@ components:
         updatedAt:
           type: string
           format: date-time
+    SIEMFailureKind:
+      type: string
+      description: >-
+        Why a delivery failed. EGRESS_DENIED: the egress policy blocks the endpoint, the address it resolves to, or the
+        target of its redirect. CONNECTION_FAILED: the receiver cannot be reached, or its certificate is not trusted.
+        SECRET_UNAVAILABLE: the secret of authSecretRef cannot be read. SECRET_MALFORMED: it is empty, or not
+        user:password, as BASIC needs. AUTH_REJECTED: the receiver answered 401 or 403. RECEIVER_ERROR: it answered
+        with another status that is not 2xx. Absent without a failure, and if the platform itself failed.
+      enum:
+        - EGRESS_DENIED
+        - CONNECTION_FAILED
+        - SECRET_UNAVAILABLE
+        - SECRET_MALFORMED
+        - AUTH_REJECTED
+        - RECEIVER_ERROR
+    SIEMAuthType:
+      type: string
+      description: >-
+        How a webhook presents the secret of authSecretRef: as a bearer token, or with BASIC as the user name and
+        password of basic authentication, for which the secret must be user:password. BASIC needs kind WEBHOOK and an
+        authSecretRef.
+      enum:
+        - BEARER
+        - BASIC
+      default: BEARER
     UpsertSIEMSinkRequest:
       type: object
       required:
@@ -3899,12 +4013,20 @@ components:
             - WEBHOOK
         endpoint:
           type: string
+          description: >-
+            An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS. It holds no user name or password.
         tables:
           type: array
           items:
             type: string
         authSecretRef:
           type: string
+          description: >-
+            Names a secret in the vault of the organization: vault://<name> or vault://<name>#<field>. A webhook sends
+            it as authType says and signs with it. SYSLOG_TLS has no use for it: it is not saved.
+          pattern: ^(vault://[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}(#\S+)?)?$
+        authType:
+          $ref: "#/components/schemas/SIEMAuthType"
         tlsCaPem:
           type: string
         hmacAlg:
@@ -3941,6 +4063,9 @@ components:
           format: int64
         error:
           type: string
+          description: Why the probe failed. It never repeats what the receiver answered.
+        errorKind:
+          $ref: "#/components/schemas/SIEMFailureKind"
         testedAt:
           type: string
           format: date-time

@@ -16,9 +16,19 @@ import (
 
 // launcher runs automations and records what came of it, for every kind of trigger.
 type launcher struct {
-	store   *Store
-	applier Applier
-	agents  *AgentTaskDispatcher
+	store     *Store
+	applier   Applier
+	agents    *AgentTaskDispatcher
+	functions FunctionInvoker
+	notifier  StepNotifier
+	nowFn     func() time.Time
+}
+
+func (l launcher) now() time.Time {
+	if l.nowFn != nil {
+		return l.nowFn().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // occasion is one reason to run an automation.
@@ -36,16 +46,87 @@ type occasion struct {
 // error only when the outcome is open because the platform itself is not available: the caller has to come back
 // with the same occasion, and what was done by then is not repeated.
 func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, o occasion) error {
-	if o.cause != "" {
+	if o.cause != "" && l.store != nil && l.store.Pool != nil {
 		if done, err := l.store.hasRun(ctx, ont.APIName, at.APIName, o.cause); err != nil || done {
 			return err
 		}
 	}
-	started := time.Now()
+	started := l.now()
+	scopeKey := automationScopeKey(at, o.pk)
+	if at.MuteWindowSeconds > 0 && l.store != nil && l.store.Pool != nil {
+		muted, suppressed, merr := CheckAndRecordMuteWindow(ctx, l.store.Pool, ont.APIName, at, scopeKey, o.cause, started)
+		if merr != nil {
+			if unavailable(merr) {
+				return fmt.Errorf("automation %s mute window: %w", at.APIName, merr)
+			}
+			return merr
+		}
+		if muted {
+			return l.skip(ctx, ont, at, o, fmt.Sprintf("suppressed by muteWindowSeconds=%d (scope=%s, suppressed=%d)", at.MuteWindowSeconds, scopeKey, suppressed))
+		}
+	}
+	if at.DigestWindowSeconds > 0 && l.store != nil && l.store.Pool != nil {
+		bucketID, derr := EnqueueDigestItem(ctx, l.store.Pool, ont.APIName, at, scopeKey, DigestBucketItem{
+			Trigger:    o.trigger,
+			ObjectType: o.objectType,
+			PK:         o.pk,
+			Cause:      o.cause,
+			RecordedAt: started,
+		}, started)
+		if derr != nil {
+			if unavailable(derr) {
+				return fmt.Errorf("automation %s digest window: %w", at.APIName, derr)
+			}
+			return derr
+		}
+		out := RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: o.trigger, Cause: o.cause, Status: "COMMITTED"}
+		history := &RunHistoryEntry{
+			Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind, Status: "SUCCEEDED",
+			ObjectType: o.objectType, PK: o.pk, ActionType: "digest",
+			Summary:     fmt.Sprintf("queued in digest bucket %s (window=%ds)", bucketID, at.DigestWindowSeconds),
+			CausalDepth: o.causalDepth, DurationMs: int(time.Since(started).Milliseconds()),
+		}
+		return l.store.recordOutcome(ctx, out, history, nil)
+	}
+
 	out := RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: o.trigger, Cause: o.cause}
 	actionType := at.Action.Type
+	summary := o.trigger
 	var dead *DeadLetterEntry
-	if at.Effect != nil && at.Effect.AgentTask != nil {
+	if len(at.Effects) > 0 {
+		pipeRes := l.executeEffectsPipeline(ctx, ont, at, o, 0, nil)
+		if pipeRes.err != nil && (ctx.Err() != nil || unavailable(pipeRes.err)) {
+			return fmt.Errorf("automation %s: %w", at.APIName, pipeRes.err)
+		}
+		actionType = pipeRes.actionType
+		out.Status = pipeRes.status
+		out.ActionRID = pipeRes.actionRID
+		out.ApprovalID = pipeRes.approvalID
+		out.Error = pipeRes.errMsg
+		if len(pipeRes.warnings) > 0 {
+			summary = fmt.Sprintf("%s; warnings: %d", summary, len(pipeRes.warnings))
+		}
+		if out.Status == "FAILED" {
+			classifyErr := pipeRes.err
+			if classifyErr == nil && out.Error != "" {
+				classifyErr = errors.New(out.Error)
+			}
+			retryable, errCode := classifyActionError(classifyErr)
+			pol := at.RetryPolicy.Effective()
+			dead = &DeadLetterEntry{
+				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind,
+				ObjectType: o.objectType, PK: o.pk, ActionType: actionType, RenderedParams: pipeRes.renderedParams,
+				ErrorMessage: out.Error, Attempts: 1, MaxAttempts: pol.MaxAttempts,
+				Status: "PENDING", LastErrorCode: errCode, Retryable: retryable,
+				FailedStepIndex: pipeRes.failedStepIndex, StepOutputs: pipeRes.stepOutputs, OccasionVars: o.vars,
+			}
+			if retryable && pol.MaxAttempts > 1 {
+				nextAt := l.now().Add(nextRetryDelay(pol, 1))
+				dead.Status = "RETRYING"
+				dead.NextRetryAt = &nextAt
+			}
+		}
+	} else if at.Effect != nil && at.Effect.AgentTask != nil {
 		actionType = "effect.agentTask"
 		res, err := l.agents.Dispatch(ctx, ont.APIName, at, o.triggerKind, o.objectType, o.pk, o.vars)
 		switch {
@@ -63,6 +144,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 		if err != nil {
 			return l.skip(ctx, ont, at, o, err.Error())
 		}
+		bindPolymorphicActionParams(ont, at, o.objectType, o.pk, params)
 		key := ""
 		if o.cause != "" {
 			key = "automate:" + ont.APIName + ":" + o.cause
@@ -92,7 +174,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 				Status: "PENDING", LastErrorCode: errCode, Retryable: retryable,
 			}
 			if retryable && pol.MaxAttempts > 1 {
-				nextAt := time.Now().UTC().Add(nextRetryDelay(pol, 1))
+				nextAt := l.now().Add(nextRetryDelay(pol, 1))
 				dead.Status = "RETRYING"
 				dead.NextRetryAt = &nextAt
 			}
@@ -100,7 +182,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 	}
 	history := &RunHistoryEntry{
 		Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind, Status: "SUCCEEDED",
-		ObjectType: o.objectType, PK: o.pk, ActionType: actionType, ActionRID: out.ActionRID, Summary: o.trigger,
+		ObjectType: o.objectType, PK: o.pk, ActionType: actionType, ActionRID: out.ActionRID, Summary: summary,
 		ErrorMessage: out.Error, CausalDepth: o.causalDepth, DurationMs: int(time.Since(started).Milliseconds()),
 	}
 	switch out.Status {

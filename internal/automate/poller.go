@@ -26,6 +26,8 @@ type Poller struct {
 	Ontologies      OntologySource
 	Applier         Applier
 	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
 	// Interval between polls when the outbox is caught up (default 2s).
 	Interval time.Duration
 	// BatchSize is the most outbox rows read per poll (default 200).
@@ -183,18 +185,17 @@ func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, at := range ont.Automations {
-		if !at.Enabled {
+		if !at.Enabled || (at.Trigger.Event == nil && at.Trigger.ObjectSet == nil) {
 			continue
 		}
-		if at.Trigger.Event != nil && !seen[at.Trigger.Event.ObjectType] {
-			seen[at.Trigger.Event.ObjectType] = true
-			out = append(out, at.Trigger.Event.ObjectType)
-		}
-		if at.Trigger.ObjectSet != nil && !seen[at.Trigger.ObjectSet.ObjectType] {
-			seen[at.Trigger.ObjectSet.ObjectType] = true
-			out = append(out, at.Trigger.ObjectSet.ObjectType)
+		for _, typ := range TriggerObjectTypesOf(ont, at).Participating {
+			if !seen[typ] {
+				seen[typ] = true
+				out = append(out, typ)
+			}
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -224,7 +225,7 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 	if ev.Previous == nil {
 		ev.Previous = map[string]any{}
 	}
-	run := launcher{store: p.Store, applier: p.Applier, agents: p.AgentDispatcher}
+	run := launcher{store: p.Store, applier: p.Applier, agents: p.AgentDispatcher, functions: p.Functions, notifier: p.Notifier}
 	maxDepth := p.maxDepth()
 	for _, name := range slices.Sorted(maps.Keys(ont.Automations)) {
 		at := ont.Automations[name]
@@ -235,12 +236,12 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		var condErr error
 		switch {
 		case at.Trigger.Event != nil:
-			if !matchesEvent(at, ev) {
+			if !matchesEventInOntology(ont, at, ev) {
 				continue
 			}
 			matched, condErr = p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
 		case at.Trigger.ObjectSet != nil:
-			matched, condErr = EvaluateObjectSetTransition(p.cond, at, ev)
+			matched, condErr = EvaluateObjectSetTransitionInOntology(ont, p.cond, at, ev)
 		default:
 			continue
 		}

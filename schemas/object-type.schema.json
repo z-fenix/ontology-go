@@ -578,6 +578,9 @@
     "constraints": {
      "$ref": "common.schema.json#/$defs/constraints"
     },
+    "mediaConstraint": {
+     "$ref": "object-type.schema.json#/$defs/mediaConstraint"
+    },
     "sensitivity": {
      "type": "string",
      "enum": [
@@ -613,6 +616,27 @@
     },
     "timeseries": {
      "$ref": "object-type.schema.json#/$defs/timeseriesConfig"
+    }
+   }
+  },
+  "mediaConstraint": {
+   "type": "object",
+   "additionalProperties": false,
+   "description": "Restricts allowed Media Sets and MIME types for a mediaReference property (OT041).",
+   "properties": {
+    "allowedMediaSets": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "acceptMimeTypes": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 3
+     }
     }
    }
   },
@@ -754,10 +778,6 @@
   "datasource": {
    "type": "object",
    "additionalProperties": false,
-   "required": [
-    "connector",
-    "table"
-   ],
    "properties": {
     "id": {
      "type": "string",
@@ -769,6 +789,16 @@
     },
     "table": {
      "type": "string"
+    },
+    "dataset": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Platform-managed Apache Iceberg dataset name for zero-copy VIRTUAL federation (OT042)."
+    },
+    "datasetBranch": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Optional pinned read-only Iceberg dataset branch (defaults to caller X-Onto-Branch or main, OT042)."
     },
     "primaryKeyColumn": {
      "type": "string",
@@ -792,7 +822,7 @@
       "MATERIALIZED",
       "VIRTUAL"
      ],
-     "description": "MATERIALIZED (default, synced by indexer into obj.*) or VIRTUAL (zero-copy federated query push-down, OT028)."
+     "description": "MATERIALIZED (default, synced by indexer into obj.*) or VIRTUAL (zero-copy federated query push-down across postgres, mysql, mssql, clickhouse, rest, or hosted iceberg dataset, OT028/OT042)."
     },
     "endpoint": {
      "type": "string",

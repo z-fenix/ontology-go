@@ -379,6 +379,17 @@
             return out;
         }
 
+        static List<MediaReference> mediaRefList(Object v) {
+            if (!(v instanceof List<?> items)) {
+                return null;
+            }
+            List<MediaReference> out = new ArrayList<>();
+            for (Object item : items) {
+                out.add(MediaReference.fromJson(item));
+            }
+            return out;
+        }
+
         static ObjectRef refObj(Object v) {
             if (!(v instanceof Map<?, ?>)) {
                 return null;
@@ -420,6 +431,62 @@
                 return null;
             }
             return new GeoPoint(lat.doubleValue(), lon.doubleValue());
+        }
+    }
+
+    /** Governed Media Set document pointer envelope. */
+    public record MediaReference(
+            String mediaSet,
+            String documentId,
+            Integer versionNum,
+            Integer page,
+            String mimeType,
+            String filename,
+            String sha256,
+            String locator,
+            Map<String, Object> bbox,
+            Boolean erased) implements Params {
+        public static MediaReference of(String mediaSet, String documentId) {
+            return new MediaReference(
+                    java.util.Objects.requireNonNull(mediaSet, "mediaSet is required"),
+                    java.util.Objects.requireNonNull(documentId, "documentId is required"),
+                    null, null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (mediaSet != null) m.put("mediaSet", mediaSet);
+            if (documentId != null) m.put("documentId", documentId);
+            if (versionNum != null) m.put("versionNum", versionNum);
+            if (page != null) m.put("page", page);
+            if (mimeType != null) m.put("mimeType", mimeType);
+            if (filename != null) m.put("filename", filename);
+            if (sha256 != null) m.put("sha256", sha256);
+            if (locator != null) m.put("locator", locator);
+            if (bbox != null) m.put("bbox", bbox);
+            if (Boolean.TRUE.equals(erased)) m.put("_erased", Boolean.TRUE);
+            return m;
+        }
+
+        static MediaReference fromJson(Object v) {
+            if (!(v instanceof Map<?, ?>)) {
+                return null;
+            }
+            Map<String, Object> m = Json.obj(v);
+            Long vn = Json.lng(m.get("versionNum"));
+            Long pg = Json.lng(m.get("page"));
+            return new MediaReference(
+                    Json.str(m.get("mediaSet")),
+                    Json.str(m.get("documentId")),
+                    vn == null ? null : Integer.valueOf(vn.intValue()),
+                    pg == null ? null : Integer.valueOf(pg.intValue()),
+                    Json.str(m.get("mimeType")),
+                    Json.str(m.get("filename")),
+                    Json.str(m.get("sha256")),
+                    Json.str(m.get("locator")),
+                    Json.anyObj(m.get("bbox")),
+                    Json.bool(m.get("_erased")));
         }
     }
 
@@ -788,7 +855,7 @@
             Map<String, Object> objectSet, long ontologyVersion, String expiresAt) {
     }
 
-    /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, union, intersect, subtract). */
+    /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract). */
     public static final class ObjectSetExpr {
         private final Map<String, Object> raw;
 
@@ -845,6 +912,32 @@
             sa.put("link", java.util.Objects.requireNonNull(link, "link is required"));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("searchAround", sa);
+            return new ObjectSetExpr(m);
+        }
+
+        public ObjectSetExpr narrowTo(String objectType) {
+            String target = java.util.Objects.requireNonNull(objectType, "objectType is required");
+            if (target.startsWith("@")) {
+                return narrowToInterface(target.substring(1));
+            }
+            Map<String, Object> nt = new LinkedHashMap<>();
+            nt.put("from", raw);
+            nt.put("objectType", target);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("narrowTo", nt);
+            return new ObjectSetExpr(m);
+        }
+
+        public ObjectSetExpr narrowToInterface(String interfaceType) {
+            String target = java.util.Objects.requireNonNull(interfaceType, "interfaceType is required");
+            if (target.startsWith("@")) {
+                target = target.substring(1);
+            }
+            Map<String, Object> nt = new LinkedHashMap<>();
+            nt.put("from", raw);
+            nt.put("interfaceType", target);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("narrowTo", nt);
             return new ObjectSetExpr(m);
         }
 
@@ -1682,6 +1775,11 @@
                     ver == null ? 0L : ver.longValue(), pts);
         }
 
+        /** Reads governed dual-gate metadata & chunks for a mediaReference property on this object. */
+        public Map<String, Object> mediaReferenceMetadata(String pk, String property) {
+            return transport.request("query", "GET", path(pk, "media", property) + "?meta=true", null, null);
+        }
+
         /** One object, or empty when it is missing or not visible. */
         public Optional<OntologyObject<P>> find(String pk) {
             try {
@@ -2024,6 +2122,18 @@
         /** Starts a composable ObjectSet expression rooted at this interface type. */
         public ObjectSetExpr asExpr() {
             return ObjectSetExpr.baseInterface(apiName);
+        }
+
+        public ObjectSetExpr searchAround(String link) {
+            return asExpr().searchAround(link);
+        }
+
+        public ObjectSetExpr narrowTo(String objectType) {
+            return asExpr().narrowTo(objectType);
+        }
+
+        public ObjectSetExpr narrowToInterface(String interfaceType) {
+            return asExpr().narrowToInterface(interfaceType);
         }
     }
 

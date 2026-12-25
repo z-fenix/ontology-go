@@ -58,6 +58,8 @@ func celType(t spec.ParamType) *cel.Type {
 		return cel.BoolType
 	case spec.TTimestamp, spec.TDate:
 		return cel.TimestampType
+	case spec.TMediaReference, spec.TStruct:
+		return cel.MapType(cel.StringType, cel.DynType)
 	}
 	return cel.StringType
 }

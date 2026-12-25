@@ -199,7 +199,7 @@ func overlayJSONBColumnExpr(ovAlias string, c column) (string, error) {
 	keyLit := "'" + strings.ReplaceAll(c.prop.APIName, "'", "''") + "'"
 	fp := ident(ovAlias, "full_props")
 	switch c.prop.Type.Base {
-	case spec.TArray, spec.TStruct:
+	case spec.TArray, spec.TStruct, spec.TTimeSeries, spec.TMediaReference:
 		return fmt.Sprintf("CASE WHEN %s ? %s AND %s -> %s <> 'null'::jsonb THEN %s -> %s ELSE NULL::jsonb END", fp, keyLit, fp, keyLit, fp, keyLit), nil
 	case spec.TGeoPoint:
 		return fmt.Sprintf(

@@ -26,6 +26,11 @@ func (h *Handler) SetReadAuditStore(s audit.ReadAuditStore) { h.readAudit = s }
 // SetPipelineRunnerToken configures the shared bearer token authenticating internal pipeline-runner callbacks.
 func (h *Handler) SetPipelineRunnerToken(tok string) { h.runnerToken = strings.TrimSpace(tok) }
 
+func (h *Handler) hasRunnerToken(r *http.Request) bool {
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return h.runnerToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(h.runnerToken)) == 1
+}
+
 func writeRunnerError(w http.ResponseWriter, r *http.Request, fallbackCode string, err error) {
 	if pipeline.IsRunnerUnavailable(err) {
 		httpx.WriteError(w, r, apperr.New(http.StatusServiceUnavailable, "PIPELINE_RUNNER_UNAVAILABLE", "%s", err.Error()))
@@ -94,8 +99,7 @@ func (h *Handler) cancelPipelineDAGRun(w http.ResponseWriter, r *http.Request) {
 // tombstone checks, and objstore upsert + edits.outbox delivery.
 func (h *Handler) materializePipelineRun(w http.ResponseWriter, r *http.Request) {
 	if h.runnerToken != "" {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(h.runnerToken)) != 1 {
+		if !h.hasRunnerToken(r) {
 			httpx.WriteError(w, r, apperr.New(http.StatusUnauthorized, "UNAUTHORIZED", "invalid pipeline-runner callback token"))
 			return
 		}

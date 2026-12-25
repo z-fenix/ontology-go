@@ -107,7 +107,7 @@ ready() {
   fail "Service not ready at $url; see $log"
 }
 
-start_api oms "$oms_port" "$state/bin/oms"
+start_api oms "$oms_port" "ONTO_QUERY_URL=http://127.0.0.1:$query_port" "$state/bin/oms"
 cp -R examples/ontology/. "$local_ontology/"
 bash "$root/deploy/dev/local-webhooks.sh" "$local_ontology" "http://localhost:$MRO_MOCK_PORT" > "$local_ontology/webhooks.tmp"
 mv -- "$local_ontology/webhooks.tmp" "$local_ontology/webhooks.yaml"

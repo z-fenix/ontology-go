@@ -168,6 +168,9 @@ func (h *Handler) pushIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secretVal, err := h.resolvePushSecret(ctx, orgID, conn.HMACSecretRef)
+	if err == nil && strings.TrimSpace(secretVal) == "" {
+		err = errors.New("the secret is empty")
+	}
 	if err != nil {
 		httpx.WriteError(w, r, apperr.New(http.StatusServiceUnavailable, "PUSH_SECRET_UNAVAILABLE",
 			"unable to resolve webhook_push HMAC secret %q: %v", conn.HMACSecretRef, err))

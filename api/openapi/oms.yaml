@@ -2385,6 +2385,60 @@ paths:
           description: Materialization counts and Expectations quality report.
         '401':
           description: Invalid pipeline-runner service token.
+  /internal/pipelines/egress/check:
+    post:
+      operationId: checkPipelineEgress
+      summary: Internal callback in which pipeline-runner asks whether an organization may connect to the address of a connector
+      description: >-
+        pipeline-runner asks before every connection to an address that the operator did not configure, redirects
+        included, first about the host name and then about the IP address it resolved to. Only the token of
+        pipeline-runner (ONTO_PIPELINE_RUNNER_TOKEN) is accepted.
+      tags:
+      - pipelines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - orgId
+              - protocol
+              - host
+              properties:
+                orgId:
+                  type: string
+                protocol:
+                  type: string
+                  enum:
+                  - http
+                  - https
+                  - tcp
+                host:
+                  type: string
+                  description: Host name with an optional port, as configured or redirected to.
+                address:
+                  type: string
+                  description: IP address the host name resolved to. Absent before that, and if a proxy resolves the name.
+      responses:
+        '200':
+          description: The decision by the current egress policy of the organization.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - allowed
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                    description: Why the connection is refused.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Invalid pipeline-runner service token.
   /api/v1/ontologies/{ont}/datasets:
     parameters:
     - name: ont
@@ -2868,6 +2922,22 @@ paths:
       responses:
         '200':
           description: Automation definitions and execution log entries. pk and errorMessage are returned to ontology owners only.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  automations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AutomationView'
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
   /api/v1/ontologies/{ont}/automations/{name}/dry-run:
     parameters:
     - name: ont
@@ -2883,13 +2953,35 @@ paths:
     post:
       operationId: dryRunAutomation
       summary: Simulate an AutomationType trigger against live objects without side effects
+      description: >-
+        The counts cover all objects, whoever asks. `matches` lists only objects that the caller may view, which
+        query-service decides, and leaves out the values of properties that the caller may not read. Object types whose
+        objects cannot trigger an automation, such as virtual tables, are left out and named in `excludedObjectTypes`.
       tags:
       - automations
       responses:
         '200':
-          description: Dry-run match summary and rendered action parameters.
+          description: How many objects match, and for up to 25 of them what the automation would do.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationDryRun'
+        '400':
+          description: 'DRY_RUN_FAILED: the condition of the automation does not work for these objects.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: 'OBJECT_ACCESS_UNAVAILABLE: query-service (ONTO_QUERY_URL) did not say which of the matching objects the caller may view.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/automations/dlq:
     parameters:
     - name: ont
@@ -3261,9 +3353,16 @@ paths:
         type: string
     get:
       operationId: listSDKApps
-      summary: List registered per-application SDK definitions with live transitive closure and ontology drift status
+      summary: List registered per-application SDK definitions with live transitive closure and ontology drift status (main or draft branch)
       tags:
       - sdk
+      parameters:
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name (defaults to main); evaluates live closure, drift, and pre-release SemVer against branch HEAD.
       responses:
         '200':
           description: Registered SDK applications for the ontology.
@@ -3299,9 +3398,16 @@ paths:
         type: string
     get:
       operationId: getSDKApp
-      summary: Fetch one SDK application including live transitive closure and ontology drift diagnostics
+      summary: Fetch one SDK application including live transitive closure and ontology drift diagnostics (main or draft branch)
       tags:
       - sdk
+      parameters:
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name (defaults to main).
       responses:
         '200':
           description: SDK application detail.
@@ -3353,7 +3459,7 @@ paths:
         type: string
     post:
       operationId: generateSDKApp
-      summary: Generate an application-scoped SDK source file or React npm .tar.gz package (ts, react, react-package, python, java, go)
+      summary: Generate an application-scoped SDK source file or React npm .tar.gz package (ts, react, react-package, python, java, go) from main or a draft branch
       tags:
       - sdk
       parameters:
@@ -3363,6 +3469,12 @@ paths:
         schema:
           type: string
           enum: [json]
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name; emits pre-release SemVer <ver>-branch.<slug>.v<headVersion>.
       responses:
         '200':
           description: Generated SDK source/tarball or JSON preview envelope when format=json.
@@ -3398,7 +3510,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: publishSDKAppRelease
-      summary: Publish an immutable SemVer SDK release snapshot tied to the active ontology version
+      summary: Publish an immutable SemVer SDK release snapshot tied to the active main ontology version (rejects non-main branches with 409 SDK_RELEASE_REQUIRES_MAIN)
       tags:
       - sdk
       responses:
@@ -3411,7 +3523,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'SDK_RELEASE_EXISTS or SDK_SCOPE_DRIFT.'
+          description: 'SDK_RELEASE_EXISTS, SDK_SCOPE_DRIFT, or SDK_RELEASE_REQUIRES_MAIN.'
   /api/v1/ontologies/{ont}/lineage:
     get:
       summary: Get static or full 7-layer end-to-end lineage DAG for an ontology
@@ -4656,6 +4768,162 @@ components:
           type: object
           additionalProperties: true
           description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    ExcludedObjectType:
+      type: object
+      description: An object type that a trigger covers although its objects cannot trigger anything.
+      required:
+      - objectType
+      - reason
+      properties:
+        objectType:
+          type: string
+        reason:
+          type: string
+          enum:
+          - VIRTUAL_TABLE
+          - ACTION_LOG
+          description: 'VIRTUAL_TABLE: the objects stay in their datasource (mode VIRTUAL). ACTION_LOG: the type shows the runs of an action.'
+    AutomationView:
+      type: object
+      description: An AutomationType as declared, with the object types that its trigger covers. Both lists are empty for a schedule.
+      required:
+      - apiName
+      - participatingObjectTypes
+      - excludedObjectTypes
+      properties:
+        apiName:
+          type: string
+        displayName:
+          type: string
+        enabled:
+          type: boolean
+        trigger:
+          type: object
+          description: Exactly one of event, schedule, objectSet and timeseries. event and objectSet name an objectType or an interfaceType.
+          additionalProperties: true
+        participatingObjectTypes:
+          type: array
+          description: The object types that can trigger the automation.
+          items:
+            type: string
+        excludedObjectTypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExcludedObjectType'
+      additionalProperties: true
+    AutomationDryRun:
+      type: object
+      required:
+      - ontology
+      - automationName
+      - triggerKind
+      - evaluatedCount
+      - matchedCount
+      - hiddenCount
+      - unlistedCount
+      - partial
+      - wouldTrigger
+      - objectTypes
+      - excludedObjectTypes
+      - matches
+      - summary
+      properties:
+        ontology:
+          type: string
+        automationName:
+          type: string
+        triggerKind:
+          type: string
+          enum:
+          - EVENT
+          - SCHEDULE
+          - OBJECT_SET
+          - TIMESERIES
+        interfaceType:
+          type: string
+          description: The interface that the trigger names, if it names one.
+        actionType:
+          type: string
+        evaluationMode:
+          type: string
+          enum:
+          - SQL_AGGREGATE
+          - CEL_SCAN
+        evaluatedCount:
+          type: integer
+          description: Objects that the condition was evaluated for. Does not depend on what the caller may view.
+        matchedCount:
+          type: integer
+          description: Objects that meet the condition. Does not depend on what the caller may view.
+        hiddenCount:
+          type: integer
+          description: Matches that were found to be objects that the caller may not view.
+        unlistedCount:
+          type: integer
+          description: Matches that are neither listed nor in hiddenCount, because at most 25 are listed. After many matches their permissions are not checked, so some of these may be hidden from the caller too.
+        partial:
+          type: boolean
+          description: There are more objects than were evaluated.
+        wouldTrigger:
+          type: boolean
+        objectTypes:
+          type: array
+          description: The object types that can trigger the automation.
+          items:
+            type: object
+            required:
+            - objectType
+            - evaluatedCount
+            - matchedCount
+            - hiddenCount
+            - partial
+            properties:
+              objectType:
+                type: string
+              evaluatedCount:
+                type: integer
+              matchedCount:
+                type: integer
+              hiddenCount:
+                type: integer
+              partial:
+                type: boolean
+        excludedObjectTypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExcludedObjectType'
+        matches:
+          type: array
+          maxItems: 25
+          description: Matching objects that the caller may view, with at least one of every object type that has any (as long as there are no more than 25 such types); for a schedule, its next tick.
+          items:
+            type: object
+            properties:
+              objectType:
+                type: string
+              pk:
+                type: string
+              metricValue:
+                type: number
+                description: The value of the time series. Missing when the caller may not read it.
+              renderedParams:
+                type: object
+                additionalProperties: true
+                description: The action parameters that the automation would send.
+              redactedParams:
+                type: array
+                description: Parameters that are null because they use a property that the caller may not read.
+                items:
+                  type: string
+              note:
+                type: string
+        summary:
+          type: string
+        nextFireTimes:
+          type: array
+          items:
+            type: string
+            format: date-time
     SourceFile:
       type: object
       required:

@@ -15,6 +15,9 @@ const iamTarget = env.VITE_IAM_TARGET || "http://127.0.0.1:8087";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The oldest supported browser engine, which public/browser-support.js checks as well.
+  build: { target: "chrome111" },
+  worker: { format: "es" },
   server: {
     port: 5174,
     proxy: {

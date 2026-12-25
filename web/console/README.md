@@ -14,5 +14,6 @@
 ```bash
 make console-build    # 安装依赖并执行 tsc --noEmit + vite build
 make console-test     # 运行组件测试（Vitest + jsdom，不需要启动后端）
+npm run test:browser -- <浏览器路径>    # 在 web/console 下运行：用真实浏览器打开打包后的控制台和一份 PDF（CI 用 Chromium 111）
 make console-dev      # 启动本地开发服务器 http://localhost:5174（自动代理 /oms :8080、/action :8081、/query :8082、/graphql :8084）
 ```

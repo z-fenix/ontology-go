@@ -93,6 +93,9 @@ func (v *VaultSecrets) Secret(ctx context.Context, ref string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("vault %s has no field %q", path, field)
 	}
+	if val == nil {
+		return "", fmt.Errorf("vault %s has no value in field %q", path, field)
+	}
 	if s, ok := val.(string); ok {
 		return s, nil
 	}

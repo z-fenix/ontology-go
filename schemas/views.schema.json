@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Ontology definitions: declarative Object Views and Workshop Apps",
-  "description": "Declarative 360-degree ObjectView layouts and reactive multi-page WorkshopApp specifications with charts, events, cross-app navigation, tree tables, multi-layer spatial maps, operational SLA triage queues, editable Gantt timelines, markdown interpolation, object diff comparison, and access policies validated with the Ontology version (VW001-VW014).",
+  "description": "Declarative 360-degree ObjectView layouts (concrete ObjectType or polymorphic InterfaceType) and reactive multi-page WorkshopApp specifications validated with the Ontology version (VW001-VW015).",
   "type": "object",
   "additionalProperties": false,
   "minProperties": 1,
@@ -84,13 +84,18 @@
     "objectView": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["apiName", "objectType"],
+      "required": ["apiName"],
+      "oneOf": [
+        { "required": ["objectType"] },
+        { "required": ["interfaceType"] }
+      ],
       "properties": {
         "apiName": { "$ref": "common.schema.json#/$defs/memberName" },
         "displayName": { "type": "string" },
         "description": { "type": "string" },
         "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
         "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "interfaceType": { "$ref": "common.schema.json#/$defs/typeName" },
         "isDefault": { "type": "boolean" },
         "headerKpis": {
           "type": "array",
@@ -152,6 +157,7 @@
         "name": { "$ref": "common.schema.json#/$defs/memberName" },
         "kind": { "type": "string", "enum": ["objectSet", "selectedObject", "scalar", "function", "aggregation"] },
         "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "interfaceType": { "$ref": "common.schema.json#/$defs/typeName" },
         "defaultValue": {},
         "live": { "type": "boolean" },
         "debounceMs": { "type": "integer", "minimum": 100, "maximum": 60000 },
@@ -324,7 +330,18 @@
         "geoProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "colorProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "color": { "type": "string" },
-        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "events": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Events of this layer. A click on one of its objects runs them instead of the events of the widget.",
+          "properties": {
+            "onRowClick": {
+              "type": "array",
+              "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
+            }
+          }
+        }
       }
     },
     "workshopQueueAction": {

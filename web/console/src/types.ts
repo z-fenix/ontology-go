@@ -15,6 +15,7 @@ export type BaseType =
   | "geoshape"
   | "vector"
   | "attachment"
+  | "mediaReference"
   | "timeseries"
   | "array"
   | "struct";
@@ -153,6 +154,59 @@ export interface PropertyRenderHints {
   conditionalFormatting?: ConditionalFormatRule[];
 }
 
+export interface MediaConstraint {
+  allowedMediaSets?: string[];
+  acceptMimeTypes?: string[];
+}
+
+export interface MediaReferenceValue {
+  mediaSet?: string;
+  documentId?: string;
+  versionNum?: number;
+  page?: number;
+  mimeType?: string;
+  filename?: string;
+  sha256?: string;
+  locator?: string;
+  bbox?: Record<string, unknown>;
+  _erased?: boolean;
+}
+
+export interface MediaReferenceMetaResponse {
+  objectType: string;
+  pk: string;
+  property: string;
+  reference: MediaReferenceValue;
+  mediaSet: {
+    id: string;
+    apiName: string;
+    displayName?: string;
+    markings?: string[];
+  };
+  document: {
+    id: string;
+    filename: string;
+    contentType?: string;
+    versionNum?: number;
+    pageCount?: number;
+    chunkCount?: number;
+    sha256?: string;
+    byteSize?: number;
+    markings?: string[];
+  };
+  chunks: Array<{
+    id: string;
+    chunkIndex: number;
+    content: string;
+    pageNumber?: number;
+    sheetName?: string;
+    rowRange?: string;
+    sourceLocator?: string;
+    bboxes?: Array<{ page?: number; x?: number; y?: number; w?: number; h?: number; text?: string }>;
+  }>;
+  contentUrl: string;
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -165,6 +219,7 @@ export interface Property {
   valueType?: string;
   sharedProperty?: string;
   constraints?: Constraints;
+  mediaConstraint?: MediaConstraint;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
@@ -191,8 +246,10 @@ export interface Property {
 
 export interface Datasource {
   id?: string;
-  connector: string;
-  table: string;
+  connector?: string;
+  table?: string;
+  dataset?: string;
+  datasetBranch?: string;
   primaryKeyColumn?: string;
   lifecycle?: "PRIMARY" | "ENRICHMENT" | string;
   priority?: number;
@@ -273,7 +330,6 @@ export interface MergeLedgerRecord {
   targetPk: string;
   sourcePks: string[];
   status: "ACTIVE" | "UNMERGED" | string;
-  fieldResolutions?: Record<string, unknown>;
   targetAfterVersion: number;
   migratedLinks?: MigratedLinkRecord[];
   actor: string;
@@ -492,6 +548,35 @@ export interface FunctionType {
   ai?: { exposeToAgents?: boolean; agentHint?: string };
 }
 
+/** An object type that a trigger covers although its objects cannot trigger anything. */
+export interface ExcludedObjectType {
+  objectType: string;
+  reason: "VIRTUAL_TABLE" | "ACTION_LOG" | string;
+}
+
+export interface AutomationFunctionStep {
+  function: string;
+  parameters?: Record<string, string>;
+}
+
+export interface AutomationNotifyStep {
+  channel?: string;
+  recipients?: string[];
+  subject?: string;
+  body?: string;
+}
+
+export interface AutomationEffectStep {
+  id: string;
+  kind: "functionCall" | "action" | "notify" | "agentTask" | string;
+  when?: string;
+  onError?: "ABORT" | "CONTINUE" | string;
+  functionCall?: AutomationFunctionStep;
+  action?: { type?: string; parameters?: Record<string, string> };
+  notify?: AutomationNotifyStep;
+  agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string };
+}
+
 export interface AutomationType {
   apiName: string;
   displayName?: string;
@@ -499,10 +584,11 @@ export interface AutomationType {
   i18n?: I18nMap;
   enabled: boolean;
   trigger: {
-    event?: { objectType: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
+    event?: { objectType?: string; interfaceType?: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
     schedule?: { cron: string; timezone?: string };
     objectSet?: {
-      objectType: string;
+      objectType?: string;
+      interfaceType?: string;
       mode: "ADDED" | "REMOVED" | "THRESHOLD" | string;
       condition?: string;
       thresholdOp?: string;
@@ -522,12 +608,20 @@ export interface AutomationType {
   };
   action?: { type?: string; parameters?: Record<string, string> };
   effect?: { agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string } };
+  effects?: AutomationEffectStep[];
+  muteWindowSeconds?: number;
+  muteScope?: "OBJECT" | "AUTOMATION" | string;
+  digestWindowSeconds?: number;
+  digestNotify?: AutomationNotifyStep;
   retryPolicy?: {
     maxAttempts?: number;
     initialBackoffSeconds?: number;
     maxBackoffSeconds?: number;
     backoffMultiplier?: number;
   };
+  /** The object types that can trigger the automation; empty for a schedule. */
+  participatingObjectTypes?: string[];
+  excludedObjectTypes?: ExcludedObjectType[];
 }
 
 export interface WritebackSinkSpec {
@@ -826,12 +920,43 @@ export interface ApplyResult {
   approvalRid?: string;
   currentStage?: number;
   scenarioId?: string;
+  scheduledActionId?: string;
+  scheduledAt?: string;
   status: string;
   ontologyVersion: number;
   validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
+}
+
+export interface ScheduledAction {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
+  targetVersions?: Record<string, number>;
+  actorId: string;
+  approvalId?: string;
+  scheduledAt: string;
+  status:
+    | "PENDING_APPROVAL"
+    | "SCHEDULED"
+    | "EXECUTING"
+    | "COMMITTED"
+    | "CANCELLED"
+    | "FAILED_CONFLICT"
+    | "FAILED"
+    | string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  actionRunId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ---------- Governance: Lineage, Impact, Data Health, Action Approvals, Live Watch ----------
@@ -1712,7 +1837,8 @@ export interface ObjectViewSpec {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
-  objectType: string;
+  objectType?: string;
+  interfaceType?: string;
   isDefault?: boolean;
   headerKpis?: ViewHeaderKpiSpec[];
   propertyGroups?: ViewPropertyGroupSpec[];
@@ -1754,6 +1880,7 @@ export interface WorkshopVariableSpec {
   name: string;
   kind: "objectSet" | "selectedObject" | "scalar" | "function" | "aggregation" | string;
   objectType?: string;
+  interfaceType?: string;
   defaultValue?: unknown;
   live?: boolean;
   debounceMs?: number;
@@ -1854,6 +1981,8 @@ export interface WorkshopMapLayerSpec {
   colorProperty?: string;
   color?: string;
   opacity?: number;
+  /** A click on an object of this layer runs these events instead of those of the widget. */
+  events?: { onRowClick?: WorkshopEventActionSpec[] };
 }
 
 export interface WorkshopQueueActionSpec {
@@ -2036,6 +2165,7 @@ export interface BranchSyncResult {
 }
 
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
+export type EvalGateMode = "replay" | "live" | "off";
 
 export interface BranchProtection {
   orgId?: string;
@@ -2046,6 +2176,8 @@ export interface BranchProtection {
   requireBreakingAck: boolean;
   disallowSelfApproval: boolean;
   dismissStaleApprovals: boolean;
+  requireSdkCompat?: boolean;
+  evalGateMode?: EvalGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -2145,7 +2277,14 @@ export interface ProposalComment {
 }
 
 export interface ProposalCheck {
-  name: "compile_diagnostics" | "merge_conflicts" | "blast_radius" | "approvals" | string;
+  name:
+    | "compile_diagnostics"
+    | "merge_conflicts"
+    | "blast_radius"
+    | "sdk_consumer_compatibility"
+    | "aip_eval_regression"
+    | "approvals"
+    | string;
   status: "PASS" | "WARN" | "FAIL" | string;
   summary: string;
   details?: Record<string, unknown>;
@@ -2572,26 +2711,50 @@ export interface AutomationDeadLetterEntry {
   nextRetryAt?: string;
   lastErrorCode?: string;
   retryable?: boolean;
+  failedStepIndex?: number;
+  stepOutputs?: Record<string, unknown>;
   createdAt: string;
   replayedAt?: string;
+}
+
+export interface AutomationDryRunMatch {
+  objectType?: string;
+  pk?: string;
+  /** Missing when the caller may not read the time series. */
+  metricValue?: number;
+  renderedParams?: Record<string, unknown>;
+  /** Parameters that are null because they use a property that the caller may not read. */
+  redactedParams?: string[];
+  note?: string;
+}
+
+/** Counts of one object type, whatever the caller may view. */
+export interface AutomationDryRunObjectType {
+  objectType: string;
+  evaluatedCount: number;
+  matchedCount: number;
+  hiddenCount: number;
+  partial: boolean;
 }
 
 export interface AutomationDryRunResult {
   ontology: string;
   automationName: string;
   triggerKind: string;
+  interfaceType?: string;
   actionType: string;
   evaluationMode?: "SQL_AGGREGATE" | "CEL_SCAN" | string;
   evaluatedCount: number;
   matchedCount: number;
+  /** Matches that the caller may not view. */
+  hiddenCount?: number;
+  /** Matches that are neither listed nor in hiddenCount, because at most 25 are listed. */
+  unlistedCount?: number;
+  partial?: boolean;
   wouldTrigger: boolean;
-  matches: Array<{
-    objectType?: string;
-    pk?: string;
-    metricValue?: number;
-    renderedParams?: Record<string, unknown>;
-    note?: string;
-  }>;
+  objectTypes?: AutomationDryRunObjectType[];
+  excludedObjectTypes?: ExcludedObjectType[];
+  matches: AutomationDryRunMatch[];
   summary: string;
   nextFireTimes?: string[];
 }
@@ -4058,6 +4221,15 @@ export interface AuditSIEMCursor {
   updatedAt: string;
 }
 
+/** Why a delivery failed. It is absent if the platform itself failed. */
+export type AuditSIEMFailureKind =
+  | "EGRESS_DENIED"
+  | "CONNECTION_FAILED"
+  | "SECRET_UNAVAILABLE"
+  | "SECRET_MALFORMED"
+  | "AUTH_REJECTED"
+  | "RECEIVER_ERROR";
+
 export interface AuditSIEMSink {
   id: string;
   orgId: string;
@@ -4066,10 +4238,16 @@ export interface AuditSIEMSink {
   endpoint: string;
   tables: string[];
   authSecretRef?: string;
+  /** How a webhook presents its secret; the secret of BASIC is user:password. */
+  authType: "BEARER" | "BASIC";
   tlsCaPem?: string;
   hmacAlg: "SHA256" | "SM3";
   enabled: boolean;
+  /** Why an upgrade disabled the sink; empty once it is enabled again. */
+  disabledReason?: "ENV_SECRET_REF" | "PLAINTEXT_SECRET_REMOVED" | "ENDPOINT_NOT_HTTPS" | "ENDPOINT_CREDENTIALS_REMOVED";
   lastError?: string;
+  lastErrorKind?: AuditSIEMFailureKind;
+  lastErrorStatusCode?: number;
   lastDeliveredAt?: string;
   cursors?: AuditSIEMCursor[];
   createdAt: string;
@@ -4082,6 +4260,7 @@ export interface UpsertAuditSIEMSinkRequest {
   endpoint: string;
   tables?: string[];
   authSecretRef?: string;
+  authType?: "BEARER" | "BASIC";
   tlsCaPem?: string;
   hmacAlg?: "SHA256" | "SM3";
   enabled?: boolean;
@@ -4096,6 +4275,7 @@ export interface AuditSIEMTestResult {
   statusCode?: number;
   latencyMs: number;
   error?: string;
+  errorKind?: AuditSIEMFailureKind;
   testedAt: string;
 }
 
@@ -4459,6 +4639,8 @@ export interface SDKApplication {
   updatedBy: string;
   createdAt: string;
   updatedAt: string;
+  branch?: string;
+  preReleaseVersion?: string;
   ontologyVersion: number;
   closure: SDKSubsetReport;
   drift: SDKDriftIssue[];
@@ -4497,6 +4679,8 @@ export interface SDKApplicationRelease {
 
 export interface GeneratedSDKPreview {
   lang: SDKLanguage;
+  branch?: string;
+  isPreRelease?: boolean;
   filename: string;
   contentType: string;
   checksumSha256: string;

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acme/ontology/internal/webhook/webhooktest"
 )
 
 type capturedRequest struct {
@@ -89,6 +91,16 @@ func TestWebhookNotifierWithoutSecretIsUnsigned(t *testing.T) {
 	req := <-ch
 	if req.Headers.Get("X-Ontology-Signature") != "" {
 		t.Error("must not sign without a secret ref")
+	}
+}
+
+func TestWebhookNotifierDoesNotSignWithAnEmptySecret(t *testing.T) {
+	srv, ch := captureServer(http.StatusOK)
+	defer srv.Close()
+	n := &WebhookNotifier{URL: srv.URL, SecretRef: "vault://notify", Secrets: webhooktest.Secrets{Deployment: map[string]string{"vault://notify": " \n"}}}
+	err := n.Notify(context.Background(), NotifyInput{ActionRID: "rid", To: "x", Template: "t"})
+	if err == nil || !IsPermanent(err) || !strings.Contains(err.Error(), "vault://notify is empty") || len(ch) != 0 {
+		t.Errorf("err = %v after %d requests; want a permanent error that names the reference", err, len(ch))
 	}
 }
 

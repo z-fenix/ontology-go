@@ -20,11 +20,11 @@
   "$defs": {
     "functionDataType": {
       "type": "string",
-      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|mediaReference|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
     },
     "functionOutputType": {
       "type": "string",
-      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|mediaReference|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
     },
     "functionType": {
       "type": "object",

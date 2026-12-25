@@ -709,6 +709,30 @@ func (te *temporalEvaluator) evalObjectSet(ctx context.Context, def *objstore.Ob
 			cur = next
 		}
 		return cur, targetTyp, nil
+	case def.NarrowTo != nil:
+		src, _, err := te.evalObjectSet(ctx, &def.NarrowTo.From)
+		if err != nil {
+			return nil, "", err
+		}
+		targetObj, targetIf, err := objstore.ResolveNarrowTarget(def.NarrowTo)
+		if err != nil {
+			return nil, "", err
+		}
+		var out []*objstore.Object
+		if targetObj != "" {
+			for _, o := range src {
+				if o.Ref.Type == targetObj {
+					out = append(out, o)
+				}
+			}
+			return out, targetObj, nil
+		}
+		for _, o := range src {
+			if ot := te.ont.ObjectTypes[o.Ref.Type]; ot != nil && ot.ImplementsInterface(targetIf) {
+				out = append(out, o)
+			}
+		}
+		return out, "", nil
 	case len(def.Union) > 0:
 		seen := map[objstore.ObjectRef]bool{}
 		var out []*objstore.Object

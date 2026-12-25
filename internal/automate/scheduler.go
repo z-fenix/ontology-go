@@ -30,6 +30,8 @@ type Scheduler struct {
 	Ontologies      OntologySource
 	Applier         Applier
 	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
 	// Tick is how often the scheduler wakes to check (default 1m; shorten only for tests).
 	Tick time.Duration
 }
@@ -128,7 +130,7 @@ func (s *Scheduler) fire(ctx context.Context, ont *spec.CompiledOntology, at *sp
 	if err != nil || !claimed {
 		return err
 	}
-	run := launcher{store: s.Store, applier: s.Applier, agents: s.AgentDispatcher}
+	run := launcher{store: s.Store, applier: s.Applier, agents: s.AgentDispatcher, functions: s.Functions, notifier: s.Notifier}
 	if err := run.launch(ctx, ont, at, occasion{
 		trigger: "schedule:" + when.Format(time.RFC3339), triggerKind: "SCHEDULE", vars: scheduleVars(when),
 	}); err != nil {

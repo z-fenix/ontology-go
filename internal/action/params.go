@@ -50,8 +50,11 @@ func toPK(v any) (string, error) {
 			return "", fmt.Errorf("object reference must not be empty")
 		}
 		return x, nil
-	case map[string]any: // {"pk": "..."} form
+	case map[string]any: // {"pk": "..."} or {"primaryKey": "..."} form
 		if pk, ok := x["pk"]; ok {
+			return toPK(pk)
+		}
+		if pk, ok := x["primaryKey"]; ok {
 			return toPK(pk)
 		}
 	}
@@ -62,8 +65,8 @@ func toPK(v any) (string, error) {
 }
 
 // toInterfaceRef resolves an objectRef<@iface> value, which must disambiguate its own concrete
-// type: {"type": "<ObjectType>", "pk": "..."}. A bare pk (string/int) is rejected because nothing
-// in the request says which implementing table it lives in.
+// type: {"type": "<ObjectType>", "pk": "..."} or {"objectType": "<ObjectType>", "primaryKey": "..."}.
+// A bare pk (string/int) is rejected because nothing in the request says which implementing table it lives in.
 func toInterfaceRef(ont *spec.CompiledOntology, iface string, v any) (objstore.ObjectRef, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -71,13 +74,20 @@ func toInterfaceRef(ont *spec.CompiledOntology, iface string, v any) (objstore.O
 	}
 	typ, _ := m["type"].(string)
 	if typ == "" {
+		typ, _ = m["objectType"].(string)
+	}
+	if typ == "" {
 		return objstore.ObjectRef{}, fmt.Errorf(`objectRef<@%s> is missing "type"`, iface)
 	}
 	ot := ont.ObjectTypes[typ]
 	if ot == nil || !ot.ImplementsInterface(iface) {
 		return objstore.ObjectRef{}, fmt.Errorf("object type %q does not implement interface %q", typ, iface)
 	}
-	pk, err := toPK(m["pk"])
+	rawPK, hasPK := m["pk"]
+	if !hasPK || rawPK == nil {
+		rawPK = m["primaryKey"]
+	}
+	pk, err := toPK(rawPK)
 	if err != nil {
 		return objstore.ObjectRef{}, err
 	}

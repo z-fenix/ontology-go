@@ -68,7 +68,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		if e.val.Kind == yaml.ScalarNode {
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "renderHints", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "renderHints", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -78,7 +78,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 			DeprecatedReason: strings.TrimSpace(rp.DeprecatedReason), ReplacedBy: strings.TrimSpace(rp.ReplacedBy),
 			Aliases: normalizeAliases(rp.Aliases), AIHints: strings.TrimSpace(rp.AIHints),
 			Required: rp.Required, ValueType: rp.ValueType,
-			Constraints: rp.Constraints, Sensitivity: Sensitivity(rp.Sensitivity), RenderHints: rp.RenderHints, Pos: posOf(f, e.key)}
+			Constraints: rp.Constraints, MediaConstraint: rp.MediaConstraint, Sensitivity: Sensitivity(rp.Sensitivity), RenderHints: rp.RenderHints, Pos: posOf(f, e.key)}
 		if !prop.Status.Valid() {
 			c.errf("OT034", fieldPos(f, e.val, "status"), pp+".status", "interface property status must be EXPERIMENTAL, ACTIVE, or DEPRECATED; got %q", rp.Status)
 		}
@@ -109,6 +109,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 				c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 			}
 			c.validateRenderHints(f, e.val, pp+".renderHints", prop.Type, prop.RenderHints)
+			c.validateMediaConstraint(f, e.val, pp+".mediaConstraint", prop.Type, prop.MediaConstraint)
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
 			}

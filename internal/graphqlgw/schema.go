@@ -209,7 +209,7 @@ var reservedTypes = map[string]bool{
 	"ID": true, "JSON": true, "Long": true, "AggregateResult": true, "AggregateGroup": true, "MetricInput": true,
 	"MetricOp": true, "SortDirection": true, "ActionResult": true, "Validation": true, "Criterion": true, "OntologyInfo": true,
 	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
-	"GeoPoint": true, "GeoPointInput": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
+	"GeoPoint": true, "GeoPointInput": true, "MediaReference": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
 	"ContextCitation": true, "ContextResult": true,
 	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true,
 	"SavedObjectSet":            true,
@@ -340,6 +340,18 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"lat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lat")},
 		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
 	}})
+	mediaReferenceObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReference", Description: "Governed Media Set document reference envelope.", Fields: gql.Fields{
+		"mediaSet":   &gql.Field{Type: gql.String, Resolve: srcField("mediaSet")},
+		"documentId": &gql.Field{Type: gql.String, Resolve: srcField("documentId")},
+		"versionNum": &gql.Field{Type: gql.Int, Resolve: srcField("versionNum")},
+		"page":       &gql.Field{Type: gql.Int, Resolve: srcField("page")},
+		"mimeType":   &gql.Field{Type: gql.String, Resolve: srcField("mimeType")},
+		"filename":   &gql.Field{Type: gql.String, Resolve: srcField("filename")},
+		"sha256":     &gql.Field{Type: gql.String, Resolve: srcField("sha256")},
+		"locator":    &gql.Field{Type: gql.String, Resolve: srcField("locator")},
+		"bbox":       &gql.Field{Type: jsonScalar, Resolve: srcField("bbox")},
+		"erased":     &gql.Field{Type: gql.Boolean, Resolve: srcField("_erased")},
+	}})
 	geoPointInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GeoPointInput", Description: "WGS84 geographic coordinate.", Fields: gql.InputObjectConfigFieldMap{
 		"lat": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
 		"lon": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
@@ -394,7 +406,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if p.Sensitivity == spec.SensConfidential || p.Sensitivity == spec.SensRestricted {
 					desc = string(p.Sensitivity) + ": null when your clearance is lower."
 				}
-				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names, geoPointObj), Description: desc, Resolve: propField(pn)}
+				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names, geoPointObj, mediaReferenceObj), Description: desc, Resolve: propField(pn)}
 			}
 			for _, nav := range ont.NavigationNames(name) {
 				n, ok := ont.Navigate(name, nav)
@@ -712,7 +724,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	}
 
 	// Interface queries: polymorphic search and aggregate over shared properties, plus a union
-	// `object` field for inline fragments on concrete implementing types.
+	// `object` field for inline fragments on concrete implementing types and polymorphic interface links.
+	iobjs := map[string]*gql.Object{}
 	for _, iname := range sortedKeys(ont.InterfaceTypes) {
 		iname := iname
 		it := ont.InterfaceTypes[iname]
@@ -743,7 +756,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				},
 			})
 		}
-		ifields := gql.Fields{
+		baseFields := gql.Fields{
 			"type":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 			"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 			"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
@@ -751,7 +764,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			"redacted": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
 		}
 		if memberUnion != nil {
-			ifields["object"] = &gql.Field{
+			baseFields["object"] = &gql.Field{
 				Type:        memberUnion,
 				Description: "Concrete implementing object (use inline fragments such as `... on WorkOrder`).",
 				Resolve:     func(p gql.ResolveParams) (any, error) { return p.Source, nil },
@@ -761,15 +774,64 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		for _, pn := range it.PropertyOrder {
 			p := it.Properties[pn]
 			fname := gqlName(pn)
-			if _, clash := ifields[fname]; clash {
+			if _, clash := baseFields[fname]; clash {
 				fname = "prop_" + fname
 			}
-			ifields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj), Resolve: propField(pn)}
+			baseFields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj, mediaReferenceObj), Resolve: propField(pn)}
 			if ev := enumValueName(pn); ev != "" {
 				fieldValues[ev] = &gql.EnumValueConfig{Value: pn}
 			}
 		}
-		iobj := gql.NewObject(gql.ObjectConfig{Name: itn + "Object", Description: it.DisplayName, Fields: ifields})
+		linksCopy := append([]spec.InterfaceLink(nil), it.Links...)
+		iobj := gql.NewObject(gql.ObjectConfig{
+			Name:        itn + "Object",
+			Description: it.DisplayName,
+			Fields: gql.FieldsThunk(func() gql.Fields {
+				flds := gql.Fields{}
+				for k, v := range baseFields {
+					flds[k] = v
+				}
+				for _, il := range linksCopy {
+					var targetOut gql.Output
+					if strings.HasPrefix(il.Target, "@") {
+						targetOut = iobjs[strings.TrimPrefix(il.Target, "@")]
+					} else {
+						targetOut = objects[il.Target]
+					}
+					if targetOut == nil {
+						continue
+					}
+					fname := gqlName(il.APIName)
+					if _, clash := flds[fname]; clash {
+						fname = "link_" + fname
+					}
+					many := il.Cardinality != spec.CardOne
+					if many {
+						res.listFields[fname] = true
+						flds[fname] = &gql.Field{
+							Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(targetOut))),
+							Description: il.Target + " objects linked through interface link " + il.APIName + " (visible to you).",
+							Args: gql.FieldConfigArgument{
+								"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+								"asOf":     &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							},
+							Resolve: interfaceLinkResolver(be, il.APIName, true),
+						}
+					} else {
+						flds[fname] = &gql.Field{
+							Type:        targetOut,
+							Description: "The " + il.Target + " linked through interface link " + il.APIName + " (null when none is visible).",
+							Args: gql.FieldConfigArgument{
+								"asOf": &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							},
+							Resolve: interfaceLinkResolver(be, il.APIName, false),
+						}
+					}
+				}
+				return flds
+			}),
+		})
+		iobjs[iname] = iobj
 		ipage := gql.NewObject(gql.ObjectConfig{Name: itn + "Page", Fields: gql.Fields{
 			"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(iobj)))},
 			"nextPageToken":   &gql.Field{Type: gql.String},
@@ -936,7 +998,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		res.listFields["objectSetSearch"] = true
 		query["objectSetSearch"] = &gql.Field{
 			Type:        gql.NewNonNull(osPage),
-			Description: "Search over a composable ObjectSet AST (base, ref, filter, searchAround, union, intersect, subtract).",
+			Description: "Search over a composable ObjectSet AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract).",
 			Args: gql.FieldConfigArgument{
 				"objectSet": &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
 				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(osOrderBy))},
@@ -1288,7 +1350,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			}
 			args[aname] = &gql.ArgumentConfig{Type: inType, DefaultValue: fp.Default}
 		}
-		outType, err := fnOutputType(ont, prefix+"Output", ft.Output, names, geoPointObj, ifaceRefObj)
+		outType, err := fnOutputType(ont, prefix+"Output", ft.Output, names, geoPointObj, mediaReferenceObj, ifaceRefObj)
 		if err != nil {
 			return nil, err
 		}
@@ -1530,16 +1592,18 @@ func scalarFor(b spec.BaseType) gql.Input {
 
 // propType maps a property to an output type; string enums become GraphQL enums, geopoints become GeoPoint,
 // and typed structs (with declared fields) become strongly-typed GraphQL Objects.
-func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer, geoPointObj *gql.Object) gql.Output {
-	return typeRefOutput(ont, tn+upperFirst(gqlName(pn)), p.Type, p.ValueType, p.Constraints, p.Fields, p.FieldOrder, names, geoPointObj)
+func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer, geoPointObj, mediaReferenceObj *gql.Object) gql.Output {
+	return typeRefOutput(ont, tn+upperFirst(gqlName(pn)), p.Type, p.ValueType, p.Constraints, p.Fields, p.FieldOrder, names, geoPointObj, mediaReferenceObj)
 }
 
 func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRef, valueType string, c spec.Constraints,
-	fields map[string]*spec.StructField, fieldOrder []string, names *namer, geoPointObj *gql.Object) gql.Output {
+	fields map[string]*spec.StructField, fieldOrder []string, names *namer, geoPointObj, mediaReferenceObj *gql.Object) gql.Output {
 
 	switch tr.Base {
 	case spec.TGeoPoint:
 		return geoPointObj
+	case spec.TMediaReference:
+		return mediaReferenceObj
 	case spec.TGeoShape:
 		return jsonScalar
 	case spec.TStruct:
@@ -1563,7 +1627,7 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 			if _, clash := gfields[gname]; clash {
 				gname = "field_" + gname
 			}
-			ft := typeRefOutput(ont, typePrefix+upperFirst(gname), sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder, names, geoPointObj)
+			ft := typeRefOutput(ont, typePrefix+upperFirst(gname), sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder, names, geoPointObj, mediaReferenceObj)
 			if sf.Required {
 				ft = gql.NewNonNull(ft)
 			}
@@ -1593,7 +1657,7 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 		return gql.String
 	case spec.TArray:
 		if tr.Elem != nil {
-			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj)
+			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj, mediaReferenceObj)
 			return gql.NewList(elem)
 		}
 		return jsonScalar
@@ -1686,7 +1750,7 @@ func typeRefInput(typePrefix string, tr spec.TypeRef, fields map[string]*spec.St
 }
 
 func fnOutputType(ont *spec.CompiledOntology, typePrefix string, out spec.FunctionOutput,
-	names *namer, geoPointObj, ifaceRefObj *gql.Object) (gql.Output, error) {
+	names *namer, geoPointObj, mediaReferenceObj, ifaceRefObj *gql.Object) (gql.Output, error) {
 
 	switch out.Type.Kind {
 	case spec.FKindObjectRef:
@@ -1700,7 +1764,7 @@ func fnOutputType(ont *spec.CompiledOntology, typePrefix string, out spec.Functi
 		}
 		return gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID))), nil
 	default:
-		t := typeRefOutput(ont, typePrefix, out.Type.Value, "", spec.Constraints{}, out.Fields, out.FieldOrder, names, geoPointObj)
+		t := typeRefOutput(ont, typePrefix, out.Type.Value, "", spec.Constraints{}, out.Fields, out.FieldOrder, names, geoPointObj, mediaReferenceObj)
 		return gql.NewNonNull(t), nil
 	}
 }
@@ -1725,6 +1789,40 @@ func propField(apiName string) gql.FieldResolveFn {
 		src, _ := p.Source.(map[string]any)
 		props, _ := src["properties"].(map[string]any)
 		return props[apiName], nil
+	}
+}
+
+func interfaceLinkResolver(be Backend, nav string, many bool) gql.FieldResolveFn {
+	return func(p gql.ResolveParams) (any, error) {
+		src, _ := p.Source.(map[string]any)
+		typ, _ := src["type"].(string)
+		pk, _ := src["pk"].(string)
+		if typ == "" || pk == "" {
+			if many {
+				return []any{}, nil
+			}
+			return nil, nil
+		}
+		size := 1
+		if many {
+			size, _ = p.Args["pageSize"].(int)
+		}
+		asOf, _ := p.Args["asOf"].(string)
+		out, err := be.LinksAt(p.Context, headersFrom(p.Context), typ, pk, nav, size, asOf)
+		if err != nil {
+			return nil, toGraphQLError(err)
+		}
+		data, _ := out["data"].([]any)
+		if !many {
+			if len(data) == 0 {
+				return nil, nil
+			}
+			return data[0], nil
+		}
+		if data == nil {
+			data = []any{}
+		}
+		return data, nil
 	}
 }
 

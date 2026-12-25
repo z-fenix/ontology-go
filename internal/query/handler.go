@@ -58,6 +58,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Delete("/{pk}/comments/{commentId}", wrap(h.deleteObjectComment))
 				r.Get("/{pk}/links/{link}", wrap(h.links))
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
+				r.Get("/{pk}/media/{prop}", wrap(h.getObjectMediaReference))
 			})
 		})
 		r.Route("/interfaces/{iface}", func(r chi.Router) {

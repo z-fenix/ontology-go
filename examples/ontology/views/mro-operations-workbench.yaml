@@ -26,6 +26,12 @@ workshopApps:
       - name: selectedAircraft
         kind: selectedObject
         objectType: Aircraft
+      - name: trackedSet
+        kind: objectSet
+        interfaceType: StatusTracked
+      - name: selectedTracked
+        kind: selectedObject
+        interfaceType: StatusTracked
     pages:
       - id: dispatch
         title: 工单看板与派工
@@ -336,3 +342,60 @@ workshopApps:
                   objectView: workOrder360
                   title: 维修工单 360° 详情
                   i18n: { zh-CN: { displayName: 维修工单 360° 详情 }, en-US: { displayName: Work Order 360° Inspector } }
+      - id: statusPolymorphic
+        title: 多态状态资产总览
+        description: 基于 StatusTracked 接口变量在单一画布中聚合、筛选、收窄并检视飞机与维修工单等异构对象
+        i18n:
+          zh-CN:
+            displayName: 多态状态资产总览
+            description: 基于 StatusTracked 接口变量在单一画布中聚合、筛选、收窄并检视飞机与维修工单等异构对象
+          en-US:
+            displayName: Polymorphic Status Overview
+            description: Filter, narrow, aggregate, and inspect heterogeneous Aircraft and WorkOrder instances bound to @StatusTracked on one canvas
+        widgets:
+          - id: trackedFilter
+            kind: filter_bar
+            title: 接口多态筛选与类型收窄
+            i18n: { zh-CN: { displayName: 接口多态筛选与类型收窄 }, en-US: { displayName: Polymorphic Filter & Type Narrowing } }
+            colSpan: 12
+            inputVariable: trackedSet
+            outputVariable: trackedSet
+            filterFields: [status]
+          - id: trackedTotalKpi
+            kind: metric_card
+            title: 跨类型受控实体总数
+            i18n: { zh-CN: { displayName: 跨类型受控实体总数 }, en-US: { displayName: Total Tracked Entities } }
+            colSpan: 4
+            inputVariable: trackedSet
+            metric: { op: count, tone: blue }
+          - id: trackedStatusChart
+            kind: chart
+            title: 跨对象类型生命周期状态分布
+            i18n: { zh-CN: { displayName: 跨对象类型生命周期状态分布 }, en-US: { displayName: Cross-Type Lifecycle Status Distribution } }
+            colSpan: 8
+            inputVariable: trackedSet
+            chart:
+              chartType: bar
+              groupBy: status
+              metricOp: count
+              tone: ai
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: trackedSet
+                  filterField: status
+                  value: "{{clicked.group}}"
+          - id: trackedTable
+            kind: object_table
+            title: 异构状态追踪对象清单
+            i18n: { zh-CN: { displayName: 异构状态追踪对象清单 }, en-US: { displayName: Polymorphic Tracked Entity Table } }
+            colSpan: 7
+            inputVariable: trackedSet
+            outputVariable: selectedTracked
+            columns: [status]
+          - id: trackedInspector
+            kind: object_view
+            title: 选中对象 360° 视图
+            i18n: { zh-CN: { displayName: 选中对象 360° 视图 }, en-US: { displayName: Selected Entity 360° View } }
+            colSpan: 5
+            inputVariable: selectedTracked

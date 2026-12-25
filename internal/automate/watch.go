@@ -30,6 +30,8 @@ type Watcher struct {
 	Ontologies      OntologySource
 	Applier         Applier
 	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
 	Series          SeriesReader
 	// Tick is how often the watcher looks for automations that are due (default 10s).
 	Tick time.Duration
@@ -75,6 +77,9 @@ func (w *Watcher) Run(ctx context.Context) {
 func watched(at *spec.AutomationType) string {
 	switch {
 	case at.Trigger.ObjectSet != nil && at.Trigger.ObjectSet.Mode == "THRESHOLD":
+		if at.Trigger.ObjectSet.InterfaceType != "" {
+			return "iset:" + at.Trigger.ObjectSet.InterfaceType
+		}
 		return "set:" + at.Trigger.ObjectSet.ObjectType
 	case at.Trigger.TimeSeries != nil:
 		return "series:" + at.Trigger.TimeSeries.ObjectType + "." + at.Trigger.TimeSeries.Property
@@ -153,35 +158,40 @@ func (w *Watcher) watch(ctx context.Context, ont *spec.CompiledOntology, at *spe
 
 func (w *Watcher) evaluateSet(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, l *watchLeaseHeld) error {
 	tr := at.Trigger.ObjectSet
-	ot := ont.ObjectTypes[tr.ObjectType]
-	if ot == nil || ot.IsVirtual() {
-		return fmt.Errorf("objects of type %s are not stored here and cannot be watched", tr.ObjectType)
+	targetTypes := TriggerObjectTypesOf(ont, at).Participating
+	if len(targetTypes) == 0 {
+		return fmt.Errorf("objects of %s are not stored here and cannot be watched", SubjectLabel(at))
 	}
-	if where, ok := TranslateConditionToWhere(ot, tr.Condition); ok {
-		if err := l.renew(ctx); err != nil {
-			return err
+	if wheres, ok := conditionWheres(ont, targetTypes, tr.Condition); ok {
+		matched := 0
+		for _, tn := range targetTypes {
+			if err := l.renew(ctx); err != nil {
+				return err
+			}
+			rows, _, err := w.Objects.Aggregate(ctx, ont, tn, objstore.AggQuery{
+				Where:   wheres[tn],
+				Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+			})
+			if err != nil {
+				return err
+			}
+			matched += extractAggCount(rows)
 		}
-		rows, _, err := w.Objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
-			Where:   where,
-			Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
-		})
-		if err != nil {
-			return err
-		}
-		matched := extractAggCount(rows)
 		active := tr.ThresholdValue != nil && CompareThreshold(float64(matched), tr.ThresholdOp, float64(*tr.ThresholdValue))
 		slog.DebugContext(ctx, "automate: evaluated threshold trigger via SQL aggregate pushdown",
 			"ontology", ont.APIName, "automation", at.APIName, "evaluationMode", EvalModeSQLAggregate, "matched", matched, "active", active)
 		return l.save(ctx, []observation{{active: active, metric: float64(matched)}})
 	}
 	var set setEvaluation
-	if err := w.eachObject(ctx, ont, tr.ObjectType, setPage, l, func(objs []*objstore.Object) error {
-		for _, o := range objs {
-			set.add(w.cond, at, o.Props)
+	for _, tn := range targetTypes {
+		if err := w.eachObject(ctx, ont, tn, setPage, l, func(objs []*objstore.Object) error {
+			for _, o := range objs {
+				set.add(w.cond, at, o.Props)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		return err
 	}
 	if err := set.check(); err != nil {
 		return err
@@ -244,7 +254,7 @@ func (w *Watcher) evaluateSeries(ctx context.Context, ont *spec.CompiledOntology
 
 // eachObject pages through the live objects of typ, keeping the lease alive.
 func (w *Watcher) eachObject(ctx context.Context, ont *spec.CompiledOntology, typ string, size int, l *watchLeaseHeld, fn func([]*objstore.Object) error) error {
-	if ot := ont.ObjectTypes[typ]; ot == nil || ot.IsVirtual() {
+	if !ont.ObjectTypes[typ].HasMaterializedTable() {
 		return fmt.Errorf("objects of type %s are not stored here and cannot be watched", typ)
 	}
 	page := objstore.Page{Size: size}
@@ -268,7 +278,7 @@ func (w *Watcher) eachObject(ctx context.Context, ont *spec.CompiledOntology, ty
 
 // runPending runs at once for every open episode.
 func (w *Watcher) runPending(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, l *watchLeaseHeld) error {
-	run := launcher{store: w.Store, applier: w.Applier, agents: w.AgentDispatcher}
+	run := launcher{store: w.Store, applier: w.Applier, agents: w.AgentDispatcher, functions: w.Functions, notifier: w.Notifier}
 	for {
 		episodes, err := l.pending(ctx)
 		if err != nil || len(episodes) == 0 {
@@ -312,39 +322,76 @@ func (w *Watcher) runForObject(ctx context.Context, ont *spec.CompiledOntology, 
 }
 
 // runForSet runs at for an object set that reached its threshold: once for every member when the templates of at
-// refer to an object, as {{pk}} does, otherwise once.
+// refer to an object (as {{pk}} or {{ref}} does, or when an objectRef<@Interface> action parameter is auto-bound),
+// otherwise once.
 func (w *Watcher) runForSet(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, ep episode, run launcher, l *watchLeaseHeld) error {
 	tr := at.Trigger.ObjectSet
 	o := occasion{
-		cause: fmt.Sprintf("episode:%d", ep.id), trigger: "objectSet:" + tr.ObjectType + ":THRESHOLD",
+		cause: fmt.Sprintf("episode:%d", ep.id), trigger: "objectSet:" + SubjectLabel(at) + ":THRESHOLD",
 		triggerKind: "OBJECT_SET", objectType: tr.ObjectType,
 	}
 	o.vars = eventVars(Event{ObjectType: tr.ObjectType, Op: "MODIFY"})
-	for _, perObject := range []string{"pk", "object", "previous"} {
+	for _, perObject := range []string{"pk", "primaryKey", "ref", "object", "previous"} {
 		delete(o.vars, perObject)
 	}
-	if rendersWith(at, o.vars) {
+	needsPerMember := !rendersWith(at, o.vars) || needsPolymorphicMemberBinding(ont, at)
+	if !needsPerMember {
 		return run.launch(ctx, ont, at, o)
 	}
-	return w.eachObject(ctx, ont, tr.ObjectType, setPage, l, func(objs []*objstore.Object) error {
-		var set setEvaluation
-		for _, obj := range objs {
-			if !set.add(w.cond, at, obj.Props) {
-				continue
+	for _, tn := range TriggerObjectTypesOf(ont, at).Participating {
+		if err := w.eachObject(ctx, ont, tn, setPage, l, func(objs []*objstore.Object) error {
+			var set setEvaluation
+			for _, obj := range objs {
+				if !set.add(w.cond, at, obj.Props) {
+					continue
+				}
+				member := o
+				member.objectType = tn
+				if tr.InterfaceType != "" {
+					member.cause += ":" + tn + ":" + obj.Ref.PK
+				} else {
+					member.cause += ":" + obj.Ref.PK
+				}
+				member.pk = obj.Ref.PK
+				member.vars = eventVars(Event{ObjectType: tn, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props})
+				if err := run.launch(ctx, ont, at, member); err != nil {
+					return err
+				}
+				if err := l.renew(ctx); err != nil {
+					return err
+				}
 			}
-			member := o
-			member.cause += ":" + obj.Ref.PK
-			member.pk = obj.Ref.PK
-			member.vars = eventVars(Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props})
-			if err := run.launch(ctx, ont, at, member); err != nil {
-				return err
-			}
-			if err := l.renew(ctx); err != nil {
-				return err
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func needsPolymorphicMemberBinding(ont *spec.CompiledOntology, at *spec.AutomationType) bool {
+	if ont == nil || at == nil || at.Trigger.ObjectSet == nil || at.Trigger.ObjectSet.InterfaceType == "" {
+		return false
+	}
+	if at.Effect != nil && at.Effect.AgentTask != nil {
+		return false
+	}
+	act := ont.ActionTypes[at.Action.Type]
+	if act == nil {
+		return false
+	}
+	iface := at.Trigger.ObjectSet.InterfaceType
+	it := ont.InterfaceTypes[iface]
+	for pName, pSpec := range act.Parameters {
+		if pSpec.Type.Kind == spec.KindObjectRef && pSpec.Type.Interface != "" {
+			if pSpec.Type.Interface == iface || (it != nil && it.ExtendsInterface(pSpec.Type.Interface)) {
+				if _, explicit := at.Action.Parameters[pName]; !explicit {
+					return true
+				}
 			}
 		}
-		return nil
-	})
+	}
+	return false
 }
 
 // rendersWith reports whether vars are all that the templates of at refer to.

@@ -541,6 +541,48 @@ func TestUserPreferencesOptOutAndNonDefaultOrgSecretIsolation(t *testing.T) {
 	}
 }
 
+func TestChannelsDoNotSendWithAnEmptySecret(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"code":0,"errcode":0}`))
+	}))
+	defer srv.Close()
+	addr, mails, mu := startLocalSMTPServer(t, false, false)
+	host, port, _ := net.SplitHostPort(addr)
+	blank := map[string]string{"vault://blank": " \n"}
+	svc := NewService(NewMemStore(), nil, &mapSecrets{vals: blank, orgVal: map[string]map[string]string{"acme_corp": blank}}, nil)
+	channels := []Channel{
+		{Kind: ChannelFeishu, Config: map[string]any{"webhookUrl": srv.URL}},
+		{Kind: ChannelDingTalk, Config: map[string]any{"webhookUrl": srv.URL}},
+		{Kind: ChannelEmailSMTP, Config: map[string]any{"host": host, "port": port, "tlsMode": "none", "username": "mailer", "fromAddress": "noreply@ontology.test"}},
+	}
+	for _, org := range []string{tenant.DefaultOrgID, "acme_corp"} {
+		for _, ch := range channels {
+			send := func(ref string) error {
+				ch.SecretRef = ref
+				return svc.DispatchDelivery(tenant.WithOrg(context.Background(), org), &ch, Delivery{
+					ID: "ndl_1", ChannelKind: ch.Kind, RecipientTarget: "reviewer@ontology.test", Subject: "Approval required",
+					Payload: map[string]any{"title": "Approval required"},
+				})
+			}
+			sent := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return int(hits.Load()) + len(*mails)
+			}
+			before := sent()
+			if err := send("vault://blank"); err == nil || !IsPermanent(err) || !strings.Contains(err.Error(), `"vault://blank" is empty`) || sent() != before {
+				t.Errorf("%s, %s: %v after %d messages; want a permanent error that names the reference", org, ch.Kind, err, sent()-before)
+			}
+			before = sent()
+			if err := send(""); err != nil || sent() != before+1 {
+				t.Errorf("%s, %s without a secret: %v after %d messages, want one", org, ch.Kind, err, sent()-before)
+			}
+		}
+	}
+}
+
 func TestReportSubscriptionZeroLeakAndDirectEmailPDF(t *testing.T) {
 	ctx := tenant.WithOrg(context.Background(), "default")
 	store := NewMemStore()

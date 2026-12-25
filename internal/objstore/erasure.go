@@ -31,8 +31,10 @@ type ErasureResult struct {
 	OutboxScrubbed        int64    `json:"outboxScrubbed"`
 	AttachmentsDeleted    int64    `json:"attachmentsDeleted"`
 	MediaDocsDeleted      int64    `json:"mediaDocsDeleted"`
+	MediaRefsTombstoned   int64    `json:"mediaRefsTombstoned"`
 	EmbeddingsDeleted     int64    `json:"embeddingsDeleted"`
 	DomainMemoriesDeleted int64    `json:"domainMemoriesDeleted"`
+	MergeRecordsScrubbed  int64    `json:"mergeRecordsScrubbed"`
 	AttachmentS3Keys      []string `json:"-"`
 	TombstoneWritten      bool     `json:"tombstoneWritten"`
 }
@@ -50,7 +52,7 @@ type ErasedTombstone struct {
 
 // EraseObject physically hard-deletes an object across obj.*, link join tables, version history,
 // scenario overlays, attachments, linked media documents/chunks, and pgvector embeddings,
-// irreversibly scrubs field payloads in edits.object_edit & edits.outbox, and optionally inserts
+// irreversibly scrubs field payloads in edits.object_edit, edits.outbox & edits.object_merge_ledger, and optionally inserts
 // an anti-resync tombstone in edits.erased_object.
 func (s *Store) EraseObject(
 	ctx context.Context,
@@ -138,6 +140,9 @@ WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND (source_pk = $4 OR 
 			orgID, ont.APIName, objectType, pk); err != nil {
 			return fmt.Errorf("delete merge source pointers: %w", err)
 		}
+		if res.MergeRecordsScrubbed, err = scrubMergeLedger(ctx, tx, ont, objectType, pk); err != nil {
+			return fmt.Errorf("scrub merge ledger: %w", err)
+		}
 
 		// 4. Hard-delete Copy-on-Write scenario overlays
 		tag, err = tx.Exec(ctx, `
@@ -207,14 +212,71 @@ RETURNING s3_key`,
 		rows.Close()
 
 		// 8. Delete linked media documents (cascades to media.chunk & media.document_version)
-		tag, err = tx.Exec(ctx, `
+		// and tombstone any mediaReference columns referencing those deleted documents across obj.*.
+		docRows, err := tx.Query(ctx, `
 DELETE FROM media.document
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4
+RETURNING id`,
 			orgID, ont.APIName, objectType, pk)
 		if err != nil {
 			return fmt.Errorf("delete linked media documents: %w", err)
 		}
-		res.MediaDocsDeleted = tag.RowsAffected()
+		var deletedDocIDs []string
+		for docRows.Next() {
+			var docID string
+			if err := docRows.Scan(&docID); err != nil {
+				docRows.Close()
+				return err
+			}
+			deletedDocIDs = append(deletedDocIDs, docID)
+		}
+		if err := docRows.Err(); err != nil {
+			docRows.Close()
+			return err
+		}
+		docRows.Close()
+		res.MediaDocsDeleted = int64(len(deletedDocIDs))
+
+		if len(deletedDocIDs) > 0 {
+			for _, refOT := range ont.ObjectTypes {
+				if refOT == nil || !refOT.HasMaterializedTable() {
+					continue
+				}
+				refTbl := tableIdent(refOT.TableName)
+				for _, pn := range refOT.PropertyOrder {
+					pr := refOT.Properties[pn]
+					if pr == nil || pr.IsDerived() {
+						continue
+					}
+					col := ident(ColumnName(pr))
+					if pr.Type.Base == spec.TMediaReference {
+						setExpr := "NULL"
+						if pr.Required {
+							setExpr = `'{"_erased":true}'::jsonb`
+						}
+						tTag, err := tx.Exec(ctx, fmt.Sprintf(
+							`UPDATE %s SET %s = %s, "_version" = "_version" + 1 WHERE "_org_id" = $1 AND %s->>'documentId' = ANY($2)`,
+							refTbl, col, setExpr, col), orgID, deletedDocIDs)
+						if err != nil {
+							return fmt.Errorf("tombstone mediaReference %s.%s: %w", refOT.APIName, pn, err)
+						}
+						res.MediaRefsTombstoned += tTag.RowsAffected()
+					} else if pr.Type.Base == spec.TArray && pr.Type.Elem != nil && pr.Type.Elem.Base == spec.TMediaReference {
+						tTag, err := tx.Exec(ctx, fmt.Sprintf(
+							`UPDATE %s SET %s = COALESCE((
+  SELECT jsonb_agg(CASE WHEN elem->>'documentId' = ANY($2) THEN '{"_erased":true}'::jsonb ELSE elem END)
+  FROM jsonb_array_elements(%s) elem
+), '[]'::jsonb), "_version" = "_version" + 1
+WHERE "_org_id" = $1 AND EXISTS (SELECT 1 FROM jsonb_array_elements(%s) elem WHERE elem->>'documentId' = ANY($2))`,
+							refTbl, col, col, col), orgID, deletedDocIDs)
+						if err != nil {
+							return fmt.Errorf("tombstone array<mediaReference> %s.%s: %w", refOT.APIName, pn, err)
+						}
+						res.MediaRefsTombstoned += tTag.RowsAffected()
+					}
+				}
+			}
+		}
 
 		// 9. Delete built-in pgvector embeddings for this object
 		tag, err = tx.Exec(ctx, `

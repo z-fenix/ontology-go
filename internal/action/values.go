@@ -134,6 +134,12 @@ func coerce(base spec.BaseType, v any) (any, error) {
 			return m, nil
 		}
 		return nil, fmt.Errorf("expected struct object, got %T", v)
+	case spec.TMediaReference:
+		m, err := objstore.ValidateMediaReferenceValue(v, nil)
+		if err != nil {
+			return nil, err
+		}
+		return m, nil
 	}
 	return nil, fmt.Errorf("unsupported parameter type %s", base)
 }
@@ -167,6 +173,8 @@ func zeroValue(base spec.BaseType) any {
 		return false
 	case spec.TTimestamp, spec.TDate:
 		return time.Time{}
+	case spec.TMediaReference, spec.TStruct:
+		return map[string]any{}
 	}
 	return ""
 }
@@ -253,6 +261,22 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 	case spec.TStruct:
 		if _, err := objstore.ValidateStructValue(ont, p.Fields, v); err != nil {
 			return err
+		}
+	case spec.TMediaReference:
+		if _, err := objstore.ValidateMediaReferenceValue(v, p.MediaConstraint); err != nil {
+			return err
+		}
+	case spec.TArray:
+		if p.Type.Elem != nil && p.Type.Elem.Base == spec.TMediaReference {
+			items, ok := v.([]any)
+			if !ok {
+				return fmt.Errorf("expected array of mediaReference objects, got %T", v)
+			}
+			for idx, item := range items {
+				if _, err := objstore.ValidateMediaReferenceValue(item, p.MediaConstraint); err != nil {
+					return fmt.Errorf("[%d]: %w", idx, err)
+				}
+			}
 		}
 	}
 	if p.CodeRule != "" {

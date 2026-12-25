@@ -32,6 +32,7 @@ import {
 } from "recharts";
 import {
   aggregateObjects,
+  aggregateObjectSet,
   applyAction,
   executeFunction,
   executeLogicFunction,
@@ -40,10 +41,22 @@ import {
   listScenarios,
   searchByMode,
   searchObjects,
+  searchObjectSet,
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import {
+  acceptsObjectType,
+  boundObject,
+  boundParamObject,
+  initialValuesForObject,
+  objectParamText,
+  objectParamValue,
+  objectTypeMismatch,
+  rejectedObjectReason,
+} from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
@@ -100,6 +113,8 @@ import type {
 
 export interface ObjectSetState {
   objectType: string;
+  interfaceType?: string;
+  narrowToObjectType?: string;
   filters: Record<string, string>;
   searchText: string;
   spatial?: GeoSpatialQuery | null;
@@ -109,6 +124,76 @@ export interface ObjectSetState {
   rows: ObjectView[];
   loading: boolean;
   error?: string;
+}
+
+/**
+ * Resolves the 360° ObjectView for a concrete ObjectType:
+ * 1. Explicit preferredViewName (if present);
+ * 2. Concrete default ObjectView (v.objectType === objectTypeName && v.isDefault);
+ * 3. First concrete ObjectView for objectTypeName;
+ * 4. Default interface ObjectView implemented by objectTypeName;
+ * 5. First interface ObjectView implemented by objectTypeName.
+ */
+export function resolveObjectViewForObject(
+  ontology: CompiledOntology,
+  objectTypeName: string | undefined,
+  preferredViewName?: string,
+): ObjectViewSpec | undefined {
+  if (preferredViewName && ontology.objectViews?.[preferredViewName]) {
+    return ontology.objectViews[preferredViewName];
+  }
+  if (!objectTypeName) return undefined;
+  const allViews = Object.values(ontology.objectViews ?? {});
+  const concreteDefault = allViews.find((v) => v.objectType === objectTypeName && v.isDefault);
+  if (concreteDefault) return concreteDefault;
+  const concreteFirst = allViews.find((v) => v.objectType === objectTypeName);
+  if (concreteFirst) return concreteFirst;
+  const impls = ontology.objectTypes?.[objectTypeName]?.implements ?? [];
+  for (const iface of impls) {
+    const ifDefault = allViews.find((v) => v.interfaceType === iface && v.isDefault);
+    if (ifDefault) return ifDefault;
+  }
+  for (const iface of impls) {
+    const ifFirst = allViews.find((v) => v.interfaceType === iface);
+    if (ifFirst) return ifFirst;
+  }
+  return undefined;
+}
+
+function propertiesForObjectSet(
+  ontology: CompiledOntology,
+  objectType: string,
+  interfaceType?: string,
+): Record<string, CompiledOntology["objectTypes"][string]["properties"][string]> {
+  if (interfaceType && ontology.interfaceTypes?.[interfaceType]) {
+    return ontology.interfaceTypes[interfaceType].properties ?? {};
+  }
+  return ontology.objectTypes?.[objectType]?.properties ?? {};
+}
+
+function buildWorkshopObjectSetAST(
+  ontology: CompiledOntology,
+  st: Pick<ObjectSetState, "objectType" | "interfaceType" | "narrowToObjectType" | "filters" | "spatial" | "spatialField" | "extraWhere">,
+): Record<string, unknown> {
+  let ast: Record<string, unknown> = st.interfaceType
+    ? { base: { interfaceType: st.interfaceType } }
+    : { base: { objectType: st.objectType } };
+  const where = objectSetWhere(
+    ontology,
+    st.objectType,
+    st.filters,
+    st.spatial,
+    st.spatialField,
+    st.extraWhere,
+    st.interfaceType,
+  );
+  if (where) {
+    ast = { filter: { from: ast, where } };
+  }
+  if (st.interfaceType && st.narrowToObjectType) {
+    ast = { narrowTo: { from: ast, objectType: st.narrowToObjectType } };
+  }
+  return ast;
 }
 
 interface MetricState {
@@ -125,8 +210,9 @@ function objectSetWhere(
   spatial?: GeoSpatialQuery | null,
   spatialField?: string,
   extraWhere?: Record<string, unknown> | null,
+  interfaceType?: string,
 ): Record<string, unknown> | undefined {
-  const properties = ontology.objectTypes[objectType]?.properties ?? {};
+  const properties = propertiesForObjectSet(ontology, objectType, interfaceType);
   const clauses: Record<string, unknown>[] = [];
   for (const [field, value] of Object.entries(filters)) {
     if (!value.trim()) continue;
@@ -381,9 +467,12 @@ export function ObjectViewRenderer({
   onSelectLinked,
   compact = false,
 }: ObjectViewRendererProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
-  const ot = ontology.objectTypes[viewSpec.objectType] ?? ontology.objectTypes[object.type];
+  const ot = (viewSpec.objectType ? ontology.objectTypes[viewSpec.objectType] : undefined) ?? ontology.objectTypes[object.type];
+  const it = viewSpec.interfaceType ? ontology.interfaceTypes?.[viewSpec.interfaceType] : undefined;
+  const resolvePropSpec = (propName: string) => ot?.properties?.[propName] ?? it?.properties?.[propName];
   const redactedSet = useMemo(() => new Set(object.__redacted ?? []), [object.__redacted]);
 
   const [linkedRows, setLinkedRows] = useState<Record<string, ObjectView[]>>({});
@@ -458,6 +547,11 @@ export function ObjectViewRenderer({
               <Badge tone="ai" className="text-[10px]">
                 <Layers size={10} /> {localizeText(viewSpec.i18n, viewSpec.displayName || viewSpec.apiName, locale)}
               </Badge>
+              {viewSpec.interfaceType && (
+                <Badge tone="neutral" className="text-[10px]" data-testid="object-view-inherited-interface-badge">
+                  {t("polymorphic.inheritedViewBadge")} · @{viewSpec.interfaceType}
+                </Badge>
+              )}
             </div>
             <h3 className="text-[16px] font-semibold mt-1 truncate" style={{ color: "var(--text-primary)" }}>
               {headline}
@@ -487,7 +581,7 @@ export function ObjectViewRenderer({
         {(viewSpec.headerKpis ?? []).length > 0 && (
           <div className={`grid gap-2 ${compact ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4"}`}>
             {(viewSpec.headerKpis ?? []).map((kpi) => {
-              const prop = ot?.properties?.[kpi.property];
+              const prop = resolvePropSpec(kpi.property);
               const isRedacted = redactedSet.has(kpi.property);
               const val = kpi.property === ot?.primaryKey ? object.pk : object.properties?.[kpi.property];
               const enumRes =
@@ -536,7 +630,7 @@ export function ObjectViewRenderer({
           <CardBody>
             <div className={`grid gap-x-4 gap-y-2.5 ${grp.columns === 1 || compact ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2"}`}>
               {grp.properties.map((propName) => {
-                const prop = ot?.properties?.[propName];
+                const prop = resolvePropSpec(propName);
                 const isRedacted = redactedSet.has(propName);
                 const val = propName === ot?.primaryKey ? object.pk : object.properties?.[propName];
                 const enumRes =
@@ -558,6 +652,14 @@ export function ObjectViewRenderer({
                         <Badge tone="amber">
                           <Lock size={10} /> {resolveSensitivityLabel(prop?.sensitivity, locale)}
                         </Badge>
+                      ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
+                        <MediaReferenceBadge
+                          session={session}
+                          objectType={object.type}
+                          pk={object.pk}
+                          property={propName}
+                          value={val}
+                        />
                       ) : enumRes?.isLocalized ? (
                         <Badge tone={statusTone(enumRes.raw)}>{enumRes.label}</Badge>
                       ) : (
@@ -864,6 +966,7 @@ function resolveBindingValue(
 export interface WorkshopNavigateAppRequest {
   targetApp: string;
   pageId?: string;
+  /** Values by variable name. An object is its key plus its type under "<name>.type"; both also go into the URL as var_<name>. */
   variableBindings: Record<string, string>;
 }
 
@@ -1003,9 +1106,11 @@ export function WorkshopAppRenderer({
     const pendingSelectedFetches: Array<{ varName: string; objectType: string; pk: string }> = [];
 
     for (const v of appSpec.variables ?? []) {
-      if (v.kind === "objectSet" && v.objectType) {
+      if (v.kind === "objectSet" && (v.objectType || v.interfaceType)) {
         initSets[v.name] = {
-          objectType: v.objectType,
+          objectType: v.objectType ?? "",
+          interfaceType: v.interfaceType,
+          narrowToObjectType: "",
           filters: {},
           searchText: "",
           rows: [],
@@ -1026,12 +1131,24 @@ export function WorkshopAppRenderer({
         }
       } else if (v.kind === "selectedObject") {
         const rawPk = (incomingVars[v.name] ?? "").trim();
-        if (rawPk && v.objectType) {
+        // Links made before the type was carried name only the key, which is enough for one object type.
+        const incomingType = (incomingVars[`${v.name}.type`] ?? "").trim() || v.objectType || "";
+        const target = { objectType: v.objectType, interface: v.interfaceType };
+        initVars[v.name] = null;
+        if (rawPk && acceptsObjectType(ontology, target, incomingType)) {
           // Seed placeholder so initial objectSet auto-selection never clobbers the deep-linked object.
-          initVars[v.name] = { type: v.objectType, pk: rawPk, properties: {} } as ObjectView;
-          pendingSelectedFetches.push({ varName: v.name, objectType: v.objectType, pk: rawPk });
-        } else {
-          initVars[v.name] = null;
+          initVars[v.name] = { type: incomingType, pk: rawPk, properties: {} } as ObjectView;
+          pendingSelectedFetches.push({ varName: v.name, objectType: incomingType, pk: rawPk });
+        } else if (rawPk) {
+          toast(
+            incomingType
+              ? t("workshopOps.crossAppObjectRejected", {
+                  target: v.name,
+                  ...objectTypeMismatch(ontology, target, { type: incomingType, pk: rawPk }),
+                })
+              : t("workshopOps.crossAppObjectWithoutType", { target: v.name, pk: rawPk }),
+            { tone: "warning" },
+          );
         }
       } else {
         initVars[v.name] = null;
@@ -1079,7 +1196,7 @@ export function WorkshopAppRenderer({
 
   // Live SSE streaming for objectSet variables declaring live: true (VW011).
   useEffect(() => {
-    const liveVars = (appSpec.variables ?? []).filter((v) => v.kind === "objectSet" && v.live && v.objectType);
+    const liveVars = (appSpec.variables ?? []).filter((v) => v.kind === "objectSet" && v.live && (v.objectType || v.interfaceType));
     if (liveVars.length === 0) {
       setLiveStatus("idle");
       return;
@@ -1094,7 +1211,7 @@ export function WorkshopAppRenderer({
       let pendingTimer: number | null = null;
       const ctrl = watchObjectSetStream(
         effectiveSession,
-        { base: { objectType: v.objectType } },
+        v.interfaceType ? { base: { interfaceType: v.interfaceType } } : { base: { objectType: v.objectType } },
         {
           onReady: () => {
             if (active) setLiveStatus("connected");
@@ -1127,7 +1244,7 @@ export function WorkshopAppRenderer({
     return Object.entries(objectSets)
       .map(
         ([k, s]) =>
-          `${k}:${s.objectType}:${JSON.stringify(s.filters)}:${s.searchText}:${JSON.stringify(s.spatial ?? null)}:${JSON.stringify(s.extraWhere ?? null)}`,
+          `${k}:${s.objectType}:${s.interfaceType ?? ""}:${s.narrowToObjectType ?? ""}:${JSON.stringify(s.filters)}:${s.searchText}:${JSON.stringify(s.spatial ?? null)}:${JSON.stringify(s.extraWhere ?? null)}`,
       )
       .join("|");
   }, [objectSets]);
@@ -1160,33 +1277,44 @@ export function WorkshopAppRenderer({
       for (const dv of derivedVars) {
         if (dv.kind === "aggregation" && dv.sourceVariable && dv.aggregation) {
           const srcSet = objectSets[dv.sourceVariable];
-          if (!srcSet || !ontology.objectTypes[srcSet.objectType]) continue;
-          const op = dv.aggregation.op || "count";
-          const where = objectSetWhere(
-            ontology,
-            srcSet.objectType,
-            srcSet.filters,
-            srcSet.spatial,
-            srcSet.spatialField,
-            srcSet.extraWhere,
+          const hasValidTarget = Boolean(
+            srcSet &&
+              ((srcSet.interfaceType && ontology.interfaceTypes?.[srcSet.interfaceType]) ||
+                (srcSet.objectType && ontology.objectTypes[srcSet.objectType])),
           );
-          setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: true } }));
-          aggregateObjects(
-            effectiveSession,
-            srcSet.objectType,
+          if (!srcSet || !hasValidTarget) continue;
+          const op = dv.aggregation.op || "count";
+          const metricsSpec = [
             {
-              where,
-              metrics: [
-                {
-                  name: "value",
-                  op,
-                  ...(op === "count" ? {} : { field: dv.aggregation.field }),
-                  ...(dv.aggregation.percentile != null ? { percentile: dv.aggregation.percentile } : {}),
-                },
-              ],
+              name: "value",
+              op,
+              ...(op === "count" ? {} : { field: dv.aggregation.field }),
+              ...(dv.aggregation.percentile != null ? { percentile: dv.aggregation.percentile } : {}),
             },
-            { signal: ac.signal },
-          )
+          ];
+          setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: true } }));
+          const aggPromise = srcSet.interfaceType
+            ? aggregateObjectSet(effectiveSession, {
+                objectSet: buildWorkshopObjectSetAST(ontology, srcSet),
+                metrics: metricsSpec,
+              })
+            : aggregateObjects(
+                effectiveSession,
+                srcSet.objectType,
+                {
+                  where: objectSetWhere(
+                    ontology,
+                    srcSet.objectType,
+                    srcSet.filters,
+                    srcSet.spatial,
+                    srcSet.spatialField,
+                    srcSet.extraWhere,
+                  ),
+                  metrics: metricsSpec,
+                },
+                { signal: ac.signal },
+              );
+          aggPromise
             .then((res) => {
               if (ac.signal.aborted) return;
               const rawVal = res.groups?.[0]?.metrics?.value;
@@ -1244,8 +1372,18 @@ export function WorkshopAppRenderer({
     if (entries.length === 0) return;
 
     for (const [varName, st] of entries) {
-      if (!ontology.objectTypes[st.objectType]) continue;
-      const where = objectSetWhere(ontology, st.objectType, st.filters, st.spatial, st.spatialField, st.extraWhere);
+      const isIface = Boolean(st.interfaceType && ontology.interfaceTypes?.[st.interfaceType]);
+      if (!isIface && !ontology.objectTypes[st.objectType]) continue;
+      const where = objectSetWhere(
+        ontology,
+        st.objectType,
+        st.filters,
+        st.spatial,
+        st.spatialField,
+        st.extraWhere,
+        st.interfaceType,
+      );
+      const osAst = isIface ? buildWorkshopObjectSetAST(ontology, st) : null;
 
       // A metric covers the whole object set, so the server computes it; the rows below are only its first page.
       for (const w of activeWidgets) {
@@ -1260,17 +1398,18 @@ export function WorkshopAppRenderer({
           continue;
         }
         show({ value: null });
-        aggregateObjects(effectiveSession, st.objectType, {
-          where,
-          metrics: [
-            {
-              name: "value",
-              op,
-              ...(op === "count" ? {} : { field }),
-              ...(w.metric?.percentile != null ? { percentile: w.metric.percentile } : {}),
-            },
-          ],
-        })
+        const metricDef = [
+          {
+            name: "value",
+            op,
+            ...(op === "count" ? {} : { field }),
+            ...(w.metric?.percentile != null ? { percentile: w.metric.percentile } : {}),
+          },
+        ];
+        const metricPromise = osAst
+          ? aggregateObjectSet(effectiveSession, { objectSet: osAst, metrics: metricDef })
+          : aggregateObjects(effectiveSession, st.objectType, { where, metrics: metricDef });
+        metricPromise
           .then((res) => {
             const value = res.groups?.[0]?.metrics?.value;
             show({ value: value == null ? (op === "count" ? 0 : null) : Number(value), truncated: res.truncated });
@@ -1278,7 +1417,10 @@ export function WorkshopAppRenderer({
           .catch((err) => show({ value: null, error: (err as Error).message }));
       }
 
-      searchObjects(effectiveSession, st.objectType, { where, pageSize: 50 }, true)
+      const searchPromise = osAst
+        ? searchObjectSet(effectiveSession, { objectSet: osAst, pageSize: 50 })
+        : searchObjects(effectiveSession, st.objectType, { where, pageSize: 50 }, true);
+      searchPromise
         .then((page) => {
           if (cancelled) return;
           const rows = page.data ?? [];
@@ -1306,7 +1448,7 @@ export function WorkshopAppRenderer({
               setVariables((prev) => {
                 const existing = prev[w.outputVariable!] as ObjectView | null | undefined;
                 if (existing) {
-                  const updated = rows.find((r) => r.pk === existing.pk);
+                  const updated = rows.find((r) => r.pk === existing.pk && r.type === existing.type);
                   return updated ? { ...prev, [w.outputVariable!]: updated } : prev;
                 }
                 return rows.length > 0 ? { ...prev, [w.outputVariable!]: rows[0] } : prev;
@@ -1340,6 +1482,17 @@ export function WorkshopAppRenderer({
     });
   }, []);
 
+  const updateNarrowTo = useCallback((varName: string, narrowToObjectType: string) => {
+    setObjectSets((prev) => {
+      const cur = prev[varName];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [varName]: { ...cur, loading: true, narrowToObjectType },
+      };
+    });
+  }, []);
+
   const updateSpatialFilter = useCallback((varName: string, spatial: GeoSpatialQuery | null, spatialField?: string) => {
     setObjectSets((prev) => {
       const cur = prev[varName];
@@ -1369,12 +1522,12 @@ export function WorkshopAppRenderer({
         if (!cur) return prev;
         return {
           ...prev,
-          [varName]: { ...cur, loading: true, filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined },
+          [varName]: { ...cur, loading: true, narrowToObjectType: "", filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined },
         };
       }
       const next: Record<string, ObjectSetState> = {};
       for (const [k, v] of Object.entries(prev)) {
-        next[k] = { ...v, loading: true, filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined };
+        next[k] = { ...v, loading: true, narrowToObjectType: "", filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined };
       }
       return next;
     });
@@ -1388,6 +1541,25 @@ export function WorkshopAppRenderer({
       widgetOnActionSuccess?: WorkshopEventActionSpec[],
     ) => {
       if (!actions || actions.length === 0) return;
+      const lookup = (name: string) => (name === "row" && ctx.row ? ctx.row : variables[name]);
+      // Resolves the parameters of an action, or says why it cannot run on the bound object.
+      const bindActionParams = (act: WorkshopEventActionSpec) => {
+        const objects: Record<string, ObjectView> = {};
+        const texts: Record<string, string> = {};
+        for (const [name, expr] of Object.entries(act.paramBindings ?? {})) {
+          const param = ontology.actionTypes?.[act.actionType ?? ""]?.parameters?.[name];
+          const obj = boundParamObject(ontology, param, expr, lookup);
+          if (param && obj) {
+            const rejected = rejectedObjectReason(ontology, param, name, obj, t);
+            if (rejected) return { objects, texts, rejected };
+            objects[name] = obj;
+            texts[name] = objectParamText(param, obj);
+          } else {
+            texts[name] = resolveBindingValue(expr, ctx, variables);
+          }
+        }
+        return { objects, texts, rejected: undefined };
+      };
       for (const act of actions) {
         switch (act.kind) {
           case "navigatePage":
@@ -1396,9 +1568,15 @@ export function WorkshopAppRenderer({
           case "navigateApp": {
             if (!act.targetApp) break;
             const resolvedBindings: Record<string, string> = {};
+            const targetVars = ontology.workshopApps?.[act.targetApp]?.variables;
             for (const [tv, expr] of Object.entries(act.variableBindings ?? {})) {
-              const val = resolveBindingValue(expr, ctx, variables).trim();
-              if (val) resolvedBindings[tv] = val;
+              const obj = boundObject(expr, lookup);
+              const val = obj ? obj.pk : resolveBindingValue(expr, ctx, variables).trim();
+              if (!val) continue;
+              resolvedBindings[tv] = val;
+              // The target app checks the type; an app the caller cannot see here gets it as well.
+              const kind = targetVars?.find((v) => v.name === tv)?.kind;
+              if (obj && (!kind || kind === "selectedObject")) resolvedBindings[`${tv}.type`] = obj.type;
             }
             onNavigateApp?.({
               targetApp: act.targetApp,
@@ -1409,9 +1587,13 @@ export function WorkshopAppRenderer({
           }
           case "setVariable": {
             if (!act.targetVariable) break;
+            const targetKind = appSpec.variables?.find((v) => v.name === act.targetVariable)?.kind;
+            const obj = targetKind === "selectedObject" ? boundObject(act.value, lookup) : undefined;
             if (act.filterField && objectSets[act.targetVariable]) {
               const resolved = resolveEventTemplate(act.value, ctx, variables);
               updateFilter(act.targetVariable, act.filterField, resolved);
+            } else if (obj) {
+              setVariable(act.targetVariable, obj);
             } else if (act.value === "{{row}}" && ctx.row) {
               setVariable(act.targetVariable, ctx.row);
             } else {
@@ -1434,16 +1616,17 @@ export function WorkshopAppRenderer({
                 });
               }
             } else if (act.actionType) {
-              const initVals: Record<string, string> = {};
-              for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-                initVals[pk] = resolveBindingValue(expr, ctx, variables);
+              const bound = bindActionParams(act);
+              if (bound.rejected) {
+                toast(bound.rejected, { tone: "warning" });
+                break;
               }
               setDrawerState({
                 kind: "action",
                 title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
                 actionType: act.actionType,
                 paramBindings: act.paramBindings,
-                initialValues: initVals,
+                initialValues: bound.texts,
                 onSuccessEvents: widgetOnActionSuccess,
                 contextRow: ctx.row,
               });
@@ -1453,16 +1636,17 @@ export function WorkshopAppRenderer({
           case "openActionDrawer": {
             if (!act.actionType) break;
             const drawerTitle = localizeText(act.i18n, act.title || "", locale);
-            const initVals: Record<string, string> = {};
-            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-              initVals[pk] = resolveBindingValue(expr, ctx, variables);
+            const bound = bindActionParams(act);
+            if (bound.rejected) {
+              toast(bound.rejected, { tone: "warning" });
+              break;
             }
             setDrawerState({
               kind: "action",
               title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
               actionType: act.actionType,
               paramBindings: act.paramBindings,
-              initialValues: initVals,
+              initialValues: bound.texts,
               onSuccessEvents: widgetOnActionSuccess,
               contextRow: ctx.row,
             });
@@ -1473,12 +1657,17 @@ export function WorkshopAppRenderer({
             break;
           case "runAction": {
             if (!act.actionType) break;
+            const bound = bindActionParams(act);
+            if (bound.rejected) {
+              toast(bound.rejected, { tone: "warning" });
+              break;
+            }
             const actionSpec = ontology.actionTypes?.[act.actionType];
             const payload: Record<string, unknown> = {};
-            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-              const rawVal = resolveBindingValue(expr, ctx, variables);
-              const paramMeta = actionSpec?.parameters?.[pk];
-              payload[pk] = paramMeta ? coerceActionParam(rawVal, paramMeta) : rawVal;
+            for (const [name, text] of Object.entries(bound.texts)) {
+              const param = actionSpec?.parameters?.[name];
+              const obj = bound.objects[name];
+              payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
             }
             try {
               const res = await applyAction(effectiveSession, act.actionType, payload);
@@ -1508,7 +1697,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [effectiveSession, locale, objectSets, onNavigateApp, ontology.actionTypes, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -1582,7 +1771,14 @@ export function WorkshopAppRenderer({
         if (w.kind === "filter_bar") {
           const targetVar = w.outputVariable || w.inputVariable || "";
           const setState = objectSets[targetVar];
-          const ot = setState ? ontology.objectTypes[setState.objectType] : undefined;
+          const ot = setState?.objectType ? ontology.objectTypes[setState.objectType] : undefined;
+          const it = setState?.interfaceType ? ontology.interfaceTypes?.[setState.interfaceType] : undefined;
+          const filterProps = ot?.properties ?? it?.properties ?? {};
+          const implTypes = setState?.interfaceType
+            ? Object.values(ontology.objectTypes ?? {})
+                .filter((cand) => (cand.implements ?? []).includes(setState.interfaceType!))
+                .sort((a, b) => a.apiName.localeCompare(b.apiName))
+            : [];
           const nlOpen = Boolean(nlBarOpenByWidget[w.id]);
           return (
             <div key={w.id} className={spanCls}>
@@ -1593,8 +1789,28 @@ export function WorkshopAppRenderer({
                       <Filter size={13} style={{ color: "var(--accent)" }} />
                       <span>{title}</span>
                     </div>
+                    {setState?.interfaceType && implTypes.length > 0 && (
+                      <div className="min-w-[180px] flex-1 max-w-[240px]">
+                        <div className="text-[10.5px] mb-1 font-medium" style={{ color: "var(--text-muted)" }}>
+                          {t("polymorphic.narrowToLabel")}
+                        </div>
+                        <Select
+                          value={setState.narrowToObjectType ?? ""}
+                          onChange={(e) => updateNarrowTo(targetVar, e.target.value)}
+                          className="h-8 text-[12px]"
+                          data-testid={`filter-narrow-${w.id}`}
+                        >
+                          <option value="">{t("polymorphic.narrowToAll")}</option>
+                          {implTypes.map((impl) => (
+                            <option key={impl.apiName} value={impl.apiName}>
+                              {resolveLabel(impl, locale, impl.apiName)} ({impl.apiName})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
                     {(w.filterFields ?? []).map((ff) => {
-                      const prop = ot?.properties?.[ff];
+                      const prop = filterProps[ff];
                       const enumOpts =
                         prop?.constraints?.enum ??
                         (prop?.valueType ? ontology.valueTypes?.[prop.valueType]?.constraints?.enum : undefined);
@@ -1740,6 +1956,8 @@ export function WorkshopAppRenderer({
                 widget={w}
                 title={title}
                 objectType={otName}
+                interfaceType={setState?.interfaceType}
+                narrowToObjectType={setState?.narrowToObjectType}
                 filters={setState?.filters ?? {}}
                 refreshTick={refreshTick}
                 onGroupClick={(groupVal) => {
@@ -1815,6 +2033,7 @@ export function WorkshopAppRenderer({
                 ontology={ontology}
                 session={effectiveSession}
                 locale={locale}
+                interfaceType={setState?.interfaceType}
                 rows={setState?.rows ?? []}
                 loading={Boolean(setState?.loading)}
                 error={setState?.error}
@@ -1861,10 +2080,7 @@ export function WorkshopAppRenderer({
         if (w.kind === "object_view") {
           const obj = (w.inputVariable ? variables[w.inputVariable] : null) as ObjectView | null;
           const preferredName = w.objectView || (typeof w.config?.objectView === "string" ? w.config.objectView : "");
-          const viewSpec =
-            (preferredName ? ontology.objectViews?.[preferredName] : undefined) ??
-            Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj?.type && v.isDefault) ??
-            Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj?.type);
+          const viewSpec = resolveObjectViewForObject(ontology, obj?.type, preferredName);
 
           return (
             <div key={w.id} className={spanCls}>
@@ -1888,14 +2104,11 @@ export function WorkshopAppRenderer({
                       compact
                       onTriggerAction={(actName, targetObj) => {
                         const actMeta = ontology.actionTypes?.[actName];
-                        const objParam = Object.entries(actMeta?.parameters ?? {}).find(
-                          ([, p]) => p.type.objectType === targetObj.type,
-                        )?.[0];
                         setDrawerState({
                           kind: "action",
                           title: resolveLabel(actMeta, locale, actName),
                           actionType: actName,
-                          initialValues: objParam ? { [objParam]: targetObj.pk } : {},
+                          initialValues: initialValuesForObject(ontology, actMeta, targetObj),
                         });
                       }}
                     />
@@ -1977,6 +2190,7 @@ export function WorkshopAppRenderer({
                 widget={w}
                 title={title}
                 objectType={ot}
+                interfaceType={setState?.interfaceType}
                 rows={setState?.rows ?? []}
                 selectedPk={selObj?.pk}
                 onSelectRow={(row) => {
@@ -2302,12 +2516,10 @@ export function WorkshopAppRenderer({
 
   const isSidebarNav = visiblePages.length > 1 && appSpec.navigation === "sidebar";
 
-  // Resolve drawer view spec if objectView drawer is open
+  // Resolve drawer view spec if objectView drawer is open (concrete view first, fallback to implemented interface view)
   const drawerViewSpec =
     drawerState?.kind === "objectView"
-      ? (drawerState.viewSpecName ? ontology.objectViews?.[drawerState.viewSpecName] : undefined) ??
-        Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === drawerState.object.type && v.isDefault) ??
-        Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === drawerState.object.type)
+      ? resolveObjectViewForObject(ontology, drawerState.object.type, drawerState.viewSpecName)
       : undefined;
 
   return (
@@ -2421,14 +2633,11 @@ export function WorkshopAppRenderer({
                 compact
                 onTriggerAction={(actName, targetObj) => {
                   const actMeta = ontology.actionTypes?.[actName];
-                  const objParam = Object.entries(actMeta?.parameters ?? {}).find(
-                    ([, p]) => p.type.objectType === targetObj.type,
-                  )?.[0];
                   setDrawerState({
                     kind: "action",
                     title: resolveLabel(actMeta, locale, actName),
                     actionType: actName,
-                    initialValues: objParam ? { [objParam]: targetObj.pk } : {},
+                    initialValues: initialValuesForObject(ontology, actMeta, targetObj),
                   });
                 }}
               />
@@ -2480,6 +2689,8 @@ function WorkshopChartWidget({
   widget,
   title,
   objectType,
+  interfaceType,
+  narrowToObjectType,
   filters,
   refreshTick,
   onGroupClick,
@@ -2489,6 +2700,8 @@ function WorkshopChartWidget({
   widget: WorkshopWidgetSpec;
   title: string;
   objectType: string;
+  interfaceType?: string;
+  narrowToObjectType?: string;
   filters: Record<string, string>;
   refreshTick: number;
   onGroupClick: (groupValue: string) => void;
@@ -2506,8 +2719,9 @@ function WorkshopChartWidget({
   const limit = chart?.limit || 12;
   const sortDesc = chart?.sortDesc !== false;
   const primaryColor = toneColor(chart?.tone);
-  const ot = ontology.objectTypes?.[objectType];
-  const groupProp = groupBy ? ot?.properties?.[groupBy] : undefined;
+  const ot = objectType ? ontology.objectTypes?.[objectType] : undefined;
+  const it = interfaceType ? ontology.interfaceTypes?.[interfaceType] : undefined;
+  const groupProp = groupBy ? ot?.properties?.[groupBy] ?? it?.properties?.[groupBy] : undefined;
   const clickable = (widget.events?.onChartClick?.length ?? 0) > 0;
 
   const [loading, setLoading] = useState(true);
@@ -2519,18 +2733,17 @@ function WorkshopChartWidget({
 
   useEffect(() => {
     let cancelled = false;
-    if (!objectType || !groupBy || !ontology.objectTypes?.[objectType]) {
+    const isIface = Boolean(interfaceType && ontology.interfaceTypes?.[interfaceType]);
+    if ((!isIface && (!objectType || !ontology.objectTypes?.[objectType])) || !groupBy) {
       setLoading(false);
       setData([]);
       return;
     }
     setLoading(true);
     setError(null);
-    const where = objectSetWhere(ontology, objectType, filters);
     const isDateProp = groupProp?.type?.base === "date" || groupProp?.type?.base === "timestamp";
     const useDateBucket = Boolean(isDateProp && dateInterval);
-    aggregateObjects(session, objectType, {
-      where,
+    const aggPayload = {
       ...(useDateBucket
         ? { groupByBuckets: [{ field: groupBy, kind: "dateHistogram", interval: dateInterval, timeZone }] }
         : { groupBy: [groupBy] }),
@@ -2543,7 +2756,22 @@ function WorkshopChartWidget({
         },
       ],
       limit,
-    })
+    };
+    const promise = isIface
+      ? aggregateObjectSet(session, {
+          objectSet: buildWorkshopObjectSetAST(ontology, {
+            objectType,
+            interfaceType,
+            narrowToObjectType,
+            filters,
+          }),
+          ...aggPayload,
+        })
+      : aggregateObjects(session, objectType, {
+          where: objectSetWhere(ontology, objectType, filters),
+          ...aggPayload,
+        });
+    promise
       .then((res) => {
         if (cancelled) return;
         const rows = (res.groups ?? []).map((g) => {
@@ -2573,7 +2801,7 @@ function WorkshopChartWidget({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [objectType, groupBy, dateInterval, timeZone, metricOp, metricField, percentile, limit, sortDesc, filterKey, session.scenarioId, session.ontology, refreshTick, locale]);
+  }, [objectType, interfaceType, narrowToObjectType, groupBy, dateInterval, timeZone, metricOp, metricField, percentile, limit, sortDesc, filterKey, session.scenarioId, session.ontology, refreshTick, locale]);
 
   return (
     <Card className="h-full" data-testid={`workshop-chart-${widget.id}`}>
@@ -2616,7 +2844,17 @@ function WorkshopChartWidget({
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                     <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "var(--bg-elevated)",
+                        border: "1px solid var(--border-default)",
+                        borderRadius: 8,
+                        color: "var(--text-primary)",
+                        fontSize: 12,
+                      }}
+                      labelStyle={{ color: "var(--text-primary)", fontWeight: 600 }}
+                      itemStyle={{ color: "var(--text-secondary)" }}
+                    />
                     <Line
                       type="monotone"
                       dataKey="value"
@@ -2635,7 +2873,17 @@ function WorkshopChartWidget({
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                     <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "var(--bg-elevated)",
+                        border: "1px solid var(--border-default)",
+                        borderRadius: 8,
+                        color: "var(--text-primary)",
+                        fontSize: 12,
+                      }}
+                      labelStyle={{ color: "var(--text-primary)", fontWeight: 600 }}
+                      itemStyle={{ color: "var(--text-secondary)" }}
+                    />
                     <Area
                       type="monotone"
                       dataKey="value"
@@ -2670,14 +2918,35 @@ function WorkshopChartWidget({
                         />
                       ))}
                     </Pie>
-                    <Tooltip />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "var(--bg-elevated)",
+                        border: "1px solid var(--border-default)",
+                        borderRadius: 8,
+                        color: "var(--text-primary)",
+                        fontSize: 12,
+                      }}
+                      labelStyle={{ color: "var(--text-primary)", fontWeight: 600 }}
+                      itemStyle={{ color: "var(--text-secondary)" }}
+                    />
                   </PieChart>
                 ) : (
                   <BarChart data={data}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                     <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <Tooltip
+                      cursor={{ fill: "var(--bg-hover)" }}
+                      contentStyle={{
+                        backgroundColor: "var(--bg-elevated)",
+                        border: "1px solid var(--border-default)",
+                        borderRadius: 8,
+                        color: "var(--text-primary)",
+                        fontSize: 12,
+                      }}
+                      labelStyle={{ color: "var(--text-primary)", fontWeight: 600 }}
+                      itemStyle={{ color: "var(--text-secondary)" }}
+                    />
                     <Bar
                       dataKey="value"
                       fill={primaryColor}

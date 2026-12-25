@@ -57,6 +57,8 @@ type Engine struct {
 	Visible *authz.VisibleSets
 	// Attachments, when set, validates and transitions STAGING S3 attachments to BOUND on commit.
 	Attachments *attachment.Manager
+	// MediaRefs, when set, validates `mediaReference` property writes against Media Sets, constraints, and permissions.
+	MediaRefs MediaReferenceValidator
 	// Scenarios, when set, enables Copy-on-Write Scenario sandboxes (X-Onto-Scenario & /scenarios).
 	Scenarios objstore.ScenarioStore
 	// ApproverGroups may inspect, commit, or discard PENDING_APPROVAL scenarios created by other principals.
@@ -73,6 +75,8 @@ type Engine struct {
 	Approvals ApprovalStore
 	// Delegations stores single-hop approval vacation delegations (edits.approval_delegation).
 	Delegations ApprovalDelegationStore
+	// ScheduledActions stores deferred/cancellable actions (edits.scheduled_action).
+	ScheduledActions ScheduledActionStore
 	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
 	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
@@ -135,6 +139,7 @@ func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 		RuntimeSelector: e.RuntimeSelector,
 		Visible:         e.Visible,
 		Attachments:     e.Attachments,
+		MediaRefs:       e.MediaRefs,
 		Scenarios:       e.Scenarios,
 		ApproverGroups:  e.ApproverGroups,
 		Webhooks:        e.Webhooks,
@@ -452,6 +457,16 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err != nil {
 		return nil, err
 	}
+	if !hasWriteback(at) {
+		for _, ed := range edits {
+			if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify || ed.Op == objstore.OpCreateOrModify || ed.Op == objstore.OpDelete {
+				if ot := ont.ObjectTypes[ed.Ref.Type]; ot != nil && ot.IsVirtualTable() {
+					return nil, apperr.Conflict("VIRTUAL_OBJECT_READ_ONLY",
+						"virtual object type %q is read-only unless the action declares an external WRITEBACK effect", ot.APIName)
+				}
+			}
+		}
+	}
 	if err := e.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 		return nil, err
 	}
@@ -472,6 +487,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, err
 		}
 	}
+	if e.MediaRefs != nil {
+		if err := e.MediaRefs.ValidateMediaReferenceEdits(ctx, ont, req.Actor, edits); err != nil {
+			return nil, err
+		}
+	}
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
@@ -487,14 +507,36 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
+	if req.ScheduledAt != nil && !req.ScheduledAt.After(e.nowTime()) {
+		return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {
 			return nil, aerr
 		}
 		if need {
-			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
+			aprRes, err := e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
+			if err != nil {
+				return nil, err
+			}
+			if req.ScheduledAt != nil {
+				sa, _, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, aprRes.ApprovalID, ScheduledStatusPendingApproval)
+				if serr != nil {
+					return nil, serr
+				}
+				aprRes.ScheduledActionID = sa.ID
+				aprRes.ScheduledAt = &sa.ScheduledAt
+			}
+			return aprRes, nil
 		}
+	}
+	if req.ScheduledAt != nil {
+		_, schedRes, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
+		if serr != nil {
+			return nil, serr
+		}
+		return schedRes, nil
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {

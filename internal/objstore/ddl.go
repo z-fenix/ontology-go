@@ -86,7 +86,7 @@ func PGType(t spec.TypeRef) (string, error) {
 		return "GEOGRAPHY(Point, 4326)", nil
 	case spec.TGeoShape:
 		return "GEOMETRY(Geometry, 4326)", nil
-	case spec.TArray, spec.TStruct, spec.TTimeSeries:
+	case spec.TArray, spec.TStruct, spec.TTimeSeries, spec.TMediaReference:
 		return "JSONB", nil
 	}
 	return "", fmt.Errorf("type %s is not stored in PostgreSQL", t)

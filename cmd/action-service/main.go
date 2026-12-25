@@ -27,6 +27,7 @@ import (
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
@@ -199,16 +200,18 @@ func main() {
 		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
-				Dispatcher:      &workflow.Dispatcher{Client: tc},
-				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
-				RuntimeResolver: rtReg.Resolve,
-				RuntimeSelector: rtReg.Select,
-				Visible:         visible,
-				Attachments:     attMgr,
-				Scenarios:       &objstore.PGScenarioStore{DB: pool},
-				Approvals:       &action.PGApprovalStore{DB: pool},
-				Delegations:     &action.PGApprovalDelegationStore{DB: pool},
-				Notify:          notifySvc,
+				Dispatcher:       &workflow.Dispatcher{Client: tc},
+				SyncWait:         envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
+				RuntimeResolver:  rtReg.Resolve,
+				RuntimeSelector:  rtReg.Select,
+				Visible:          visible,
+				Attachments:      attMgr,
+				MediaRefs:        &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
+				Scenarios:        &objstore.PGScenarioStore{DB: pool},
+				Approvals:        &action.PGApprovalStore{DB: pool},
+				Delegations:      &action.PGApprovalDelegationStore{DB: pool},
+				ScheduledActions: &action.PGScheduledActionStore{DB: pool},
+				Notify:           notifySvc,
 				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
 					return requesterTokens.Header(ctx, auth.ApprovalOfAction, approvalID)
 				},
@@ -236,6 +239,8 @@ func main() {
 				Ontologies:  reg,
 				Store:       store,
 				Authz:       az,
+				Visible:     visible,
+				Clearances:  clearances,
 				AuditGroups: auditGroups,
 			},
 		}

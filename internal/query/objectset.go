@@ -167,7 +167,7 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller,
 		return nil, apperr.BadRequest("INVALID_QUERY", "objectSet exceeds maximum nesting depth %d", objstore.MaxObjectSetDepth)
 	}
 	if def.Ref != nil {
-		if def.Base != nil || def.Filter != nil || def.SearchAround != nil || def.Union != nil || def.Intersect != nil || def.Subtract != nil {
+		if def.Base != nil || def.Filter != nil || def.SearchAround != nil || def.NarrowTo != nil || def.Union != nil || def.Intersect != nil || def.Subtract != nil {
 			return nil, apperr.BadRequest("INVALID_QUERY", "ref cannot be combined with other objectSet operators in the same node")
 		}
 		id := def.Ref.ObjectSetID
@@ -222,6 +222,17 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller,
 			return nil, err
 		}
 		out.SearchAround = &objstore.SearchAroundObjectSet{From: *from, Link: def.SearchAround.Link}
+	}
+	if def.NarrowTo != nil {
+		from, err := s.expandObjectSet(ctx, ontName, c, &def.NarrowTo.From, depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		out.NarrowTo = &objstore.NarrowObjectSet{
+			From:          *from,
+			ObjectType:    def.NarrowTo.ObjectType,
+			InterfaceType: def.NarrowTo.InterfaceType,
+		}
 	}
 	if def.Union != nil {
 		out.Union = make([]objstore.ObjectSetDef, len(def.Union))

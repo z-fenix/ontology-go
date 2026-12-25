@@ -931,11 +931,15 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 	for _, viewName := range sortedMapKeys(ont.ObjectViews) {
 		ov := ont.ObjectViews[viewName]
 		viewID := "view:" + viewName
-		if ov.IsDefault || defaultViewByOT[ov.ObjectType] == "" {
+		if ov.ObjectType != "" && (ov.IsDefault || defaultViewByOT[ov.ObjectType] == "") {
 			defaultViewByOT[ov.ObjectType] = viewName
 		}
-		vMeta := map[string]string{
-			"objectType": ov.ObjectType,
+		vMeta := map[string]string{}
+		if ov.ObjectType != "" {
+			vMeta["objectType"] = ov.ObjectType
+		}
+		if ov.InterfaceType != "" {
+			vMeta["interfaceType"] = ov.InterfaceType
 		}
 		if ov.IsDefault {
 			vMeta["isDefault"] = "true"
@@ -950,10 +954,32 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		if ov.ObjectType != "" {
 			addEdge("ot:"+ov.ObjectType, viewID, "RENDERS_OBJECT_VIEW")
 		}
+		if ov.InterfaceType != "" {
+			if ont.InterfaceTypes[ov.InterfaceType] != nil {
+				addEdge("iface:"+ov.InterfaceType, viewID, "RENDERS_INTERFACE_VIEW")
+			}
+			for _, otName := range sortedMapKeys(ont.ObjectTypes) {
+				if ont.ObjectTypes[otName].ImplementsInterface(ov.InterfaceType) {
+					addEdge("ot:"+otName, viewID, "INHERITS_INTERFACE_VIEW")
+				}
+			}
+		}
 		ot := ont.ObjectTypes[ov.ObjectType]
 		addViewProp := func(propName string) {
-			if ot != nil && propName != "" && ot.Properties[propName] != nil {
+			if propName == "" {
+				return
+			}
+			if ot != nil && ot.Properties[propName] != nil {
 				addEdge("prop:"+ov.ObjectType+"."+propName, viewID, "VIEW_DISPLAYS_PROP")
+				return
+			}
+			if ov.InterfaceType != "" {
+				for _, otName := range sortedMapKeys(ont.ObjectTypes) {
+					impl := ont.ObjectTypes[otName]
+					if impl.ImplementsInterface(ov.InterfaceType) && impl.Properties[propName] != nil {
+						addEdge("prop:"+otName+"."+propName, viewID, "VIEW_DISPLAYS_PROP")
+					}
+				}
 			}
 		}
 		for _, kpi := range ov.HeaderKpis {
@@ -968,15 +994,36 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			addViewProp(ts.Property)
 		}
 		for _, lt := range ov.LinkedTables {
-			targetOT, links := resolveLinkPathLineage(ont, ov.ObjectType, lt.Link)
-			for _, ln := range links {
-				addEdge("link:"+ln, viewID, "VIEW_TRAVERSES_LINK")
-			}
-			if targetOT != "" {
-				if tOT := ont.ObjectTypes[targetOT]; tOT != nil {
-					for _, col := range lt.Columns {
-						if tOT.Properties[col] != nil {
-							addEdge("prop:"+targetOT+"."+col, viewID, "VIEW_DISPLAYS_PROP")
+			if ov.ObjectType != "" {
+				targetOT, links := resolveLinkPathLineage(ont, ov.ObjectType, lt.Link)
+				for _, ln := range links {
+					addEdge("link:"+ln, viewID, "VIEW_TRAVERSES_LINK")
+				}
+				if targetOT != "" {
+					if tOT := ont.ObjectTypes[targetOT]; tOT != nil {
+						for _, col := range lt.Columns {
+							if tOT.Properties[col] != nil {
+								addEdge("prop:"+targetOT+"."+col, viewID, "VIEW_DISPLAYS_PROP")
+							}
+						}
+					}
+				}
+			} else if ov.InterfaceType != "" {
+				for _, otName := range sortedMapKeys(ont.ObjectTypes) {
+					if !ont.ObjectTypes[otName].ImplementsInterface(ov.InterfaceType) {
+						continue
+					}
+					targetOT, links := resolveLinkPathLineage(ont, otName, lt.Link)
+					for _, ln := range links {
+						addEdge("link:"+ln, viewID, "VIEW_TRAVERSES_LINK")
+					}
+					if targetOT != "" {
+						if tOT := ont.ObjectTypes[targetOT]; tOT != nil {
+							for _, col := range lt.Columns {
+								if tOT.Properties[col] != nil {
+									addEdge("prop:"+targetOT+"."+col, viewID, "VIEW_DISPLAYS_PROP")
+								}
+							}
 						}
 					}
 				}
@@ -1008,10 +1055,21 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			},
 		})
 		varOT := map[string]string{}
+		varIface := map[string]string{}
 		for _, v := range app.Variables {
 			if v.ObjectType != "" {
 				varOT[v.Name] = v.ObjectType
 				addEdge("ot:"+v.ObjectType, appID, "WORKSHOP_USES_OBJECT_TYPE")
+			} else if v.InterfaceType != "" {
+				varIface[v.Name] = v.InterfaceType
+				if ont.InterfaceTypes[v.InterfaceType] != nil {
+					addEdge("iface:"+v.InterfaceType, appID, "WORKSHOP_USES_INTERFACE_TYPE")
+				}
+				for _, otName := range sortedMapKeys(ont.ObjectTypes) {
+					if ont.ObjectTypes[otName].ImplementsInterface(v.InterfaceType) {
+						addEdge("ot:"+otName, appID, "WORKSHOP_USES_OBJECT_TYPE")
+					}
+				}
 			}
 		}
 		for idx, w := range allWidgets {
@@ -1021,21 +1079,30 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			}
 			widgetID := "widget:" + appName + "." + widgetKey
 			widgetOT := w.ObjectType
+			widgetIface := ""
 			if widgetOT == "" && w.InputVariable != "" {
 				widgetOT = varOT[w.InputVariable]
+				widgetIface = varIface[w.InputVariable]
+			}
+			wMeta := map[string]string{
+				"workshopApp": appName,
+				"widgetId":    widgetKey,
+				"widgetKind":  w.Kind,
+			}
+			if widgetIface != "" {
+				wMeta["interfaceType"] = widgetIface
 			}
 			addNode(LineageNode{
 				ID:         widgetID,
 				Kind:       LineageNodeWorkshopWidget,
 				Label:      firstNonEmpty(w.Title, appName+"."+widgetKey),
 				ObjectType: widgetOT,
-				Metadata: map[string]string{
-					"workshopApp": appName,
-					"widgetId":    widgetKey,
-					"widgetKind":  w.Kind,
-				},
+				Metadata:   wMeta,
 			})
 			addEdge(appID, widgetID, "CONTAINS_WIDGET")
+			if widgetIface != "" && ont.InterfaceTypes[widgetIface] != nil {
+				addEdge("iface:"+widgetIface, widgetID, "WIDGET_BINDS_INTERFACE_TYPE")
+			}
 			if widgetOT != "" {
 				addEdge("ot:"+widgetOT, appID, "WORKSHOP_USES_OBJECT_TYPE")
 				addEdge("ot:"+widgetOT, widgetID, "WIDGET_BINDS_OBJECT_TYPE")
@@ -1138,6 +1205,11 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				addEventEdges(w.Events.OnChartClick)
 				addEventEdges(w.Events.OnCardClick)
 				addEventEdges(w.Events.OnActionSuccess)
+			}
+			for _, layer := range w.Layers {
+				if layer.Events != nil {
+					addEventEdges(layer.Events.OnRowClick)
+				}
 			}
 			for _, btn := range w.Buttons {
 				addEventEdges(btn.Events)

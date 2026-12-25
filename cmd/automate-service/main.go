@@ -288,7 +288,6 @@ func run() error {
 			OnLag:      metrics.SetAuditSIEMLag,
 		},
 		Interval: audit.SIEMIntervalFromEnv(),
-		Orgs:     activeOrgs,
 	}
 	go siemWorker.Run(ctx)
 	slog.Info("audit SIEM streaming worker started", "interval", siemWorker.Interval)
@@ -343,18 +342,24 @@ func run() error {
 			return
 		}
 		engine := &action.Engine{
-			Ontologies:      cache,
-			Objects:         store,
-			Authz:           az,
-			Clearances:      clearances,
-			Committer:       committer,
-			RuntimeResolver: rtReg.Resolve,
-			RuntimeSelector: rtReg.Select,
-			Dispatcher:      dispatcher,
-			Approvals:       &action.PGApprovalStore{DB: pool},
-			Notify:          notifySvc,
-			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
+			Ontologies:       cache,
+			Objects:          store,
+			Authz:            az,
+			Clearances:       clearances,
+			Committer:        committer,
+			RuntimeResolver:  rtReg.Resolve,
+			RuntimeSelector:  rtReg.Select,
+			Dispatcher:       dispatcher,
+			Approvals:        &action.PGApprovalStore{DB: pool},
+			ScheduledActions: &action.PGScheduledActionStore{DB: pool},
+			Notify:           notifySvc,
+			SyncWait:         envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
+		fnInvoker := &automate.HTTPFunctionInvoker{
+			BaseURL: os.Getenv("ONTO_QUERY_URL"),
+			Token:   os.Getenv("ONTO_IAM_SERVICE_TOKEN"),
+		}
+		stepNotifier := &automate.ServiceStepNotifier{Service: notifySvc}
 		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)
 		seriesCache := automate.NewSQLSeriesCache()
 		defer seriesCache.Close()
@@ -366,6 +371,8 @@ func run() error {
 				Ontologies:      cache,
 				Applier:         engine,
 				AgentDispatcher: agentDisp,
+				Functions:       fnInvoker,
+				Notifier:        stepNotifier,
 				Interval:        envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
 				Partitions:      envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
 				MaxDepth:        envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
@@ -376,16 +383,32 @@ func run() error {
 				Ontologies:      cache,
 				Applier:         engine,
 				AgentDispatcher: agentDisp,
+				Functions:       fnInvoker,
+				Notifier:        stepNotifier,
 				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Egress: egress, Secrets: secretProvider, SQLCache: seriesCache},
 				Interval:        envDuration("ONTO_AUTOMATE_WATCH_INTERVAL", time.Minute),
 			},
 			&automate.RetryWorker{
+				Store:           as,
+				Ontologies:      cache,
+				Applier:         engine,
+				AgentDispatcher: agentDisp,
+				Functions:       fnInvoker,
+				Notifier:        stepNotifier,
+				Interval:        envDuration("ONTO_AUTOMATE_RETRY_INTERVAL", 5*time.Second),
+			},
+			&automate.DigestFlusher{
 				Store:      as,
 				Ontologies: cache,
-				Applier:    engine,
+				Notifier:   stepNotifier,
 				Interval:   envDuration("ONTO_AUTOMATE_RETRY_INTERVAL", 5*time.Second),
 			},
-			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
+			&action.ScheduledActionWorker{
+				Engine:   engine,
+				Ontology: sc.Ontology,
+				Interval: envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+			},
+			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Functions: fnInvoker, Notifier: stepNotifier, Tick: tick},
 			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},
 			&automate.MaterializationScheduler{Store: as, Ontologies: cache, Materializations: materializations, Tick: tick},
 			&automate.DatasetOrchestrationWorker{Ontologies: cache, Orchestrator: orchestrator, Interval: envDuration("ONTO_ORCHESTRATION_INTERVAL", 5*time.Second)},

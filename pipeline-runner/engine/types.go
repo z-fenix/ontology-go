@@ -205,7 +205,10 @@ type PipelineDefinition struct {
 }
 
 type ConnectorSecret struct {
-	Name        string            `json:"name"`
+	Name string `json:"name"`
+	// DeploymentAddress says that the operator configured the address. The egress policy decides about any other.
+	DeploymentAddress bool `json:"deploymentAddress,omitempty"`
+
 	Kind        string            `json:"kind"`
 	DSN         string            `json:"dsn,omitempty"`
 	BaseURL     string            `json:"baseUrl,omitempty"`
@@ -235,10 +238,11 @@ type AIPLogicTarget struct {
 }
 
 type ObjectSourceMeta struct {
-	ObjectType string   `json:"objectType"`
-	TableName  string   `json:"tableName"`
-	PKColumn   string   `json:"pkColumn"`
-	Columns    []string `json:"columns,omitempty"`
+	ObjectType  string            `json:"objectType"`
+	TableName   string            `json:"tableName"`
+	PKColumn    string            `json:"pkColumn"`
+	Columns     []string          `json:"columns,omitempty"`     // the stored properties
+	ColumnNames map[string]string `json:"columnNames,omitempty"` // property -> column of TableName
 }
 
 type JobRequest struct {
@@ -471,4 +475,28 @@ type DatasetWriteResult struct {
 	Branch      string     `json:"branch"`
 	SnapshotID  SnapshotID `json:"snapshotId"`
 	WrittenRows int64      `json:"writtenRows"`
+}
+
+// DatasetQueryRequest executes a read-only parameterized SQL query over a managed Apache Iceberg snapshot
+// inside an isolated, zero-network DuckDB sandbox (`SET enable_external_access = false`).
+type DatasetQueryRequest struct {
+	OrgID          string     `json:"orgId,omitempty"`
+	Ontology       string     `json:"ontology,omitempty"`
+	Namespace      string     `json:"namespace"`
+	Dataset        string     `json:"dataset"`
+	Branch         string     `json:"branch,omitempty"`
+	FallbackToMain bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID     SnapshotID `json:"snapshotId,omitempty"`
+	SQL            string     `json:"sql"`
+	Args           []any      `json:"args,omitempty"`
+}
+
+// DatasetQueryResult returns ordered columns and positional row values produced by DatasetQueryRequest.
+type DatasetQueryResult struct {
+	Dataset    string     `json:"dataset"`
+	Branch     string     `json:"branch"`
+	SnapshotID SnapshotID `json:"snapshotId"`
+	Columns    []string   `json:"columns"`
+	Rows       [][]any    `json:"rows"`
+	DurationMs int64      `json:"durationMs"`
 }

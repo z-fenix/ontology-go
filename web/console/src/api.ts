@@ -61,6 +61,8 @@ import type {
   MediaExtractionPipeline,
   MediaExtractionPipelineInput,
   MediaPipelineRunResult,
+  MediaReferenceMetaResponse,
+  ScheduledAction,
   ObjectComment,
   ObjectCommentMutationResult,
   ObjectRef,
@@ -620,23 +622,44 @@ export function applyAction(
   cfg: SessionConfig,
   actionName: string,
   parameters: Record<string, unknown>,
-  opts: { scenarioId?: string; idempotencyKey?: string } = {},
+  opts: { scenarioId?: string; idempotencyKey?: string; scheduledAt?: string } = {},
 ): Promise<ApplyResult> {
   const headers: Record<string, string> = {};
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
   if (opts.scenarioId !== undefined) {
     if (opts.scenarioId) headers["X-Onto-Scenario"] = opts.scenarioId;
   }
+  const body: Record<string, unknown> = { parameters };
+  if (opts.scheduledAt) body.scheduledAt = opts.scheduledAt;
   return requestJson<ApplyResult>(
     ACTION_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionName)}/apply`,
     cfg,
     {
       method: "POST",
-      body: { parameters },
+      body,
       includeScenario: opts.scenarioId === undefined,
       headers,
     },
+  );
+}
+
+export async function listScheduledActions(cfg: SessionConfig, status?: string): Promise<ScheduledAction[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  const res = await requestJson<{ scheduledActions?: ScheduledAction[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions${qs}`,
+    cfg,
+  );
+  return res.scheduledActions ?? [];
+}
+
+export function cancelScheduledAction(cfg: SessionConfig, id: string, reason?: string): Promise<ScheduledAction> {
+  return requestJson<ScheduledAction>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions/${enc(id)}/cancel`,
+    cfg,
+    { method: "POST", body: reason ? { reason } : {} },
   );
 }
 
@@ -1707,6 +1730,56 @@ export function getTimeSeriesPoints(
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/timeseries/${enc(property)}/points${qs}`,
     cfg,
   );
+}
+
+export function objectMediaReferenceUrl(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): string {
+  return `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/media/${enc(property)}`;
+}
+
+export function getObjectMediaReferenceMeta(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): Promise<MediaReferenceMetaResponse> {
+  return requestJson<MediaReferenceMetaResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/media/${enc(property)}?meta=true`,
+    cfg,
+  );
+}
+
+export async function fetchObjectMediaReferenceContent(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+): Promise<{ blob: Blob; contentType: string }> {
+  const headers = buildHeaders(cfg, true);
+  const res = await authorizedFetch(objectMediaReferenceUrl(cfg, objectType, pk, property), {
+    method: "GET",
+    headers,
+  });
+  if (!res.ok) {
+    let code = `HTTP_${res.status}`;
+    let msg = res.statusText;
+    try {
+      const data = (await res.json()) as { errorCode?: string; message?: string };
+      if (data.errorCode) code = data.errorCode;
+      if (data.message) msg = data.message;
+    } catch {
+      msg = (await res.text()) || msg;
+    }
+    throw new ApiError(res.status, code, msg);
+  }
+  const contentType = res.headers.get("Content-Type") || "application/octet-stream";
+  const blob = await res.blob();
+  return { blob, contentType };
 }
 
 // ---------- Branch-Only Model Studio ----------
@@ -4829,19 +4902,21 @@ import type {
   SDKLanguage,
 } from "./types";
 
-export async function listSDKApps(cfg: SessionConfig): Promise<SDKApplication[]> {
+export async function listSDKApps(cfg: SessionConfig, branch?: string): Promise<SDKApplication[]> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   const res = await requestJson<{ applications?: SDKApplication[] }>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps${qs}`,
     cfg,
   );
   return res.applications ?? [];
 }
 
-export function getSDKApp(cfg: SessionConfig, appId: string): Promise<SDKApplication> {
+export function getSDKApp(cfg: SessionConfig, appId: string, branch?: string): Promise<SDKApplication> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   return requestJson<SDKApplication>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}${qs}`,
     cfg,
   );
 }
@@ -4876,11 +4951,12 @@ export async function deleteSDKApp(cfg: SessionConfig, appId: string): Promise<v
 export function previewGeneratedSDK(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<GeneratedSDKPreview> {
+  const qs = input.branch && input.branch !== "main" ? `?format=json&branch=${enc(input.branch)}` : "?format=json";
   return requestJson<GeneratedSDKPreview>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate?format=json`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate${qs}`,
     cfg,
     { method: "POST", body: input },
   );
@@ -4889,9 +4965,12 @@ export function previewGeneratedSDK(
 export async function downloadGeneratedSDKBlob(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<{ blob: Blob; filename: string; checksum: string }> {
   const headers = buildHeaders(cfg, true);
+  if (input.branch && input.branch !== "main") {
+    headers["X-Onto-Branch"] = input.branch;
+  }
   const resp = await authorizedFetch(
     `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate`,
     { method: "POST", headers, body: JSON.stringify(input) },
@@ -4920,7 +4999,7 @@ export async function listSDKAppReleases(cfg: SessionConfig, appId: string): Pro
 export function publishSDKAppRelease(
   cfg: SessionConfig,
   appId: string,
-  input: { sdkVersion: string; languages?: string[]; notes?: string },
+  input: { sdkVersion: string; branch?: string; languages?: string[]; notes?: string },
 ): Promise<SDKApplicationRelease> {
   return requestJson<SDKApplicationRelease>(
     OMS_URL,

@@ -127,6 +127,8 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 		s["format"] = "date-time"
 	case spec.TGeoPoint:
 		return ref("GeoPoint")
+	case spec.TMediaReference:
+		return ref("MediaReference")
 	case spec.TGeoShape:
 		s["type"] = "object"
 		s["properties"] = map[string]any{
@@ -226,6 +228,17 @@ func sharedSchemas() m {
 		"GeoPoint": m{"type": "object", "required": []string{"lat", "lon"}, "additionalProperties": false, "properties": m{
 			"lat": m{"type": "number", "format": "double", "minimum": -90, "maximum": 90},
 			"lon": m{"type": "number", "format": "double", "minimum": -180, "maximum": 180}}},
+		"MediaReference": m{"type": "object", "required": []string{"mediaSet", "documentId"}, "properties": m{
+			"mediaSet":   m{"type": "string"},
+			"documentId": m{"type": "string"},
+			"versionNum": m{"type": "integer"},
+			"page":       m{"type": "integer"},
+			"mimeType":   m{"type": "string"},
+			"filename":   m{"type": "string"},
+			"sha256":     m{"type": "string"},
+			"locator":    m{"type": "string"},
+			"bbox":       m{"type": "object", "additionalProperties": true},
+			"_erased":    m{"type": "boolean"}}},
 		"Visibility": m{"type": "string", "enum": []string{"none", "pushdown", "per_object", "scatter"}},
 		"Where": m{"type": "object", "description": "Untyped object-set filter (used inside link conditions).", "minProperties": 1, "maxProperties": 1,
 			"additionalProperties": true},
@@ -617,6 +630,11 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"searchAround": m{"type": "object", "required": []string{"from", "link"}, "additionalProperties": false, "properties": m{
 				"from": ref("ObjectSetDef"), "link": m{"type": "string"},
 			}},
+			"narrowTo": m{"type": "object", "required": []string{"from"}, "additionalProperties": false,
+				"description": "Narrow an interface ObjectSet to an implementing ObjectType or sub-InterfaceType (400 INVALID_INTERFACE_NARROWING on invalid target).",
+				"properties": m{
+					"from": ref("ObjectSetDef"), "objectType": m{"type": "string"}, "interfaceType": m{"type": "string"},
+				}},
 			"union":     m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
 			"intersect": m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
 			"subtract": m{"type": "object", "required": []string{"left", "right"}, "additionalProperties": false, "properties": m{

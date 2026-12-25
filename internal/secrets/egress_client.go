@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -94,19 +95,29 @@ func (s *EgressStore) Client(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: &egressTransport{store: s, base: egressBase}}
 }
 
+// ClientWithTLS is Client for a destination with TLS settings of its own, such as the CA that signed its certificate.
+func (s *EgressStore) ClientWithTLS(timeout time.Duration, cfg *tls.Config) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &egressTransport{store: s, base: newEgressBase(cfg)}}
+}
+
 type egressTransport struct {
 	store *EgressStore
 	base  http.RoundTripper
 }
 
-// egressBase opens a connection per request: a reused one would carry the address check of another tenant.
-var egressBase = obs.Transport(&http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           dialChecked,
-	DisableKeepAlives:     true,
-	TLSHandshakeTimeout:   10 * time.Second,
-	ExpectContinueTimeout: time.Second,
-})
+var egressBase = newEgressBase(nil)
+
+// newEgressBase opens a connection per request: a reused one would carry the address check of another tenant.
+func newEgressBase(cfg *tls.Config) http.RoundTripper {
+	return obs.Transport(&http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialChecked,
+		DisableKeepAlives:     true,
+		TLSClientConfig:       cfg,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	})
+}
 
 type addressCheckKey struct{}
 
@@ -165,7 +176,7 @@ func (s *EgressStore) DialContext(ctx context.Context, network, addr string) (ne
 	if err != nil {
 		return nil, err
 	}
-	res := EvaluateEgress(pol, "https://"+addr) // host rules are the same for every protocol
+	res := evaluateHost(pol, "tcp", addr)
 	if !res.Allowed {
 		return nil, &EgressDenied{Mode: res.Mode, Reason: res.Reason}
 	}
@@ -175,4 +186,33 @@ func (s *EgressStore) DialContext(ctx context.Context, network, addr string) (ne
 		}
 		return nil
 	}), network, addr)
+}
+
+// CheckConnection decides whether the tenant may connect to host, a name[:port], at ip. It serves processes that
+// connect for the tenant elsewhere: here, Client and DialContext decide the same. The zero ip stands for a name that is
+// not resolved yet or that a proxy resolves. protocol is http, https or tcp.
+func (s *EgressStore) CheckConnection(ctx context.Context, protocol, host string, ip netip.Addr) (EgressCheckResult, error) {
+	pol, err := s.GetPolicy(ctx)
+	if err != nil {
+		return EgressCheckResult{}, err
+	}
+	res := evaluateHost(pol, protocol, host)
+	if res.Allowed && ip.IsValid() {
+		if reason := pol.refuseAddress(res, ip); reason != "" {
+			res.Allowed, res.Reason = false, reason
+		}
+	}
+	return res, nil
+}
+
+func evaluateHost(pol *EgressPolicy, protocol, host string) EgressCheckResult {
+	scheme := protocol
+	if protocol == "tcp" {
+		scheme = "https" // host rules are the same for every protocol
+	}
+	res := EvaluateEgress(pol, scheme+"://"+host)
+	if res.Allowed && res.Host != strings.ToLower(host) { // as a URL, it leads elsewhere than as a name
+		res.Allowed, res.Reason = false, fmt.Sprintf("%q is not a valid host", host)
+	}
+	return res
 }

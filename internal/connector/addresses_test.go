@@ -187,13 +187,14 @@ func TestHTTPRequestsOfOrganizationsStayWithinTheEgressPolicy(t *testing.T) {
 }
 
 func TestCredentials(t *testing.T) {
-	a := Addresses{Secrets: vault{deployment: map[string]string{"env://TOKEN": "t0", "vault://token": "t1"}, acme: map[string]string{"vault://token": "t2", "vault://basic": "Basic x"}}}
+	a := Addresses{Secrets: vault{deployment: map[string]string{"env://TOKEN": "t0", "vault://token": "t1", "vault://blank": " \n"}, acme: map[string]string{"vault://token": "t2", "vault://basic": "Basic x", "vault://blank": " \n"}}}
 	for _, tc := range []struct{ ref, ofDefault, ofAcme string }{
 		{"", "", ""},
 		{"env://TOKEN", "Bearer t0", "has no credentials: its authSecretRef has to name a secret of the organization (vault://<name>)"},
 		{"vault://token", "Bearer t1", "Bearer t2"},
 		{"vault://basic", "has no credentials: its authSecretRef cannot be resolved", "Basic x"},
 		{"vault://other", "has no credentials: its authSecretRef cannot be resolved", `has no credentials: the organization has no secret "other"`},
+		{"vault://blank", "has no credentials: the secret of its authSecretRef is empty", `has no credentials: the organization's secret "blank" is empty`},
 	} {
 		for org, want := range map[string]string{"default": tc.ofDefault, "acme": tc.ofAcme} {
 			got, err := a.Authorization(tenant.WithOrg(context.Background(), org), spec.Connector{AuthSecretRef: tc.ref})

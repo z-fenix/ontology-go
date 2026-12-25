@@ -7,12 +7,16 @@ import { ThemeProvider, ToastProvider } from "./design-system";
 import "./i18n";
 import "./styles.css";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ThemeProvider>
-      <ToastProvider>
-        <App />
-      </ToastProvider>
-    </ThemeProvider>
-  </StrictMode>,
-);
+// In a browser that is too old, public/browser-support.js has put a notice in its place.
+const root = document.getElementById("root");
+if (root) {
+  createRoot(root).render(
+    <StrictMode>
+      <ThemeProvider>
+        <ToastProvider>
+          <App />
+        </ToastProvider>
+      </ThemeProvider>
+    </StrictMode>,
+  );
+}

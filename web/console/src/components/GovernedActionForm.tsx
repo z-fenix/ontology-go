@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Layers, Play, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -14,6 +14,7 @@ import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, 
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type { ActionFormSection, ActionParam, ActionType, CompiledOntology, I18nMap, ObjectView } from "../types";
+import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
 import { MissingMarkingCallout } from "./MissingMarkingJitModal";
 
 const RE_MUSTACHE = /\{\{([^}]+)\}\}/g;
@@ -47,6 +48,17 @@ function coerceParamValue(raw: string, base: string | undefined): unknown {
     return Number.isNaN(n) ? raw : n;
   }
   if (base === "boolean") return raw === "true";
+  if (base === "mediaReference") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  }
   return raw;
 }
 
@@ -278,6 +290,8 @@ export function GovernedActionForm({
     text: string;
     rawErr?: unknown;
   } | null>(null);
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduledLocal, setScheduledLocal] = useState("");
 
   // Reset form state when switching ActionType or explicit initialValues.
   useEffect(() => {
@@ -300,10 +314,22 @@ export function GovernedActionForm({
       for (const [paramName, bindExpr] of Object.entries(paramBindings)) {
         if (touchedRef.current.has(paramName)) continue;
         if (initialValues && initialValues[paramName] !== undefined && initialValues[paramName] !== "") continue;
+        const pSpec = action.parameters[paramName];
+        const boundObj = boundParamObject(ontology, pSpec, bindExpr, (v) => workshopVariables[v]);
+        if (pSpec && boundObj && !acceptsObjectType(ontology, pSpec.type, boundObj.type)) {
+          // Never leave the previous object in the field: the user has selected another one.
+          if (next[paramName]) {
+            next[paramName] = "";
+            changed = true;
+          }
+          continue;
+        }
         const [varName, fieldPath] = bindExpr.replace(/^\{\{|\}\}$/g, "").replace(/^vars?\./, "").split(".");
         const raw = workshopVariables[varName];
         let resolved = "";
-        if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
+        if (pSpec && boundObj) {
+          resolved = objectParamText(pSpec, boundObj);
+        } else if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
           const obj = raw as ObjectView;
           resolved = !fieldPath || fieldPath === "pk" ? obj.pk : String(obj.properties?.[fieldPath] ?? "");
         } else if (raw !== null && raw !== undefined) {
@@ -316,7 +342,18 @@ export function GovernedActionForm({
       }
       return changed ? next : prev;
     });
-  }, [paramBindings, workshopVariables, initialValues]);
+  }, [action, ontology, paramBindings, workshopVariables, initialValues]);
+
+  // Bound objects that a visible parameter does not accept; the action stays locked until the
+  // selection changes or the user fills in the parameter.
+  const rejectedBindings = Object.entries(paramBindings ?? {}).flatMap(([paramName, bindExpr]) => {
+    const param = action.parameters[paramName];
+    const obj = boundParamObject(ontology, param, bindExpr, (v) => workshopVariables?.[v]);
+    if (!param || !obj || touchedRef.current.has(paramName) || initialValues?.[paramName]) return [];
+    if (!evaluateActionVisibleWhen(param.visibleWhen, values, action, resolvedObjects)) return [];
+    const reason = rejectedObjectReason(ontology, param, paramName, obj, t);
+    return reason ? [{ paramName, reason }] : [];
+  });
 
   // Determine which objectRef parameters are referenced via dotted property access ({{objParam.prop}} or visibleWhen objParam.prop).
   const neededObjectRefParams = useMemo(() => {
@@ -717,6 +754,22 @@ export function GovernedActionForm({
       if (kind === "primitive" || kind === "scalar") {
         const coerced = coerceParamValue(raw, p.type.base);
         if (coerced !== undefined) out[pn] = coerced;
+      } else if (kind === "objectRef" && p.type.interface) {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+          try {
+            out[pn] = JSON.parse(trimmed);
+          } catch {
+            out[pn] = trimmed;
+          }
+        } else if (trimmed.includes(":")) {
+          const idx = trimmed.indexOf(":");
+          const objectType = trimmed.slice(0, idx).trim();
+          const primaryKey = trimmed.slice(idx + 1).trim();
+          out[pn] = { objectType, primaryKey, type: objectType, pk: primaryKey };
+        } else {
+          out[pn] = raw;
+        }
       } else {
         out[pn] = raw;
       }
@@ -752,11 +805,37 @@ export function GovernedActionForm({
     setBusy(true);
     setStatusMsg(null);
     try {
-      const res = await applyAction(session, action.apiName, buildPayload());
-      if (res.status === "PENDING_APPROVAL") {
+      let scheduledAtISO: string | undefined;
+      if (scheduleEnabled && !session.scenarioId) {
+        const parsed = scheduledLocal ? new Date(scheduledLocal) : null;
+        if (!parsed || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+          setStatusMsg({ tone: "warning", text: t("scheduledActions.invalidTime") });
+          setBusy(false);
+          return;
+        }
+        scheduledAtISO = parsed.toISOString();
+      }
+      const res = await applyAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      if (res.status === "PENDING_APPROVAL" && res.scheduledActionId) {
+        setStatusMsg({
+          tone: "warning",
+          text: t("scheduledActions.scheduledPendingApproval", {
+            approvalId: res.approvalId || "pending",
+            id: res.scheduledActionId,
+          }),
+        });
+      } else if (res.status === "PENDING_APPROVAL") {
         setStatusMsg({
           tone: "warning",
           text: t("actionForm.applyPendingApproval", { id: res.approvalId || res.actionRid || "pending" }),
+        });
+      } else if (res.status === "SCHEDULED") {
+        setStatusMsg({
+          tone: "success",
+          text: t("scheduledActions.scheduledSuccess", {
+            id: res.scheduledActionId || "scheduled",
+            time: res.scheduledAt ? new Date(res.scheduledAt).toLocaleString(locale) : scheduledLocal,
+          }),
         });
       } else {
         setStatusMsg({
@@ -803,7 +882,16 @@ export function GovernedActionForm({
           )}
         </div>
 
-        {enumVals && enumVals.length > 0 ? (
+        {p.type.base === "mediaReference" ? (
+          <Input
+            type="text"
+            value={values[pn] ?? ""}
+            onChange={(e) => handleUserChange(pn, e.target.value)}
+            className="w-full h-8 text-[12px] font-mono-num"
+            data-testid={`action-param-${action.apiName}-${pn}`}
+            placeholder='{"mediaSet":"maintenance_manuals","documentId":"doc_...","page":1}'
+          />
+        ) : enumVals && enumVals.length > 0 ? (
           <Select
             value={values[pn] ?? ""}
             onChange={(e) => handleUserChange(pn, e.target.value)}
@@ -1015,6 +1103,54 @@ export function GovernedActionForm({
         <div className={gridCls}>{paramNames.map(renderField)}</div>
       )}
 
+      {!session.scenarioId && (
+        <div
+          className="rounded-lg border px-3 py-2 flex flex-col gap-2"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+          data-testid={`action-schedule-box-${action.apiName}`}
+        >
+          <label className="inline-flex items-center gap-2 text-[12px] font-medium cursor-pointer select-none" style={{ color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={scheduleEnabled}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setScheduleEnabled(next);
+                if (next && !scheduledLocal) {
+                  const dt = new Date(Date.now() + 30 * 60 * 1000);
+                  const pad = (n: number) => String(n).padStart(2, "0");
+                  setScheduledLocal(`${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`);
+                }
+              }}
+              data-testid={`action-schedule-toggle-${action.apiName}`}
+            />
+            <Clock size={12} style={{ color: "var(--accent)" }} />
+            <span>{t("scheduledActions.toggleLabel")}</span>
+          </label>
+          {scheduleEnabled && (
+            <div className="flex flex-col gap-1">
+              <FieldLabel>{t("scheduledActions.timeLabel")}</FieldLabel>
+              <Input
+                type="datetime-local"
+                className="w-full font-mono-num"
+                value={scheduledLocal}
+                onChange={(e) => setScheduledLocal(e.target.value)}
+                data-testid={`action-schedule-input-${action.apiName}`}
+              />
+              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {t("scheduledActions.timeHint")}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {rejectedBindings.map(({ paramName, reason }) => (
+        <div key={paramName} data-testid={`action-binding-rejected-${paramName}`}>
+          <Callout tone="warning">{reason}</Callout>
+        </div>
+      ))}
+
       {statusMsg && (
         <>
           <Callout tone={statusMsg.tone}>{statusMsg.text}</Callout>
@@ -1036,6 +1172,7 @@ export function GovernedActionForm({
             size="sm"
             icon={<CheckCircle2 size={13} />}
             loading={busy}
+            disabled={rejectedBindings.length > 0}
             className={compact ? "flex-1" : ""}
             onClick={() => void handleValidate()}
             data-testid={`action-validate-${action.apiName}`}
@@ -1047,17 +1184,20 @@ export function GovernedActionForm({
             variant="primary"
             icon={<Play size={13} />}
             loading={busy}
+            disabled={rejectedBindings.length > 0}
             className={compact ? "flex-1" : ""}
             onClick={() => void handleApply()}
             data-testid={`action-apply-${action.apiName}`}
           >
-            {compact
-              ? session.scenarioId
-                ? t("explorer.btnApplyScenario")
-                : t("explorer.btnApplyMain")
-              : session.scenarioId
-                ? t("actionForm.btnExecuteScenario")
-                : t("actionForm.btnExecuteMain")}
+            {scheduleEnabled && !session.scenarioId
+              ? t("scheduledActions.btnSchedule")
+              : compact
+                ? session.scenarioId
+                  ? t("explorer.btnApplyScenario")
+                  : t("explorer.btnApplyMain")
+                : session.scenarioId
+                  ? t("actionForm.btnExecuteScenario")
+                  : t("actionForm.btnExecuteMain")}
           </Button>
         </div>
       </div>

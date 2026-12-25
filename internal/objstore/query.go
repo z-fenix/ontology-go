@@ -16,6 +16,9 @@ import (
 // ErrInvalidQuery is returned for malformed filters, unknown fields and unsupported operators.
 var ErrInvalidQuery = errors.New("invalid query")
 
+// ErrInvalidInterfaceNarrowing is returned when a narrowTo target does not implement or extend the source interface.
+var ErrInvalidInterfaceNarrowing = errors.New("invalid interface narrowing")
+
 // Query limits.
 const (
 	MaxLinkDepth    = 3

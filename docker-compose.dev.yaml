@@ -257,6 +257,7 @@ services:
       ONTO_SERVER_ADDR: :8080
       ONTO_OMS_INTERNAL_URL: http://oms:8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
+      ONTO_QUERY_URL: http://query-service:8082
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
@@ -292,6 +293,7 @@ services:
       <<: *s3-env
       ONTO_DB_DSN: *db-dsn
       ONTO_PIPELINE_RUNNER_ADDR: :8092
+      ONTO_STRICT_RLS: "${ONTO_STRICT_RLS:-true}"
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_ICEBERG_PG_SCHEMA: iceberg_catalog
       ONTO_DUCKDB_MEMORY_LIMIT: ${ONTO_DUCKDB_MEMORY_LIMIT:-1536MB}
@@ -392,6 +394,8 @@ services:
       ONTO_FGA_URL: http://openfga:8080
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_ACTION_URL: http://action-service:8081
+      ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
+      ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
       ONTO_SCENARIO_APPROVER_GROUPS: approvers

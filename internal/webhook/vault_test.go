@@ -40,6 +40,8 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"data":{"data":{"clientId":"c","clientSecret":"s","tokenUrl":"https://idp/token"}}}`))
 		case "mro/api":
 			_, _ = w.Write([]byte(`{"data":{"data":{"value":"k-123"}}}`))
+		case "mro/unset":
+			_, _ = w.Write([]byte(`{"data":{"data":{"token":null,"port":8443}}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -73,6 +75,18 @@ func TestVaultStaticToken(t *testing.T) {
 		if _, err := v.Secret(ctx, ref); err == nil {
 			t.Errorf("%s must fail", ref)
 		}
+	}
+}
+
+func TestVaultFieldWithoutAValueIsAnError(t *testing.T) {
+	srv := httptest.NewServer(&fakeVault{})
+	defer srv.Close()
+	v := &VaultSecrets{Addr: srv.URL, Mount: "kv", Token: "t-static"}
+	if s, err := v.Secret(context.Background(), "vault://mro/unset#token"); err == nil || s != "" {
+		t.Errorf("null = %q, %v; want an error, as for a field that is missing", s, err)
+	}
+	if s, err := v.Secret(context.Background(), "vault://mro/unset#port"); err != nil || s != "8443" {
+		t.Errorf("number = %q, %v", s, err)
 	}
 }
 

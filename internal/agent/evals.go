@@ -285,6 +285,9 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			caseInput = map[string]any{"prompt": tc.Prompt, "parameters": tc.Parameters}
 			out, trace, inTok, outTok, cost, latMS, blocked, err := rt.executeAgentEvalCase(ctx, caller, suite, tc, mode, opts.Model)
 			if err != nil {
+				if isFailClosedEvalErr(err) {
+					return nil, err
+				}
 				cr.Passed = false
 				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
 				run.Results = append(run.Results, cr)
@@ -324,6 +327,9 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 				SourceKind:             UsageSourceEval,
 			})
 			if err != nil {
+				if isFailClosedEvalErr(err) {
+					return nil, err
+				}
 				cr.Passed = false
 				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
 				run.Results = append(run.Results, cr)
@@ -381,6 +387,9 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			jOut, jErr := rt.EvaluateWithLLMJudge(ctx, caller, suite.Ontology, targetKind, suite.TargetName,
 				caseInput, caseOut, caseTrace, judgeCfg, judgeMode)
 			if jErr != nil {
+				if isFailClosedEvalErr(jErr) {
+					return nil, jErr
+				}
 				cr.Failures = append(cr.Failures, "llmJudge error: "+jErr.Error())
 			} else {
 				cr.JudgeResult = jOut
@@ -428,6 +437,24 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 		_ = rt.Evals.SaveRun(ctx, run)
 	}
 	return run, nil
+}
+
+// isFailClosedEvalErr identifies infrastructure / provider availability failures that MUST abort
+// the entire eval run (e.g. 503 LLM_PROVIDER_NOT_CONFIGURED or 429 AI_QUOTA_EXCEEDED) rather than
+// being degraded into a per-case assertion failure.
+func isFailClosedEvalErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var qerr *QuotaExceededError
+	if errors.As(err, &qerr) {
+		return true
+	}
+	var lerr *LogicError
+	if errors.As(err, &lerr) {
+		return lerr.Code == "LLM_PROVIDER_NOT_CONFIGURED" || lerr.Status == 503
+	}
+	return strings.Contains(err.Error(), "LLM_PROVIDER_NOT_CONFIGURED")
 }
 
 func evalToolAssertions(ta *ToolAssertions, trace []LogicToolTrace) []string {

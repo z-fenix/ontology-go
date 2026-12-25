@@ -87,6 +87,8 @@ type BaseURL struct {
 	raw string
 	// Secret means that the address comes from a secret, so that messages to users must not quote it.
 	Secret bool
+	// Deployment means that the operator configured the address.
+	Deployment bool
 }
 
 // Join returns the URL of an endpoint below the base URL.
@@ -105,7 +107,7 @@ func (a Addresses) BaseURL(ctx context.Context, name string, conn spec.Connector
 	base := strings.TrimSpace(conn.BaseURL)
 	if tenant.OrgFrom(ctx) == tenant.DefaultOrgID {
 		if v := strings.TrimSpace(os.Getenv(deploymentVariable(name, "_URL"))); v != "" {
-			base = v
+			return BaseURL{raw: v, Deployment: true}, nil
 		}
 	} else if strings.TrimSpace(conn.DSNRef) != "" {
 		switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
@@ -143,25 +145,36 @@ func (a Addresses) Authorization(ctx context.Context, conn spec.Connector) (stri
 	if conn.OAuth2 != nil {
 		return a.OAuth2Authorization(ctx, conn)
 	}
-	if conn.AuthSecretRef == "" {
-		return "", nil
-	}
-	var token string
-	var err error
-	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
-		token, err = a.ownSecret(ctx, "has no credentials", "authSecretRef", conn.AuthSecretRef)
-	} else if a.Secrets != nil {
-		if token, err = a.Secrets.Secret(ctx, conn.AuthSecretRef); err != nil {
-			err = &Error{Reason: "has no credentials: its authSecretRef cannot be resolved", cause: err}
-		}
-	}
-	if err != nil || strings.TrimSpace(token) == "" {
+	token, err := a.Credentials(ctx, conn)
+	if err != nil || token == "" {
 		return "", err
 	}
 	if !strings.Contains(token, " ") {
 		token = "Bearer " + token
 	}
 	return token, nil
+}
+
+// Credentials returns the secret of a connector's authSecretRef as it is stored, "" if the connector names none. Every
+// organization but the default one uses only its own secrets.
+func (a Addresses) Credentials(ctx context.Context, conn spec.Connector) (string, error) {
+	if conn.AuthSecretRef == "" {
+		return "", nil
+	}
+	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
+		return a.ownSecret(ctx, "has no credentials", "authSecretRef", conn.AuthSecretRef)
+	}
+	if a.Secrets == nil {
+		return "", nil
+	}
+	secret, err := a.Secrets.Secret(ctx, conn.AuthSecretRef)
+	if err != nil {
+		return "", &Error{Reason: "has no credentials: its authSecretRef cannot be resolved", cause: err}
+	}
+	if strings.TrimSpace(secret) == "" {
+		return "", &Error{Reason: "has no credentials: the secret of its authSecretRef is empty"}
+	}
+	return secret, nil
 }
 
 func (a Addresses) ownAddress(ctx context.Context, ref string) (string, error) {

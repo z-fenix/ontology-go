@@ -35,7 +35,9 @@ import type {
   WorkshopInlineEditColumnSpec,
   WorkshopWidgetSpec,
 } from "../types";
+import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
   const entry = i18n?.[locale] ?? i18n?.[locale.startsWith("en") ? "en-US" : "zh-CN"];
@@ -84,6 +86,7 @@ export interface WorkshopObjectTableWidgetProps {
   ontology: CompiledOntology;
   session: SessionConfig;
   locale: AppLocale;
+  interfaceType?: string;
   rows: ObjectView[];
   loading: boolean;
   error?: string;
@@ -98,6 +101,7 @@ export function WorkshopObjectTableWidget({
   ontology,
   session,
   locale,
+  interfaceType,
   rows,
   loading,
   error,
@@ -109,9 +113,19 @@ export function WorkshopObjectTableWidget({
   const { toast } = useToast();
   const isEn = locale.startsWith("en");
 
-  const otName = w.objectType || rows[0]?.type || "";
-  const ot = ontology.objectTypes[otName];
-  const cols = w.columns && w.columns.length > 0 ? w.columns : ot?.propertyOrder?.slice(0, 6) ?? [];
+  const it = interfaceType ? ontology.interfaceTypes?.[interfaceType] : undefined;
+  const distinctTypes = useMemo(() => new Set(rows.map((r) => r.type).filter(Boolean)), [rows]);
+  const isPolymorphic = Boolean(interfaceType) || distinctTypes.size > 1;
+  const otName = isPolymorphic ? "" : w.objectType || rows[0]?.type || "";
+  const ot = otName ? ontology.objectTypes[otName] : undefined;
+  const cols =
+    w.columns && w.columns.length > 0
+      ? w.columns
+      : it
+        ? it.propertyOrder.slice(0, 6)
+        : ot?.propertyOrder?.slice(0, 6) ?? [];
+
+  const rowKey = (r: ObjectView) => (isPolymorphic ? `${r.type}:${r.pk}` : r.pk);
 
   const bulkActions = w.bulkActions ?? [];
   const enableMultiSelect = Boolean(w.multiSelect || bulkActions.length > 0);
@@ -126,7 +140,7 @@ export function WorkshopObjectTableWidget({
   // Multi-select state
   const [selectedPks, setSelectedPks] = useState<string[]>([]);
   const selectedSet = useMemo(() => new Set(selectedPks), [selectedPks]);
-  const selectedRows = useMemo(() => rows.filter((r) => selectedSet.has(r.pk)), [rows, selectedSet]);
+  const selectedRows = useMemo(() => rows.filter((r) => selectedSet.has(rowKey(r))), [rows, selectedSet, isPolymorphic]);
 
   // Bulk Action Modal state
   const [activeBulk, setActiveBulk] = useState<WorkshopBulkActionSpec | null>(null);
@@ -145,10 +159,10 @@ export function WorkshopObjectTableWidget({
   };
 
   const toggleAll = () => {
-    if (rows.length > 0 && rows.every((r) => selectedSet.has(r.pk))) {
+    if (rows.length > 0 && rows.every((r) => selectedSet.has(rowKey(r)))) {
       setSelectedPks([]);
     } else {
-      setSelectedPks(rows.map((r) => r.pk));
+      setSelectedPks(rows.map((r) => rowKey(r)));
     }
   };
 
@@ -174,16 +188,16 @@ export function WorkshopObjectTableWidget({
   const runBulkAction = async () => {
     if (!activeBulk || selectedRows.length === 0) return;
     const at = ontology.actionTypes?.[activeBulk.actionType];
-    const objParamSpec = at?.parameters?.[activeBulk.objectParam];
+    const bound = selectedRows.map((row) => bindRowToAction(ontology, at, activeBulk.objectParam, row, t));
+    const rejected = bound.find((b) => b.rejected)?.rejected;
+    if (rejected) {
+      toast(rejected, { tone: "warning" });
+      return;
+    }
     setBulkRunning(true);
     try {
-      const requests = selectedRows.map((row) => {
-        const parameters: Record<string, unknown> = {};
-        if (objParamSpec?.type?.interface) {
-          parameters[activeBulk.objectParam] = { type: row.type, pk: row.pk };
-        } else {
-          parameters[activeBulk.objectParam] = row.pk;
-        }
+      const requests = bound.map(({ params }) => {
+        const parameters: Record<string, unknown> = { ...params };
         for (const [k, rawVal] of Object.entries(bulkParams)) {
           const ps = at?.parameters?.[k];
           if (!ps || rawVal === "") continue;
@@ -229,14 +243,13 @@ export function WorkshopObjectTableWidget({
   const commitInlineEdit = async (row: ObjectView, ie: WorkshopInlineEditColumnSpec) => {
     const at = ontology.actionTypes?.[ie.actionType];
     if (!at) return;
-    const objParamSpec = at.parameters?.[ie.objectParam];
-    const valParamSpec = at.parameters?.[ie.valueParam];
-    const parameters: Record<string, unknown> = {};
-    if (objParamSpec?.type?.interface) {
-      parameters[ie.objectParam] = { type: row.type, pk: row.pk };
-    } else {
-      parameters[ie.objectParam] = row.pk;
+    const bound = bindRowToAction(ontology, at, ie.objectParam, row, t);
+    if (bound.rejected) {
+      toast(bound.rejected, { tone: "warning" });
+      return;
     }
+    const valParamSpec = at.parameters?.[ie.valueParam];
+    const parameters: Record<string, unknown> = { ...bound.params };
     if (
       valParamSpec?.type?.base === "integer" ||
       valParamSpec?.type?.base === "long" ||
@@ -358,18 +371,23 @@ export function WorkshopObjectTableWidget({
                     <input
                       type="checkbox"
                       aria-label={isEn ? "Select all rows" : "全选当前页"}
-                      checked={rows.length > 0 && rows.every((r) => selectedSet.has(r.pk))}
+                      checked={rows.length > 0 && rows.every((r) => selectedSet.has(rowKey(r)))}
                       onChange={toggleAll}
                       data-testid={`workshop-select-all-${w.id}`}
                     />
                   </th>
                 )}
+                {isPolymorphic && (
+                  <th data-testid={`workshop-col-object-type-${w.id}`}>{t("polymorphic.objectTypeColumn")}</th>
+                )}
+                {isPolymorphic && <th>PK</th>}
                 {cols.map((c) => {
                   const hasInline = inlineMap.has(c);
+                  const colProp = ot?.properties?.[c] ?? it?.properties?.[c];
                   return (
                     <th key={c}>
                       <span className="inline-flex items-center gap-1">
-                        {resolveLabel(ot?.properties?.[c], locale, c)}
+                        {resolveLabel(colProp, locale, c)}
                         {hasInline && (
                           <span title={t("workshopOps.inlineEditHint")} style={{ color: "var(--accent)" }}>
                             <Edit3 size={10} />
@@ -383,11 +401,13 @@ export function WorkshopObjectTableWidget({
             </thead>
             <tbody>
               {rows.map((row) => {
+                const rk = rowKey(row);
+                const rowOT = ontology.objectTypes[row.type];
                 const isSelected = selectedRow?.pk === row.pk && selectedRow?.type === row.type;
-                const isChecked = selectedSet.has(row.pk);
+                const isChecked = selectedSet.has(rk);
                 return (
                   <tr
-                    key={row.rid || row.pk}
+                    key={row.rid || rk}
                     className="cursor-pointer transition-colors"
                     style={isSelected || isChecked ? { background: "var(--accent-soft)" } : undefined}
                     data-testid={`workshop-row-${row.pk}`}
@@ -399,14 +419,26 @@ export function WorkshopObjectTableWidget({
                           type="checkbox"
                           aria-label={row.pk}
                           checked={isChecked}
-                          onChange={() => toggleRow(row.pk)}
+                          onChange={() => toggleRow(rk)}
                           data-testid={`workshop-check-${row.pk}`}
                         />
                       </td>
                     )}
+                    {isPolymorphic && (
+                      <td>
+                        <Badge tone="blue" data-testid={`workshop-row-type-${row.type}-${row.pk}`}>
+                          {resolveLabel(rowOT, locale, row.type)}
+                        </Badge>
+                      </td>
+                    )}
+                    {isPolymorphic && (
+                      <td className="font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                        {row.pk}
+                      </td>
+                    )}
                     {cols.map((c) => {
-                      const prop = ot?.properties?.[c];
-                      const val = c === ot?.primaryKey ? row.pk : row.properties?.[c];
+                      const prop = rowOT?.properties?.[c] ?? ot?.properties?.[c] ?? it?.properties?.[c];
+                      const val = c === rowOT?.primaryKey ? row.pk : row.properties?.[c];
                       const isR = (row.__redacted ?? []).includes(c);
                       const ie = !isR ? inlineMap.get(c) : undefined;
                       const isEditing = editingCell?.pk === row.pk && editingCell?.col === c;
@@ -476,6 +508,15 @@ export function WorkshopObjectTableWidget({
                                 onClick={() => setEditingCell(null)}
                               />
                             </div>
+                          ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
+                            <MediaReferenceBadge
+                              session={session}
+                              objectType={row.type}
+                              pk={row.pk}
+                              property={c}
+                              value={val}
+                              compact
+                            />
                           ) : prop?.renderHints ? (
                             <span className="inline-flex items-center gap-1">
                               <FormattedPropertyValue

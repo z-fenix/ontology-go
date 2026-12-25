@@ -37,6 +37,33 @@ class GeoShape(_GeoShapeReq, total=False):
     geometries: List["GeoShape"]
 
 
+class _MediaReferenceReq(TypedDict):
+    mediaSet: str
+    documentId: str
+
+
+class MediaReference(_MediaReferenceReq, total=False):
+    versionNum: int
+    page: int
+    mimeType: str
+    filename: str
+    sha256: str
+    locator: str
+    bbox: JSONObject
+    _erased: bool
+
+
+class MediaReferenceMetadata(TypedDict, total=False):
+    objectType: str
+    pk: str
+    property: str
+    reference: MediaReference
+    mediaSet: JSONObject
+    document: JSONObject
+    chunks: List[JSONObject]
+    contentUrl: str
+
+
 class OntologyError(Exception):
     """A non-2xx response. error_code is stable (e.g. SUBMISSION_CRITERIA_FAILED, STALE_OBJECT)."""
 
@@ -1009,6 +1036,14 @@ class ObjectSet(Generic[P, F, L, OF]):
             agg=_str(d.get("agg")),
         )
 
+    def media_reference_metadata(self, pk: str, prop: str, *, ontology_version: Optional[int] = None) -> MediaReferenceMetadata:
+        """Reads governed dual-gate metadata & chunks for a mediaReference property on this object."""
+        params: Dict[str, str] = {"meta": "true"}
+        if ontology_version is not None:
+            params["ontologyVersion"] = str(ontology_version)
+        q = "?" + urllib.parse.urlencode(params)
+        return cast(MediaReferenceMetadata, self._t.request("query", "GET", self._path(pk, "media", prop) + q))
+
     def find(self, pk: str) -> Optional[OntologyObject[P]]:
         """One object, or None when it is missing or not visible."""
         try:
@@ -1343,6 +1378,14 @@ class InterfaceSet(Generic[P, F]):
         """Starts a composable ObjectSet expression rooted at this interface type."""
         return ObjectSetExpr(self._t, {"base": {"interfaceType": self.api_name}})
 
+    def search_around(self, link: str) -> ObjectSetExpr:
+        """Traverses a declared interface link across all implementing object types."""
+        return self.as_expr().search_around(link)
+
+    def narrow_to(self, object_type: Optional[str] = None, *, interface_type: Optional[str] = None) -> ObjectSetExpr:
+        """Narrows this interface ObjectSet to an implementing ObjectType or sub-InterfaceType."""
+        return self.as_expr().narrow_to(object_type, interface_type=interface_type)
+
     def eq(self, field: F, value: Scalar) -> Where[F]:
         return Where({"eq": {"field": field, "value": value}})
 
@@ -1446,7 +1489,7 @@ def _unwrap_object_set(v: Union["ObjectSetExpr", JSONObject]) -> JSONObject:
 
 
 class ObjectSetExpr:
-    """Composable ObjectSet expression supporting filter, search_around, union, intersect, subtract, and 24h handles."""
+    """Composable ObjectSet expression supporting filter, search_around, narrow_to, union, intersect, subtract, and 24h handles."""
 
     __slots__ = ("_t", "_ast")
 
@@ -1462,6 +1505,17 @@ class ObjectSetExpr:
 
     def search_around(self, link: str) -> ObjectSetExpr:
         return ObjectSetExpr(self._t, {"searchAround": {"from": self._ast, "link": link}})
+
+    def narrow_to(self, object_type: Optional[str] = None, *, interface_type: Optional[str] = None) -> ObjectSetExpr:
+        node: JSONObject = {"from": self._ast}
+        if object_type and object_type.startswith("@") and not interface_type:
+            node["interfaceType"] = object_type[1:]
+        else:
+            if object_type:
+                node["objectType"] = object_type
+            if interface_type:
+                node["interfaceType"] = interface_type
+        return ObjectSetExpr(self._t, {"narrowTo": node})
 
     def union(self, *others: Union[ObjectSetExpr, JSONObject]) -> ObjectSetExpr:
         return ObjectSetExpr(self._t, {"union": [self._ast] + [_unwrap_object_set(o) for o in others]})

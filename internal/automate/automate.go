@@ -155,9 +155,25 @@ func outcomeOf(at *spec.AutomationType, trigger string, res *action.ApplyResult,
 	return out
 }
 
+func triggerMatchesObjectType(ont *spec.CompiledOntology, wantObj, wantIface, actualObj string) bool {
+	if wantObj != "" {
+		return wantObj == actualObj
+	}
+	if wantIface != "" && ont != nil {
+		if ot := ont.ObjectTypes[actualObj]; ot != nil {
+			return ot.ImplementsInterface(wantIface)
+		}
+	}
+	return false
+}
+
 func matchesEvent(at *spec.AutomationType, ev Event) bool {
+	return matchesEventInOntology(nil, at, ev)
+}
+
+func matchesEventInOntology(ont *spec.CompiledOntology, at *spec.AutomationType, ev Event) bool {
 	tr := at.Trigger.Event
-	if tr == nil || tr.ObjectType != ev.ObjectType || !strings.EqualFold(tr.On, ev.Op) {
+	if tr == nil || !triggerMatchesObjectType(ont, tr.ObjectType, tr.InterfaceType, ev.ObjectType) || !strings.EqualFold(tr.On, ev.Op) {
 		return false
 	}
 	if ev.InitialSync && !tr.IncludeInitialSync {
@@ -256,7 +272,53 @@ func eventVars(ev Event) map[string]any {
 		"source":     src,
 		"objectType": ev.ObjectType,
 		"pk":         ev.PK,
-		"on":         ev.Op,
+		"primaryKey": ev.PK,
+		"ref": map[string]any{
+			"type":       ev.ObjectType,
+			"pk":         ev.PK,
+			"objectType": ev.ObjectType,
+			"primaryKey": ev.PK,
+		},
+		"on": ev.Op,
+	}
+}
+
+// bindPolymorphicActionParams automatically fills or upgrades objectRef<@Interface> action
+// parameters with {objectType, primaryKey, type, pk} when an event or ObjectSet trigger fires on
+// an implementing object.
+func bindPolymorphicActionParams(ont *spec.CompiledOntology, at *spec.AutomationType, objectType, pk string, params map[string]any) {
+	if ont == nil || at == nil || objectType == "" || pk == "" || params == nil {
+		return
+	}
+	actSpec := ont.ActionTypes[at.Action.Type]
+	if actSpec == nil {
+		return
+	}
+	ot := ont.ObjectTypes[objectType]
+	if ot == nil {
+		return
+	}
+	polyRef := map[string]any{
+		"type":       objectType,
+		"pk":         pk,
+		"objectType": objectType,
+		"primaryKey": pk,
+	}
+	for pName, pSpec := range actSpec.Parameters {
+		if pSpec == nil || pSpec.Type.Kind != spec.KindObjectRef || pSpec.Type.Interface == "" {
+			continue
+		}
+		if !ot.ImplementsInterface(pSpec.Type.Interface) {
+			continue
+		}
+		cur, exists := params[pName]
+		if !exists || cur == nil {
+			params[pName] = polyRef
+			continue
+		}
+		if s, ok := cur.(string); ok && s == pk {
+			params[pName] = polyRef
+		}
 	}
 }
 

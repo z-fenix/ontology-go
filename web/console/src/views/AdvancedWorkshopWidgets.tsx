@@ -59,6 +59,7 @@ import type {
   WorkshopWidgetSpec,
 } from "../types";
 import { resolveEnumLabel, resolveLabel } from "../i18n/ontology";
+import { bindRowToAction } from "../utils/objectReferences";
 
 export interface ObjectSetViewState {
   objectType: string;
@@ -150,6 +151,7 @@ export function WorkshopKanbanWidget({
   onRefresh: () => void;
   onActionSuccess?: (obj: ObjectView) => void;
 }) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -204,19 +206,16 @@ export function WorkshopKanbanWidget({
       );
       return;
     }
+    const bound = bindRowToAction(ontology, ontology.actionTypes?.[widget.actionType], widget.objectParam, row, t);
+    if (bound.rejected) {
+      setActionErr(bound.rejected);
+      return;
+    }
     setActionErr(null);
     setMovingPk(row.pk);
     try {
-      const actionSpec = ontology.actionTypes?.[widget.actionType];
-      const objectParam =
-        widget.objectParam ||
-        Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
-        "object";
       const statusParam = widget.statusParam || groupPropName;
-      const payload: Record<string, unknown> = {
-        [objectParam]: row.pk,
-        [statusParam]: targetCol,
-      };
+      const payload: Record<string, unknown> = { ...bound.params, [statusParam]: targetCol };
       const res = await applyAction(session, widget.actionType, payload);
       if (res.status === "PENDING_APPROVAL") {
         toast(
@@ -571,14 +570,15 @@ export function WorkshopGanttWidget({
         setGanttErr(t("appBuilder.ganttNoActionHint"));
         return false;
       }
+      const bound = bindRowToAction(ontology, actionSpec, widget.objectParam, row, t);
+      if (bound.rejected) {
+        setGanttErr(bound.rejected);
+        return false;
+      }
       setGanttErr(null);
       setCommittingPk(row.pk);
       try {
-        const objectParam =
-          widget.objectParam ||
-          Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
-          "object";
-        const payload: Record<string, unknown> = { [objectParam]: row.pk };
+        const payload: Record<string, unknown> = { ...bound.params };
         if (widget.startParam) {
           const pBase = actionSpec?.parameters?.[widget.startParam]?.type?.base ?? startBase;
           const targetMs = isSingleDeadline ? nextEndMs : nextStartMs;
@@ -620,6 +620,7 @@ export function WorkshopGanttWidget({
       isSingleDeadline,
       onActionSuccess,
       onRefresh,
+      ontology,
       ot,
       session,
       startBase,
@@ -1035,6 +1036,7 @@ export function WorkshopEditableGridWidget({
   onRefresh: () => void;
   onActionSuccess?: (obj?: ObjectView) => void;
 }) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -1079,15 +1081,15 @@ export function WorkshopEditableGridWidget({
       });
       return;
     }
+    const bound = bindRowToAction(ontology, ontology.actionTypes?.[widget.actionType], widget.objectParam, row, t);
+    if (bound.rejected) {
+      setGridMsg({ tone: "danger", text: bound.rejected });
+      return;
+    }
     setSubmitting(row.pk);
     setGridMsg(null);
     try {
-      const actionSpec = ontology.actionTypes?.[widget.actionType];
-      const objectParam =
-        widget.objectParam ||
-        Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
-        "object";
-      const payload: Record<string, unknown> = { [objectParam]: row.pk };
+      const payload: Record<string, unknown> = { ...bound.params };
       for (const [col, val] of Object.entries(patch)) {
         const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
         payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);
@@ -1119,11 +1121,9 @@ export function WorkshopEditableGridWidget({
       if (!row) continue;
       try {
         const actionSpec = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
-        const objectParam =
-          widget.objectParam ||
-          Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
-          "object";
-        const payload: Record<string, unknown> = { [objectParam]: row.pk };
+        const bound = bindRowToAction(ontology, actionSpec, widget.objectParam, row, t);
+        if (bound.rejected) throw new Error(bound.rejected);
+        const payload: Record<string, unknown> = { ...bound.params };
         for (const [col, val] of Object.entries(dirtyMap[pk] ?? {})) {
           const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
           payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);

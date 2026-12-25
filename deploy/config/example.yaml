@@ -18,7 +18,7 @@ oms:
 # iam:
 #   trustedProxies: [10.0.0.0/8]    # ONTO_IAM_TRUSTED_PROXIES (iam-service): proxies whose X-Forwarded-For counts (default: none)
 
-queryUrl: http://localhost:8082     # ONTO_QUERY_URL  (mcp-server, graphql-gateway)
+queryUrl: http://localhost:8082     # ONTO_QUERY_URL  (mcp-server, graphql-gateway, oms: which objects a dry run may show)
 actionUrl: http://localhost:8081    # ONTO_ACTION_URL (mcp-server, graphql-gateway)
 
 # oidc:

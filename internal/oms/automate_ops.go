@@ -24,6 +24,12 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
+// automationView is an automation together with the object types that can trigger it.
+type automationView struct {
+	*spec.AutomationType
+	automate.TriggerObjectTypes
+}
+
 func (h *Handler) listAutomationRuns(w http.ResponseWriter, r *http.Request) {
 	ont, err := h.loadForRead(r)
 	if err != nil {
@@ -51,9 +57,9 @@ func (h *Handler) listAutomationRuns(w http.ResponseWriter, r *http.Request) {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	autos := make([]*spec.AutomationType, 0, len(names))
+	autos := make([]automationView, 0, len(names))
 	for _, n := range names {
-		autos = append(autos, ont.Automations[n])
+		autos = append(autos, automationView{ont.Automations[n], automate.TriggerObjectTypesOf(ont, ont.Automations[n])})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ontology":    ont.APIName,
@@ -80,45 +86,15 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var targetOT string
-	switch {
-	case at.Trigger.Event != nil:
-		targetOT = at.Trigger.Event.ObjectType
-	case at.Trigger.ObjectSet != nil:
-		targetOT = at.Trigger.ObjectSet.ObjectType
-	case at.Trigger.TimeSeries != nil:
-		targetOT = at.Trigger.TimeSeries.ObjectType
-	}
-
-	var candidates []*objstore.Object
-	var objStore *objstore.Store
-	if targetOT != "" && ont.ObjectTypes[targetOT] != nil && !ont.ObjectTypes[targetOT].IsVirtual() {
-		objStore = objstore.New(pool)
-		needCandidates := at.Trigger.ObjectSet == nil || at.Trigger.ObjectSet.Mode != "THRESHOLD"
-		if !needCandidates {
-			if _, ok := automate.TranslateConditionToWhere(ont.ObjectTypes[targetOT], at.Trigger.ObjectSet.Condition); !ok {
-				needCandidates = true
-			}
-		}
-		if needCandidates {
-			objs, _, serr := objStore.Search(r.Context(), ont, targetOT, objstore.SearchQuery{Limit: 100})
-			if serr != nil {
-				httpx.WriteError(w, r, serr)
-				return
-			}
-			candidates = objs
-		}
-	}
-
 	started := time.Now()
 	// It reads what the automation reads: the same addresses, credentials and egress policy.
 	series := automate.SeriesReader{HTTP: h.egress.Client(8 * time.Second), Egress: h.egress}
 	if h.secrets != nil {
 		series.Secrets = h.secrets
 	}
-	res, err := automate.DryRunWithStore(r.Context(), ont, at, objStore, candidates, series)
+	res, err := automate.DryRun(r.Context(), ont, at, objstore.New(pool), series, callerObjectsOf(r, ont))
 	if err != nil {
-		httpx.WriteError(w, r, apperr.BadRequest("DRY_RUN_FAILED", "%v", err))
+		httpx.WriteError(w, r, err)
 		return
 	}
 	_ = automate.RecordRunHistory(r.Context(), pool, automate.RunHistoryEntry{
@@ -126,7 +102,7 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 		AutomationName: at.APIName,
 		TriggerKind:    res.TriggerKind,
 		Status:         "DRY_RUN",
-		ObjectType:     targetOT,
+		ObjectType:     automate.SubjectLabel(at),
 		ActionType:     at.Action.Type,
 		Summary:        res.Summary,
 		DurationMs:     int(time.Since(started).Milliseconds()),
@@ -168,6 +144,21 @@ func (h *Handler) replayAutomationDLQ(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+
+	if at := ont.Automations[entry.AutomationName]; at != nil && len(at.Effects) > 0 {
+		if rerr := automate.RequeueDeadLetterForStepReplay(r.Context(), pool, ont.APIName, id); rerr != nil {
+			httpx.WriteError(w, r, rerr)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"replayed":        false,
+			"queuedForReplay": true,
+			"status":          "RETRYING",
+			"failedStepIndex": entry.FailedStepIndex,
+			"stepOutputs":     entry.StepOutputs,
+		})
 		return
 	}
 

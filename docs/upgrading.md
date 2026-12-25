@@ -2,6 +2,82 @@
 
 ---
 
+## 未发布（从 0.8.0 升级）
+
+- **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
+  - 密钥引用只接受本组织密钥库里的条目：`vault://名称` 或 `vault://名称#字段`。此前 `env://变量名` 会把服务进程的环境变量发往外送地址，其他内容会原样当作密钥保存并在列表里返回。现在保存时返回 `400 SIEM_SECRET_REF_UNSUPPORTED`。Webhook 地址只接受 `https://`，否则返回 `400 SIEM_ENDPOINT_NOT_HTTPS`，跳转到 `http://` 也会中止。内网测试请用自签证书，并把 CA 证书填进外送目标。
+  - **已保存的不合规目标会被停用**，列表的 `disabledReason` 和控制台写明原因：`ENV_SECRET_REF`（保留原引用名）、`PLAINTEXT_SECRET_REMOVED`（明文已从库中清除，无法恢复）、`ENDPOINT_NOT_HTTPS`。请把密钥存入本组织密钥库，改好配置后重新启用；外送从上次的位置继续，停用期间的审计记录会补送。升级前可用此语句查看会受影响的目标：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE auth_secret_ref NOT LIKE 'vault://%' AND auth_secret_ref <> '' OR kind = 'WEBHOOK' AND endpoint !~* '^https://';`
+  - **曾经保存过 `env://` 引用的环境，请核对引用的是哪个变量、发往哪个地址，并轮换相应的凭据。** 曾经以明文保存的密钥也建议轮换。
+  - `vault://` 引用不再读取部署方配置的外部 HashiCorp Vault。依赖它的目标不会被停用，但会外送失败并写入 `lastError`；请把密钥存入本组织密钥库。
+  - 填写了 CA 证书的 Webhook 和所有 Syslog 目标，现在同样按出站策略检查跳转地址和解析后的地址。目标域名解析到内网地址时，出站白名单里必须有这个域名的规则，只有 `*` 或 `PERMISSIVE` 模式不够。填写了 CA 证书的 Webhook 现在也遵循 `HTTPS_PROXY` 与 `NO_PROXY`。
+  - Webhook 目标返回 301、302 或 303 时，现在算作外送失败并重试，`lastError` 里有状态码。此前请求会变成不带内容的 GET，跳转后的页面返回 200 就被误算作送达，这批记录会丢失。请直接填写最终地址；307 和 308 跳转仍可使用。要补回以前丢失的记录，请删除该目标后重新新增，会再次补送全部历史。
+  - 没有启用本体的组织现在也会外送。这些组织如果已经配置了启用中的目标，升级后会先补送全部历史审计记录。
+  - 测试连接不再改动“最近成功时间”和“最近错误”，结果只在测试的返回值和审计日志里。
+- **迁移 `000085`（审计 SIEM 外送地址不再保存用户名和密码，升级后可能需要处理）**：
+  - 地址写成 `https://用户名:密码@主机` 时，保存返回 `400 SIEM_ENDPOINT_HAS_CREDENTIALS`；此前密码以明文入库，并在列表里返回。使用 Basic 认证的接收端，请把 `用户名:密码` 存入本组织密钥库，外送目标的 `authType` 设为 `BASIC`，并在 `authSecretRef` 里引用。不填 `authType` 时为 `BEARER`，与此前一致。
+  - **已保存地址里的用户名和密码会被清除，无法恢复。** 靠它们认证的 Webhook 目标会同时停用，`disabledReason` 为 `ENDPOINT_CREDENTIALS_REMOVED`；按上一条改好后重新启用，外送从上次的位置继续。已填写密钥引用的 Webhook 和 Syslog 目标从未发送过这些内容，只清除，不因此停用。升级前请用此语句查看会受影响的目标，并记下仍需使用的凭据：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE endpoint ~ '^(([a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#]*@';`
+  - **请轮换曾经写在地址里的密码。** 新增外送目标时，完整地址会写入 `iam.audit_log`，并随审计记录送往该组织的外送目标；审计账本不可修改，迁移不会清除这些记录。可用此语句查找：`SELECT org_id, target_id, created_at FROM iam.audit_log WHERE action = 'compliance.siem_sink_created' AND detail->>'endpoint' ~ '^(([a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#]*@';`
+  - 地址的路径和查询参数仍会原样保存和返回，请不要在其中填写令牌。
+- **迁移 `000086`（审计 SIEM 外送的失败类型，以及不再记录接收端返回的内容，升级后可能需要处理）**：
+  - 测试结果和 `lastError` 不再包含接收端返回的内容，只写明失败类型和 HTTP 状态码。失败类型在测试结果的 `errorKind`、外送目标的 `lastErrorKind`，状态码在 `statusCode` 和 `lastErrorStatusCode`：`EGRESS_DENIED`（被出站白名单拦截）、`CONNECTION_FAILED`（连接失败）、`SECRET_UNAVAILABLE`（密钥读取失败）、`SECRET_MALFORMED`（密钥内容为空或格式不对）、`AUTH_REJECTED`（对方返回 401 或 403）、`RECEIVER_ERROR`（对方返回其他错误）。`lastError` 和 `error` 的文字有变化，解析这些文字的集成请改用新字段。
+  - 迁移会清空已保存的 `lastError`，仍在失败的目标会在下次外送时重新写入。**审计账本里以前的测试记录无法清除，请检查其中有没有接收端回显的凭据，有则轮换**：`SELECT org_id, target_id, created_at, detail->>'error' FROM iam.audit_log WHERE action = 'compliance.siem_sink_tested' AND detail->>'error' <> '';`
+  - 读取密钥失败的具体原因（例如密钥不存在、KMS 不可用）现在只写入 `iam-service` 和 `automate-service` 的日志。
+  - 外送不再为每次发送写一条密钥读取记录（`oms.secret_audit` 的 `RESOLVE`）。此前只要订阅了 `oms.secret_audit`，每次发送都会产生下一条要发送的记录，没有业务审计时也会每 5 秒发送一次。现在只在启用、测试、更换密钥引用或密钥内容变化后的第一次读取时写；`automate-service` 重启后，每个实例的第一次读取也会写一条。
+  - Syslog 目标不再保存和读取密钥引用，已保存的会被清除。此前读取失败时会停止外送。因密钥引用被 `000084` 停用的 Syslog 目标，直接重新启用即可。
+  - **填写了密钥引用、但密钥内容为空的 Webhook 目标，会从“不签名、不鉴权地发送”变成“发送失败”。** 密钥内容只有空白，或引用的字段（`vault://名称#字段`）为空，都算为空；测试连接同样会失败，不再向对方发送请求。升级后，这类目标在下一次有审计要发送时出现失败，可用此语句查看：`SELECT org_id, name, last_error FROM iam.audit_siem_sink WHERE last_error_kind = 'SECRET_MALFORMED';`。请在本组织密钥库里为该密钥填写正确的内容，外送会从停下的位置继续补送，不需要修改目标。Basic 鉴权只有用户名、没有密码时，写成 `用户名:` 仍然有效。没有填写密钥引用的目标不受影响。
+  - `disabledReason` 现在保留到目标重新启用；此前任何一次保存都会清掉。
+  - 审计日志：新增和修改外送目标时写明地址、鉴权方式和密钥引用，修改时另在 `detail.before` 里写明修改前的值。不记录密钥内容。
+- **密钥引用的字段没有值时，现在会报错（无需迁移，升级后可能需要处理）**：`vault://名称#字段` 指向的字段值为 JSON `null` 时，按字段不存在处理，此前会当作有内容的密钥使用。平台内置密钥和外部 HashiCorp Vault 都一样，适用于所有引用密钥的地方：动作 Webhook、连接器、通知渠道、推送接入、审计外送和模型服务等。升级后，这些地方会失败，错误或服务日志里写明是哪个密钥的哪个字段；审计外送的 `lastErrorKind` 是 `SECRET_UNAVAILABLE`。函数运行时例外：`authTokenRef` 取不到值时不会报错，改用 `ONTO_FUNCTION_RUNTIME_TOKEN`，与字段不存在时一致。密钥内容加密保存，无法用语句查出，请核对引用了字段的密钥并填写正确的值。空字符串见下一条，其他类型的值不变。
+- **填写了密钥引用、但密钥内容为空时，不再继续发送（无需迁移，升级后可能需要处理）**：内容为空或只有空白时，下面各处现在报错，错误里写明是哪个密钥引用或哪一项。补上内容即可恢复；确实不需要密钥的，请清空密钥引用，或把 Webhook 的认证方式改为 `none`（推送接入必须有密钥）。
+  - 动作 Webhook、回写目标和 `ONTO_NOTIFY_SECRET` 签名的通知：此前会带空的凭据，或用空密钥签名。
+  - 飞书、钉钉和邮件通知渠道：此前会不签名或不登录就发送。现在这次投递直接进入死信（`DEAD_LETTER`），不会自动重试，补上内容后需要手动重新投递。
+  - 默认组织的 HTTP 连接器：此前会不带鉴权请求数据源。其他组织原来就会报错。
+  - `s3_parquet` 连接器：此前会改用部署的 S3 凭据。
+  - 推送接入：返回 `503 PUSH_SECRET_UNAVAILABLE`，此前内容为空时返回 `401 PUSH_SIGNATURE_INVALID`。
+- **流水线里的 `s3_parquet` 连接器只使用组织自己的密钥（无需迁移，多组织部署升级后可能需要处理）**：默认组织以外的组织，`authSecretRef` 只能写成 `vault://<名称>` 并指向自己的密钥，与 REST 连接器的规则一致；不满足时流水线报错，写明缺什么。请把凭据存进各组织自己的密钥。默认组织不变。
+- **流水线读取外部数据源时遵守组织的出站白名单（无需迁移，升级后可能需要处理）**：
+  - 流水线里 `postgres`、`mysql`、`rest`、`s3_parquet` 连接器的主机，以及它们重定向到的主机，现在必须在该组织的出站白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里；主机解析到内网地址时，要有写明这个域名的规则，只有 `*` 或 `PERMISSIVE` 模式不够。否则流水线失败，返回 `403 EGRESS_DENIED` 并写明是哪个主机。
+  - **默认组织同样适用。** 只有运维用环境变量配置的地址直接放行：`ONTO_SOURCE_<连接器>_DSN`、`_URL`、`_ENDPOINT` 和 `ONTO_S3_ENDPOINT`。本体里的 `dsnRef`、`baseUrl`，以及 S3 凭据里的 `endpoint`，请在升级前加进白名单；没有写地址、直接读取 AWS S3 的连接器，请加入 `s3.<区域>.amazonaws.com`，不使用路径风格时再加 `*.s3.<区域>.amazonaws.com`。
+  - **`oms`、`automate-service` 和 `pipeline-runner` 要一起升级**，先升级前两个。旧版 `pipeline-runner` 不做检查；新版遇到旧版 `oms` 时，使用连接器的流水线会失败，全部升级后重新运行即可。
+  - `pipeline-runner` 每次连接前向 `oms` 询问，因此 `oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 必须是 `pipeline-runner` 能访问的地址，三个服务的 `ONTO_PIPELINE_RUNNER_TOKEN` 必须相同且不能为空。Helm Chart 和开发环境已自动填写地址；使用 Helm 时请确认 Secret 里有这个令牌。
+  - 需要检查的数据库地址只支持常用参数。`hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity` 不再可用，返回 `400 CONNECTOR_ADDRESS_INVALID`；运维配置的地址不受影响。
+  - 默认组织以外的组织，`s3_parquet` 连接器必须写明 `bucket`，不再使用部署的 `ONTO_S3_BUCKET`。
+- **流水线读取平台数据库时按组织隔离（无需迁移，多组织部署升级后可能需要处理）**：
+  - “PostgreSQL 只读表”（`PG_TABLE`）来源读取 `obj` 里的表时，只返回本组织的行，此前没有这个限制。
+  - `staging` 和 `public` 里的表不区分组织，现在只有默认组织能用。其他组织预览和运行时返回 `403 PIPELINE_TABLE_NOT_PERMITTED`，也不能再保存启用状态的这类流水线，请改用自己的连接器。
+  - 升级后请用此语句列出其他组织的这类流水线，换掉来源，并检查它们以前写出的对象和数据集里有没有不属于本组织的数据：`SELECT org_id, ontology, api_name, status FROM pipeline.definition WHERE org_id <> 'default' AND nodes::text ILIKE '%"PG_TABLE"%';`
+  - 数据库登录账号不是超级用户时，默认组织以外的组织用“对象类型”作来源会读到 0 行，也不报错，现已修正。以前因此没有写出数据的流水线，请重新运行。
+  - `pipeline-runner` 现在也读取 `ONTO_STRICT_RLS`，Helm Chart 和开发环境已自动填写。开启后，它的数据库登录账号必须能切换到 `onto_tenant_rls`，否则拒绝启动，并打印需要执行的 `GRANT` 语句。它与其他服务使用同一个账号时，不需要处理。
+- **流水线能读取属性名含大写字母的对象类型（无需迁移，请按顺序升级）**：
+  - 此前对象类型只要有 `tailNumber` 这样的属性，用它作“对象类型”来源的流水线在预览和运行时都会报错 `Referenced column "tailNumber" not found`，水位列填这类属性时也一样，现已修正。下游节点看到的仍是属性名，已保存的流水线不用修改，以前失败的请重新运行。
+  - **先升级 `oms` 和 `automate-service`，再升级 `pipeline-runner`**。新版 `pipeline-runner` 遇到旧版的这两个服务时，所有用“对象类型”作来源的流水线都会失败，返回 `502 OBJECT_COLUMNS_MISSING`，全部升级后重新运行即可。
+- **流水线的错误不再包含数据库地址（无需迁移，请检查历史记录）**：此前连接 PostgreSQL 或 MySQL 失败时，运行记录和 `pipeline-runner` 日志里的错误可能带有完整的连接地址，包括密码。可用此语句查找，并轮换其中的密码：`SELECT org_id, id, started_at FROM pipeline.run WHERE error_message LIKE '%Unable to connect to Postgres at%' OR error_message LIKE '%Failed to connect to MySQL database with parameters%';`
+- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
+- **自动化模拟触发按调用者的权限返回明细（无需迁移，自行部署时需要配置）**：
+  - 此前本体管理员模拟触发时，能看到自己无权查看的对象编号，以及动作参数里没有脱敏的受限字段。现在明细只列调用者能查看的对象，受限字段的参数为 null 并列在 `redactedParams`；检查和符合的数量仍按全部对象计算，`hiddenCount` 是无权查看的数量，`unlistedCount` 是因为最多列 25 条而没有列出的数量。
+  - **`oms` 现在需要能访问 `query-service`**，地址是 `ONTO_QUERY_URL`（配置文件里的 `queryUrl`），不设时为 `http://query-service:8082`。Helm Chart 已自动填写。访问不到时，有符合对象的模拟返回 `503 OBJECT_ACCESS_UNAVAILABLE`。
+- **租户清退：没有删完就不再标记为已清退（无需迁移）**：
+  - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
+  - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。
+  - 保留不删的有：4 张审计账本、归档回执、擦除回执、组织生命周期回执、审计保留策略；治理与安全记录（`oms.studio_audit`、`oms.function_host_audit`、`agent.security_event`、`iam.security_change_request`、`iam.jit_elevation`），其中有操作人姓名和事由；模型用量账本 `agent.usage_ledger`，用于结算。
+  - 动作执行与审批记录（`edits.action_run`、`edits.object_edit`、`edits.side_effect_run`、`edits.approval_request`、`edits.approval_decision`、`edits.approval_delegation`）会删除，清退后无法再追查该组织执行或批准过哪些动作；需要留档时请先自行备份。
+  - 请先冻结组织，再清退：清退期间仍在写入的数据可能留下。
+- **擦除对象时一并清理合并账本（无需迁移）**：此前 `edits.object_merge_ledger` 仍保留被擦除对象合并前的属性、为主对象选定的字段值和迁移过的链接。现在擦除会清掉这些内容，回执的 `mergeRecordsScrubbed` 是清理的合并记录数。被擦除对象参与过的合并不能再拆分，返回 `409 OBJECT_PHYSICALLY_ERASED`，即使没有写入或已经清除“阻止再次同步”的记录；合并记录的 `erasedPks` 列出这些对象。只是与被合并对象有链接的对象被擦除后，合并仍可拆分，但不会恢复那条链接。**升级前已擦除的对象，请对同一编号再执行一次擦除**，以清理合并账本。
+- **工作台应用：动作只在类型相符的对象上执行（无需迁移，规则 `VW003`、`VW007`、`VW011`、`VW015`，应用可能需要修改）**：
+  - 编号只在一个对象类型内唯一。此前按钮、点击事件和动作面板只提交对象编号，选中工厂 100、而动作的参数是分拨仓库时，会改到编号同为 100 的仓库。
+  - **下列应用不能再通过编译，改好之前，包含它的本体不能保存或发布**，报错会指出组件，以及出错的按钮：
+    - 动作的对象参数绑定了类型不同的对象，例如参数是分拨仓库，绑定的变量或行是供应订单。看板、可编辑表格和可编辑甘特图的动作也一样。
+    - 多图层地图的点击事件只适合其中一个图层，例如点击货运单打开改线表单，但地图上还有仓库图层。请把事件从组件的 `events` 移到该图层的 `layers[].events.onRowClick`：图层有自己的点击事件时，不再执行组件的点击事件。
+    - 动作的对象参数绑定了接口变量（或来自接口变量的行、地图图层），但只接受某个对象类型或下级接口。请改用接受该接口或其上级接口的动作，或把变量改为绑定对象类型。
+    - `navigateApp` 把对象带往接口变量，而对象的类型没有实现该接口，或带的只是文字、属性值；把接口变量的对象带往绑定对象类型的变量；两边绑定的对象类型不同。
+    - `map`、`semantic_search`、`kanban_board`、`gantt_timeline`、`editable_grid`、`object_list`、`pivot_table`、`custom` 绑定了接口变量。这些组件按对象类型取字段，此前没有内容或只显示编号；自定义组件拿到的 `objectType` 是空的。
+  - 已发布的版本继续可用，由控制台在执行时拦截：选中对象的类型与参数不符时不提交，并写明原因。如果两个类型有意共用编号，请绑定保存编号的属性（如 `{{row.orderId}}`），不要绑定 `{{row}}` 或 `{{row.pk}}`。
+  - 应用之间跳转时，地址在 `var_变量名` 之外增加 `var_变量名.type`（对象类型）。以前只有编号的链接，对绑定对象类型的变量仍然有效；对接口变量不会选中对象，并提示原因。
+- **控制台支持的最低浏览器内核为 Chromium 111（无需迁移）**：此前 `web/console` 在较旧的内核（例如 Chromium 111）里整页空白，现在可以正常打开和查看 PDF 引用。支持 Chrome、Edge 的最近两个主版本，以及内核为 Chromium 111 及以上的国产浏览器；更旧的内核和 IE 兼容模式会显示“浏览器版本过旧”提示。升级前请核对用户浏览器的内核版本，见[信创手册](xinchuang.md)第 5 节。
+- **PDF 引用的高亮框位置修正（无需迁移）**：页面高于查看区域时，高亮框此前会偏上，现在与引用的文字对齐。
+
+---
+
 ## 升级到 0.8.0（从 0.7.0 升级）
 
 **0.8.0** 在 0.7.0 基础上补齐了 Compass 全链路强制鉴权与 30 天回收站、`DomainMemory` CBAC 密级/人工核验/HTTP 428 物理擦除、声明式对象状态机与协作沙箱 Fork/Rebase/限时审批代理、7 层属性级列血缘与 5 类数据源零行 Schema Drift 预检/下游级联熔断器、Workshop 空间态势地图与 SLA 分诊队列、逐收件人安全裁剪活文档定时水印订阅，以及 AIP 瀑布流执行追踪调试重放器与仅限草稿分支的 YAML 建模副驾驶（数据库迁移 `000079`–`000083`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置项与第 44 条 Prometheus 告警，执行迁移 `000079`–`000083`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。

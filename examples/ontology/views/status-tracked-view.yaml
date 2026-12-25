@@ -1,0 +1,24 @@
+objectViews:
+  - apiName: statusTracked360
+    displayName: 状态追踪对象统一 360° 视图
+    description: 声明在 StatusTracked 接口上的多态 360° 默认视图，当具体对象类型未单独配置 ObjectView 时自动回退继承
+    i18n:
+      zh-CN:
+        displayName: 状态追踪对象统一 360° 视图
+        description: 声明在 StatusTracked 接口上的多态 360° 默认视图，当具体对象类型未单独配置 ObjectView 时自动回退继承
+      en-US:
+        displayName: Status Tracked Polymorphic 360° View
+        description: Polymorphic default 360° view bound to StatusTracked, inherited automatically when a concrete object type has no dedicated ObjectView
+    interfaceType: StatusTracked
+    isDefault: true
+    headerKpis:
+      - label: 生命周期状态
+        i18n: { zh-CN: { displayName: 生命周期状态 }, en-US: { displayName: Lifecycle Status } }
+        property: status
+        format: badge
+    propertyGroups:
+      - title: 接口共享状态契约
+        i18n: { zh-CN: { displayName: 接口共享状态契约 }, en-US: { displayName: Shared Interface Status Contract } }
+        columns: 2
+        properties: [status]
+    includeActionLogs: true

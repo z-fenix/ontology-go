@@ -93,6 +93,30 @@ export interface GeoShape {
   geometries?: GeoShape[];
 }
 
+export interface MediaReference {
+  mediaSet: string;
+  documentId: string;
+  versionNum?: number;
+  page?: number;
+  mimeType?: string;
+  filename?: string;
+  sha256?: string;
+  locator?: string;
+  bbox?: Record<string, unknown>;
+  _erased?: boolean;
+}
+
+export interface MediaReferenceMetadata {
+  objectType: string;
+  pk: string;
+  property: string;
+  reference: MediaReference;
+  mediaSet: Record<string, unknown>;
+  document: Record<string, unknown>;
+  chunks: Array<Record<string, unknown>>;
+  contentUrl: string;
+}
+
 /** Leaf scalar and spatial comparisons shared by object and interface filters. */
 export type ScalarWhere<F extends string = string> =
   | { eq: { field: F; value: Scalar } }
@@ -218,12 +242,13 @@ export interface InterfaceAggregateRequest<F extends string = string, W = Where<
   asOf?: string;
 }
 
-/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, union, intersect, subtract). */
+/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract). */
 export type ObjectSetDef =
   | { base: { objectType?: string; interfaceType?: string } }
   | { ref: { objectSetId: string } }
   | { filter: { from: ObjectSetDef; where?: Where<string> } }
   | { searchAround: { from: ObjectSetDef; link: string } }
+  | { narrowTo: { from: ObjectSetDef; objectType?: string; interfaceType?: string } }
   | { union: ObjectSetDef[] }
   | { intersect: ObjectSetDef[] }
   | { subtract: { left: ObjectSetDef; right: ObjectSetDef } };
@@ -748,7 +773,7 @@ export class Transport {
     return h;
   }
 
-  private urlFor(service: "query" | "action" | "agent", path: string): string {
+  urlFor(service: "query" | "action" | "agent", path: string): string {
     if (service === "agent") {
       const base = this.opts.agentUrl ?? this.opts.queryUrl;
       return base.replace(/\/+$/, "") + "/api/v1/agent" + path;
@@ -894,6 +919,18 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     return this.t.request("query", "GET", this.path(pk, "timeseries", property, "points") + q);
   }
 
+  /** Reads governed dual-gate metadata & chunks for a mediaReference property on this object. */
+  mediaReferenceMetadata(pk: PK, property: string, ontologyVersion?: number): Promise<MediaReferenceMetadata> {
+    const qs = new URLSearchParams({ meta: "true" });
+    if (ontologyVersion !== undefined) qs.set("ontologyVersion", String(ontologyVersion));
+    return this.t.request("query", "GET", this.path(pk, "media", property) + "?" + qs.toString());
+  }
+
+  /** Returns the dual-gate streaming URL (with HTTP Range support) for a mediaReference property. */
+  mediaReferenceUrl(pk: PK, property: string): string {
+    return this.t.urlFor("query", this.path(pk, "media", property));
+  }
+
   /** One object, or undefined when it is missing or not visible. */
   async find(pk: PK): Promise<OntologyObject<T, P> | undefined> {
     try {
@@ -987,13 +1024,28 @@ export class InterfaceSet<P, W = Where<keyof P & string>, Impl extends string = 
   asExpr(): ObjectSetExpr<Impl, P> {
     return new ObjectSetExpr<Impl, P>(this.t, { base: { interfaceType: this.apiName } });
   }
+
+  /** Traverses a declared interface link across all implementing object types. */
+  searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
+    return this.asExpr().searchAround<NT, NP>(link);
+  }
+
+  /** Narrows this interface ObjectSet to one concrete implementing object type. */
+  narrowTo<NT extends Impl = Impl, NP = Record<string, unknown>>(objectType: NT): ObjectSetExpr<NT, NP> {
+    return this.asExpr().narrowTo<NT, NP>(objectType);
+  }
+
+  /** Narrows this interface ObjectSet to a sub-interface that extends it. */
+  narrowToInterface<NI extends string = string, NP = P>(interfaceType: NI): ObjectSetExpr<NI, NP> {
+    return this.asExpr().narrowToInterface<NI, NP>(interfaceType);
+  }
 }
 
 function unwrapObjectSet(x: ObjectSetExpr<any, any> | ObjectSetDef): ObjectSetDef {
   return x instanceof ObjectSetExpr ? x.ast : x;
 }
 
-/** Composable ObjectSet expression supporting filter, searchAround, union, intersect, subtract, and 24h handles. */
+/** Composable ObjectSet expression supporting filter, searchAround, narrowTo, union, intersect, subtract, and 24h handles. */
 export class ObjectSetExpr<T extends string = string, P = Record<string, unknown>> {
   constructor(private readonly t: Transport, readonly ast: ObjectSetDef) {}
 
@@ -1003,6 +1055,29 @@ export class ObjectSetExpr<T extends string = string, P = Record<string, unknown
 
   searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
     return new ObjectSetExpr<NT, NP>(this.t, { searchAround: { from: this.ast, link } });
+  }
+
+  /** Narrows an interface ObjectSet to an implementing ObjectType or sub-InterfaceType ("@SubIface" or { interfaceType }). */
+  narrowTo<NT extends string = string, NP = Record<string, unknown>>(
+    target: NT | { objectType?: NT; interfaceType?: string },
+  ): ObjectSetExpr<NT, NP> {
+    if (typeof target === "string") {
+      if (target.startsWith("@")) {
+        return new ObjectSetExpr<NT, NP>(this.t, { narrowTo: { from: this.ast, interfaceType: target.slice(1) } });
+      }
+      return new ObjectSetExpr<NT, NP>(this.t, { narrowTo: { from: this.ast, objectType: target } });
+    }
+    return new ObjectSetExpr<NT, NP>(this.t, {
+      narrowTo: {
+        from: this.ast,
+        ...(target.objectType ? { objectType: target.objectType } : {}),
+        ...(target.interfaceType ? { interfaceType: target.interfaceType } : {}),
+      },
+    });
+  }
+
+  narrowToInterface<NI extends string = string, NP = Record<string, unknown>>(interfaceType: NI): ObjectSetExpr<NI, NP> {
+    return new ObjectSetExpr<NI, NP>(this.t, { narrowTo: { from: this.ast, interfaceType } });
   }
 
   union(...others: Array<ObjectSetExpr<T, P> | ObjectSetDef>): ObjectSetExpr<T, P> {

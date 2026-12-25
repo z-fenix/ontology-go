@@ -34,7 +34,11 @@ func (e *RunnerAPIError) Error() string {
 // RunnerConnectorSecret carries least-privilege, per-job decrypted credentials for one referenced connector.
 // Registered as a DuckDB TEMPORARY SECRET in memory only and destroyed when the job finishes.
 type RunnerConnectorSecret struct {
-	Name        string            `json:"name"`
+	Name string `json:"name"`
+	// DeploymentAddress says that the operator configured the address, which may lead anywhere. About every other
+	// address pipeline-runner asks OMS before it connects, see RunnerEgressCheck.
+	DeploymentAddress bool `json:"deploymentAddress,omitempty"`
+
 	Kind        string            `json:"kind"` // postgres | mysql | s3_parquet | rest
 	DSN         string            `json:"dsn,omitempty"`
 	BaseURL     string            `json:"baseUrl,omitempty"`
@@ -68,10 +72,11 @@ type RunnerAIPLogicTarget struct {
 
 // RunnerObjectSourceMeta tells pipeline-runner how to read an Ontology OBJECT_TYPE source table safely.
 type RunnerObjectSourceMeta struct {
-	ObjectType string   `json:"objectType"`
-	TableName  string   `json:"tableName"` // e.g. obj.mro_work_order
-	PKColumn   string   `json:"pkColumn"`
-	Columns    []string `json:"columns,omitempty"`
+	ObjectType  string            `json:"objectType"`
+	TableName   string            `json:"tableName"` // e.g. obj.mro_work_order
+	PKColumn    string            `json:"pkColumn"`
+	Columns     []string          `json:"columns,omitempty"`     // the stored properties
+	ColumnNames map[string]string `json:"columnNames,omitempty"` // property -> column of TableName
 }
 
 // RunnerJobRequest is the complete self-contained execution payload sent from OMS/Automate to pipeline-runner.
@@ -110,6 +115,22 @@ type RunnerMaterializeRequest struct {
 	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
 	TriggeredBy      string             `json:"triggeredBy,omitempty"`
 	FinalBatch       bool               `json:"finalBatch"`
+}
+
+// RunnerEgressCheck is POSTed by pipeline-runner to OMS /internal/pipelines/egress/check before it connects to the
+// address of a connector: does the egress policy of the organization allow it? OMS answers for the policy as it is now.
+type RunnerEgressCheck struct {
+	OrgID    string `json:"orgId"`
+	Protocol string `json:"protocol"` // http | https | tcp
+	Host     string `json:"host"`     // name[:port] as configured or redirected to
+	// Address is the IP address that Host resolved to. It is empty before that, and if a proxy resolves the name.
+	Address string `json:"address,omitempty"`
+}
+
+// RunnerEgressDecision answers a RunnerEgressCheck.
+type RunnerEgressDecision struct {
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // RunnerMaterializeResult summarizes rows materialized and quarantined by OMS/objstore.
@@ -359,6 +380,39 @@ type RunnerDatasetWriteResult struct {
 func (c *RunnerClient) WriteDatasetRows(ctx context.Context, req RunnerDatasetWriteRequest) (*RunnerDatasetWriteResult, error) {
 	var out RunnerDatasetWriteResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/write", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RunnerDatasetQueryRequest asks pipeline-runner to execute a read-only zero-network DuckDB query
+// over a managed Apache Iceberg dataset snapshot.
+type RunnerDatasetQueryRequest struct {
+	OrgID          string     `json:"orgId,omitempty"`
+	Ontology       string     `json:"ontology,omitempty"`
+	Namespace      string     `json:"namespace"`
+	Dataset        string     `json:"dataset"`
+	Branch         string     `json:"branch,omitempty"`
+	FallbackToMain bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID     SnapshotID `json:"snapshotId,omitempty"`
+	SQL            string     `json:"sql"`
+	Args           []any      `json:"args,omitempty"`
+}
+
+// RunnerDatasetQueryResult returns ordered columns and positional row values from a DuckDB Iceberg query.
+type RunnerDatasetQueryResult struct {
+	Dataset    string     `json:"dataset"`
+	Branch     string     `json:"branch"`
+	SnapshotID SnapshotID `json:"snapshotId"`
+	Columns    []string   `json:"columns"`
+	Rows       [][]any    `json:"rows"`
+	DurationMs int64      `json:"durationMs"`
+}
+
+// QueryDataset executes a read-only parameterized DuckDB SQL query against a hosted Iceberg dataset snapshot.
+func (c *RunnerClient) QueryDataset(ctx context.Context, req RunnerDatasetQueryRequest) (*RunnerDatasetQueryResult, error) {
+	var out RunnerDatasetQueryResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/query", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

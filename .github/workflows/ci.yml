@@ -127,6 +127,16 @@ jobs:
           npx vitest run
           npx vite build
 
+      # The oldest browser engine that the console supports (docs/xinchuang.md). The dependencies are installed in their
+      # latest versions, and a new version of one of them may need a newer engine.
+      - name: Ontology Console in Chromium 111
+        working-directory: web/console
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/chromium.zip" https://cdn.playwright.dev/builds/chromium/1048/chromium-linux.zip
+          echo "6f4ef8225c6f0ebaaacb180d285f1007a5161eaab176d811a1b44ac6b02330fb  $RUNNER_TEMP/chromium.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/chromium.zip" -d "$RUNNER_TEMP/chromium-111"
+          npm run test:browser -- "$RUNNER_TEMP/chromium-111/chrome-linux/chrome"
+
       # The service OpenAPI documents (internal/apidocs checks they list every route) and the
       # typed per-ontology document generated from examples/ontology.
       - name: OpenAPI
@@ -192,6 +202,10 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+          # The tests of connectors need the extensions that the image has built in.
+          export ONTO_DUCKDB_EXTENSION_DIR="$RUNNER_TEMP/duckdb-extensions"
+          go run ./cmd/verify duckdb-install --ext-dir "$ONTO_DUCKDB_EXTENSION_DIR" --extensions httpfs,postgres,mysql
+          echo "ONTO_DUCKDB_EXTENSION_DIR=$ONTO_DUCKDB_EXTENSION_DIR" >> "$GITHUB_ENV"
           go test -v -count=1 ./...
 
       - name: Air-gapped (--network=none) pre-bundled DuckDB extensions check
@@ -201,7 +215,7 @@ jobs:
           docker run --rm --network=none --entrypoint /usr/local/bin/pipeline-verify ontology-pipeline-runner:ci \
             duckdb-offline --ext-dir /opt/duckdb-extensions --extensions parquet,json,httpfs,postgres,mysql,iceberg
 
-      - name: Live PostgreSQL 19 + RustFS S3 Iceberg catalog integration tests
+      - name: Live PostgreSQL 19 + MySQL + RustFS S3 tests of the Iceberg catalog and of connectors
         run: |
           docker build -f deploy/dev/postgres.Dockerfile -t ontology-postgres:ci .
           docker run -d --name ci-iceberg-pg \
@@ -211,8 +225,16 @@ jobs:
             -e RUSTFS_VOLUMES=/data/rustfs -e RUSTFS_ADDRESS=0.0.0.0:9000 \
             -e RUSTFS_ACCESS_KEY=onto -e RUSTFS_SECRET_KEY=ontorustfssecret \
             -p 9000:9000 rustfs/rustfs:1.0.7
+          docker run -d --name ci-connector-mysql \
+            -e MYSQL_ROOT_PASSWORD=pw -e MYSQL_DATABASE=erp \
+            -p 13306:3306 mysql:8.4
           for i in $(seq 1 30); do
             if docker exec ci-iceberg-pg pg_isready -U onto -d ontology >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          # By TCP, which the server refuses until it is initialized.
+          for i in $(seq 1 60); do
+            if docker exec ci-connector-mysql mysqladmin ping -h 127.0.0.1 -ppw >/dev/null 2>&1; then break; fi
             sleep 1
           done
           python3 -c "import urllib.request, time
@@ -230,6 +252,7 @@ jobs:
           ONTO_S3_BUCKET="ontology-attachments" \
           ONTO_S3_ACCESS_KEY="onto" \
           ONTO_S3_SECRET_KEY="ontorustfssecret" \
+          ONTO_TEST_MYSQL_ADDRESS="mysql://root:pw@127.0.0.1:13306/erp" \
           go test -v -count=1 ./engine/...
 
   # Builds the images of a release without publishing them, and installs them in a cluster without internet.

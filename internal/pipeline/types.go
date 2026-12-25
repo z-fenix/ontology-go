@@ -152,7 +152,7 @@ type QualityRule struct {
 // NodeConfig holds typed parameters for each PipelineNode kind.
 type NodeConfig struct {
 	// SOURCE
-	SourceKind        string           `json:"sourceKind,omitempty"` // OBJECT_TYPE | PG_TABLE | INLINE | CONNECTOR | ICEBERG_DATASET
+	SourceKind        string           `json:"sourceKind,omitempty"` // OBJECT_TYPE | PG_TABLE (see CheckPlatformTables) | INLINE | CONNECTOR | ICEBERG_DATASET
 	ObjectType        string           `json:"objectType,omitempty"`
 	TableName         string           `json:"tableName,omitempty"`
 	Columns           []string         `json:"columns,omitempty"`

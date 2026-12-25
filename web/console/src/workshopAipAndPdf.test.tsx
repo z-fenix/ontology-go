@@ -9,7 +9,7 @@ import { evaluateVisibilityRule, WorkshopAppRenderer } from "./views/ViewEngine"
 import type { SessionConfig } from "./api";
 
 // Mock pdfjs-dist locally so jsdom tests exercise both native bbox and text-layer highlight logic without worker threads.
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.min.mjs", () => ({
   GlobalWorkerOptions: { workerSrc: "" },
   getDocument: vi.fn(() => ({
     promise: Promise.resolve({
@@ -34,7 +34,7 @@ vi.mock("pdfjs-dist", () => ({
   })),
 }));
 
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/assets/pdf.worker.min.mjs" }));
+vi.mock("./pdf/worker?worker&url", () => ({ default: "/assets/worker.js" }));
 
 const baseSession: SessionConfig = {
   actor: "alice",
