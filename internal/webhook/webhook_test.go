@@ -88,6 +88,27 @@ func TestDoRejectsBeforeSending(t *testing.T) {
 	}
 }
 
+func TestWebhooksAreNotSentWithAnEmptySecret(t *testing.T) {
+	sent := 0
+	srv := server(http.StatusOK, func(*http.Request, map[string]any) { sent++ })
+	defer srv.Close()
+	for _, secret := range []string{"", " \n"} {
+		x := NewExecutor(webhooktest.Secrets{
+			Deployment:    map[string]string{"vault://erp": secret},
+			Organizations: map[string]map[string]string{"acme": {"vault://erp": secret}},
+		}, []string{"127.0.0.1"})
+		for _, org := range []string{"default", "acme"} {
+			for _, kind := range []string{"bearer", "basic", "hmac_sha256", "oauth2_client_credentials"} {
+				_, err := x.Do(tenant.WithOrg(context.Background(), org), Request{URL: srv.URL, Auth: spec.WebhookAuth{Type: kind, SecretRef: "vault://erp"}}, "")
+				if err == nil || !IsPermanent(err) || !strings.Contains(err.Error(), "vault://erp is empty") || sent != 0 {
+					t.Errorf("%s, %s with %q: %v after %d requests; want a permanent error that names the reference", org, kind, secret, err, sent)
+				}
+				sent = 0
+			}
+		}
+	}
+}
+
 func TestWildcardAllowlist(t *testing.T) {
 	x := NewExecutor(nil, []string{"*.internal"})
 	if !x.hostAllowed("mro.internal") || x.hostAllowed("internal.evil.com") {

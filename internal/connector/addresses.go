@@ -153,9 +153,11 @@ func (a Addresses) Authorization(ctx context.Context, conn spec.Connector) (stri
 	} else if a.Secrets != nil {
 		if token, err = a.Secrets.Secret(ctx, conn.AuthSecretRef); err != nil {
 			err = &Error{Reason: "has no credentials: its authSecretRef cannot be resolved", cause: err}
+		} else if strings.TrimSpace(token) == "" {
+			err = &Error{Reason: "has no credentials: the secret of its authSecretRef is empty"}
 		}
 	}
-	if err != nil || strings.TrimSpace(token) == "" {
+	if err != nil || token == "" {
 		return "", err
 	}
 	if !strings.Contains(token, " ") {

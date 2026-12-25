@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -66,6 +67,9 @@ func NewConnectorResolver(addr connector.Addresses) ConnectorResolver {
 			}
 			if conn.AuthSecretRef != "" && addr.Secrets != nil {
 				raw, err := addr.Secrets.Secret(ctx, conn.AuthSecretRef)
+				if err == nil && strings.TrimSpace(raw) == "" {
+					err = errors.New("the secret is empty")
+				}
 				if err != nil {
 					return sec, fmt.Errorf("resolve S3 connector authSecretRef %q: %w", conn.AuthSecretRef, err)
 				}
