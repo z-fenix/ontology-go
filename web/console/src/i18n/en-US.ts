@@ -3562,7 +3562,7 @@ export const enUS = {
       EGRESS_DENIED: "Blocked by the egress allowlist. Check that the endpoint, the address it resolves to, and any redirect target are allowed.",
       CONNECTION_FAILED: "Cannot connect to the receiver. Check the endpoint, the port, the network, and the CA certificate.",
       SECRET_UNAVAILABLE: "The secret cannot be read. Check that your organization's vault has the referenced secret and field.",
-      SECRET_MALFORMED: "The secret has the wrong format. Basic authentication needs user:password.",
+      SECRET_MALFORMED: "The secret is empty or has the wrong format. Check its content in your organization's vault. Basic authentication needs user:password.",
       AUTH_REJECTED: "The receiver rejected the authentication (HTTP {{status}}). Check the authentication type and the content of the secret.",
       RECEIVER_ERROR: "The receiver answered with an error (HTTP {{status}}).",
     },

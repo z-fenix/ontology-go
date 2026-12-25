@@ -364,6 +364,63 @@ func TestIntegrationSIEMIsNotKeptSendingByReadsOfItsOwnSecret(t *testing.T) {
 	}
 }
 
+func TestIntegrationSIEMSinkWaitsUntilItsSecretIsNoLongerEmpty(t *testing.T) {
+	for name, tc := range map[string]struct{ ref, authType, empty, corrected, auth string }{
+		"blank secret":           {"vault://soc", audit.SIEMAuthBearer, " \n", "t0ken", "Bearer t0ken"},
+		"empty field":            {"vault://soc#token", audit.SIEMAuthBearer, `{"token": ""}`, `{"token": "t0ken"}`, "Bearer t0ken"},
+		"blank field with basic": {"vault://soc#login", audit.SIEMAuthBasic, `{"login": "  "}`, `{"login": "hec:"}`, "Basic aGVjOg=="},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, org := siemTestOrg(t)
+			ctx := tenant.WithOrg(context.Background(), org)
+			vault, err := secrets.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := func(value string) {
+				t.Helper()
+				if _, err := vault.Set(ctx, "alice", secrets.SetSecretRequest{Name: "soc", Value: value}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var received []http.Header
+			srv, caPEM := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) { received = append(received, r.Header) })
+			mgr := &audit.SIEMManager{Pool: pool, Secrets: &secrets.Provider{BuiltIn: vault}, Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+			sink, err := mgr.CreateSink(ctx, audit.UpsertSIEMSinkRequest{
+				Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM, Tables: []string{audit.TableIAMAuditLog},
+				AuthSecretRef: tc.ref, AuthType: tc.authType,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store(tc.empty)
+			addAuditEntry(t, pool, org)
+
+			if res, err := mgr.TestSink(ctx, sink.ID, "alice"); err != nil || res.Delivered || res.ErrorKind != audit.SIEMFailureSecretMalformed {
+				t.Errorf("test: %+v, %v; want %s", res, err, audit.SIEMFailureSecretMalformed)
+			}
+			if sum, err := mgr.DrainOrgOnce(ctx, org); err != nil || sum.Failures != 1 || sum.EventsDelivered != 0 {
+				t.Errorf("%+v, %v; want a failure", sum, err)
+			}
+			if got, err := mgr.GetSink(ctx, sink.ID); err != nil || got.LastErrorKind != audit.SIEMFailureSecretMalformed || len(got.Cursors) != 0 || got.LastDeliveredAt != nil {
+				t.Errorf("sink %+v, %v; want %s and nothing delivered", got, err, audit.SIEMFailureSecretMalformed)
+			}
+			if len(received) != 0 {
+				t.Errorf("%d requests were sent, the first with %v", len(received), received[0])
+			}
+
+			received = nil
+			store(tc.corrected)
+			if sum, err := mgr.DrainOrgOnce(ctx, org); err != nil || sum.Failures != 0 || sum.EventsDelivered != 1 {
+				t.Errorf("after the correction: %+v, %v; want the entry that waited", sum, err)
+			}
+			if len(received) != 1 || received[0].Get("Authorization") != tc.auth || received[0].Get("X-Ontology-Signature-256") == "" {
+				t.Errorf("after the correction: received %v, want one signed request with %q", received, tc.auth)
+			}
+		})
+	}
+}
+
 func TestIntegrationSIEMSinkShowsTheKindOfItsLastFailure(t *testing.T) {
 	pool, org := siemTestOrg(t)
 	ctx := tenant.WithOrg(context.Background(), org)

@@ -928,7 +928,8 @@ func errSIEMAnswer(status int) error {
 }
 
 // sinkSecret returns the secret of a webhook sink. Only the first read of each value is recorded, because the ledger of
-// secret reads is streamed as well: a record for every delivery would itself have to be delivered.
+// secret reads is streamed as well: a record for every delivery would itself have to be delivered. An empty secret is an
+// error, because the audit entries would go out unsigned and without authentication, as if the sink had no reference.
 func (m *SIEMManager) sinkSecret(ctx context.Context, sink *SIEMSink) (string, error) {
 	unavailable := apperr.New(http.StatusBadGateway, SIEMFailureSecretUnavailable, "the secret of authSecretRef cannot be read from the vault of the organization")
 	if m == nil || m.Secrets == nil {
@@ -946,7 +947,10 @@ func (m *SIEMManager) sinkSecret(ctx context.Context, sink *SIEMSink) (string, e
 		slog.WarnContext(ctx, "audit SIEM: cannot read the secret of a sink", "org", sink.OrgID, "sink", sink.ID, "err", err)
 		return "", unavailable
 	}
-	return strings.TrimSpace(secret), nil
+	if secret = strings.TrimSpace(secret); secret == "" {
+		return "", apperr.New(http.StatusBadGateway, SIEMFailureSecretMalformed, "the secret of authSecretRef is empty")
+	}
+	return secret, nil
 }
 
 // DeliverEvents delivers one batch to sink using RFC 5424 over TLS 1.2+/1.3 or signed HMAC-SHA256/SM3 Webhook,
