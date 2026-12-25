@@ -3,7 +3,6 @@
 package action
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -97,7 +96,8 @@ func newScheduledExecution(t *testing.T) *scheduledExecution {
 		f.exec(stmt)
 	}
 
-	box, err := iam.NewSecretBox(bytes.Repeat([]byte{7}, 32))
+	// The signing keys in the database belong to the whole deployment, so all tests on it need the same master key.
+	box, err := iam.NewSecretBox([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
