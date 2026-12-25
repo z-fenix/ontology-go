@@ -45,6 +45,16 @@ import {
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import {
+  acceptsObjectType,
+  boundObject,
+  boundParamObject,
+  initialValuesForObject,
+  objectParamText,
+  objectParamValue,
+  objectTypeMismatch,
+  rejectedObjectReason,
+} from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
@@ -947,6 +957,7 @@ function resolveBindingValue(
 export interface WorkshopNavigateAppRequest {
   targetApp: string;
   pageId?: string;
+  /** Values by variable name. An object is its key plus its type under "<name>.type"; both also go into the URL as var_<name>. */
   variableBindings: Record<string, string>;
 }
 
@@ -1111,12 +1122,24 @@ export function WorkshopAppRenderer({
         }
       } else if (v.kind === "selectedObject") {
         const rawPk = (incomingVars[v.name] ?? "").trim();
-        if (rawPk && v.objectType) {
+        // Links made before the type was carried name only the key, which is enough for one object type.
+        const incomingType = (incomingVars[`${v.name}.type`] ?? "").trim() || v.objectType || "";
+        const target = { objectType: v.objectType, interface: v.interfaceType };
+        initVars[v.name] = null;
+        if (rawPk && acceptsObjectType(ontology, target, incomingType)) {
           // Seed placeholder so initial objectSet auto-selection never clobbers the deep-linked object.
-          initVars[v.name] = { type: v.objectType, pk: rawPk, properties: {} } as ObjectView;
-          pendingSelectedFetches.push({ varName: v.name, objectType: v.objectType, pk: rawPk });
-        } else {
-          initVars[v.name] = null;
+          initVars[v.name] = { type: incomingType, pk: rawPk, properties: {} } as ObjectView;
+          pendingSelectedFetches.push({ varName: v.name, objectType: incomingType, pk: rawPk });
+        } else if (rawPk) {
+          toast(
+            incomingType
+              ? t("workshopOps.crossAppObjectRejected", {
+                  target: v.name,
+                  ...objectTypeMismatch(ontology, target, { type: incomingType, pk: rawPk }),
+                })
+              : t("workshopOps.crossAppObjectWithoutType", { target: v.name, pk: rawPk }),
+            { tone: "warning" },
+          );
         }
       } else {
         initVars[v.name] = null;
@@ -1509,6 +1532,25 @@ export function WorkshopAppRenderer({
       widgetOnActionSuccess?: WorkshopEventActionSpec[],
     ) => {
       if (!actions || actions.length === 0) return;
+      const lookup = (name: string) => (name === "row" && ctx.row ? ctx.row : variables[name]);
+      // Resolves the parameters of an action, or says why it cannot run on the bound object.
+      const bindActionParams = (act: WorkshopEventActionSpec) => {
+        const objects: Record<string, ObjectView> = {};
+        const texts: Record<string, string> = {};
+        for (const [name, expr] of Object.entries(act.paramBindings ?? {})) {
+          const param = ontology.actionTypes?.[act.actionType ?? ""]?.parameters?.[name];
+          const obj = boundParamObject(ontology, param, expr, lookup);
+          if (param && obj) {
+            const rejected = rejectedObjectReason(ontology, param, name, obj, t);
+            if (rejected) return { objects, texts, rejected };
+            objects[name] = obj;
+            texts[name] = objectParamText(param, obj);
+          } else {
+            texts[name] = resolveBindingValue(expr, ctx, variables);
+          }
+        }
+        return { objects, texts, rejected: undefined };
+      };
       for (const act of actions) {
         switch (act.kind) {
           case "navigatePage":
@@ -1517,9 +1559,15 @@ export function WorkshopAppRenderer({
           case "navigateApp": {
             if (!act.targetApp) break;
             const resolvedBindings: Record<string, string> = {};
+            const targetVars = ontology.workshopApps?.[act.targetApp]?.variables;
             for (const [tv, expr] of Object.entries(act.variableBindings ?? {})) {
-              const val = resolveBindingValue(expr, ctx, variables).trim();
-              if (val) resolvedBindings[tv] = val;
+              const obj = boundObject(expr, lookup);
+              const val = obj ? obj.pk : resolveBindingValue(expr, ctx, variables).trim();
+              if (!val) continue;
+              resolvedBindings[tv] = val;
+              // The target app checks the type; an app the caller cannot see here gets it as well.
+              const kind = targetVars?.find((v) => v.name === tv)?.kind;
+              if (obj && (!kind || kind === "selectedObject")) resolvedBindings[`${tv}.type`] = obj.type;
             }
             onNavigateApp?.({
               targetApp: act.targetApp,
@@ -1530,9 +1578,13 @@ export function WorkshopAppRenderer({
           }
           case "setVariable": {
             if (!act.targetVariable) break;
+            const targetKind = appSpec.variables?.find((v) => v.name === act.targetVariable)?.kind;
+            const obj = targetKind === "selectedObject" ? boundObject(act.value, lookup) : undefined;
             if (act.filterField && objectSets[act.targetVariable]) {
               const resolved = resolveEventTemplate(act.value, ctx, variables);
               updateFilter(act.targetVariable, act.filterField, resolved);
+            } else if (obj) {
+              setVariable(act.targetVariable, obj);
             } else if (act.value === "{{row}}" && ctx.row) {
               setVariable(act.targetVariable, ctx.row);
             } else {
@@ -1555,16 +1607,17 @@ export function WorkshopAppRenderer({
                 });
               }
             } else if (act.actionType) {
-              const initVals: Record<string, string> = {};
-              for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-                initVals[pk] = resolveBindingValue(expr, ctx, variables);
+              const bound = bindActionParams(act);
+              if (bound.rejected) {
+                toast(bound.rejected, { tone: "warning" });
+                break;
               }
               setDrawerState({
                 kind: "action",
                 title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
                 actionType: act.actionType,
                 paramBindings: act.paramBindings,
-                initialValues: initVals,
+                initialValues: bound.texts,
                 onSuccessEvents: widgetOnActionSuccess,
                 contextRow: ctx.row,
               });
@@ -1574,16 +1627,17 @@ export function WorkshopAppRenderer({
           case "openActionDrawer": {
             if (!act.actionType) break;
             const drawerTitle = localizeText(act.i18n, act.title || "", locale);
-            const initVals: Record<string, string> = {};
-            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-              initVals[pk] = resolveBindingValue(expr, ctx, variables);
+            const bound = bindActionParams(act);
+            if (bound.rejected) {
+              toast(bound.rejected, { tone: "warning" });
+              break;
             }
             setDrawerState({
               kind: "action",
               title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
               actionType: act.actionType,
               paramBindings: act.paramBindings,
-              initialValues: initVals,
+              initialValues: bound.texts,
               onSuccessEvents: widgetOnActionSuccess,
               contextRow: ctx.row,
             });
@@ -1594,20 +1648,17 @@ export function WorkshopAppRenderer({
             break;
           case "runAction": {
             if (!act.actionType) break;
+            const bound = bindActionParams(act);
+            if (bound.rejected) {
+              toast(bound.rejected, { tone: "warning" });
+              break;
+            }
             const actionSpec = ontology.actionTypes?.[act.actionType];
             const payload: Record<string, unknown> = {};
-            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
-              const paramMeta = actionSpec?.parameters?.[pk];
-              if (paramMeta?.type?.kind === "objectRef" && paramMeta.type.interface) {
-                const head = expr.replace(/^\{\{|\}\}$/g, "").replace(/^vars?\./, "").split(".")[0];
-                const obj = head === "row" ? ctx.row : (variables[head] as ObjectView | null | undefined);
-                if (obj && typeof obj === "object" && "type" in obj && "pk" in obj) {
-                  payload[pk] = { objectType: obj.type, primaryKey: obj.pk, type: obj.type, pk: obj.pk };
-                  continue;
-                }
-              }
-              const rawVal = resolveBindingValue(expr, ctx, variables);
-              payload[pk] = paramMeta ? coerceActionParam(rawVal, paramMeta) : rawVal;
+            for (const [name, text] of Object.entries(bound.texts)) {
+              const param = actionSpec?.parameters?.[name];
+              const obj = bound.objects[name];
+              payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
             }
             try {
               const res = await applyAction(effectiveSession, act.actionType, payload);
@@ -1637,7 +1688,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [effectiveSession, locale, objectSets, onNavigateApp, ontology.actionTypes, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -2044,27 +2095,11 @@ export function WorkshopAppRenderer({
                       compact
                       onTriggerAction={(actName, targetObj) => {
                         const actMeta = ontology.actionTypes?.[actName];
-                        const targetOTSpec = ontology.objectTypes?.[targetObj.type];
-                        const matchEntry = Object.entries(actMeta?.parameters ?? {}).find(
-                          ([, p]) =>
-                            p.type.objectType === targetObj.type ||
-                            (p.type.interface && (targetOTSpec?.implements ?? []).includes(p.type.interface)),
-                        );
-                        const initVal = matchEntry
-                          ? matchEntry[1].type.interface
-                            ? JSON.stringify({
-                                objectType: targetObj.type,
-                                primaryKey: targetObj.pk,
-                                type: targetObj.type,
-                                pk: targetObj.pk,
-                              })
-                            : targetObj.pk
-                          : "";
                         setDrawerState({
                           kind: "action",
                           title: resolveLabel(actMeta, locale, actName),
                           actionType: actName,
-                          initialValues: matchEntry ? { [matchEntry[0]]: initVal } : {},
+                          initialValues: initialValuesForObject(ontology, actMeta, targetObj),
                         });
                       }}
                     />
@@ -2589,14 +2624,11 @@ export function WorkshopAppRenderer({
                 compact
                 onTriggerAction={(actName, targetObj) => {
                   const actMeta = ontology.actionTypes?.[actName];
-                  const objParam = Object.entries(actMeta?.parameters ?? {}).find(
-                    ([, p]) => p.type.objectType === targetObj.type,
-                  )?.[0];
                   setDrawerState({
                     kind: "action",
                     title: resolveLabel(actMeta, locale, actName),
                     actionType: actName,
-                    initialValues: objParam ? { [objParam]: targetObj.pk } : {},
+                    initialValues: initialValuesForObject(ontology, actMeta, targetObj),
                   });
                 }}
               />

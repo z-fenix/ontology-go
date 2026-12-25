@@ -35,6 +35,7 @@ import type {
   WorkshopInlineEditColumnSpec,
   WorkshopWidgetSpec,
 } from "../types";
+import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
@@ -186,21 +187,16 @@ export function WorkshopObjectTableWidget({
   const runBulkAction = async () => {
     if (!activeBulk || selectedRows.length === 0) return;
     const at = ontology.actionTypes?.[activeBulk.actionType];
-    const objParamSpec = at?.parameters?.[activeBulk.objectParam];
+    const bound = selectedRows.map((row) => bindRowToAction(ontology, at, activeBulk.objectParam, row, t));
+    const rejected = bound.find((b) => b.rejected)?.rejected;
+    if (rejected) {
+      toast(rejected, { tone: "warning" });
+      return;
+    }
     setBulkRunning(true);
     try {
-      const requests = selectedRows.map((row) => {
-        const parameters: Record<string, unknown> = {};
-        if (objParamSpec?.type?.interface) {
-          parameters[activeBulk.objectParam] = {
-            objectType: row.type,
-            primaryKey: row.pk,
-            type: row.type,
-            pk: row.pk,
-          };
-        } else {
-          parameters[activeBulk.objectParam] = row.pk;
-        }
+      const requests = bound.map(({ params }) => {
+        const parameters: Record<string, unknown> = { ...params };
         for (const [k, rawVal] of Object.entries(bulkParams)) {
           const ps = at?.parameters?.[k];
           if (!ps || rawVal === "") continue;
@@ -246,19 +242,13 @@ export function WorkshopObjectTableWidget({
   const commitInlineEdit = async (row: ObjectView, ie: WorkshopInlineEditColumnSpec) => {
     const at = ontology.actionTypes?.[ie.actionType];
     if (!at) return;
-    const objParamSpec = at.parameters?.[ie.objectParam];
-    const valParamSpec = at.parameters?.[ie.valueParam];
-    const parameters: Record<string, unknown> = {};
-    if (objParamSpec?.type?.interface) {
-      parameters[ie.objectParam] = {
-        objectType: row.type,
-        primaryKey: row.pk,
-        type: row.type,
-        pk: row.pk,
-      };
-    } else {
-      parameters[ie.objectParam] = row.pk;
+    const bound = bindRowToAction(ontology, at, ie.objectParam, row, t);
+    if (bound.rejected) {
+      toast(bound.rejected, { tone: "warning" });
+      return;
     }
+    const valParamSpec = at.parameters?.[ie.valueParam];
+    const parameters: Record<string, unknown> = { ...bound.params };
     if (
       valParamSpec?.type?.base === "integer" ||
       valParamSpec?.type?.base === "long" ||
