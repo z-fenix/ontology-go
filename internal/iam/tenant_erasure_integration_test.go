@@ -35,6 +35,9 @@ var organizationSeed = []string{
 	`INSERT INTO edits.scenario_share (org_id, id, scenario_id, subject_type, subject_id, role, granted_by) VALUES ($1, $1 || '-share', $1 || '-scn', 'USER', 'bob', 'VIEWER', 'alice')`,
 	`INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload) VALUES ($1, 'probe', 'Person', 'P-1', 'ObjectEdited', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind, request_hash, parameters, status) VALUES ($1, $1 || '-act', 'probe', 1, 'rename', 'alice', 'USER', '', '{"name":"Jane Doe"}', 'COMMITTED')`,
+	`INSERT INTO edits.scheduled_action (id, org_id, ontology, action_type, actor_id, scheduled_at, status) VALUES ($1 || '-sched', $1, 'probe', 'rename', 'alice', now() + interval '1 hour', 'SCHEDULED')`,
+	`INSERT INTO automate.mute_window (org_id, ontology, automation_name, scope_key, muted_until) VALUES ($1, 'probe', 'triage', 'obj:P-1', now() + interval '5 minutes')`,
+	`INSERT INTO automate.digest_bucket (id, org_id, ontology, automation_name, scope_key, window_end, status) VALUES ($1 || '-dig', $1, 'probe', 'triage', 'auto:triage', now() + interval '5 minutes', 'OPEN')`,
 	`INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes) VALUES ($1, 'probe', $1 || '-act', 'Person', 'P-1', 'MODIFY', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, status) VALUES ($1, $1 || '-act', 'webhook', 'crm', 'WRITEBACK', 'SUCCEEDED')`,
 	`INSERT INTO edits.approval_request (org_id, id, rid, ontology, action_type, params) VALUES ($1, $1 || '-apr', $1 || '-apr', 'probe', 'rename', '{"name":"Jane Doe"}')`,
@@ -258,7 +261,7 @@ func TestIntegrationOffboardingErasesEveryTable(t *testing.T) {
 				t.Errorf("of the other organization:\n%v, want\n%v", got, others)
 			}
 			for category, want := range map[string]int64{"objects": 2, "objectHistory": 2, "entityMerges": 2, "auditSinks": 2,
-				"secrets": 1, "projects": 3, "actionRuns": 3, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
+				"secrets": 1, "projects": 3, "actionRuns": 4, "automations": 2, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
 				if got, ok := receipt.ErasedSummary[category]; !ok || got != want {
 					t.Errorf("receipt: %s = %d (%v), want %d", category, got, ok, want)
 				}
