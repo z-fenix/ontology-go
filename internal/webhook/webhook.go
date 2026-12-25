@@ -245,6 +245,9 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("secret %s is empty", a.SecretRef)
+	}
 	switch a.Type {
 	case "bearer":
 		r.Header.Set("Authorization", "Bearer "+secret)

@@ -772,6 +772,8 @@ func (s *Service) DispatchDelivery(ctx context.Context, ch *Channel, d Delivery)
 
 // ---------- Secret & HTTP Helpers ----------
 
+// resolveSecret returns "" only for a channel without a secretRef: one whose secret is empty must not send unsigned or
+// without logging in.
 func (s *Service) resolveSecret(ctx context.Context, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -789,11 +791,17 @@ func (s *Service) resolveSecret(ctx context.Context, ref string) (string, error)
 		if err != nil {
 			return "", permanentErr("resolve organization secret %q: %v", ref, err)
 		}
+		if strings.TrimSpace(val) == "" {
+			return "", permanentErr("organization secret %q is empty", ref)
+		}
 		return val, nil
 	}
 	val, err := s.Secrets.Secret(ctx, ref)
 	if err != nil {
 		return "", permanentErr("resolve secret %q: %v", ref, err)
+	}
+	if strings.TrimSpace(val) == "" {
+		return "", permanentErr("secret %q is empty", ref)
 	}
 	return val, nil
 }
