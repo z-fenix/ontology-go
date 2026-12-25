@@ -340,7 +340,8 @@ func (s *Service) ResumeOrganization(ctx context.Context, orgID, justification, 
 // OffboardOrganization permanently decommissions a tenant organization after mandatory HTTP 428
 // justification/confirmation: revokes all credentials, cascades physical erasure of operational
 // objects/secrets/attachments/directory records, marks org OFFBOARDED, and writes an immutable
-// anonymized compliance receipt.
+// anonymized compliance receipt. While data is left, it returns an *OffboardIncompleteError instead
+// and can be run again.
 func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification, actorID, ip, ua string) (*Organization, *OrganizationLifecycleReceipt, error) {
 	if orgID == platformOrgID {
 		return nil, nil, errors.New("platform default organization cannot be offboarded")
@@ -352,10 +353,19 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 	if org.Status == OrgStatusOffboarded {
 		return nil, nil, errors.New("organization has already been offboarded")
 	}
-	_, _, _ = s.Store.RevokeOrganizationSessionsAndPATs(ctx, org.ID)
-	summary, err := s.Store.EraseOrganizationData(ctx, org.ID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("erase organization data: %w", err)
+	ctx = context.WithoutCancel(ctx) // a closed browser must not leave the data half erased
+	if _, _, err := s.Store.RevokeOrganizationSessionsAndPATs(ctx, org.ID); err != nil {
+		return nil, nil, fmt.Errorf("revoke sessions and access tokens: %w", err)
+	}
+	erasure := s.Store.EraseOrganizationData(ctx, org.ID)
+	if !erasure.Complete() {
+		s.notifyIAM(ctx, "org_erasure_incomplete:"+org.ID)
+		s.audit(ctx, org.ID, actorID, "org.offboard", "organization", org.ID, "FAILED", ip, ua, map[string]any{
+			"justification": justification,
+			"erased":        erasure.Erased,
+			"failed":        erasure.Failed,
+		})
+		return nil, nil, &OffboardIncompleteError{OrgID: org.ID, Erasure: erasure}
 	}
 	now := time.Now().UTC()
 	org.Status = OrgStatusOffboarded
@@ -373,7 +383,7 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 		Action:        "OFFBOARD",
 		ActorID:       actorID,
 		Justification: justification,
-		ErasedSummary: summary,
+		ErasedSummary: erasure.Erased,
 	}
 	receipt.ReceiptHash = computeLifecycleReceiptHash(&receipt)
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
@@ -383,7 +393,7 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 	s.notifyIAM(ctx, "org_offboarded:"+org.ID)
 	s.audit(ctx, org.ID, actorID, "org.offboard", "organization", org.ID, "SUCCESS", ip, ua, map[string]any{
 		"justification": justification,
-		"erasedSummary": summary,
+		"erasedSummary": erasure.Erased,
 		"receiptId":     receipt.ID,
 		"receiptHash":   receipt.ReceiptHash,
 	})
@@ -472,6 +482,11 @@ func (h *Handler) handleOffboardOrg(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "ORG_NOT_FOUND", err.Error())
+			return
+		}
+		var incomplete *OffboardIncompleteError
+		if errors.As(err, &incomplete) {
+			writeErrDetails(w, http.StatusInternalServerError, "ORG_OFFBOARD_INCOMPLETE", err.Error(), incomplete.Erasure)
 			return
 		}
 		writeErr(w, http.StatusBadRequest, "ORG_OFFBOARD_FAILED", err.Error())
