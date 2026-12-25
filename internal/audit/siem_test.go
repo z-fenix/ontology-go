@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -285,6 +286,12 @@ func TestSIEMSinkIsNotSavedWithAnUnsafeSecretOrEndpoint(t *testing.T) {
 	mgr := &audit.SIEMManager{Pool: pool}
 	valid := audit.UpsertSIEMSinkRequest{Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com/in"}
 	for _, tc := range []struct{ endpoint, ref, code string }{
+		{"https://hec:s3cr3t-t0ken@siem.example.com/in", "", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
+		{"https://hec:s3cr3t-t0ken@siem.example.com/in", "vault://soc/hec", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
+		{"https://s3cr3t-t0ken@siem.example.com", "", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
+		{"http://hec:s3cr3t-t0ken@siem.example.com", "", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
+		{"tls://hec:s3cr3t-t0ken@siem.example.com:6514", "", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
+		{"s3cr3t-t0ken@siem.example.com:6514", "", "SIEM_ENDPOINT_HAS_CREDENTIALS"},
 		{valid.Endpoint, "env://ONTO_DB_DSN", "SIEM_SECRET_REF_UNSUPPORTED"},
 		{valid.Endpoint, "secret://hec", "SIEM_SECRET_REF_UNSUPPORTED"},
 		{valid.Endpoint, "s3cr3t-t0ken", "SIEM_SECRET_REF_UNSUPPORTED"},
@@ -295,6 +302,9 @@ func TestSIEMSinkIsNotSavedWithAnUnsafeSecretOrEndpoint(t *testing.T) {
 	} {
 		req := valid
 		req.Endpoint, req.AuthSecretRef = tc.endpoint, tc.ref
+		if strings.HasSuffix(tc.endpoint, ":6514") {
+			req.Kind = audit.SIEMKindSyslogTLS
+		}
 		_, createErr := mgr.CreateSink(context.Background(), req)
 		_, updateErr := mgr.UpdateSink(context.Background(), "siem_1", req)
 		for op, err := range map[string]error{"create": createErr, "update": updateErr} {
@@ -302,9 +312,58 @@ func TestSIEMSinkIsNotSavedWithAnUnsafeSecretOrEndpoint(t *testing.T) {
 			if ae.HTTPStatus != http.StatusBadRequest || ae.Code != tc.code {
 				t.Errorf("%s with %s %q: status=%d code=%q, want 400 %s", op, tc.endpoint, tc.ref, ae.HTTPStatus, ae.Code, tc.code)
 			}
-			if tc.ref == "s3cr3t-t0ken" && strings.Contains(ae.Message, tc.ref) {
+			if strings.Contains(ae.Message, "s3cr3t-t0ken") {
 				t.Errorf("%s: the message repeats the secret: %s", op, ae.Message)
 			}
+		}
+	}
+}
+
+func TestSIEMSinkIsNotSavedWithAnUnusableAuthType(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://127.0.0.1:1/none?connect_timeout=1") // never reached
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	mgr := &audit.SIEMManager{Pool: pool}
+	for name, req := range map[string]audit.UpsertSIEMSinkRequest{
+		"unknown":              {Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com", AuthSecretRef: "vault://soc/hec", AuthType: "DIGEST"},
+		"basic without secret": {Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com", AuthType: audit.SIEMAuthBasic},
+		"basic for syslog":     {Kind: audit.SIEMKindSyslogTLS, Endpoint: "siem.example.com:6514", AuthSecretRef: "vault://soc/hec", AuthType: audit.SIEMAuthBasic},
+	} {
+		req.Name = "soc"
+		_, err := mgr.CreateSink(context.Background(), req)
+		if ae := apperr.As(err); ae.HTTPStatus != http.StatusBadRequest || ae.Code != "INVALID_SIEM_SINK" {
+			t.Errorf("%s: status=%d code=%q, want 400 INVALID_SIEM_SINK", name, ae.HTTPStatus, ae.Code)
+		}
+	}
+}
+
+func TestSIEMWebhookPresentsTheSecretAsTheSinkAsks(t *testing.T) {
+	var got http.Header
+	srv, caPEM := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) { got = r.Header })
+	mgr := &audit.SIEMManager{
+		Egress:  secrets.NewEgressStore(nil, hostOf(t, srv.URL)),
+		Secrets: organizationVault{"acme": {"vault://soc/hec": "hec:pass:word", "vault://soc/token": "t0ken"}},
+	}
+	for _, tc := range []struct{ authType, ref, want string }{
+		{"", "vault://soc/token", "Bearer t0ken"},
+		{audit.SIEMAuthBearer, "vault://soc/token", "Bearer t0ken"},
+		{audit.SIEMAuthBasic, "vault://soc/hec", "Basic " + base64.StdEncoding.EncodeToString([]byte("hec:pass:word"))},
+		{audit.SIEMAuthBasic, "vault://soc/token", ""}, // not user:password
+	} {
+		got = nil
+		_, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+			ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM, AuthSecretRef: tc.ref, AuthType: tc.authType,
+		}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
+		if tc.want == "" {
+			if err == nil || got != nil || strings.Contains(err.Error(), "t0ken") {
+				t.Errorf("%s with %s: err = %v, request %v; want an error without the secret and no request", tc.authType, tc.ref, err, got)
+			}
+			continue
+		}
+		if err != nil || got.Get("Authorization") != tc.want || !strings.HasPrefix(got.Get("X-Ontology-Signature-256"), "sha256=") {
+			t.Errorf("%s with %s: err = %v, headers %v; want a signed request with %q", tc.authType, tc.ref, err, got, tc.want)
 		}
 	}
 }
