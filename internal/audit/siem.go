@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,17 +32,19 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-// SIEMSecretResolver resolves secret://, vault://, or env:// references for SIEM credentials.
+// SIEMSecretResolver resolves a vault:// reference to a secret that the organization of ctx has stored itself, and
+// refuses every other reference: whoever configures a sink also chooses where its secret is sent.
 // *secrets.Provider satisfies this interface directly.
 type SIEMSecretResolver interface {
-	ResolveValue(ctx context.Context, raw string) (string, error)
+	OrganizationSecret(ctx context.Context, ref string) (string, error)
 }
 
-// SIEMEgressController enforces per-tenant outbound allowlists and provides an egress-checked HTTP client.
+// SIEMEgressController enforces per-tenant outbound allowlists on names, redirects, and the addresses connected to.
 // *secrets.EgressStore satisfies this interface directly.
 type SIEMEgressController interface {
 	AllowURL(ctx context.Context, rawURL string) error
-	Client(timeout time.Duration) *http.Client
+	ClientWithTLS(timeout time.Duration, cfg *tls.Config) *http.Client
+	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 const (
@@ -55,6 +58,16 @@ const (
 	// RFC 5424 structured data private enterprise ID for Ontology audit events.
 	siemSyslogSDID = "onto@58291"
 )
+
+// Why an upgrade disabled a sink that was saved when these settings were still accepted.
+const (
+	SIEMDisabledEnvSecret       = "ENV_SECRET_REF"
+	SIEMDisabledPlaintextSecret = "PLAINTEXT_SECRET_REMOVED"
+	SIEMDisabledPlainHTTP       = "ENDPOINT_NOT_HTTPS"
+)
+
+// siemSecretRef matches vault://<name> or vault://<name>#<field> with the names that secrets.ValidateSecretName accepts.
+var siemSecretRef = regexp.MustCompile(`^vault://[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}(#\S+)?$`)
 
 // SIEMIntervalFromEnv reads ONTO_SIEM_POLL_INTERVAL (default 5s).
 func SIEMIntervalFromEnv() time.Duration {
@@ -89,6 +102,7 @@ type SIEMSink struct {
 	TLSCAPem        string       `json:"tlsCaPem,omitempty"`
 	HMACAlg         string       `json:"hmacAlg"` // SHA256 | SM3
 	Enabled         bool         `json:"enabled"`
+	DisabledReason  string       `json:"disabledReason,omitempty"` // set by an upgrade, until the sink is saved again
 	LastError       string       `json:"lastError,omitempty"`
 	LastDeliveredAt *time.Time   `json:"lastDeliveredAt,omitempty"`
 	Cursors         []SIEMCursor `json:"cursors,omitempty"`
@@ -185,8 +199,11 @@ func validateSIEMSinkRequest(req UpsertSIEMSinkRequest) (UpsertSIEMSinkRequest, 
 	}
 	if req.Kind == SIEMKindWebhook {
 		u, err := url.Parse(req.Endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return req, apperr.BadRequest("INVALID_SIEM_SINK", "WEBHOOK endpoint must be a valid http:// or https:// URL")
+		if err != nil || u.Host == "" {
+			return req, apperr.BadRequest("INVALID_SIEM_SINK", "WEBHOOK endpoint must be a valid https:// URL")
+		}
+		if err := requireHTTPS(u); err != nil {
+			return req, err
 		}
 	} else {
 		hostPort, _, err := parseSyslogEndpoint(req.Endpoint)
@@ -234,7 +251,19 @@ func validateSIEMSinkRequest(req UpsertSIEMSinkRequest) (UpsertSIEMSinkRequest, 
 		}
 	}
 	req.AuthSecretRef = strings.TrimSpace(req.AuthSecretRef)
+	if req.AuthSecretRef != "" && !siemSecretRef.MatchString(req.AuthSecretRef) {
+		// The value may be a secret itself, so the message does not repeat it.
+		return req, apperr.BadRequest("SIEM_SECRET_REF_UNSUPPORTED", "authSecretRef must name a secret in the vault of the organization: vault://<name>")
+	}
 	return req, nil
+}
+
+// requireHTTPS refuses to send audit entries and their credentials unencrypted.
+func requireHTTPS(u *url.URL) error {
+	if u.Scheme != "https" {
+		return apperr.BadRequest("SIEM_ENDPOINT_NOT_HTTPS", "audit entries are sent to https:// URLs only, not to %s://%s", u.Scheme, u.Host)
+	}
+	return nil
 }
 
 func parseSyslogEndpoint(raw string) (hostPort, hostname string, err error) {
@@ -269,7 +298,7 @@ func (m *SIEMManager) ListSinks(ctx context.Context) ([]SIEMSink, error) {
 	err := tenant.WithReadTx(ctx, m.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
-       enabled, last_error, last_delivered_at, created_at, updated_at
+       enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at
 FROM iam.audit_siem_sink
 WHERE org_id = $1
 ORDER BY created_at DESC`, orgID)
@@ -281,7 +310,7 @@ ORDER BY created_at DESC`, orgID)
 		for rows.Next() {
 			var s SIEMSink
 			if err := rows.Scan(&s.ID, &s.OrgID, &s.Name, &s.Kind, &s.Endpoint, &s.Tables,
-				&s.AuthSecretRef, &s.TLSCAPem, &s.HMACAlg, &s.Enabled, &s.LastError,
+				&s.AuthSecretRef, &s.TLSCAPem, &s.HMACAlg, &s.Enabled, &s.DisabledReason, &s.LastError,
 				&s.LastDeliveredAt, &s.CreatedAt, &s.UpdatedAt); err != nil {
 				return err
 			}
@@ -327,11 +356,11 @@ func (m *SIEMManager) GetSink(ctx context.Context, sinkID string) (*SIEMSink, er
 	err := tenant.WithReadTx(ctx, m.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
-       enabled, last_error, last_delivered_at, created_at, updated_at
+       enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at
 FROM iam.audit_siem_sink
 WHERE org_id = $1 AND id = $2`, orgID, sinkID).Scan(
 			&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.LastError,
+			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "SIEM_SINK_NOT_FOUND", "audit SIEM sink %q not found", sinkID)
@@ -382,10 +411,10 @@ INSERT INTO iam.audit_siem_sink
   (id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg, enabled)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
-          enabled, last_error, last_delivered_at, created_at, updated_at`,
+          enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at`,
 			id, orgID, norm.Name, norm.Kind, norm.Endpoint, norm.Tables, norm.AuthSecretRef, norm.TLSCAPem, norm.HMACAlg, enabled,
 		).Scan(&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.LastError,
+			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if err != nil {
@@ -420,14 +449,14 @@ func (m *SIEMManager) UpdateSink(ctx context.Context, sinkID string, req UpsertS
 		return tx.QueryRow(ctx, `
 UPDATE iam.audit_siem_sink
 SET name = $3, kind = $4, endpoint = $5, tables = $6, auth_secret_ref = $7,
-    tls_ca_pem = $8, hmac_alg = $9, enabled = $10, updated_at = now()
+    tls_ca_pem = $8, hmac_alg = $9, enabled = $10, disabled_reason = '', updated_at = now()
 WHERE org_id = $1 AND id = $2
 RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
-          enabled, last_error, last_delivered_at, created_at, updated_at`,
+          enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at`,
 			orgID, sinkID, norm.Name, norm.Kind, norm.Endpoint, norm.Tables,
 			norm.AuthSecretRef, norm.TLSCAPem, norm.HMACAlg, enabled,
 		).Scan(&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.LastError,
+			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if err != nil {
@@ -454,7 +483,8 @@ func (m *SIEMManager) DeleteSink(ctx context.Context, sinkID string) error {
 	})
 }
 
-// TestSink executes a live connectivity & signature/TLS verification probe without advancing production cursors.
+// TestSink executes a live connectivity & signature/TLS verification probe. Only the result and the audit log tell of
+// it: the cursors, the last delivery and the last error of the sink are about the audit entries that were really sent.
 func (m *SIEMManager) TestSink(ctx context.Context, sinkID, actor string) (*SIEMTestResult, error) {
 	sink, err := m.GetSink(ctx, sinkID)
 	if err != nil {
@@ -488,9 +518,6 @@ func (m *SIEMManager) TestSink(ctx context.Context, sinkID, actor string) (*SIEM
 	}
 	if derr != nil {
 		res.Error = truncateError(derr.Error(), 500)
-		_ = m.recordSinkStatus(ctx, sink.OrgID, sink.ID, res.Error, nil)
-	} else {
-		_ = m.recordSinkStatus(ctx, sink.OrgID, sink.ID, "", &now)
 	}
 	return res, nil
 }
@@ -811,9 +838,12 @@ func (m *SIEMManager) DeliverEvents(ctx context.Context, sink *SIEMSink, table s
 	}
 	orgCtx := tenant.WithOrg(ctx, sink.OrgID)
 
-	secretVal := strings.TrimSpace(sink.AuthSecretRef)
-	if secretVal != "" && m != nil && m.Secrets != nil {
-		resolved, err := m.Secrets.ResolveValue(orgCtx, secretVal)
+	secretVal := ""
+	if sink.AuthSecretRef != "" {
+		if m == nil || m.Secrets == nil {
+			return 0, errors.New("resolve SIEM authSecretRef: the secrets of organizations are not available to this service")
+		}
+		resolved, err := m.Secrets.OrganizationSecret(orgCtx, sink.AuthSecretRef)
 		if err != nil {
 			return 0, fmt.Errorf("resolve SIEM authSecretRef: %w", err)
 		}
@@ -835,19 +865,26 @@ func (m *SIEMManager) deliverSyslogTLS(ctx context.Context, sink *SIEMSink, even
 	if err != nil {
 		return err
 	}
-	if m != nil && m.Egress != nil {
-		if err := m.Egress.AllowURL(ctx, "https://"+hostPort); err != nil {
-			return apperr.New(http.StatusForbidden, "EGRESS_DENIED", "SIEM syslog host %q blocked by egress policy: %v", hostPort, err)
-		}
-	}
-
 	tlsCfg, err := buildSIEMTLSConfig(hostname, sink.TLSCAPem)
 	if err != nil {
 		return err
 	}
-	dialer := &net.Dialer{Timeout: m.timeout()}
-	conn, err := tls.DialWithDialer(dialer, "tcp", hostPort, tlsCfg)
+	dial := (&net.Dialer{}).DialContext
+	if m != nil && m.Egress != nil {
+		dial = m.Egress.DialContext
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, m.timeout())
+	defer cancel()
+	raw, err := dial(dialCtx, "tcp", hostPort)
 	if err != nil {
+		if isEgressDenied(err) {
+			return apperr.New(http.StatusForbidden, "EGRESS_DENIED", "SIEM syslog host %q blocked by egress policy: %v", hostPort, err)
+		}
+		return fmt.Errorf("dial syslog TLS %s: %w", hostPort, err)
+	}
+	defer func() { _ = raw.Close() }()
+	conn := tls.Client(raw, tlsCfg)
+	if err := conn.HandshakeContext(dialCtx); err != nil {
 		return fmt.Errorf("dial syslog TLS %s: %w", hostPort, err)
 	}
 	defer func() { _ = conn.Close() }()
@@ -863,6 +900,9 @@ func (m *SIEMManager) deliverSyslogTLS(ctx context.Context, sink *SIEMSink, even
 	}
 	return nil
 }
+
+// isEgressDenied recognizes *secrets.EgressDenied, whose package imports this one.
+func isEgressDenied(err error) bool { return strings.Contains(err.Error(), "egress denied") }
 
 func (m *SIEMManager) deliverWebhook(ctx context.Context, sink *SIEMSink, table, secretVal string, events []SIEMEvent) (int, error) {
 	if m != nil && m.Egress != nil {
@@ -888,6 +928,9 @@ func (m *SIEMManager) deliverWebhook(ctx context.Context, sink *SIEMSink, table,
 	if err != nil {
 		return 0, err
 	}
+	if err := requireHTTPS(req.URL); err != nil {
+		return 0, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Ontology-SIEM-Sink", sink.ID)
 	req.Header.Set("X-Ontology-SIEM-Org", sink.OrgID)
@@ -911,7 +954,7 @@ func (m *SIEMManager) deliverWebhook(ctx context.Context, sink *SIEMSink, table,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if strings.Contains(err.Error(), "egress denied") {
+		if isEgressDenied(err) {
 			return 0, apperr.New(http.StatusForbidden, "EGRESS_DENIED", "%s", err.Error())
 		}
 		return 0, fmt.Errorf("SIEM webhook request failed: %w", err)
@@ -925,33 +968,32 @@ func (m *SIEMManager) deliverWebhook(ctx context.Context, sink *SIEMSink, table,
 }
 
 func (m *SIEMManager) webhookHTTPClient(sink *SIEMSink) (*http.Client, error) {
-	if sink.TLSCAPem != "" {
-		u, err := url.Parse(sink.Endpoint)
-		if err != nil {
-			return nil, err
-		}
-		tlsCfg, err := buildSIEMTLSConfig(u.Hostname(), sink.TLSCAPem)
-		if err != nil {
-			return nil, err
-		}
-		return &http.Client{
-			Timeout: m.timeout(),
-			Transport: &http.Transport{
-				TLSHandshakeTimeout: 10 * time.Second,
-				TLSClientConfig:     tlsCfg,
-			},
-		}, nil
+	// Without a server name the transport checks the certificate of a redirect target against the target's own name.
+	tlsCfg, err := buildSIEMTLSConfig("", sink.TLSCAPem)
+	if err != nil {
+		return nil, err
 	}
-	if m != nil && m.Egress != nil {
-		return m.Egress.Client(m.timeout()), nil
-	}
-	return &http.Client{
+	client := &http.Client{
 		Timeout: m.timeout(),
 		Transport: &http.Transport{
 			TLSHandshakeTimeout: 10 * time.Second,
-			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSClientConfig:     tlsCfg,
 		},
-	}, nil
+	}
+	if m != nil && m.Egress != nil {
+		client = m.Egress.ClientWithTLS(m.timeout(), tlsCfg)
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// After 301, 302 and 303 the request goes on as a GET without the events, so the redirect itself is the answer.
+		if req.Method != http.MethodPost {
+			return http.ErrUseLastResponse
+		}
+		return requireHTTPS(req.URL)
+	}
+	return client, nil
 }
 
 func buildSIEMTLSConfig(serverName, caPEM string) (*tls.Config, error) {
@@ -1026,16 +1068,16 @@ func escapeSDParam(s string) string {
 	return r.Replace(strings.TrimSpace(s))
 }
 
-// SIEMWorker polls every Interval and streams new audit ledger entries across all active organizations.
+// SIEMWorker polls every Interval and streams new audit ledger entries of every active organization, including those
+// without an ontology: they have audit ledgers as well.
 type SIEMWorker struct {
 	Manager  *SIEMManager
 	Interval time.Duration
-	Orgs     func(ctx context.Context) ([]string, error)
 }
 
 // Run executes the SIEM streaming worker loop until ctx is canceled.
 func (w *SIEMWorker) Run(ctx context.Context) {
-	if w == nil || w.Manager == nil {
+	if w == nil || w.Manager == nil || w.Manager.Pool == nil {
 		return
 	}
 	interval := w.Interval
@@ -1049,11 +1091,10 @@ func (w *SIEMWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			orgs := []string{tenant.DefaultOrgID}
-			if w.Orgs != nil {
-				if list, err := w.Orgs(ctx); err == nil && len(list) > 0 {
-					orgs = list
-				}
+			orgs, err := tenant.Organizations(ctx, w.Manager.Pool)
+			if err != nil {
+				slog.WarnContext(ctx, "audit SIEM streaming: cannot list the organizations", "err", err)
+				continue
 			}
 			for _, org := range orgs {
 				if _, err := w.Manager.DrainOrgOnce(ctx, org); err != nil {

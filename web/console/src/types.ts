@@ -4069,6 +4069,8 @@ export interface AuditSIEMSink {
   tlsCaPem?: string;
   hmacAlg: "SHA256" | "SM3";
   enabled: boolean;
+  /** Why an upgrade disabled the sink; empty once it is saved again. */
+  disabledReason?: "ENV_SECRET_REF" | "PLAINTEXT_SECRET_REMOVED" | "ENDPOINT_NOT_HTTPS";
   lastError?: string;
   lastDeliveredAt?: string;
   cursors?: AuditSIEMCursor[];

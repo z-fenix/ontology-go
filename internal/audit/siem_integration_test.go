@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/audit"
@@ -57,7 +60,7 @@ ON CONFLICT (id) DO NOTHING`, org, "SIEM Test "+org); err != nil {
 	var mu sync.Mutex
 	var received []audit.SIEMEvent
 	var lastSigSM3 string
-	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	whSrv, caPEM := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		sig := r.Header.Get("X-Ontology-Signature-SM3")
 		var env struct {
@@ -69,14 +72,21 @@ ON CONFLICT (id) DO NOTHING`, org, "SIEM Test "+org); err != nil {
 		received = append(received, env.Events...)
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
-	}))
-	defer whSrv.Close()
-	u, _ := url.Parse(whSrv.URL)
+	})
+
+	vault, err := secrets.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.Set(tenant.WithOrg(ctx, orgA), "alice", secrets.SetSecretRequest{Name: "soc/sm3", Value: "sm3-key"}); err != nil {
+		t.Fatal(err)
+	}
 
 	var metricOK int
 	mgr := &audit.SIEMManager{
-		Pool:   pool,
-		Egress: secrets.NewEgressStore(nil, u.Host),
+		Pool:    pool,
+		Secrets: &secrets.Provider{BuiltIn: vault},
+		Egress:  secrets.NewEgressStore(nil, hostOf(t, whSrv.URL)),
 		OnDelivery: func(org, kind, outcome string) {
 			if org == orgA && kind == audit.SIEMKindWebhook && outcome == "ok" {
 				metricOK++
@@ -87,14 +97,16 @@ ON CONFLICT (id) DO NOTHING`, org, "SIEM Test "+org); err != nil {
 	ctxA := tenant.WithOrg(ctx, orgA)
 	ctxB := tenant.WithOrg(ctx, orgB)
 
-	sinkA, err := mgr.CreateSink(ctxA, audit.UpsertSIEMSinkRequest{
+	reqA := audit.UpsertSIEMSinkRequest{
 		Name:          "splunk-hec-" + suffix,
 		Kind:          audit.SIEMKindWebhook,
 		Endpoint:      whSrv.URL,
 		Tables:        []string{audit.TableIAMAuditLog, audit.TableReadAuditLog},
-		AuthSecretRef: "siem-sm3-key",
+		AuthSecretRef: "vault://soc/sm3",
+		TLSCAPem:      caPEM,
 		HMACAlg:       ontocrypto.HashAlgSM3,
-	})
+	}
+	sinkA, err := mgr.CreateSink(ctxA, reqA)
 	if err != nil {
 		t.Fatalf("CreateSink orgA: %v", err)
 	}
@@ -112,11 +124,7 @@ ON CONFLICT (id) DO NOTHING`, org, "SIEM Test "+org); err != nil {
 	}
 
 	// Seed one iam.audit_log row in orgA and verify DrainOrgOnce delivers & advances cursor.
-	if _, err := pool.Exec(ctx, `
-INSERT INTO iam.audit_log (org_id, actor_id, action, target_type, target_id, outcome, detail, prev_hash, entry_hash, hash_alg)
-VALUES ($1, 'alice', 'siem.integration_event', 'test', 't1', 'SUCCESS', '{}'::jsonb, '', 'h1', 'SM3')`, orgA); err != nil {
-		t.Fatalf("insert iam.audit_log: %v", err)
-	}
+	addAuditEntry(t, pool, orgA)
 
 	sum1, err := mgr.DrainOrgOnce(ctx, orgA)
 	if err != nil {
@@ -147,9 +155,211 @@ VALUES ($1, 'alice', 'siem.integration_event', 'test', 't1', 'SUCCESS', '{}'::js
 		t.Fatalf("unexpected received SIEM events: count=%d action=%q sig=%q", gotCount, gotAction, gotSig)
 	}
 
-	// TestSink sends a synthetic probe without advancing production cursors.
-	testRes, err := mgr.TestSink(ctxA, sinkA.ID, "alice")
-	if err != nil || !testRes.Delivered {
-		t.Fatalf("TestSink: res=%+v err=%v", testRes, err)
+	// What is recorded while the sink is disabled is delivered once it is enabled again, and nothing twice.
+	for _, step := range []struct {
+		enabled bool
+		want    int64
+	}{{false, 0}, {true, 1}} {
+		reqA.Enabled = &step.enabled
+		if _, err := mgr.UpdateSink(ctxA, sinkA.ID, reqA); err != nil {
+			t.Fatal(err)
+		}
+		if !step.enabled {
+			addAuditEntry(t, pool, orgA)
+		}
+		if sum, err := mgr.DrainOrgOnce(ctx, orgA); err != nil || sum.EventsDelivered != step.want || sum.Failures != 0 {
+			t.Fatalf("enabled=%v: %+v, %v; want %d events", step.enabled, sum, err, step.want)
+		}
+	}
+}
+
+// siemTestOrg adds an active organization that has no ontology.
+func siemTestOrg(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	org := "siem_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if _, err := pool.Exec(ctx, `INSERT INTO iam.organization (id, name, display_name, status) VALUES ($1, $1, $1, 'ACTIVE')`, org); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM iam.organization WHERE id = $1`, org) })
+	return pool, org
+}
+
+func addAuditEntry(t *testing.T, pool *pgxpool.Pool, org string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+INSERT INTO iam.audit_log (org_id, actor_id, action, target_type, target_id, outcome, detail, prev_hash, entry_hash, hash_alg)
+VALUES ($1, 'alice', 'siem.integration_event', 'test', 't1', 'SUCCESS', '{}'::jsonb, '', 'h1', 'SM3')`, org); err != nil {
+		t.Fatalf("insert iam.audit_log: %v", err)
+	}
+}
+
+func TestIntegrationSIEMWorkerServesOrganizationsWithoutAnOntology(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	delivered := make(chan string, 100)
+	srv, caPEM := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) { delivered <- r.Header.Get("X-Ontology-SIEM-Org") })
+	mgr := &audit.SIEMManager{Pool: pool, Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+	if _, err := mgr.CreateSink(tenant.WithOrg(context.Background(), org), audit.UpsertSIEMSinkRequest{
+		Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addAuditEntry(t, pool, org)
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&audit.SIEMWorker{Manager: mgr, Interval: 50 * time.Millisecond}).Run(ctx)
+	}()
+	defer func() { stop(); <-done }()
+	select {
+	case got := <-delivered:
+		if got != org {
+			t.Errorf("events of %q were delivered, want those of %q", got, org)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no audit entry of the organization was delivered")
+	}
+}
+
+func TestIntegrationSIEMConnectivityTestLeavesTheDeliveryStatus(t *testing.T) {
+	pool, org := siemTestOrg(t)
+	status := http.StatusOK
+	srv, caPEM := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+	mgr := &audit.SIEMManager{Pool: pool, Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+	ctx := tenant.WithOrg(context.Background(), org)
+	sink, err := mgr.CreateSink(ctx, audit.UpsertSIEMSinkRequest{
+		Name: "soc", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastDelivered := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `UPDATE iam.audit_siem_sink SET last_error = 'HTTP 503', last_delivered_at = $2 WHERE id = $1`, sink.ID, lastDelivered); err != nil {
+		t.Fatal(err)
+	}
+	for _, status = range []int{http.StatusOK, http.StatusUnauthorized} {
+		res, err := mgr.TestSink(ctx, sink.ID, "alice")
+		if err != nil || res.Delivered != (status == http.StatusOK) || res.StatusCode != status {
+			t.Fatalf("test answered with %d: %+v, %v", status, res, err)
+		}
+		got, err := mgr.GetSink(ctx, sink.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastError != "HTTP 503" || got.LastDeliveredAt == nil || !got.LastDeliveredAt.Equal(lastDelivered) || len(got.Cursors) != 0 {
+			t.Errorf("after a test answered with %d: error %q, last delivery %v, cursors %v; want them unchanged", status, got.LastError, got.LastDeliveredAt, got.Cursors)
+		}
+	}
+}
+
+// TestMigrationDisablesSIEMSinksWithUnsafeSecretsOrEndpoints upgrades a database whose sinks were saved when any text
+// was accepted as the secret and http as the protocol.
+func TestMigrationDisablesSIEMSinksWithUnsafeSecretsOrEndpoints(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	const name = "audit_siem_upgrade_test"
+	for _, q := range []string{`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`, `CREATE DATABASE ` + name} {
+		if _, err := admin.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`) }()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	files, err := filepath.Glob("../../migrations/*.up.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no migrations: %v", err)
+	}
+	slices.Sort(files)
+	seeded := false
+	for _, file := range files {
+		if strings.Contains(file, "_audit_siem_vault_secrets") {
+			seeded = true
+			if _, err := pool.Exec(ctx, `
+INSERT INTO iam.organization (id, name, display_name) VALUES ('default', 'default', 'Default') ON CONFLICT DO NOTHING;
+INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALUES
+  ('vault', 'vault', 'WEBHOOK', 'https://siem.example.com', 'vault://soc/hec'),
+  ('unsigned', 'unsigned', 'WEBHOOK', 'https://siem.example.com', ''),
+  ('syslog', 'syslog', 'SYSLOG_TLS', 'siem.example.com:6514', ''),
+  ('env', 'env', 'WEBHOOK', 'https://siem.example.com', 'env://SIEM_TOKEN'),
+  ('plaintext', 'plaintext', 'WEBHOOK', 'http://siem.example.com', 's3cr3t'),
+  ('http', 'http', 'WEBHOOK', 'http://siem.example.com', 'vault://soc/hec')`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sql, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+	if !seeded {
+		t.Fatal("the migration that disables the sinks was not found")
+	}
+
+	type state struct {
+		enabled     bool
+		reason, ref string
+	}
+	want := map[string]state{
+		"vault":     {true, "", "vault://soc/hec"},
+		"unsigned":  {true, "", ""},
+		"syslog":    {true, "", ""},
+		"env":       {false, audit.SIEMDisabledEnvSecret, "env://SIEM_TOKEN"},
+		"plaintext": {false, audit.SIEMDisabledPlaintextSecret, ""},
+		"http":      {false, audit.SIEMDisabledPlainHTTP, "vault://soc/hec"},
+	}
+	mgr := &audit.SIEMManager{Pool: pool}
+	sinks, err := mgr.ListSinks(ctx)
+	if err != nil || len(sinks) != len(want) {
+		t.Fatalf("%d sinks, %v; want %d", len(sinks), err, len(want))
+	}
+	for _, s := range sinks {
+		if got := (state{s.Enabled, s.DisabledReason, s.AuthSecretRef}); got != want[s.ID] {
+			t.Errorf("%s: %+v, want %+v", s.ID, got, want[s.ID])
+		}
+	}
+
+	// A corrected sink works again; the database itself refuses what the service of the previous release still accepts.
+	fixed, err := mgr.UpdateSink(ctx, "plaintext", audit.UpsertSIEMSinkRequest{
+		Name: "plaintext", Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com", AuthSecretRef: "vault://soc/hec", Enabled: new(true),
+	})
+	if err != nil || !fixed.Enabled || fixed.DisabledReason != "" {
+		t.Errorf("corrected sink: %+v, %v", fixed, err)
+	}
+	for _, set := range []string{`auth_secret_ref = 's3cr3t'`, `auth_secret_ref = 'env://SIEM_TOKEN'`, `endpoint = 'http://siem.example.com'`} {
+		if _, err := pool.Exec(ctx, `UPDATE iam.audit_siem_sink SET `+set+` WHERE id = 'vault'`); err == nil {
+			t.Errorf("the database accepts %s", set)
+		}
 	}
 }
