@@ -147,6 +147,21 @@ func (h *Handler) replayAutomationDLQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if at := ont.Automations[entry.AutomationName]; at != nil && len(at.Effects) > 0 {
+		if rerr := automate.RequeueDeadLetterForStepReplay(r.Context(), pool, ont.APIName, id); rerr != nil {
+			httpx.WriteError(w, r, rerr)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"replayed":        false,
+			"queuedForReplay": true,
+			"status":          "RETRYING",
+			"failedStepIndex": entry.FailedStepIndex,
+			"stepOutputs":     entry.StepOutputs,
+		})
+		return
+	}
+
 	actionBase := strings.TrimRight(os.Getenv("ONTO_ACTION_URL"), "/")
 	if actionBase == "" {
 		actionBase = "http://action-service:8081"

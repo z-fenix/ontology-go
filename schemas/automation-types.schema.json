@@ -27,7 +27,8 @@
    ],
    "oneOf": [
     { "required": ["action"] },
-    { "required": ["effect"] }
+    { "required": ["effect"] },
+    { "required": ["effects"] }
    ],
    "properties": {
     "apiName": {
@@ -44,7 +45,7 @@
     },
     "enabled": {
      "type": "boolean",
-     "description": "Default true (AU001-AU008 run either way)."
+     "description": "Default true (AU001-AU010 run either way)."
     },
     "trigger": {
      "$ref": "automation-types.schema.json#/$defs/trigger"
@@ -54,6 +55,43 @@
     },
     "effect": {
      "$ref": "automation-types.schema.json#/$defs/effect"
+    },
+    "effects": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "automation-types.schema.json#/$defs/effectStep"
+     }
+    },
+    "muteWindowSeconds": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 604800
+    },
+    "muteScope": {
+     "type": "string",
+     "enum": [
+      "OBJECT",
+      "AUTOMATION"
+     ]
+    },
+    "digestWindowSeconds": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 604800
+    },
+    "digestNotify": {
+     "$ref": "automation-types.schema.json#/$defs/notifyStep"
+    },
+    "retryPolicy": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "initialBackoffSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+      "maxBackoffSeconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+      "backoffMultiplier": { "type": "number", "minimum": 1, "maximum": 10 }
+     }
     }
    }
   },
@@ -294,6 +332,58 @@
       }
      }
     }
+   }
+  },
+  "functionCallStep": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["function"],
+   "properties": {
+    "function": { "$ref": "common.schema.json#/$defs/memberName" },
+    "parameters": {
+     "type": "object",
+     "additionalProperties": { "type": "string" }
+    }
+   }
+  },
+  "notifyStep": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "channel": {
+     "type": "string",
+     "enum": ["IN_APP", "EMAIL", "WEBHOOK", "FEISHU", "DINGTALK"]
+    },
+    "recipients": {
+     "type": "array",
+     "items": { "type": "string" }
+    },
+    "subject": { "type": "string" },
+    "body": { "type": "string" }
+   }
+  },
+  "effectStep": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["id", "kind"],
+   "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/memberName" },
+    "kind": {
+     "type": "string",
+     "enum": ["functionCall", "action", "notify", "agentTask"]
+    },
+    "when": {
+     "type": "string",
+     "description": "Optional CEL predicate evaluated against object, previous, changedFields, source, and steps."
+    },
+    "onError": {
+     "type": "string",
+     "enum": ["ABORT", "CONTINUE"]
+    },
+    "functionCall": { "$ref": "automation-types.schema.json#/$defs/functionCallStep" },
+    "action": { "$ref": "automation-types.schema.json#/$defs/action" },
+    "notify": { "$ref": "automation-types.schema.json#/$defs/notifyStep" },
+    "agentTask": { "$ref": "automation-types.schema.json#/$defs/effect/properties/agentTask" }
    }
   }
  }

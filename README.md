@@ -173,6 +173,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |
 | AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
+| AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知资产：agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
@@ -367,10 +368,15 @@ make run-oms && make run-action   # action-service --role=all：HTTP + Temporal 
 Webhook 执行器（`internal/webhook`）：
 - 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`（只对默认组织放行）、模型服务地址，以及控制台“出站域名白名单”里的主机。
 - 虚拟表和 PostgreSQL 时序的数据库连接遵守同一规则：`ONTO_SOURCE_<连接器>_DSN`（query-service 也要配置）由运维指定，直接放行；本体 `dsnRef` 指向的主机必须在出站白名单里，且不能是平台数据库。没有可用地址时返回 503 `VIRTUAL_CONNECTOR_UNAVAILABLE`，不会改读平台数据库。
+- 流水线读取外部数据源（`postgres`、`mysql`、`rest`、`s3_parquet` 连接器）遵守同一规则。连接由 `pipeline-runner` 建立，它在每次连接前（包括重定向）用 `ONTO_PIPELINE_RUNNER_TOKEN` 询问 OMS，先问主机名，再问解析到的 IP；被拒绝时返回 403 `EGRESS_DENIED`，OMS 没有答复时不连接。
+  - 默认组织由运维配置的 `ONTO_SOURCE_<连接器>_DSN`、`_URL`、`_ENDPOINT` 和 `ONTO_S3_ENDPOINT` 直接放行；`_URL` 重定向到的其他主机仍要检查。
+  - 需要检查的数据库地址只支持常用参数，不支持 `hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity`；不支持时返回 400 `CONNECTOR_ADDRESS_INVALID`。
+- 流水线的“PostgreSQL 只读表”（`PG_TABLE`）来源读取平台自己的数据库，只接受三个 schema：`obj` 里的表只返回本组织的行；`staging` 和 `public` 里的表不区分组织，只有默认组织能用，其他组织返回 403 `PIPELINE_TABLE_NOT_PERMITTED`，请改用自己的连接器。
 - **多组织（实验性）**：`ONTO_SOURCE_<连接器>_DSN` 和 `_URL` 只给默认组织用。其他组织的虚拟表、时序（含时序触发器和自动化试运行）与回写，和索引器一样只用自己的地址：
   - 连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥，并把主机加进自己的出站白名单。REST 和 HTTP 时序连接器的密钥值为 `http(s)://<主机>[/<路径>]`。
   - REST 和 HTTP 时序连接器没有写 `dsnRef` 时使用本体里的 `baseUrl`，主机同样要在该组织的白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。共享本体可以两者都写：默认组织用 `baseUrl`，其他组织用自己的密钥。
   - 这两类连接器和流水线里的 `s3_parquet` 连接器，`authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
+  - 流水线里的 `s3_parquet` 连接器要写明 `bucket`；部署的 `ONTO_S3_BUCKET` 只给默认组织用。
   - 缺少配置时，查询返回 503 并说明缺什么；回写目标暂停，原因显示在控制台。
 - 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
 - 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）、hmac_sha256。`secretRef` 支持 `env://NAME` 和 `vault://<名称>`，见“Vault 密钥”。
@@ -945,7 +951,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
   - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
   - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
-  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务拒绝启动并打印该语句。
+  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务（包括 `pipeline-runner`）拒绝启动并打印该语句。
   - 每个组件只得到 `components.<name>.secretKeys` 列出的密钥。连接器地址（`ONTO_SOURCE_<CONNECTOR>_DSN`）和 `env://` 引用的变量要加到对应组件的 `extraSecretKeys`；Secret 里没有的键会被忽略。
   - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。

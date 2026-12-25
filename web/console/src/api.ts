@@ -62,6 +62,7 @@ import type {
   MediaExtractionPipelineInput,
   MediaPipelineRunResult,
   MediaReferenceMetaResponse,
+  ScheduledAction,
   ObjectComment,
   ObjectCommentMutationResult,
   ObjectRef,
@@ -621,23 +622,44 @@ export function applyAction(
   cfg: SessionConfig,
   actionName: string,
   parameters: Record<string, unknown>,
-  opts: { scenarioId?: string; idempotencyKey?: string } = {},
+  opts: { scenarioId?: string; idempotencyKey?: string; scheduledAt?: string } = {},
 ): Promise<ApplyResult> {
   const headers: Record<string, string> = {};
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
   if (opts.scenarioId !== undefined) {
     if (opts.scenarioId) headers["X-Onto-Scenario"] = opts.scenarioId;
   }
+  const body: Record<string, unknown> = { parameters };
+  if (opts.scheduledAt) body.scheduledAt = opts.scheduledAt;
   return requestJson<ApplyResult>(
     ACTION_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionName)}/apply`,
     cfg,
     {
       method: "POST",
-      body: { parameters },
+      body,
       includeScenario: opts.scenarioId === undefined,
       headers,
     },
+  );
+}
+
+export async function listScheduledActions(cfg: SessionConfig, status?: string): Promise<ScheduledAction[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  const res = await requestJson<{ scheduledActions?: ScheduledAction[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions${qs}`,
+    cfg,
+  );
+  return res.scheduledActions ?? [];
+}
+
+export function cancelScheduledAction(cfg: SessionConfig, id: string, reason?: string): Promise<ScheduledAction> {
+  return requestJson<ScheduledAction>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions/${enc(id)}/cancel`,
+    cfg,
+    { method: "POST", body: reason ? { reason } : {} },
   );
 }
 

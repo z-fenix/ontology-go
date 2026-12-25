@@ -50,7 +50,8 @@ type Config struct {
 	Threads      int    // e.g. 4
 	TempBaseDir  string // scratch directory mounted as PVC/volume
 	ExtensionDir string // pre-bundled offline extensions directory
-	LocalPGDSN   string // read-only DSN to local ontology PG for OBJECT_TYPE / PG_TABLE sources
+	LocalPGDSN   string // address of the platform's own database, for OBJECT_TYPE / PG_TABLE sources
+	StrictRLS    bool   // read objects as the role that row-level security applies to (ONTO_STRICT_RLS)
 	RunnerID     string
 }
 
@@ -65,6 +66,7 @@ type Engine struct {
 var (
 	reSafeIdent   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
 	reSafeTblPath = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}(\.[a-zA-Z_][a-zA-Z0-9_]{0,62})?$`)
+	reBucket      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	reSQLBlockCmt = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	reSQLLineCmt  = regexp.MustCompile(`--[^\n]*`)
 	reSQLStr      = regexp.MustCompile(`'(?:''|[^'])*'`)
@@ -619,7 +621,11 @@ func (e *Engine) loadSourceNode(
 	if sk == "" {
 		sk = "OBJECT_TYPE"
 	}
-	wmClause := buildWatermarkPredicate(req.Definition.WatermarkColumn, n.Config.WatermarkColumn, req.Definition.WatermarkValue)
+	wmCol := strings.TrimSpace(n.Config.WatermarkColumn)
+	if wmCol == "" {
+		wmCol = strings.TrimSpace(req.Definition.WatermarkColumn)
+	}
+	wmClause := buildWatermarkPredicate(wmCol, req.Definition.WatermarkValue)
 
 	switch sk {
 	case "INLINE":
@@ -637,39 +643,30 @@ func (e *Engine) loadSourceNode(
 		if !ok || meta.TableName == "" {
 			return 0, "", 0, fmt.Errorf("missing object source metadata for %q", n.Config.ObjectType)
 		}
-		if _, err := db.ExecContext(ctx, `LOAD postgres`); err != nil {
-			return 0, "", 0, fmt.Errorf("load postgres extension: %w", err)
-		}
 		alias := "src_ont_pg"
-		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE POSTGRES, READ_ONLY)`, escLit(e.Cfg.LocalPGDSN), alias)); err != nil {
-			return 0, "", 0, fmt.Errorf("attach ontology postgres: %w", err)
+		selectCols, err := selectProperties(meta)
+		if err != nil {
+			return 0, "", 0, err
 		}
-		defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
-
-		selectCols := "*"
-		if len(meta.Columns) > 0 {
-			quoted := make([]string, 0, len(meta.Columns))
-			for _, c := range meta.Columns {
-				if reSafeIdent.MatchString(c) {
-					quoted = append(quoted, qIdent(c))
-				}
-			}
-			if len(quoted) > 0 {
-				selectCols = strings.Join(quoted, ", ")
-			}
+		if !strings.HasPrefix(wmCol, "_") { // the columns of the platform, such as _updated_at, are no properties
+			wmClause = buildWatermarkPredicate(meta.ColumnNames[wmCol], req.Definition.WatermarkValue)
 		}
-		orgID := req.OrgID
-		if orgID == "" {
-			orgID = "default"
+		org, err := organizationOf(req)
+		if err != nil {
+			return 0, "", 0, err
 		}
-		where := fmt.Sprintf(`"_org_id" = '%s' AND NOT COALESCE("_deleted", false)`, escLit(orgID))
+		address, err := e.platformAddress(org, true)
+		if err != nil {
+			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
+		}
+		where := ofOrganization(org) + ` AND NOT COALESCE("_deleted", false)`
 		if wmClause != "" {
 			where += " AND " + wmClause
 		}
 		pgTbl := qualifyAttachedTable(alias, meta.TableName)
 		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s WHERE %s`, tblName, selectCols, pgTbl, where)
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return 0, "", 0, err
+		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
+			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE OBJECT_TYPE %s.%s", req.Ontology, n.Config.ObjectType), 0, nil
 
@@ -680,22 +677,34 @@ func (e *Engine) loadSourceNode(
 		if !reSafeTblPath.MatchString(n.Config.TableName) {
 			return 0, "", 0, fmt.Errorf("unsafe tableName %q", n.Config.TableName)
 		}
-		if _, err := db.ExecContext(ctx, `LOAD postgres`); err != nil {
-			return 0, "", 0, fmt.Errorf("load postgres extension: %w", err)
+		org, err := organizationOf(req)
+		if err != nil {
+			return 0, "", 0, err
+		}
+		ofObjects, err := platformTable(org, n.Config.TableName)
+		if err != nil {
+			return 0, "", 0, err
+		}
+		address, err := e.platformAddress(org, ofObjects)
+		if err != nil {
+			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
 		}
 		alias := "src_local_pg"
-		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE POSTGRES, READ_ONLY)`, escLit(e.Cfg.LocalPGDSN), alias)); err != nil {
-			return 0, "", 0, fmt.Errorf("attach local postgres: %w", err)
+		var conditions []string
+		if ofObjects {
+			conditions = append(conditions, ofOrganization(org))
 		}
-		defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
-		where := ""
 		if wmClause != "" {
-			where = " WHERE " + wmClause
+			conditions = append(conditions, wmClause)
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		pgTbl := qualifyAttachedTable(alias, n.Config.TableName)
 		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, pgTbl, where)
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return 0, "", 0, err
+		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
+			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE PG_TABLE %s", n.Config.TableName), 0, nil
 
@@ -704,7 +713,10 @@ func (e *Engine) loadSourceNode(
 		if !ok {
 			return 0, "", 0, fmt.Errorf("connector credentials for %q not supplied", n.Config.ConnectorName)
 		}
-		return e.loadConnectorSource(ctx, db, jobDir, n, sec, tblName, wmClause)
+		gate := newEgressGate(ctx, req)
+		defer gate.close()
+		rowCount, sqlDesc, snapID, err := e.loadConnectorSource(ctx, db, jobDir, n, sec, gate, tblName, wmClause)
+		return rowCount, sqlDesc, snapID, gate.explain(sec.Name, err)
 
 	case "ICEBERG_DATASET":
 		if e.Iceberg == nil {
@@ -757,12 +769,41 @@ func (e *Engine) loadSourceNode(
 	}
 }
 
+// selectProperties lists the columns of an object table under the names of their properties, which the other nodes use.
+func selectProperties(meta ObjectSourceMeta) (string, error) {
+	list := make([]string, 0, len(meta.Columns))
+	for _, property := range meta.Columns {
+		if column := meta.ColumnNames[property]; column != "" {
+			list = append(list, qIdent(column)+" AS "+qIdent(property))
+		}
+	}
+	if len(list) == 0 || len(list) < len(meta.Columns) {
+		return "", NewAPIError(http.StatusBadGateway, "OBJECT_COLUMNS_MISSING",
+			"the request does not name the database columns of object type %q: upgrade oms and automate-service to the version of pipeline-runner", meta.ObjectType)
+	}
+	return strings.Join(list, ", "), nil
+}
+
+// readDatabase attaches a database under alias while it runs query. Its errors do not contain the address.
+func readDatabase(ctx context.Context, db *sql.DB, kind, dsn, alias, query string) error {
+	if _, err := db.ExecContext(ctx, `LOAD `+kind); err != nil {
+		return fmt.Errorf("load %s extension: %w", kind, err)
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE %s, READ_ONLY)`, escLit(dsn), alias, kind)); err != nil {
+		return withoutAddress(err, kind, dsn)
+	}
+	defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
+	_, err := db.ExecContext(ctx, query)
+	return withoutAddress(err, kind, dsn)
+}
+
 func (e *Engine) loadConnectorSource(
 	ctx context.Context,
 	db *sql.DB,
 	jobDir string,
 	n *PipelineNode,
 	sec ConnectorSecret,
+	gate *egressGate,
 	tblName string,
 	wmClause string,
 ) (int, string, int64, error) {
@@ -780,41 +821,23 @@ func (e *Engine) loadConnectorSource(
 	}
 
 	switch kind {
-	case "postgres":
+	case "postgres", "mysql":
 		if !reSafeTblPath.MatchString(resPath) {
-			return 0, "", 0, fmt.Errorf("invalid postgres table path %q", resPath)
+			return 0, "", 0, fmt.Errorf("invalid %s table path %q", kind, resPath)
 		}
-		if _, err := db.ExecContext(ctx, `LOAD postgres`); err != nil {
-			return 0, "", 0, fmt.Errorf("load postgres extension: %w", err)
+		address := sec.DSN
+		if !sec.DeploymentAddress {
+			var err error
+			if address, err = relayedAddress(kind, sec.DSN, gate.relayTCP); err != nil {
+				return 0, "", 0, NewAPIError(http.StatusBadRequest, "CONNECTOR_ADDRESS_INVALID", "connector %q cannot be used: %s", sec.Name, err)
+			}
 		}
-		alias := "conn_pg_" + sanitizeViewIdent(n.ID)
-		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE POSTGRES, READ_ONLY)`, escLit(sec.DSN), alias)); err != nil {
-			return 0, "", 0, fmt.Errorf("attach postgres connector %q: %w", sec.Name, err)
-		}
-		defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
+		alias := "conn_" + kind + "_" + sanitizeViewIdent(n.ID)
 		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, qualifyAttachedTable(alias, resPath), where)
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return 0, "", 0, err
+		if err := readDatabase(ctx, db, kind, address, alias, q); err != nil {
+			return 0, "", 0, fmt.Errorf("read %s connector %q: %w", kind, sec.Name, err)
 		}
-		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(postgres) %s.%s", sec.Name, resPath), 0, nil
-
-	case "mysql":
-		if !reSafeTblPath.MatchString(resPath) {
-			return 0, "", 0, fmt.Errorf("invalid mysql table path %q", resPath)
-		}
-		if _, err := db.ExecContext(ctx, `LOAD mysql`); err != nil {
-			return 0, "", 0, fmt.Errorf("load mysql extension: %w", err)
-		}
-		alias := "conn_my_" + sanitizeViewIdent(n.ID)
-		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE MYSQL, READ_ONLY)`, escLit(sec.DSN), alias)); err != nil {
-			return 0, "", 0, fmt.Errorf("attach mysql connector %q: %w", sec.Name, err)
-		}
-		defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
-		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, qualifyAttachedTable(alias, resPath), where)
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return 0, "", 0, err
-		}
-		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(mysql) %s.%s", sec.Name, resPath), 0, nil
+		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(%s) %s.%s", kind, sec.Name, resPath), 0, nil
 
 	case "s3_parquet":
 		if _, err := db.ExecContext(ctx, `LOAD httpfs`); err != nil {
@@ -835,13 +858,6 @@ func (e *Engine) loadConnectorSource(
 		if region == "" {
 			region = "us-east-1"
 		}
-		secretSQL := fmt.Sprintf(`CREATE OR REPLACE TEMPORARY SECRET %s (TYPE S3, KEY_ID '%s', SECRET '%s', REGION '%s', ENDPOINT '%s', URL_STYLE '%s', USE_SSL %v)`,
-			secName, escLit(sec.S3AccessKey), escLit(sec.S3SecretKey), escLit(region), escLit(endpointHost), urlStyle, useSSL)
-		if _, err := db.ExecContext(ctx, secretSQL); err != nil {
-			return 0, "", 0, fmt.Errorf("register temporary S3 secret: %w", err)
-		}
-		defer db.ExecContext(ctx, fmt.Sprintf(`DROP TEMPORARY SECRET IF EXISTS %s`, secName))
-
 		path := resPath
 		if path == "" {
 			path = sec.S3Prefix
@@ -850,6 +866,38 @@ func (e *Engine) loadConnectorSource(
 		if !strings.HasPrefix(uri, "s3://") {
 			uri = fmt.Sprintf("s3://%s/%s", sec.S3Bucket, strings.TrimLeft(path, "/"))
 		}
+		// The bucket may become a part of the host name.
+		if bucket, _, _ := strings.Cut(strings.TrimPrefix(uri, "s3://"), "/"); bucket == "" {
+			return 0, "", 0, NewAPIError(http.StatusBadRequest, "CONNECTOR_ADDRESS_INVALID", "connector %q has no bucket", sec.Name)
+		} else if !reBucket.MatchString(bucket) {
+			return 0, "", 0, NewAPIError(http.StatusBadRequest, "CONNECTOR_ADDRESS_INVALID", "connector %q has an invalid bucket name", sec.Name)
+		}
+		if !sec.DeploymentAddress {
+			address, password, err := gate.relayHTTP(useSSL)
+			if err != nil {
+				return 0, "", 0, err
+			}
+			useSSL = false // the relay adds TLS
+			for _, setting := range [][2]string{
+				{"httpfs_client_implementation", "httplib"}, // the other one goes past the proxy for hosts in NO_PROXY
+				{"httpfs_connection_caching", "false"},      // the connections of other sources did not use the proxy
+				{"http_proxy", address},
+				{"http_proxy_username", relayUser},
+				{"http_proxy_password", password},
+			} {
+				defer db.ExecContext(context.WithoutCancel(ctx), `RESET `+setting[0])
+				if _, err := db.ExecContext(ctx, fmt.Sprintf(`SET %s = '%s'`, setting[0], setting[1])); err != nil {
+					return 0, "", 0, fmt.Errorf("configure the relay to connector %q: %w", sec.Name, err)
+				}
+			}
+		}
+		secretSQL := fmt.Sprintf(`CREATE OR REPLACE TEMPORARY SECRET %s (TYPE S3, KEY_ID '%s', SECRET '%s', REGION '%s', ENDPOINT '%s', URL_STYLE '%s', USE_SSL %v)`,
+			secName, escLit(sec.S3AccessKey), escLit(sec.S3SecretKey), escLit(region), escLit(endpointHost), urlStyle, useSSL)
+		if _, err := db.ExecContext(ctx, secretSQL); err != nil {
+			return 0, "", 0, fmt.Errorf("register temporary S3 secret: %w", err)
+		}
+		defer db.ExecContext(ctx, fmt.Sprintf(`DROP TEMPORARY SECRET IF EXISTS %s`, secName))
+
 		format := strings.ToLower(strings.TrimSpace(n.Config.ConnectorFormat))
 		if format == "" {
 			switch {
@@ -891,12 +939,16 @@ func (e *Engine) loadConnectorSource(
 		for k, v := range sec.Headers {
 			httpReq.Header.Set(k, v)
 		}
-		cli := e.HTTP
-		if cli == nil {
-			cli = &http.Client{Timeout: 30 * time.Second}
+		if sec.DeploymentAddress {
+			gate.deploymentHost = httpReq.URL.Host
 		}
+		cli := &http.Client{Timeout: 30 * time.Second, Transport: gate}
 		resp, err := cli.Do(httpReq)
 		if err != nil {
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				err = urlErr.Err // the URL may come from a secret
+			}
 			return 0, "", 0, fmt.Errorf("fetch REST connector %q: %w", sec.Name, err)
 		}
 		defer resp.Body.Close()
@@ -1293,11 +1345,7 @@ func rhsNum(r, lit string) string {
 	return fmt.Sprintf(`TRY_CAST('%s' AS DOUBLE)`, escLit(lit))
 }
 
-func buildWatermarkPredicate(defCol, nodeCol, wmVal string) string {
-	col := strings.TrimSpace(nodeCol)
-	if col == "" {
-		col = strings.TrimSpace(defCol)
-	}
+func buildWatermarkPredicate(col, wmVal string) string {
 	if col == "" || strings.TrimSpace(wmVal) == "" || !reSafeIdent.MatchString(col) {
 		return ""
 	}

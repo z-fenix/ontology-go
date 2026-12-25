@@ -1359,6 +1359,33 @@ type AutomationEffect struct {
 	AgentTask *AutomationAgentTask `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
 }
 
+// AutomationFunctionStep invokes a declared read-only FunctionType or AIP Logic function and binds
+// its return value into `steps.<id>.output` for subsequent effect steps.
+type AutomationFunctionStep struct {
+	Function   string            `yaml:"function" json:"function"`
+	Parameters map[string]string `yaml:"parameters,omitempty" json:"parameters,omitempty"`
+}
+
+// AutomationNotifyStep sends a governed notification (or digest summary) with templated subject/body.
+type AutomationNotifyStep struct {
+	Channel    string   `yaml:"channel,omitempty" json:"channel,omitempty"` // IN_APP | EMAIL | WEBHOOK | FEISHU | DINGTALK
+	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+	Subject    string   `yaml:"subject,omitempty" json:"subject,omitempty"`
+	Body       string   `yaml:"body,omitempty" json:"body,omitempty"`
+}
+
+// AutomationEffectStep is one ordered step inside an AutomationType.Effects pipeline.
+type AutomationEffectStep struct {
+	ID           string                  `yaml:"id" json:"id"`
+	Kind         string                  `yaml:"kind" json:"kind"`                           // functionCall | action | notify | agentTask
+	When         string                  `yaml:"when,omitempty" json:"when,omitempty"`       // optional CEL predicate with `steps` context
+	OnError      string                  `yaml:"onError,omitempty" json:"onError,omitempty"` // ABORT (default) | CONTINUE
+	FunctionCall *AutomationFunctionStep `yaml:"functionCall,omitempty" json:"functionCall,omitempty"`
+	Action       *AutomationAction       `yaml:"action,omitempty" json:"action,omitempty"`
+	Notify       *AutomationNotifyStep   `yaml:"notify,omitempty" json:"notify,omitempty"`
+	AgentTask    *AutomationAgentTask    `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
+}
+
 // AutomationRetryPolicy configures exponential-backoff automatic retries for transient action failures.
 type AutomationRetryPolicy struct {
 	MaxAttempts           int     `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
@@ -1384,7 +1411,7 @@ func (p *AutomationRetryPolicy) Effective() AutomationRetryPolicy {
 	if out.InitialBackoffSeconds <= 0 {
 		out.InitialBackoffSeconds = 5
 	}
-	if out.MaxBackoffSeconds <= 0 {
+	if out.MaxBackoffSeconds == 0 {
 		out.MaxBackoffSeconds = 300
 	}
 	if out.MaxBackoffSeconds < out.InitialBackoffSeconds {
@@ -1396,17 +1423,22 @@ func (p *AutomationRetryPolicy) Effective() AutomationRetryPolicy {
 	return out
 }
 
-// AutomationType is an event- or schedule-triggered rule that runs an action or governed autonomous
-// agentTask without a human initiating it (Spec 7.2's Automate).
+// AutomationType is an event- or schedule-triggered rule that runs an action, autonomous agentTask,
+// or ordered multi-step effects[] pipeline without a human initiating it (Spec 7.2's Automate).
 type AutomationType struct {
-	APIName     string                 `json:"apiName"`
-	DisplayName string                 `json:"displayName"`
-	Description string                 `json:"description,omitempty"`
-	I18n        I18nMap                `json:"i18n,omitempty"`
-	Enabled     bool                   `json:"enabled"`
-	Trigger     AutomationTrigger      `json:"trigger"`
-	Action      AutomationAction       `json:"action,omitempty"`
-	Effect      *AutomationEffect      `json:"effect,omitempty"`
-	RetryPolicy *AutomationRetryPolicy `json:"retryPolicy,omitempty"`
-	Pos         SourcePos              `json:"-"`
+	APIName             string                 `json:"apiName"`
+	DisplayName         string                 `json:"displayName"`
+	Description         string                 `json:"description,omitempty"`
+	I18n                I18nMap                `json:"i18n,omitempty"`
+	Enabled             bool                   `json:"enabled"`
+	Trigger             AutomationTrigger      `json:"trigger"`
+	Action              AutomationAction       `json:"action,omitempty"`
+	Effect              *AutomationEffect      `json:"effect,omitempty"`
+	Effects             []AutomationEffectStep `json:"effects,omitempty"`
+	MuteWindowSeconds   int                    `json:"muteWindowSeconds,omitempty"`
+	MuteScope           string                 `json:"muteScope,omitempty"` // OBJECT | AUTOMATION
+	DigestWindowSeconds int                    `json:"digestWindowSeconds,omitempty"`
+	DigestNotify        *AutomationNotifyStep  `json:"digestNotify,omitempty"`
+	RetryPolicy         *AutomationRetryPolicy `json:"retryPolicy,omitempty"`
+	Pos                 SourcePos              `json:"-"`
 }

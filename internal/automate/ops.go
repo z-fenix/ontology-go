@@ -37,23 +37,26 @@ type RunHistoryEntry struct {
 
 // DeadLetterEntry mirrors one row of automate.dead_letter.
 type DeadLetterEntry struct {
-	ID             string         `json:"id"`
-	Ontology       string         `json:"ontology"`
-	AutomationName string         `json:"automationName"`
-	TriggerKind    string         `json:"triggerKind"`
-	ObjectType     string         `json:"objectType,omitempty"`
-	PK             string         `json:"pk,omitempty"`
-	ActionType     string         `json:"actionType"`
-	RenderedParams map[string]any `json:"renderedParams"`
-	ErrorMessage   string         `json:"errorMessage"`
-	Attempts       int            `json:"attempts"`
-	MaxAttempts    int            `json:"maxAttempts"`
-	Status         string         `json:"status"` // PENDING | RETRYING | REPLAYED | DISCARDED
-	NextRetryAt    *time.Time     `json:"nextRetryAt,omitempty"`
-	LastErrorCode  string         `json:"lastErrorCode,omitempty"`
-	Retryable      bool           `json:"retryable"`
-	CreatedAt      time.Time      `json:"createdAt"`
-	ReplayedAt     *time.Time     `json:"replayedAt,omitempty"`
+	ID              string         `json:"id"`
+	Ontology        string         `json:"ontology"`
+	AutomationName  string         `json:"automationName"`
+	TriggerKind     string         `json:"triggerKind"`
+	ObjectType      string         `json:"objectType,omitempty"`
+	PK              string         `json:"pk,omitempty"`
+	ActionType      string         `json:"actionType"`
+	RenderedParams  map[string]any `json:"renderedParams"`
+	ErrorMessage    string         `json:"errorMessage"`
+	Attempts        int            `json:"attempts"`
+	MaxAttempts     int            `json:"maxAttempts"`
+	Status          string         `json:"status"` // PENDING | RETRYING | REPLAYED | DISCARDED
+	NextRetryAt     *time.Time     `json:"nextRetryAt,omitempty"`
+	LastErrorCode   string         `json:"lastErrorCode,omitempty"`
+	Retryable       bool           `json:"retryable"`
+	FailedStepIndex int            `json:"failedStepIndex"`
+	StepOutputs     map[string]any `json:"stepOutputs,omitempty"`
+	OccasionVars    map[string]any `json:"occasionVars,omitempty"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	ReplayedAt      *time.Time     `json:"replayedAt,omitempty"`
 }
 
 // TriggerKindOf classifies an AutomationType's trigger block.
@@ -208,10 +211,11 @@ func tenantRows[T any](ctx context.Context, pool *pgxpool.Pool, query string, ar
 }
 
 func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
-	var raw []byte
+	var raw, rawSteps, rawVars []byte
 	if err := row.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
 		&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
 		&d.Attempts, &d.MaxAttempts, &d.Status, &d.NextRetryAt, &d.LastErrorCode, &d.Retryable,
+		&d.FailedStepIndex, &rawSteps, &rawVars,
 		&d.CreatedAt, &d.ReplayedAt); err != nil {
 		return d, err
 	}
@@ -220,6 +224,12 @@ func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &d.RenderedParams)
+	}
+	if len(rawSteps) > 0 {
+		_ = json.Unmarshal(rawSteps, &d.StepOutputs)
+	}
+	if len(rawVars) > 0 {
+		_ = json.Unmarshal(rawVars, &d.OccasionVars)
 	}
 	return d, nil
 }
@@ -253,15 +263,33 @@ func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) er
 	if err != nil {
 		return err
 	}
+	stepOutputs := entry.StepOutputs
+	if stepOutputs == nil {
+		stepOutputs = map[string]any{}
+	}
+	rawSteps, err := json.Marshal(stepOutputs)
+	if err != nil {
+		return err
+	}
+	occVars := entry.OccasionVars
+	if occVars == nil {
+		occVars = map[string]any{}
+	}
+	rawVars, err := json.Marshal(occVars)
+	if err != nil {
+		return err
+	}
 	if err := tx.QueryRow(ctx, `
 INSERT INTO automate.dead_letter
   (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params,
-   error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+   error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable,
+   failed_step_index, step_outputs_json, occasion_vars_json)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 RETURNING created_at`,
 		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
 		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage,
 		entry.Attempts, entry.MaxAttempts, entry.Status, entry.NextRetryAt, entry.LastErrorCode, entry.Retryable,
+		entry.FailedStepIndex, rawSteps, rawVars,
 	).Scan(&entry.CreatedAt); err != nil {
 		return err
 	}
@@ -286,7 +314,9 @@ func ListDeadLetters(ctx context.Context, pool *pgxpool.Pool, ontology, status s
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND status = $3
 ORDER BY created_at DESC LIMIT $4`
@@ -295,7 +325,9 @@ ORDER BY created_at DESC LIMIT $4`
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at DESC LIMIT $3`
@@ -309,7 +341,9 @@ func GetDeadLetter(ctx context.Context, pool *pgxpool.Pool, ontology, id string)
 	found, err := tenantRows(ctx, pool, `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
-       next_retry_at, last_error_code, retryable, created_at, replayed_at
+       next_retry_at, last_error_code, retryable,
+       failed_step_index, step_outputs_json, occasion_vars_json,
+       created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, []any{tenant.OrgFrom(ctx), ontology, id}, scanDeadLetter)
 	if err != nil {
@@ -352,6 +386,28 @@ func UpdateDeadLetterStatus(ctx context.Context, pool *pgxpool.Pool, ontology, i
 		return pgx.ErrNoRows
 	}
 	return tx.Commit(ctx)
+}
+
+// RequeueDeadLetterForStepReplay schedules an immediate step-indexed replay from entry.FailedStepIndex
+// preserving entry.StepOutputs so automate-service resumes the remaining effects[] pipeline cleanly.
+func RequeueDeadLetterForStepReplay(ctx context.Context, pool *pgxpool.Pool, ontology, id string) error {
+	orgID := tenant.OrgFrom(ctx)
+	return tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx, `
+UPDATE automate.dead_letter
+SET status = 'RETRYING',
+    next_retry_at = now(),
+    max_attempts = GREATEST(max_attempts, attempts + 1),
+    retryable = TRUE
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id)
+		if err != nil {
+			return err
+		}
+		if ct.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return nil
+	})
 }
 
 func newAutoID(prefix string) string {

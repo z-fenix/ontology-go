@@ -87,6 +87,8 @@ type BaseURL struct {
 	raw string
 	// Secret means that the address comes from a secret, so that messages to users must not quote it.
 	Secret bool
+	// Deployment means that the operator configured the address.
+	Deployment bool
 }
 
 // Join returns the URL of an endpoint below the base URL.
@@ -105,7 +107,7 @@ func (a Addresses) BaseURL(ctx context.Context, name string, conn spec.Connector
 	base := strings.TrimSpace(conn.BaseURL)
 	if tenant.OrgFrom(ctx) == tenant.DefaultOrgID {
 		if v := strings.TrimSpace(os.Getenv(deploymentVariable(name, "_URL"))); v != "" {
-			base = v
+			return BaseURL{raw: v, Deployment: true}, nil
 		}
 	} else if strings.TrimSpace(conn.DSNRef) != "" {
 		switch strings.ToLower(strings.TrimSpace(conn.Kind)) {

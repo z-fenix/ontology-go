@@ -145,7 +145,9 @@ func DryRun(ctx context.Context, ont *spec.CompiledOntology, at *spec.Automation
 
 func newDryRun(ont *spec.CompiledOntology, at *spec.AutomationType, viewer ObjectViewer) *dryRun {
 	action := at.Action.Type
-	if action == "" && at.Effect != nil && at.Effect.AgentTask != nil {
+	if action == "" && len(at.Effects) > 0 {
+		action = fmt.Sprintf("effects[%d]", len(at.Effects))
+	} else if action == "" && at.Effect != nil && at.Effect.AgentTask != nil {
 		action = "agentTask:" + at.Effect.AgentTask.GuardrailMode
 	}
 	_, interfaceType := triggerSubject(at)

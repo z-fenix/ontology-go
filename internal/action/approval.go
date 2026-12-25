@@ -808,6 +808,9 @@ func (e *Engine) refreshApprovalTimeout(ctx context.Context, ar *ApprovalRequest
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
 	}
+	if e.ScheduledActions != nil {
+		_ = e.ScheduledActions.CancelByApproval(ctx, ar.Ontology, ar.ID, "system:timeout", ar.ErrorMessage)
+	}
 	e.reopenScenario(ctx, ar)
 	return ar, nil
 }
@@ -1072,6 +1075,9 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
+		if e.ScheduledActions != nil {
+			_ = e.ScheduledActions.CancelByApproval(ctx, ar.Ontology, ar.ID, voter, comment)
+		}
 		e.reopenScenario(ctx, ar)
 		e.notifyApprovalDecided(ctx, ar, voter, ApprovalRejected, comment)
 		return &ApprovalDecisionResult{Request: ar}, nil
@@ -1106,6 +1112,23 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	ar.ExpiresAt = nil
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
+	}
+	// If this approval guards a deferred scheduled action, transition it to SCHEDULED instead of executing early.
+	if e.ScheduledActions != nil {
+		if sa, serr := e.ScheduledActions.ActivateAfterApproval(ctx, ar.Ontology, ar.ID); serr == nil && sa != nil {
+			e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)
+			return &ApprovalDecisionResult{
+				Request: ar,
+				ApplyResult: &ApplyResult{
+					Status:            StatusScheduled,
+					ApprovalID:        ar.ID,
+					ApprovalRID:       ar.RID,
+					ScheduledActionID: sa.ID,
+					ScheduledAt:       &sa.ScheduledAt,
+					OntologyVersion:   ar.OntologyVersion,
+				},
+			}, nil
+		}
 	}
 	res, err := e.finishApproved(ctx, ar, voter, "")
 	e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)

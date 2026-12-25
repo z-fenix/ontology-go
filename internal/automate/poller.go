@@ -26,6 +26,8 @@ type Poller struct {
 	Ontologies      OntologySource
 	Applier         Applier
 	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
 	// Interval between polls when the outbox is caught up (default 2s).
 	Interval time.Duration
 	// BatchSize is the most outbox rows read per poll (default 200).
@@ -223,7 +225,7 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 	if ev.Previous == nil {
 		ev.Previous = map[string]any{}
 	}
-	run := launcher{store: p.Store, applier: p.Applier, agents: p.AgentDispatcher}
+	run := launcher{store: p.Store, applier: p.Applier, agents: p.AgentDispatcher, functions: p.Functions, notifier: p.Notifier}
 	maxDepth := p.maxDepth()
 	for _, name := range slices.Sorted(maps.Keys(ont.Automations)) {
 		at := ont.Automations[name]
