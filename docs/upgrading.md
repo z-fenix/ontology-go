@@ -13,7 +13,7 @@
   - Webhook 目标返回 301、302 或 303 时，现在算作外送失败并重试，`lastError` 里有状态码。此前请求会变成不带内容的 GET，跳转后的页面返回 200 就被误算作送达，这批记录会丢失。请直接填写最终地址；307 和 308 跳转仍可使用。要补回以前丢失的记录，请删除该目标后重新新增，会再次补送全部历史。
   - 没有启用本体的组织现在也会外送。这些组织如果已经配置了启用中的目标，升级后会先补送全部历史审计记录。
   - 测试连接不再改动“最近成功时间”和“最近错误”，结果只在测试的返回值和审计日志里。
-- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
+- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **租户清退：没有删完就不再标记为已清退（无需迁移）**：
   - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
   - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。

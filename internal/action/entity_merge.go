@@ -26,6 +26,9 @@ import (
 
 const maxMergeSources = 20
 
+// notAnAction stands for a merge where the name of an action is expected. No action can have this name.
+const notAnAction = "(merge)"
+
 // MergeObjectsRequest requests an atomic governed master-data entity merge.
 type MergeObjectsRequest struct {
 	TargetPK         string         `json:"targetPk"`
@@ -233,6 +236,32 @@ func (m *PGEntityMerger) checkWritePolicy(a Actor, ot *spec.ObjectType, op, pk s
 		return apperr.New(http.StatusForbidden, "WRITE_POLICY_DENIED", "write policy denied %s of %s/%s: %s", op, ot.APIName, pk, failedExpr)
 	}
 	return nil
+}
+
+// checkMergedState refuses to resolve the state of the kept object to one that the state machine does not lead to from
+// its current state. A merge is not an action, so transitions that are reserved for certain actions are not open to it.
+func checkMergedState(ot *spec.ObjectType, pk string, before, after map[string]any) error {
+	sm := ot.StateMachine
+	if sm == nil {
+		return nil
+	}
+	from, to := formatStateVal(before[sm.Property]), formatStateVal(after[sm.Property])
+	ok, allowed := sm.ValidateTransition(from, to, notAnAction)
+	if ok {
+		return nil
+	}
+	if allowed == nil {
+		allowed = []string{}
+	}
+	return apperr.New(http.StatusConflict, "INVALID_STATE_TRANSITION", "a merge may not change %s of %s/%s from %q to %q", sm.Property, ot.APIName, pk, from, to).
+		WithDetails(map[string]any{
+			"objectType":     ot.APIName,
+			"primaryKey":     pk,
+			"property":       sm.Property,
+			"from":           from,
+			"to":             to,
+			"allowedTargets": allowed,
+		})
 }
 
 // authorizeUnmerge lets the merger and administrators reverse a merge if they may see and write all its objects. To
@@ -475,7 +504,7 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 		return nil, apperr.BadRequest("ENTITY_RESOLUTION_NOT_ENABLED", "object type %q does not have entityResolution enabled", objectType)
 	}
 
-	// Pre-check object visibility, CBAC markings, RestrictedView, and WritePolicy.
+	// Pre-check object visibility, CBAC markings, RestrictedView, WritePolicy, and the state machine.
 	refs := make([]objstore.ObjectRef, 0, 1+len(req.SourcePKs))
 	refs = append(refs, objstore.ObjectRef{Type: objectType, PK: req.TargetPK})
 	for _, spk := range req.SourcePKs {
@@ -488,6 +517,7 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 		return nil, err
 	}
 	objs := make([]*objstore.Object, len(refs)) // the target, then the sources
+	checked := make(map[string]int64, len(refs))
 	for i, ref := range refs {
 		o := found[ref]
 		ok := o != nil
@@ -499,7 +529,7 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 		if !ok {
 			return nil, apperr.New(http.StatusNotFound, "OBJECT_NOT_FOUND", "object %s/%s not found", objectType, ref.PK)
 		}
-		objs[i] = o
+		objs[i], checked[ref.PK] = o, o.Version
 	}
 	if err := m.refuseHiddenFields(ctx, actor, ot, req.FieldResolutions, objs); err != nil {
 		return nil, err
@@ -517,6 +547,9 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 			return nil, err
 		}
 	}
+	if err := checkMergedState(ot, req.TargetPK, objs[0].Props, mergedTargetProps); err != nil {
+		return nil, err
+	}
 	for _, o := range objs[1:] {
 		if err := m.checkWritePolicy(actor, ot, "DELETE", o.Ref.PK, o.Props); err != nil {
 			return nil, err
@@ -531,6 +564,7 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 			TargetPK:         req.TargetPK,
 			SourcePKs:        req.SourcePKs,
 			FieldResolutions: req.FieldResolutions,
+			ExpectedVersions: checked,
 			Actor:            actor.ID,
 			Reason:           req.Reason,
 		})

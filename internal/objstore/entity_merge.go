@@ -95,6 +95,9 @@ type EntityMergeTxInput struct {
 	TargetPK         string
 	SourcePKs        []string
 	FieldResolutions map[string]any
+	// ExpectedVersions are the versions of the objects, by primary key, that the caller has checked. The merge fails
+	// with ErrStale if one of them has changed since; an object that is missing here may have any version.
+	ExpectedVersions map[string]int64
 	Actor            string
 	Reason           string
 }
@@ -362,6 +365,11 @@ func ExecuteEntityMergeTx(
 		unionMarks = append(unionMarks, so.Markings...)
 	}
 	mergedMarkings := dedupeSortedStrings(unionMarks)
+	for _, pk := range allPKs {
+		if want, ok := in.ExpectedVersions[pk]; ok && locked[pk].Version != want {
+			return nil, fmt.Errorf("%w: %s/%s has version %d, expected %d", ErrStale, in.ObjectType, pk, locked[pk].Version, want)
+		}
+	}
 
 	// Validate field resolutions (never allow PK changes).
 	changes := make(map[string]any, len(in.FieldResolutions))

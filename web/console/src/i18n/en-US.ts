@@ -1435,6 +1435,7 @@ export const enUS = {
     PLATFORM_ADMIN_REQUIRED: "This operation is restricted to platform super-administrators.",
     OUTSIDE_ORGANIZATION: "Target resource belongs to another tenant organization.",
     NOT_FOUND: "Requested resource was not found.",
+    INVALID_STATE_TRANSITION: "The object's state machine does not allow this change of state.",
     STALE_OBJECT: "Target object was modified concurrently. Please refresh and retry.",
     PK_REUSE_FORBIDDEN: "Reusing the primary key of a deleted object is forbidden for this type.",
     SELF_APPROVAL_FORBIDDEN: "You authored or participated in this request; an independent reviewer must approve it.",

@@ -29,6 +29,8 @@ type mergeAccess struct {
 	// synchronization with OpenFGA removes the derived tuples of deleted objects.
 	siteObjects map[string]bool
 	tuples      map[authz.Tuple]bool
+	// during, if set, runs once, in the middle of the permission checks of a request.
+	during func()
 }
 
 func (a *mergeAccess) Check(ctx context.Context, user, relation, object string) (bool, error) {
@@ -36,6 +38,10 @@ func (a *mergeAccess) Check(ctx context.Context, user, relation, object string) 
 }
 
 func (a *mergeAccess) CheckWith(_ context.Context, user, relation, object string, extra []authz.Tuple) (bool, error) {
+	if during := a.during; during != nil {
+		a.during = nil
+		during()
+	}
 	if a.deny[user+"|"+relation+"|"+object] {
 		return false, nil
 	}
@@ -104,6 +110,7 @@ func newMergeFixture(t *testing.T) *mergeFixture {
       name: { type: string, required: true }
       site: string
       leadDays: integer
+      status: string
       unitCost: { type: double, sensitivity: CONFIDENTIAL, visibleToRelation: cost_viewer }
       auditNote: { type: string, markings: ["EXPORT_CONTROL:ITAR"] }
   - apiName: PurchaseOrder
@@ -169,7 +176,7 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	}
 	material := func(pk string, days int, cost float64) objstore.Edit {
 		return objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "Material", PK: pk}, Changes: map[string]any{
-			"id": pk, "name": "Battery cell", "site": "SHA", "leadDays": days, "unitCost": cost, "auditNote": secretNote}}
+			"id": pk, "name": "Battery cell", "site": "SHA", "leadDays": days, "status": "OPEN", "unitCost": cost, "auditNote": secretNote}}
 	}
 	order := func(pk string) objstore.Edit {
 		return objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "PurchaseOrder", PK: pk},

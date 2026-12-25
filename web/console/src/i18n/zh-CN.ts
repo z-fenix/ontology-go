@@ -1435,6 +1435,7 @@ export const zhCN = {
     PLATFORM_ADMIN_REQUIRED: "该操作仅限平台级超级管理员执行",
     OUTSIDE_ORGANIZATION: "目标资源属于其他租户组织，组织管理员不可跨租户访问",
     NOT_FOUND: "请求的资源不存在",
+    INVALID_STATE_TRANSITION: "对象的状态机不允许这样变更状态",
     STALE_OBJECT: "目标对象已被并发修改，请刷新最新数据后重试",
     PK_REUSE_FORBIDDEN: "该对象类型禁止复用已删除对象的主键",
     SELF_APPROVAL_FORBIDDEN: "您是该申请或提案的发起方，须由其他独立评审人批准",
