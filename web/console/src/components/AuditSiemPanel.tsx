@@ -58,6 +58,7 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
   const [endpoint, setEndpoint] = useState("");
   const [hmacAlg, setHmacAlg] = useState<"SHA256" | "SM3">("SHA256");
   const [authSecretRef, setAuthSecretRef] = useState("");
+  const [authType, setAuthType] = useState<"BEARER" | "BASIC">("BEARER");
   const [tlsCaPem, setTlsCaPem] = useState("");
   const [tables, setTables] = useState<string[]>(DEFAULT_AUDIT_TABLES);
   const [enabled, setEnabled] = useState(true);
@@ -90,6 +91,7 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
     setEndpoint("");
     setHmacAlg("SHA256");
     setAuthSecretRef("");
+    setAuthType("BEARER");
     setTlsCaPem("");
     setTables([...supportedTables]);
     setEnabled(true);
@@ -104,12 +106,17 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
     setEndpoint(sink.endpoint);
     setHmacAlg(sink.hmacAlg);
     setAuthSecretRef(sink.authSecretRef || "");
+    setAuthType(sink.authType);
     setTlsCaPem(sink.tlsCaPem || "");
     setTables(sink.tables.length > 0 ? [...sink.tables] : [...supportedTables]);
     setEnabled(sink.enabled);
     setFormErr("");
     setModalOpen(true);
   };
+
+  // Syslog has no HTTP authentication.
+  const usedAuthType = kind === "WEBHOOK" ? authType : "BEARER";
+  const secretMissing = usedAuthType === "BASIC" && !authSecretRef.trim();
 
   const toggleTable = (tbl: string) => {
     setTables((prev) => (prev.includes(tbl) ? prev.filter((x) => x !== tbl) : [...prev, tbl]));
@@ -126,6 +133,7 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
         tables,
         hmacAlg,
         authSecretRef: authSecretRef.trim(),
+        authType: usedAuthType,
         tlsCaPem: tlsCaPem.trim(),
         enabled,
       };
@@ -338,7 +346,7 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
               size="sm"
               variant="primary"
               loading={saving}
-              disabled={!name.trim() || !endpoint.trim() || tables.length === 0}
+              disabled={!name.trim() || !endpoint.trim() || tables.length === 0 || secretMissing}
               onClick={() => void handleSave()}
               data-testid="siem-save-sink-btn"
             >
@@ -398,8 +406,22 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
                 <option value="SM3">HMAC-SM3</option>
               </Select>
             </div>
-            <div className="min-w-0">
-              <FieldLabel>{t("auditSiem.fieldSecretRef")}</FieldLabel>
+            {kind === "WEBHOOK" && (
+              <div className="min-w-0">
+                <FieldLabel>{t("auditSiem.fieldAuthType")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={authType}
+                  onChange={(e) => setAuthType(e.target.value as "BEARER" | "BASIC")}
+                  data-testid="siem-select-auth-type"
+                >
+                  <option value="BEARER">{t("auditSiem.authTypeBearer")}</option>
+                  <option value="BASIC">{t("auditSiem.authTypeBasic")}</option>
+                </Select>
+              </div>
+            )}
+            <div className="min-w-0 sm:col-span-2">
+              <FieldLabel required={usedAuthType === "BASIC"}>{t("auditSiem.fieldSecretRef")}</FieldLabel>
               <Input
                 className="w-full font-mono"
                 value={authSecretRef}
@@ -409,6 +431,7 @@ export function AuditSiemPanel({ session }: AuditSiemPanelProps) {
               />
               <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }} data-testid="siem-secret-ref-hint">
                 {t("auditSiem.hintSecretRef")}
+                {usedAuthType === "BASIC" && ` ${t("auditSiem.hintBasicSecret")}`}
               </p>
             </div>
           </div>

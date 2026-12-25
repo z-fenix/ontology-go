@@ -3444,8 +3444,8 @@ paths:
         "400":
           description: >-
             The sink is not saved. SIEM_SECRET_REF_UNSUPPORTED: authSecretRef is not a vault:// reference.
-            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. INVALID_SIEM_SINK: another field is
-            invalid.
+            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. SIEM_ENDPOINT_HAS_CREDENTIALS: the
+            endpoint contains a user name or password. INVALID_SIEM_SINK: another field is invalid.
           content:
             application/json:
               schema:
@@ -3483,8 +3483,8 @@ paths:
         "400":
           description: >-
             The sink is not saved. SIEM_SECRET_REF_UNSUPPORTED: authSecretRef is not a vault:// reference.
-            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. INVALID_SIEM_SINK: another field is
-            invalid.
+            SIEM_ENDPOINT_NOT_HTTPS: the webhook endpoint is not an https:// URL. SIEM_ENDPOINT_HAS_CREDENTIALS: the
+            endpoint contains a user name or password. INVALID_SIEM_SINK: another field is invalid.
           content:
             application/json:
               schema:
@@ -3904,6 +3904,7 @@ components:
         - kind
         - endpoint
         - tables
+        - authType
         - hmacAlg
         - enabled
       properties:
@@ -3920,7 +3921,8 @@ components:
             - WEBHOOK
         endpoint:
           type: string
-          description: An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS.
+          description: >-
+            An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS. It holds no user name or password.
         tables:
           type: array
           items:
@@ -3930,6 +3932,8 @@ components:
           description: >-
             A vault:// reference. A sink that an upgrade disabled for ENV_SECRET_REF still shows its former env://
             reference; a secret itself is never returned.
+        authType:
+          $ref: "#/components/schemas/SIEMAuthType"
         tlsCaPem:
           type: string
         hmacAlg:
@@ -3946,6 +3950,7 @@ components:
             - ENV_SECRET_REF
             - PLAINTEXT_SECRET_REMOVED
             - ENDPOINT_NOT_HTTPS
+            - ENDPOINT_CREDENTIALS_REMOVED
         lastError:
           type: string
         lastDeliveredAt:
@@ -3961,6 +3966,16 @@ components:
         updatedAt:
           type: string
           format: date-time
+    SIEMAuthType:
+      type: string
+      description: >-
+        How a webhook presents the secret of authSecretRef: as a bearer token, or with BASIC as the user name and
+        password of basic authentication, for which the secret must be user:password. BASIC needs kind WEBHOOK and an
+        authSecretRef.
+      enum:
+        - BEARER
+        - BASIC
+      default: BEARER
     UpsertSIEMSinkRequest:
       type: object
       required:
@@ -3977,7 +3992,8 @@ components:
             - WEBHOOK
         endpoint:
           type: string
-          description: An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS.
+          description: >-
+            An https:// URL for WEBHOOK; host:port or tls://host:port for SYSLOG_TLS. It holds no user name or password.
         tables:
           type: array
           items:
@@ -3986,8 +4002,10 @@ components:
           type: string
           description: >-
             Names a secret in the vault of the organization: vault://<name> or vault://<name>#<field>. A webhook sends
-            it as the bearer token and signs with it.
+            it as authType says and signs with it.
           pattern: ^(vault://[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}(#\S+)?)?$
+        authType:
+          $ref: "#/components/schemas/SIEMAuthType"
         tlsCaPem:
           type: string
         hmacAlg:

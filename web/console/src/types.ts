@@ -4066,11 +4066,13 @@ export interface AuditSIEMSink {
   endpoint: string;
   tables: string[];
   authSecretRef?: string;
+  /** How a webhook presents its secret; the secret of BASIC is user:password. */
+  authType: "BEARER" | "BASIC";
   tlsCaPem?: string;
   hmacAlg: "SHA256" | "SM3";
   enabled: boolean;
   /** Why an upgrade disabled the sink; empty once it is saved again. */
-  disabledReason?: "ENV_SECRET_REF" | "PLAINTEXT_SECRET_REMOVED" | "ENDPOINT_NOT_HTTPS";
+  disabledReason?: "ENV_SECRET_REF" | "PLAINTEXT_SECRET_REMOVED" | "ENDPOINT_NOT_HTTPS" | "ENDPOINT_CREDENTIALS_REMOVED";
   lastError?: string;
   lastDeliveredAt?: string;
   cursors?: AuditSIEMCursor[];
@@ -4084,6 +4086,7 @@ export interface UpsertAuditSIEMSinkRequest {
   endpoint: string;
   tables?: string[];
   authSecretRef?: string;
+  authType?: "BEARER" | "BASIC";
   tlsCaPem?: string;
   hmacAlg?: "SHA256" | "SM3";
   enabled?: boolean;

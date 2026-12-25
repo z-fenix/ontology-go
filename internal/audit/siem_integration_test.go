@@ -311,7 +311,13 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
   ('syslog', 'syslog', 'SYSLOG_TLS', 'siem.example.com:6514', ''),
   ('env', 'env', 'WEBHOOK', 'https://siem.example.com', 'env://SIEM_TOKEN'),
   ('plaintext', 'plaintext', 'WEBHOOK', 'http://siem.example.com', 's3cr3t'),
-  ('http', 'http', 'WEBHOOK', 'http://siem.example.com', 'vault://soc/hec')`); err != nil {
+  ('http', 'http', 'WEBHOOK', 'http://siem.example.com', 'vault://soc/hec'),
+  ('at-in-path', 'at-in-path', 'WEBHOOK', 'https://siem.example.com/in/soc@example.com', ''),
+  ('basic', 'basic', 'WEBHOOK', 'https://hec:p@ss@siem.example.com:8088/in?to=soc@example.com', ''),
+  ('basic-http', 'basic-http', 'WEBHOOK', 'http://hec:pass@siem.example.com', ''),
+  ('basic-unused', 'basic-unused', 'WEBHOOK', 'https://hec:pass@siem.example.com', 'vault://soc/hec'),
+  ('basic-plaintext', 'basic-plaintext', 'WEBHOOK', 'https://hec:pass@siem.example.com', 's3cr3t'),
+  ('basic-syslog', 'basic-syslog', 'SYSLOG_TLS', 'tls://hec:pass@siem.example.com:6514', '')`); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -328,16 +334,24 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
 	}
 
 	type state struct {
-		enabled     bool
-		reason, ref string
+		enabled               bool
+		reason, ref, endpoint string
 	}
+	const endpoint = "https://siem.example.com"
 	want := map[string]state{
-		"vault":     {true, "", "vault://soc/hec"},
-		"unsigned":  {true, "", ""},
-		"syslog":    {true, "", ""},
-		"env":       {false, audit.SIEMDisabledEnvSecret, "env://SIEM_TOKEN"},
-		"plaintext": {false, audit.SIEMDisabledPlaintextSecret, ""},
-		"http":      {false, audit.SIEMDisabledPlainHTTP, "vault://soc/hec"},
+		"vault":      {true, "", "vault://soc/hec", endpoint},
+		"unsigned":   {true, "", "", endpoint},
+		"syslog":     {true, "", "", "siem.example.com:6514"},
+		"env":        {false, audit.SIEMDisabledEnvSecret, "env://SIEM_TOKEN", endpoint},
+		"plaintext":  {false, audit.SIEMDisabledPlaintextSecret, "", "http://siem.example.com"},
+		"http":       {false, audit.SIEMDisabledPlainHTTP, "vault://soc/hec", "http://siem.example.com"},
+		"at-in-path": {true, "", "", endpoint + "/in/soc@example.com"},
+		"basic":      {false, audit.SIEMDisabledEndpointCreds, "", endpoint + ":8088/in?to=soc@example.com"},
+		"basic-http": {false, audit.SIEMDisabledEndpointCreds, "", "http://siem.example.com"},
+		// Their credentials were never sent: a secret took precedence, and syslog has no use for them.
+		"basic-unused":    {true, "", "vault://soc/hec", endpoint},
+		"basic-plaintext": {false, audit.SIEMDisabledPlaintextSecret, "", endpoint},
+		"basic-syslog":    {true, "", "", "tls://siem.example.com:6514"},
 	}
 	mgr := &audit.SIEMManager{Pool: pool}
 	sinks, err := mgr.ListSinks(ctx)
@@ -345,19 +359,27 @@ INSERT INTO iam.audit_siem_sink (id, name, kind, endpoint, auth_secret_ref) VALU
 		t.Fatalf("%d sinks, %v; want %d", len(sinks), err, len(want))
 	}
 	for _, s := range sinks {
-		if got := (state{s.Enabled, s.DisabledReason, s.AuthSecretRef}); got != want[s.ID] {
+		if got := (state{s.Enabled, s.DisabledReason, s.AuthSecretRef, s.Endpoint}); got != want[s.ID] {
 			t.Errorf("%s: %+v, want %+v", s.ID, got, want[s.ID])
+		}
+		if s.AuthType != audit.SIEMAuthBearer {
+			t.Errorf("%s: auth type %q, want the previous behaviour", s.ID, s.AuthType)
 		}
 	}
 
 	// A corrected sink works again; the database itself refuses what the service of the previous release still accepts.
-	fixed, err := mgr.UpdateSink(ctx, "plaintext", audit.UpsertSIEMSinkRequest{
-		Name: "plaintext", Kind: audit.SIEMKindWebhook, Endpoint: "https://siem.example.com", AuthSecretRef: "vault://soc/hec", Enabled: new(true),
-	})
-	if err != nil || !fixed.Enabled || fixed.DisabledReason != "" {
-		t.Errorf("corrected sink: %+v, %v", fixed, err)
+	for id, authType := range map[string]string{"plaintext": audit.SIEMAuthBearer, "basic": audit.SIEMAuthBasic} {
+		if _, err := mgr.UpdateSink(ctx, id, audit.UpsertSIEMSinkRequest{
+			Name: id, Kind: audit.SIEMKindWebhook, Endpoint: endpoint, AuthSecretRef: "vault://soc/hec", AuthType: authType, Enabled: new(true),
+		}); err != nil {
+			t.Errorf("correct %s: %v", id, err)
+			continue
+		}
+		if fixed, err := mgr.GetSink(ctx, id); err != nil || !fixed.Enabled || fixed.DisabledReason != "" || fixed.AuthType != authType {
+			t.Errorf("corrected sink: %+v, %v", fixed, err)
+		}
 	}
-	for _, set := range []string{`auth_secret_ref = 's3cr3t'`, `auth_secret_ref = 'env://SIEM_TOKEN'`, `endpoint = 'http://siem.example.com'`} {
+	for _, set := range []string{`auth_secret_ref = 's3cr3t'`, `auth_secret_ref = 'env://SIEM_TOKEN'`, `endpoint = 'http://siem.example.com'`, `endpoint = 'https://hec:pass@siem.example.com'`} {
 		if _, err := pool.Exec(ctx, `UPDATE iam.audit_siem_sink SET `+set+` WHERE id = 'vault'`); err == nil {
 			t.Errorf("the database accepts %s", set)
 		}

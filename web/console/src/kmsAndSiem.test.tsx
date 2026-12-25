@@ -44,6 +44,7 @@ const SAMPLE_SINKS: AuditSIEMSink[] = [
     kind: "WEBHOOK",
     endpoint: "https://siem.corp.internal/ingest",
     tables: ["iam.audit_log", "audit.read_log"],
+    authType: "BEARER",
     hmacAlg: "SM3",
     enabled: true,
     cursors: [
@@ -177,12 +178,13 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
         { ...SAMPLE_SINKS[0], id: "env", enabled: false, disabledReason: "ENV_SECRET_REF", authSecretRef: "env://SIEM_TOKEN" },
         { ...SAMPLE_SINKS[0], id: "plain", enabled: false, disabledReason: "PLAINTEXT_SECRET_REMOVED" },
         { ...SAMPLE_SINKS[0], id: "http", enabled: false, disabledReason: "ENDPOINT_NOT_HTTPS" },
+        { ...SAMPLE_SINKS[0], id: "creds", enabled: false, disabledReason: "ENDPOINT_CREDENTIALS_REMOVED" },
       ],
       supportedTables: ["iam.audit_log"],
     });
-    for (const [locale, env, plain, http] of [
-      ["zh-CN", "不再支持 env://", "明文密钥已清除", "只支持 https://"],
-      ["en-US", "env:// is no longer supported", "plain-text secret was removed", "only https:// is supported"],
+    for (const [locale, env, plain, http, creds] of [
+      ["zh-CN", "不再支持 env://", "明文密钥已清除", "只支持 https://", "地址里的用户名和密码已清除"],
+      ["en-US", "env:// is no longer supported", "plain-text secret was removed", "only https:// is supported", "user name and password in the endpoint were removed"],
     ] as const) {
       setAppLocale(locale);
       const { unmount } = renderPanel();
@@ -191,14 +193,15 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
       });
       expect(screen.getByTestId("siem-disabled-reason-plain").textContent).toContain(plain);
       expect(screen.getByTestId("siem-disabled-reason-http").textContent).toContain(http);
+      expect(screen.getByTestId("siem-disabled-reason-creds").textContent).toContain(creds);
       unmount();
     }
   });
 
   it("describes the secret reference as the server accepts it and explains a refusal", async () => {
-    for (const [locale, secretRefused, endpointRefused] of [
-      ["zh-CN", "请填写 vault:// 开头的密钥引用，不要填写明文", "Webhook 目标地址只支持 https://"],
-      ["en-US", "Enter a secret reference that starts with vault://, not the secret itself.", "A webhook endpoint must be an https:// URL."],
+    for (const [locale, secretRefused, endpointRefused, credentialsRefused] of [
+      ["zh-CN", "请填写 vault:// 开头的密钥引用，不要填写明文", "Webhook 目标地址只支持 https://", "目标地址不能包含用户名或密码，请存入本组织密钥库并引用"],
+      ["en-US", "Enter a secret reference that starts with vault://, not the secret itself.", "A webhook endpoint must be an https:// URL.", "The endpoint must not contain a user name or password. Store them in your organization's vault and reference them."],
     ] as const) {
       setAppLocale(locale);
       const { unmount } = renderPanel();
@@ -212,6 +215,7 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
       for (const [errorCode, text] of [
         ["SIEM_SECRET_REF_UNSUPPORTED", secretRefused],
         ["SIEM_ENDPOINT_NOT_HTTPS", endpointRefused],
+        ["SIEM_ENDPOINT_HAS_CREDENTIALS", credentialsRefused],
       ]) {
         createAuditSIEMSinkMock.mockRejectedValueOnce(Object.assign(new Error("refused"), { errorCode }));
         fireEvent.click(screen.getByTestId("siem-save-sink-btn"));
@@ -219,5 +223,41 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
       }
       unmount();
     }
+  });
+
+  it("offers basic authentication for a webhook and needs a secret for it", async () => {
+    setAppLocale("zh-CN");
+    createAuditSIEMSinkMock.mockResolvedValue(SAMPLE_SINKS[0]);
+    renderPanel();
+    fireEvent.click(await screen.findByTestId("siem-new-sink-btn"));
+    fireEvent.change(screen.getByTestId("siem-input-name"), { target: { value: "soc" } });
+    fireEvent.change(screen.getByTestId("siem-input-endpoint"), { target: { value: "https://siem.corp/in" } });
+    expect((screen.getByTestId("siem-select-auth-type") as HTMLSelectElement).value).toBe("BEARER");
+    fireEvent.change(screen.getByTestId("siem-select-auth-type"), { target: { value: "BASIC" } });
+    expect(screen.getByTestId("siem-secret-ref-hint").textContent).toContain("用户名:密码");
+    expect((screen.getByTestId("siem-save-sink-btn") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("siem-input-secret-ref"), { target: { value: "vault://soc/hec" } });
+    fireEvent.click(screen.getByTestId("siem-save-sink-btn"));
+    await waitFor(() => {
+      expect(createAuditSIEMSinkMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ authType: "BASIC", authSecretRef: "vault://soc/hec" }),
+      );
+    });
+
+    // Syslog has no HTTP authentication, so a choice made before does not stay behind.
+    fireEvent.click(await screen.findByTestId("siem-new-sink-btn"));
+    fireEvent.change(screen.getByTestId("siem-input-name"), { target: { value: "syslog" } });
+    fireEvent.change(screen.getByTestId("siem-select-auth-type"), { target: { value: "BASIC" } });
+    fireEvent.change(screen.getByTestId("siem-select-kind"), { target: { value: "SYSLOG_TLS" } });
+    fireEvent.change(screen.getByTestId("siem-input-endpoint"), { target: { value: "siem.corp:6514" } });
+    expect(screen.queryByTestId("siem-select-auth-type")).toBeNull();
+    fireEvent.click(screen.getByTestId("siem-save-sink-btn"));
+    await waitFor(() => {
+      expect(createAuditSIEMSinkMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ kind: "SYSLOG_TLS", authType: "BEARER" }),
+      );
+    });
   });
 });

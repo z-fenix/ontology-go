@@ -64,10 +64,20 @@ const (
 	SIEMDisabledEnvSecret       = "ENV_SECRET_REF"
 	SIEMDisabledPlaintextSecret = "PLAINTEXT_SECRET_REMOVED"
 	SIEMDisabledPlainHTTP       = "ENDPOINT_NOT_HTTPS"
+	SIEMDisabledEndpointCreds   = "ENDPOINT_CREDENTIALS_REMOVED"
+)
+
+// How a webhook sink presents its secret. The secret of SIEMAuthBasic is user:password.
+const (
+	SIEMAuthBearer = "BEARER"
+	SIEMAuthBasic  = "BASIC"
 )
 
 // siemSecretRef matches vault://<name> or vault://<name>#<field> with the names that secrets.ValidateSecretName accepts.
 var siemSecretRef = regexp.MustCompile(`^vault://[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}(#\S+)?$`)
+
+// siemEndpointCredentials matches the user name and password that a URL or host:port has before its host.
+var siemEndpointCredentials = regexp.MustCompile(`^(([a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#]*@`)
 
 // SIEMIntervalFromEnv reads ONTO_SIEM_POLL_INTERVAL (default 5s).
 func SIEMIntervalFromEnv() time.Duration {
@@ -99,6 +109,7 @@ type SIEMSink struct {
 	Endpoint        string       `json:"endpoint"`
 	Tables          []string     `json:"tables"`
 	AuthSecretRef   string       `json:"authSecretRef,omitempty"`
+	AuthType        string       `json:"authType"` // BEARER | BASIC
 	TLSCAPem        string       `json:"tlsCaPem,omitempty"`
 	HMACAlg         string       `json:"hmacAlg"` // SHA256 | SM3
 	Enabled         bool         `json:"enabled"`
@@ -117,6 +128,7 @@ type UpsertSIEMSinkRequest struct {
 	Endpoint      string   `json:"endpoint"`
 	Tables        []string `json:"tables,omitempty"`
 	AuthSecretRef string   `json:"authSecretRef,omitempty"`
+	AuthType      string   `json:"authType,omitempty"` // BEARER | BASIC
 	TLSCAPem      string   `json:"tlsCaPem,omitempty"`
 	HMACAlg       string   `json:"hmacAlg,omitempty"` // SHA256 | SM3
 	Enabled       *bool    `json:"enabled,omitempty"`
@@ -197,6 +209,10 @@ func validateSIEMSinkRequest(req UpsertSIEMSinkRequest) (UpsertSIEMSinkRequest, 
 	if req.Endpoint == "" {
 		return req, apperr.BadRequest("INVALID_SIEM_SINK", "endpoint is required")
 	}
+	if siemEndpointCredentials.MatchString(req.Endpoint) {
+		// Lists and the audit log show the endpoint, and the message does not repeat it.
+		return req, apperr.BadRequest("SIEM_ENDPOINT_HAS_CREDENTIALS", "the endpoint must not contain a user name or password: store user:password in the vault of the organization, name it in authSecretRef, and set authType to BASIC")
+	}
 	if req.Kind == SIEMKindWebhook {
 		u, err := url.Parse(req.Endpoint)
 		if err != nil || u.Host == "" {
@@ -255,6 +271,18 @@ func validateSIEMSinkRequest(req UpsertSIEMSinkRequest) (UpsertSIEMSinkRequest, 
 		// The value may be a secret itself, so the message does not repeat it.
 		return req, apperr.BadRequest("SIEM_SECRET_REF_UNSUPPORTED", "authSecretRef must name a secret in the vault of the organization: vault://<name>")
 	}
+	req.AuthType = strings.ToUpper(strings.TrimSpace(req.AuthType))
+	switch req.AuthType {
+	case "":
+		req.AuthType = SIEMAuthBearer
+	case SIEMAuthBearer:
+	case SIEMAuthBasic:
+		if req.Kind != SIEMKindWebhook || req.AuthSecretRef == "" {
+			return req, apperr.BadRequest("INVALID_SIEM_SINK", "authType BASIC needs kind WEBHOOK and an authSecretRef whose secret is user:password")
+		}
+	default:
+		return req, apperr.BadRequest("INVALID_SIEM_SINK", "authType must be BEARER or BASIC")
+	}
 	return req, nil
 }
 
@@ -297,7 +325,7 @@ func (m *SIEMManager) ListSinks(ctx context.Context) ([]SIEMSink, error) {
 	out := []SIEMSink{}
 	err := tenant.WithReadTx(ctx, m.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
+SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, auth_type, tls_ca_pem, hmac_alg,
        enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at
 FROM iam.audit_siem_sink
 WHERE org_id = $1
@@ -310,7 +338,7 @@ ORDER BY created_at DESC`, orgID)
 		for rows.Next() {
 			var s SIEMSink
 			if err := rows.Scan(&s.ID, &s.OrgID, &s.Name, &s.Kind, &s.Endpoint, &s.Tables,
-				&s.AuthSecretRef, &s.TLSCAPem, &s.HMACAlg, &s.Enabled, &s.DisabledReason, &s.LastError,
+				&s.AuthSecretRef, &s.AuthType, &s.TLSCAPem, &s.HMACAlg, &s.Enabled, &s.DisabledReason, &s.LastError,
 				&s.LastDeliveredAt, &s.CreatedAt, &s.UpdatedAt); err != nil {
 				return err
 			}
@@ -355,12 +383,12 @@ func (m *SIEMManager) GetSink(ctx context.Context, sinkID string) (*SIEMSink, er
 	var out SIEMSink
 	err := tenant.WithReadTx(ctx, m.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
+SELECT id, org_id, name, kind, endpoint, tables, auth_secret_ref, auth_type, tls_ca_pem, hmac_alg,
        enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at
 FROM iam.audit_siem_sink
 WHERE org_id = $1 AND id = $2`, orgID, sinkID).Scan(
 			&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
+			&out.AuthSecretRef, &out.AuthType, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "SIEM_SINK_NOT_FOUND", "audit SIEM sink %q not found", sinkID)
@@ -408,13 +436,13 @@ func (m *SIEMManager) CreateSink(ctx context.Context, req UpsertSIEMSinkRequest)
 	err = tenant.WithTx(ctx, m.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.audit_siem_sink
-  (id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
+  (id, org_id, name, kind, endpoint, tables, auth_secret_ref, auth_type, tls_ca_pem, hmac_alg, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, auth_type, tls_ca_pem, hmac_alg,
           enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at`,
-			id, orgID, norm.Name, norm.Kind, norm.Endpoint, norm.Tables, norm.AuthSecretRef, norm.TLSCAPem, norm.HMACAlg, enabled,
+			id, orgID, norm.Name, norm.Kind, norm.Endpoint, norm.Tables, norm.AuthSecretRef, norm.AuthType, norm.TLSCAPem, norm.HMACAlg, enabled,
 		).Scan(&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
+			&out.AuthSecretRef, &out.AuthType, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if err != nil {
@@ -449,14 +477,14 @@ func (m *SIEMManager) UpdateSink(ctx context.Context, sinkID string, req UpsertS
 		return tx.QueryRow(ctx, `
 UPDATE iam.audit_siem_sink
 SET name = $3, kind = $4, endpoint = $5, tables = $6, auth_secret_ref = $7,
-    tls_ca_pem = $8, hmac_alg = $9, enabled = $10, disabled_reason = '', updated_at = now()
+    auth_type = $8, tls_ca_pem = $9, hmac_alg = $10, enabled = $11, disabled_reason = '', updated_at = now()
 WHERE org_id = $1 AND id = $2
-RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, tls_ca_pem, hmac_alg,
+RETURNING id, org_id, name, kind, endpoint, tables, auth_secret_ref, auth_type, tls_ca_pem, hmac_alg,
           enabled, disabled_reason, last_error, last_delivered_at, created_at, updated_at`,
 			orgID, sinkID, norm.Name, norm.Kind, norm.Endpoint, norm.Tables,
-			norm.AuthSecretRef, norm.TLSCAPem, norm.HMACAlg, enabled,
+			norm.AuthSecretRef, norm.AuthType, norm.TLSCAPem, norm.HMACAlg, enabled,
 		).Scan(&out.ID, &out.OrgID, &out.Name, &out.Kind, &out.Endpoint, &out.Tables,
-			&out.AuthSecretRef, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
+			&out.AuthSecretRef, &out.AuthType, &out.TLSCAPem, &out.HMACAlg, &out.Enabled, &out.DisabledReason, &out.LastError,
 			&out.LastDeliveredAt, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if err != nil {
@@ -945,7 +973,15 @@ func (m *SIEMManager) deliverWebhook(ctx context.Context, sink *SIEMSink, table,
 		} else {
 			req.Header.Set("X-Ontology-Signature-256", "sha256="+sig)
 		}
-		req.Header.Set("Authorization", "Bearer "+secretVal)
+		if sink.AuthType == SIEMAuthBasic {
+			user, password, ok := strings.Cut(secretVal, ":")
+			if !ok {
+				return 0, errors.New("the secret of a SIEM sink with basic authentication must be user:password")
+			}
+			req.SetBasicAuth(user, password)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+secretVal)
+		}
 	}
 
 	client, err := m.webhookHTTPClient(sink)

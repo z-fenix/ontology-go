@@ -13,6 +13,11 @@
   - Webhook 目标返回 301、302 或 303 时，现在算作外送失败并重试，`lastError` 里有状态码。此前请求会变成不带内容的 GET，跳转后的页面返回 200 就被误算作送达，这批记录会丢失。请直接填写最终地址；307 和 308 跳转仍可使用。要补回以前丢失的记录，请删除该目标后重新新增，会再次补送全部历史。
   - 没有启用本体的组织现在也会外送。这些组织如果已经配置了启用中的目标，升级后会先补送全部历史审计记录。
   - 测试连接不再改动“最近成功时间”和“最近错误”，结果只在测试的返回值和审计日志里。
+- **迁移 `000085`（审计 SIEM 外送地址不再保存用户名和密码，升级后可能需要处理）**：
+  - 地址写成 `https://用户名:密码@主机` 时，保存返回 `400 SIEM_ENDPOINT_HAS_CREDENTIALS`；此前密码以明文入库，并在列表里返回。使用 Basic 认证的接收端，请把 `用户名:密码` 存入本组织密钥库，外送目标的 `authType` 设为 `BASIC`，并在 `authSecretRef` 里引用。不填 `authType` 时为 `BEARER`，与此前一致。
+  - **已保存地址里的用户名和密码会被清除，无法恢复。** 靠它们认证的 Webhook 目标会同时停用，`disabledReason` 为 `ENDPOINT_CREDENTIALS_REMOVED`；按上一条改好后重新启用，外送从上次的位置继续。已填写密钥引用的 Webhook 和 Syslog 目标从未发送过这些内容，只清除，不因此停用。升级前请用此语句查看会受影响的目标，并记下仍需使用的凭据：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE endpoint ~ '^(([a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#]*@';`
+  - **请轮换曾经写在地址里的密码。** 新增外送目标时，完整地址会写入 `iam.audit_log`，并随审计记录送往该组织的外送目标；审计账本不可修改，迁移不会清除这些记录。可用此语句查找：`SELECT org_id, target_id, created_at FROM iam.audit_log WHERE action = 'compliance.siem_sink_created' AND detail->>'endpoint' ~ '^(([a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#]*@';`
+  - 地址的路径和查询参数仍会原样保存和返回，请不要在其中填写令牌。
 - **租户清退：没有删完就不再标记为已清退（无需迁移）**：
   - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
   - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。
