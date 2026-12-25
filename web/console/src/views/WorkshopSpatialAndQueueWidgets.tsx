@@ -15,6 +15,7 @@ import type {
   WorkshopQueueActionSpec,
   WorkshopWidgetSpec,
 } from "../types";
+import { bindRowToAction } from "../utils/objectReferences";
 
 export interface SpatialObjectSetBucket {
   objectType: string;
@@ -477,21 +478,14 @@ export function WorkshopOperationalQueueWidget({
   const runQueueAction = useCallback(
     async (kind: "claim" | "reassign" | "resolve", act: WorkshopQueueActionSpec | undefined, row: ObjectView, assigneeOverride?: string) => {
       if (!act) return;
+      const bound = bindRowToAction(ontology, ontology.actionTypes?.[act.actionType], act.objectParam, row, t);
+      if (bound.rejected) {
+        toast(bound.rejected, { tone: "warning" });
+        return;
+      }
       setBusyKey(`${kind}:${row.pk}`);
       try {
-        const params: Record<string, unknown> = {};
-        const actDef = ontology.actionTypes?.[act.actionType];
-        const objParamDef = actDef?.parameters?.[act.objectParam];
-        if (objParamDef?.type?.interface) {
-          params[act.objectParam] = {
-            objectType: row.type,
-            primaryKey: row.pk,
-            type: row.type,
-            pk: row.pk,
-          };
-        } else {
-          params[act.objectParam] = row.pk;
-        }
+        const params: Record<string, unknown> = { ...bound.params };
         for (const [k, v] of Object.entries(act.paramBindings ?? {})) {
           params[k] = v.replace(/^['"]|['"]$/g, "");
         }
@@ -515,7 +509,7 @@ export function WorkshopOperationalQueueWidget({
         setBusyKey("");
       }
     },
-    [session, locale, ontology.actionTypes, toast, t, onRefresh, onExecuteEvents, widget.events?.onActionSuccess],
+    [session, locale, ontology, toast, t, onRefresh, onExecuteEvents, widget.events?.onActionSuccess],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

@@ -542,6 +542,20 @@ func (c *compiler) validateWorkshopWidget(
 		it = c.out.InterfaceTypes[itName]
 	}
 
+	if v, ok := vars[w.InputVariable]; ok && workshopObjectTypeOnlyWidgets[w.Kind] && v.InterfaceType != "" &&
+		(v.Kind == "objectSet" || v.Kind == "selectedObject") {
+		c.errf("VW015", fieldPos(f, n, field), wp+".inputVariable",
+			"widget %q: %s can only use a variable bound to an objectType, but inputVariable %q is bound to interface @%s",
+			w.ID, w.Kind, w.InputVariable, v.InterfaceType)
+	}
+
+	// Actions on a row must match what the rows are, which is not always the objectType the widget names.
+	rowSources := c.workshopRowSources(w, vars)
+	rowOT, rowIT := ot, it
+	if len(rowSources) == 1 && rowSources[0].it != nil {
+		rowOT, rowIT = nil, rowSources[0].it
+	}
+
 	var targetProps map[string]*Property
 	targetOwner := ""
 	propErrCode := "VW003"
@@ -762,15 +776,17 @@ func (c *compiler) validateWorkshopWidget(
 					}
 				}
 			}
+			c.checkWorkshopActionObjects(f, n, field, wp, fmt.Sprintf("widget %q", w.ID), at, w.ParamBindings, rowSources, vars)
 		}
 	}
 
 	// VW007: declarative event action pipeline validation (no arbitrary JS eval).
 	if w.Events != nil {
-		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, w.Events.OnRowClick, vars, pageIDs)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, w.Events.OnChartClick, vars, pageIDs)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, w.Events.OnCardClick, vars, pageIDs)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, w.Events.OnActionSuccess, vars, pageIDs)
+		owner := fmt.Sprintf("widget %q", w.ID)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rowSources, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rowSources, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rowSources, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rowSources, vars, pageIDs)
 	}
 	if w.Kind == "button_group" && len(w.Buttons) == 0 {
 		c.errf("VW007", fieldPos(f, n, field), wp+".buttons",
@@ -784,7 +800,7 @@ func (c *compiler) validateWorkshopWidget(
 		if len(btn.Events) == 0 {
 			c.errf("VW007", fieldPos(f, n, field), bp+".events", "button %q in widget %q must declare at least one event action", btn.ID, w.ID)
 		}
-		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, btn.Events, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, fmt.Sprintf("button %q in widget %q", btn.ID, w.ID), btn.Events, nil, vars, pageIDs)
 	}
 
 	// VW011: multi-select bulk actions and action-governed inline cell editing.
@@ -813,12 +829,12 @@ func (c *compiler) validateWorkshopWidget(
 			if objParam == nil || objParam.Type.Kind != KindObjectRef {
 				c.errf("VW011", fieldPos(f, n, field), bp+".objectParam",
 					"bulkAction %q objectParam %q must be an objectRef parameter on actionType %s", ba.ID, ba.ObjectParam, at.APIName)
-			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+			} else if rowOT != nil && !actionParamMatchesObjectType(objParam.Type, rowOT) {
 				c.errf("VW011", fieldPos(f, n, field), bp+".objectParam",
-					"bulkAction %q objectParam %q targets incompatible type for widget objectType %s", ba.ID, ba.ObjectParam, ot.APIName)
-			} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+					"bulkAction %q objectParam %q targets incompatible type for widget objectType %s", ba.ID, ba.ObjectParam, rowOT.APIName)
+			} else if rowIT != nil && !actionParamMatchesInterfaceType(objParam.Type, rowIT) {
 				c.errf("VW015", fieldPos(f, n, field), bp+".objectParam",
-					"bulkAction %q objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ba.ID, ba.ObjectParam, it.APIName)
+					"bulkAction %q in widget %q: objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ba.ID, w.ID, ba.ObjectParam, rowIT.APIName)
 			}
 			for paramName := range ba.ParamBindings {
 				if at.Parameters[paramName] == nil {
@@ -873,12 +889,12 @@ func (c *compiler) validateWorkshopWidget(
 			if objParam == nil || objParam.Type.Kind != KindObjectRef {
 				c.errf("VW011", fieldPos(f, n, field), ip+".objectParam",
 					"inlineEdit for %q objectParam %q must be an objectRef parameter on actionType %s", ie.Property, ie.ObjectParam, at.APIName)
-			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+			} else if rowOT != nil && !actionParamMatchesObjectType(objParam.Type, rowOT) {
 				c.errf("VW011", fieldPos(f, n, field), ip+".objectParam",
-					"inlineEdit for %q objectParam %q targets incompatible type for widget objectType %s", ie.Property, ie.ObjectParam, ot.APIName)
-			} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+					"inlineEdit for %q objectParam %q targets incompatible type for widget objectType %s", ie.Property, ie.ObjectParam, rowOT.APIName)
+			} else if rowIT != nil && !actionParamMatchesInterfaceType(objParam.Type, rowIT) {
 				c.errf("VW015", fieldPos(f, n, field), ip+".objectParam",
-					"inlineEdit for %q objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ie.Property, ie.ObjectParam, it.APIName)
+					"inlineEdit for %q in widget %q: objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ie.Property, w.ID, ie.ObjectParam, rowIT.APIName)
 			}
 			valParam := at.Parameters[ie.ValueParam]
 			if valParam == nil {
@@ -932,7 +948,7 @@ func (c *compiler) validateWorkshopWidget(
 		c.validateWorkshopSpatialMap(f, n, field, wp, w, vars)
 	}
 	if w.Kind == "operational_queue" {
-		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, it, vars)
+		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, it, rowOT, rowIT, vars)
 	}
 }
 
@@ -1060,6 +1076,8 @@ func (c *compiler) validateWorkshopOperationalQueue(
 	w WorkshopWidget,
 	ot *ObjectType,
 	it *InterfaceType,
+	rowOT *ObjectType,
+	rowIT *InterfaceType,
 	vars map[string]WorkshopVariable,
 ) {
 	if ot == nil && it == nil {
@@ -1134,12 +1152,12 @@ func (c *compiler) validateWorkshopOperationalQueue(
 		if objParam == nil || objParam.Type.Kind != KindObjectRef {
 			c.errf("VW014", fieldPos(f, n, field), ap+".objectParam",
 				"operational_queue %s objectParam %q must be an objectRef parameter on %s", slot, act.ObjectParam, at.APIName)
-		} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+		} else if rowOT != nil && !actionParamMatchesObjectType(objParam.Type, rowOT) {
 			c.errf("VW014", fieldPos(f, n, field), ap+".objectParam",
-				"operational_queue %s objectParam %q targets incompatible type for %s", slot, act.ObjectParam, ot.APIName)
-		} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+				"operational_queue %s objectParam %q targets incompatible type for %s", slot, act.ObjectParam, rowOT.APIName)
+		} else if rowIT != nil && !actionParamMatchesInterfaceType(objParam.Type, rowIT) {
 			c.errf("VW015", fieldPos(f, n, field), ap+".objectParam",
-				"operational_queue %s objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic queue", slot, act.ObjectParam, it.APIName)
+				"operational_queue widget %q: %s objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic queue", w.ID, slot, act.ObjectParam, rowIT.APIName)
 		}
 		if requireAssignee && strings.TrimSpace(act.AssigneeParam) == "" {
 			c.errf("VW014", fieldPos(f, n, field), ap+".assigneeParam",
@@ -1384,7 +1402,9 @@ func (c *compiler) validateWorkshopEvents(
 	field string,
 	ep string,
 	widgetID string,
+	owner string,
 	actions []WorkshopEventAction,
+	rows []workshopObjectSource,
 	vars map[string]WorkshopVariable,
 	pageIDs map[string]bool,
 ) {
@@ -1435,6 +1455,8 @@ func (c *compiler) validateWorkshopEvents(
 			if ev.ActionType != "" && c.out.ActionTypes[ev.ActionType] == nil {
 				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
 					"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
+			} else if ev.ActionType != "" && ev.ObjectView == "" {
+				c.checkWorkshopActionObjects(f, n, field, p, owner, c.out.ActionTypes[ev.ActionType], ev.ParamBindings, rows, vars)
 			}
 		case "openActionDrawer":
 			at := c.out.ActionTypes[ev.ActionType]
@@ -1454,6 +1476,7 @@ func (c *compiler) validateWorkshopEvents(
 						}
 					}
 				}
+				c.checkWorkshopActionObjects(f, n, field, p, owner, at, ev.ParamBindings, rows, vars)
 			}
 		case "runAction":
 			at := c.out.ActionTypes[ev.ActionType]
@@ -1467,6 +1490,7 @@ func (c *compiler) validateWorkshopEvents(
 							"widget %q runAction binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
 					}
 				}
+				c.checkWorkshopActionObjects(f, n, field, p, owner, at, ev.ParamBindings, rows, vars)
 			}
 		}
 	}
@@ -1475,7 +1499,7 @@ func (c *compiler) validateWorkshopEvents(
 // checkWorkshopCrossAppNavigation runs after all WorkshopApps are registered so navigateApp
 // targets, pageIds, and variableBindings work regardless of YAML file load order.
 func (c *compiler) checkWorkshopCrossAppNavigation() {
-	checkActions := func(f string, n *yaml.Node, field, ep, widgetID string, actions []WorkshopEventAction) {
+	checkActions := func(f string, n *yaml.Node, field, ep, widgetID, owner string, actions []WorkshopEventAction, rows []workshopObjectSource, vars map[string]WorkshopVariable) {
 		for i, ev := range actions {
 			if ev.Kind != "navigateApp" || strings.TrimSpace(ev.TargetApp) == "" {
 				continue
@@ -1513,32 +1537,40 @@ func (c *compiler) checkWorkshopCrossAppNavigation() {
 					c.errf("VW007", fieldPos(f, n, field), p+".variableBindings."+tvName,
 						"widget %q navigateApp variable %q on targetApp %q has kind %q; only scalar and selectedObject variables may be bound across apps",
 						widgetID, tvName, ev.TargetApp, tv.Kind)
+				} else if tv.Kind == "selectedObject" {
+					c.checkWorkshopNavigationObject(f, n, field, p+".variableBindings."+tvName, owner, ev.TargetApp, tv, ev.VariableBindings[tvName], rows, vars)
 				}
 			}
 		}
 	}
 
-	checkWidget := func(f string, n *yaml.Node, field, wp string, w WorkshopWidget) {
+	checkWidget := func(f string, n *yaml.Node, field, wp string, w WorkshopWidget, vars map[string]WorkshopVariable) {
 		if w.Events != nil {
-			checkActions(f, n, field, wp+".events.onRowClick", w.ID, w.Events.OnRowClick)
-			checkActions(f, n, field, wp+".events.onChartClick", w.ID, w.Events.OnChartClick)
-			checkActions(f, n, field, wp+".events.onCardClick", w.ID, w.Events.OnCardClick)
-			checkActions(f, n, field, wp+".events.onActionSuccess", w.ID, w.Events.OnActionSuccess)
+			owner := fmt.Sprintf("widget %q", w.ID)
+			rows := c.workshopRowSources(w, vars)
+			checkActions(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rows, vars)
+			checkActions(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rows, vars)
+			checkActions(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rows, vars)
+			checkActions(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rows, vars)
 		}
 		for bi, btn := range w.Buttons {
-			checkActions(f, n, field, fmt.Sprintf("%s.buttons[%d].events", wp, bi), w.ID, btn.Events)
+			checkActions(f, n, field, fmt.Sprintf("%s.buttons[%d].events", wp, bi), w.ID, fmt.Sprintf("button %q in widget %q", btn.ID, w.ID), btn.Events, nil, vars)
 		}
 	}
 
 	for _, l := range c.workshopApps {
 		app := l.v
 		p := "workshopApps." + app.APIName
+		vars := make(map[string]WorkshopVariable, len(app.Variables))
+		for _, v := range app.Variables {
+			vars[v.Name] = v
+		}
 		for i, w := range app.Widgets {
-			checkWidget(l.file, l.node, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), w)
+			checkWidget(l.file, l.node, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), w, vars)
 		}
 		for pi, pg := range app.Pages {
 			for wi, w := range pg.Widgets {
-				checkWidget(l.file, l.node, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), w)
+				checkWidget(l.file, l.node, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), w, vars)
 			}
 		}
 	}

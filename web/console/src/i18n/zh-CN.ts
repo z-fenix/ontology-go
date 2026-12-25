@@ -2877,9 +2877,12 @@ export const zhCN = {
     treeExpandAria: "展开子节点",
     treeCollapseAria: "收起子节点",
     crossAppBackBtn: "返回当前可用工作台",
+    crossAppObjectRejected: "没有带入对象：「{{target}}」只接受{{accepted}}，带来的是{{type}} {{pk}}",
+    crossAppObjectWithoutType: "没有带入对象：链接里没有写明「{{pk}}」是哪种对象类型，「{{target}}」可能是多种类型",
     crossAppDeniedToast: "无权访问目标工作台应用「{{app}}」（403 APP_ACCESS_DENIED）",
   },
   actionForm: {
+    objectTypeRejected: "没有执行：「{{target}}」只接受{{accepted}}，选中的是{{type}} {{pk}}",
     approvalPolicyNotice: "已启用多级审批策略（{{stages}} 阶段）",
     approvalPolicyNoticeWhen: "已启用多级审批策略（{{stages}} 阶段，触发条件：{{when}}）",
     approvalStagesBadge: "{{stages}} 级审批护栏",
