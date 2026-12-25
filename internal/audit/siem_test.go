@@ -368,6 +368,45 @@ func TestSIEMWebhookPresentsTheSecretAsTheSinkAsks(t *testing.T) {
 	}
 }
 
+func TestSIEMWebhookIsNotSentWithAnEmptySecret(t *testing.T) {
+	var got http.Header
+	srv, caPEM := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) { got = r.Header })
+	mgr := &audit.SIEMManager{
+		Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL)),
+		Secrets: organizationVault{"acme": {
+			"vault://empty": "", "vault://blank": " \t\r\n", "vault://no-password": "hec:",
+		}},
+	}
+	deliver := func(authType, ref string) error {
+		got = nil
+		_, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+			ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL, TLSCAPem: caPEM, AuthSecretRef: ref, AuthType: authType,
+		}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
+		return err
+	}
+	for _, authType := range []string{audit.SIEMAuthBearer, audit.SIEMAuthBasic} {
+		for _, ref := range []string{"vault://empty", "vault://blank"} {
+			err := deliver(authType, ref)
+			if err == nil || apperr.As(err).Code != audit.SIEMFailureSecretMalformed || !strings.Contains(err.Error(), "empty") {
+				t.Errorf("%s with %s: %v, want %s that says the secret is empty", authType, ref, err, audit.SIEMFailureSecretMalformed)
+			}
+			if got != nil {
+				t.Errorf("%s with %s: a request was sent with %v", authType, ref, got)
+			}
+		}
+	}
+
+	// A user name without a password is not empty.
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("hec:"))
+	if err := deliver(audit.SIEMAuthBasic, "vault://no-password"); err != nil || got.Get("Authorization") != want || got.Get("X-Ontology-Signature-256") == "" {
+		t.Errorf("user name without a password: %v, headers %v; want a signed request with %q", err, got, want)
+	}
+	// A sink without a reference never had a secret, and goes on without one.
+	if err := deliver(audit.SIEMAuthBearer, ""); err != nil || got == nil || got.Get("Authorization") != "" || got.Get("X-Ontology-Signature-256") != "" {
+		t.Errorf("no reference: %v, headers %v; want a request without authentication and signature", err, got)
+	}
+}
+
 func TestSIEMWebhookWithCustomCAStaysWithinTheEgressPolicy(t *testing.T) {
 	reached := 0
 	target, _ := tlsServer(t, func(http.ResponseWriter, *http.Request) { reached++ })

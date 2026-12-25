@@ -226,12 +226,12 @@ describe("Envelope KMS Baseline Card & Real-Time Audit SIEM Panel (zh-CN / en-US
     for (const [locale, texts, tested] of [
       [
         "zh-CN",
-        { egress: "被出站白名单拦截", connection: "无法连接目标", secret: "读取密钥失败", format: "密钥内容格式不对", auth: "对方拒绝了鉴权（HTTP 403）", receiver: "对方返回了错误（HTTP 503）", platform: "server text" },
+        { egress: "被出站白名单拦截", connection: "无法连接目标", secret: "读取密钥失败", format: "密钥内容为空或格式不对", auth: "对方拒绝了鉴权（HTTP 403）", receiver: "对方返回了错误（HTTP 503）", platform: "server text" },
         /对方拒绝了鉴权（HTTP 401）/,
       ],
       [
         "en-US",
-        { egress: "Blocked by the egress allowlist", connection: "Cannot connect to the receiver", secret: "The secret cannot be read", format: "The secret has the wrong format", auth: "rejected the authentication (HTTP 403)", receiver: "answered with an error (HTTP 503)", platform: "server text" },
+        { egress: "Blocked by the egress allowlist", connection: "Cannot connect to the receiver", secret: "The secret cannot be read", format: "The secret is empty or has the wrong format", auth: "rejected the authentication (HTTP 403)", receiver: "answered with an error (HTTP 503)", platform: "server text" },
         /rejected the authentication \(HTTP 401\)/,
       ],
     ] as const) {

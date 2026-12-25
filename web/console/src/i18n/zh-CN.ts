@@ -3562,7 +3562,7 @@ export const zhCN = {
       EGRESS_DENIED: "被出站白名单拦截。请核对目标地址、它解析到的地址和跳转地址是否已放行。",
       CONNECTION_FAILED: "无法连接目标。请检查地址、端口、网络和 CA 证书。",
       SECRET_UNAVAILABLE: "读取密钥失败。请确认本组织密钥库里有引用的密钥和字段。",
-      SECRET_MALFORMED: "密钥内容格式不对。使用 Basic 鉴权时，内容必须是 用户名:密码。",
+      SECRET_MALFORMED: "密钥内容为空或格式不对。请核对本组织密钥库里的内容；使用 Basic 鉴权时，内容必须是 用户名:密码。",
       AUTH_REJECTED: "对方拒绝了鉴权（HTTP {{status}}）。请核对鉴权方式和密钥内容。",
       RECEIVER_ERROR: "对方返回了错误（HTTP {{status}}）。",
     },

@@ -3977,9 +3977,9 @@ components:
       description: >-
         Why a delivery failed. EGRESS_DENIED: the egress policy blocks the endpoint, the address it resolves to, or the
         target of its redirect. CONNECTION_FAILED: the receiver cannot be reached, or its certificate is not trusted.
-        SECRET_UNAVAILABLE: the secret of authSecretRef cannot be read. SECRET_MALFORMED: it is not user:password, as
-        BASIC needs. AUTH_REJECTED: the receiver answered 401 or 403. RECEIVER_ERROR: it answered with another status
-        that is not 2xx. Absent without a failure, and if the platform itself failed.
+        SECRET_UNAVAILABLE: the secret of authSecretRef cannot be read. SECRET_MALFORMED: it is empty, or not
+        user:password, as BASIC needs. AUTH_REJECTED: the receiver answered 401 or 403. RECEIVER_ERROR: it answered
+        with another status that is not 2xx. Absent without a failure, and if the platform itself failed.
       enum:
         - EGRESS_DENIED
         - CONNECTION_FAILED
