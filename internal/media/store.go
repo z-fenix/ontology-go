@@ -20,6 +20,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -164,9 +165,10 @@ type ObjectVisibilityCheck func(ctx context.Context, objectType, objectPK string
 
 // Store manages Media Sets, Documents, and PgVector Chunks in PostgreSQL with strict PG 19 RLS.
 type Store struct {
-	Pool        *pgxpool.Pool
-	Embedder    *EmbedderRouter
-	Transcriber Transcriber
+	Pool             *pgxpool.Pool
+	Embedder         *EmbedderRouter
+	Transcriber      Transcriber
+	OntologyProvider func(ctx context.Context, ontology string) (*spec.CompiledOntology, error)
 }
 
 // NewStore builds a Media Set store.
@@ -250,12 +252,71 @@ ORDER BY ms.created_at DESC`, orgID, ontology, normMarks)
 	return out, err
 }
 
-// DeleteMediaSet deletes a Media Set and cascades to its documents and chunks.
+// GetMediaSet loads one Media Set by id or api_name for the active tenant and ontology.
+func (s *Store) GetMediaSet(ctx context.Context, ontology, mediaSetID string) (*MediaSet, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var ms MediaSet
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, created_by, created_at, updated_at
+FROM media.media_set
+WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)`,
+			orgID, ontology, mediaSetID).Scan(
+			&ms.ID, &ms.OrgID, &ms.Ontology, &ms.APIName, &ms.DisplayName, &ms.Description,
+			&ms.Markings, &ms.EmbeddingDim, &ms.CreatedBy, &ms.CreatedAt, &ms.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.New(http.StatusNotFound, "MEDIA_SET_NOT_FOUND", "media set %q not found", mediaSetID)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ms, nil
+}
+
+// DeleteMediaSet deletes a Media Set and cascades to its documents and chunks unless any document is still
+// referenced by an active object's `mediaReference` property (409 MEDIA_DOCUMENT_REFERENCED).
 func (s *Store) DeleteMediaSet(ctx context.Context, ontology, mediaSetID string) error {
 	orgID := tenant.OrgFrom(ctx)
 	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM media.media_set WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)`,
-			orgID, ontology, mediaSetID)
+		var resolvedID string
+		if err := tx.QueryRow(ctx, `
+SELECT id FROM media.media_set
+WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)`,
+			orgID, ontology, mediaSetID).Scan(&resolvedID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apperr.New(http.StatusNotFound, "MEDIA_SET_NOT_FOUND", "media set %q not found", mediaSetID)
+			}
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+SELECT id FROM media.document
+WHERE org_id = $1 AND ontology = $2 AND media_set_id = $3`, orgID, ontology, resolvedID)
+		if err != nil {
+			return err
+		}
+		var docIDs []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			docIDs = append(docIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(docIDs) > 0 {
+			if err := s.checkDocumentsNotReferenced(ctx, tx, orgID, ontology, docIDs); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM media.media_set WHERE org_id = $1 AND ontology = $2 AND id = $3`,
+			orgID, ontology, resolvedID)
 		if err != nil {
 			return err
 		}
@@ -609,10 +670,23 @@ ORDER BY chunk_index ASC`, orgID, ontology, documentID, normMarks)
 	return out, err
 }
 
-// DeleteDocument removes one document and cascades to its chunks.
+// DeleteDocument removes one document and cascades to its chunks unless an active ontology object still
+// references it via a `mediaReference` property (409 MEDIA_DOCUMENT_REFERENCED).
 func (s *Store) DeleteDocument(ctx context.Context, ontology, docID string) error {
 	orgID := tenant.OrgFrom(ctx)
 	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM media.document WHERE org_id = $1 AND ontology = $2 AND id = $3)`,
+			orgID, ontology, docID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return apperr.New(http.StatusNotFound, "DOCUMENT_NOT_FOUND", "document %q not found", docID)
+		}
+		if err := s.checkDocumentsNotReferenced(ctx, tx, orgID, ontology, []string{docID}); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM media.document WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, docID)
 		if err != nil {
 			return err
@@ -622,6 +696,112 @@ func (s *Store) DeleteDocument(ctx context.Context, ontology, docID string) erro
 		}
 		return nil
 	})
+}
+
+func (s *Store) resolveOntologyForRefCheck(ctx context.Context, tx pgx.Tx, orgID, ontology string) (*spec.CompiledOntology, error) {
+	if s.OntologyProvider != nil {
+		if ont, err := s.OntologyProvider(ctx, ontology); err == nil && ont != nil {
+			return ont, nil
+		}
+	}
+	var raw []byte
+	err := tx.QueryRow(ctx, `
+SELECT v.compiled
+FROM oms.ontology o
+JOIN oms.ontology_version v
+  ON v.org_id = o.org_id AND v.ontology = o.api_name AND v.branch = 'main' AND v.version = o.active_version
+WHERE o.api_name = $2 AND o.org_id IN ($1, 'default')
+ORDER BY CASE WHEN o.org_id = $1 THEN 0 ELSE 1 END
+LIMIT 1`, orgID, ontology).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var ont spec.CompiledOntology
+	if err := json.Unmarshal(raw, &ont); err != nil {
+		return nil, err
+	}
+	return &ont, nil
+}
+
+func (s *Store) checkDocumentsNotReferenced(ctx context.Context, tx pgx.Tx, orgID, ontology string, docIDs []string) error {
+	if len(docIDs) == 0 {
+		return nil
+	}
+	ont, err := s.resolveOntologyForRefCheck(ctx, tx, orgID, ontology)
+	if err != nil || ont == nil {
+		return err
+	}
+	for _, ot := range ont.ObjectTypes {
+		if ot == nil || !ot.HasMaterializedTable() || strings.TrimSpace(ot.TableName) == "" {
+			continue
+		}
+		var refProps []*spec.Property
+		for _, pn := range ot.PropertyOrder {
+			pr := ot.Properties[pn]
+			if pr == nil || pr.IsDerived() {
+				continue
+			}
+			if pr.Type.Base == spec.TMediaReference || (pr.Type.Base == spec.TArray && pr.Type.Elem != nil && pr.Type.Elem.Base == spec.TMediaReference) {
+				refProps = append(refProps, pr)
+			}
+		}
+		if len(refProps) == 0 {
+			continue
+		}
+		var regclass *string
+		if err := tx.QueryRow(ctx, `SELECT to_regclass($1)::text`, ot.TableName).Scan(&regclass); err != nil || regclass == nil {
+			continue
+		}
+		tblParts := strings.SplitN(ot.TableName, ".", 2)
+		var tblIdent string
+		if len(tblParts) == 2 {
+			tblIdent = pgx.Identifier{tblParts[0], tblParts[1]}.Sanitize()
+		} else {
+			tblIdent = pgx.Identifier{"obj", ot.TableName}.Sanitize()
+		}
+		for _, pr := range refProps {
+			colIdent := pgx.Identifier{spec.ToSnake(pr.APIName)}.Sanitize()
+			var hitPK, hitDocID string
+			var q string
+			if pr.Type.Base == spec.TMediaReference {
+				q = fmt.Sprintf(`
+SELECT "_pk", %[2]s->>'documentId'
+FROM %[1]s
+WHERE "_org_id" = $1 AND NOT "_deleted"
+  AND %[2]s IS NOT NULL
+  AND %[2]s->>'documentId' = ANY($2)
+  AND COALESCE((%[2]s->>'_erased')::boolean, false) = false
+LIMIT 1`, tblIdent, colIdent)
+			} else {
+				q = fmt.Sprintf(`
+SELECT "_pk", elem->>'documentId'
+FROM %[1]s, jsonb_array_elements(%[2]s) elem
+WHERE "_org_id" = $1 AND NOT "_deleted"
+  AND %[2]s IS NOT NULL
+  AND elem->>'documentId' = ANY($2)
+  AND COALESCE((elem->>'_erased')::boolean, false) = false
+LIMIT 1`, tblIdent, colIdent)
+			}
+			err := tx.QueryRow(ctx, q, orgID, docIDs).Scan(&hitPK, &hitDocID)
+			if err == nil && hitPK != "" {
+				return apperr.Conflict("MEDIA_DOCUMENT_REFERENCED",
+					"media document %q is still referenced by active object %s/%s.%s; unbind via action or run compliance erasure first",
+					hitDocID, ot.APIName, hitPK, pr.APIName).WithDetails(map[string]any{
+					"documentId": hitDocID,
+					"objectType": ot.APIName,
+					"pk":         hitPK,
+					"property":   pr.APIName,
+				})
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SearchChunks runs permission-filtered pgvector HNSW semantic, keyword, or hybrid RRF search

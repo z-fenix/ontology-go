@@ -472,3 +472,27 @@ type DatasetWriteResult struct {
 	SnapshotID  SnapshotID `json:"snapshotId"`
 	WrittenRows int64      `json:"writtenRows"`
 }
+
+// DatasetQueryRequest executes a read-only parameterized SQL query over a managed Apache Iceberg snapshot
+// inside an isolated, zero-network DuckDB sandbox (`SET enable_external_access = false`).
+type DatasetQueryRequest struct {
+	OrgID          string     `json:"orgId,omitempty"`
+	Ontology       string     `json:"ontology,omitempty"`
+	Namespace      string     `json:"namespace"`
+	Dataset        string     `json:"dataset"`
+	Branch         string     `json:"branch,omitempty"`
+	FallbackToMain bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID     SnapshotID `json:"snapshotId,omitempty"`
+	SQL            string     `json:"sql"`
+	Args           []any      `json:"args,omitempty"`
+}
+
+// DatasetQueryResult returns ordered columns and positional row values produced by DatasetQueryRequest.
+type DatasetQueryResult struct {
+	Dataset    string     `json:"dataset"`
+	Branch     string     `json:"branch"`
+	SnapshotID SnapshotID `json:"snapshotId"`
+	Columns    []string   `json:"columns"`
+	Rows       [][]any    `json:"rows"`
+	DurationMs int64      `json:"durationMs"`
+}

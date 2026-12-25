@@ -89,6 +89,7 @@ func callerCtx(ctx context.Context, c Caller) context.Context {
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 	}
 	actor := c.ActorContext()
+	ctx = withVirtualActor(ctx, actor)
 	ctx = objstore.WithRestrictedViewCompiler(ctx, func(
 		ot *spec.ObjectType,
 		colFn func(string) (string, *spec.Property, error),

@@ -29,6 +29,12 @@ func WithCallerMarkings(ctx context.Context, markings []string) context.Context 
 	return context.WithValue(ctx, markingsCtxKey{}, markingsCtxVal{markings: norm, enforce: true})
 }
 
+// WithoutCallerMarkings disables CBAC marking filtering on ctx for internal existence probes
+// (never expose returned row properties to callers).
+func WithoutCallerMarkings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, markingsCtxKey{}, markingsCtxVal{enforce: false})
+}
+
 // CallerMarkingsFrom extracts caller markings and whether CBAC marking filtering is active on ctx.
 func CallerMarkingsFrom(ctx context.Context) ([]string, bool) {
 	if ctx == nil {

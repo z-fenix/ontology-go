@@ -26,7 +26,7 @@ var reGoPkg = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 var goRuntimeNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, w := range strings.Fields(
-		"ObjectRef GeoPoint GeoShape OntologyError OntologyObject Page SearchHit SearchResultPage Where OrderBy Metric " +
+		"ObjectRef GeoPoint GeoShape MediaReference MediaReferenceMetadata OntologyError OntologyObject Page SearchHit SearchResultPage Where OrderBy Metric " +
 			"FacetBucket RangeBucket FacetRequest GroupBucket " +
 			"SearchRequest TextSearchRequest SemanticSearchRequest HybridSearchRequest AggregateRequest AggregateGroup AggregateResult " +
 			"ObjectSnapshot ObjectHistoryResult TimeSeriesPoint TimeSeriesPointsOptions TimeSeriesPointsResult " +
@@ -107,6 +107,8 @@ func goBaseType(t spec.TypeRef, nullable bool) string {
 		return ptr("GeoPoint")
 	case spec.TGeoShape:
 		return ptr("GeoShape")
+	case spec.TMediaReference:
+		return ptr("MediaReference")
 	case spec.TArray:
 		if t.Elem != nil {
 			return "[]" + goBaseType(*t.Elem, false)

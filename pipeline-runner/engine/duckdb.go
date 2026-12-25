@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1473,6 +1474,114 @@ func queryTableRows(ctx context.Context, db *sql.DB, tblName string, limit int) 
 		out = append(out, m)
 	}
 	return cols, out, rows.Err()
+}
+
+// QueryDataset scans an Apache Iceberg dataset snapshot into an ephemeral single-connection DuckDB
+// instance, enforces `SET enable_external_access = false` (zero network / filesystem barrier), and
+// executes a single validated read-only parameterized SELECT/WITH query over TEMP TABLE `iceberg_source`.
+func (e *Engine) QueryDataset(ctx context.Context, req DatasetQueryRequest) (*DatasetQueryResult, error) {
+	if e == nil || e.Iceberg == nil {
+		return nil, NewAPIError(http.StatusServiceUnavailable, "ICEBERG_UNAVAILABLE", "iceberg catalog is not configured")
+	}
+	if strings.TrimSpace(req.Namespace) == "" || strings.TrimSpace(req.Dataset) == "" {
+		return nil, NewAPIError(http.StatusBadRequest, "INVALID_REQUEST", "namespace and dataset are required")
+	}
+	if err := ValidateReadOnlySQL(req.SQL); err != nil {
+		return nil, err
+	}
+
+	start := time.Now()
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" {
+		branch = "main"
+	}
+	prev, err := e.Iceberg.ScanDataset(ctx, req.Namespace, req.Dataset, branch, int64(req.SnapshotID), 0)
+	if err != nil {
+		var apiErr *APIError
+		if req.FallbackToMain && branch != "main" && errors.As(err, &apiErr) && apiErr.Code == "BRANCH_NOT_FOUND" {
+			branch = "main"
+			prev, err = e.Iceberg.ScanDataset(ctx, req.Namespace, req.Dataset, branch, int64(req.SnapshotID), 0)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	baseTmp := e.Cfg.TempBaseDir
+	if baseTmp == "" {
+		baseTmp = os.TempDir()
+	}
+	if err := os.MkdirAll(baseTmp, 0o755); err != nil {
+		return nil, fmt.Errorf("create temp base dir: %w", err)
+	}
+	jobDir, err := os.MkdirTemp(baseTmp, "virtual-iceberg-*")
+	if err != nil {
+		return nil, fmt.Errorf("create query temp dir: %w", err)
+	}
+	defer os.RemoveAll(jobDir)
+	spillDir := filepath.Join(jobDir, "spill")
+	_ = os.MkdirAll(spillDir, 0o755)
+
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		return nil, fmt.Errorf("open duckdb: %w", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := e.configureDuckDB(ctx, db, spillDir); err != nil {
+		return nil, err
+	}
+	if err := loadJSONRowsIntoTempTable(ctx, db, jobDir, "iceberg_source", prev.Columns, prev.Rows); err != nil {
+		return nil, fmt.Errorf("load iceberg snapshot into duckdb: %w", err)
+	}
+	if reSafeIdent.MatchString(req.Dataset) && req.Dataset != "iceberg_source" {
+		_, _ = db.ExecContext(ctx, fmt.Sprintf(`CREATE OR REPLACE TEMP VIEW %s AS SELECT * FROM iceberg_source`, qIdent(req.Dataset)))
+	}
+
+	// HARD SECURITY BARRIER: disable all DuckDB filesystem, HTTP, S3, and external access before executing query SQL.
+	if _, err := db.ExecContext(ctx, `SET enable_external_access = false`); err != nil {
+		return nil, fmt.Errorf("enable DuckDB external-access sandbox: %w", err)
+	}
+
+	sqlText := strings.TrimSuffix(strings.TrimSpace(req.SQL), ";")
+	rows, err := db.QueryContext(ctx, sqlText, req.Args...)
+	if err != nil {
+		return nil, NewAPIError(http.StatusBadRequest, "VIRTUAL_QUERY_FAILED", "duckdb query on iceberg dataset %q failed: %v", req.Dataset, err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	outRows := [][]any{}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		row := make([]any, len(cols))
+		for i := range cols {
+			row[i] = normalizeScanValue(vals[i])
+		}
+		outRows = append(outRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &DatasetQueryResult{
+		Dataset:    req.Dataset,
+		Branch:     branch,
+		SnapshotID: prev.SnapshotID,
+		Columns:    cols,
+		Rows:       outRows,
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
 }
 
 func normalizeScanValue(v any) any {

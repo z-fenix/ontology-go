@@ -56,6 +56,7 @@ import {
   rejectedObjectReason,
 } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
@@ -651,6 +652,14 @@ export function ObjectViewRenderer({
                         <Badge tone="amber">
                           <Lock size={10} /> {resolveSensitivityLabel(prop?.sensitivity, locale)}
                         </Badge>
+                      ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
+                        <MediaReferenceBadge
+                          session={session}
+                          objectType={object.type}
+                          pk={object.pk}
+                          property={propName}
+                          value={val}
+                        />
                       ) : enumRes?.isLocalized ? (
                         <Badge tone={statusTone(enumRes.raw)}>{enumRes.label}</Badge>
                       ) : (

@@ -24,6 +24,12 @@ func WithRestrictedViewCompiler(ctx context.Context, fn RestrictedViewCompiler) 
 	return context.WithValue(ctx, restrictedViewHookKey{}, fn)
 }
 
+// WithoutRestrictedViewCompiler clears any Restricted View SQL pushdown compiler from ctx for
+// internal existence probes (never expose returned row properties to callers).
+func WithoutRestrictedViewCompiler(ctx context.Context) context.Context {
+	return context.WithValue(ctx, restrictedViewHookKey{}, RestrictedViewCompiler(nil))
+}
+
 // RestrictedViewCompilerFrom extracts the bound RestrictedViewCompiler from ctx, if any.
 func RestrictedViewCompilerFrom(ctx context.Context) RestrictedViewCompiler {
 	if ctx == nil {

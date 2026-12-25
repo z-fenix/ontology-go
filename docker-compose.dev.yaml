@@ -393,6 +393,8 @@ services:
       ONTO_FGA_URL: http://openfga:8080
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_ACTION_URL: http://action-service:8081
+      ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
+      ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
       ONTO_SCENARIO_APPROVER_GROUPS: approvers

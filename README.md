@@ -137,7 +137,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FT005 | 警告 | 暴露给 Agent 的函数缺少说明：functionType 的 ai.exposeToAgents=true 时应填写 description。 |
 | FT006 | 错误 | AIP Logic (llm) 函数配置非法：kind=llm 的 functionType 必须提供 llm.prompt.template，且不能与 function/expression 同时存在。 |
 | FT007 | 错误 | AIP Logic 严禁声明写操作工具：AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。 |
-| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql 或 rest 连接器。 |
+| OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql、mssql、clickhouse、rest 连接器或托管 iceberg 数据集。 |
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |
 | VW002 | 错误 | ObjectView 引用了未知本体资产：objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。 |
@@ -165,6 +165,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
 | OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
+| OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
+| OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

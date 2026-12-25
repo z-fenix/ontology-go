@@ -166,7 +166,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-            {{- if and (or (eq $name "oms") (eq $name "automate")) $root.Values.pipelineRunner.enabled }}
+            {{- if and (or (eq $name "oms") (eq $name "automate") (eq $name "query")) $root.Values.pipelineRunner.enabled }}
             - name: ONTO_PIPELINE_RUNNER_URL
               value: {{ printf "http://%s-pipeline-runner:%v" $fullname ($root.Values.pipelineRunner.port | default 8092) | quote }}
             {{- end }}

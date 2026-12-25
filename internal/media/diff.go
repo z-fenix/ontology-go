@@ -331,6 +331,38 @@ func computeChunkDiff(fromChunks, toChunks []ChunkSnapshot) []ChunkDiff {
 	return out
 }
 
+// GetDocumentUnchecked fetches one Media Set document metadata record under PG 19 Tenant RLS
+// without filtering by caller markings, so dual-gate callers can return 403 MEDIA_REFERENCE_ACCESS_DENIED
+// instead of 404 when the document exists but caller markings are insufficient.
+func (s *Store) GetDocumentUnchecked(ctx context.Context, ontology, docID string) (*Document, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var d Document
+	var metaRaw []byte
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT id, org_id, media_set_id, ontology, filename, logical_doc_key, version_num, content_type, file_ext,
+       byte_size, sha256, object_type, object_pk, markings, page_count, chunk_count, embedding_mode,
+       status, error_message, metadata, uploaded_by, (raw_content IS NOT NULL) AS has_raw, created_at, updated_at
+FROM media.document
+WHERE org_id = $1 AND ontology = $2 AND id = $3`,
+			orgID, ontology, docID,
+		).Scan(&d.ID, &d.OrgID, &d.MediaSetID, &d.Ontology, &d.Filename, &d.LogicalDocKey, &d.VersionNum,
+			&d.ContentType, &d.FileExt, &d.ByteSize, &d.SHA256, &d.ObjectType, &d.ObjectPK, &d.Markings,
+			&d.PageCount, &d.ChunkCount, &d.EmbeddingMode, &d.Status, &d.ErrorMessage, &metaRaw,
+			&d.UploadedBy, &d.HasRawContent, &d.CreatedAt, &d.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.New(http.StatusNotFound, "DOCUMENT_NOT_FOUND", "document %q not found", docID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(metaRaw) > 0 {
+		_ = json.Unmarshal(metaRaw, &d.Metadata)
+	}
+	return &d, nil
+}
+
 // GetDocument fetches one Media Set document metadata record if visible under callerMarks.
 func (s *Store) GetDocument(ctx context.Context, ontology, docID string, callerMarks []string) (*Document, error) {
 	orgID := tenant.OrgFrom(ctx)

@@ -27,6 +27,7 @@ import (
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
@@ -205,6 +206,7 @@ func main() {
 				RuntimeSelector: rtReg.Select,
 				Visible:         visible,
 				Attachments:     attMgr,
+				MediaRefs:       &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				Approvals:       &action.PGApprovalStore{DB: pool},
 				Delegations:     &action.PGApprovalDelegationStore{DB: pool},

@@ -37,6 +37,7 @@ import type {
 } from "../types";
 import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
   const entry = i18n?.[locale] ?? i18n?.[locale.startsWith("en") ? "en-US" : "zh-CN"];
@@ -507,6 +508,15 @@ export function WorkshopObjectTableWidget({
                                 onClick={() => setEditingCell(null)}
                               />
                             </div>
+                          ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
+                            <MediaReferenceBadge
+                              session={session}
+                              objectType={row.type}
+                              pk={row.pk}
+                              property={c}
+                              value={val}
+                              compact
+                            />
                           ) : prop?.renderHints ? (
                             <span className="inline-flex items-center gap-1">
                               <FormattedPropertyValue

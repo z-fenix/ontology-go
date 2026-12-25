@@ -223,8 +223,8 @@
         },
         "type": {
           "type": "string",
-          "description": "A scalar type, objectRef<T> or objectRefList<T> (AT002).",
-          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
+          "description": "A scalar type, attachment, mediaReference, objectRef<T> or objectRefList<T> (AT002).",
+          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|attachment|mediaReference|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
         },
         "required": {
           "type": "boolean"

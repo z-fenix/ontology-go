@@ -93,6 +93,30 @@ export interface GeoShape {
   geometries?: GeoShape[];
 }
 
+export interface MediaReference {
+  mediaSet: string;
+  documentId: string;
+  versionNum?: number;
+  page?: number;
+  mimeType?: string;
+  filename?: string;
+  sha256?: string;
+  locator?: string;
+  bbox?: Record<string, unknown>;
+  _erased?: boolean;
+}
+
+export interface MediaReferenceMetadata {
+  objectType: string;
+  pk: string;
+  property: string;
+  reference: MediaReference;
+  mediaSet: Record<string, unknown>;
+  document: Record<string, unknown>;
+  chunks: Array<Record<string, unknown>>;
+  contentUrl: string;
+}
+
 /** Leaf scalar and spatial comparisons shared by object and interface filters. */
 export type ScalarWhere<F extends string = string> =
   | { eq: { field: F; value: Scalar } }
@@ -749,7 +773,7 @@ export class Transport {
     return h;
   }
 
-  private urlFor(service: "query" | "action" | "agent", path: string): string {
+  urlFor(service: "query" | "action" | "agent", path: string): string {
     if (service === "agent") {
       const base = this.opts.agentUrl ?? this.opts.queryUrl;
       return base.replace(/\/+$/, "") + "/api/v1/agent" + path;
@@ -893,6 +917,18 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     if (opts.ontologyVersion !== undefined) qs.set("ontologyVersion", String(opts.ontologyVersion));
     const q = qs.toString() ? `?${qs.toString()}` : "";
     return this.t.request("query", "GET", this.path(pk, "timeseries", property, "points") + q);
+  }
+
+  /** Reads governed dual-gate metadata & chunks for a mediaReference property on this object. */
+  mediaReferenceMetadata(pk: PK, property: string, ontologyVersion?: number): Promise<MediaReferenceMetadata> {
+    const qs = new URLSearchParams({ meta: "true" });
+    if (ontologyVersion !== undefined) qs.set("ontologyVersion", String(ontologyVersion));
+    return this.t.request("query", "GET", this.path(pk, "media", property) + "?" + qs.toString());
+  }
+
+  /** Returns the dual-gate streaming URL (with HTTP Range support) for a mediaReference property. */
+  mediaReferenceUrl(pk: PK, property: string): string {
+    return this.t.urlFor("query", this.path(pk, "media", property));
   }
 
   /** One object, or undefined when it is missing or not visible. */

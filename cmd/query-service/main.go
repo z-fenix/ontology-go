@@ -27,6 +27,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
@@ -34,6 +35,7 @@ import (
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -163,6 +165,7 @@ func main() {
 	virtualExec := query.NewVirtualTableExecutor(secProvider, pool)
 	virtualExec.HTTPClient = egress.Client(20 * time.Second)
 	virtualExec.Egress = egress
+	virtualExec.Runner = pipeline.NewRunnerClientFromEnv()
 	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec
@@ -180,6 +183,9 @@ func main() {
 	embedRouter := media.NewEmbedderRouterFromEnv(secProvider)
 	mediaStore := media.NewStore(pool, embedRouter)
 	mediaStore.Transcriber = media.NewTranscriberFromEnv(secProvider, egress)
+	mediaStore.OntologyProvider = func(ctx context.Context, ontName string) (*spec.CompiledOntology, error) {
+		return reg.Active(omsclient.WithOntology(ctx, ontName))
+	}
 	visionExtractor := media.NewVisionExtractorFromEnv(secProvider)
 	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
 	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secProvider, egress)

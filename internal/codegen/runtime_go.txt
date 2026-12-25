@@ -21,6 +21,32 @@ type GeoShape struct {
 	Geometries  []GeoShape `json:"geometries,omitempty"`
 }
 
+// MediaReference represents a governed Media Set document pointer envelope.
+type MediaReference struct {
+	MediaSet   string         `json:"mediaSet"`
+	DocumentID string         `json:"documentId"`
+	VersionNum int            `json:"versionNum,omitempty"`
+	Page       int            `json:"page,omitempty"`
+	MimeType   string         `json:"mimeType,omitempty"`
+	Filename   string         `json:"filename,omitempty"`
+	SHA256     string         `json:"sha256,omitempty"`
+	Locator    string         `json:"locator,omitempty"`
+	BBox       map[string]any `json:"bbox,omitempty"`
+	Erased     bool           `json:"_erased,omitempty"`
+}
+
+// MediaReferenceMetadata is returned by GET /objects/{type}/{pk}/media/{prop}?meta=true.
+type MediaReferenceMetadata struct {
+	ObjectType string           `json:"objectType"`
+	PK         string           `json:"pk"`
+	Property   string           `json:"property"`
+	Reference  MediaReference   `json:"reference"`
+	MediaSet   map[string]any   `json:"mediaSet"`
+	Document   map[string]any   `json:"document"`
+	Chunks     []map[string]any `json:"chunks"`
+	ContentURL string           `json:"contentUrl"`
+}
+
 // OntologyError represents a non-2xx HTTP response from query-service or action-service.
 type OntologyError struct {
 	Status    int            `json:"status"`
@@ -1138,6 +1164,15 @@ func (s *ObjectSet[P]) TimeSeries(ctx context.Context, pk, property string, opts
 	}
 	var out TimeSeriesPointsResult
 	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "timeseries", property, "points")+q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MediaReferenceMetadata reads dual-gate metadata & chunks for a mediaReference property on this object.
+func (s *ObjectSet[P]) MediaReferenceMetadata(ctx context.Context, pk, property string) (*MediaReferenceMetadata, error) {
+	var out MediaReferenceMetadata
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "media", property)+"?meta=true", nil, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

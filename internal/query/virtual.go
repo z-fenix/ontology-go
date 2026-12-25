@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,8 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
@@ -29,15 +32,54 @@ import (
 	"github.com/acme/ontology/internal/webhook"
 )
 
+const defaultVirtualQueryTimeout = 15 * time.Second
+
+type virtualActorCtxKey struct{}
+
+func withVirtualActor(ctx context.Context, actor authz.ActorContext) context.Context {
+	return context.WithValue(ctx, virtualActorCtxKey{}, actor)
+}
+
+func virtualActorFrom(ctx context.Context) *authz.ActorContext {
+	if ctx == nil {
+		return nil
+	}
+	if a, ok := ctx.Value(virtualActorCtxKey{}).(authz.ActorContext); ok {
+		return &a
+	}
+	return nil
+}
+
+// IcebergDatasetMeta holds the resolved catalog namespace, default branch, and CBAC markings
+// for a platform-managed Apache Iceberg dataset bound to a VIRTUAL object type.
+type IcebergDatasetMeta struct {
+	CatalogNamespace string
+	DefaultBranch    string
+	Markings         []string
+}
+
+// IcebergQueryRunner abstracts pipeline-runner's read-only zero-network DuckDB dataset query API.
+type IcebergQueryRunner interface {
+	QueryDataset(ctx context.Context, req pipeline.RunnerDatasetQueryRequest) (*pipeline.RunnerDatasetQueryResult, error)
+}
+
 // VirtualTableExecutor serves zero-copy read-only queries (Get, Search, Aggregate) against
-// external PostgreSQL, MySQL, and REST JSON datasources declared with `datasource.mode: VIRTUAL`.
+// external PostgreSQL, MySQL, ClickHouse, SQL Server, REST JSON, and hosted Iceberg datasources
+// declared with `datasource.mode: VIRTUAL`.
 type VirtualTableExecutor struct {
 	Secrets    webhook.SecretProvider
 	HTTPClient *http.Client
 	// Egress decides which databases a dsnRef may point at; nil refuses all of them.
 	Egress *secrets.EgressStore
-	// DefaultPG serves connectors the operator points at the platform database (ONTO_DB_DSN).
+	// DefaultPG serves connectors the operator points at the platform database (ONTO_DB_DSN)
+	// and resolves hosted Iceberg dataset metadata from pipeline.dataset under PG 19 RLS.
 	DefaultPG *pgxpool.Pool
+	// Runner invokes pipeline-runner's read-only zero-network DuckDB sandbox for hosted Iceberg virtual tables.
+	Runner IcebergQueryRunner
+	// LookupDataset optionally overrides pipeline.dataset PG metadata resolution (for tests).
+	LookupDataset func(ctx context.Context, ontology, dataset string) (*IcebergDatasetMeta, error)
+	// QueryTimeout overrides ONTO_VIRTUAL_QUERY_TIMEOUT (default 15s).
+	QueryTimeout time.Duration
 
 	mu      sync.Mutex
 	sources map[string]*sourcePool
@@ -50,6 +92,18 @@ func NewVirtualTableExecutor(secretProvider webhook.SecretProvider, defaultPG *p
 		HTTPClient: &http.Client{Timeout: 20 * time.Second},
 		DefaultPG:  defaultPG,
 	}
+}
+
+func (v *VirtualTableExecutor) queryTimeout() time.Duration {
+	if v != nil && v.QueryTimeout > 0 {
+		return v.QueryTimeout
+	}
+	if raw := strings.TrimSpace(os.Getenv("ONTO_VIRTUAL_QUERY_TIMEOUT")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultVirtualQueryTimeout
 }
 
 // Close releases cached external PostgreSQL and MySQL pools.
@@ -93,6 +147,22 @@ func (v *VirtualTableExecutor) mysqlDB(ctx context.Context, connName string, con
 	return p.mysql, nil
 }
 
+func (v *VirtualTableExecutor) mssqlDB(ctx context.Context, connName string, conn spec.Connector) (*sql.DB, error) {
+	p, err := v.source(ctx, connName, conn)
+	if err != nil {
+		return nil, err
+	}
+	return p.mssql, nil
+}
+
+func (v *VirtualTableExecutor) clickhouseDB(ctx context.Context, connName string, conn spec.Connector) (*sql.DB, error) {
+	p, err := v.source(ctx, connName, conn)
+	if err != nil {
+		return nil, err
+	}
+	return p.clickhouse, nil
+}
+
 // GetMany fetches virtual objects by primary key without reading any obj.* table.
 func (v *VirtualTableExecutor) GetMany(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, pks []string) (map[objstore.ObjectRef]*objstore.Object, error) {
 	if len(pks) == 0 {
@@ -112,52 +182,88 @@ func (v *VirtualTableExecutor) GetMany(ctx context.Context, ont *spec.CompiledOn
 	return out, nil
 }
 
-// Search pushes filters, sorting, and pagination directly down to the virtual external datasource.
+// Search pushes filters, RestrictedView predicates, sorting, and pagination directly down to the virtual datasource.
 func (v *VirtualTableExecutor) Search(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+	qctx, cancel := context.WithTimeout(ctx, v.queryTimeout())
+	defer cancel()
+	if ot != nil && ot.Datasource != nil && ot.Datasource.IsHostedIceberg() {
+		return v.searchIceberg(qctx, ont, ot, q)
+	}
 	cname, conn, err := v.connectorFor(ont, ot)
 	if err != nil {
 		return nil, false, err
 	}
 	switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
 	case "postgres":
-		return v.searchPG(ctx, ont, ot, cname, conn, q)
+		return v.searchPG(qctx, ont, ot, cname, conn, q)
 	case "mysql":
-		return v.searchMySQL(ctx, ont, ot, cname, conn, q)
+		return v.searchMySQL(qctx, ont, ot, cname, conn, q)
+	case "clickhouse":
+		return v.searchClickHouse(qctx, ont, ot, cname, conn, q)
+	case "mssql":
+		return v.searchMSSQL(qctx, ont, ot, cname, conn, q)
 	case "rest":
-		return v.searchREST(ctx, ont, ot, cname, conn, q)
+		return v.searchREST(qctx, ont, ot, cname, conn, q)
 	default:
 		return nil, false, apperr.New(http.StatusNotImplemented, "VIRTUAL_CONNECTOR_UNSUPPORTED",
 			"virtual table connector kind %q is not supported", conn.Kind)
 	}
 }
 
-// Aggregate pushes groupBy + count/sum/avg/min/max down to external PG/MySQL or computes over REST JSON.
+// Aggregate pushes groupBy + count/sum/avg/min/max and RestrictedView predicates down to the virtual datasource.
 func (v *VirtualTableExecutor) Aggregate(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+	qctx, cancel := context.WithTimeout(ctx, v.queryTimeout())
+	defer cancel()
+	if ot != nil && ot.Datasource != nil && ot.Datasource.IsHostedIceberg() {
+		return v.aggregateIceberg(qctx, ont, ot, q)
+	}
 	cname, conn, err := v.connectorFor(ont, ot)
 	if err != nil {
 		return nil, false, err
 	}
 	switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
 	case "postgres":
-		return v.aggregatePG(ctx, ont, ot, cname, conn, q)
+		return v.aggregatePG(qctx, ont, ot, cname, conn, q)
 	case "mysql":
-		return v.aggregateMySQL(ctx, ont, ot, cname, conn, q)
+		return v.aggregateMySQL(qctx, ont, ot, cname, conn, q)
+	case "clickhouse":
+		return v.aggregateClickHouse(qctx, ont, ot, cname, conn, q)
+	case "mssql":
+		return v.aggregateMSSQL(qctx, ont, ot, cname, conn, q)
 	case "rest":
-		return v.aggregateREST(ctx, ont, ot, cname, conn, q)
+		return v.aggregateREST(qctx, ont, ot, cname, conn, q)
 	default:
 		return nil, false, apperr.New(http.StatusNotImplemented, "VIRTUAL_CONNECTOR_UNSUPPORTED",
 			"virtual table connector kind %q is not supported", conn.Kind)
 	}
 }
 
-// ---------- SQL Virtual Query Builder (PostgreSQL & MySQL) ----------
+// ---------- SQL Virtual Query Builder (PostgreSQL, MySQL, ClickHouse, MSSQL & DuckDB Iceberg) ----------
 
 type sqlDialect int
 
 const (
 	dialectPG sqlDialect = iota
 	dialectMySQL
+	dialectClickHouse
+	dialectMSSQL
+	dialectDuckDB
 )
+
+func toRVDialect(d sqlDialect) authz.RVSQLDialect {
+	switch d {
+	case dialectMySQL:
+		return authz.RVDialectMySQL
+	case dialectClickHouse:
+		return authz.RVDialectClickHouse
+	case dialectMSSQL:
+		return authz.RVDialectMSSQL
+	case dialectDuckDB:
+		return authz.RVDialectDuckDB
+	default:
+		return authz.RVDialectPG
+	}
+}
 
 type virtualSQLBuilder struct {
 	dialect sqlDialect
@@ -195,31 +301,49 @@ func (t mysqlTypes) kind(col string) mysqlKind {
 }
 
 func (b *virtualSQLBuilder) ident(name string) string {
-	if b.dialect == dialectMySQL {
+	switch b.dialect {
+	case dialectMySQL, dialectClickHouse:
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+	case dialectMSSQL:
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
+	default:
+		return pgx.Identifier{name}.Sanitize()
 	}
-	return pgx.Identifier{name}.Sanitize()
 }
 
 func (b *virtualSQLBuilder) tableIdent(name string) string {
+	if b.dialect == dialectDuckDB {
+		return `"iceberg_source"`
+	}
 	if s, t, ok := strings.Cut(name, "."); ok {
-		if b.dialect == dialectMySQL {
+		switch b.dialect {
+		case dialectMySQL, dialectClickHouse:
 			if s == "public" {
 				return b.ident(t)
 			}
 			return b.ident(s) + "." + b.ident(t)
+		case dialectMSSQL:
+			if s == "public" {
+				return b.ident(t)
+			}
+			return b.ident(s) + "." + b.ident(t)
+		default:
+			return pgx.Identifier{s, t}.Sanitize()
 		}
-		return pgx.Identifier{s, t}.Sanitize()
 	}
 	return b.ident(name)
 }
 
 func (b *virtualSQLBuilder) arg(val any) string {
 	b.args = append(b.args, val)
-	if b.dialect == dialectMySQL {
+	switch b.dialect {
+	case dialectMySQL, dialectClickHouse:
 		return "?"
+	case dialectMSSQL:
+		return fmt.Sprintf("@p%d", len(b.args))
+	default:
+		return fmt.Sprintf("$%d", len(b.args))
 	}
-	return fmt.Sprintf("$%d", len(b.args))
 }
 
 func (b *virtualSQLBuilder) propCol(field string) (string, *spec.Property, error) {
@@ -305,20 +429,36 @@ func (b *virtualSQLBuilder) compileWhere(w *objstore.Where) (string, error) {
 			return "", err
 		}
 		pat := "%" + fmt.Sprint(w.Contains.Value) + "%"
-		if b.dialect == dialectPG {
+		switch b.dialect {
+		case dialectPG:
 			return fmt.Sprintf("CAST(%s AS TEXT) ILIKE %s", col, b.arg(pat)), nil
+		case dialectDuckDB:
+			return fmt.Sprintf("CAST(%s AS VARCHAR) ILIKE %s", col, b.arg(pat)), nil
+		case dialectClickHouse:
+			return fmt.Sprintf("ilike(toString(%s), %s)", col, b.arg(pat)), nil
+		case dialectMSSQL:
+			return fmt.Sprintf("LOWER(CAST(%s AS NVARCHAR(MAX))) LIKE LOWER(%s)", col, b.arg(pat)), nil
+		default:
+			return fmt.Sprintf("LOWER(CAST(%s AS CHAR)) LIKE LOWER(%s)", col, b.arg(pat)), nil
 		}
-		return fmt.Sprintf("LOWER(CAST(%s AS CHAR)) LIKE LOWER(%s)", col, b.arg(pat)), nil
 	case w.StartsWith != nil:
 		col, _, err := b.propCol(w.StartsWith.Field)
 		if err != nil {
 			return "", err
 		}
 		pat := fmt.Sprint(w.StartsWith.Value) + "%"
-		if b.dialect == dialectPG {
+		switch b.dialect {
+		case dialectPG:
 			return fmt.Sprintf("CAST(%s AS TEXT) ILIKE %s", col, b.arg(pat)), nil
+		case dialectDuckDB:
+			return fmt.Sprintf("CAST(%s AS VARCHAR) ILIKE %s", col, b.arg(pat)), nil
+		case dialectClickHouse:
+			return fmt.Sprintf("ilike(toString(%s), %s)", col, b.arg(pat)), nil
+		case dialectMSSQL:
+			return fmt.Sprintf("LOWER(CAST(%s AS NVARCHAR(MAX))) LIKE LOWER(%s)", col, b.arg(pat)), nil
+		default:
+			return fmt.Sprintf("LOWER(CAST(%s AS CHAR)) LIKE LOWER(%s)", col, b.arg(pat)), nil
 		}
-		return fmt.Sprintf("LOWER(CAST(%s AS CHAR)) LIKE LOWER(%s)", col, b.arg(pat)), nil
 	case w.In != nil:
 		col, _, err := b.propCol(w.In.Field)
 		if err != nil {
@@ -367,8 +507,15 @@ func (b *virtualSQLBuilder) sortKeys(orderBy []objstore.OrderBy) (keys []virtual
 
 // text selects a sort value as text that reads back as the very same value.
 func (b *virtualSQLBuilder) text(k virtualSortKey) string {
-	if b.dialect == dialectPG {
+	switch b.dialect {
+	case dialectPG:
 		return k.col + "::text"
+	case dialectDuckDB:
+		return "CAST(" + k.col + " AS VARCHAR)"
+	case dialectClickHouse:
+		return "toString(" + k.col + ")"
+	case dialectMSSQL:
+		return "CAST(" + k.col + " AS NVARCHAR(4000))"
 	}
 	switch b.types.kind(k.col) {
 	case mysqlFloat:
@@ -384,6 +531,24 @@ func (b *virtualSQLBuilder) text(k virtualSortKey) string {
 func (b *virtualSQLBuilder) value(k virtualSortKey, text string) (string, error) {
 	if b.dialect == dialectPG {
 		return b.arg(text), nil
+	}
+	if b.dialect == dialectClickHouse || b.dialect == dialectMSSQL || b.dialect == dialectDuckDB {
+		switch k.prop.Type.Base {
+		case spec.TInteger, spec.TLong:
+			n, err := strconv.ParseInt(text, 10, 64)
+			if err != nil {
+				return "", fmt.Errorf("%w: %q is no value of %s", objstore.ErrInvalidQuery, text, k.prop.APIName)
+			}
+			return b.arg(n), nil
+		case spec.TDouble:
+			f, err := strconv.ParseFloat(text, 64)
+			if err != nil {
+				return "", fmt.Errorf("%w: %q is no value of %s", objstore.ErrInvalidQuery, text, k.prop.APIName)
+			}
+			return b.arg(f), nil
+		default:
+			return b.arg(text), nil
+		}
 	}
 	var v any
 	var err error
@@ -441,11 +606,36 @@ func (b *virtualSQLBuilder) rangeConds(keys []virtualSortKey, pk virtualSortKey,
 }
 
 // virtualRanges splits what follows the position of q. Each database keeps its own place for NULLs, which lets it sort
-// with an index: PostgreSQL takes them as the greatest values, MySQL as the smallest.
+// with an index: PostgreSQL, ClickHouse, and DuckDB sort NULLs last in ASC; MySQL and SQL Server sort NULLs first.
 func virtualRanges(dialect sqlDialect, q objstore.SearchQuery) []objstore.KeyRange {
+	nullsLastAsc := dialect == dialectPG || dialect == dialectClickHouse || dialect == dialectDuckDB
 	return q.After.Ranges(false, func(i int) bool {
-		return strings.EqualFold(q.OrderBy[i].Direction, "DESC") == (dialect == dialectPG)
+		return strings.EqualFold(q.OrderBy[i].Direction, "DESC") == nullsLastAsc
 	})
+}
+
+func (b *virtualSQLBuilder) weaveRestrictedView(actor *authz.ActorContext) (string, error) {
+	if actor == nil || b.ot == nil || b.ot.RestrictedView == nil || len(b.ot.RestrictedView.Rules) == 0 {
+		return "", nil
+	}
+	rvSQL, bypassed, _, err := authz.CompileRestrictedViewDialectSQL(
+		b.ot, *actor, toRVDialect(b.dialect), b.propCol,
+		func(val any, cast string) string {
+			ph := b.arg(val)
+			if b.dialect == dialectPG && cast != "" {
+				return ph + cast
+			}
+			return ph
+		},
+	)
+	if err != nil {
+		// Fall back safely to post-query inRestrictedView evaluation if a non-PG dialect lacks an operator.
+		return "", nil
+	}
+	if bypassed || rvSQL == "" || rvSQL == "TRUE" || rvSQL == "1 = 1" {
+		return "", nil
+	}
+	return rvSQL, nil
 }
 
 func virtualLimit(limit int) int {
@@ -457,6 +647,10 @@ func virtualLimit(limit int) int {
 
 // buildVirtualSearchSQL reads at most rows of the objects in the range r. The sort values follow the properties, as text.
 func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.ObjectType, q objstore.SearchQuery, r objstore.KeyRange, rows int) (string, []any, []*spec.Property, error) {
+	return buildVirtualSearchSQLWithActor(dialect, types, ot, q, r, rows, nil)
+}
+
+func buildVirtualSearchSQLWithActor(dialect sqlDialect, types mysqlTypes, ot *spec.ObjectType, q objstore.SearchQuery, r objstore.KeyRange, rows int, actor *authz.ActorContext) (string, []any, []*spec.Property, error) {
 	if err := q.After.Check(len(q.OrderBy)); err != nil {
 		return "", nil, nil, err
 	}
@@ -475,6 +669,8 @@ func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.Object
 		expr := b.ident(col)
 		if dialect == dialectPG && (p.Type.Base == spec.TUUID || p.Type.Base == spec.TDecimal || p.Type.Base == spec.TDate) {
 			expr += "::text"
+		} else if dialect == dialectClickHouse && (p.Type.Base == spec.TUUID || p.Type.Base == spec.TDecimal || p.Type.Base == spec.TDate) {
+			expr = "toString(" + expr + ")"
 		}
 		props = append(props, p)
 		selectCols = append(selectCols, expr)
@@ -489,6 +685,11 @@ func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.Object
 			conds = append(conds, "("+c+")")
 		}
 	}
+	if rvSQL, err := b.weaveRestrictedView(actor); err != nil {
+		return "", nil, nil, err
+	} else if rvSQL != "" {
+		conds = append(conds, "("+rvSQL+")")
+	}
 	if q.RestrictPKs != nil {
 		if len(q.RestrictPKs) == 0 {
 			conds = append(conds, "1 = 0")
@@ -501,9 +702,16 @@ func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.Object
 			for _, pk := range q.RestrictPKs {
 				ph = append(ph, b.arg(pk))
 			}
-			if dialect == dialectPG {
+			switch dialect {
+			case dialectPG:
 				conds = append(conds, fmt.Sprintf("CAST(%s AS TEXT) IN (%s)", pkCol, strings.Join(ph, ", ")))
-			} else {
+			case dialectClickHouse:
+				conds = append(conds, fmt.Sprintf("toString(%s) IN (%s)", pkCol, strings.Join(ph, ", ")))
+			case dialectMSSQL:
+				conds = append(conds, fmt.Sprintf("CAST(%s AS NVARCHAR(4000)) IN (%s)", pkCol, strings.Join(ph, ", ")))
+			case dialectDuckDB:
+				conds = append(conds, fmt.Sprintf("CAST(%s AS VARCHAR) IN (%s)", pkCol, strings.Join(ph, ", ")))
+			default:
 				conds = append(conds, fmt.Sprintf("%s IN (%s)", pkCol, strings.Join(ph, ", ")))
 			}
 		}
@@ -540,11 +748,20 @@ func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.Object
 			sb.WriteString(" ASC, ")
 		}
 	}
-	sb.WriteString(virtualTableAlias + "." + pk.col + " ASC LIMIT " + b.arg(rows))
+	sb.WriteString(virtualTableAlias + "." + pk.col + " ASC")
+	if dialect == dialectMSSQL {
+		sb.WriteString(" OFFSET 0 ROWS FETCH NEXT " + b.arg(rows) + " ROWS ONLY")
+	} else {
+		sb.WriteString(" LIMIT " + b.arg(rows))
+	}
 	return sb.String(), b.args, props, nil
 }
 
 func buildVirtualAggregateSQL(dialect sqlDialect, ot *spec.ObjectType, q objstore.AggQuery) (string, []any, error) {
+	return buildVirtualAggregateSQLWithActor(dialect, ot, q, nil)
+}
+
+func buildVirtualAggregateSQLWithActor(dialect sqlDialect, ot *spec.ObjectType, q objstore.AggQuery, actor *authz.ActorContext) (string, []any, error) {
 	b := &virtualSQLBuilder{dialect: dialect, ot: ot}
 	var selectParts []string
 	var groupCols []string
@@ -592,6 +809,11 @@ func buildVirtualAggregateSQL(dialect sqlDialect, ot *spec.ObjectType, q objstor
 			conds = append(conds, "("+c+")")
 		}
 	}
+	if rvSQL, err := b.weaveRestrictedView(actor); err != nil {
+		return "", nil, err
+	} else if rvSQL != "" {
+		conds = append(conds, "("+rvSQL+")")
+	}
 	if q.RestrictPKs != nil {
 		if len(q.RestrictPKs) == 0 {
 			conds = append(conds, "1 = 0")
@@ -627,8 +849,16 @@ func buildVirtualAggregateSQL(dialect sqlDialect, ot *spec.ObjectType, q objstor
 	if limit <= 0 {
 		limit = 200
 	}
-	sb.WriteString(" LIMIT ")
-	sb.WriteString(b.arg(limit + 1))
+	if dialect == dialectMSSQL {
+		if len(groupCols) > 0 {
+			sb.WriteString(" OFFSET 0 ROWS FETCH NEXT ")
+			sb.WriteString(b.arg(limit + 1))
+			sb.WriteString(" ROWS ONLY")
+		}
+	} else {
+		sb.WriteString(" LIMIT ")
+		sb.WriteString(b.arg(limit + 1))
+	}
 	return sb.String(), b.args, nil
 }
 
@@ -637,7 +867,7 @@ func (v *VirtualTableExecutor) searchPG(ctx context.Context, ont *spec.CompiledO
 	if err != nil {
 		return nil, false, err
 	}
-	return searchVirtualRanges(dialectPG, nil, ont, ot, tenant.OrgFrom(ctx), q, func(sqlStr string, args []any, columns int, row func([]any)) error {
+	return searchVirtualRangesWithActor(dialectPG, nil, ont, ot, tenant.OrgFrom(ctx), q, virtualActorFrom(ctx), func(sqlStr string, args []any, columns int, row func([]any)) error {
 		rows, err := pool.Query(ctx, sqlStr, args...)
 		if err != nil {
 			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "postgres virtual query on %s: %v", ot.APIName, err)
@@ -657,10 +887,15 @@ func (v *VirtualTableExecutor) searchPG(ctx context.Context, ont *spec.CompiledO
 // searchVirtualRanges reads one page, range by range. query runs a statement and hands each row to row.
 func searchVirtualRanges(dialect sqlDialect, types mysqlTypes, ont *spec.CompiledOntology, ot *spec.ObjectType, orgID string, q objstore.SearchQuery,
 	query func(sqlStr string, args []any, columns int, row func([]any)) error) ([]*objstore.Object, bool, error) {
+	return searchVirtualRangesWithActor(dialect, types, ont, ot, orgID, q, nil, query)
+}
+
+func searchVirtualRangesWithActor(dialect sqlDialect, types mysqlTypes, ont *spec.CompiledOntology, ot *spec.ObjectType, orgID string, q objstore.SearchQuery, actor *authz.ActorContext,
+	query func(sqlStr string, args []any, columns int, row func([]any)) error) ([]*objstore.Object, bool, error) {
 	limit := virtualLimit(q.Limit)
 	var out []*objstore.Object
 	for _, r := range virtualRanges(dialect, q) {
-		sqlStr, args, props, err := buildVirtualSearchSQL(dialect, types, ot, q, r, limit+1-len(out))
+		sqlStr, args, props, err := buildVirtualSearchSQLWithActor(dialect, types, ot, q, r, limit+1-len(out), actor)
 		if err != nil {
 			return nil, false, err
 		}
@@ -700,7 +935,7 @@ func (v *VirtualTableExecutor) aggregatePG(ctx context.Context, ont *spec.Compil
 	if err != nil {
 		return nil, false, err
 	}
-	sqlStr, args, err := buildVirtualAggregateSQL(dialectPG, ot, q)
+	sqlStr, args, err := buildVirtualAggregateSQLWithActor(dialectPG, ot, q, virtualActorFrom(ctx))
 	if err != nil {
 		return nil, false, err
 	}
@@ -740,7 +975,7 @@ func (v *VirtualTableExecutor) searchMySQL(ctx context.Context, ont *spec.Compil
 	if err != nil {
 		return nil, false, err
 	}
-	return searchVirtualRanges(dialectMySQL, types, ont, ot, tenant.OrgFrom(ctx), q, func(sqlStr string, args []any, columns int, row func([]any)) error {
+	return searchVirtualRangesWithActor(dialectMySQL, types, ont, ot, tenant.OrgFrom(ctx), q, virtualActorFrom(ctx), func(sqlStr string, args []any, columns int, row func([]any)) error {
 		rows, err := db.QueryContext(ctx, sqlStr, args...)
 		if err != nil {
 			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "mysql virtual query on %s: %v", ot.APIName, err)
@@ -793,7 +1028,7 @@ func (v *VirtualTableExecutor) aggregateMySQL(ctx context.Context, ont *spec.Com
 	if err != nil {
 		return nil, false, err
 	}
-	sqlStr, args, err := buildVirtualAggregateSQL(dialectMySQL, ot, q)
+	sqlStr, args, err := buildVirtualAggregateSQLWithActor(dialectMySQL, ot, q, virtualActorFrom(ctx))
 	if err != nil {
 		return nil, false, err
 	}
@@ -820,6 +1055,262 @@ func (v *VirtualTableExecutor) aggregateMySQL(ctx context.Context, ont *spec.Com
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	trunc := len(out) > limit
+	if trunc {
+		out = out[:limit]
+	}
+	return out, trunc, nil
+}
+
+// ---------- ClickHouse, SQL Server (MSSQL), and Hosted Apache Iceberg Virtual Table Federation ----------
+
+func (v *VirtualTableExecutor) searchSQLDB(
+	ctx context.Context,
+	dialect sqlDialect,
+	dialectName string,
+	db *sql.DB,
+	ont *spec.CompiledOntology,
+	ot *spec.ObjectType,
+	q objstore.SearchQuery,
+) ([]*objstore.Object, bool, error) {
+	return searchVirtualRangesWithActor(dialect, nil, ont, ot, tenant.OrgFrom(ctx), q, virtualActorFrom(ctx), func(sqlStr string, args []any, columns int, row func([]any)) error {
+		rows, err := db.QueryContext(ctx, sqlStr, args...)
+		if err != nil {
+			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "%s virtual query on %s: %v", dialectName, ot.APIName, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			vals := make([]any, columns)
+			ptrs := make([]any, columns)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return err
+			}
+			row(vals)
+		}
+		return rows.Err()
+	})
+}
+
+func (v *VirtualTableExecutor) aggregateSQLDB(
+	ctx context.Context,
+	dialect sqlDialect,
+	dialectName string,
+	db *sql.DB,
+	ot *spec.ObjectType,
+	q objstore.AggQuery,
+) ([]objstore.AggRow, bool, error) {
+	sqlStr, args, err := buildVirtualAggregateSQLWithActor(dialect, ot, q, virtualActorFrom(ctx))
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, false, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "%s virtual aggregate on %s: %v", dialectName, ot.APIName, err)
+	}
+	defer rows.Close()
+	ncols := len(q.GroupBy) + len(q.Metrics)
+	if ncols == 0 {
+		ncols = 1
+	}
+	var out []objstore.AggRow
+	for rows.Next() {
+		rawVals := make([]any, ncols)
+		ptrs := make([]any, ncols)
+		for i := range rawVals {
+			ptrs[i] = &rawVals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, false, err
+		}
+		out = append(out, buildAggRow(q, rawVals))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	trunc := len(out) > limit
+	if trunc {
+		out = out[:limit]
+	}
+	return out, trunc, nil
+}
+
+func (v *VirtualTableExecutor) searchClickHouse(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+	db, err := v.clickhouseDB(ctx, cname, conn)
+	if err != nil {
+		return nil, false, err
+	}
+	return v.searchSQLDB(ctx, dialectClickHouse, "clickhouse", db, ont, ot, q)
+}
+
+func (v *VirtualTableExecutor) aggregateClickHouse(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+	db, err := v.clickhouseDB(ctx, cname, conn)
+	if err != nil {
+		return nil, false, err
+	}
+	return v.aggregateSQLDB(ctx, dialectClickHouse, "clickhouse", db, ot, q)
+}
+
+func (v *VirtualTableExecutor) searchMSSQL(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+	db, err := v.mssqlDB(ctx, cname, conn)
+	if err != nil {
+		return nil, false, err
+	}
+	return v.searchSQLDB(ctx, dialectMSSQL, "mssql", db, ont, ot, q)
+}
+
+func (v *VirtualTableExecutor) aggregateMSSQL(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+	db, err := v.mssqlDB(ctx, cname, conn)
+	if err != nil {
+		return nil, false, err
+	}
+	return v.aggregateSQLDB(ctx, dialectMSSQL, "mssql", db, ot, q)
+}
+
+func (v *VirtualTableExecutor) resolveHostedIcebergDataset(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType) (*IcebergDatasetMeta, string, bool, error) {
+	dsName := strings.TrimSpace(ot.Datasource.Dataset)
+	var meta *IcebergDatasetMeta
+	if v.LookupDataset != nil {
+		var err error
+		meta, err = v.LookupDataset(ctx, ont.APIName, dsName)
+		if err != nil {
+			return nil, "", false, err
+		}
+	} else if v.DefaultPG != nil {
+		orgID := tenant.OrgFrom(ctx)
+		var m IcebergDatasetMeta
+		err := tenant.WithReadTx(ctx, v.DefaultPG, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+SELECT catalog_namespace, default_branch, markings
+FROM pipeline.dataset
+WHERE org_id = $1 AND ontology = $2 AND name = $3`, orgID, ont.APIName, dsName).Scan(
+				&m.CatalogNamespace, &m.DefaultBranch, &m.Markings,
+			)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", false, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
+				"hosted iceberg dataset %q not found in ontology %q", dsName, ont.APIName)
+		}
+		if err != nil {
+			return nil, "", false, err
+		}
+		meta = &m
+	} else {
+		return nil, "", false, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
+			"hosted iceberg dataset catalog is not configured for %q", dsName)
+	}
+	if meta == nil {
+		return nil, "", false, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
+			"hosted iceberg dataset %q not found", dsName)
+	}
+	// Enforce dataset-level CBAC Markings against the caller's markings before querying DuckDB.
+	if len(meta.Markings) > 0 {
+		callerMarks, _ := objstore.CallerMarkingsFrom(ctx)
+		if !authz.SatisfiesMarkings(callerMarks, meta.Markings) {
+			return nil, "", false, apperr.New(http.StatusForbidden, "MARKING_NOT_HELD",
+				"caller lacks required markings for hosted iceberg dataset %q", dsName)
+		}
+	}
+	// Resolve Iceberg branch: pinned datasetBranch takes precedence; otherwise propagate X-Onto-Branch
+	// with automatic fallback to main when the draft branch has not forked this dataset yet.
+	branch := strings.TrimSpace(ot.Datasource.DatasetBranch)
+	fallback := false
+	if branch == "" {
+		reqBranch := strings.TrimSpace(tenant.BranchFrom(ctx))
+		if reqBranch != "" && reqBranch != tenant.DefaultBranch {
+			branch = reqBranch
+			fallback = true
+		} else if strings.TrimSpace(meta.DefaultBranch) != "" {
+			branch = strings.TrimSpace(meta.DefaultBranch)
+		} else {
+			branch = tenant.DefaultBranch
+		}
+	}
+	return meta, branch, fallback, nil
+}
+
+func (v *VirtualTableExecutor) icebergRunner() (IcebergQueryRunner, error) {
+	if v != nil && v.Runner != nil {
+		return v.Runner, nil
+	}
+	if rc := pipeline.NewRunnerClientFromEnv(); rc != nil {
+		return rc, nil
+	}
+	return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
+		"pipeline-runner is not configured for hosted iceberg virtual table queries")
+}
+
+func (v *VirtualTableExecutor) searchIceberg(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+	meta, branch, fallback, err := v.resolveHostedIcebergDataset(ctx, ont, ot)
+	if err != nil {
+		return nil, false, err
+	}
+	runner, err := v.icebergRunner()
+	if err != nil {
+		return nil, false, err
+	}
+	dsName := strings.TrimSpace(ot.Datasource.Dataset)
+	return searchVirtualRangesWithActor(dialectDuckDB, nil, ont, ot, tenant.OrgFrom(ctx), q, virtualActorFrom(ctx), func(sqlStr string, args []any, columns int, row func([]any)) error {
+		res, qerr := runner.QueryDataset(ctx, pipeline.RunnerDatasetQueryRequest{
+			OrgID:          tenant.OrgFrom(ctx),
+			Ontology:       ont.APIName,
+			Namespace:      meta.CatalogNamespace,
+			Dataset:        dsName,
+			Branch:         branch,
+			FallbackToMain: fallback,
+			SQL:            sqlStr,
+			Args:           args,
+		})
+		if qerr != nil {
+			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "hosted iceberg virtual query on %s: %v", ot.APIName, qerr)
+		}
+		for _, r := range res.Rows {
+			row(r)
+		}
+		return nil
+	})
+}
+
+func (v *VirtualTableExecutor) aggregateIceberg(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+	meta, branch, fallback, err := v.resolveHostedIcebergDataset(ctx, ont, ot)
+	if err != nil {
+		return nil, false, err
+	}
+	runner, err := v.icebergRunner()
+	if err != nil {
+		return nil, false, err
+	}
+	sqlStr, args, err := buildVirtualAggregateSQLWithActor(dialectDuckDB, ot, q, virtualActorFrom(ctx))
+	if err != nil {
+		return nil, false, err
+	}
+	res, err := runner.QueryDataset(ctx, pipeline.RunnerDatasetQueryRequest{
+		OrgID:          tenant.OrgFrom(ctx),
+		Ontology:       ont.APIName,
+		Namespace:      meta.CatalogNamespace,
+		Dataset:        strings.TrimSpace(ot.Datasource.Dataset),
+		Branch:         branch,
+		FallbackToMain: fallback,
+		SQL:            sqlStr,
+		Args:           args,
+	})
+	if err != nil {
+		return nil, false, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "hosted iceberg virtual aggregate on %s: %v", ot.APIName, err)
+	}
+	out := make([]objstore.AggRow, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		out = append(out, buildAggRow(q, r))
 	}
 	limit := q.Limit
 	if limit <= 0 {
