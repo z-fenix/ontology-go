@@ -253,7 +253,7 @@ jobs:
           ONTO_S3_ACCESS_KEY="onto" \
           ONTO_S3_SECRET_KEY="ontorustfssecret" \
           ONTO_TEST_MYSQL_ADDRESS="mysql://root:pw@127.0.0.1:13306/erp" \
-          go test -v -count=1 ./engine/...
+          go test -v -count=1 -p 1 ./engine/... ./server/...
 
   # Builds the images of a release without publishing them, and installs them in a cluster without internet.
   deploy:

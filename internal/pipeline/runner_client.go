@@ -107,14 +107,18 @@ type RunnerMaterializeRequest struct {
 	PipelineName     string             `json:"pipelineName"`
 	TargetObjectType string             `json:"targetObjectType"`
 	OutputNodeID     string             `json:"outputNodeId"`
-	Rows             []map[string]any   `json:"rows"`
+	Rows             []map[string]any   `json:"rows"`                    // oldest first
+	RowWatermarks    []string           `json:"rowWatermarks,omitempty"` // with a look-back: the watermark value of each row
+	WatermarkType    string             `json:"watermarkType,omitempty"` // and their type in PostgreSQL
+	LookbackKnown    bool               `json:"lookbackKnown,omitempty"` // the last run recorded all of the look-back
 	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
 	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
 	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
 	CompiledSQL      string             `json:"compiledSql,omitempty"`
 	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
 	TriggeredBy      string             `json:"triggeredBy,omitempty"`
-	FinalBatch       bool               `json:"finalBatch"`
+	// FinalBatch has no effect. A pipeline-runner of an earlier release sends it, and unknown fields are refused.
+	FinalBatch bool `json:"finalBatch"`
 }
 
 // RunnerEgressCheck is POSTed by pipeline-runner to OMS /internal/pipelines/egress/check before it connects to the

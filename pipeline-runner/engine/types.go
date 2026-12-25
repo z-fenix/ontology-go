@@ -260,6 +260,8 @@ type JobRequest struct {
 	AIPLogicTarget   *AIPLogicTarget             `json:"aipLogicTarget,omitempty"`
 	CallbackURL      string                      `json:"callbackUrl,omitempty"`
 	CallbackToken    string                      `json:"callbackToken,omitempty"`
+	// Progress is what the last run recorded. It comes from the database, not with the request.
+	Progress *Progress `json:"-"`
 }
 
 type NodeMetric struct {
@@ -377,14 +379,16 @@ type MaterializeRequest struct {
 	PipelineName     string             `json:"pipelineName"`
 	TargetObjectType string             `json:"targetObjectType"`
 	OutputNodeID     string             `json:"outputNodeId"`
-	Rows             []map[string]any   `json:"rows"`
+	Rows             []map[string]any   `json:"rows"`                    // oldest first
+	RowWatermarks    []string           `json:"rowWatermarks,omitempty"` // with a look-back: the watermark value of each row
+	WatermarkType    string             `json:"watermarkType,omitempty"` // and their type in PostgreSQL
+	LookbackKnown    bool               `json:"lookbackKnown,omitempty"` // the last run recorded all of the look-back
 	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
 	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
 	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
 	CompiledSQL      string             `json:"compiledSql,omitempty"`
 	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
 	TriggeredBy      string             `json:"triggeredBy,omitempty"`
-	FinalBatch       bool               `json:"finalBatch"`
 }
 
 type MaterializeResult struct {

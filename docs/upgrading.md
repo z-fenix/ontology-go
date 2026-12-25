@@ -51,6 +51,23 @@
 - **流水线能读取属性名含大写字母的对象类型（无需迁移，请按顺序升级）**：
   - 此前对象类型只要有 `tailNumber` 这样的属性，用它作“对象类型”来源的流水线在预览和运行时都会报错 `Referenced column "tailNumber" not found`，水位列填这类属性时也一样，现已修正。下游节点看到的仍是属性名，已保存的流水线不用修改，以前失败的请重新运行。
   - **先升级 `oms` 和 `automate-service`，再升级 `pipeline-runner`**。新版 `pipeline-runner` 遇到旧版的这两个服务时，所有用“对象类型”作来源的流水线都会失败，返回 `502 OBJECT_COLUMNS_MISSING`，全部升级后重新运行即可。
+- **流水线按水位列的类型增量读取（无需迁移，请检查有没有漏读）**：
+  - 此前经过 `pipeline-runner` 的流水线把水位当作文本比较，`10` 排在 `9` 前面。水位列是数字时，跨过位数的行（例如水位为 `9` 时的 10 和 11）会被漏读，小数还可能重读，运行都显示成功。`PG_TABLE`、“对象类型”、连接器和按水位读取的数据集来源都受影响。带时区的时间列，只有 `pipeline-runner` 的时区不是 UTC，或手工填写过 `2026-10-25T00:30:00Z` 这种格式的水位时，才可能漏读或重读。现在数字、日期和时间按各自的类型比较，其余类型仍按文本比较。
+  - **升级后会自动从已保存的水位继续读，但水位以下漏掉的行不会自动补上。** 请用此语句列出可能受影响的流水线（水位列是文本的不受影响），再与来源核对行数：`SELECT id, org_id, ontology, branch, api_name, watermark_column, watermark_value FROM pipeline.definition AS d WHERE watermark_value ~ '^-?[0-9.]+(e[+-]?[0-9]+)?$' AND EXISTS (SELECT 1 FROM pipeline.run WHERE pipeline_id = d.id AND runner_id <> '');`
+  - **补读方法**：把水位改到漏读的行之前，再运行一次。各次运行的水位在 `pipeline.run` 的 `watermark_before` 和 `watermark_after`。可以在控制台改“当前水位值”；要从头读，请执行 `UPDATE pipeline.definition SET watermark_value = '' WHERE id = '<流水线 id>';`，在控制台留空不会清除已保存的水位。
+    - 写入对象时可以放心重读，已有对象按主键更新，`APPEND_ONLY` 会跳过；但没有配数据源的对象类型，用户编辑过的属性会被来源的值覆盖。
+    - 写入数据集且写入模式为 `APPEND` 时，重读的行会重复追加。请把模式临时改成 `OVERWRITE`，从头读一次，再改回 `APPEND`；来源已不保留全部历史时不要这样做，只补缺少的行。
+  - 已保存的水位不用修改。水位与列的类型不符时（例如换过水位列，但水位还是旧列的值），现在运行失败，返回 `400 WATERMARK_TYPE_MISMATCH` 并写明是哪一列，此前会按文本比较。请把水位改成新列的值。
+- **用 `_updated_at` 作水位列时，水位现在会推进（无需迁移）**：
+  - 此前“对象类型”来源可以用 `_updated_at` 作水位列，但水位一直不变，每次运行都从同一处重读。现在每次运行后，水位是本次读到的对象里最晚的更新时间。升级后的第一次运行仍从原来的水位开始，之后只读有变化的对象。以前写入 `APPEND` 数据集的这类流水线，数据集里会有重复的行，请按上面的方法用 `OVERWRITE` 从头写一次。可用此语句列出：`SELECT id, org_id, ontology, branch, api_name, watermark_value FROM pipeline.definition WHERE watermark_column = '_updated_at' OR nodes::text LIKE '%"_updated_at"%';`
+  - `_updated_at` 是写入事务开始的时间，较晚才提交的事务，时间可能早于水位。请设置 `watermarkLookback`，长度不短于最长的写入事务。
+- **经过 `pipeline-runner` 的流水线能读到迟到的行（无需迁移，请先升级 `oms`，再升级 `pipeline-runner`）**：
+  - 此前这类流水线会忽略 `watermarkLookback`，也读不到后来写入、水位值与已保存的值相同的行。现在两种行都会读到，处理过的不会重复写入。升级后的第一次运行只读水位之后的行，并记下窗口内已有的行，从第二次运行起生效；升级前漏掉的行不会自动补上，请按上面的方法补读。
+  - 先升级了 `pipeline-runner` 时，设有 `watermarkLookback` 并写入对象的流水线会失败，返回 `400 INVALID_BODY`；升级 `oms` 后重新运行即可。
+  - **以前被忽略的 `watermarkLookback` 现在会检查。** 时间或日期列要填时长（如 `24h`），数字列要填数字，文本列不能用；不符时运行失败，返回 `400 INVALID_WATERMARK_LOOKBACK`。请在升级前用此语句列出设置过的流水线并核对：`SELECT id, org_id, ontology, branch, api_name, watermark_column, watermark_lookback FROM pipeline.definition WHERE watermark_lookback <> '';`
+  - 只有一个来源时，被隔离或被筛选掉的行也计入水位，不再每次重读、重复隔离。有多个来源时，被隔离的行计入，被筛选掉的不计入。
+  - 水位改为在全部输出写完后才保存。此前先写对象、后写数据集的流水线，写数据集失败时水位可能已经推进，那些行不会再写入数据集。
+- **`UNION` 之后的水位按来源的类型取最大值（无需迁移）**：此前不经过 `pipeline-runner` 的流水线在 `UNION` 之后按文本取最大值，`9` 会排在 `10` 前面，下一次运行会重读一部分行，不会漏读。各来源的水位列类型相同（或都是整数）时已修正；升级后的第一次运行可能再重读一次。
 - **流水线的错误不再包含数据库地址（无需迁移，请检查历史记录）**：此前连接 PostgreSQL 或 MySQL 失败时，运行记录和 `pipeline-runner` 日志里的错误可能带有完整的连接地址，包括密码。可用此语句查找，并轮换其中的密码：`SELECT org_id, id, started_at FROM pipeline.run WHERE error_message LIKE '%Unable to connect to Postgres at%' OR error_message LIKE '%Failed to connect to MySQL database with parameters%';`
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **自动化模拟触发按调用者的权限返回明细（无需迁移，自行部署时需要配置）**：
