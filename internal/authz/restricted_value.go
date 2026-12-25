@@ -1,0 +1,175 @@
+package authz
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/acme/ontology/internal/spec"
+)
+
+// PostgreSQL has a time after and one before all others.
+var (
+	rvEndOfTime   = time.Unix(1<<55, 0).UTC()
+	rvStartOfTime = time.Unix(-1<<55, 0).UTC()
+)
+
+var rvTimeLayouts = []string{
+	"2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05Z07", "2006-01-02 15:04:05",
+	"2006-01-02 15:04Z07:00", "2006-01-02 15:04Z07", "2006-01-02 15:04", time.DateOnly,
+}
+
+// rvTime reads a timestamp or, if base is a date, the day that v names. Rules, attributes, snapshots and some sources
+// hold times as text in one of the forms of ISO 8601. Without a time zone, they are in UTC.
+func rvTime(base spec.BaseType, v any) (time.Time, bool) {
+	t, ok := v.(time.Time)
+	if ok {
+		t = t.UTC()
+	} else {
+		text := strings.TrimSpace(fmt.Sprint(v))
+		switch text {
+		case "infinity":
+			return rvEndOfTime, true
+		case "-infinity":
+			return rvStartOfTime, true
+		}
+		if len(text) > 10 && text[10] == 'T' {
+			text = text[:10] + " " + text[11:]
+		}
+		for _, layout := range rvTimeLayouts {
+			var err error
+			if t, err = time.Parse(layout, text); err == nil {
+				ok = true
+				break
+			}
+		}
+	}
+	if ok && base == spec.TDate {
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), true
+	}
+	return t.UTC(), ok
+}
+
+// rvValue reads v as a value of type base, or reports that it is none. Attributes of users may hold anything as text.
+func rvValue(base spec.BaseType, v any) (any, bool) {
+	text, isText := v.(string)
+	switch base {
+	case spec.TTimestamp, spec.TDate:
+		t, ok := rvTime(base, v)
+		return t, ok
+	case spec.TInteger, spec.TLong, spec.TDouble:
+		if _, ok := toFloat(v); ok || !isText {
+			return v, ok
+		}
+		text = strings.TrimSpace(text)
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return n, true
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	case spec.TBoolean:
+		if isText {
+			return strings.EqualFold(text, "true"), strings.EqualFold(text, "true") || strings.EqualFold(text, "false")
+		}
+		_, ok := v.(bool)
+		return v, ok
+	case spec.TString:
+		return fmt.Sprint(v), toAnySlice(v) == nil
+	}
+	return v, true
+}
+
+// rvArg reads what a rule compares a property of type base with. It reports false if that is no such value: the
+// comparison must then not let any row through, not even under a NOT, so its result is negated, which tells that it is
+// under an odd number of NOTs.
+func rvArg(base spec.BaseType, op string, val any, negated bool) (any, bool) {
+	if val == nil || op == "CONTAINS" || op == "STARTS_WITH" {
+		return val, true
+	}
+	if op != "IN" {
+		return rvValue(base, val)
+	}
+	var items []any
+	for _, item := range toAnySlice(val) {
+		if item == nil {
+			continue
+		}
+		if v, ok := rvValue(base, item); ok {
+			items = append(items, v)
+		} else if negated {
+			return nil, false
+		}
+	}
+	return items, true
+}
+
+// rvBase is the type by which n compares a property, or "" if it looks for an element of an array or a part of a text.
+func rvBase(ot *spec.ObjectType, n *spec.RVNode) spec.BaseType {
+	var bases []spec.BaseType
+	for _, o := range []spec.RVOperand{n.LHS, n.RHS} {
+		if p := ot.Properties[o.Name]; o.Kind == spec.RVOperandProp && p != nil {
+			bases = append(bases, p.Type.Base)
+		}
+	}
+	switch {
+	case len(bases) == 0, n.Op == "CONTAINS", n.Op == "STARTS_WITH", n.Op == "IN" && n.LHS.Kind != spec.RVOperandProp, bases[0] == spec.TArray:
+		return ""
+	case len(bases) == 1 || bases[0] == bases[1] || bases[0] == spec.TTimestamp && bases[1] == spec.TDate:
+		return bases[0]
+	case bases[0] == spec.TDate && bases[1] == spec.TTimestamp:
+		return spec.TTimestamp
+	}
+	return ""
+}
+
+// evalRVCompare compares the values of n for one object.
+func evalRVCompare(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, props map[string]any, negated bool) bool {
+	lhs, rhs := resolveEvalOperand(n.LHS, actor, props), resolveEvalOperand(n.RHS, actor, props)
+	if n.LHS.Kind == spec.RVOperandProp && n.RHS.Kind == spec.RVOperandProp && lhs == nil && rhs == nil {
+		return false // as in SQL, two unknown values are not equal
+	}
+	if base := rvBase(ot, n); base != "" {
+		read := func(o spec.RVOperand, v, other any) (any, bool) {
+			if o.Kind != spec.RVOperandProp {
+				return rvArg(base, n.Op, v, negated)
+			}
+			if v == nil || other == nil { // whatever a row holds, it is not NULL
+				return v, true
+			}
+			return rvValue(base, v)
+		}
+		l, lok := read(n.LHS, lhs, rhs)
+		r, rok := read(n.RHS, rhs, lhs)
+		if !lok || !rok {
+			return negated
+		}
+		lhs, rhs = l, r
+	}
+	return evalRVCompareValues(n.Op, lhs, rhs)
+}
+
+// rvBound is a value of rvArg as the SQL binds it.
+func rvBound(prop *spec.Property, val any) any {
+	t, ok := val.(time.Time)
+	switch {
+	case !ok:
+		return val
+	case t.Equal(rvEndOfTime):
+		return "infinity"
+	case t.Equal(rvStartOfTime):
+		return "-infinity"
+	case prop.Type.Base == spec.TDate:
+		return t.Format(time.DateOnly)
+	}
+	return t
+}
+
+// rvBoolLit is a condition that is the same for all rows.
+func rvBoolLit(d RVSQLDialect, v bool) string {
+	if v {
+		return rvTrueLit(d)
+	}
+	return rvFalseLit(d)
+}
