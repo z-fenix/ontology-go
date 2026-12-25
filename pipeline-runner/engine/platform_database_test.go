@@ -16,7 +16,7 @@ import (
 func previewPlatform(eng *engine.Engine, org string, cfg engine.NodeConfig, watermark string) ([]string, error) {
 	res, err := eng.Execute(context.Background(), engine.JobRequest{
 		RunID: "prev_platform", OrgID: org, Ontology: "isolation", Mode: "PREVIEW", Limit: 50,
-		ObjectSources: map[string]engine.ObjectSourceMeta{"Order": {ObjectType: "Order", TableName: "obj.isolation__order", PKColumn: "id", Columns: []string{"id"}}},
+		ObjectSources: map[string]engine.ObjectSourceMeta{"Order": {ObjectType: "Order", TableName: "obj.isolation__order", PKColumn: "id", Columns: []string{"id"}, ColumnNames: map[string]string{"id": "id"}}},
 		Definition: engine.PipelineDefinition{ID: "pipe_platform", APIName: "platform", WatermarkColumn: "id", WatermarkValue: watermark,
 			Nodes: []engine.PipelineNode{{ID: "src", Kind: engine.NodeSource, Config: cfg}}},
 	})

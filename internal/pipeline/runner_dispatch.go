@@ -103,16 +103,19 @@ func (e *Executor) buildRunnerRequest(
 						return req, fmt.Errorf("SOURCE node %q references unknown objectType %q", n.ID, n.Config.ObjectType)
 					}
 					cols := make([]string, 0, len(ot.Properties))
-					for propName, p := range ot.Properties {
-						if objstore.Stored(p) {
+					colNames := make(map[string]string, len(ot.Properties))
+					for _, propName := range ot.PropertyOrder {
+						if p := ot.Properties[propName]; p != nil && objstore.Stored(p) {
 							cols = append(cols, propName)
+							colNames[propName] = objstore.ColumnName(p)
 						}
 					}
 					req.ObjectSources[n.Config.ObjectType] = RunnerObjectSourceMeta{
-						ObjectType: ot.APIName,
-						TableName:  ot.TableName,
-						PKColumn:   ot.PrimaryKey,
-						Columns:    cols,
+						ObjectType:  ot.APIName,
+						TableName:   ot.TableName,
+						PKColumn:    ot.PrimaryKey,
+						Columns:     cols,
+						ColumnNames: colNames,
 					}
 				}
 			case "CONNECTOR":
