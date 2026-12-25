@@ -3,24 +3,67 @@
 package spec
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
 	"gopkg.in/yaml.v3"
 )
 
+var (
+	automationStepCELOnce sync.Once
+	automationStepCELEnv  *cel.Env
+	automationStepCELErr  error
+)
+
+func compileAutomationStepWhenCEL(expr string) error {
+	automationStepCELOnce.Do(func() {
+		changedMacro := cel.GlobalMacro("changed", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
+			return eh.NewCall(operators.In, args[0], eh.NewIdent("changedFields")), nil
+		})
+		automationStepCELEnv, automationStepCELErr = cel.NewEnv(
+			cel.Variable("object", cel.MapType(cel.StringType, cel.DynType)),
+			cel.Variable("previous", cel.MapType(cel.StringType, cel.DynType)),
+			cel.Variable("changedFields", cel.ListType(cel.StringType)),
+			cel.Variable("source", cel.StringType),
+			cel.Variable("steps", cel.MapType(cel.StringType, cel.DynType)),
+			cel.Macros(changedMacro),
+		)
+	})
+	if automationStepCELErr != nil {
+		return automationStepCELErr
+	}
+	parsed, iss := automationStepCELEnv.Compile(expr)
+	if iss != nil && iss.Err() != nil {
+		return iss.Err()
+	}
+	if parsed.OutputType() != cel.BoolType && parsed.OutputType() != cel.DynType {
+		return fmt.Errorf("expression must evaluate to bool, got %s", parsed.OutputType())
+	}
+	return nil
+}
+
 // rawAutomationType is the YAML shape of an `automationType`/`automationTypes` block.
 type rawAutomationType struct {
-	APIName     string                 `yaml:"apiName"`
-	DisplayName string                 `yaml:"displayName"`
-	Description string                 `yaml:"description"`
-	I18n        I18nMap                `yaml:"i18n"`
-	Enabled     *bool                  `yaml:"enabled"` // nil means true: an automation is on unless turned off
-	Trigger     rawAutomationTrig      `yaml:"trigger"`
-	Action      *AutomationAction      `yaml:"action"`
-	Effect      *AutomationEffect      `yaml:"effect"`
-	RetryPolicy *AutomationRetryPolicy `yaml:"retryPolicy"`
+	APIName             string                 `yaml:"apiName"`
+	DisplayName         string                 `yaml:"displayName"`
+	Description         string                 `yaml:"description"`
+	I18n                I18nMap                `yaml:"i18n"`
+	Enabled             *bool                  `yaml:"enabled"` // nil means true: an automation is on unless turned off
+	Trigger             rawAutomationTrig      `yaml:"trigger"`
+	Action              *AutomationAction      `yaml:"action"`
+	Effect              *AutomationEffect      `yaml:"effect"`
+	Effects             []AutomationEffectStep `yaml:"effects"`
+	MuteWindowSeconds   int                    `yaml:"muteWindowSeconds"`
+	MuteScope           string                 `yaml:"muteScope"`
+	DigestWindowSeconds int                    `yaml:"digestWindowSeconds"`
+	DigestNotify        *AutomationNotifyStep  `yaml:"digestNotify"`
+	RetryPolicy         *AutomationRetryPolicy `yaml:"retryPolicy"`
 }
 
 // rawAutomationTrig mirrors AutomationTrigger but as pointers, so YAML decoding leaves whichever
@@ -68,7 +111,8 @@ func validTimezone(name string) bool {
 func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect", "retryPolicy")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect", "effects",
+		"muteWindowSeconds", "muteScope", "digestWindowSeconds", "digestNotify", "retryPolicy")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -87,8 +131,22 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	if r.Action != nil {
 		act = *r.Action
 	}
-	at := &AutomationType{APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
-		Enabled: enabled, Action: act, Effect: r.Effect, RetryPolicy: r.RetryPolicy, Pos: posOf(f, n)}
+	at := &AutomationType{
+		APIName:             r.APIName,
+		DisplayName:         r.DisplayName,
+		Description:         r.Description,
+		I18n:                r.I18n,
+		Enabled:             enabled,
+		Action:              act,
+		Effect:              r.Effect,
+		Effects:             r.Effects,
+		MuteWindowSeconds:   r.MuteWindowSeconds,
+		MuteScope:           strings.ToUpper(strings.TrimSpace(r.MuteScope)),
+		DigestWindowSeconds: r.DigestWindowSeconds,
+		DigestNotify:        r.DigestNotify,
+		RetryPolicy:         r.RetryPolicy,
+		Pos:                 posOf(f, n),
+	}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
 	}
@@ -98,10 +156,27 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	if r.RetryPolicy != nil {
 		c.compileAutomationRetryPolicy(f, n, p, at)
 	}
+	c.compileAutomationWindows(f, n, p, at)
+
 	hasAction := r.Action != nil && strings.TrimSpace(r.Action.Type) != ""
 	hasAgentTask := r.Effect != nil && r.Effect.AgentTask != nil
+	hasEffectsField := fieldNode(n, "effects") != nil
+	hasEffects := len(r.Effects) > 0
+
+	if hasEffectsField {
+		if hasAction || hasAgentTask {
+			c.errf("AU010", posOf(f, n), p+".effects", "automation cannot combine effects[] with top-level action or effect.agentTask")
+			return
+		}
+		if !hasEffects {
+			c.errf("AU010", fieldPos(f, n, "effects"), p+".effects", "automation effects[] must contain at least one step")
+			return
+		}
+		c.compileAutomationEffects(f, n, p, at)
+		return
+	}
 	if hasAction == hasAgentTask {
-		c.errf("AU008", posOf(f, n), p, "automation must specify exactly one of action or effect.agentTask")
+		c.errf("AU008", posOf(f, n), p, "automation must specify exactly one of action, effect.agentTask, or effects[]")
 		return
 	}
 	if hasAction {
@@ -307,5 +382,179 @@ func (c *compiler) compileAutomationRetryPolicy(f string, n *yaml.Node, p string
 	}
 	if pol.BackoffMultiplier < 1.0 || pol.BackoffMultiplier > 10.0 {
 		c.errf("AU009", fieldPos(f, rn, "backoffMultiplier"), rp+".backoffMultiplier", "retryPolicy.backoffMultiplier must be between 1.0 and 10.0; got %g", pol.BackoffMultiplier)
+	}
+}
+
+func (c *compiler) compileAutomationWindows(f string, n *yaml.Node, p string, at *AutomationType) {
+	if at.MuteWindowSeconds < 0 || at.MuteWindowSeconds > 86400*7 {
+		c.errf("AU010", fieldPos(f, n, "muteWindowSeconds"), p+".muteWindowSeconds", "muteWindowSeconds must be between 0 and 604800; got %d", at.MuteWindowSeconds)
+	}
+	if at.MuteScope != "" && at.MuteScope != "OBJECT" && at.MuteScope != "AUTOMATION" {
+		c.errf("AU010", fieldPos(f, n, "muteScope"), p+".muteScope", "muteScope must be OBJECT or AUTOMATION; got %q", at.MuteScope)
+	}
+	if at.MuteWindowSeconds > 0 && at.MuteScope == "" {
+		if at.Trigger.Schedule != nil {
+			at.MuteScope = "AUTOMATION"
+		} else {
+			at.MuteScope = "OBJECT"
+		}
+	}
+	if at.DigestWindowSeconds < 0 || at.DigestWindowSeconds > 86400*7 {
+		c.errf("AU010", fieldPos(f, n, "digestWindowSeconds"), p+".digestWindowSeconds", "digestWindowSeconds must be between 0 and 604800; got %d", at.DigestWindowSeconds)
+	}
+	if at.DigestNotify != nil {
+		dn := fieldNode(n, "digestNotify")
+		c.checkKeys(f, dn, p+".digestNotify", "channel", "recipients", "subject", "body")
+		c.validateNotifyStep(f, dn, p+".digestNotify", at.DigestNotify)
+	}
+}
+
+var validEffectNotifyChannels = map[string]bool{
+	"":         true,
+	"IN_APP":   true,
+	"EMAIL":    true,
+	"WEBHOOK":  true,
+	"FEISHU":   true,
+	"DINGTALK": true,
+}
+
+func (c *compiler) validateNotifyStep(f string, n *yaml.Node, path string, ns *AutomationNotifyStep) {
+	ns.Channel = strings.ToUpper(strings.TrimSpace(ns.Channel))
+	if !validEffectNotifyChannels[ns.Channel] {
+		c.errf("AU010", fieldPos(f, n, "channel"), path+".channel", "notify channel must be IN_APP, EMAIL, WEBHOOK, FEISHU, or DINGTALK; got %q", ns.Channel)
+	}
+	if ns.Channel == "" {
+		ns.Channel = "IN_APP"
+	}
+	if strings.TrimSpace(ns.Subject) == "" && strings.TrimSpace(ns.Body) == "" {
+		c.errf("AU010", posOf(f, n), path, "notify step must declare a non-empty subject or body")
+	}
+	if openN, closeN := countTemplates(ns.Subject); openN != closeN {
+		c.errf("AU005", fieldPos(f, n, "subject"), path+".subject", "unbalanced template braces in %q", ns.Subject)
+	}
+	if openN, closeN := countTemplates(ns.Body); openN != closeN {
+		c.errf("AU005", fieldPos(f, n, "body"), path+".body", "unbalanced template braces in %q", ns.Body)
+	}
+}
+
+func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at *AutomationType) {
+	en := fieldNode(n, "effects")
+	seenIDs := map[string]bool{}
+	for i := range at.Effects {
+		step := &at.Effects[i]
+		sp := fmt.Sprintf("%s.effects[%d]", p, i)
+		var sn *yaml.Node
+		if en != nil && en.Kind == yaml.SequenceNode && i < len(en.Content) {
+			sn = en.Content[i]
+			c.checkKeys(f, sn, sp, "id", "kind", "when", "onError", "functionCall", "action", "notify", "agentTask")
+		}
+		if !reMemberName.MatchString(step.ID) {
+			c.errf("AU010", fieldPos(f, sn, "id"), sp+".id", "effect step id %q must match %s", step.ID, reMemberName)
+		} else if seenIDs[step.ID] {
+			c.errf("AU010", fieldPos(f, sn, "id"), sp+".id", "duplicate effect step id %q", step.ID)
+		} else {
+			seenIDs[step.ID] = true
+		}
+
+		onErr := strings.ToUpper(strings.TrimSpace(step.OnError))
+		if onErr == "" {
+			onErr = "ABORT"
+		}
+		if onErr != "ABORT" && onErr != "CONTINUE" {
+			c.errf("AU010", fieldPos(f, sn, "onError"), sp+".onError", "onError must be ABORT or CONTINUE; got %q", step.OnError)
+		}
+		step.OnError = onErr
+
+		if strings.TrimSpace(step.When) != "" {
+			if openN, closeN := countTemplates(step.When); openN != closeN {
+				c.errf("AU005", fieldPos(f, sn, "when"), sp+".when", "unbalanced template braces in when %q", step.When)
+			}
+			if err := compileAutomationStepWhenCEL(step.When); err != nil {
+				c.errf("AU010", fieldPos(f, sn, "when"), sp+".when", "invalid CEL when expression %q: %v", step.When, err)
+			}
+		}
+
+		switch step.Kind {
+		case "functionCall":
+			if step.FunctionCall == nil || step.Action != nil || step.Notify != nil || step.AgentTask != nil {
+				c.errf("AU010", posOf(f, sn), sp, "step kind functionCall must declare only functionCall")
+				continue
+			}
+			fnNode := fieldNode(sn, "functionCall")
+			c.checkKeys(f, fnNode, sp+".functionCall", "function", "parameters")
+			if strings.TrimSpace(step.FunctionCall.Function) == "" {
+				c.errf("AU010", fieldPos(f, fnNode, "function"), sp+".functionCall.function", "functionCall.function must not be empty")
+			} else if _, ok := c.out.FunctionTypes[step.FunctionCall.Function]; !ok {
+				c.errf("AU010", fieldPos(f, fnNode, "function"), sp+".functionCall.function",
+					"unknown functionType %q%s", step.FunctionCall.Function, didYouMean(step.FunctionCall.Function, keys(c.out.FunctionTypes)))
+			}
+			for _, k := range keys(step.FunctionCall.Parameters) {
+				v := step.FunctionCall.Parameters[k]
+				if openN, closeN := countTemplates(v); openN != closeN {
+					c.errf("AU005", fieldPos(f, fnNode, "parameters"), sp+".functionCall.parameters."+k, "unbalanced template braces in %q", v)
+				}
+			}
+		case "action":
+			if step.Action == nil || step.FunctionCall != nil || step.Notify != nil || step.AgentTask != nil {
+				c.errf("AU010", posOf(f, sn), sp, "step kind action must declare only action")
+				continue
+			}
+			an := fieldNode(sn, "action")
+			c.checkKeys(f, an, sp+".action", "type", "parameters")
+			if _, ok := c.out.ActionTypes[step.Action.Type]; !ok {
+				c.errf("AU010", fieldPos(f, an, "type"), sp+".action.type",
+					"unknown action type %q%s", step.Action.Type, didYouMean(step.Action.Type, keys(c.out.ActionTypes)))
+			}
+			for _, k := range keys(step.Action.Parameters) {
+				v := step.Action.Parameters[k]
+				if openN, closeN := countTemplates(v); openN != closeN {
+					c.errf("AU005", fieldPos(f, an, "parameters"), sp+".action.parameters."+k, "unbalanced template braces in %q", v)
+				}
+			}
+		case "notify":
+			if step.Notify == nil || step.FunctionCall != nil || step.Action != nil || step.AgentTask != nil {
+				c.errf("AU010", posOf(f, sn), sp, "step kind notify must declare only notify")
+				continue
+			}
+			nn := fieldNode(sn, "notify")
+			c.checkKeys(f, nn, sp+".notify", "channel", "recipients", "subject", "body")
+			c.validateNotifyStep(f, nn, sp+".notify", step.Notify)
+		case "agentTask":
+			if step.AgentTask == nil || step.FunctionCall != nil || step.Action != nil || step.Notify != nil {
+				c.errf("AU010", posOf(f, sn), sp, "step kind agentTask must declare only agentTask")
+				continue
+			}
+			tn := fieldNode(sn, "agentTask")
+			c.checkKeys(f, tn, sp+".agentTask", "agentType", "prompt", "guardrailMode", "maxTurns", "provider", "model", "saveMemory")
+			task := step.AgentTask
+			if strings.TrimSpace(task.AgentType) != "" {
+				if _, ok := c.out.AgentTypes[task.AgentType]; !ok {
+					c.errf("AU010", fieldPos(f, tn, "agentType"), sp+".agentTask.agentType",
+						"unknown agentType %q%s", task.AgentType, didYouMean(task.AgentType, keys(c.out.AgentTypes)))
+				}
+			}
+			if strings.TrimSpace(task.Prompt) == "" {
+				c.errf("AU010", fieldPos(f, tn, "prompt"), sp+".agentTask.prompt", "agentTask.prompt must not be empty")
+			}
+			if openN, closeN := countTemplates(task.Prompt); openN != closeN {
+				c.errf("AU005", fieldPos(f, tn, "prompt"), sp+".agentTask.prompt", "unbalanced template braces in prompt %q", task.Prompt)
+			}
+			gm := strings.ToUpper(strings.TrimSpace(task.GuardrailMode))
+			if gm == "" {
+				gm = "READ_ONLY"
+			}
+			if gm != "READ_ONLY" && gm != "APPROVAL_REQUIRED" {
+				c.errf("AU010", fieldPos(f, tn, "guardrailMode"), sp+".agentTask.guardrailMode", "guardrailMode must be READ_ONLY or APPROVAL_REQUIRED; got %q", task.GuardrailMode)
+			}
+			task.GuardrailMode = gm
+			if task.MaxTurns < 0 || task.MaxTurns > 12 {
+				c.errf("AU010", fieldPos(f, tn, "maxTurns"), sp+".agentTask.maxTurns", "maxTurns must be between 1 and 12")
+			}
+			if task.MaxTurns == 0 {
+				task.MaxTurns = 5
+			}
+		default:
+			c.errf("AU010", fieldPos(f, sn, "kind"), sp+".kind", "effect step kind must be functionCall, action, notify, or agentTask; got %q", step.Kind)
+		}
 	}
 }

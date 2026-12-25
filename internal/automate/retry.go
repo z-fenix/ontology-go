@@ -59,23 +59,24 @@ var permanentErrorCodes = map[string]bool{
 }
 
 var transientErrorCodes = map[string]bool{
-	"WRITEBACK_FAILED":      true,
-	"WEBHOOK_FAILED":        true,
-	"RUNTIME_UNAVAILABLE":   true,
-	"AUTHZ_UNAVAILABLE":     true,
-	"ONTOLOGY_UNAVAILABLE":  true,
-	"FUNCTION_TIMEOUT":      true,
-	"FUNCTION_UNAVAILABLE":  true,
-	"RATE_LIMITED":          true,
-	"TOO_MANY_REQUESTS":     true,
-	"TIMEOUT":               true,
-	"UPSTREAM_UNAVAILABLE":  true,
-	"SERVICE_UNAVAILABLE":   true,
-	"BAD_GATEWAY":           true,
-	"GATEWAY_TIMEOUT":       true,
-	"INTERNAL_ERROR":        true,
-	"TEMPORAL_UNAVAILABLE":  true,
-	"TIMESERIES_QUERY_FAIL": true,
+	"WRITEBACK_FAILED":            true,
+	"WEBHOOK_FAILED":              true,
+	"RUNTIME_UNAVAILABLE":         true,
+	"AUTHZ_UNAVAILABLE":           true,
+	"ONTOLOGY_UNAVAILABLE":        true,
+	"FUNCTION_TIMEOUT":            true,
+	"FUNCTION_UNAVAILABLE":        true,
+	"RATE_LIMITED":                true,
+	"TOO_MANY_REQUESTS":           true,
+	"TIMEOUT":                     true,
+	"UPSTREAM_UNAVAILABLE":        true,
+	"SERVICE_UNAVAILABLE":         true,
+	"BAD_GATEWAY":                 true,
+	"GATEWAY_TIMEOUT":             true,
+	"INTERNAL_ERROR":              true,
+	"TEMPORAL_UNAVAILABLE":        true,
+	"TIMESERIES_QUERY_FAIL":       true,
+	"LLM_PROVIDER_NOT_CONFIGURED": true,
 }
 
 // classifyActionError distinguishes transient failures worth retrying with backoff from permanent
@@ -164,12 +165,15 @@ func nextRetryDelay(pol spec.AutomationRetryPolicy, attemptsSoFar int) time.Dura
 // RetryWorker polls automate.dead_letter rows in status RETRYING whose next_retry_at has arrived,
 // safely coordinating multiple automate-service replicas with FOR UPDATE SKIP LOCKED.
 type RetryWorker struct {
-	Store      *Store
-	Ontologies OntologySource
-	Applier    Applier
-	Interval   time.Duration
-	BatchSize  int
-	Now        func() time.Time
+	Store           *Store
+	Ontologies      OntologySource
+	Applier         Applier
+	AgentDispatcher *AgentTaskDispatcher
+	Functions       FunctionInvoker
+	Notifier        StepNotifier
+	Interval        time.Duration
+	BatchSize       int
+	Now             func() time.Time
 }
 
 func (w *RetryWorker) now() time.Time {
@@ -255,7 +259,9 @@ FROM due
 WHERE d.id = due.id
 RETURNING d.id, d.ontology, d.automation_name, d.trigger_kind, d.object_type, d.pk, d.action_type,
           d.rendered_params, d.error_message, d.attempts, d.max_attempts, d.status,
-          d.next_retry_at, d.last_error_code, d.retryable, d.created_at, d.replayed_at`,
+          d.next_retry_at, d.last_error_code, d.retryable,
+          d.failed_step_index, d.step_outputs_json, d.occasion_vars_json,
+          d.created_at, d.replayed_at`,
 			orgID, ontology, now, limit, leaseUntil)
 		if err != nil {
 			return err
@@ -302,20 +308,61 @@ WHERE org_id = $2 AND ontology = $3 AND id = $4`, reason, orgID, ont.APIName, en
 	nextAttempt := entry.Attempts + 1
 	idemKey := fmt.Sprintf("automate-retry:%s:%s:%d", ont.APIName, entry.ID, nextAttempt)
 
-	params := entry.RenderedParams
-	if params == nil {
-		params = map[string]any{}
-	}
-	// Ensure JSON-roundtripped params remain clean maps.
-	if raw, err := json.Marshal(params); err == nil {
-		var cloned map[string]any
-		if json.Unmarshal(raw, &cloned) == nil && cloned != nil {
-			params = cloned
+	var (
+		done            RunOutcome
+		callErr         error
+		failedStepIndex = entry.FailedStepIndex
+		stepOutputs     = entry.StepOutputs
+	)
+	if len(at.Effects) > 0 {
+		l := launcher{
+			store:     w.Store,
+			applier:   w.Applier,
+			agents:    w.AgentDispatcher,
+			functions: w.Functions,
+			notifier:  w.Notifier,
+			nowFn:     w.Now,
 		}
-	}
+		vars := entry.OccasionVars
+		if vars == nil {
+			vars = map[string]any{"objectType": entry.ObjectType, "pk": entry.PK, "primaryKey": entry.PK}
+		}
+		pipeRes := l.executeEffectsPipeline(ctx, ont, at, occasion{
+			cause:       "dlq:" + entry.ID,
+			trigger:     "retry:" + entry.ID,
+			triggerKind: entry.TriggerKind,
+			objectType:  entry.ObjectType,
+			pk:          entry.PK,
+			vars:        vars,
+		}, entry.FailedStepIndex, entry.StepOutputs)
+		done = RunOutcome{
+			Automation: at.APIName,
+			Trigger:    "retry:" + entry.ID,
+			ActionRID:  pipeRes.actionRID,
+			ApprovalID: pipeRes.approvalID,
+			Status:     pipeRes.status,
+			Error:      pipeRes.errMsg,
+		}
+		callErr = pipeRes.err
+		failedStepIndex = pipeRes.failedStepIndex
+		stepOutputs = pipeRes.stepOutputs
+	} else {
+		params := entry.RenderedParams
+		if params == nil {
+			params = map[string]any{}
+		}
+		// Ensure JSON-roundtripped params remain clean maps.
+		if raw, err := json.Marshal(params); err == nil {
+			var cloned map[string]any
+			if json.Unmarshal(raw, &cloned) == nil && cloned != nil {
+				params = cloned
+			}
+		}
 
-	res, callErr := invoke(ctx, w.Applier, at, params, 1, idemKey)
-	done := outcomeOf(at, "retry:"+entry.ID, res, callErr)
+		res, err := invoke(ctx, w.Applier, at, params, 1, idemKey)
+		callErr = err
+		done = outcomeOf(at, "retry:"+entry.ID, res, callErr)
+	}
 	durMs := int(w.now().Sub(started).Milliseconds())
 	if durMs < 0 {
 		durMs = 0
@@ -328,11 +375,16 @@ WHERE org_id = $2 AND ontology = $3 AND id = $4`, reason, orgID, ont.APIName, en
 			histStatus = "PENDING_APPROVAL"
 			summary += "; approval request " + done.ApprovalID
 		}
+		rawSteps, _ := json.Marshal(stepOutputs)
+		if len(rawSteps) == 0 {
+			rawSteps = []byte("{}")
+		}
 		return tenant.WithTx(ctx, w.Store.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
 UPDATE automate.dead_letter
-SET status = 'REPLAYED', attempts = $1, error_message = '', last_error_code = '', next_retry_at = NULL, replayed_at = now()
-WHERE org_id = $2 AND ontology = $3 AND id = $4`, nextAttempt, orgID, ont.APIName, entry.ID); err != nil {
+SET status = 'REPLAYED', attempts = $1, error_message = '', last_error_code = '', next_retry_at = NULL,
+    failed_step_index = 0, step_outputs_json = $2, replayed_at = now()
+WHERE org_id = $3 AND ontology = $4 AND id = $5`, nextAttempt, rawSteps, orgID, ont.APIName, entry.ID); err != nil {
 				return err
 			}
 			return insertRunHistory(ctx, tx, RunHistoryEntry{
@@ -355,14 +407,19 @@ WHERE org_id = $2 AND ontology = $3 AND id = $4`, nextAttempt, orgID, ont.APINam
 		classifyErr = errors.New(done.Error)
 	}
 	retryable, errCode := classifyActionError(classifyErr)
+	rawSteps, _ := json.Marshal(stepOutputs)
+	if len(rawSteps) == 0 {
+		rawSteps = []byte("{}")
+	}
 	if retryable && nextAttempt < maxAttempts {
 		nextAt := w.now().Add(nextRetryDelay(pol, nextAttempt))
 		return tenant.WithTx(ctx, w.Store.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
 UPDATE automate.dead_letter
-SET status = 'RETRYING', attempts = $1, error_message = $2, last_error_code = $3, retryable = TRUE, next_retry_at = $4
-WHERE org_id = $5 AND ontology = $6 AND id = $7`,
-				nextAttempt, done.Error, errCode, nextAt, orgID, ont.APIName, entry.ID); err != nil {
+SET status = 'RETRYING', attempts = $1, error_message = $2, last_error_code = $3, retryable = TRUE, next_retry_at = $4,
+    failed_step_index = $5, step_outputs_json = $6
+WHERE org_id = $7 AND ontology = $8 AND id = $9`,
+				nextAttempt, done.Error, errCode, nextAt, failedStepIndex, rawSteps, orgID, ont.APIName, entry.ID); err != nil {
 				return err
 			}
 			return insertRunHistory(ctx, tx, RunHistoryEntry{
@@ -388,9 +445,10 @@ WHERE org_id = $5 AND ontology = $6 AND id = $7`,
 	return tenant.WithTx(ctx, w.Store.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 UPDATE automate.dead_letter
-SET status = 'PENDING', attempts = $1, error_message = $2, last_error_code = $3, retryable = $4, next_retry_at = NULL
-WHERE org_id = $5 AND ontology = $6 AND id = $7`,
-			nextAttempt, done.Error, errCode, retryable, orgID, ont.APIName, entry.ID); err != nil {
+SET status = 'PENDING', attempts = $1, error_message = $2, last_error_code = $3, retryable = $4, next_retry_at = NULL,
+    failed_step_index = $5, step_outputs_json = $6
+WHERE org_id = $7 AND ontology = $8 AND id = $9`,
+			nextAttempt, done.Error, errCode, retryable, failedStepIndex, rawSteps, orgID, ont.APIName, entry.ID); err != nil {
 			return err
 		}
 		return insertRunHistory(ctx, tx, RunHistoryEntry{

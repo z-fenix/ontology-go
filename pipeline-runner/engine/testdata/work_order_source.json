@@ -1,0 +1,29 @@
+{
+  "WorkOrder": {
+    "objectType": "WorkOrder",
+    "tableName": "obj.mro__work_order",
+    "pkColumn": "workOrderId",
+    "columns": [
+      "workOrderId",
+      "summary",
+      "description",
+      "status",
+      "priority",
+      "tailNumber",
+      "technicianId",
+      "dueAt",
+      "estimatedCost"
+    ],
+    "columnNames": {
+      "description": "description",
+      "dueAt": "due_at",
+      "estimatedCost": "estimated_cost",
+      "priority": "priority",
+      "status": "status",
+      "summary": "summary",
+      "tailNumber": "tail_number",
+      "technicianId": "technician_id",
+      "workOrderId": "work_order_id"
+    }
+  }
+}

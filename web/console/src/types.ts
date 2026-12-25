@@ -554,6 +554,29 @@ export interface ExcludedObjectType {
   reason: "VIRTUAL_TABLE" | "ACTION_LOG" | string;
 }
 
+export interface AutomationFunctionStep {
+  function: string;
+  parameters?: Record<string, string>;
+}
+
+export interface AutomationNotifyStep {
+  channel?: string;
+  recipients?: string[];
+  subject?: string;
+  body?: string;
+}
+
+export interface AutomationEffectStep {
+  id: string;
+  kind: "functionCall" | "action" | "notify" | "agentTask" | string;
+  when?: string;
+  onError?: "ABORT" | "CONTINUE" | string;
+  functionCall?: AutomationFunctionStep;
+  action?: { type?: string; parameters?: Record<string, string> };
+  notify?: AutomationNotifyStep;
+  agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string };
+}
+
 export interface AutomationType {
   apiName: string;
   displayName?: string;
@@ -585,6 +608,11 @@ export interface AutomationType {
   };
   action?: { type?: string; parameters?: Record<string, string> };
   effect?: { agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string } };
+  effects?: AutomationEffectStep[];
+  muteWindowSeconds?: number;
+  muteScope?: "OBJECT" | "AUTOMATION" | string;
+  digestWindowSeconds?: number;
+  digestNotify?: AutomationNotifyStep;
   retryPolicy?: {
     maxAttempts?: number;
     initialBackoffSeconds?: number;
@@ -892,12 +920,43 @@ export interface ApplyResult {
   approvalRid?: string;
   currentStage?: number;
   scenarioId?: string;
+  scheduledActionId?: string;
+  scheduledAt?: string;
   status: string;
   ontologyVersion: number;
   validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
+}
+
+export interface ScheduledAction {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
+  targetVersions?: Record<string, number>;
+  actorId: string;
+  approvalId?: string;
+  scheduledAt: string;
+  status:
+    | "PENDING_APPROVAL"
+    | "SCHEDULED"
+    | "EXECUTING"
+    | "COMMITTED"
+    | "CANCELLED"
+    | "FAILED_CONFLICT"
+    | "FAILED"
+    | string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  actionRunId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ---------- Governance: Lineage, Impact, Data Health, Action Approvals, Live Watch ----------
@@ -1947,6 +2006,77 @@ export interface WorkshopOperationalQueueSpec {
   resolveAction?: WorkshopQueueActionSpec;
 }
 
+export interface WorkshopQuiverCardConfig {
+  boardId?: string;
+  cardId?: string;
+  cardKind?: "aggregate_chart" | "metric" | "timeseries_formula" | string;
+  objectType?: string;
+  interfaceType?: string;
+  chartType?: "bar" | "line" | "area" | "pie" | "donut" | string;
+  groupBy?: string;
+  metricOp?: AggregateMetricOp | string;
+  metricField?: string;
+  formula?: string;
+  unit?: string;
+  parameterBindings?: Record<string, string>;
+}
+
+export interface WorkshopSavedViewShare {
+  granteeKind: "USER" | "GROUP";
+  granteeId: string;
+  role: "VIEWER" | "EDITOR";
+  createdAt?: string;
+}
+
+export interface WorkshopSavedViewState {
+  filters?: Record<string, Record<string, string>>;
+  searchTexts?: Record<string, string>;
+  geofences?: Record<string, Record<string, unknown>>;
+  queueFilter?: Record<string, unknown>;
+  scalarVariables?: Record<string, unknown>;
+}
+
+export interface WorkshopSavedView {
+  viewId: string;
+  orgId?: string;
+  ontology: string;
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility: "PRIVATE" | "SHARED" | "ORG";
+  ownerId: string;
+  isDefault: boolean;
+  ontologyVersion: number;
+  currentOntologyVersion?: number;
+  state: WorkshopSavedViewState;
+  staleProperties?: string[];
+  schemaOutdated?: boolean;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER" | string;
+  shares?: WorkshopSavedViewShare[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkshopSavedViewRequest {
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state: WorkshopSavedViewState;
+  shares?: WorkshopSavedViewShare[];
+}
+
+export interface UpdateWorkshopSavedViewRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state?: WorkshopSavedViewState;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -1954,6 +2084,7 @@ export interface WorkshopWidgetSpec {
     | "filter_bar"
     | "metric_card"
     | "chart"
+    | "quiver_card"
     | "object_table"
     | "tree_table"
     | "object_list"
@@ -2015,6 +2146,7 @@ export interface WorkshopWidgetSpec {
   contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
   chart?: WorkshopChartConfigSpec;
+  quiverCard?: WorkshopQuiverCardConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
@@ -2106,6 +2238,7 @@ export interface BranchSyncResult {
 }
 
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
+export type EvalGateMode = "replay" | "live" | "off";
 
 export interface BranchProtection {
   orgId?: string;
@@ -2116,6 +2249,8 @@ export interface BranchProtection {
   requireBreakingAck: boolean;
   disallowSelfApproval: boolean;
   dismissStaleApprovals: boolean;
+  requireSdkCompat?: boolean;
+  evalGateMode?: EvalGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -2215,7 +2350,14 @@ export interface ProposalComment {
 }
 
 export interface ProposalCheck {
-  name: "compile_diagnostics" | "merge_conflicts" | "blast_radius" | "approvals" | string;
+  name:
+    | "compile_diagnostics"
+    | "merge_conflicts"
+    | "blast_radius"
+    | "sdk_consumer_compatibility"
+    | "aip_eval_regression"
+    | "approvals"
+    | string;
   status: "PASS" | "WARN" | "FAIL" | string;
   summary: string;
   details?: Record<string, unknown>;
@@ -2642,6 +2784,8 @@ export interface AutomationDeadLetterEntry {
   nextRetryAt?: string;
   lastErrorCode?: string;
   retryable?: boolean;
+  failedStepIndex?: number;
+  stepOutputs?: Record<string, unknown>;
   createdAt: string;
   replayedAt?: string;
 }
@@ -4568,6 +4712,8 @@ export interface SDKApplication {
   updatedBy: string;
   createdAt: string;
   updatedAt: string;
+  branch?: string;
+  preReleaseVersion?: string;
   ontologyVersion: number;
   closure: SDKSubsetReport;
   drift: SDKDriftIssue[];
@@ -4606,6 +4752,8 @@ export interface SDKApplicationRelease {
 
 export interface GeneratedSDKPreview {
   lang: SDKLanguage;
+  branch?: string;
+  isPreRelease?: boolean;
   filename: string;
   contentType: string;
   checksumSha256: string;

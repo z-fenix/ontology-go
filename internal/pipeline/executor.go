@@ -83,6 +83,9 @@ func (e *Executor) Preview(ctx context.Context, ont *spec.CompiledOntology, def 
 	if e.RequireRunner || dag.RequiresRunner() {
 		return nil, ErrRunnerUnavailable
 	}
+	if err := CheckPlatformTables(ctx, def); err != nil {
+		return nil, err
+	}
 	from := Watermark{Value: def.WatermarkValue}
 	if from.Lookback, err = parseLookback(def.WatermarkLookback); err != nil {
 		return nil, err
@@ -189,6 +192,9 @@ func (e *Executor) run(ctx context.Context, ont *spec.CompiledOntology, def *Pip
 	}
 	if e.RequireRunner || dag.RequiresRunner() {
 		return nil, ErrRunnerUnavailable
+	}
+	if err := CheckPlatformTables(ctx, def); err != nil {
+		return nil, err
 	}
 	out, err := newOutput(ont, dag)
 	if err != nil {

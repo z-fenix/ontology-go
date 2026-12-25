@@ -4,17 +4,17 @@
 
 ## 升级到 0.9.0（从 0.8.0 升级）
 
-**0.9.0** 新增按接口查询、展示和触发，新增媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单，租户清退总是失败。数据库迁移为 `000084`–`000086`。**本版本含安全修复，建议尽快升级。**
+**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000089`。**本版本含安全修复，建议尽快升级。**
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
 2. 运行下文迁移 `000084` 和 `000085` 里的查询语句，记下会被停用的审计外送目标和仍需使用的凭据。明文密钥以及地址里的用户名和密码会被迁移清除，之后无法找回。
 3. 核对被引用的密钥：内容不能为空，引用的字段（`vault://名称#字段`）不能为 null 或空；默认组织以外的组织，`s3_parquet` 连接器要引用自己的密钥。密钥内容加密保存，无法用语句查出。没有改好的地方升级后会报错，见下文“密钥引用的字段没有值”“密钥内容为空”和“`s3_parquet` 连接器”三条。
-4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。
+4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。有多个组织时，再用下文“流水线读取平台数据库时按组织隔离”里的语句，找出要换来源的流水线。
 5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用，见下文“工作台应用”一条。已发布的版本继续可用。
 6. 不使用 Helm Chart 部署时，确认 `oms` 能访问 `query-service`（`ONTO_QUERY_URL`），`oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 是 `pipeline-runner` 能访问的地址，三者的 `ONTO_PIPELINE_RUNNER_TOKEN` 相同且不为空；要用托管 Iceberg 数据集的虚拟表时，给 `query-service` 配置 `ONTO_PIPELINE_RUNNER_URL` 和 `ONTO_PIPELINE_RUNNER_TOKEN`。
-7. 执行迁移 `000084`–`000086`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
+7. 执行迁移 `000084`–`000089`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
 8. 改好并重新启用被停用的外送目标，轮换下文提到的凭据。
 
 - **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
@@ -55,6 +55,15 @@
   - `pipeline-runner` 每次连接前向 `oms` 询问，因此 `oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 必须是 `pipeline-runner` 能访问的地址，三个服务的 `ONTO_PIPELINE_RUNNER_TOKEN` 必须相同且不能为空。Helm Chart 和开发环境已自动填写地址；使用 Helm 时请确认 Secret 里有这个令牌。
   - 需要检查的数据库地址只支持常用参数。`hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity` 不再可用，返回 `400 CONNECTOR_ADDRESS_INVALID`；运维配置的地址不受影响。
   - 默认组织以外的组织，`s3_parquet` 连接器必须写明 `bucket`，不再使用部署的 `ONTO_S3_BUCKET`。
+- **流水线读取平台数据库时按组织隔离（无需迁移，多组织部署升级后可能需要处理）**：
+  - “PostgreSQL 只读表”（`PG_TABLE`）来源读取 `obj` 里的表时，只返回本组织的行，此前没有这个限制。
+  - `staging` 和 `public` 里的表不区分组织，现在只有默认组织能用。其他组织预览和运行时返回 `403 PIPELINE_TABLE_NOT_PERMITTED`，也不能再保存启用状态的这类流水线，请改用自己的连接器。
+  - 升级后请用此语句列出其他组织的这类流水线，换掉来源，并检查它们以前写出的对象和数据集里有没有不属于本组织的数据：`SELECT org_id, ontology, api_name, status FROM pipeline.definition WHERE org_id <> 'default' AND nodes::text ILIKE '%"PG_TABLE"%';`
+  - 数据库登录账号不是超级用户时，默认组织以外的组织用“对象类型”作来源会读到 0 行，也不报错，现已修正。以前因此没有写出数据的流水线，请重新运行。
+  - `pipeline-runner` 现在也读取 `ONTO_STRICT_RLS`，Helm Chart 和开发环境已自动填写。开启后，它的数据库登录账号必须能切换到 `onto_tenant_rls`，否则拒绝启动，并打印需要执行的 `GRANT` 语句。它与其他服务使用同一个账号时，不需要处理。
+- **流水线能读取属性名含大写字母的对象类型（无需迁移，请按顺序升级）**：
+  - 此前对象类型只要有 `tailNumber` 这样的属性，用它作“对象类型”来源的流水线在预览和运行时都会报错 `Referenced column "tailNumber" not found`，水位列填这类属性时也一样，现已修正。下游节点看到的仍是属性名，已保存的流水线不用修改，以前失败的请重新运行。
+  - **先升级 `oms` 和 `automate-service`，再升级 `pipeline-runner`**。新版 `pipeline-runner` 遇到旧版的这两个服务时，所有用“对象类型”作来源的流水线都会失败，返回 `502 OBJECT_COLUMNS_MISSING`，全部升级后重新运行即可。
 - **流水线的错误不再包含数据库地址（无需迁移，请检查历史记录）**：此前连接 PostgreSQL 或 MySQL 失败时，运行记录和 `pipeline-runner` 日志里的错误可能带有完整的连接地址，包括密码。可用此语句查找，并轮换其中的密码：`SELECT org_id, id, started_at FROM pipeline.run WHERE error_message LIKE '%Unable to connect to Postgres at%' OR error_message LIKE '%Failed to connect to MySQL database with parameters%';`
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；`fieldResolutions` 改变状态属性时，只接受状态机中没有用 `allowedActions` 限定动作的转移，否则返回 `409 INVALID_STATE_TRANSITION`；对象在核对期间被别人改动时返回 `409 STALE_OBJECT`，刷新后重试即可；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **自动化模拟触发按调用者的权限返回明细（无需迁移，自行部署时需要配置）**：
@@ -86,17 +95,43 @@
   - 每次查询和聚合最多等待 15 秒，超时返回错误。源系统较慢时，用 `query-service` 的 `ONTO_VIRTUAL_QUERY_TIMEOUT` 加长，例如 `30s`。
   - 读取记录的 `channel` 现在是 `virtual_table`，此前是请求的来源，按这个字段统计的报表请核对。读取审计写入失败时，读取虚拟表返回 `503 READ_AUDIT_UNAVAILABLE`，此前只有敏感数据才会这样。
   - 没有声明 `WRITEBACK` 效果的动作不能再新增、修改或删除虚拟表的对象，返回 `409 VIRTUAL_OBJECT_READ_ONLY`。`ontoctl validate` 查不出这类动作，请自行核对。
+- **新功能：定时动作和多步自动化（迁移 `000087`，规则 `AU010`）**：
+  - 迁移新增 `automate.mute_window`、`automate.digest_bucket` 和 `edits.scheduled_action` 三张表，并给 `automate.dead_letter` 增加列，不改动已有数据。新表按组织隔离，租户清退时一并删除。已有的自动化不受影响。
+  - **定时动作**：提交动作时填写将来的 `scheduledAt`，到时间再执行；需要审批的，批准后才进入队列。执行前，发起人和管理员可以撤回：`POST /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel`。执行时重新核对权限、状态机和对象版本；对象在此期间被改动时不执行，状态为 `FAILED_CONFLICT`，并通知发起人。
+  - **到时间后由 `automate-service` 执行。** Helm Chart 默认不启用它，请把 `components.automate.enabled` 设为 `true`，否则定时动作会一直停在 `SCHEDULED`。
+  - **多步自动化**：`automationType` 可以用 `effects` 依次调用函数、执行动作、发送通知和运行智能体，不能与顶层的 `action` 或 `effect` 同时使用。中途失败时进入死信，重放从失败的那一步继续。
+  - **静默和汇总**：`muteWindowSeconds` 在一段时间内只触发一次；`digestWindowSeconds` 把这段时间内的触发汇总成一条通知，不再逐条执行。
+  - 全部服务升级完成之前，请不要发布使用这些设置的自动化，也不要提交定时动作：旧版服务不认识这些设置，提交 `scheduledAt` 会返回 `400 INVALID_BODY`。
+- **变更提案新增两项合并检查，升级后默认开启（迁移 `000088`，使用变更提案的部署可能需要处理）**：
+  - 迁移给 `oms.branch_protection` 增加 `require_sdk_compat`（默认 `TRUE`）和 `eval_gate_mode`（默认 `replay`）。还没有合并的提案同样要通过这两项检查。两项都可以在分支保护设置里关闭。
+  - **SDK 兼容检查**（`sdk_consumer_compatibility`）：有破坏性变更时，合并要填写 `acknowledgeBreaking` 和至少 8 个字符的理由，否则返回 `428 BREAKING_CHANGE_ACK_REQUIRED`，并列出受影响的 SDK 应用。
+  - **评测检查**（`aip_eval_regression`）：提案改动了绑定评测套件的 AIP 逻辑或智能体时，合并前会运行这些套件，不通过时返回 `409 AIP_EVAL_REGRESSION_FAILED`。`oms` 需要能访问 `agent-service`（`ONTO_AGENT_URL`，Helm Chart 启用 `agent` 时自动填写），否则返回 `503 AGENT_EVAL_UNAVAILABLE`。模式为 `live` 时要配置模型密钥，否则返回 `503 LLM_PROVIDER_NOT_CONFIGURED`。
+- **新功能：草稿分支的 SDK 预发布（无需迁移）**：五种语言的 SDK 可以从草稿分支预览和下载，用控制台的分支选择或 `ontoctl sdk generate --branch`，版本号形如 `<版本>-branch.<分支>.v<分支版本>`。正式版本只能从 `main` 发布，否则返回 `409 SDK_RELEASE_REQUIRES_MAIN`。
+- **新功能：工作台筛选书签和 Quiver 图表组件（迁移 `000089`，规则 `VW015`）**：
+  - 迁移新增 `query.workshop_saved_view` 和 `query.workshop_saved_view_share` 两张表，不改动已有数据。新表按组织隔离，租户清退时在 `analyses` 类别里删除。
+  - **筛选书签**：用户可以保存工作台应用的筛选条件，并分享给用户、用户组或整个组织。书签只保存条件，含有对象主键或数据行时返回 `400 SAVED_VIEW_FORBIDDEN_ROW_CACHE`；打开时按查看人当时的权限重新查询，已经不存在的属性会略过，并列在 `staleProperties` 里。
+  - **`quiver_card` 组件**：在工作台应用里嵌入 Quiver 图表，用 `parameterBindings` 传入应用的变量，点击图表可以用 `events.onChartClick` 改写变量。
+  - 全部服务升级完成之前，请不要发布使用 `quiver_card` 的应用：旧版服务不认识这个组件。
 - **新功能：更多虚拟表来源（无需迁移，规则 `OT028`、`OT042`）**：
   - `mode: VIRTUAL` 可以使用 `mssql` 和 `clickhouse` 连接器，地址和出站白名单的规则与 PostgreSQL、MySQL 虚拟表相同。
   - 填写 `datasource.dataset` 可以直接查询平台托管的 Iceberg 数据集，不用填写连接器。没有指定 `datasetBranch` 时使用请求所在的分支，该分支没有这个数据集时使用 `main`。调用者缺少数据集的安全标记时返回 `403 MARKING_NOT_HELD`。
   - 查询托管数据集需要 `query-service` 能访问新版 `pipeline-runner`。Helm Chart 已自动填写地址，令牌沿用 `ONTO_PIPELINE_RUNNER_TOKEN`。没有配置或访问不到时，查询会报错。
 - **新功能：媒体引用属性（无需迁移，规则 `OT041`）**：
   - 属性和动作参数可以使用 `mediaReference` 类型，指向文档库里的一个文件，并可用 `mediaConstraint` 限制文档库和文件类型，不符时动作返回 `422 MEDIA_CONSTRAINT_VIOLATION`。
-  - 通过 `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}` 读取文件。调用者要同时有对象和文档库的权限，否则返回 `403 MEDIA_REFERENCE_ACCESS_DENIED`；每次读取都写入读取审计，写入失败时不返回内容。
+  - 通过 `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}` 读取文件。调用者要同时有对象和文档库的权限，否则返回 `403 MEDIA_REFERENCE_ACCESS_DENIED`；每次读取都写入读取审计（`channel` 为 `media_reference`），写入失败时不返回内容。
   - 仍被对象引用的文件和文档库不能删除，返回 `409 MEDIA_DOCUMENT_REFERENCED`。擦除对象时，对其所属文件的引用一并清除，回执的 `mediaRefsTombstoned` 是清除的数量。
   - 全部服务升级完成之前，请不要发布使用 `mediaReference` 或上述新虚拟表来源的本体：旧版服务不认识。
 - **控制台支持的最低浏览器内核为 Chromium 111（无需迁移）**：此前 `web/console` 在较旧的内核（例如 Chromium 111）里整页空白，现在可以正常打开和查看 PDF 引用。支持 Chrome、Edge 的最近两个主版本，以及内核为 Chromium 111 及以上的国产浏览器；更旧的内核和 IE 兼容模式会显示“浏览器版本过旧”提示。升级前请核对用户浏览器的内核版本，见[信创手册](xinchuang.md)第 5 节。
 - **PDF 引用的高亮框位置修正（无需迁移）**：页面高于查看区域时，高亮框此前会偏上，现在与引用的文字对齐。
+- **行级限制的修正（无需迁移，使用虚拟表或按时间限制的部署请核对规则）**：
+  - MySQL 虚拟表里用 JSON 列保存的数组属性（`array<...>`），现在按数组读取和返回，此前是一段 JSON 文本，读取这类属性的集成请核对。行级限制里的 `actor.id IN 属性` 此前查不到任何行，`属性 CONTAINS actor.id` 此前按整段文本匹配；现在两者都逐个比较元素，用户看到的行可能变化。
+  - 规则里有与行无关的条件时（例如 `region == actor.department OR actor.id == 'alice'`），此前条件成立或不成立都可能让查询报错，现在正常返回。平台自有的对象类型和虚拟表都适用。
+  - 规则（`restrictedView` 和 `writePolicy`）按时间戳属性比较时，现在按时间点比较，日期属性按天比较。此前按文字比较，同一天内的结果不对：例如 `openedAt <= '2026-01-01T00:00:00Z'` 会包含当天较晚的行，`>=` 会漏掉它们，用户看到的行可能变化。规则和用户属性里的时间请写成 `2026-01-01T08:00:00+08:00` 或 `2026-01-01`；**没有写时区的按 UTC**，此前平台自有表按数据库会话的时区。无法识别的时间不匹配任何行，用 `!=` 或 `NOT` 也一样；此前查询会报错。
+  - 平台自有表的查询、统计，以及执行动作时的核对，现在对同一条规则结果一致，用户看到的行可能变化：
+    - 两个属性都为空时，`ownerId == approverId` 不成立。此前执行动作时算相等。
+    - 与数字或布尔属性比较的值无法识别时（例如用户属性是 `high`），不匹配任何行，用 `!=` 或 `NOT` 也一样；此前查询会报错。写成文本的数字（`"15"`）按数字比较大小；整数属性与小数比较时不再截掉小数。
+    - 文本比较大小时按字节顺序，大写字母排在小写之前；此前按数据库的排序规则，列表和统计可能对不上。
+    - 整数、布尔和日期属性可以使用 `CONTAINS` 和 `STARTS_WITH`，文本属性可以与数字比较；此前查询会报错。
 
 ---
 

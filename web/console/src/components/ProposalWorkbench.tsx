@@ -127,6 +127,33 @@ function formatCheckSummary(ck: ProposalCheck, t: TFunction): string {
         ? t("governance.checkSummary.blastPass", { risk })
         : t("governance.checkSummary.blastWarn", { risk });
     }
+    case "sdk_consumer_compatibility": {
+      const total = Number(details.totalApps ?? 0);
+      const impacted = Number(details.impactedCount ?? 0);
+      return impacted === 0
+        ? t("governance.checkSummary.sdkCompatPass", { total })
+        : t("governance.checkSummary.sdkCompatFail", { impacted, total });
+    }
+    case "aip_eval_regression": {
+      const mode = String(details.mode ?? "replay");
+      if (details.skipped || mode === "off") return t("governance.checkSummary.evalGateOff");
+      const errCode = String(details.errorCode ?? "");
+      if (errCode === "LLM_PROVIDER_NOT_CONFIGURED") {
+        return t("governance.checkSummary.evalGateProviderMissing");
+      }
+      if (errCode === "AGENT_EVAL_UNAVAILABLE") {
+        return t("governance.checkSummary.evalGateUnavailable");
+      }
+      const matched = Number(details.matchedSuites ?? 0);
+      if (matched === 0) return t("governance.checkSummary.evalGateNoTargets");
+      const passRate = Math.round(Number(details.passRate ?? 0) * 100);
+      const score = Number(details.avgScore ?? 0).toFixed(2);
+      const failed = Number(details.failedSuites ?? 0);
+      if (failed > 0 || ck.status === "FAIL") {
+        return t("governance.checkSummary.evalGateFail", { failed: Math.max(failed, 1), total: matched, mode, passRate, score });
+      }
+      return t("governance.checkSummary.evalGatePass", { count: matched, mode, passRate, score });
+    }
     case "approvals": {
       const cr = Number(details.changeRequests ?? 0);
       if (cr > 0) return t("governance.checkSummary.approvalsChangesRequested", { count: cr });
@@ -441,7 +468,7 @@ export function ProposalWorkbench({
   const handleMergeClick = () => {
     if (!detail) return;
     const needsAck =
-      detail.protection.requireBreakingAck &&
+      (detail.protection.requireBreakingAck || detail.protection.requireSdkCompat !== false) &&
       (detail.hasBreakingChanges ||
         detail.impact?.riskLevel === "HIGH" ||
         detail.impact?.riskLevel === "CRITICAL");
@@ -739,7 +766,7 @@ export function ProposalWorkbench({
                   </Callout>
                 )}
 
-                {/* 4 Pre-Merge Gate Check Cards */}
+                {/* 6 Pre-Merge Gate Check Cards */}
                 <div className="flex flex-col gap-1.5">
                   <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                     {t("governance.proposalChecksTitle")}
@@ -748,6 +775,7 @@ export function ProposalWorkbench({
                     {detail.checks.map((ck) => (
                       <div
                         key={ck.name}
+                        data-testid={`proposal-check-${ck.name}`}
                         className="rounded-lg border px-3 py-2 flex items-start justify-between gap-2"
                         style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
                       >
@@ -766,6 +794,107 @@ export function ProposalWorkbench({
                     ))}
                   </div>
                 </div>
+
+                {/* Gate 5: Impacted OSDK Consumer Applications Drilldown */}
+                {(() => {
+                  const sdkCk = detail.checks.find((c) => c.name === "sdk_consumer_compatibility");
+                  const impacted = (sdkCk?.details?.impactedApps as Array<{
+                    appId: string;
+                    apiName: string;
+                    displayName?: string;
+                    latestSdkVersion?: string;
+                    issues?: Array<{ kind: string; assetKind: string; assetName: string; field?: string; message: string }>;
+                  }> | undefined) ?? [];
+                  if (impacted.length === 0) return null;
+                  return (
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--danger-border, var(--border-subtle))", background: "var(--bg-surface-muted)" }}
+                      data-testid="proposal-sdk-impact-panel"
+                    >
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                        <AlertTriangle size={13} style={{ color: "var(--danger, var(--accent))" }} />
+                        {t("governance.sdkImpactTitle", { count: impacted.length })}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {impacted.map((app) => (
+                          <div key={app.appId || app.apiName} className="rounded-md border p-2 text-[11.5px]" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-mono-num font-semibold">{app.apiName}</span>
+                              {app.latestSdkVersion && <Badge tone="blue" mono>v{app.latestSdkVersion}</Badge>}
+                            </div>
+                            <ul className="m-0 pl-4 list-disc text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {(app.issues ?? []).map((iss, idx) => (
+                                <li key={`${iss.assetKind}-${iss.assetName}-${iss.field ?? idx}`} className="font-mono-num">
+                                  [{iss.assetKind}] {iss.assetName}{iss.field ? `.${iss.field}` : ""} — {iss.message}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Gate 6: AIP EvalSuite Regression Runs Drilldown */}
+                {(() => {
+                  const evalCk = detail.checks.find((c) => c.name === "aip_eval_regression");
+                  const runs = (evalCk?.details?.runs as Array<{
+                    suiteId?: string;
+                    suiteName: string;
+                    targetName: string;
+                    providerMode: string;
+                    status: string;
+                    passedCases: number;
+                    totalCases: number;
+                    passRate: number;
+                    avgScore: number;
+                  }> | undefined) ?? [];
+                  const errCode = String(evalCk?.details?.errorCode ?? "");
+                  if (runs.length === 0 && !errCode) return null;
+                  return (
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      data-testid="proposal-eval-gate-details"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                          {t("governance.evalGateDetailsTitle")}
+                        </span>
+                        <Badge tone="neutral" mono>
+                          {String(evalCk?.details?.mode ?? "replay")}
+                        </Badge>
+                      </div>
+                      {errCode && (
+                        <div className="text-[11.5px] font-mono-num" style={{ color: "var(--danger, var(--text-primary))" }}>
+                          {errCode}
+                        </div>
+                      )}
+                      {runs.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          {runs.map((r, idx) => (
+                            <div key={r.suiteId || `${r.suiteName}-${idx}`} className="flex items-center justify-between gap-2 text-[11.5px] rounded-md border px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                              <span className="truncate font-mono-num">
+                                {t("governance.evalGateSuiteLine", {
+                                  suite: r.suiteName,
+                                  target: r.targetName,
+                                  passed: r.passedCases,
+                                  total: r.totalCases,
+                                  score: Number(r.avgScore ?? 0).toFixed(2),
+                                })}
+                              </span>
+                              <Badge tone={r.status === "PASSED" ? "green" : "red"} className="shrink-0">
+                                {t(`governance.checkStatus.${r.status === "PASSED" ? "PASS" : "FAIL"}`, { defaultValue: r.status })}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </CardBody>
             </Card>
 

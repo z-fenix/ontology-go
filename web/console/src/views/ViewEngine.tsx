@@ -61,6 +61,7 @@ import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
 import { WorkshopOperationalQueueWidget, WorkshopSpatialMapWidget } from "./WorkshopSpatialAndQueueWidgets";
+import { WorkshopQuiverCardWidget, WorkshopSavedViewsBar } from "./WorkshopSavedViewsAndQuiverWidget";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
@@ -102,6 +103,7 @@ import type {
   WorkshopAppSpec,
   WorkshopEventActionSpec,
   WorkshopPageSpec,
+  WorkshopSavedViewState,
   WorkshopVariableSpec,
   WorkshopVisibilityRule,
   WorkshopWidgetSpec,
@@ -217,6 +219,18 @@ function objectSetWhere(
   for (const [field, value] of Object.entries(filters)) {
     if (!value.trim()) continue;
     const prop = properties[field];
+    const base = prop?.type?.base;
+    if (base === "integer" || base === "long" || base === "double" || base === "decimal") {
+      const num = Number(value);
+      if (Number.isFinite(num)) {
+        clauses.push({ eq: { field, value: num } });
+      }
+      continue;
+    }
+    if (base === "boolean") {
+      clauses.push({ eq: { field, value: value.trim().toLowerCase() === "true" } });
+      continue;
+    }
     const hasEnum = Boolean(
       prop?.constraints?.enum?.length ||
         (prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length),
@@ -885,6 +899,7 @@ function isPolicyRestricted(pol?: { allowedGroups?: string[]; allowedRoles?: str
 interface EventContext {
   row?: ObjectView | null;
   clickedGroup?: string;
+  clickedValue?: string | number;
 }
 
 type WorkshopDrawerState =
@@ -918,7 +933,8 @@ function resolveEventTemplate(
       const val = ctx.row?.properties?.[prop];
       return val === undefined || val === null ? "" : String(val);
     }
-    if (trimmed === "clicked.group") return ctx.clickedGroup ?? "";
+    if (trimmed === "clicked.group" || trimmed === "clicked.key") return ctx.clickedGroup ?? "";
+    if (trimmed === "clicked.value") return ctx.clickedValue !== undefined && ctx.clickedValue !== null ? String(ctx.clickedValue) : "";
     if (trimmed.startsWith("vars.")) {
       const parts = trimmed.slice(5).split(".");
       const v = variables[parts[0]];
@@ -951,8 +967,11 @@ function resolveBindingValue(
     if (!fieldPath || fieldPath === "pk") return ctx.row.pk;
     return String(ctx.row.properties?.[fieldPath] ?? "");
   }
-  if (head === "clicked" && fieldPath === "group") {
+  if (head === "clicked" && (fieldPath === "group" || fieldPath === "key")) {
     return ctx.clickedGroup ?? "";
+  }
+  if (head === "clicked" && fieldPath === "value") {
+    return ctx.clickedValue !== undefined && ctx.clickedValue !== null ? String(ctx.clickedValue) : "";
   }
   const raw = variables[head];
   if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
@@ -975,6 +994,7 @@ export interface WorkshopAppRendererProps {
   session: SessionConfig;
   appSpec: WorkshopAppSpec;
   initialPageId?: string;
+  initialSavedViewId?: string;
   initialVarParams?: Record<string, string>;
   syncUrl?: boolean;
   onPageChange?: (pageId: string) => void;
@@ -987,6 +1007,7 @@ export function WorkshopAppRenderer({
   session,
   appSpec,
   initialPageId,
+  initialSavedViewId,
   initialVarParams,
   syncUrl = false,
   onPageChange,
@@ -1533,6 +1554,77 @@ export function WorkshopAppRenderer({
     });
   }, []);
 
+  // Capture strictly declarative zero-cache saved view state (never rows, objects, or primary keys).
+  const captureSavedViewState = useCallback((): WorkshopSavedViewState => {
+    const filters: Record<string, Record<string, string>> = {};
+    const searchTexts: Record<string, string> = {};
+    const geofences: Record<string, Record<string, unknown>> = {};
+    for (const [varName, st] of Object.entries(objectSets)) {
+      const cleanFields: Record<string, string> = {};
+      for (const [f, val] of Object.entries(st.filters ?? {})) {
+        if (val && val.trim()) cleanFields[f] = val.trim();
+      }
+      if (Object.keys(cleanFields).length > 0) {
+        filters[varName] = cleanFields;
+      }
+      if (st.searchText && st.searchText.trim()) {
+        searchTexts[varName] = st.searchText.trim();
+      }
+      if (st.spatial) {
+        geofences[varName] = { ...(st.spatial as unknown as Record<string, unknown>), ...(st.spatialField ? { field: st.spatialField } : {}) };
+      }
+    }
+    const scalarVariables: Record<string, unknown> = {};
+    for (const v of appSpec.variables ?? []) {
+      if (v.kind !== "scalar") continue;
+      const val = variables[v.name];
+      if (val !== undefined && val !== null && val !== "") {
+        scalarVariables[v.name] = val;
+      }
+    }
+    const out: WorkshopSavedViewState = {};
+    if (Object.keys(filters).length > 0) out.filters = filters;
+    if (Object.keys(searchTexts).length > 0) out.searchTexts = searchTexts;
+    if (Object.keys(geofences).length > 0) out.geofences = geofences;
+    if (Object.keys(scalarVariables).length > 0) out.scalarVariables = scalarVariables;
+    return out;
+  }, [appSpec.variables, objectSets, variables]);
+
+  const applySavedViewState = useCallback(
+    (saved: WorkshopSavedViewState) => {
+      setObjectSets((prev) => {
+        const next: Record<string, ObjectSetState> = {};
+        for (const [k, st] of Object.entries(prev)) {
+          const gf = saved.geofences?.[k];
+          next[k] = {
+            ...st,
+            loading: true,
+            filters: { ...(saved.filters?.[k] ?? {}) },
+            searchText: saved.searchTexts?.[k] ?? "",
+            spatial: gf ? (gf as unknown as GeoSpatialQuery) : null,
+            spatialField: gf && typeof gf.field === "string" ? gf.field : st.spatialField,
+            extraWhere: null,
+            nlSummary: undefined,
+          };
+        }
+        return next;
+      });
+      setVariables((prev) => {
+        const next = { ...prev };
+        for (const v of appSpec.variables ?? []) {
+          if (v.kind !== "scalar") continue;
+          if (saved.scalarVariables && Object.prototype.hasOwnProperty.call(saved.scalarVariables, v.name)) {
+            next[v.name] = saved.scalarVariables[v.name];
+          } else {
+            next[v.name] = v.defaultValue ?? "";
+          }
+        }
+        return next;
+      });
+    },
+    [appSpec.variables],
+  );
+
   // Declarative strongly-typed event pipeline runner (strictly zero eval).
   const executeEvents = useCallback(
     async (
@@ -1962,6 +2054,25 @@ export function WorkshopAppRenderer({
                 refreshTick={refreshTick}
                 onGroupClick={(groupVal) => {
                   void executeEvents(w.events?.onChartClick, { clickedGroup: groupVal });
+                }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "quiver_card") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopQuiverCardWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                variables={variables}
+                objectSets={objectSets}
+                refreshTick={refreshTick}
+                onChartClick={(groupKey, value) => {
+                  void executeEvents(w.events?.onChartClick, { clickedGroup: groupKey, clickedValue: value });
                 }}
               />
             </div>
@@ -2524,6 +2635,17 @@ export function WorkshopAppRenderer({
 
   return (
     <div className="flex flex-col gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
+      <WorkshopSavedViewsBar
+        session={effectiveSession}
+        ontologyApiName={ontology.apiName}
+        appName={appSpec.apiName}
+        pageId={effectiveActivePage?.id ?? ""}
+        initialSavedViewId={initialSavedViewId}
+        hasUrlVarOverrides={Object.keys(initialVarParams ?? {}).length > 0}
+        syncUrl={syncUrl}
+        onCaptureState={captureSavedViewState}
+        onApplyState={applySavedViewState}
+      />
       {liveStatus !== "idle" && (
         <div className="flex items-center justify-between gap-2 flex-wrap" data-testid="workshop-live-status-bar">
           {liveStatus === "disconnected" ? (

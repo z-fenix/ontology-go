@@ -62,6 +62,7 @@ import type {
   MediaExtractionPipelineInput,
   MediaPipelineRunResult,
   MediaReferenceMetaResponse,
+  ScheduledAction,
   ObjectComment,
   ObjectCommentMutationResult,
   ObjectRef,
@@ -117,6 +118,10 @@ import type {
   UndoActionRequest,
   UndoActionResult,
   UpdateSavedObjectSetRequest,
+  CreateWorkshopSavedViewRequest,
+  UpdateWorkshopSavedViewRequest,
+  WorkshopSavedView,
+  WorkshopSavedViewShare,
   VersionDiffResult,
   VersionRecord,
   WatchDeltaEvent,
@@ -621,23 +626,44 @@ export function applyAction(
   cfg: SessionConfig,
   actionName: string,
   parameters: Record<string, unknown>,
-  opts: { scenarioId?: string; idempotencyKey?: string } = {},
+  opts: { scenarioId?: string; idempotencyKey?: string; scheduledAt?: string } = {},
 ): Promise<ApplyResult> {
   const headers: Record<string, string> = {};
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
   if (opts.scenarioId !== undefined) {
     if (opts.scenarioId) headers["X-Onto-Scenario"] = opts.scenarioId;
   }
+  const body: Record<string, unknown> = { parameters };
+  if (opts.scheduledAt) body.scheduledAt = opts.scheduledAt;
   return requestJson<ApplyResult>(
     ACTION_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionName)}/apply`,
     cfg,
     {
       method: "POST",
-      body: { parameters },
+      body,
       includeScenario: opts.scenarioId === undefined,
       headers,
     },
+  );
+}
+
+export async function listScheduledActions(cfg: SessionConfig, status?: string): Promise<ScheduledAction[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  const res = await requestJson<{ scheduledActions?: ScheduledAction[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions${qs}`,
+    cfg,
+  );
+  return res.scheduledActions ?? [];
+}
+
+export function cancelScheduledAction(cfg: SessionConfig, id: string, reason?: string): Promise<ScheduledAction> {
+  return requestJson<ScheduledAction>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scheduled-actions/${enc(id)}/cancel`,
+    cfg,
+    { method: "POST", body: reason ? { reason } : {} },
   );
 }
 
@@ -4880,19 +4906,21 @@ import type {
   SDKLanguage,
 } from "./types";
 
-export async function listSDKApps(cfg: SessionConfig): Promise<SDKApplication[]> {
+export async function listSDKApps(cfg: SessionConfig, branch?: string): Promise<SDKApplication[]> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   const res = await requestJson<{ applications?: SDKApplication[] }>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps${qs}`,
     cfg,
   );
   return res.applications ?? [];
 }
 
-export function getSDKApp(cfg: SessionConfig, appId: string): Promise<SDKApplication> {
+export function getSDKApp(cfg: SessionConfig, appId: string, branch?: string): Promise<SDKApplication> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   return requestJson<SDKApplication>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}${qs}`,
     cfg,
   );
 }
@@ -4927,11 +4955,12 @@ export async function deleteSDKApp(cfg: SessionConfig, appId: string): Promise<v
 export function previewGeneratedSDK(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<GeneratedSDKPreview> {
+  const qs = input.branch && input.branch !== "main" ? `?format=json&branch=${enc(input.branch)}` : "?format=json";
   return requestJson<GeneratedSDKPreview>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate?format=json`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate${qs}`,
     cfg,
     { method: "POST", body: input },
   );
@@ -4940,9 +4969,12 @@ export function previewGeneratedSDK(
 export async function downloadGeneratedSDKBlob(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<{ blob: Blob; filename: string; checksum: string }> {
   const headers = buildHeaders(cfg, true);
+  if (input.branch && input.branch !== "main") {
+    headers["X-Onto-Branch"] = input.branch;
+  }
   const resp = await authorizedFetch(
     `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate`,
     { method: "POST", headers, body: JSON.stringify(input) },
@@ -4971,7 +5003,7 @@ export async function listSDKAppReleases(cfg: SessionConfig, appId: string): Pro
 export function publishSDKAppRelease(
   cfg: SessionConfig,
   appId: string,
-  input: { sdkVersion: string; languages?: string[]; notes?: string },
+  input: { sdkVersion: string; branch?: string; languages?: string[]; notes?: string },
 ): Promise<SDKApplicationRelease> {
   return requestJson<SDKApplicationRelease>(
     OMS_URL,
@@ -6247,4 +6279,91 @@ export function proposeBranchCopilot(
     cfg,
     { method: "POST", body },
   );
+}
+
+// ---------- Workshop Zero-Cache Saved Views ----------
+
+export async function listWorkshopSavedViews(
+  cfg: SessionConfig,
+  opts: { appName?: string; pageId?: string } = {},
+): Promise<WorkshopSavedView[]> {
+  const qs = new URLSearchParams();
+  if (opts.appName) qs.set("appName", opts.appName);
+  if (opts.pageId) qs.set("pageId", opts.pageId);
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ data?: WorkshopSavedView[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews${q}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createWorkshopSavedView(
+  cfg: SessionConfig,
+  req: CreateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+  );
+}
+
+export function updateWorkshopSavedView(
+  cfg: SessionConfig,
+  viewId: string,
+  req: UpdateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "PUT", body: req },
+  );
+}
+
+export async function deleteWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function replaceWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+  shares: WorkshopSavedViewShare[],
+  visibility?: "PRIVATE" | "SHARED" | "ORG",
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, ...(visibility ? { visibility } : {}) } },
+  );
+  return res.data ?? [];
 }

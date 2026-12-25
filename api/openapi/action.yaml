@@ -1255,6 +1255,97 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/scheduled-actions:
+    get:
+      operationId: listScheduledActions
+      summary: List deferred/scheduled actions
+      description: Lists deferred scheduled actions for the ontology. Non-admin callers see their own scheduled actions; platform administrators see all scheduled actions in the tenant.
+      tags:
+      - actions
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - PENDING_APPROVAL
+          - SCHEDULED
+          - EXECUTING
+          - COMMITTED
+          - CANCELLED
+          - FAILED_CONFLICT
+          - FAILED
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: Scheduled actions matching the filter.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scheduledActions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ScheduledAction'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel:
+    post:
+      operationId: cancelScheduledAction
+      summary: Cancel a pending or scheduled deferred action
+      description: Cancels a PENDING_APPROVAL or SCHEDULED action prior to due execution. Permitted only for the original initiator or a platform administrator.
+      tags:
+      - actions
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Cancelled scheduled action record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledAction'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/approvals/{id}/execute:
     post:
       summary: Carry out an approved Action that waits for its requester
@@ -1824,6 +1915,10 @@ components:
           type: integer
           format: int64
           description: 'Pin an ontology version (default: active).'
+        scheduledAt:
+          type: string
+          format: date-time
+          description: Optional future RFC3339 timestamp to defer execution; transitions to SCHEDULED only after any required approvals pass.
     BatchRequest:
       type: object
       required:
@@ -1922,6 +2017,13 @@ components:
         scenarioId:
           type: string
           description: Set when the action was simulated inside or committed from a Scenario.
+        scheduledActionId:
+          type: string
+          description: Set when the action was queued for deferred execution.
+        scheduledAt:
+          type: string
+          format: date-time
+          description: Scheduled execution timestamp (UTC).
         status:
           type: string
           enum:
@@ -1929,8 +2031,9 @@ components:
           - COMMITTED
           - WRITEBACK_PENDING
           - SCENARIO_APPLIED
-          description: VALID (validate), COMMITTED, or WRITEBACK_PENDING (the external write-back is still running;
-            poll the run).
+          - PENDING_APPROVAL
+          - SCHEDULED
+          description: VALID (validate), COMMITTED, SCHEDULED, PENDING_APPROVAL, or WRITEBACK_PENDING.
         ontologyVersion:
           type: integer
           format: int64
@@ -1961,6 +2064,68 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BatchItem'
+    ScheduledAction:
+      type: object
+      required:
+      - id
+      - ontology
+      - actionType
+      - actorId
+      - scheduledAt
+      - status
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        ontology:
+          type: string
+        actionType:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        targetVersions:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        actorId:
+          type: string
+        approvalId:
+          type: string
+        scheduledAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - PENDING_APPROVAL
+          - SCHEDULED
+          - EXECUTING
+          - COMMITTED
+          - CANCELLED
+          - FAILED_CONFLICT
+          - FAILED
+        cancelReason:
+          type: string
+        cancelledBy:
+          type: string
+        cancelledAt:
+          type: string
+          format: date-time
+        actionRunId:
+          type: string
+        errorCode:
+          type: string
+        errorMessage:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
     RunStatus:
       type: string
       enum:

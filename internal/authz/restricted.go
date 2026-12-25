@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/spec"
@@ -115,11 +116,12 @@ var rvLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 type RVSQLDialect int
 
 const (
-	RVDialectPG RVSQLDialect = iota
+	RVDialectPG RVSQLDialect = iota // the tables of the object store
 	RVDialectMySQL
 	RVDialectClickHouse
 	RVDialectMSSQL
 	RVDialectDuckDB
+	RVDialectPGSource // PostgreSQL as the source of virtual tables, with columns of any type
 )
 
 func rvTrueLit(d RVSQLDialect) string {
@@ -151,7 +153,9 @@ func CompileRestrictedViewSQL(
 }
 
 // CompileRestrictedViewDialectSQL compiles ot.RestrictedView for actor into a parameterized SQL
-// predicate targeting dialect (PG, MySQL, ClickHouse, MSSQL, or DuckDB).
+// predicate targeting dialect. For the source of a virtual table it holds back no row that
+// MatchRestrictedView allows, but may let others through; it fails if the source cannot do that, and
+// argFn may have been called by then.
 func CompileRestrictedViewDialectSQL(
 	ot *spec.ObjectType,
 	actor ActorContext,
@@ -175,7 +179,7 @@ func CompileRestrictedViewDialectSQL(
 		if perr != nil {
 			return "", false, "", fmt.Errorf("restrictedView %s parse: %w", ot.APIName, perr)
 		}
-		s, cerr := compileRVNodeSQLDialect(ast, actor, dialect, colFn, argFn)
+		s, cerr := compileRVNodeSQL(ast, actor, dialect, false, colFn, argFn)
 		if cerr != nil {
 			return "", false, "", cerr
 		}
@@ -187,88 +191,72 @@ func CompileRestrictedViewDialectSQL(
 	return "(" + strings.Join(parts, joiner) + ")", false, "", nil
 }
 
-func compileRVNodeSQLDialect(
+// compileRVNodeSQL translates n. negated tells that n is under an odd number of NOTs.
+func compileRVNodeSQL(
 	n *spec.RVNode,
 	actor ActorContext,
 	dialect RVSQLDialect,
+	negated bool,
 	colFn func(string) (string, *spec.Property, error),
 	argFn func(any, string) string,
 ) (string, error) {
-	tLit, fLit := rvTrueLit(dialect), rvFalseLit(dialect)
 	if n == nil {
-		return tLit, nil
+		return rvTrueLit(dialect), nil
 	}
 	switch n.Kind {
-	case spec.RVNodeAnd:
-		l, err := compileRVNodeSQLDialect(n.Left, actor, dialect, colFn, argFn)
+	case spec.RVNodeAnd, spec.RVNodeOr:
+		l, err := compileRVNodeSQL(n.Left, actor, dialect, negated, colFn, argFn)
 		if err != nil {
 			return "", err
 		}
-		r, err := compileRVNodeSQLDialect(n.Right, actor, dialect, colFn, argFn)
+		r, err := compileRVNodeSQL(n.Right, actor, dialect, negated, colFn, argFn)
 		if err != nil {
 			return "", err
 		}
-		if l == fLit || r == fLit {
-			return fLit, nil
-		}
-		return "(" + l + ") AND (" + r + ")", nil
-	case spec.RVNodeOr:
-		l, err := compileRVNodeSQLDialect(n.Left, actor, dialect, colFn, argFn)
-		if err != nil {
-			return "", err
-		}
-		r, err := compileRVNodeSQLDialect(n.Right, actor, dialect, colFn, argFn)
-		if err != nil {
-			return "", err
-		}
-		if l == tLit || r == tLit {
-			return tLit, nil
-		}
-		return "(" + l + ") OR (" + r + ")", nil
+		// Both sides stay, even if one is constant: their arguments are bound already, and each must be used.
+		return "(" + l + ") " + string(n.Kind) + " (" + r + ")", nil
 	case spec.RVNodeNot:
-		inner, err := compileRVNodeSQLDialect(n.Left, actor, dialect, colFn, argFn)
+		inner, err := compileRVNodeSQL(n.Left, actor, dialect, !negated, colFn, argFn)
 		if err != nil {
 			return "", err
 		}
 		if dialect == RVDialectPG {
 			return "NOT COALESCE((" + inner + "), FALSE)", nil
 		}
-		return "NOT (" + inner + ")", nil
+		// What is NULL is not true. SQL Server has no boolean values that COALESCE could take.
+		return "CASE WHEN (" + inner + ") THEN 0 ELSE 1 END = 1", nil
 	case spec.RVNodeCompare:
-		return compileRVCompareSQLDialect(n, actor, dialect, colFn, argFn)
+		// No object property referenced -> fold to TRUE/FALSE.
+		if n.LHS.Kind != spec.RVOperandProp && n.RHS.Kind != spec.RVOperandProp {
+			return rvBoolLit(dialect, evalRVCompareValues(n.Op, resolveStaticOperand(n.LHS, actor), resolveStaticOperand(n.RHS, actor))), nil
+		}
+		if dialect != RVDialectPG {
+			return compileSourceCompareSQL(n, actor, dialect, negated, colFn, argFn)
+		}
+		return compileRVCompareSQL(n, actor, negated, colFn, argFn)
 	default:
-		return fLit, nil
+		return rvFalseLit(dialect), nil
 	}
 }
 
-func compileRVCompareSQLDialect(
+func compileRVCompareSQL(
 	n *spec.RVNode,
 	actor ActorContext,
-	dialect RVSQLDialect,
+	negated bool,
 	colFn func(string) (string, *spec.Property, error),
 	argFn func(any, string) string,
 ) (string, error) {
-	tLit, fLit := rvTrueLit(dialect), rvFalseLit(dialect)
-	// Case 1: Constant/Actor-only predicate (no object property referenced) -> fold to TRUE/FALSE.
-	if n.LHS.Kind != spec.RVOperandProp && n.RHS.Kind != spec.RVOperandProp {
-		ok := evalRVCompareValues(n.Op, resolveStaticOperand(n.LHS, actor), resolveStaticOperand(n.RHS, actor))
-		if ok {
-			return tLit, nil
-		}
-		return fLit, nil
-	}
-
-	// Case 2: Property on LHS, static/actor value on RHS (most common: region == actor.department, region IN actor.groups)
+	// Case 1: Property on LHS, static/actor value on RHS (most common: region == actor.department, region IN actor.groups)
 	if n.LHS.Kind == spec.RVOperandProp && n.RHS.Kind != spec.RVOperandProp {
 		col, prop, err := colFn(n.LHS.Name)
 		if err != nil {
 			return "", err
 		}
 		rhsVal := resolveStaticOperand(n.RHS, actor)
-		return compilePropVsValueSQLDialect(col, prop, n.Op, rhsVal, dialect, argFn)
+		return compilePropVsValueSQL(col, prop, n.Op, rhsVal, negated, argFn)
 	}
 
-	// Case 3: Static/actor value on LHS, Property on RHS (e.g. actor.id IN assignees, 'CN' == region)
+	// Case 2: Static/actor value on LHS, Property on RHS (e.g. actor.id IN assignees, 'CN' == region)
 	if n.LHS.Kind != spec.RVOperandProp && n.RHS.Kind == spec.RVOperandProp {
 		col, prop, err := colFn(n.RHS.Name)
 		if err != nil {
@@ -276,158 +264,152 @@ func compileRVCompareSQLDialect(
 		}
 		lhsVal := resolveStaticOperand(n.LHS, actor)
 		if n.Op == "IN" {
+			// scalar IN array_property -> array_property @> '[val]'::jsonb
 			if prop.Type.Base != spec.TArray || lhsVal == nil {
-				return fLit, nil
-			}
-			if dialect != RVDialectPG {
-				return "", fmt.Errorf("restrictedView array IN pushdown is not supported in non-PostgreSQL virtual dialect")
+				return "FALSE", nil
 			}
 			b, err := json.Marshal([]any{lhsVal})
 			if err != nil {
-				return fLit, nil
+				return "FALSE", nil
 			}
 			return col + " @> " + argFn(string(b), "::text::jsonb"), nil
 		}
+		// Flip symmetric/order operators to keep property on LHS.
 		flipped := flipCompareOp(n.Op)
 		if flipped == "" {
 			return "", fmt.Errorf("restrictedView operator %q requires property on the left-hand side", n.Op)
 		}
-		return compilePropVsValueSQLDialect(col, prop, flipped, lhsVal, dialect, argFn)
+		return compilePropVsValueSQL(col, prop, flipped, lhsVal, negated, argFn)
 	}
 
-	// Case 4: Property vs Property on same row (e.g. ownerId == approverId)
-	lCol, _, err := colFn(n.LHS.Name)
+	// Case 3: Property vs Property on same row (e.g. ownerId == approverId)
+	lCol, lProp, err := colFn(n.LHS.Name)
 	if err != nil {
 		return "", err
 	}
-	rCol, _, err := colFn(n.RHS.Name)
+	rCol, rProp, err := colFn(n.RHS.Name)
 	if err != nil {
 		return "", err
+	}
+	// A date starts at midnight in UTC, not in the time zone of the session.
+	switch l, r := lProp.Type.Base, rProp.Type.Base; {
+	case l == spec.TDate && r == spec.TTimestamp:
+		lCol = "(" + lCol + "::timestamp AT TIME ZONE 'UTC')"
+	case l == spec.TTimestamp && r == spec.TDate:
+		rCol = "(" + rCol + "::timestamp AT TIME ZONE 'UTC')"
 	}
 	switch n.Op {
 	case "==":
 		return lCol + " = " + rCol, nil
 	case "!=":
-		if dialect == RVDialectPG {
-			return lCol + " IS DISTINCT FROM " + rCol, nil
-		}
-		return fmt.Sprintf("((%s IS NULL AND %s IS NOT NULL) OR (%s IS NOT NULL AND %s IS NULL) OR (%s <> %s))",
-			lCol, rCol, lCol, rCol, lCol, rCol), nil
+		return lCol + " IS DISTINCT FROM " + rCol, nil
 	case ">", ">=", "<", "<=":
-		return lCol + " " + n.Op + " " + rCol, nil
+		return rvSortable(lCol, lProp) + " " + n.Op + " " + rCol, nil
 	default:
 		return "", fmt.Errorf("restrictedView property-to-property comparison does not support %q", n.Op)
 	}
 }
 
-func compilePropVsValueSQLDialect(
+func compilePropVsValueSQL(
 	col string,
 	prop *spec.Property,
 	op string,
 	val any,
-	dialect RVSQLDialect,
+	negated bool,
 	argFn func(any, string) string,
 ) (string, error) {
-	fLit := rvFalseLit(dialect)
-	cast := ""
-	if dialect == RVDialectPG {
-		cast = pgCastForProp(prop)
+	val, ok := rvArg(prop.Type.Base, op, val, negated)
+	if !ok {
+		return rvBoolLit(RVDialectPG, negated), nil
 	}
+	bind := func(val any) string { return argFn(rvBound(prop, val), pgCastForValue(prop, val)) }
 	switch op {
 	case "==":
 		if val == nil {
 			return col + " IS NULL", nil
 		}
-		return col + " = " + argFn(val, cast), nil
+		return col + " = " + bind(val), nil
 	case "!=":
 		if val == nil {
 			return col + " IS NOT NULL", nil
 		}
-		if dialect == RVDialectPG {
-			return col + " IS DISTINCT FROM " + argFn(val, cast), nil
-		}
-		return fmt.Sprintf("(%s IS NULL OR %s <> %s)", col, col, argFn(val, "")), nil
+		return col + " IS DISTINCT FROM " + bind(val), nil
 	case ">", ">=", "<", "<=":
 		if val == nil {
-			return fLit, nil
+			return "FALSE", nil
 		}
-		return col + " " + op + " " + argFn(val, cast), nil
+		return rvSortable(col, prop) + " " + op + " " + bind(val), nil
 	case "IN":
 		items := toAnySlice(val)
 		if len(items) == 0 {
-			return fLit, nil
+			return "FALSE", nil
 		}
 		phs := make([]string, 0, len(items))
 		for _, item := range items {
 			if item == nil {
 				continue
 			}
-			phs = append(phs, argFn(item, cast))
+			phs = append(phs, bind(item))
 		}
 		if len(phs) == 0 {
-			return fLit, nil
+			return "FALSE", nil
 		}
 		return col + " IN (" + strings.Join(phs, ", ") + ")", nil
 	case "CONTAINS":
 		if val == nil {
-			return fLit, nil
+			return "FALSE", nil
 		}
 		if prop.Type.Base == spec.TArray {
-			if dialect != RVDialectPG {
-				return "", fmt.Errorf("restrictedView array CONTAINS pushdown is not supported in non-PostgreSQL virtual dialect")
-			}
 			b, err := json.Marshal([]any{val})
 			if err != nil {
-				return fLit, nil
+				return "FALSE", nil
 			}
 			return col + " @> " + argFn(string(b), "::text::jsonb"), nil
 		}
-		s := fmt.Sprint(val)
-		switch dialect {
-		case RVDialectPG:
-			return col + " ILIKE " + argFn("%"+rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
-		case RVDialectDuckDB:
-			return "CAST(" + col + " AS VARCHAR) ILIKE " + argFn("%"+s+"%", ""), nil
-		case RVDialectClickHouse:
-			return "ilike(toString(" + col + "), " + argFn("%"+s+"%", "") + ")", nil
-		case RVDialectMSSQL:
-			return "LOWER(CAST(" + col + " AS NVARCHAR(MAX))) LIKE LOWER(" + argFn("%"+s+"%", "") + ")", nil
-		default:
-			return "LOWER(CAST(" + col + " AS CHAR)) LIKE LOWER(" + argFn("%"+s+"%", "") + ")", nil
-		}
+		s, col := fmt.Sprint(val), rvSearchable(col, prop)
+		return col + " ILIKE " + argFn("%"+rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
 	case "STARTS_WITH":
 		if val == nil {
-			return fLit, nil
+			return "FALSE", nil
 		}
-		s := fmt.Sprint(val)
-		switch dialect {
-		case RVDialectPG:
-			return col + " LIKE " + argFn(rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
-		case RVDialectDuckDB:
-			return "CAST(" + col + " AS VARCHAR) LIKE " + argFn(s+"%", ""), nil
-		case RVDialectClickHouse:
-			return "startsWith(toString(" + col + "), " + argFn(s, "") + ")", nil
-		case RVDialectMSSQL:
-			return "CAST(" + col + " AS NVARCHAR(MAX)) LIKE " + argFn(s+"%", ""), nil
-		default:
-			return "CAST(" + col + " AS CHAR) LIKE " + argFn(s+"%", ""), nil
-		}
+		s, col := fmt.Sprint(val), rvSearchable(col, prop)
+		return col + " LIKE " + argFn(rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
 	default:
 		return "", fmt.Errorf("unsupported restrictedView operator %q", op)
 	}
 }
 
-func pgCastForProp(prop *spec.Property) string {
-	if prop == nil {
-		return ""
+// rvSortable is col for PostgreSQL to sort as compareOrdered does: text by its bytes, whatever the collation.
+func rvSortable(col string, prop *spec.Property) string {
+	if prop.Type.Base == spec.TString {
+		return col + ` COLLATE "C"`
 	}
+	return col
+}
+
+// rvSearchable is col for PostgreSQL to search its text, if that is the same as in memory.
+func rvSearchable(col string, prop *spec.Property) string {
+	switch prop.Type.Base {
+	case spec.TInteger, spec.TLong, spec.TBoolean, spec.TDate:
+		return "(" + col + ")::text"
+	}
+	return col
+}
+
+// pgCastForValue tells PostgreSQL the type of val, which rvArg has read for prop.
+func pgCastForValue(prop *spec.Property, val any) string {
 	switch prop.Type.Base {
 	case spec.TString:
 		return "::text"
-	case spec.TInteger:
+	case spec.TInteger, spec.TLong:
+		f, _ := toFloat(val)
+		switch {
+		case f != math.Trunc(f) || math.Abs(f) >= 1<<63:
+			return "::double precision"
+		case prop.Type.Base == spec.TLong || math.Abs(f) >= 1<<31:
+			return "::bigint"
+		}
 		return "::integer"
-	case spec.TLong:
-		return "::bigint"
 	case spec.TDouble:
 		return "::double precision"
 	case spec.TBoolean:
@@ -436,9 +418,8 @@ func pgCastForProp(prop *spec.Property) string {
 		return "::date"
 	case spec.TTimestamp:
 		return "::timestamptz"
-	default:
-		return ""
 	}
+	return ""
 }
 
 func flipCompareOp(op string) string {
@@ -475,8 +456,8 @@ func resolveStaticOperand(op spec.RVOperand, actor ActorContext) any {
 }
 
 // MatchRestrictedView evaluates ot.RestrictedView in-memory against one object's properties.
-// Guarantees byte-for-byte semantic parity with CompileRestrictedViewSQL for single-object reads,
-// time-travel snapshots, actions, media bindings, and policy simulation.
+// It decides as CompileRestrictedViewSQL does, for single-object reads, time-travel snapshots, actions,
+// media bindings, and policy simulation.
 func MatchRestrictedView(ot *spec.ObjectType, actor ActorContext, props map[string]any) (allowed bool, bypassed bool, matchedBypass string, err error) {
 	if ot == nil || ot.RestrictedView == nil || len(ot.RestrictedView.Rules) == 0 {
 		return true, false, "", nil
@@ -490,7 +471,7 @@ func MatchRestrictedView(ot *spec.ObjectType, actor ActorContext, props map[stri
 		if perr != nil {
 			return false, false, "", fmt.Errorf("restrictedView %s parse: %w", ot.APIName, perr)
 		}
-		matched := evalRVNode(ast, actor, props)
+		matched := evalRVNode(ot, ast, actor, props, false)
 		if combineAny && matched {
 			return true, false, "", nil
 		}
@@ -501,21 +482,20 @@ func MatchRestrictedView(ot *spec.ObjectType, actor ActorContext, props map[stri
 	return !combineAny, false, "", nil
 }
 
-func evalRVNode(n *spec.RVNode, actor ActorContext, props map[string]any) bool {
+// evalRVNode evaluates n for one object of type ot. negated tells that n is under an odd number of NOTs.
+func evalRVNode(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, props map[string]any, negated bool) bool {
 	if n == nil {
 		return true
 	}
 	switch n.Kind {
 	case spec.RVNodeAnd:
-		return evalRVNode(n.Left, actor, props) && evalRVNode(n.Right, actor, props)
+		return evalRVNode(ot, n.Left, actor, props, negated) && evalRVNode(ot, n.Right, actor, props, negated)
 	case spec.RVNodeOr:
-		return evalRVNode(n.Left, actor, props) || evalRVNode(n.Right, actor, props)
+		return evalRVNode(ot, n.Left, actor, props, negated) || evalRVNode(ot, n.Right, actor, props, negated)
 	case spec.RVNodeNot:
-		return !evalRVNode(n.Left, actor, props)
+		return !evalRVNode(ot, n.Left, actor, props, !negated)
 	case spec.RVNodeCompare:
-		lhs := resolveEvalOperand(n.LHS, actor, props)
-		rhs := resolveEvalOperand(n.RHS, actor, props)
-		return evalRVCompareValues(n.Op, lhs, rhs)
+		return evalRVCompare(ot, n, actor, props, negated)
 	default:
 		return false
 	}
@@ -657,6 +637,11 @@ func valuesEqual(a, b any) bool {
 			return ba == bb
 		}
 	}
+	if ta, oka := a.(time.Time); oka {
+		if tb, okb := b.(time.Time); okb {
+			return ta.Equal(tb)
+		}
+	}
 	return fmt.Sprint(a) == fmt.Sprint(b)
 }
 
@@ -674,6 +659,11 @@ func compareOrdered(a, b any) (int, bool) {
 			default:
 				return 0, true
 			}
+		}
+	}
+	if ta, oka := a.(time.Time); oka {
+		if tb, okb := b.(time.Time); okb {
+			return ta.Compare(tb), true
 		}
 	}
 	sa, sb := fmt.Sprint(a), fmt.Sprint(b)

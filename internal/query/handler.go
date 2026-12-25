@@ -102,6 +102,15 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/{boardId}/shares", wrap(h.listQuiverBoardShares))
 			r.Put("/{boardId}/shares", wrap(h.replaceQuiverBoardShares))
 		})
+		r.Route("/workshopSavedViews", func(r chi.Router) {
+			r.Get("/", wrap(h.listWorkshopSavedViews))
+			r.Post("/", wrap(h.createWorkshopSavedView))
+			r.Get("/{viewId}", wrap(h.getWorkshopSavedView))
+			r.Put("/{viewId}", wrap(h.updateWorkshopSavedView))
+			r.Delete("/{viewId}", wrap(h.deleteWorkshopSavedView))
+			r.Get("/{viewId}/shares", wrap(h.listWorkshopSavedViewShares))
+			r.Put("/{viewId}/shares", wrap(h.replaceWorkshopSavedViewShares))
+		})
 		r.Route("/graph", func(r chi.Router) {
 			r.Post("/shortestPath", wrap(h.graphShortestPath))
 			r.Post("/timeline", wrap(h.graphTimeline))

@@ -153,7 +153,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
 | VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
 | VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet，图层可用 events.onRowClick 设置自己的点击事件；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
-| VW015 | 错误 | 多态接口视图或工作台绑定配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量。 |
+| VW015 | 错误 | 多态接口视图、工作台绑定或 Quiver 嵌入卡片配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量；quiver_card 须声明 quiverCard（引用 boardId 或合法内联 cardKind），其 parameterBindings 须引用已声明变量且内联字段须存在。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
@@ -173,6 +173,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |
 | AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
+| AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知资产：agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
@@ -370,6 +371,7 @@ Webhook 执行器（`internal/webhook`）：
 - 流水线读取外部数据源（`postgres`、`mysql`、`rest`、`s3_parquet` 连接器）遵守同一规则。连接由 `pipeline-runner` 建立，它在每次连接前（包括重定向）用 `ONTO_PIPELINE_RUNNER_TOKEN` 询问 OMS，先问主机名，再问解析到的 IP；被拒绝时返回 403 `EGRESS_DENIED`，OMS 没有答复时不连接。
   - 默认组织由运维配置的 `ONTO_SOURCE_<连接器>_DSN`、`_URL`、`_ENDPOINT` 和 `ONTO_S3_ENDPOINT` 直接放行；`_URL` 重定向到的其他主机仍要检查。
   - 需要检查的数据库地址只支持常用参数，不支持 `hostaddr`、`service`、`passfile`、Unix 套接字，以及 MySQL 的 `ssl_mode=verify_identity`；不支持时返回 400 `CONNECTOR_ADDRESS_INVALID`。
+- 流水线的“PostgreSQL 只读表”（`PG_TABLE`）来源读取平台自己的数据库，只接受三个 schema：`obj` 里的表只返回本组织的行；`staging` 和 `public` 里的表不区分组织，只有默认组织能用，其他组织返回 403 `PIPELINE_TABLE_NOT_PERMITTED`，请改用自己的连接器。
 - **多组织（实验性）**：`ONTO_SOURCE_<连接器>_DSN` 和 `_URL` 只给默认组织用。其他组织的虚拟表、时序（含时序触发器和自动化试运行）与回写，和索引器一样只用自己的地址：
   - 连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥，并把主机加进自己的出站白名单。REST 和 HTTP 时序连接器的密钥值为 `http(s)://<主机>[/<路径>]`。
   - REST 和 HTTP 时序连接器没有写 `dsnRef` 时使用本体里的 `baseUrl`，主机同样要在该组织的白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。共享本体可以两者都写：默认组织用 `baseUrl`，其他组织用自己的密钥。
@@ -949,7 +951,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
   - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
   - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
-  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务拒绝启动并打印该语句。
+  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务（包括 `pipeline-runner`）拒绝启动并打印该语句。
   - 每个组件只得到 `components.<name>.secretKeys` 列出的密钥。连接器地址（`ONTO_SOURCE_<CONNECTOR>_DSN`）和 `env://` 引用的变量要加到对应组件的 `extraSecretKeys`；Secret 里没有的键会被忽略。
   - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。

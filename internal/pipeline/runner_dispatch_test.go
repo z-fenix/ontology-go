@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -223,6 +224,33 @@ func TestRunnerDispatchAsyncCancelAndMaterializeCallback(t *testing.T) {
 	}
 	if matRes.OutputRows != 1 || matRes.QuarantinedRows != 1 {
 		t.Fatalf("expected 1 valid + 1 quarantined row, got %+v", matRes)
+	}
+}
+
+// pipeline-runner is a module of its own and does not know how columns are named. Its live test reads the example work
+// orders with the same file, so both sides agree on the request.
+func TestRunnerRequestNamesTheColumnsOfProperties(t *testing.T) {
+	ont := loadExampleOntology(t)
+	dag, err := ValidateAndSortDAG(&PipelineDefinition{ID: "pipe_orders", APIName: "orders", Ontology: ont.APIName,
+		Nodes: []PipelineNode{{ID: "src", Kind: NodeSource, Config: NodeConfig{ObjectType: "WorkOrder"}}}}, ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := NewExecutor(nil, NewMemoryStore()).buildRunnerRequest(context.Background(), ont, dag, "run_orders", "PREVIEW", 10, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(req.ObjectSources, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = "../../pipeline-runner/engine/testdata/work_order_source.json"
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != strings.TrimSpace(string(want)) {
+		t.Errorf("%s differs; the request has\n%s", file, got)
 	}
 }
 

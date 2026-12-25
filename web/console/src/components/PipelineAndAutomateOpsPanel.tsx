@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpRight,
+  Clock,
   Database,
   History,
   Play,
@@ -8,19 +9,22 @@ import {
   RotateCcw,
   ShieldCheck,
   Trash2,
+  XCircle,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
-  discardAutomationDLQ,
   backfillWritebackSink,
+  cancelScheduledAction,
+  discardAutomationDLQ,
   discardWritebackDLQ,
   dryRunAutomation,
   listAutomationDLQ,
   listAutomationRuns,
   listPipelineRuns,
+  listScheduledActions,
   listWritebackDLQ,
   listWritebackStatus,
   ownerRows,
@@ -42,6 +46,7 @@ import type {
   AutomationType,
   ExcludedObjectType,
   PipelineConfigSummary,
+  ScheduledAction,
   SyncRunRecord,
   WritebackDLQEntry,
   WritebackSinkStatus,
@@ -630,6 +635,8 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
   const [automations, setAutomations] = useState<AutomationType[]>([]);
   const [runs, setRuns] = useState<AutomationRunHistoryEntry[]>([]);
   const [dlq, setDlq] = useState<OwnerRows<AutomationDeadLetterEntry>>({ rows: [], forbidden: false });
+  const [scheduled, setScheduled] = useState<ScheduledAction[]>([]);
+  const [cancelBusy, setCancelBusy] = useState("");
   const [loading, setLoading] = useState(false);
   const [dryBusy, setDryBusy] = useState("");
   const [dryResult, setDryResult] = useState<AutomationDryRunResult | null>(null);
@@ -637,17 +644,85 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [rRes, dList] = await Promise.all([
+      const [rRes, dList, sList] = await Promise.all([
         listAutomationRuns(session),
         ownerRows(listAutomationDLQ(session)),
+        listScheduledActions(session).catch(() => [] as ScheduledAction[]),
       ]);
       setAutomations(rRes.automations);
       setRuns(rRes.runs);
       setDlq(dList);
+      setScheduled(sList);
     } finally {
       setLoading(false);
     }
   }, [session]);
+
+  const handleCancelScheduled = async (id: string) => {
+    setCancelBusy(id);
+    try {
+      await cancelScheduledAction(session, id);
+      toast(t("scheduledActions.cancelledToast"), { tone: "success" });
+      await load();
+    } catch (e) {
+      toast(t("scheduledActions.cancelFailedToast"), { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setCancelBusy("");
+    }
+  };
+
+  const localizedScheduledStatus = (status: string): string => {
+    switch (status.toUpperCase()) {
+      case "PENDING_APPROVAL":
+        return t("scheduledActions.statusPendingApproval");
+      case "SCHEDULED":
+        return t("scheduledActions.statusScheduled");
+      case "EXECUTING":
+        return t("scheduledActions.statusExecuting");
+      case "COMMITTED":
+        return t("scheduledActions.statusCommitted");
+      case "CANCELLED":
+        return t("scheduledActions.statusCancelled");
+      case "FAILED_CONFLICT":
+        return t("scheduledActions.statusFailedConflict");
+      case "FAILED":
+        return t("scheduledActions.statusFailed");
+      default:
+        return status;
+    }
+  };
+
+  const scheduledTone = (status: string): BadgeTone => {
+    switch (status.toUpperCase()) {
+      case "COMMITTED":
+        return "green";
+      case "SCHEDULED":
+      case "EXECUTING":
+        return "blue";
+      case "PENDING_APPROVAL":
+        return "amber";
+      case "FAILED_CONFLICT":
+      case "FAILED":
+        return "red";
+      default:
+        return "neutral";
+    }
+  };
+
+  const stepKindLabel = (kind: string): string => {
+    switch (kind) {
+      case "functionCall":
+        return t("automateEffects.stepKindFunction");
+      case "action":
+        return t("automateEffects.stepKindAction");
+      case "notify":
+        return t("automateEffects.stepKindNotify");
+      case "agentTask":
+        return t("automateEffects.stepKindAgent");
+      default:
+        return kind;
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -699,7 +774,11 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                 const rp = at.retryPolicy;
                 const ruleTitle = resolveLabel(at, locale, at.apiName);
                 const ruleDesc = resolveDescription(at, locale);
-                const targetEffect = at.action?.type || (at.effect?.agentTask ? t("automateOps.effectAgentTask") : "—");
+                const effectSteps = at.effects ?? [];
+                const targetEffect =
+                  effectSteps.length > 0
+                    ? t("automateEffects.stepsBadge", { count: effectSteps.length })
+                    : at.action?.type || (at.effect?.agentTask ? t("automateOps.effectAgentTask") : "—");
                 return (
                   <div
                     key={at.apiName}
@@ -712,6 +791,27 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                         <Badge tone={trig.kind === "TIMESERIES" ? "ai" : trig.kind === "OBJECT_SET" ? "amber" : "blue"}>
                           {localizedTriggerKind(trig.kind, t)}
                         </Badge>
+                        {effectSteps.length > 0 && (
+                          <Badge tone="ai" data-testid={`automate-effects-count-${at.apiName}`}>
+                            {t("automateEffects.stepsBadge", { count: effectSteps.length })}
+                          </Badge>
+                        )}
+                        {(at.muteWindowSeconds ?? 0) > 0 && (
+                          <Badge tone="amber" data-testid={`automate-mute-${at.apiName}`}>
+                            {t("automateEffects.muteWindowBadge", {
+                              seconds: at.muteWindowSeconds,
+                              scope:
+                                at.muteScope === "AUTOMATION"
+                                  ? t("automateEffects.scopeAutomation")
+                                  : t("automateEffects.scopeObject"),
+                            })}
+                          </Badge>
+                        )}
+                        {(at.digestWindowSeconds ?? 0) > 0 && (
+                          <Badge tone="blue" data-testid={`automate-digest-${at.apiName}`}>
+                            {t("automateEffects.digestWindowBadge", { seconds: at.digestWindowSeconds })}
+                          </Badge>
+                        )}
                         {rp && (rp.maxAttempts ?? 1) > 1 && (
                           <Badge tone="blue" data-testid={`automate-retry-policy-${at.apiName}`}>
                             {t("automateOps.retryPolicyBadge", {
@@ -736,6 +836,23 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                     <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
                       {trig.detail} → <strong>{targetEffect}</strong>
                     </div>
+                    {effectSteps.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid={`automate-effects-chain-${at.apiName}`}>
+                        {effectSteps.map((st, idx) => (
+                          <span
+                            key={st.id}
+                            className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono-num"
+                            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
+                            title={st.when ? `when: ${st.when}` : undefined}
+                          >
+                            <span className="opacity-70">{idx + 1}.</span>
+                            <strong>{st.id}</strong>
+                            <span>({stepKindLabel(st.kind)})</span>
+                            {st.onError === "CONTINUE" && <Badge tone="amber">{t("automateEffects.onErrorContinue")}</Badge>}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {watchesInterface && (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }} data-testid={`automate-participating-${at.apiName}`}>
                         <span>{t("automateOps.participatingTypes", { count: participating.length })}</span>
@@ -834,8 +951,15 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                     return (
                       <tr key={d.id} data-testid={`automate-dlq-row-${d.id}`}>
                         <td className="font-mono-num text-[11.5px]">
-                          <strong>{d.automationName}</strong> · {d.pk || d.actionType}
-                          <div className="text-[11px] text-rose-600 truncate max-w-[320px]" title={d.errorMessage}>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <strong>{d.automationName}</strong> · {d.pk || d.actionType}
+                            {(d.failedStepIndex ?? 0) > 0 || (d.stepOutputs && Object.keys(d.stepOutputs).length > 0) ? (
+                              <Badge tone="ai" mono data-testid={`automate-dlq-step-${d.id}`}>
+                                {t("automateEffects.dlqStepBadge", { index: d.failedStepIndex ?? 0 })}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] truncate max-w-[320px]" style={{ color: "var(--status-red)" }} title={d.errorMessage}>
                             {d.errorMessage}
                           </div>
                         </td>
@@ -889,6 +1013,80 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                                 }}
                               />
                             </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {/* Scheduled Deferred Actions Queue */}
+        <Card className="overflow-hidden" data-testid="scheduled-actions-panel">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <Clock size={14} style={{ color: "var(--accent)" }} />
+                {t("scheduledActions.panelTitle")}
+              </span>
+            }
+            subtitle={t("scheduledActions.panelSubtitle")}
+            action={<Badge mono>{scheduled.length}</Badge>}
+          />
+          {scheduled.length === 0 ? (
+            <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t("scheduledActions.empty")}
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto max-h-[320px]">
+              <table className="console-table compact" data-testid="scheduled-actions-table">
+                <thead>
+                  <tr>
+                    <th>{t("scheduledActions.colAction")}</th>
+                    <th>{t("scheduledActions.colScheduledAt")}</th>
+                    <th>{t("scheduledActions.colActor")}</th>
+                    <th>{t("scheduledActions.colStatus")}</th>
+                    <th className="text-right">{t("scheduledActions.colOps")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {scheduled.map((sa) => {
+                    const canCancel = sa.status === "PENDING_APPROVAL" || sa.status === "SCHEDULED";
+                    return (
+                      <tr key={sa.id} data-testid={`scheduled-action-row-${sa.id}`}>
+                        <td className="font-mono-num text-[12px] font-medium">
+                          <div>{sa.actionType}</div>
+                          <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                            {sa.id}
+                            {sa.errorMessage ? ` · ${sa.errorMessage}` : ""}
+                          </div>
+                        </td>
+                        <td className="font-mono-num text-[11.5px] whitespace-nowrap">
+                          {new Date(sa.scheduledAt).toLocaleString(locale)}
+                        </td>
+                        <td className="font-mono-num text-[11.5px] whitespace-nowrap">{sa.actorId}</td>
+                        <td className="whitespace-nowrap">
+                          <Badge tone={scheduledTone(sa.status)} data-testid={`scheduled-action-status-${sa.id}`}>
+                            {localizedScheduledStatus(sa.status)}
+                          </Badge>
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          {canCancel ? (
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<XCircle size={11} />}
+                              loading={cancelBusy === sa.id}
+                              onClick={() => void handleCancelScheduled(sa.id)}
+                              data-testid={`cancel-scheduled-${sa.id}`}
+                            >
+                              {t("scheduledActions.btnCancel")}
+                            </Button>
+                          ) : (
+                            "—"
                           )}
                         </td>
                       </tr>

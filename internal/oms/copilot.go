@@ -93,15 +93,21 @@ type BranchCopilotResponse struct {
 	BlastRadius   *spec.ImpactReport `json:"blastRadius,omitempty"`
 }
 
-// SetAgentURL attaches the agent-service base URL used by the draft-branch YAML Modeling Copilot.
+// SetAgentURL attaches the agent-service base URL used by the draft-branch YAML Modeling Copilot
+// and the AIP evaluation regression change-proposal gate.
 func (s *Service) SetAgentURL(baseURL string) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return
 	}
+	client := &http.Client{Timeout: 60 * time.Second}
 	s.copilotGen = &httpCopilotGenerator{
 		baseURL: baseURL,
-		client:  &http.Client{Timeout: 60 * time.Second},
+		client:  client,
+	}
+	s.evalGate = &httpEvalGateRunner{
+		baseURL: baseURL,
+		client:  client,
 	}
 }
 

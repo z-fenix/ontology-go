@@ -238,10 +238,11 @@ type AIPLogicTarget struct {
 }
 
 type ObjectSourceMeta struct {
-	ObjectType string   `json:"objectType"`
-	TableName  string   `json:"tableName"`
-	PKColumn   string   `json:"pkColumn"`
-	Columns    []string `json:"columns,omitempty"`
+	ObjectType  string            `json:"objectType"`
+	TableName   string            `json:"tableName"`
+	PKColumn    string            `json:"pkColumn"`
+	Columns     []string          `json:"columns,omitempty"`     // the stored properties
+	ColumnNames map[string]string `json:"columnNames,omitempty"` // property -> column of TableName
 }
 
 type JobRequest struct {

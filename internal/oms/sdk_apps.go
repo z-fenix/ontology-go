@@ -70,13 +70,15 @@ type SDKApplicationInput struct {
 	LatestSDKVersion string   `json:"latestSdkVersion,omitempty"`
 }
 
-// SDKApplicationDetail enriches an SDKApplication with live transitive closure and ontology drift against active HEAD.
+// SDKApplicationDetail enriches an SDKApplication with live transitive closure and ontology drift against active HEAD or a draft branch.
 type SDKApplicationDetail struct {
 	SDKApplication
-	OntologyVersion int64                `json:"ontologyVersion"`
-	Closure         codegen.SubsetReport `json:"closure"`
-	Drift           []codegen.DriftIssue `json:"drift"`
-	DriftCount      int                  `json:"driftCount"`
+	Branch            string               `json:"branch"`
+	PreReleaseVersion string               `json:"preReleaseVersion,omitempty"`
+	OntologyVersion   int64                `json:"ontologyVersion"`
+	Closure           codegen.SubsetReport `json:"closure"`
+	Drift             []codegen.DriftIssue `json:"drift"`
+	DriftCount        int                  `json:"driftCount"`
 }
 
 // SDKApplicationRelease is one immutable row of oms.sdk_application_release.
@@ -95,18 +97,20 @@ type SDKApplicationRelease struct {
 	CreatedAt       time.Time            `json:"createdAt"`
 }
 
-// GenerateSDKInput selects language and optional language-specific flags for app-scoped SDK codegen.
+// GenerateSDKInput selects language, optional draft branch, and language-specific flags for app-scoped SDK codegen.
 type GenerateSDKInput struct {
 	Lang        string `json:"lang"`
+	Branch      string `json:"branch,omitempty"`
 	SDKVersion  string `json:"sdkVersion,omitempty"`
 	JavaPackage string `json:"javaPackage,omitempty"`
 	JavaClass   string `json:"javaClass,omitempty"`
 	GoPackage   string `json:"goPackage,omitempty"`
 }
 
-// CreateSDKReleaseInput records a new immutable SemVer release for an SDK application.
+// CreateSDKReleaseInput records a new immutable SemVer release for an SDK application (main branch only).
 type CreateSDKReleaseInput struct {
 	SDKVersion string   `json:"sdkVersion"`
+	Branch     string   `json:"branch,omitempty"`
 	Languages  []string `json:"languages,omitempty"`
 	Notes      string   `json:"notes,omitempty"`
 }
@@ -114,6 +118,8 @@ type CreateSDKReleaseInput struct {
 // GeneratedSDKArtifact is the compiled source or npm tarball artifact generated for an SDK application.
 type GeneratedSDKArtifact struct {
 	Lang            string               `json:"lang"`
+	Branch          string               `json:"branch"`
+	IsPreRelease    bool                 `json:"isPreRelease"`
 	Filename        string               `json:"filename"`
 	ContentType     string               `json:"contentType"`
 	ChecksumSHA256  string               `json:"checksumSha256"`
@@ -473,18 +479,104 @@ func (a *SDKApplication) normalizeSlices() {
 	a.AgentTypes = cleanStringSlice(a.AgentTypes)
 }
 
+var reBranchSlugInvalid = regexp.MustCompile(`[^0-9A-Za-z-]+`)
+var reMultiDash = regexp.MustCompile(`-{2,}`)
+
+func normalizeRequestedSDKBranch(raw string) string {
+	b := strings.TrimSpace(raw)
+	if b == "" {
+		return MainBranch
+	}
+	return b
+}
+
+func resolveRequestedSDKBranch(r *http.Request, bodyBranch string) string {
+	if b := strings.TrimSpace(bodyBranch); b != "" {
+		return b
+	}
+	if r != nil {
+		if b := strings.TrimSpace(r.URL.Query().Get("branch")); b != "" {
+			return b
+		}
+		if b := strings.TrimSpace(r.Header.Get(tenant.BranchHeader)); b != "" {
+			return b
+		}
+	}
+	return MainBranch
+}
+
+func sanitizeSemVerBranchSlug(branch string) string {
+	slug := reBranchSlugInvalid.ReplaceAllString(strings.ToLower(strings.TrimSpace(branch)), "-")
+	slug = reMultiDash.ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		return "draft"
+	}
+	if len(slug) > 40 {
+		slug = strings.TrimRight(slug[:40], "-")
+	}
+	return slug
+}
+
+func formatBranchPreReleaseSemVer(baseVer, branch string, headVer int64) string {
+	core := strings.TrimSpace(baseVer)
+	if idx := strings.IndexAny(core, "-+"); idx > 0 {
+		core = core[:idx]
+	}
+	if core == "" {
+		core = "0.1.0"
+	}
+	if headVer <= 0 {
+		headVer = 1
+	}
+	return fmt.Sprintf("%s-branch.%s.v%d", core, sanitizeSemVerBranchSlug(branch), headVer)
+}
+
+func (s *Service) resolveSDKTargetOntology(ctx context.Context, ontology, branch string) (*spec.CompiledOntology, string, bool, error) {
+	branch = normalizeRequestedSDKBranch(branch)
+	if branch == MainBranch {
+		compiled, err := s.store.GetActiveCompiled(ctx, ontology)
+		if err != nil {
+			if errors.Is(err, ErrNoActive) {
+				return nil, MainBranch, false, apperr.NotFound("ontology %q has no active version", ontology)
+			}
+			return nil, MainBranch, false, err
+		}
+		return compiled, MainBranch, false, nil
+	}
+	b, err := s.store.GetBranch(ctx, ontology, branch)
+	if err != nil {
+		return nil, branch, true, err
+	}
+	if b == nil {
+		return nil, branch, true, apperr.NotFound("branch %q not found in ontology %q", branch, ontology)
+	}
+	compiled, err := s.branchCompiled(ctx, ontology, b.Name, b.HeadVersion)
+	if err != nil {
+		return nil, b.Name, true, apperr.BadRequest("SDK_BRANCH_COMPILE_FAILED", "branch %q failed to compile: %v", b.Name, err)
+	}
+	return compiled, b.Name, true, nil
+}
+
 // --- Service layer ---
 
-func buildSDKAppDetail(app SDKApplication, compiled *spec.CompiledOntology) SDKApplicationDetail {
+func buildSDKAppDetail(app SDKApplication, compiled *spec.CompiledOntology, branch string, isPreRelease bool) SDKApplicationDetail {
+	branch = normalizeRequestedSDKBranch(branch)
 	detail := SDKApplicationDetail{
 		SDKApplication: app,
+		Branch:         branch,
 		Drift:          []codegen.DriftIssue{},
 	}
 	if compiled == nil {
 		return detail
 	}
 	detail.OntologyVersion = compiled.Version
-	specSub := app.toSubsetSpec("")
+	overrideVer := ""
+	if isPreRelease {
+		overrideVer = formatBranchPreReleaseSemVer(app.LatestSDKVersion, branch, compiled.Version)
+		detail.PreReleaseVersion = overrideVer
+	}
+	specSub := app.toSubsetSpec(overrideVer)
 	_, rep, err := codegen.Subset(compiled, &specSub)
 	if err == nil {
 		detail.Closure = rep
@@ -514,26 +606,40 @@ func validateSDKAppInput(in SDKApplicationInput) error {
 	return nil
 }
 
-func (s *Service) ListSDKApplicationsDetail(ctx context.Context, ontology string) ([]SDKApplicationDetail, error) {
+func (s *Service) ListSDKApplicationsDetail(ctx context.Context, ontology string, branch ...string) ([]SDKApplicationDetail, error) {
 	apps, err := s.store.ListSDKApplications(ctx, ontology)
 	if err != nil {
 		return nil, err
 	}
-	compiled, _ := s.store.GetActiveCompiled(ctx, ontology)
+	reqBranch := MainBranch
+	if len(branch) > 0 && strings.TrimSpace(branch[0]) != "" {
+		reqBranch = strings.TrimSpace(branch[0])
+	}
+	compiled, resolvedBranch, isPreRelease, err := s.resolveSDKTargetOntology(ctx, ontology, reqBranch)
+	if err != nil && reqBranch != MainBranch {
+		return nil, err
+	}
 	out := make([]SDKApplicationDetail, 0, len(apps))
 	for _, a := range apps {
-		out = append(out, buildSDKAppDetail(a, compiled))
+		out = append(out, buildSDKAppDetail(a, compiled, resolvedBranch, isPreRelease))
 	}
 	return out, nil
 }
 
-func (s *Service) GetSDKApplicationDetail(ctx context.Context, ontology, idOrAPIName string) (*SDKApplicationDetail, error) {
+func (s *Service) GetSDKApplicationDetail(ctx context.Context, ontology, idOrAPIName string, branch ...string) (*SDKApplicationDetail, error) {
 	app, err := s.store.GetSDKApplication(ctx, ontology, idOrAPIName)
 	if err != nil {
 		return nil, err
 	}
-	compiled, _ := s.store.GetActiveCompiled(ctx, ontology)
-	d := buildSDKAppDetail(*app, compiled)
+	reqBranch := MainBranch
+	if len(branch) > 0 && strings.TrimSpace(branch[0]) != "" {
+		reqBranch = strings.TrimSpace(branch[0])
+	}
+	compiled, resolvedBranch, isPreRelease, err := s.resolveSDKTargetOntology(ctx, ontology, reqBranch)
+	if err != nil && reqBranch != MainBranch {
+		return nil, err
+	}
+	d := buildSDKAppDetail(*app, compiled, resolvedBranch, isPreRelease)
 	return &d, nil
 }
 
@@ -576,7 +682,7 @@ func (s *Service) CreateSDKApplication(ctx context.Context, ontology string, in 
 	if err != nil {
 		return nil, err
 	}
-	d := buildSDKAppDetail(*rec, compiled)
+	d := buildSDKAppDetail(*rec, compiled, MainBranch, false)
 	return &d, nil
 }
 
@@ -620,7 +726,7 @@ func (s *Service) UpdateSDKApplication(ctx context.Context, ontology, idOrAPINam
 		return nil, err
 	}
 	compiled, _ := s.store.GetActiveCompiled(ctx, ontology)
-	d := buildSDKAppDetail(*updated, compiled)
+	d := buildSDKAppDetail(*updated, compiled, MainBranch, false)
 	return &d, nil
 }
 
@@ -629,18 +735,29 @@ func (s *Service) GenerateAppSDK(ctx context.Context, ontology, idOrAPIName stri
 	if err != nil {
 		return nil, err
 	}
-	compiled, err := s.store.GetActiveCompiled(ctx, ontology)
-	if err != nil {
-		if errors.Is(err, ErrNoActive) {
-			return nil, apperr.NotFound("ontology %q has no active version", ontology)
+	reqBranch := normalizeRequestedSDKBranch(in.Branch)
+	if reqBranch == MainBranch {
+		if ctxBranch := tenant.BranchFrom(ctx); ctxBranch != "" && ctxBranch != MainBranch {
+			reqBranch = ctxBranch
 		}
+	}
+	compiled, resolvedBranch, isPreRelease, err := s.resolveSDKTargetOntology(ctx, ontology, reqBranch)
+	if err != nil {
 		return nil, err
 	}
 	lang := strings.ToLower(strings.TrimSpace(in.Lang))
 	if lang == "" {
 		lang = "ts"
 	}
-	subSpec := app.toSubsetSpec(in.SDKVersion)
+	effectiveVer := strings.TrimSpace(in.SDKVersion)
+	if isPreRelease && !strings.Contains(effectiveVer, "-branch.") {
+		baseVer := effectiveVer
+		if baseVer == "" {
+			baseVer = app.LatestSDKVersion
+		}
+		effectiveVer = formatBranchPreReleaseSemVer(baseVer, resolvedBranch, compiled.Version)
+	}
+	subSpec := app.toSubsetSpec(effectiveVer)
 	_, report, err := codegen.Subset(compiled, &subSpec)
 	if err != nil {
 		return nil, apperr.BadRequest("SDK_SUBSET_FAILED", "%v", err)
@@ -708,6 +825,8 @@ func (s *Service) GenerateAppSDK(ctx context.Context, ontology, idOrAPIName stri
 	}
 	return &GeneratedSDKArtifact{
 		Lang:            lang,
+		Branch:          resolvedBranch,
+		IsPreRelease:    isPreRelease,
 		Filename:        filename,
 		ContentType:     contentType,
 		ChecksumSHA256:  hex.EncodeToString(sum[:]),
@@ -721,6 +840,16 @@ func (s *Service) GenerateAppSDK(ctx context.Context, ontology, idOrAPIName stri
 }
 
 func (s *Service) PublishSDKRelease(ctx context.Context, ontology, idOrAPIName string, in CreateSDKReleaseInput, actor string) (*SDKApplicationRelease, error) {
+	reqBranch := normalizeRequestedSDKBranch(in.Branch)
+	if reqBranch == MainBranch {
+		if ctxBranch := tenant.BranchFrom(ctx); ctxBranch != "" && ctxBranch != MainBranch {
+			reqBranch = ctxBranch
+		}
+	}
+	if reqBranch != MainBranch {
+		return nil, apperr.Conflict("SDK_RELEASE_REQUIRES_MAIN",
+			"official immutable SDK releases can only be published from main (got branch %q); merge the change proposal first", reqBranch)
+	}
 	ver := strings.TrimSpace(in.SDKVersion)
 	if _, err := pkgbundle.ParseSemVer(ver); err != nil {
 		return nil, apperr.BadRequest("INVALID_SDK_VERSION", "sdkVersion %q is not valid SemVer: %v", ver, err)
@@ -775,12 +904,13 @@ func (h *Handler) listSDKApps(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, auth.OntologyNotAllowed(ont))
 		return
 	}
-	items, err := h.svc.ListSDKApplicationsDetail(r.Context(), ont)
+	branch := resolveRequestedSDKBranch(r, "")
+	items, err := h.svc.ListSDKApplicationsDetail(r.Context(), ont, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"applications": items})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"applications": items, "branch": branch})
 }
 
 func (h *Handler) createSDKApp(w http.ResponseWriter, r *http.Request) {
@@ -809,7 +939,8 @@ func (h *Handler) getSDKApp(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, auth.OntologyNotAllowed(ont))
 		return
 	}
-	detail, err := h.svc.GetSDKApplicationDetail(r.Context(), ont, appID)
+	branch := resolveRequestedSDKBranch(r, "")
+	detail, err := h.svc.GetSDKApplicationDetail(r.Context(), ont, appID, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -868,6 +999,7 @@ func (h *Handler) generateSDKApp(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("lang"); q != "" && in.Lang == "" {
 		in.Lang = q
 	}
+	in.Branch = resolveRequestedSDKBranch(r, in.Branch)
 	art, err := h.svc.GenerateAppSDK(r.Context(), ont, appID, in)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -876,6 +1008,8 @@ func (h *Handler) generateSDKApp(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.URL.Query().Get("format"), "json") {
 		resp := map[string]any{
 			"lang":            art.Lang,
+			"branch":          art.Branch,
+			"isPreRelease":    art.IsPreRelease,
 			"filename":        art.Filename,
 			"contentType":     art.ContentType,
 			"checksumSha256":  art.ChecksumSHA256,
@@ -896,6 +1030,8 @@ func (h *Handler) generateSDKApp(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", art.ContentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", art.Filename))
 	w.Header().Set("X-SDK-Checksum", art.ChecksumSHA256)
+	w.Header().Set("X-SDK-Version", art.SDKVersion)
+	w.Header().Set("X-Onto-Branch", art.Branch)
 	w.Header().Set("X-Ontology-Version", strconv.FormatInt(art.OntologyVersion, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(art.Bytes)
@@ -933,6 +1069,7 @@ func (h *Handler) publishSDKAppRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	in.Branch = resolveRequestedSDKBranch(r, in.Branch)
 	rel, err := h.svc.PublishSDKRelease(r.Context(), ont, appID, in, principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)

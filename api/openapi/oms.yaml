@@ -3353,9 +3353,16 @@ paths:
         type: string
     get:
       operationId: listSDKApps
-      summary: List registered per-application SDK definitions with live transitive closure and ontology drift status
+      summary: List registered per-application SDK definitions with live transitive closure and ontology drift status (main or draft branch)
       tags:
       - sdk
+      parameters:
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name (defaults to main); evaluates live closure, drift, and pre-release SemVer against branch HEAD.
       responses:
         '200':
           description: Registered SDK applications for the ontology.
@@ -3391,9 +3398,16 @@ paths:
         type: string
     get:
       operationId: getSDKApp
-      summary: Fetch one SDK application including live transitive closure and ontology drift diagnostics
+      summary: Fetch one SDK application including live transitive closure and ontology drift diagnostics (main or draft branch)
       tags:
       - sdk
+      parameters:
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name (defaults to main).
       responses:
         '200':
           description: SDK application detail.
@@ -3445,7 +3459,7 @@ paths:
         type: string
     post:
       operationId: generateSDKApp
-      summary: Generate an application-scoped SDK source file or React npm .tar.gz package (ts, react, react-package, python, java, go)
+      summary: Generate an application-scoped SDK source file or React npm .tar.gz package (ts, react, react-package, python, java, go) from main or a draft branch
       tags:
       - sdk
       parameters:
@@ -3455,6 +3469,12 @@ paths:
         schema:
           type: string
           enum: [json]
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional draft branch name; emits pre-release SemVer <ver>-branch.<slug>.v<headVersion>.
       responses:
         '200':
           description: Generated SDK source/tarball or JSON preview envelope when format=json.
@@ -3490,7 +3510,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: publishSDKAppRelease
-      summary: Publish an immutable SemVer SDK release snapshot tied to the active ontology version
+      summary: Publish an immutable SemVer SDK release snapshot tied to the active main ontology version (rejects non-main branches with 409 SDK_RELEASE_REQUIRES_MAIN)
       tags:
       - sdk
       responses:
@@ -3503,7 +3523,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'SDK_RELEASE_EXISTS or SDK_SCOPE_DRIFT.'
+          description: 'SDK_RELEASE_EXISTS, SDK_SCOPE_DRIFT, or SDK_RELEASE_REQUIRES_MAIN.'
   /api/v1/ontologies/{ont}/lineage:
     get:
       summary: Get static or full 7-layer end-to-end lineage DAG for an ontology

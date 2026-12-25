@@ -293,6 +293,7 @@ services:
       <<: *s3-env
       ONTO_DB_DSN: *db-dsn
       ONTO_PIPELINE_RUNNER_ADDR: :8092
+      ONTO_STRICT_RLS: "${ONTO_STRICT_RLS:-true}"
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_ICEBERG_PG_SCHEMA: iceberg_catalog
       ONTO_DUCKDB_MEMORY_LIMIT: ${ONTO_DUCKDB_MEMORY_LIMIT:-1536MB}

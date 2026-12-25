@@ -1007,6 +1007,148 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/workshopSavedViews:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listWorkshopSavedViews
+      summary: List zero-cache Workshop saved views visible to the caller (enforcing WorkshopApp/Page access policy and RLS)
+      tags:
+      - workshop
+      parameters:
+      - name: appName
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: pageId
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Visible saved views with non-blocking schema evolution diagnostics.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createWorkshopSavedView
+      summary: Create a zero-cache Workshop saved view (rejects cached rows/PKs with 400 SAVED_VIEW_FORBIDDEN_ROW_CACHE)
+      tags:
+      - workshop
+      responses:
+        '201':
+          description: Created zero-cache saved view.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/workshopSavedViews/{viewId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: viewId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getWorkshopSavedView
+      summary: Resolve a Workshop saved view by ID for the current viewer, stripping any removed properties non-blockingly
+      tags:
+      - workshop
+      responses:
+        '200':
+          description: Saved view with sanitized state and staleProperties diagnostics.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateWorkshopSavedView
+      summary: Update a Workshop saved view's metadata, default flag, or declarative state (owner or EDITOR)
+      tags:
+      - workshop
+      responses:
+        '200':
+          description: Updated saved view.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteWorkshopSavedView
+      summary: Delete a Workshop saved view (owner or admin only)
+      tags:
+      - workshop
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/workshopSavedViews/{viewId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: viewId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listWorkshopSavedViewShares
+      summary: List user and group share ACL entries on a Workshop saved view (owner only)
+      tags:
+      - workshop
+      responses:
+        '200':
+          description: Share ACL entries.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: replaceWorkshopSavedViewShares
+      summary: Replace share ACL entries and optional visibility on a Workshop saved view (owner only)
+      tags:
+      - workshop
+      responses:
+        '200':
+          description: Updated share ACL entries.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/search:
     parameters:
     - name: ont

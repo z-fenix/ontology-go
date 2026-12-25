@@ -29,6 +29,7 @@
 | D-1006 | 保存失败 | 1440×900 | saPFE | screenshots/D-1006-1440-900-saPFE.png | AC-114 | B01 |
 | D-1007 | 默认 | 1440×900 | PfTVM | screenshots/D-1007-1440-900-PfTVM.png | AC-115、AC-116 | B01 |
 | D-1007 | 无权限 | 1440×900 | VEm1O | screenshots/D-1007-1440-900-VEm1O.png | AC-117 | B01 |
+| D-1007 | 密钥内容为空 | 1440×900 | PFVip | screenshots/D-1007-1440-900-PFVip.png | AC-156 | B13 |
 | D-1008 | 批准后已执行 | 1440×900 | FeB0B | screenshots/D-1008-1440-900-FeB0B.png | AC-118 | B01 |
 | D-1008 | 本人发起 | 1440×900 | mgLWy | screenshots/D-1008-1440-900-mgLWy.png | AC-119 | B01 |
 | D-1008 | 对象冲突 | 1440×900 | weNR9 | screenshots/D-1008-1440-900-weNR9.png | AC-120 | B01 |
@@ -96,6 +97,7 @@
 | D-3001 | 运行成功 | 1440×900 | wwB7c | screenshots/D-3001-1440-900-wwB7c.png | AC-301 | B03 |
 | D-3001 | 图中有环 | 1440×900 | ZnprK | screenshots/D-3001-1440-900-ZnprK.png | AC-302 | B03 |
 | D-3001 | 没有管道 | 1440×900 | Kogpl | screenshots/D-3001-1440-900-Kogpl.png | AC-303 | B03 |
+| D-3001 | 来源的密钥内容为空 | 1440×900 | s0QM7m | screenshots/D-3001-1440-900-s0QM7m.png | AC-350 | B13 |
 | D-3002 | 重放隔离行 | 1440×900 | PgmZb | screenshots/D-3002-1440-900-PgmZb.png | AC-304 | B03 |
 | D-3002 | 质量阻断 | 1440×900 | xzqIG | screenshots/D-3002-1440-900-xzqIG.png | AC-305 | B03 |
 | D-3002 | 不符合状态机 | 1440×900 | arvvY | screenshots/D-3002-1440-900-arvvY.png | AC-348 | B10 |
@@ -106,6 +108,7 @@
 | D-3005 | 定位原文 | 1440×900 | JCqRp | screenshots/D-3005-1440-900-JCqRp.png | AC-310 | B03 |
 | D-3005 | 文件超限 | 1440×900 | KB5Rk | screenshots/D-3005-1440-900-KB5Rk.png | AC-311 | B03 |
 | D-3005 | 未配置转写 | 1440×900 | JTQNw | screenshots/D-3005-1440-900-JTQNw.png | AC-312 | B03 |
+| D-3005 | 预览组件加载失败 | 1440×900 | nrFGy | screenshots/D-3005-1440-900-nrFGy.png | AC-351 | B13 |
 | D-3006 | 已复核入库 | 1440×900 | RPji5 | screenshots/D-3006-1440-900-RPji5.png | AC-313 | B03 |
 | D-3006 | 自动入库 | 1440×900 | yGy9K | screenshots/D-3006-1440-900-yGy9K.png | AC-314 | B03 |
 | D-3006 | 校验失败 | 1440×900 | MSDre | screenshots/D-3006-1440-900-MSDre.png | AC-315 | B03 |
@@ -250,9 +253,14 @@
 | D-5001 | 运行 | 1440×900 | zuOHK | screenshots/D-5001-1440-900-zuOHK.png | AC-501 | B05 |
 | D-5001 | 访问受限 | 1440×900 | FcT6o | screenshots/D-5001-1440-900-FcT6o.png | AC-502 | B05 |
 | D-5001 | 没有应用 | 1440×900 | Nsz2p | screenshots/D-5001-1440-900-Nsz2p.png | AC-503 | B05 |
+| D-5001 | 选中的对象类型不对 | 1440×900 | dsDp2 | screenshots/D-5001-1440-900-dsDp2.png | AC-572 | B13 |
 | D-5002 | 新增图表组件 | 1440×900 | c2zn4e | screenshots/D-5002-1440-900-c2zn4e.png | AC-504 | B05 |
 | D-5002 | 配置不完整 | 1440×900 | Orhbh | screenshots/D-5002-1440-900-Orhbh.png | AC-505 | B05 |
 | D-5002 | 上级字段不合要求 | 1440×900 | a7TGEi | screenshots/D-5002-1440-900-a7TGEi.png | AC-537 | B09 |
+| D-5002 | 没有编辑的内容保持不变 | 1440×900 | zlbuz | screenshots/D-5002-1440-900-zlbuz.png | AC-573 | B13 |
+| D-5002 | 动作接受的对象类型不同 | 1440×900 | Nxafv | screenshots/D-5002-1440-900-Nxafv.png | AC-574 | B13 |
+| D-5002 | 源码不能解析 | 1440×900 | Y79d9E | screenshots/D-5002-1440-900-Y79d9E.png | AC-575 | B13 |
+| D-5002 | 源码使用了锚点 | 1440×900 | RNuQk | screenshots/D-5002-1440-900-RNuQk.png | AC-578 | B13 |
 | D-5003 | 默认 | 1440×900 | h0eN6V | screenshots/D-5003-1440-900-h0eN6V.png | AC-506 | B05 |
 | D-5003 | 没有应用 | 1440×900 | eMDTU | screenshots/D-5003-1440-900-eMDTU.png | AC-507 | B05 |
 | D-5003 | 头像菜单 | 1440×900 | a0UNL | screenshots/D-5003-1440-900-a0UNL.png | AC-508 | B05 |
@@ -301,12 +309,14 @@
 | D-5011 | 目标应用已删除 | 1440×900 | d6X5Gi | screenshots/D-5011-1440-900-d6X5Gi.png | AC-544 | B09 |
 | D-5011 | 带来的对象不可用 | 1440×900 | zFAoB | screenshots/D-5011-1440-900-zFAoB.png | AC-544 | B09 |
 | D-5011 | 在构建器里配置跳转 | 1440×900 | sJrrU | screenshots/D-5011-1440-900-sJrrU.png | AC-540 | B09 |
+| D-5011 | 旧链接没有对象类型 | 1440×900 | hrffL | screenshots/D-5011-1440-900-hrffL.png | AC-576 | B13 |
 | D-5012 | 查看多个图层 | 1440×900 | qJgKL | screenshots/D-5012-1440-900-qJgKL.png | AC-547 | B10 |
 | D-5012 | 圈选后联动 | 1440×900 | dYtD0 | screenshots/D-5012-1440-900-dYtD0.png | AC-548 | B10 |
 | D-5012 | 对象超过上限 | 1440×900 | vIBkE | screenshots/D-5012-1440-900-vIBkE.png | AC-549 | B10 |
 | D-5012 | 图层加载失败 | 1440×900 | hyK1x | screenshots/D-5012-1440-900-hyK1x.png | AC-550 | B10 |
 | D-5012 | 位置已脱敏 | 1440×900 | gIiZ4 | screenshots/D-5012-1440-900-gIiZ4.png | AC-551 | B10 |
 | D-5012 | 图层配置不完整 | 1440×900 | WeDee | screenshots/D-5012-1440-900-WeDee.png | AC-552 | B10 |
+| D-5012 | 图层自己的点击事件 | 1440×900 | P91Wu | screenshots/D-5012-1440-900-P91Wu.png | AC-577 | B13 |
 | D-5013 | 认领一条 | 1440×900 | X2KhPe | screenshots/D-5013-1440-900-X2KhPe.png | AC-553 | B10 |
 | D-5013 | 转派给别人 | 1440×900 | VEecx | screenshots/D-5013-1440-900-VEecx.png | AC-554 | B10 |
 | D-5013 | 动作需要审批 | 1440×900 | nPlfJ | screenshots/D-5013-1440-900-nPlfJ.png | AC-555 | B10 |
@@ -429,6 +439,8 @@
 | D-7013 | 没有死信 | 1440×900 | vWgRP | screenshots/D-7013-1440-900-vWgRP.png | AC-733 | B07 |
 | D-7013 | 按接口触发 | 1440×900 | GdDdW | screenshots/D-7013-1440-900-GdDdW.png | AC-778、AC-779 | B11 |
 | D-7013 | 有无权查看的对象 | 1440×900 | w8U8dj | screenshots/D-7013-1440-900-w8U8dj.png | AC-780 | B11 |
+| D-7013 | 暂时无法核对查看权限 | 1440×900 | s5gnlR | screenshots/D-7013-1440-900-s5gnlR.png | AC-788 | B13 |
+| D-7013 | 符合的对象超过上限 | 1440×900 | mmru2 | screenshots/D-7013-1440-900-mmru2.png | AC-789 | B13 |
 | D-7014 | 编号不一致 | 1440×900 | hWNTP | screenshots/D-7014-1440-900-hWNTP.png | AC-716 | B07 |
 | D-7014 | 不能擦除自己 | 1440×900 | FJxgH | screenshots/D-7014-1440-900-FJxgH.png | AC-737 | B07 |
 | D-7014 | 用户擦除完成 | 1440×900 | SHbq7 | screenshots/D-7014-1440-900-SHbq7.png | AC-736 | B07 |
@@ -456,6 +468,7 @@
 | D-7017 | 升级后清除了密码 | 1440×900 | cd4Lf | screenshots/D-7017-1440-900-cd4Lf.png | AC-785 | B12 |
 | D-7017 | 发送时对方拒绝鉴权 | 1440×900 | lVtev | screenshots/D-7017-1440-900-lVtev.png | AC-786 | B12 |
 | D-7017 | 旧目标没有密钥引用 | 1440×900 | To1dW | screenshots/D-7017-1440-900-To1dW.png | AC-787 | B12 |
+| D-7017 | 密钥内容为空 | 1440×900 | XuZPg | screenshots/D-7017-1440-900-XuZPg.png | AC-790 | B13 |
 | D-7018 | 外部保管 | 1440×900 | y12lXs | screenshots/D-7018-1440-900-y12lXs.png | AC-755 | B09 |
 | D-7018 | 读取失败 | 1440×900 | fb2iU | screenshots/D-7018-1440-900-fb2iU.png | AC-756 | B09 |
 | D-7019 | 恢复文件夹 | 1440×900 | EzEeM | screenshots/D-7019-1440-900-EzEeM.png | AC-765 | B10 |

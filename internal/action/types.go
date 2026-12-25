@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
@@ -82,6 +83,7 @@ type ApplyRequest struct {
 	CausalDepth              int
 	BypassApproval           bool
 	ExpectedBaselineVersions map[string]int64
+	ScheduledAt              *time.Time
 }
 
 // CriterionResult is the outcome of one submission criterion.
@@ -122,22 +124,25 @@ type EditSummary struct {
 
 // ApplyResult is returned to clients and stored in action_run.result.
 type ApplyResult struct {
-	ActionRID        string            `json:"actionRid,omitempty"`
-	ApprovalID       string            `json:"approvalId,omitempty"`
-	ApprovalRID      string            `json:"approvalRid,omitempty"`
-	CurrentStage     int               `json:"currentStage,omitempty"`
-	ScenarioID       string            `json:"scenarioId,omitempty"`
-	Status           string            `json:"status"`
-	OntologyVersion  int64             `json:"ontologyVersion"`
-	Validation       Validation        `json:"validation"`
-	Edits            EditSummary       `json:"edits"`
-	PromotedCodes    map[string]string `json:"promotedCodes,omitempty"`
-	ConsistencyToken string            `json:"consistencyToken,omitempty"`
+	ActionRID         string            `json:"actionRid,omitempty"`
+	ApprovalID        string            `json:"approvalId,omitempty"`
+	ApprovalRID       string            `json:"approvalRid,omitempty"`
+	CurrentStage      int               `json:"currentStage,omitempty"`
+	ScenarioID        string            `json:"scenarioId,omitempty"`
+	ScheduledActionID string            `json:"scheduledActionId,omitempty"`
+	ScheduledAt       *time.Time        `json:"scheduledAt,omitempty"`
+	Status            string            `json:"status"`
+	OntologyVersion   int64             `json:"ontologyVersion"`
+	Validation        Validation        `json:"validation"`
+	Edits             EditSummary       `json:"edits"`
+	PromotedCodes     map[string]string `json:"promotedCodes,omitempty"`
+	ConsistencyToken  string            `json:"consistencyToken,omitempty"`
 }
 
 // Run status values (Spec §7.2).
 const (
 	StatusValid           = "VALID"
+	StatusScheduled       = "SCHEDULED"
 	StatusCommitted       = "COMMITTED"
 	StatusScenarioApplied = "SCENARIO_APPLIED"
 	StatusUndone          = "UNDONE"
