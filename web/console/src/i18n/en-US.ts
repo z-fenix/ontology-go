@@ -2877,9 +2877,12 @@ export const enUS = {
     treeExpandAria: "Expand children",
     treeCollapseAria: "Collapse children",
     crossAppBackBtn: "Return to accessible app",
+    crossAppObjectRejected: "Object not carried over: \"{{target}}\" only accepts {{accepted}}, but received {{type}} {{pk}}",
+    crossAppObjectWithoutType: "Object not carried over: the link does not say which object type \"{{pk}}\" is, and \"{{target}}\" can hold several",
     crossAppDeniedToast: "Access denied for target Workshop app \"{{app}}\" (403 APP_ACCESS_DENIED)",
   },
   actionForm: {
+    objectTypeRejected: "Not executed: \"{{target}}\" only accepts {{accepted}}, but the selected object is {{type}} {{pk}}",
     approvalPolicyNotice: "Approval policy active ({{stages}} stage(s))",
     approvalPolicyNoticeWhen: "Approval policy active ({{stages}} stage(s), when {{when}})",
     approvalStagesBadge: "{{stages}}-Stage Approval",

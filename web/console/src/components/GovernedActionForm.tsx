@@ -14,6 +14,7 @@ import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, 
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type { ActionFormSection, ActionParam, ActionType, CompiledOntology, I18nMap, ObjectView } from "../types";
+import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
 import { MissingMarkingCallout } from "./MissingMarkingJitModal";
 
 const RE_MUSTACHE = /\{\{([^}]+)\}\}/g;
@@ -300,22 +301,24 @@ export function GovernedActionForm({
       for (const [paramName, bindExpr] of Object.entries(paramBindings)) {
         if (touchedRef.current.has(paramName)) continue;
         if (initialValues && initialValues[paramName] !== undefined && initialValues[paramName] !== "") continue;
+        const pSpec = action.parameters[paramName];
+        const boundObj = boundParamObject(ontology, pSpec, bindExpr, (v) => workshopVariables[v]);
+        if (pSpec && boundObj && !acceptsObjectType(ontology, pSpec.type, boundObj.type)) {
+          // Never leave the previous object in the field: the user has selected another one.
+          if (next[paramName]) {
+            next[paramName] = "";
+            changed = true;
+          }
+          continue;
+        }
         const [varName, fieldPath] = bindExpr.replace(/^\{\{|\}\}$/g, "").replace(/^vars?\./, "").split(".");
         const raw = workshopVariables[varName];
         let resolved = "";
-        if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
+        if (pSpec && boundObj) {
+          resolved = objectParamText(pSpec, boundObj);
+        } else if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
           const obj = raw as ObjectView;
-          const pSpec = action.parameters[paramName];
-          if ((!fieldPath || fieldPath === "pk") && pSpec?.type?.kind === "objectRef" && pSpec.type.interface) {
-            resolved = JSON.stringify({
-              objectType: obj.type,
-              primaryKey: obj.pk,
-              type: obj.type,
-              pk: obj.pk,
-            });
-          } else {
-            resolved = !fieldPath || fieldPath === "pk" ? obj.pk : String(obj.properties?.[fieldPath] ?? "");
-          }
+          resolved = !fieldPath || fieldPath === "pk" ? obj.pk : String(obj.properties?.[fieldPath] ?? "");
         } else if (raw !== null && raw !== undefined) {
           resolved = String(raw);
         }
@@ -326,7 +329,18 @@ export function GovernedActionForm({
       }
       return changed ? next : prev;
     });
-  }, [paramBindings, workshopVariables, initialValues]);
+  }, [action, ontology, paramBindings, workshopVariables, initialValues]);
+
+  // Bound objects that a visible parameter does not accept; the action stays locked until the
+  // selection changes or the user fills in the parameter.
+  const rejectedBindings = Object.entries(paramBindings ?? {}).flatMap(([paramName, bindExpr]) => {
+    const param = action.parameters[paramName];
+    const obj = boundParamObject(ontology, param, bindExpr, (v) => workshopVariables?.[v]);
+    if (!param || !obj || touchedRef.current.has(paramName) || initialValues?.[paramName]) return [];
+    if (!evaluateActionVisibleWhen(param.visibleWhen, values, action, resolvedObjects)) return [];
+    const reason = rejectedObjectReason(ontology, param, paramName, obj, t);
+    return reason ? [{ paramName, reason }] : [];
+  });
 
   // Determine which objectRef parameters are referenced via dotted property access ({{objParam.prop}} or visibleWhen objParam.prop).
   const neededObjectRefParams = useMemo(() => {
@@ -1041,6 +1055,12 @@ export function GovernedActionForm({
         <div className={gridCls}>{paramNames.map(renderField)}</div>
       )}
 
+      {rejectedBindings.map(({ paramName, reason }) => (
+        <div key={paramName} data-testid={`action-binding-rejected-${paramName}`}>
+          <Callout tone="warning">{reason}</Callout>
+        </div>
+      ))}
+
       {statusMsg && (
         <>
           <Callout tone={statusMsg.tone}>{statusMsg.text}</Callout>
@@ -1062,6 +1082,7 @@ export function GovernedActionForm({
             size="sm"
             icon={<CheckCircle2 size={13} />}
             loading={busy}
+            disabled={rejectedBindings.length > 0}
             className={compact ? "flex-1" : ""}
             onClick={() => void handleValidate()}
             data-testid={`action-validate-${action.apiName}`}
@@ -1073,6 +1094,7 @@ export function GovernedActionForm({
             variant="primary"
             icon={<Play size={13} />}
             loading={busy}
+            disabled={rejectedBindings.length > 0}
             className={compact ? "flex-1" : ""}
             onClick={() => void handleApply()}
             data-testid={`action-apply-${action.apiName}`}
