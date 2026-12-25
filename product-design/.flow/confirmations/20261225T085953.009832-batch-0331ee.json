@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "id": "20261225T085953.009832-batch-0331ee",
+  "kind": "batch",
+  "scope": [
+    "B13"
+  ],
+  "decision": "通过",
+  "channel": "检查通过",
+  "client": "codex-mcp-client 0.180.0-alpha.5.1",
+  "at": "2026-12-25T00:59:53.009832011-08:00",
+  "spec_version": "0.7.0",
+  "unverified": [
+    "已核对静态画面，未验证浏览器运行时、键盘与读屏、真实服务端执行结果。"
+  ],
+  "covers": {
+    "B13": {
+      "AC-1001": "0cf392e6c4472e33073af76f8272f572",
+      "AC-1002": "507cfa603466bb9279fcebae176ad7e8",
+      "AC-1003": "685877bfb4b6ccfad83bd657d026d84f",
+      "AC-1004": "161d30bd708416c4e14b5f178a3ee4fa",
+      "AC-1031": "2e56f302c7d610ea13a2cc24b1b355e3",
+      "AC-1032": "406085b226a3c30a8180cfeaa41090cd",
+      "AC-1033": "c198c78df719c29aa661afa5d65e891d",
+      "AC-801": "ce5eea31145686c14dbc7a362a1df787",
+      "AC-802": "5cd6a75ce5ffc9525a70538377ae8829",
+      "AC-803": "33cb92b67e36bedaf8ebc406155f864f",
+      "AC-804": "48f8e3293a28c2ada976273641e24942",
+      "AC-828": "4096a52681bad12ba50ff6b58404d67b",
+      "AC-829": "a1accadb5c73cfeaf927522ecfeca2ba",
+      "AC-830": "a12a127c5635dff0ea42286b1fd76252",
+      "AC-831": "17b89bd70cd46699d79c4c7fb0b086c0",
+      "AC-832": "3ce2ae8d1892dab17c43fd2e5e359ee7",
+      "AC-833": "726ee6de0c1e4dd071655b4b537f1c58",
+      "AC-834": "7aac666bbf766c5a68091f299ee60490",
+      "AC-888": "039fb1b21e9f197a3a1d2e82f265da46",
+      "AC-889": "f5ec7bc74ec3bf4493b1ebac27f12120",
+      "AC-901": "92cf60323cc627f0d84c1961b70eb0e6",
+      "AC-902": "ed7c5414148959a3a166f4d9a58501e1",
+      "AC-903": "0ee67afc23e2628500c84ce1cf81100d",
+      "AC-904": "c8b0e91b6b7041036f1a1a0ef60966e4",
+      "AC-905": "0f44c606fdef68d99897cb589cb0cf48",
+      "AC-906": "6e2a0306a65ae19d56bf94a1ef6439c7",
+      "AC-907": "5ae087b297f75c8e5796364c20e67d5f",
+      "AC-930": "d7dd23bae56f914c129a8a3a365b7214",
+      "PAGE:D-0005": "d024d737947c2b071c53db8c1fdf47e1",
+      "PAGE:D-0006": "9ec14401ab8ba5f5d8ab3992b354ab4d",
+      "REQ-1001": "db888f43d3dd4fb3cb69faca9a5cfe9b",
+      "REQ-1011": "c843fd995058f8d4eec6dceb2ae0f7a4",
+      "REQ-801": "e61b6b212a6c98686e447de03ee1c22f",
+      "REQ-808": "71f4e7791afe11ef62dec57ce6b57038",
+      "REQ-901": "815a3b80c2b5e814817141a2132bef1e",
+      "REQ-902": "492de647bde04d897c7834b417c2cec4",
+      "SCREEN:D-0005/三个应用/1440×900": "b465fcbd1fb08ce496878d185d21f993",
+      "SCREEN:D-0006/全部状态/1440×900": "dae537ba6b9ad44b651e5148d1f99bb8"
+    }
+  }
+}
