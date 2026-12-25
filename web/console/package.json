@@ -8,11 +8,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "node scripts/check-browser.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@xyflow/react": "^13.1.0",
+    "core-js": "^3.52.0",
     "i18next": "^27.2.13",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.93.0",
@@ -34,6 +36,7 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
     "jsdom": "^31.3.0",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "vitest": "^3.2.7"

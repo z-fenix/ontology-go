@@ -448,6 +448,7 @@ export const zhCN = {
     zoomOut: "缩小",
     loading: "正在使用本地 PDF.js 渲染原件...",
     renderUnavailable: "当前环境暂无法渲染 PDF 画布，已保留坐标与引用信息。",
+    loadFailed: "PDF 组件加载失败，请刷新页面后重试。",
     nativeBboxMode: "原生坐标框高亮",
     textLayerMode: "文本层自动定位高亮",
   },

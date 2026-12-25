@@ -448,6 +448,7 @@ export const enUS = {
     zoomOut: "Zoom Out",
     loading: "Rendering PDF locally via bundled PDF.js worker...",
     renderUnavailable: "PDF canvas preview unavailable in this runtime; citation coordinates preserved.",
+    loadFailed: "The PDF viewer failed to load. Refresh the page and try again.",
     nativeBboxMode: "Native BBox Highlight",
     textLayerMode: "Text-Layer Auto Highlight",
   },
