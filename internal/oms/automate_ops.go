@@ -24,6 +24,12 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
+// automationView is an automation together with the object types that can trigger it.
+type automationView struct {
+	*spec.AutomationType
+	automate.TriggerObjectTypes
+}
+
 func (h *Handler) listAutomationRuns(w http.ResponseWriter, r *http.Request) {
 	ont, err := h.loadForRead(r)
 	if err != nil {
@@ -51,9 +57,9 @@ func (h *Handler) listAutomationRuns(w http.ResponseWriter, r *http.Request) {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	autos := make([]*spec.AutomationType, 0, len(names))
+	autos := make([]automationView, 0, len(names))
 	for _, n := range names {
-		autos = append(autos, ont.Automations[n])
+		autos = append(autos, automationView{ont.Automations[n], automate.TriggerObjectTypesOf(ont, ont.Automations[n])})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ontology":    ont.APIName,
@@ -80,75 +86,15 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var targetOT string
-	var targetIface string
-	switch {
-	case at.Trigger.Event != nil:
-		targetOT = at.Trigger.Event.ObjectType
-		targetIface = at.Trigger.Event.InterfaceType
-	case at.Trigger.ObjectSet != nil:
-		targetOT = at.Trigger.ObjectSet.ObjectType
-		targetIface = at.Trigger.ObjectSet.InterfaceType
-	case at.Trigger.TimeSeries != nil:
-		targetOT = at.Trigger.TimeSeries.ObjectType
-	}
-
-	var targetTypes []string
-	if targetOT != "" {
-		if ot := ont.ObjectTypes[targetOT]; ot != nil && !ot.IsVirtual() {
-			targetTypes = []string{targetOT}
-		}
-	} else if targetIface != "" {
-		for name, ot := range ont.ObjectTypes {
-			if ot != nil && !ot.IsVirtual() && ot.ImplementsInterface(targetIface) {
-				targetTypes = append(targetTypes, name)
-			}
-		}
-		sort.Strings(targetTypes)
-	}
-
-	var candidates []*objstore.Object
-	var objStore *objstore.Store
-	if len(targetTypes) > 0 {
-		objStore = objstore.New(pool)
-		needCandidates := at.Trigger.ObjectSet == nil || at.Trigger.ObjectSet.Mode != "THRESHOLD"
-		if !needCandidates {
-			for _, tn := range targetTypes {
-				if _, ok := automate.TranslateConditionToWhere(ont.ObjectTypes[tn], at.Trigger.ObjectSet.Condition); !ok {
-					needCandidates = true
-					break
-				}
-			}
-		}
-		if needCandidates {
-			perLimit := 100 / len(targetTypes)
-			if perLimit < 10 {
-				perLimit = 10
-			}
-			for _, tn := range targetTypes {
-				objs, _, serr := objStore.Search(r.Context(), ont, tn, objstore.SearchQuery{Limit: perLimit})
-				if serr != nil {
-					httpx.WriteError(w, r, serr)
-					return
-				}
-				candidates = append(candidates, objs...)
-			}
-		}
-	}
-	historyOT := targetOT
-	if historyOT == "" && targetIface != "" {
-		historyOT = "@" + targetIface
-	}
-
 	started := time.Now()
 	// It reads what the automation reads: the same addresses, credentials and egress policy.
 	series := automate.SeriesReader{HTTP: h.egress.Client(8 * time.Second), Egress: h.egress}
 	if h.secrets != nil {
 		series.Secrets = h.secrets
 	}
-	res, err := automate.DryRunWithStore(r.Context(), ont, at, objStore, candidates, series)
+	res, err := automate.DryRun(r.Context(), ont, at, objstore.New(pool), series, callerObjectsOf(r, ont))
 	if err != nil {
-		httpx.WriteError(w, r, apperr.BadRequest("DRY_RUN_FAILED", "%v", err))
+		httpx.WriteError(w, r, err)
 		return
 	}
 	_ = automate.RecordRunHistory(r.Context(), pool, automate.RunHistoryEntry{
@@ -156,7 +102,7 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 		AutomationName: at.APIName,
 		TriggerKind:    res.TriggerKind,
 		Status:         "DRY_RUN",
-		ObjectType:     historyOT,
+		ObjectType:     automate.SubjectLabel(at),
 		ActionType:     at.Action.Type,
 		Summary:        res.Summary,
 		DurationMs:     int(time.Since(started).Milliseconds()),

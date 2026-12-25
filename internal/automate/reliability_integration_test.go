@@ -188,11 +188,11 @@ func TestIntegrationThresholdSQLAggregatePushdown(t *testing.T) {
 		},
 	}
 
-	// Pass candidates=nil to prove DryRunWithStore evaluates strictly via SQL COUNT(*) pushdown!
+	// The evaluation mode proves that the dry run evaluates via SQL COUNT(*) pushdown.
 	// setup() seeds 1 ACTIVE aircraft (B-1234), plus our 5 created above = 6 total evaluated.
-	dr, err := DryRunWithStore(f.ctx, f.ont, thAuto, f.store, nil, SeriesReader{})
+	dr, err := DryRun(f.ctx, f.ont, thAuto, f.store, SeriesReader{}, viewer{})
 	if err != nil {
-		t.Fatalf("DryRunWithStore failed: %v", err)
+		t.Fatalf("dry run failed: %v", err)
 	}
 	if dr.EvaluationMode != EvalModeSQLAggregate || dr.MatchedCount != 3 || dr.EvaluatedCount != 6 || !dr.WouldTrigger || len(dr.Matches) != 3 {
 		t.Fatalf("unexpected SQL pushdown dry-run result: %+v", dr)

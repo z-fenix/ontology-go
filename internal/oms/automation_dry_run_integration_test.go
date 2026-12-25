@@ -94,6 +94,7 @@ func TestAutomationDryRunsReadTheSeriesOfTheOrganization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveObjects(t, pool, ont, nil)
 	for _, octx := range []struct{ org, pk string }{{"default", "WO-1"}, {"acme", "WO-2"}} {
 		c := tenant.WithOrg(ctx, octx.org)
 		if err := tenant.WithTx(c, pool, func(tx pgx.Tx) error {

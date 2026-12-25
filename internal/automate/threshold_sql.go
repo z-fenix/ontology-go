@@ -65,6 +65,19 @@ func TranslateConditionToWhere(ot *spec.ObjectType, expr string) (*objstore.Wher
 	return &w, true
 }
 
+// conditionWheres translates the condition for each of types. It reports false when that does not work for all of them.
+func conditionWheres(ont *spec.CompiledOntology, types []string, condition string) (map[string]*objstore.Where, bool) {
+	wheres := make(map[string]*objstore.Where, len(types))
+	for _, typ := range types {
+		where, ok := TranslateConditionToWhere(ont.ObjectTypes[typ], condition)
+		if !ok {
+			return nil, false
+		}
+		wheres[typ] = where
+	}
+	return wheres, true
+}
+
 func translateExpr(ot *spec.ObjectType, e ast.Expr) (objstore.Where, bool) {
 	if e == nil {
 		return objstore.Where{}, false

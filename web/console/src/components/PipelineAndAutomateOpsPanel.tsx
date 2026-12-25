@@ -11,6 +11,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   discardAutomationDLQ,
@@ -39,6 +40,7 @@ import type {
   AutomationDryRunResult,
   AutomationRunHistoryEntry,
   AutomationType,
+  ExcludedObjectType,
   PipelineConfigSummary,
   SyncRunRecord,
   WritebackDLQEntry,
@@ -104,9 +106,11 @@ function localizedAutomateStatus(st: string, t: (k: string) => string): string {
   }
 }
 
-function triggerLabel(at: AutomationType): { kind: string; detail: string } {
+function triggerLabel(at: AutomationType, t: TFunction): { kind: string; detail: string } {
+  const subject = (tr: { objectType?: string; interfaceType?: string }) =>
+    tr.interfaceType ? t("automateOps.interfaceSubject", { name: tr.interfaceType }) : tr.objectType;
   if (at.trigger.event) {
-    return { kind: "EVENT", detail: `${at.trigger.event.objectType} · ${at.trigger.event.on}` };
+    return { kind: "EVENT", detail: `${subject(at.trigger.event)} · ${at.trigger.event.on}` };
   }
   if (at.trigger.schedule) {
     return { kind: "SCHEDULE", detail: at.trigger.schedule.cron };
@@ -114,7 +118,7 @@ function triggerLabel(at: AutomationType): { kind: string; detail: string } {
   if (at.trigger.objectSet) {
     return {
       kind: "OBJECT_SET",
-      detail: `${at.trigger.objectSet.objectType} · ${at.trigger.objectSet.mode}`,
+      detail: `${subject(at.trigger.objectSet)} · ${at.trigger.objectSet.mode}`,
     };
   }
   if (at.trigger.timeseries) {
@@ -124,6 +128,117 @@ function triggerLabel(at: AutomationType): { kind: string; detail: string } {
     };
   }
   return { kind: "EVENT", detail: "" };
+}
+
+/** Names the object types that a trigger covers although their objects cannot trigger anything, and why. */
+function ExcludedTypes({ types, testId }: { types?: ExcludedObjectType[]; testId: string }) {
+  const { t } = useTranslation();
+  if (!types?.length) return null;
+  const reason = (code: string) => {
+    if (code === "VIRTUAL_TABLE") return t("automateOps.excludedReasonVirtualTable");
+    if (code === "ACTION_LOG") return t("automateOps.excludedReasonActionLog");
+    return code;
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }} data-testid={testId}>
+      <span>{t("automateOps.excludedTypes")}</span>
+      {types.map((x) => (
+        <Badge key={x.objectType} tone="amber">
+          <span className="font-mono-num">{x.objectType}</span> · {reason(x.reason)}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+function paramText(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value !== "object") return String(value);
+  const ref = value as { objectType?: unknown; pk?: unknown };
+  return typeof ref.objectType === "string" && typeof ref.pk === "string" ? `${ref.objectType}/${ref.pk}` : JSON.stringify(value);
+}
+
+/** What a dry run found: the counts cover all objects, the list only those that the caller may view. */
+function DryRunObjects({ result }: { result: AutomationDryRunResult }) {
+  const { t } = useTranslation();
+  const types = result.objectTypes ?? [];
+  const hidden = result.hiddenCount ?? 0;
+  const unlisted = result.unlistedCount ?? 0;
+  return (
+    <>
+      {types.length > 0 && (
+        <div className="flex flex-col gap-1.5" data-testid="automate-dryrun-counts">
+          <strong>
+            {t(result.interfaceType ? "automateOps.dryRunCountsInterface" : "automateOps.dryRunCounts", {
+              name: result.interfaceType,
+              evaluated: result.evaluatedCount,
+              matched: result.matchedCount,
+            })}
+          </strong>
+          {types.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {types.map((c) => (
+                <Badge key={c.objectType} tone={c.matchedCount > 0 ? "blue" : "neutral"}>
+                  {t(c.partial ? "automateOps.dryRunTypePartial" : "automateOps.dryRunTypeCounts", {
+                    type: c.objectType,
+                    evaluated: c.evaluatedCount,
+                    matched: c.matchedCount,
+                  })}
+                </Badge>
+              ))}
+            </div>
+          )}
+          {result.partial && <span style={{ color: "var(--warning-text)" }}>{t("automateOps.dryRunPartial")}</span>}
+        </div>
+      )}
+      <ExcludedTypes types={result.excludedObjectTypes} testId="automate-dryrun-excluded" />
+      {result.matches.filter((m) => !m.pk && m.note).map((m) => <Badge key={m.note} tone="blue" mono>{m.note}</Badge>)}
+      {result.matches.some((m) => m.pk) && (
+        <div className="overflow-x-auto max-h-[320px]">
+          <table className="console-table compact" data-testid="automate-dryrun-matches">
+            <thead>
+              <tr>
+                <th>{t("automateOps.colObjectType")}</th>
+                <th>{t("automateOps.colObject")}</th>
+                <th>{t("automateOps.colParams")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.matches.map((m) => (
+                <tr key={`${m.objectType}/${m.pk}`}>
+                  <td className="font-mono-num text-[11.5px] whitespace-nowrap">{m.objectType}</td>
+                  <td className="font-mono-num text-[11.5px] whitespace-nowrap">
+                    {m.pk}
+                    {result.triggerKind === "TIMESERIES" && ` (${m.metricValue ?? t("automateOps.redactedValue")})`}
+                  </td>
+                  <td className="text-[11.5px]">
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                      {Object.entries(m.renderedParams ?? {}).map(([name, value]) => (
+                        <span key={name}>
+                          <span style={{ color: "var(--text-muted)" }}>{name}: </span>
+                          {m.redactedParams?.includes(name) ? (
+                            <Badge tone="neutral">{t("automateOps.redactedValue")}</Badge>
+                          ) : (
+                            <span className="font-mono-num break-all">{paramText(value)}</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(hidden > 0 || unlisted > 0) && (
+        <div className="flex flex-col gap-0.5" style={{ color: "var(--text-secondary)" }} data-testid="automate-dryrun-rest">
+          {hidden > 0 && <span>{t("automateOps.dryRunHidden", { count: hidden })}</span>}
+          {unlisted > 0 && <span>{t("automateOps.dryRunUnlisted", { count: unlisted })}</span>}
+        </div>
+      )}
+    </>
+  );
 }
 
 // ============================================================================
@@ -578,7 +693,9 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {automations.map((at) => {
-                const trig = triggerLabel(at);
+                const trig = triggerLabel(at, t);
+                const participating = at.participatingObjectTypes ?? [];
+                const watchesInterface = !!(at.trigger.event?.interfaceType || at.trigger.objectSet?.interfaceType);
                 const rp = at.retryPolicy;
                 const ruleTitle = resolveLabel(at, locale, at.apiName);
                 const ruleDesc = resolveDescription(at, locale);
@@ -619,6 +736,15 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                     <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
                       {trig.detail} → <strong>{targetEffect}</strong>
                     </div>
+                    {watchesInterface && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }} data-testid={`automate-participating-${at.apiName}`}>
+                        <span>{t("automateOps.participatingTypes", { count: participating.length })}</span>
+                        {participating.map((typ) => (
+                          <Badge key={typ} tone="neutral" mono>{typ}</Badge>
+                        ))}
+                      </div>
+                    )}
+                    <ExcludedTypes types={at.excludedObjectTypes} testId={`automate-excluded-${at.apiName}`} />
                     {ruleDesc && (
                       <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{ruleDesc}</div>
                     )}
@@ -650,16 +776,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                     </Badge>
                   )}
                 </div>
-                {dryResult.matches.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {dryResult.matches.slice(0, 10).map((m, idx) => (
-                      <Badge key={idx} tone="blue" mono>
-                        {m.pk || m.note || `#${idx + 1}`}
-                        {m.metricValue !== undefined ? ` (${m.metricValue})` : ""}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
+                <DryRunObjects result={dryResult} />
               </div>
             </Callout>
           )}

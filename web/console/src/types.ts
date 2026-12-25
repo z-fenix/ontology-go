@@ -491,6 +491,12 @@ export interface FunctionType {
   ai?: { exposeToAgents?: boolean; agentHint?: string };
 }
 
+/** An object type that a trigger covers although its objects cannot trigger anything. */
+export interface ExcludedObjectType {
+  objectType: string;
+  reason: "VIRTUAL_TABLE" | "ACTION_LOG" | string;
+}
+
 export interface AutomationType {
   apiName: string;
   displayName?: string;
@@ -498,10 +504,11 @@ export interface AutomationType {
   i18n?: I18nMap;
   enabled: boolean;
   trigger: {
-    event?: { objectType: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
+    event?: { objectType?: string; interfaceType?: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
     schedule?: { cron: string; timezone?: string };
     objectSet?: {
-      objectType: string;
+      objectType?: string;
+      interfaceType?: string;
       mode: "ADDED" | "REMOVED" | "THRESHOLD" | string;
       condition?: string;
       thresholdOp?: string;
@@ -527,6 +534,9 @@ export interface AutomationType {
     maxBackoffSeconds?: number;
     backoffMultiplier?: number;
   };
+  /** The object types that can trigger the automation; empty for a schedule. */
+  participatingObjectTypes?: string[];
+  excludedObjectTypes?: ExcludedObjectType[];
 }
 
 export interface WritebackSinkSpec {
@@ -2577,22 +2587,44 @@ export interface AutomationDeadLetterEntry {
   replayedAt?: string;
 }
 
+export interface AutomationDryRunMatch {
+  objectType?: string;
+  pk?: string;
+  /** Missing when the caller may not read the time series. */
+  metricValue?: number;
+  renderedParams?: Record<string, unknown>;
+  /** Parameters that are null because they use a property that the caller may not read. */
+  redactedParams?: string[];
+  note?: string;
+}
+
+/** Counts of one object type, whatever the caller may view. */
+export interface AutomationDryRunObjectType {
+  objectType: string;
+  evaluatedCount: number;
+  matchedCount: number;
+  hiddenCount: number;
+  partial: boolean;
+}
+
 export interface AutomationDryRunResult {
   ontology: string;
   automationName: string;
   triggerKind: string;
+  interfaceType?: string;
   actionType: string;
   evaluationMode?: "SQL_AGGREGATE" | "CEL_SCAN" | string;
   evaluatedCount: number;
   matchedCount: number;
+  /** Matches that the caller may not view. */
+  hiddenCount?: number;
+  /** Matches that are neither listed nor in hiddenCount, because at most 25 are listed. */
+  unlistedCount?: number;
+  partial?: boolean;
   wouldTrigger: boolean;
-  matches: Array<{
-    objectType?: string;
-    pk?: string;
-    metricValue?: number;
-    renderedParams?: Record<string, unknown>;
-    note?: string;
-  }>;
+  objectTypes?: AutomationDryRunObjectType[];
+  excludedObjectTypes?: ExcludedObjectType[];
+  matches: AutomationDryRunMatch[];
   summary: string;
   nextFireTimes?: string[];
 }

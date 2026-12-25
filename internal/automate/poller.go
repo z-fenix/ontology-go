@@ -182,24 +182,14 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	seen := map[string]bool{}
 	var out []string
-	add := func(typ string) {
-		if typ != "" && !seen[typ] {
-			seen[typ] = true
-			out = append(out, typ)
-		}
-	}
 	for _, at := range ont.Automations {
-		if !at.Enabled {
+		if !at.Enabled || (at.Trigger.Event == nil && at.Trigger.ObjectSet == nil) {
 			continue
 		}
-		if at.Trigger.Event != nil {
-			for _, typ := range targetObjectTypesFor(ont, at.Trigger.Event.ObjectType, at.Trigger.Event.InterfaceType) {
-				add(typ)
-			}
-		}
-		if at.Trigger.ObjectSet != nil {
-			for _, typ := range targetObjectTypesFor(ont, at.Trigger.ObjectSet.ObjectType, at.Trigger.ObjectSet.InterfaceType) {
-				add(typ)
+		for _, typ := range TriggerObjectTypesOf(ont, at).Participating {
+			if !seen[typ] {
+				seen[typ] = true
+				out = append(out, typ)
 			}
 		}
 	}
