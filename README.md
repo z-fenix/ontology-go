@@ -828,7 +828,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ### Vault 密钥
 `secretRef` 写成 `vault://<路径>[#<字段>]` 时，先查平台内置的密钥（用 `ontoctl secret` 或控制台写入），没有时再从外部 Vault KV v2 读取：
-- `vault://mro/client#token` 取字段 `token`。
+- `vault://mro/client#token` 取字段 `token`。没有这个字段，或它的值是 JSON `null` 时报错。
 - `vault://mro/client` 在只有一个 `value` 字段时取该值，否则返回整个密钥的 JSON（OAuth2 客户端凭证认证正好需要这种格式）。
 
 | 环境变量 | 说明 |
