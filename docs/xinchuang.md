@@ -150,6 +150,13 @@ ontoctl compliance verify-bundle compliance-audit-default-20261224.zip --jwks tr
 
 传输层采用入口网关终结国密 TLCP 双证书连接（签名证书 `sign.crt/sign.key` + 加密证书 `enc.crt/enc.key`），并支持与国际 TLS 1.3 自适应双协议并存（国密浏览器如 360/奇安信/红莲花走 `ECC-SM2-SM4-GCM-SM3`，常规浏览器平滑协商 TLS 1.3）。
 
+控制台（`web/console`）支持的浏览器：
+
+- Chrome、Edge 的最近两个主版本；
+- 内核为 **Chromium 111** 及以上的国产浏览器。同一浏览器不同版本的内核不同，选型时请核对内核版本，不要只看浏览器自身的版本号。
+
+内核低于 111，或以 IE 内核的“兼容模式”打开时，页面会显示“浏览器版本过旧”提示，写明当前内核和最低要求。有“极速模式”的浏览器请使用该模式。控制台在 Chromium 111 上验证过，尚未在 360、奇安信、红莲花等国产浏览器上实测，上线前请用实际使用的浏览器验证。
+
 ### 方式 A：独立 Tongsuo / BabaSSL Nginx 网关
 
 使用仓库预置模板 [deploy/xinchuang/tlcp-nginx.conf.tmpl](../deploy/xinchuang/tlcp-nginx.conf.tmpl)：
