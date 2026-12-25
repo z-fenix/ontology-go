@@ -254,6 +254,31 @@ describe("an action with a concrete object parameter", () => {
     await expectRefused();
   });
 
+  it("runs the click event of the map layer that was clicked, and that of the widget for the other layers", async () => {
+    const event = (actionType: string, param: string) => ({ onRowClick: [{ kind: "runAction", actionType, paramBindings: { [param]: "{{row.pk}}" } }] });
+    const app = facilityApp({
+      id: "smap",
+      kind: "spatial_map",
+      layers: [
+        { id: "hubs", inputVariable: "warehouses", geoProperty: "location", events: event("rebalanceStock", "warehouse") },
+        { id: "plants", inputVariable: "factories", geoProperty: "location" },
+      ],
+      events: event("inspectFacility", "facility"),
+    });
+    app.variables!.push({ name: "warehouses", kind: "objectSet", objectType: "Warehouse" }, { name: "factories", kind: "objectSet", objectType: "Factory" });
+    vi.mocked(api.searchObjects).mockImplementation(async (_cfg, ot) => ({ data: [ot === "Factory" ? factory : warehouse], ontologyVersion: 1 }));
+    renderApp(app);
+
+    fireEvent.click(await screen.findByTestId("marker-hubs:100"));
+    await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId("marker-plants:100"));
+    await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(2));
+    expect(applySpy.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+      ["rebalanceStock", { warehouse: "100" }],
+      ["inspectFacility", { facility: typedRef(factory) }],
+    ]);
+  });
+
   it("clears and locks an action panel while the selected object has another type", async () => {
     renderApp(
       facilityApp(facilityTable, { id: "panel", kind: "action_panel", actionType: "rebalanceStock", paramBindings: { warehouse: "selected" } }),

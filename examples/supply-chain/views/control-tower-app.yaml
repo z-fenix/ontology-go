@@ -286,14 +286,14 @@ workshopApps:
                 geoProperty: location
                 colorProperty: status
                 color: "#2563eb"
-            events:
-              onRowClick:
-                - kind: openActionDrawer
-                  actionType: rerouteShipment
-                  title: 货运单改线转运
-                  i18n: { zh-CN: { displayName: 货运单改线转运 }, en-US: { displayName: Reroute Shipment } }
-                  paramBindings:
-                    shipment: "{{row.pk}}"
+                events:
+                  onRowClick:
+                    - kind: openActionDrawer
+                      actionType: rerouteShipment
+                      title: 货运单改线转运
+                      i18n: { zh-CN: { displayName: 货运单改线转运 }, en-US: { displayName: Reroute Shipment } }
+                      paramBindings:
+                        shipment: "{{row.pk}}"
           - id: shipmentModeChart
             kind: chart
             title: 按运输方式统计平均延误（小时）

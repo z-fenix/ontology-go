@@ -141,18 +141,18 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |
 | VW002 | 错误 | ObjectView 引用了未知本体资产：objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。 |
-| VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。 |
+| VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明，动作的对象参数必须接受所绑定对象的类型。 |
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
 | VW011 | 错误 | Workshop 实时订阅、批量动作或行内直改绑定非法：live/debounceMs 仅适用于 objectSet 变量；bulkActions 与 inlineEdit 必须绑定已声明的 ActionType 及合法对象/值参数，且行内直改禁止绑定主键或派生属性。 |
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
 | VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
-| VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
+| VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet，图层可用 events.onRowClick 设置自己的点击事件；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
 | VW015 | 错误 | 多态接口视图或工作台绑定配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |

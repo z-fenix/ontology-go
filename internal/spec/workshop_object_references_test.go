@@ -3,6 +3,7 @@ package spec_test
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -44,6 +45,8 @@ const objectReferenceVariables = `
       - { name: flyingAssets, kind: objectSet, interfaceType: FlyingAsset }
       - { name: selectedFlying, kind: selectedObject, interfaceType: FlyingAsset }
       - { name: aircraftSet, kind: objectSet, objectType: Aircraft }
+      - { name: droneSet, kind: objectSet, objectType: Drone }
+      - { name: facilitySet, kind: objectSet, objectType: Facility }
       - { name: selectedAircraft, kind: selectedObject, objectType: Aircraft }
       - { name: selectedFacility, kind: selectedObject, objectType: Facility }
       - { name: hint, kind: scalar, defaultValue: "" }
@@ -226,6 +229,140 @@ func TestWorkshopActionsMustAcceptTheInterfaceOfTheirObject(t *testing.T) {
 	}
 }
 
+func TestWorkshopActionsMustAcceptTheObjectTypeOfTheirObject(t *testing.T) {
+	const onAircraft = "{ kind: %s, actionType: groundAircraft, paramBindings: { aircraft: %q } }"
+	facilityRow := func(place, event string) string {
+		return strings.Replace(eventAt(place, event), "inputVariable: assets\n        columns: [status]", "inputVariable: facilitySet\n        columns: [name]", 1)
+	}
+	board := func(kind, config string) string {
+		return fmt.Sprintf(`
+      - id: board
+        kind: %s
+        inputVariable: droneSet
+        actionType: groundAircraft
+        %s`, kind, config)
+	}
+	cases := []struct {
+		name   string
+		widget string
+		code   string
+		want   []string
+	}{
+		{"button runs an action", eventAt("button", fmt.Sprintf(onAircraft, "runAction", "{{vars.selectedFacility}}")), "VW007",
+			[]string{`button "btnRun"`, `widget "ops"`, `"aircraft"`, "only Aircraft", `variable "selectedFacility"`, "objectType Facility"}},
+		{"button opens a drawer", eventAt("button", fmt.Sprintf(onAircraft, "openDrawer", "selectedFacility")), "VW007", []string{`button "btnRun"`}},
+		{"button opens an action drawer", eventAt("button", fmt.Sprintf(onAircraft, "openActionDrawer", "{{vars.selectedFacility.pk}}")), "VW007", []string{`button "btnRun"`}},
+		{"row click", facilityRow("onRowClick", fmt.Sprintf(onAircraft, "runAction", "{{row.pk}}")), "VW007", []string{`widget "tbl"`, "Facility"}},
+		{"map layer", strings.Replace(eventAt("map layer", fmt.Sprintf(onAircraft, "openActionDrawer", "{{row.pk}}")), "inputVariable: assets", "inputVariable: droneSet", 1), "VW007",
+			[]string{`widget "smap"`, `layer "everything"`, "Drone"}},
+		{"type without the interface", eventAt("button", `{ kind: runAction, actionType: flagAsset, paramBindings: { asset: "{{vars.selectedFacility}}" } }`), "VW007",
+			[]string{"only @Asset", "Facility"}},
+		{"action panel", `
+      - id: panel
+        kind: action_panel
+        actionType: groundAircraft
+        paramBindings: { aircraft: selectedFacility }`, "VW003", []string{`widget "panel"`, "Facility"}},
+		{"kanban board", board("kanban_board", "objectParam: aircraft"), "VW003", []string{`widget "board"`, `"aircraft"`, "Drone"}},
+		{"kanban board without a matching parameter", board("kanban_board", "groupByProperty: status"), "VW003", []string{`widget "board"`, "groundAircraft", "Drone"}},
+		{"editable grid", board("editable_grid", "objectParam: aircraft"), "VW003", []string{`widget "board"`, "Drone"}},
+		{"gantt timeline", board("gantt_timeline", "objectParam: aircraft\n        editable: true\n        startParam: note"), "VW003", []string{`widget "board"`, "Drone"}},
+		{"bulk action on a widget that names another object type", `
+      - id: tbl
+        kind: object_table
+        objectType: Aircraft
+        inputVariable: droneSet
+        columns: [status]
+        bulkActions:
+          - { id: ground, label: Ground, actionType: groundAircraft, objectParam: aircraft }`, "VW011", []string{`"ground"`, "Drone"}},
+		{"navigation", eventAt("button", `{ kind: navigateApp, targetApp: inspectionDesk, variableBindings: { aircraft: "{{vars.selectedFacility}}" } }`), "VW007",
+			[]string{`button "btnRun"`, `"inspectionDesk"`, "only Aircraft", "Facility"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := errorsOf(compileWorkshopWidget(t, tc.widget))
+			if len(errs) != 1 || errs[0].Code != tc.code {
+				t.Fatalf("want exactly one %s, got %+v", tc.code, errs)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(errs[0].Message, w) {
+					t.Errorf("diagnostic does not mention %s: %s", w, errs[0].Message)
+				}
+			}
+		})
+	}
+
+	accepted := map[string]string{
+		// Types that share keys on purpose bind the property that holds the key.
+		"key property":                eventAt("button", `{ kind: runAction, actionType: groundAircraft, paramBindings: { aircraft: "{{vars.selectedFacility.facilityId}}" } }`),
+		"implementing type":           eventAt("button", `{ kind: runAction, actionType: flagAsset, paramBindings: { asset: "{{vars.selectedAircraft}}" } }`),
+		"board with a matching type":  strings.Replace(board("kanban_board", "objectParam: aircraft"), "droneSet", "aircraftSet", 1),
+		"board finds the parameter":   strings.Replace(board("editable_grid", "columns: [status]"), "droneSet", "aircraftSet", 1),
+		"timeline that is not edited": board("gantt_timeline", "startProperty: slaDueAt"),
+	}
+	for name, widget := range accepted {
+		t.Run("accepts "+name, func(t *testing.T) {
+			if errs := errorsOf(compileWorkshopWidget(t, widget)); len(errs) != 0 {
+				t.Fatalf("want no errors, got %+v", errs)
+			}
+		})
+	}
+}
+
+func TestMapLayersHaveTheirOwnClickEvents(t *testing.T) {
+	const ground = `{ kind: openActionDrawer, actionType: groundAircraft, paramBindings: { aircraft: "{{row.pk}}" } }`
+	const flag = `{ kind: openActionDrawer, actionType: flagAsset, paramBindings: { asset: "{{row.pk}}" } }`
+	layered := func(widgetEvent, fleetEvent, droneEvent string) string {
+		events := func(indent, event string) string {
+			if event == "" {
+				return ""
+			}
+			return "\n" + indent + "events:\n" + indent + "  onRowClick:\n" + indent + "    - " + event
+		}
+		return `
+      - id: smap
+        kind: spatial_map
+        layers:
+          - id: fleet
+            inputVariable: aircraftSet
+            geoProperty: location` + events("            ", fleetEvent) + `
+          - id: drones
+            inputVariable: droneSet
+            geoProperty: location` + events("            ", droneEvent) + events("        ", widgetEvent)
+	}
+	for name, widget := range map[string]string{
+		"only one layer has an event":          layered("", ground, ""),
+		"a layer replaces the widget's events": layered(flag, ground, ""),
+		"navigation":                           layered("", `{ kind: navigateApp, targetApp: inspectionDesk, variableBindings: { aircraft: "{{row}}" } }`, ""),
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			if errs := errorsOf(compileWorkshopWidget(t, widget)); len(errs) != 0 {
+				t.Fatalf("want no errors, got %+v", errs)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		widget string
+		want   []string
+	}{
+		"an event of the wrong layer":            {layered("", "", ground), []string{`layer "drones" in widget "smap"`, "only Aircraft", "Drone"}},
+		"widget events for the remaining layers": {layered(ground, flag, ""), []string{`widget "smap"`, `layer "drones"`, "Drone"}},
+		"navigation from the wrong layer":        {layered("", "", `{ kind: navigateApp, targetApp: inspectionDesk, variableBindings: { aircraft: "{{row}}" } }`), []string{`layer "drones" in widget "smap"`, `"inspectionDesk"`}},
+		"an unknown action":                      {layered("", `{ kind: runAction, actionType: ghost }`, ""), []string{"ghost"}},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			errs := errorsOf(compileWorkshopWidget(t, tc.widget))
+			if len(errs) != 1 || errs[0].Code != "VW007" {
+				t.Fatalf("want exactly one VW007, got %+v", errs)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(errs[0].Message, w) {
+					t.Errorf("diagnostic does not mention %s: %s", w, errs[0].Message)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkshopActionsAcceptTheInterfaceOrItsAncestors(t *testing.T) {
 	cases := map[string]string{
 		"same interface":     eventAt("button", `{ kind: runAction, actionType: flagAsset, paramBindings: { asset: "{{vars.selectedAsset}}", newStatus: "OK" } }`),
@@ -333,10 +470,19 @@ func TestExampleWorkshopAppsCompile(t *testing.T) {
 			if len(ldiags) != 0 {
 				t.Fatalf("LoadFS: %+v", ldiags)
 			}
-			_, diags := spec.Compile(files)
+			ont, diags := spec.Compile(files)
 			for _, d := range errorsOf(diags) {
 				if strings.HasPrefix(d.Code, "VW") {
 					t.Errorf("%s: %s", d.Code, d.Message)
+				}
+			}
+			if dir == "supply-chain" && !t.Failed() {
+				// The action of a layer is part of the lineage, like that of a widget.
+				const from, to = "action:rerouteShipment", "globalShipmentMap"
+				if !slices.ContainsFunc(ont.Lineage.Edges, func(e spec.LineageEdge) bool {
+					return e.From == from && strings.HasSuffix(e.To, to) && e.Relation == "WIDGET_INVOKES_ACTION"
+				}) {
+					t.Errorf("no lineage edge from %s to %s", from, to)
 				}
 			}
 		})

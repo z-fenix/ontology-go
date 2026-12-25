@@ -1855,6 +1855,8 @@ export interface WorkshopMapLayerSpec {
   colorProperty?: string;
   color?: string;
   opacity?: number;
+  /** A click on an object of this layer runs these events instead of those of the widget. */
+  events?: { onRowClick?: WorkshopEventActionSpec[] };
 }
 
 export interface WorkshopQueueActionSpec {
