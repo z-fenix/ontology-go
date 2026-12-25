@@ -2165,6 +2165,7 @@ export interface BranchSyncResult {
 }
 
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
+export type EvalGateMode = "replay" | "live" | "off";
 
 export interface BranchProtection {
   orgId?: string;
@@ -2175,6 +2176,8 @@ export interface BranchProtection {
   requireBreakingAck: boolean;
   disallowSelfApproval: boolean;
   dismissStaleApprovals: boolean;
+  requireSdkCompat?: boolean;
+  evalGateMode?: EvalGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -2274,7 +2277,14 @@ export interface ProposalComment {
 }
 
 export interface ProposalCheck {
-  name: "compile_diagnostics" | "merge_conflicts" | "blast_radius" | "approvals" | string;
+  name:
+    | "compile_diagnostics"
+    | "merge_conflicts"
+    | "blast_radius"
+    | "sdk_consumer_compatibility"
+    | "aip_eval_regression"
+    | "approvals"
+    | string;
   status: "PASS" | "WARN" | "FAIL" | string;
   summary: string;
   details?: Record<string, unknown>;
@@ -4629,6 +4639,8 @@ export interface SDKApplication {
   updatedBy: string;
   createdAt: string;
   updatedAt: string;
+  branch?: string;
+  preReleaseVersion?: string;
   ontologyVersion: number;
   closure: SDKSubsetReport;
   drift: SDKDriftIssue[];
@@ -4667,6 +4679,8 @@ export interface SDKApplicationRelease {
 
 export interface GeneratedSDKPreview {
   lang: SDKLanguage;
+  branch?: string;
+  isPreRelease?: boolean;
   filename: string;
   contentType: string;
   checksumSha256: string;

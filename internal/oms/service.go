@@ -26,6 +26,7 @@ type Service struct {
 	notifySvc       *notify.Service
 	pkgVerifyPolicy pkgbundle.VerifyPolicy
 	copilotGen      CopilotGenerator
+	evalGate        EvalGateRunner
 }
 
 // NewService builds the OMS service.

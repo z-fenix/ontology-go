@@ -4902,19 +4902,21 @@ import type {
   SDKLanguage,
 } from "./types";
 
-export async function listSDKApps(cfg: SessionConfig): Promise<SDKApplication[]> {
+export async function listSDKApps(cfg: SessionConfig, branch?: string): Promise<SDKApplication[]> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   const res = await requestJson<{ applications?: SDKApplication[] }>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps${qs}`,
     cfg,
   );
   return res.applications ?? [];
 }
 
-export function getSDKApp(cfg: SessionConfig, appId: string): Promise<SDKApplication> {
+export function getSDKApp(cfg: SessionConfig, appId: string, branch?: string): Promise<SDKApplication> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   return requestJson<SDKApplication>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}${qs}`,
     cfg,
   );
 }
@@ -4949,11 +4951,12 @@ export async function deleteSDKApp(cfg: SessionConfig, appId: string): Promise<v
 export function previewGeneratedSDK(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<GeneratedSDKPreview> {
+  const qs = input.branch && input.branch !== "main" ? `?format=json&branch=${enc(input.branch)}` : "?format=json";
   return requestJson<GeneratedSDKPreview>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate?format=json`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate${qs}`,
     cfg,
     { method: "POST", body: input },
   );
@@ -4962,9 +4965,12 @@ export function previewGeneratedSDK(
 export async function downloadGeneratedSDKBlob(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<{ blob: Blob; filename: string; checksum: string }> {
   const headers = buildHeaders(cfg, true);
+  if (input.branch && input.branch !== "main") {
+    headers["X-Onto-Branch"] = input.branch;
+  }
   const resp = await authorizedFetch(
     `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate`,
     { method: "POST", headers, body: JSON.stringify(input) },
@@ -4993,7 +4999,7 @@ export async function listSDKAppReleases(cfg: SessionConfig, appId: string): Pro
 export function publishSDKAppRelease(
   cfg: SessionConfig,
   appId: string,
-  input: { sdkVersion: string; languages?: string[]; notes?: string },
+  input: { sdkVersion: string; branch?: string; languages?: string[]; notes?: string },
 ): Promise<SDKApplicationRelease> {
   return requestJson<SDKApplicationRelease>(
     OMS_URL,

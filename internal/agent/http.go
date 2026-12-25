@@ -179,6 +179,11 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 			}
 		}
 		ctx := tenant.WithOrg(r.Context(), caller.OrgID)
+		if br := strings.TrimSpace(r.Header.Get(tenant.BranchHeader)); br != "" {
+			ctx = tenant.WithBranch(ctx, br)
+		} else if br := strings.TrimSpace(r.URL.Query().Get("branch")); br != "" {
+			ctx = tenant.WithBranch(ctx, br)
+		}
 		fn(w, r.WithContext(ctx), caller)
 	}
 }

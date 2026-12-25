@@ -292,6 +292,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("# Ontology types\n")
 	b.WriteString("# ---------------------------------------------------------------------------\n\n")
 	fmt.Fprintf(&b, "ONTOLOGY = %s\nONTOLOGY_VERSION = %d\nONTOLOGY_CHECKSUM = %s\n", quote(ont.APIName), ont.Version, quote(ont.Checksum))
+	if opts.SDKVersion != "" {
+		fmt.Fprintf(&b, "SDK_VERSION = %s\n", quote(opts.SDKVersion))
+	}
 
 	types := sortedKeys(ont.ObjectTypes)
 	classOf := map[string]string{}
