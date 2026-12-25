@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
+	"time"
 
 	"github.com/acme/ontology/internal/spec"
 )
@@ -97,7 +97,7 @@ func (s sourceComparison) columns(l string, lProp *spec.Property, op, r string, 
 	l, r = s.column(l, lProp, op), s.column(r, rProp, op)
 	switch op {
 	case "==":
-		return fmt.Sprintf("(%s = %s OR (%s IS NULL AND %s IS NULL))", l, r, l, r), nil
+		return l + " = " + r, nil
 	case "!=":
 		return fmt.Sprintf("((%s IS NULL AND %s IS NOT NULL) OR (%s IS NOT NULL AND %s IS NULL) OR (%s <> %s))", l, r, l, r, l, r), nil
 	case ">", ">=", "<", "<=":
@@ -121,6 +121,10 @@ func (s sourceComparison) unsure(prop *spec.Property, op string) bool {
 }
 
 func (s sourceComparison) columnAndValue(col string, prop *spec.Property, op string, val any) (string, error) {
+	val, ok := rvArg(prop.Type.Base, op, val, s.negated)
+	if !ok {
+		return rvBoolLit(s.dialect, s.negated), nil
+	}
 	switch {
 	case val == nil && op == "==":
 		return col + " IS NULL", nil
@@ -169,33 +173,22 @@ func (s sourceComparison) columnAndValue(col string, prop *spec.Property, op str
 	return "", errNotInSource
 }
 
-// value binds val to compare it with prop. A source may refuse a value of another type, and fail the whole query.
+// value binds a value that rvArg has read for prop.
 func (s sourceComparison) value(prop *spec.Property, val any) (string, error) {
-	cast := ""
-	switch prop.Type.Base {
-	case spec.TString:
-		val, cast = fmt.Sprint(val), "::text"
-	case spec.TInteger, spec.TLong, spec.TDouble:
-		f, ok := toFloat(val)
-		if !ok {
-			return "", errNotInSource
-		}
-		cast = "::bigint"
-		if prop.Type.Base == spec.TDouble || f != math.Trunc(f) || math.Abs(f) >= 1<<63 {
-			cast = "::double precision"
-		}
-	case spec.TBoolean:
-		if _, ok := val.(bool); !ok {
-			return "", errNotInSource
-		}
-		cast = "::boolean"
-	case spec.TDate, spec.TTimestamp:
-		if _, ok := val.(string); !ok {
-			return "", errNotInSource
-		}
-		cast = pgCastForProp(prop)
-	default:
+	if prop.Type.Base == spec.TArray {
 		return "", errNotInSource
+	}
+	cast, t := pgCastForValue(prop, val), time.Time{}
+	val = rvBound(prop, val)
+	if prop.Type.Base == spec.TTimestamp {
+		t, _ = val.(time.Time)
+		cast = "" // PostgreSQL then takes a timestamp for a column without a time zone, whatever the zone of the session
+	}
+	switch {
+	case s.dialect != RVDialectPGSource && prop.Type.Base.IsTemporal() && (val == "infinity" || val == "-infinity"):
+		return "", errNotInSource
+	case s.dialect == RVDialectClickHouse && prop.Type.Base == spec.TTimestamp && (t.Nanosecond() != 0 || t.Year() < 1971 || t.Year() > 2105):
+		return "", errNotInSource // the driver sends a DateTime, which has whole seconds and ends in 2106
 	}
 	return s.arg(val, cast), nil
 }

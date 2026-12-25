@@ -21,7 +21,7 @@ func restrictedTicketOT(combine string, rules ...string) *spec.ObjectType {
 		APIName:       "Ticket",
 		PrimaryKey:    "ticketId",
 		TitleProperty: "ticketId",
-		PropertyOrder: []string{"ticketId", "region", "assignees", "ownerId", "approverId", "severity"},
+		PropertyOrder: []string{"ticketId", "region", "assignees", "ownerId", "approverId", "severity", "openedAt", "dueOn"},
 		Properties: map[string]*spec.Property{
 			"ticketId":   {APIName: "ticketId", Column: "ticket_id", Type: str, Required: true},
 			"region":     {APIName: "region", Column: "region", Type: str},
@@ -29,6 +29,8 @@ func restrictedTicketOT(combine string, rules ...string) *spec.ObjectType {
 			"ownerId":    {APIName: "ownerId", Column: "owner_id", Type: str},
 			"approverId": {APIName: "approverId", Column: "approver_id", Type: str},
 			"severity":   {APIName: "severity", Column: "severity", Type: spec.TypeRef{Base: spec.TInteger}},
+			"openedAt":   {APIName: "openedAt", Column: "opened_at", Type: spec.TypeRef{Base: spec.TTimestamp}},
+			"dueOn":      {APIName: "dueOn", Column: "due_on", Type: spec.TypeRef{Base: spec.TDate}},
 		},
 		RestrictedView: &spec.RestrictedViewPolicy{Combine: combine},
 		Datasource:     &spec.Datasource{Connector: "source", Mode: spec.DatasourceModeVirtual, Table: "public.ext_tickets"},
@@ -120,10 +122,10 @@ func TestVirtualAggregateCountsPermittedRowsOnly(t *testing.T) {
 	ot := restrictedTicketOT("ALL", "region == actor.department", "actor.id IN assignees")
 	ot.Datasource = &spec.Datasource{Mode: spec.DatasourceModeVirtual, Dataset: "tickets"}
 	source := &ticketDataset{rows: [][]any{
-		{"T-1", "APAC", []any{"alice", "bob"}, nil, nil, 1},
-		{"T-2", "APAC", []any{"alice2"}, nil, nil, 2},
-		{"T-3", "EU", []any{"alice"}, nil, nil, 3},
-		{"T-4", "APAC", `["bob", "alice"]`, nil, nil, 4}, // an array that the source keeps as JSON
+		{"T-1", "APAC", []any{"alice", "bob"}, nil, nil, 1, nil, nil},
+		{"T-2", "APAC", []any{"alice2"}, nil, nil, 2, nil, nil},
+		{"T-3", "EU", []any{"alice"}, nil, nil, 3, nil, nil},
+		{"T-4", "APAC", `["bob", "alice"]`, nil, nil, 4, nil, nil}, // an array that the source keeps as JSON
 	}}
 	svc := &Service{
 		Ontologies: virtualStaticOnt{&spec.CompiledOntology{APIName: "support", Version: 1, ObjectTypes: map[string]*spec.ObjectType{ot.APIName: ot}}},

@@ -77,11 +77,7 @@ func TestRestrictedViewForSources(t *testing.T) {
 		{"region > 'B'",
 			`(CAST(region AS TEXT) COLLATE "C" > <B>::text)`, none, "(region > <B>)", none, "(region > <B>)"},
 		{"ownerId == department",
-			"((CAST(owner_id AS TEXT) = CAST(department AS TEXT) OR (CAST(owner_id AS TEXT) IS NULL AND CAST(department AS TEXT) IS NULL)))",
-			"((owner_id = department OR (owner_id IS NULL AND department IS NULL)))",
-			"((owner_id = department OR (owner_id IS NULL AND department IS NULL)))",
-			"((owner_id = department OR (owner_id IS NULL AND department IS NULL)))",
-			"((owner_id = department OR (owner_id IS NULL AND department IS NULL)))"},
+			"(CAST(owner_id AS TEXT) = CAST(department AS TEXT))", "(owner_id = department)", "(owner_id = department)", "(owner_id = department)", "(owner_id = department)"},
 
 		// The characters of the value stand for themselves.
 		{"region CONTAINS actor.attributes.part",
@@ -102,11 +98,13 @@ func TestRestrictedViewForSources(t *testing.T) {
 
 		// A source may refuse to compare a number with something else.
 		{"riskScore >= actor.attributes.level",
-			"(risk_score >= <3>::bigint)", "(risk_score >= <3>)", "(risk_score >= <3>)", "(risk_score >= <3>)", "(risk_score >= <3>)"},
+			"(risk_score >= <3>::integer)", "(risk_score >= <3>)", "(risk_score >= <3>)", "(risk_score >= <3>)", "(risk_score >= <3>)"},
 		{"riskScore >= actor.attributes.limit",
 			"(risk_score >= <2.5>::double precision)", "(risk_score >= <2.5>)", "(risk_score >= <2.5>)", "(risk_score >= <2.5>)", "(risk_score >= <2.5>)"},
-		{"riskScore == actor.attributes.word", none, none, none, none, none},
-		{"riskScore == null OR riskScore IN ('high')", none, none, none, none, none},
+		{"riskScore == actor.attributes.word", "(1 = 0)", "(1 = 0)", "(1 = 0)", "(1 = 0)", "(1 = 0)"},
+		{"NOT (riskScore == actor.attributes.word)", "(CASE WHEN (1 = 1) THEN 0 ELSE 1 END = 1)", "(CASE WHEN (1 = 1) THEN 0 ELSE 1 END = 1)",
+			"(CASE WHEN (1 = 1) THEN 0 ELSE 1 END = 1)", "(CASE WHEN (1 = 1) THEN 0 ELSE 1 END = 1)", "(CASE WHEN (1 = 1) THEN 0 ELSE 1 END = 1)"},
+		{"riskScore IN ('high', '7')", "(risk_score IN (<7>::integer))", "(risk_score IN (<7>))", "(risk_score IN (<7>))", "(risk_score IN (<7>))", "(risk_score IN (<7>))"},
 
 		{"actor.id IN reviewers",
 			`((jsonb_typeof(to_jsonb(reviewers)) <> 'array' OR to_jsonb(reviewers) @> <["alice"]>::text::jsonb))`, none, none, none, none},

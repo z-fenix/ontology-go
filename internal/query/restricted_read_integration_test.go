@@ -132,3 +132,190 @@ func TestIntegrationVectorBackfillIgnoresTheCaller(t *testing.T) {
 		t.Errorf("indexed %d of 30 work orders, %v", indexed, err)
 	}
 }
+
+// The database compares times as authz.MatchRestrictedView does, whatever the time zone of its session is.
+func TestIntegrationRestrictedViewOnTimes(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn+"&timezone=Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	str := spec.TypeRef{Base: spec.TString}
+	visit := &spec.ObjectType{APIName: "Visit", TableName: "obj.visit", PrimaryKey: "id", TitleProperty: "id", PropertyOrder: []string{"id", "openedAt", "dueOn"},
+		Properties: map[string]*spec.Property{
+			"id":       {APIName: "id", Column: "id", Type: str, Required: true},
+			"openedAt": {APIName: "openedAt", Column: "opened_at", Type: spec.TypeRef{Base: spec.TTimestamp}},
+			"dueOn":    {APIName: "dueOn", Column: "due_on", Type: spec.TypeRef{Base: spec.TDate}},
+		}}
+	ont := &spec.CompiledOntology{APIName: "clinic", Version: 1, ObjectTypes: map[string]*spec.ObjectType{"Visit": visit}}
+	ddl, err := objstore.GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range append([]string{`DROP SCHEMA IF EXISTS obj CASCADE`}, ddl...) {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	store := objstore.New(pool)
+	var edits []objstore.Edit
+	for pk, props := range map[string]map[string]any{
+		"V-1": {"openedAt": "2026-01-01T08:00:00Z", "dueOn": "2026-01-01"},
+		"V-2": {"openedAt": "2026-01-01T08:00:00+08:00", "dueOn": "2026-01-02"},
+		"V-3": {"openedAt": "2025-12-31T23:00:00Z", "dueOn": "2026-01-01"},
+		"V-4": {},
+	} {
+		edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "Visit", PK: pk}, Changes: props})
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := store.ApplyEdits(ctx, tx, ont, edits)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Ontologies: fakeOnt{ont}, Store: store, Authz: authz.AllowAll{}}
+	caller := Caller{ID: "alice", Attributes: map[string]any{"since": "2026-01-01T07:00:00Z", "days": []any{"soon", "2026-01-01T08:00:00Z"}}}
+	for expr, want := range map[string]string{
+		"openedAt <= '2026-01-01T00:00:00Z'":                         "V-2 V-3 ",
+		"openedAt >= '2026-01-01T00:00:00Z'":                         "V-1 V-2 ",
+		"NOT (openedAt <= '2026-01-01T00:00:00Z')":                   "V-1 V-4 ",
+		"openedAt != '2026-01-01T00:00:00Z'":                         "V-1 V-3 V-4 ",
+		"openedAt >= '2026-01-01'":                                   "V-1 V-2 ",
+		"openedAt >= actor.attributes.since":                         "V-1 ",
+		"openedAt IN actor.attributes.days":                          "V-1 ",
+		"NOT (openedAt IN actor.attributes.days)":                    "",
+		"openedAt >= dueOn":                                          "V-1 ",
+		"dueOn > openedAt":                                           "V-2 V-3 ",
+		"dueOn == '2026-01-01T00:00:00Z'":                            "V-1 V-3 ",
+		"openedAt != 'soon'":                                         "",
+		"NOT (dueOn == 'soon')":                                      "",
+		"openedAt != 'soon' OR openedAt == '2026-01-01T08:00:00.0Z'": "V-1 ",
+	} {
+		visit.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+		page, err := s.Search(ctx, caller, "Visit", SearchRequest{})
+		if err != nil {
+			t.Errorf("%s: search: %v", expr, err)
+			continue
+		}
+		if got := pksOf(page.Data); got != want {
+			t.Errorf("%s: search = %s, want %s", expr, got, want)
+		}
+		// Counting is left to the database, and does not check the rows again.
+		res, err := s.Aggregate(ctx, caller, "Visit", AggregateRequest{})
+		if err != nil || res.Groups[0].Metrics["count"] != int64(len(want)/4) {
+			t.Errorf("%s: aggregate = %+v, %v, want %d", expr, res, err, len(want)/4)
+		}
+	}
+}
+
+// Reading, counting in the database, and the check in memory, which actions rely on, agree on every rule.
+func TestIntegrationRestrictedViewAgreesWithMemory(t *testing.T) {
+	if os.Getenv("ONTO_TEST_DSN") == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx, pool := context.Background(), testPool(t)
+	doc := &spec.ObjectType{APIName: "Doc", TableName: "obj.doc", PrimaryKey: "id", TitleProperty: "id", Properties: map[string]*spec.Property{}}
+	for _, p := range []struct {
+		name string
+		base spec.BaseType
+	}{{"id", spec.TString}, {"owner", spec.TString}, {"approver", spec.TString}, {"level", spec.TInteger}, {"score", spec.TDouble}, {"sealed", spec.TBoolean}, {"day", spec.TDate}} {
+		doc.Properties[p.name] = &spec.Property{APIName: p.name, Column: p.name, Type: spec.TypeRef{Base: p.base}, Required: p.name == "id"}
+		doc.PropertyOrder = append(doc.PropertyOrder, p.name)
+	}
+	ont := &spec.CompiledOntology{APIName: "archive", Version: 1, ObjectTypes: map[string]*spec.ObjectType{"Doc": doc}}
+	ddl, err := objstore.GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range append([]string{`DROP SCHEMA IF EXISTS obj CASCADE`}, ddl...) {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	docs := []objstore.Edit{
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-1"}, Changes: map[string]any{"owner": "a", "approver": "a", "level": int64(15), "score": 2.5, "sealed": true, "day": "2026-01-15"}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-2"}, Changes: map[string]any{}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-3"}, Changes: map[string]any{"owner": "5", "approver": "C", "level": int64(3), "score": 10.0, "sealed": false, "day": "2026-02-01"}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-4"}, Changes: map[string]any{"owner": "B", "level": int64(14)}},
+	}
+	store := objstore.New(pool)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for i := range docs {
+			docs[i].Op = objstore.OpCreate
+		}
+		_, err := store.ApplyEdits(ctx, tx, ont, docs)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Ontologies: fakeOnt{ont}, Store: store, Authz: authz.AllowAll{}}
+	caller := Caller{ID: "alice", Groups: []string{"a", "b"}, Attributes: map[string]any{
+		"word": "high", "text": "9", "half": 14.5, "whole": 15.0, "mixed": []any{"3", "high"}, "yes": "yes", "true": "true"}}
+	for _, tc := range []struct{ expr, want string }{
+		// Two properties without a value are not equal, and not different either.
+		{"owner == approver", "D-1 "},
+		{"owner != approver", "D-3 D-4 "},
+		{"NOT (owner == approver)", "D-2 D-3 D-4 "},
+		{"owner == null", "D-2 "},
+		// What cannot be compared with a property matches nothing, whichever way it is asked.
+		{"level == actor.attributes.word", ""},
+		{"level != actor.attributes.word", ""},
+		{"NOT (level >= actor.attributes.word)", ""},
+		{"level IN actor.attributes.mixed", "D-3 "},
+		{"NOT (level IN actor.attributes.mixed)", ""},
+		{"level != actor.attributes.word OR owner == 'B'", "D-4 "},
+		{"sealed != actor.attributes.yes", ""},
+		{"owner != actor.groups", ""},
+		// Numbers may be written as text, and are numbers still.
+		{"level > actor.attributes.text", "D-1 D-4 "},
+		{"score > actor.attributes.text", "D-3 "},
+		{"level >= actor.attributes.half", "D-1 "},
+		{"level < actor.attributes.half", "D-3 D-4 "},
+		{"level == actor.attributes.whole", "D-1 "},
+		{"level < 3000000000", "D-1 D-3 D-4 "},
+		{"sealed == actor.attributes.true", "D-1 "},
+		{"owner == 5", "D-3 "},
+		{"owner IN (5, 6)", "D-3 "},
+		// Text sorts by its bytes.
+		{"owner > 'A'", "D-1 D-4 "},
+		{"owner >= 'a'", "D-1 "},
+		{"owner < approver", "D-3 "},
+		{"approver < 'a'", "D-3 "},
+		// Other types are searched as text.
+		{"level CONTAINS '5'", "D-1 "},
+		{"level STARTS_WITH 1", "D-1 D-4 "},
+		{"NOT (level STARTS_WITH '1')", "D-2 D-3 "},
+		{"sealed STARTS_WITH 'tr'", "D-1 "},
+		{"day STARTS_WITH '2026-01'", "D-1 "},
+	} {
+		doc.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: tc.expr}}}
+		memory := ""
+		for _, d := range docs {
+			if ok, _, _, err := authz.MatchRestrictedView(doc, caller.ActorContext(), d.Changes); err != nil {
+				t.Errorf("%s: %v", tc.expr, err)
+			} else if ok {
+				memory += d.Ref.PK + " "
+			}
+		}
+		if memory != tc.want {
+			t.Errorf("%s: in memory = %s, want %s", tc.expr, memory, tc.want)
+		}
+		page, err := s.Search(ctx, caller, "Doc", SearchRequest{})
+		if err != nil {
+			t.Errorf("%s: search: %v", tc.expr, err)
+			continue
+		}
+		if got := pksOf(page.Data); got != tc.want {
+			t.Errorf("%s: search = %s, want %s", tc.expr, got, tc.want)
+		}
+		res, err := s.Aggregate(ctx, caller, "Doc", AggregateRequest{})
+		if err != nil || res.Groups[0].Metrics["count"] != int64(len(tc.want)/4) {
+			t.Errorf("%s: aggregate = %+v, %v, want %d", tc.expr, res, err, len(tc.want)/4)
+		}
+	}
+}
