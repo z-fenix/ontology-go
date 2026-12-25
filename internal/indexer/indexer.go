@@ -354,10 +354,12 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 	useCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeLogicalReplication
 	full := forceFull || cur.fullAfterPK != "" || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
 
-	// Inspect source schema drift before pulling rows when backed by PostgreSQL.
+	// Inspect source schema drift (zero rows read) before pulling rows across all supported tabular connectors
+	// (postgres, mysql, mssql, clickhouse, s3_parquet).
 	var drift SchemaDriftReport
-	if pgSrc, ok := asPostgresSource(q); ok && pgSrc.Q != nil {
-		if rep, derr := InspectPostgresDatasourceDrift(ctx, pgSrc.Q, ot, ds, sourceIdx); derr == nil {
+	if _, supportsDrift := q.(ColumnInspector); supportsDrift {
+		connKind := ont.Connectors[ds.Connector].Kind
+		if rep, derr := InspectDatasourceSchemaDrift(ctx, connKind, q, ot, ds, sourceIdx); derr == nil {
 			drift = rep
 			if rep.Detected && rep.Policy == "BLOCK" && len(rep.MissingColumns) > 0 {
 				blockErr := fmt.Errorf("%w: %s missing source columns %v", ErrSchemaDrift, typ, rep.MissingColumns)

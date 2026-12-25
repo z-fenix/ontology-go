@@ -103,6 +103,40 @@ workshopApps:
             colSpan: 4
             inputVariable: fleetSet
             metric: { op: count, tone: green }
+          - id: woTriageQueue
+            kind: operational_queue
+            title: 一线维修工单 SLA 分诊队列
+            i18n: { zh-CN: { displayName: 一线维修工单 SLA 分诊队列 }, en-US: { displayName: Maintenance Work Order SLA Triage Queue } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: selectedWO
+            columns: [workOrderId, summary, status, priority, tailNumber, technicianId, dueAt]
+            queue:
+              priorityProperty: priority
+              slaDueProperty: dueAt
+              assigneeProperty: technicianId
+              statusProperty: status
+              atRiskMinutes: 360
+              completedValues: [DONE, CANCELLED]
+              claimAction:
+                actionType: assignWorkOrder
+                objectParam: workOrder
+                assigneeParam: technician
+                label: 认领工单
+                i18n: { zh-CN: { displayName: 认领工单 }, en-US: { displayName: Claim } }
+              reassignAction:
+                actionType: assignWorkOrder
+                objectParam: workOrder
+                assigneeParam: technician
+                label: 转派技师
+                i18n: { zh-CN: { displayName: 转派技师 }, en-US: { displayName: Reassign } }
+              resolveAction:
+                actionType: updateWorkOrderStatus
+                objectParam: workOrder
+                paramBindings:
+                  status: DONE
+                label: 完工闭环
+                i18n: { zh-CN: { displayName: 完工闭环 }, en-US: { displayName: Mark Done } }
           - id: woKanban
             kind: kanban_board
             title: 维修工单拖拽看板（点击卡片打开 360° 抽屉）

@@ -28,6 +28,7 @@ type CreateScenarioRequest struct {
 	Name            string `json:"name"`
 	Description     string `json:"description,omitempty"`
 	BranchName      string `json:"branchName,omitempty"`
+	Visibility      string `json:"visibility,omitempty"` // PRIVATE (default) | SHARED | ORG
 	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
 }
 
@@ -45,9 +46,11 @@ type ScenarioStepView struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
-// ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, and queued side effects.
+// ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, shares, and queued side effects.
 type ScenarioDetail struct {
 	objstore.ScenarioMeta
+	CallerRole     string                           `json:"callerRole,omitempty"`
+	Shares         []objstore.ScenarioShare         `json:"shares,omitempty"`
 	Steps          []ScenarioStepView               `json:"steps"`
 	Objects        []objstore.ScenarioObjectOverlay `json:"objects"`
 	Links          []objstore.ScenarioLinkOverlay   `json:"links"`
@@ -140,6 +143,7 @@ func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScen
 	return st.CreateScenario(ctx, objstore.ScenarioMeta{
 		Ontology:        ont.APIName,
 		BranchName:      branch,
+		Visibility:      req.Visibility,
 		BaseOntologyVer: ont.Version,
 		Name:            name,
 		Description:     strings.TrimSpace(req.Description),
@@ -148,24 +152,19 @@ func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScen
 	})
 }
 
-// ListScenarios returns scenarios visible to actor (approvers see all; others see their own).
+// ListScenarios returns scenarios visible to actor (approvers/admins see all; others see owned, shared, and ORG-visible).
 func (e *Engine) ListScenarios(ctx context.Context, ontology string, actor Actor) ([]objstore.ScenarioMeta, error) {
 	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
 	}
-	createdBy := actor.ID
-	if actor.Kind == ActorAgent && actor.OnBehalfOf != "" {
-		createdBy = actor.OnBehalfOf
-	}
-	if e.isScenarioApprover(actor) {
-		createdBy = ""
-	}
-	return st.ListScenarios(ctx, ontology, createdBy)
+	userID := person(actor)
+	includeAll := e.isScenarioApprover(actor) || isAdminActor(actor)
+	return st.ListVisibleScenarios(ctx, ontology, userID, actor.Groups, includeAll)
 }
 
-// GetScenarioDetail loads full Scenario metadata, steps, object/link diffs, and pending side effects.
+// GetScenarioDetail loads full Scenario metadata, steps, object/link diffs, shares, and pending side effects.
 func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID string, actor Actor) (*ScenarioDetail, error) {
 	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
@@ -176,8 +175,9 @@ func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID str
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	role, shares, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleViewer)
+	if err != nil {
+		return nil, err
 	}
 	ont, err := e.Ontologies.Active(ctx)
 	if err != nil {
@@ -186,7 +186,10 @@ func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID str
 			return nil, apperr.New(http.StatusServiceUnavailable, "ONTOLOGY_UNAVAILABLE", "ontology unavailable").Wrap(err)
 		}
 	}
-	return buildScenarioDetail(ont, rec), nil
+	det := buildScenarioDetail(ont, rec)
+	det.CallerRole = role
+	det.Shares = shares
+	return det, nil
 }
 
 func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecord) *ScenarioDetail {
@@ -259,8 +262,8 @@ func (e *Engine) ProposeScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
+		return nil, err
 	}
 	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID, []string{objstore.ScenarioOpen}, objstore.ScenarioPendingApproval, "", "")
 	return meta, mapScenarioErr(err)
@@ -277,8 +280,8 @@ func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
+		return nil, err
 	}
 	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
 		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated, objstore.ScenarioBranchMerged},
@@ -434,8 +437,8 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
+		return nil, err
 	}
 	if rec.Meta.Status == objstore.ScenarioSchemaOutdated {
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
@@ -499,8 +502,8 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
+		return nil, err
 	}
 	if rec.Meta.Status == objstore.ScenarioBranchMerged {
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MERGED",
@@ -885,8 +888,12 @@ func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOnt
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if !e.canAccessScenario(req.Actor, rec.Meta) {
-		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	minRole := objstore.ScenarioRoleContributor
+	if req.Mode == ModeValidate {
+		minRole = objstore.ScenarioRoleViewer
+	}
+	if _, _, err := e.requireScenarioRole(ctx, req.Actor, rec.Meta, minRole); err != nil {
+		return nil, err
 	}
 	reqBranch := tenant.BranchFrom(ctx)
 	scBranch := tenant.NormalizeBranch(rec.Meta.BranchName)
@@ -917,20 +924,16 @@ func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOnt
 func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOntology, at *spec.ActionType,
 	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect, needsApproval bool) (*ApplyResult, error) {
 
-	// Collect untouched baseline object references needed to capture their true baseline _version.
-	var untouched []objstore.ObjectRef
+	// Collect all referenced baseline objects so AppendScenarioActionSerial can fold under FOR UPDATE
+	// even if concurrent contributors touched objects since rec was initially read.
+	var refs []objstore.ObjectRef
 	seen := map[objstore.ObjectRef]bool{}
 	note := func(r objstore.ObjectRef) {
 		if r.Type == "" || r.PK == "" || seen[r] {
 			return
 		}
-		if rec.Overlay != nil {
-			if _, already := rec.Overlay.Objects[r.Type][r.PK]; already {
-				return
-			}
-		}
 		seen[r] = true
-		untouched = append(untouched, r)
+		refs = append(refs, r)
 	}
 	for _, ed := range edits {
 		note(ed.Ref)
@@ -939,17 +942,12 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 		}
 	}
 	var baseline map[objstore.ObjectRef]*objstore.Object
-	if len(untouched) > 0 {
-		loaded, err := e.Objects.GetMany(baseCtx, ont, untouched)
+	if len(refs) > 0 {
+		loaded, err := e.Objects.GetMany(baseCtx, ont, refs)
 		if err != nil {
 			return nil, err
 		}
 		baseline = loaded
-	}
-
-	dirtyObjs, dirtyLinks, _, err := objstore.FoldScenarioEdits(ont, rec.Overlay, edits, baseline)
-	if err != nil {
-		return nil, mapCommitErr(err)
 	}
 
 	var effectsRaw json.RawMessage
@@ -973,7 +971,7 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 
 		RequiresApproval: &needsApproval,
 	}
-	if _, err := e.Scenarios.AppendScenarioAction(baseCtx, ont.APIName, req.ScenarioID, entry, dirtyObjs, dirtyLinks); err != nil {
+	if _, err := e.Scenarios.AppendScenarioActionSerial(baseCtx, ont, req.ScenarioID, entry, baseline); err != nil {
 		return nil, mapScenarioErr(err)
 	}
 	return &ApplyResult{

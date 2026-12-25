@@ -1,11 +1,21 @@
-import { CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, Clock, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { approveActionRequest, executeApprovedRequest, getActionApproval, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
-import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
+import {
+  approveActionRequest,
+  createApprovalDelegation,
+  executeApprovedRequest,
+  getActionApproval,
+  listActionApprovals,
+  listApprovalDelegations,
+  rejectActionRequest,
+  revokeApprovalDelegation,
+  type SessionConfig,
+} from "../api";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, FieldLabel, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { translateApiError } from "../i18n/ontology";
-import type { ApprovalRequest } from "../types";
+import type { ApprovalDelegation, ApprovalRequest } from "../types";
 
 interface ActionApprovalCenterProps {
   session: SessionConfig;
@@ -41,6 +51,79 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
   const [busy, setBusy] = useState(false);
   /** What went wrong, and with which request; without one it concerns the list. */
   const [err, setErr] = useState<{ id?: string; text: string } | null>(null);
+  const [showDelegations, setShowDelegations] = useState(false);
+  const [delegations, setDelegations] = useState<ApprovalDelegation[]>([]);
+  const [delBusy, setDelBusy] = useState(false);
+  const [delErr, setDelErr] = useState("");
+  const [delegateId, setDelegateId] = useState("");
+  const [delOntologies, setDelOntologies] = useState("");
+  const [delActions, setDelActions] = useState("");
+  const [delStartsAt, setDelStartsAt] = useState(() => new Date().toISOString().slice(0, 16));
+  const [delEndsAt, setDelEndsAt] = useState(() => new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16));
+  const [delReason, setDelReason] = useState("");
+
+  const loadDelegations = useCallback(async () => {
+    setDelBusy(true);
+    setDelErr("");
+    try {
+      const list = await listApprovalDelegations(session);
+      setDelegations(list);
+    } catch (e) {
+      setDelErr(translateApiError(e, t));
+    } finally {
+      setDelBusy(false);
+    }
+  }, [session, t]);
+
+  useEffect(() => {
+    if (showDelegations) void loadDelegations();
+  }, [showDelegations, loadDelegations]);
+
+  const handleCreateDelegation = async () => {
+    const cleanDelegate = delegateId.trim();
+    if (!cleanDelegate) return;
+    setDelBusy(true);
+    setDelErr("");
+    try {
+      const splitCSV = (raw: string) =>
+        raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      await createApprovalDelegation(session, {
+        delegateId: cleanDelegate,
+        ontologies: splitCSV(delOntologies),
+        actionTypes: splitCSV(delActions),
+        startsAt: delStartsAt ? new Date(delStartsAt).toISOString() : undefined,
+        endsAt: new Date(delEndsAt).toISOString(),
+        reason: delReason.trim(),
+      });
+      setDelegateId("");
+      setDelOntologies("");
+      setDelActions("");
+      setDelReason("");
+      toast(t("approvalDelegation.toastCreated"), { tone: "success" });
+      await loadDelegations();
+    } catch (e) {
+      setDelErr(translateApiError(e, t));
+    } finally {
+      setDelBusy(false);
+    }
+  };
+
+  const handleRevokeDelegation = async (id: string) => {
+    setDelBusy(true);
+    setDelErr("");
+    try {
+      await revokeApprovalDelegation(session, id);
+      toast(t("approvalDelegation.toastRevoked"), { tone: "warning" });
+      await loadDelegations();
+    } catch (e) {
+      setDelErr(translateApiError(e, t));
+    } finally {
+      setDelBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -128,7 +211,9 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
         return t("actionApprovals.alreadyDecided");
       case "APPROVAL_FORBIDDEN": {
         const stage = req.stages[req.currentStage];
-        const approvers = [...(stage?.approverGroups ?? []), stage?.approverRelation].filter(Boolean).join(isEn ? ", " : "、");
+        const approvers = [...(stage?.approverGroups ?? []), ...(stage?.approverUsers ?? []), stage?.approverRelation]
+          .filter(Boolean)
+          .join(isEn ? ", " : "、");
         return t("actionApprovals.otherApprovers", { approvers });
       }
       default:
@@ -137,18 +222,30 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
   };
 
   return (
+    <div className="space-y-4">
     <Card>
       <CardHeader
-        title={isEn ? "Action Approval Center" : "常规动作多级审批中心 (Action Approvals)"}
+        title={isEn ? "Action Approval Center" : "常规动作多级审批中心"}
         subtitle={
           isEn
             ? "Multi-stage approval queues with optimistic baseline version locking before commit"
             : "命中审批条件的动作请求会在此挂起，多阶段会签通过后自动执行基线版本乐观锁复核与写回"
         }
         action={
-          <Button size="sm" variant="default" icon={<RefreshCw size={13} />} onClick={() => void load()} disabled={busy}>
-            {isEn ? "Refresh" : "刷新"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={showDelegations ? "primary" : "default"}
+              icon={<CalendarClock size={13} />}
+              onClick={() => setShowDelegations((v) => !v)}
+              data-testid="approval-delegations-toggle-btn"
+            >
+              {t("approvalDelegation.btnToggle")}
+            </Button>
+            <Button size="sm" variant="default" icon={<RefreshCw size={13} />} onClick={() => void load()} disabled={busy}>
+              {isEn ? "Refresh" : "刷新"}
+            </Button>
+          </div>
         }
       />
       <CardBody className="space-y-3">
@@ -231,7 +328,16 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
                               : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800/50"
                         }`}
                       >
-                        {idx + 1}. {st.displayName || st.name} ({st.mode || "ANY"} · {st.approverGroups?.join(", ") || st.approverRelation})
+                        {idx + 1}. {st.displayName || st.name} ({st.mode || "ANY"} ·{" "}
+                        {[
+                          ...(st.approverGroups ?? []),
+                          ...(st.approverUsers ?? []),
+                          st.approverRelation,
+                          st.approverFromProperty ? `${t("approvalDelegation.dynamicApproverLabel")}: ${st.approverFromProperty}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(isEn ? ", " : "、")}
+                        )
                       </div>
                     );
                   })}
@@ -251,11 +357,17 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
                 {req.decisions.length > 0 && (
                   <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
                     {req.decisions.map((d, i) => (
-                      <div key={d.id ?? i} className="flex items-center gap-2">
+                      <div key={d.id ?? i} className="flex flex-wrap items-center gap-2">
                         <Badge tone={d.decision === "APPROVE" ? "green" : d.decision === "REJECT" ? "red" : "amber"}>
                           {d.decision}
                         </Badge>
                         <span className="font-mono">{d.approverId}</span>
+                        {d.delegatedFrom && (
+                          <Badge tone="blue" data-testid="approval-delegated-from-badge">
+                            <UserCheck size={11} className="mr-1 inline" />
+                            {t("approvalDelegation.delegatedFromBadge", { user: d.delegatedFrom })}
+                          </Badge>
+                        )}
                         <span>(S{d.stageIndex + 1})</span>
                         {d.comment && <span className="text-slate-500">— {d.comment}</span>}
                       </div>
@@ -320,5 +432,138 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
         )}
       </CardBody>
     </Card>
+
+    {showDelegations && (
+      <Card data-testid="approval-delegations-panel">
+        <CardHeader
+          title={
+            <>
+              <CalendarClock size={14} style={{ color: "var(--accent)" }} />
+              {t("approvalDelegation.panelTitle")}
+            </>
+          }
+          subtitle={t("approvalDelegation.panelSubtitle")}
+          action={
+            <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadDelegations()} disabled={delBusy}>
+              {isEn ? "Refresh" : "刷新"}
+            </Button>
+          }
+        />
+        <CardBody className="space-y-4">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-3">
+            <div>
+              <FieldLabel required>{t("approvalDelegation.delegateIdLabel")}</FieldLabel>
+              <Input
+                className="w-full"
+                value={delegateId}
+                onChange={(e) => setDelegateId(e.target.value)}
+                placeholder={t("approvalDelegation.delegateIdPlaceholder")}
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("approvalDelegation.startsAtLabel")}</FieldLabel>
+              <Input
+                type="datetime-local"
+                className="w-full"
+                value={delStartsAt}
+                onChange={(e) => setDelStartsAt(e.target.value)}
+              />
+            </div>
+            <div>
+              <FieldLabel required>{t("approvalDelegation.endsAtLabel")}</FieldLabel>
+              <Input
+                type="datetime-local"
+                className="w-full"
+                value={delEndsAt}
+                onChange={(e) => setDelEndsAt(e.target.value)}
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("approvalDelegation.ontologiesLabel")}</FieldLabel>
+              <Input
+                className="w-full"
+                value={delOntologies}
+                onChange={(e) => setDelOntologies(e.target.value)}
+                placeholder={session.ontology}
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("approvalDelegation.actionTypesLabel")}</FieldLabel>
+              <Input
+                className="w-full"
+                value={delActions}
+                onChange={(e) => setDelActions(e.target.value)}
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("approvalDelegation.reasonLabel")}</FieldLabel>
+              <Input
+                className="w-full"
+                value={delReason}
+                onChange={(e) => setDelReason(e.target.value)}
+                placeholder={t("approvalDelegation.reasonPlaceholder")}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Plus size={13} />}
+              disabled={delBusy || !delegateId.trim() || !delEndsAt}
+              onClick={() => void handleCreateDelegation()}
+              data-testid="create-delegation-submit-btn"
+            >
+              {t("approvalDelegation.submitBtn")}
+            </Button>
+          </div>
+
+          {delErr && <Callout tone="danger">{delErr}</Callout>}
+
+          {delegations.length === 0 ? (
+            <EmptyState title={t("approvalDelegation.emptyList")} />
+          ) : (
+            <div className="space-y-2">
+              {delegations.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={d.status === "ACTIVE" ? "green" : "neutral"}>
+                      {d.status === "ACTIVE" ? t("approvalDelegation.statusActive") : t("approvalDelegation.statusRevoked")}
+                    </Badge>
+                    <span className="font-mono font-semibold">{d.delegatorId}</span>
+                    <span>→</span>
+                    <span className="font-mono font-semibold">{d.delegateId}</span>
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {new Date(d.startsAt).toLocaleString()} – {new Date(d.endsAt).toLocaleString()}
+                    </span>
+                    <Badge tone="neutral">
+                      {(d.ontologies?.length ?? 0) > 0 ? d.ontologies!.join(", ") : t("approvalDelegation.scopeAll")}
+                    </Badge>
+                    {d.reason && <span style={{ color: "var(--text-secondary)" }}>· {d.reason}</span>}
+                  </div>
+                  {d.status === "ACTIVE" && (
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      icon={<Trash2 size={11} />}
+                      disabled={delBusy}
+                      onClick={() => void handleRevokeDelegation(d.id)}
+                    >
+                      {t("approvalDelegation.revokeBtn")}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardBody>
+      </Card>
+    )}
+    </div>
   );
 }

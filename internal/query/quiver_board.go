@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
@@ -457,7 +458,14 @@ func (s *Service) CreateQuiverBoard(ctx context.Context, c Caller, req CreateQui
 	return &rec, nil
 }
 
-// ListQuiverBoards returns every Quiver board the caller can view (owned, shared via user/group, or ORG-wide).
+func (s *Service) evalBoardCompass(ctx context.Context, c Caller, ont string, rec *QuiverBoard) (compassguard.Decision, error) {
+	if s.Compass == nil || rec == nil || strings.EqualFold(c.Kind, "SERVICE") {
+		return compassguard.Decision{Allowed: true}, nil
+	}
+	return s.Compass.Evaluate(ctx, s.compassSubject(c), compassguard.KindQuiverAnalysis, ont, rec.ID, rec.Name)
+}
+
+// ListQuiverBoards returns every Quiver board the caller can view (owned, shared via user/group, Compass folder members, or ORG-wide).
 func (s *Service) ListQuiverBoards(ctx context.Context, c Caller, f QuiverBoardFilter) ([]QuiverBoard, error) {
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, nil)
@@ -468,12 +476,24 @@ func (s *Service) ListQuiverBoards(ctx context.Context, c Caller, f QuiverBoardF
 	if err != nil {
 		return nil, err
 	}
+	var snap *compassguard.Snapshot
+	if s.Compass != nil && !strings.EqualFold(c.Kind, "SERVICE") {
+		snap, _ = s.Compass.LoadSnapshot(ctx, compassguard.KindQuiverAnalysis)
+	}
+	subj := s.compassSubject(c)
 	q := strings.ToLower(strings.TrimSpace(f.Search))
 	visFilter := strings.ToUpper(strings.TrimSpace(f.Visibility))
 	out := make([]QuiverBoard, 0, len(all))
 	for _, rec := range all {
 		shares := sharesByID[rec.ID]
 		role := s.effectiveBoardRole(&rec, shares, c)
+		if snap != nil {
+			dec := snap.Evaluate(subj, compassguard.KindQuiverAnalysis, ont.APIName, rec.ID, rec.Name)
+			if !dec.Allowed {
+				continue
+			}
+			role = compassguard.MaxRole(role, dec.GrantedRole)
+		}
 		if role == "" {
 			continue
 		}
@@ -503,7 +523,14 @@ func (s *Service) GetQuiverBoard(ctx context.Context, c Caller, id string) (*Qui
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveBoardRole(rec, shares, c)
+	dec, err := s.evalBoardCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveBoardRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
@@ -525,7 +552,14 @@ func (s *Service) UpdateQuiverBoard(ctx context.Context, c Caller, id string, re
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveBoardRole(rec, shares, c)
+	dec, err := s.evalBoardCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveBoardRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
@@ -585,7 +619,14 @@ func (s *Service) DeleteQuiverBoard(ctx context.Context, c Caller, id string) er
 	if err != nil {
 		return err
 	}
-	role := s.effectiveBoardRole(rec, shares, c)
+	dec, err := s.evalBoardCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		return dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveBoardRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
@@ -606,7 +647,14 @@ func (s *Service) ListQuiverBoardShares(ctx context.Context, c Caller, id string
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveBoardRole(rec, shares, c)
+	dec, err := s.evalBoardCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveBoardRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
@@ -630,7 +678,14 @@ func (s *Service) ReplaceQuiverBoardShares(ctx context.Context, c Caller, id str
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveBoardRole(rec, existing, c)
+	dec, err := s.evalBoardCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveBoardRole(rec, existing, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}

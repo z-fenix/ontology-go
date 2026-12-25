@@ -179,6 +179,7 @@ func newBranchCmd(stdout, stderr io.Writer) *cobra.Command {
 		newBranchSyncCmd(stdout, stderr),
 		newBranchGlobalDiffCmd(stdout, stderr),
 		newBranchProtectionCmd(stdout, stderr),
+		newBranchCopilotCmd(stdout, stderr),
 		newBranchMergeCmd(stdout, stderr),
 		newBranchDeleteCmd(stdout, stderr),
 	)

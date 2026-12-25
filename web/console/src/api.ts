@@ -6,7 +6,9 @@ import type {
   AppliedMigration,
   ApplyBatchResponse,
   ApplyResult,
+  ApprovalDelegation,
   ApprovalRequest,
+  CreateApprovalDelegationRequest,
   AuditArchiveDownloadInfo,
   AuditArchiveReceipt,
   AuditArchiveRunSummary,
@@ -22,7 +24,11 @@ import type {
   GraphTimelineResult,
   LiveReport,
   LiveReportSection,
+  LiveReportSnapshot,
+  LiveReportSubscription,
+  CreateLiveReportSubscriptionInput,
   ReportPDFExportResult,
+  ReportSubscriptionRunResult,
   SCIMCreateTokenResponse,
   SCIMTokensResponse,
   ShortestPathRequest,
@@ -40,6 +46,7 @@ import type {
   CodeRuleView,
   CompassProject,
   CompassProjectResource,
+  CompassTrashListResponse,
   CompiledOntology,
   ContextResult,
   CreateSavedObjectSetRequest,
@@ -47,6 +54,7 @@ import type {
   ErasedTombstone,
   ErasureReceipt,
   HealthAlert,
+  HealthCircuitOverride,
   ImpactReport,
   JITElevation,
   LineageResponse,
@@ -94,10 +102,15 @@ import type {
   PromptVersion,
   PurgeResult,
   ReadAuditEvent,
+  RebaseResolution,
+  RebaseScenarioResult,
   SavedObjectSet,
   SavedObjectSetShare,
   ScenarioDetail,
   ScenarioMeta,
+  ScenarioShare,
+  ScenarioShareRole,
+  ScenarioVisibility,
   SequenceWatermark,
   SpecChange,
   UndoActionRequest,
@@ -666,6 +679,74 @@ export function transitionScenario(
   );
 }
 
+export function listScenarioShares(
+  cfg: SessionConfig,
+  scenarioId: string,
+): Promise<{ visibility: ScenarioVisibility; shares: ScenarioShare[] }> {
+  return requestJson<{ visibility: ScenarioVisibility; shares: ScenarioShare[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares`,
+    cfg,
+  );
+}
+
+export function upsertScenarioShare(
+  cfg: SessionConfig,
+  scenarioId: string,
+  body: {
+    subjectType?: "USER" | "GROUP";
+    subjectId?: string;
+    role?: ScenarioShareRole;
+    visibility?: ScenarioVisibility;
+  },
+): Promise<{ scenario?: ScenarioMeta; visibility: ScenarioVisibility; shares: ScenarioShare[] }> {
+  return requestJson<{ scenario?: ScenarioMeta; visibility: ScenarioVisibility; shares: ScenarioShare[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function deleteScenarioShare(
+  cfg: SessionConfig,
+  scenarioId: string,
+  shareId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares/${enc(shareId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function forkScenario(
+  cfg: SessionConfig,
+  scenarioId: string,
+  body: { name?: string; description?: string; visibility?: ScenarioVisibility } = {},
+): Promise<ScenarioMeta> {
+  return requestJson<ScenarioMeta>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/fork`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function rebaseScenario(
+  cfg: SessionConfig,
+  scenarioId: string,
+  resolutions: RebaseResolution[] = [],
+): Promise<RebaseScenarioResult> {
+  return requestJson<RebaseScenarioResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/rebase`,
+    cfg,
+    { method: "POST", body: resolutions.length > 0 ? { resolutions } : {} },
+  );
+}
+
 export async function listActionRuns(cfg: SessionConfig, limit = 25): Promise<ActionRunRecord[]> {
   const res = await requestJson<{ runs?: ActionRunRecord[]; data?: ActionRunRecord[] }>(
     ACTION_URL,
@@ -1204,7 +1285,14 @@ export async function iamRequest<T>(
 
 export function getLineage(
   cfg: SessionConfig,
-  opts: { node?: string; direction?: "upstream" | "downstream" | "both"; depth?: number; version?: number; scope?: "static" | "full" } = {},
+  opts: {
+    node?: string;
+    direction?: "upstream" | "downstream" | "both";
+    depth?: number;
+    version?: number;
+    scope?: "static" | "full";
+    granularity?: "asset" | "property";
+  } = {},
 ): Promise<LineageResponse> {
   const params = new URLSearchParams();
   if (opts.node) params.set("node", opts.node);
@@ -1212,14 +1300,32 @@ export function getLineage(
   if (opts.depth) params.set("depth", String(opts.depth));
   if (opts.version) params.set("version", String(opts.version));
   if (opts.scope) params.set("scope", opts.scope);
+  if (opts.granularity) params.set("granularity", opts.granularity);
   const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<LineageResponse>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/lineage${qs}`, cfg);
+}
+
+export function analyzeOntologyImpact(
+  cfg: SessionConfig,
+  body: {
+    node?: string;
+    scope?: "static" | "full";
+    granularity?: "asset" | "property";
+    againstVersion?: number;
+    targetVersion?: number;
+    branch?: string;
+  },
+): Promise<ImpactReport> {
+  return requestJson<ImpactReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/impact`, cfg, {
+    method: "POST",
+    body,
+  });
 }
 
 export function analyzeVersionImpact(
   cfg: SessionConfig,
   version: number,
-  body?: { againstVersion?: number; targetVersion?: number; branch?: string },
+  body?: { againstVersion?: number; targetVersion?: number; branch?: string; scope?: "static" | "full"; granularity?: "asset" | "property" },
 ): Promise<ImpactReport> {
   return requestJson<ImpactReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/versions/${version}/impact`, cfg, {
     method: "POST",
@@ -1236,6 +1342,29 @@ export function runOntologyHealth(cfg: SessionConfig, objectType?: string): Prom
   return requestJson<OntologyHealthReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/health/run${qs}`, cfg, {
     method: "POST",
   });
+}
+
+export function overrideHealthCircuit(
+  cfg: SessionConfig,
+  body: {
+    objectType: string;
+    checkName?: string;
+    targetKind?: "PIPELINE" | "MATERIALIZATION" | "";
+    targetId?: string;
+    justification: string;
+    expiresInMinutes?: number;
+  },
+): Promise<{ override: HealthCircuitOverride; checkpointId: string; reopenedEvents: number }> {
+  return requestJson<{ override: HealthCircuitOverride; checkpointId: string; reopenedEvents: number }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/health/circuit-override`,
+    cfg,
+    {
+      method: "POST",
+      body,
+      headers: { "X-Justification": body.justification },
+    },
+  );
 }
 
 export function ackHealthAlert(cfg: SessionConfig, alertId: string): Promise<HealthAlert> {
@@ -1308,6 +1437,39 @@ export function rejectActionRequest(
     `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}/reject`,
     cfg,
     { method: "POST", body: { comment } },
+  );
+}
+
+export async function listApprovalDelegations(cfg: SessionConfig): Promise<ApprovalDelegation[]> {
+  const res = await requestJson<{ delegations?: ApprovalDelegation[] }>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations`,
+    cfg,
+  );
+  return res.delegations ?? [];
+}
+
+export function createApprovalDelegation(
+  cfg: SessionConfig,
+  body: CreateApprovalDelegationRequest,
+): Promise<ApprovalDelegation> {
+  return requestJson<ApprovalDelegation>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function revokeApprovalDelegation(
+  cfg: SessionConfig,
+  id: string,
+): Promise<ApprovalDelegation> {
+  return requestJson<ApprovalDelegation>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations/${enc(id)}`,
+    cfg,
+    { method: "DELETE" },
   );
 }
 
@@ -2871,12 +3033,21 @@ export function searchMediaSets(
 
 export async function listDomainMemories(
   cfg: SessionConfig,
-  opts: { ontology?: string; objectType?: string; objectPk?: string; limit?: number } = {},
+  opts: {
+    ontology?: string;
+    objectType?: string;
+    objectPk?: string;
+    status?: string;
+    includeExpired?: boolean;
+    limit?: number;
+  } = {},
 ): Promise<DomainMemory[]> {
   const qs = new URLSearchParams();
   if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
   if (opts.objectType) qs.set("objectType", opts.objectType);
   if (opts.objectPk) qs.set("objectPk", opts.objectPk);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.includeExpired) qs.set("includeExpired", "true");
   if (opts.limit) qs.set("limit", String(opts.limit));
   const res = await requestJson<{ memories?: DomainMemory[] }>(
     AGENT_URL,
@@ -2897,6 +3068,10 @@ export function createDomainMemory(
     title: string;
     content: string;
     tags?: string[];
+    markings?: string[];
+    verificationStatus?: "PROPOSED" | "VERIFIED";
+    ttlDays?: number;
+    expiresAt?: string;
     confidence?: number;
     embeddingMode?: "live" | "deterministic";
   },
@@ -2919,6 +3094,7 @@ export async function searchDomainMemories(
     objectPk?: string;
     topK?: number;
     embeddingMode?: "live" | "deterministic";
+    includeProposed?: boolean;
   },
 ): Promise<DomainMemory[]> {
   const headers: Record<string, string> = {};
@@ -2929,6 +3105,29 @@ export async function searchDomainMemories(
     body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
   });
   return res.hits ?? [];
+}
+
+export function verifyDomainMemory(
+  cfg: SessionConfig,
+  id: string,
+  decision: "APPROVE" | "REJECT",
+): Promise<DomainMemory> {
+  return requestJson<DomainMemory>(AGENT_URL, `/api/v1/agent/domain-memory/${enc(id)}/verify`, cfg, {
+    method: "POST",
+    body: { decision },
+  });
+}
+
+export function eraseDomainMemory(
+  cfg: SessionConfig,
+  id: string,
+  justification: string,
+): Promise<ErasureReceipt> {
+  return requestJson<ErasureReceipt>(AGENT_URL, `/api/v1/agent/domain-memory/${enc(id)}/erase`, cfg, {
+    method: "DELETE",
+    headers: { "X-Justification": `uri:${encodeURIComponent(justification)}` },
+    body: { justification },
+  });
 }
 
 export function deleteDomainMemory(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
@@ -3665,6 +3864,75 @@ export function getCompassProject(cfg: SessionConfig, projectId: string): Promis
 
 export function deleteCompassProject(cfg: SessionConfig, projectId: string): Promise<{ deleted: string }> {
   return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg, { method: "DELETE" });
+}
+
+export async function listTrashedCompassProjects(cfg: SessionConfig): Promise<CompassTrashListResponse> {
+  const res = await requestJson<{ projects?: CompassProject[]; resources?: CompassProjectResource[] }>(
+    OMS_URL,
+    `/api/v1/projects/trash`,
+    cfg,
+  );
+  return { projects: res.projects ?? [], resources: res.resources ?? [] };
+}
+
+export function trashCompassProject(
+  cfg: SessionConfig,
+  projectId: string,
+): Promise<{ trashed: boolean; projectIds: string[]; purgeAfter: string }> {
+  return requestJson<{ trashed: boolean; projectIds: string[]; purgeAfter: string }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/trash`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function restoreCompassProject(cfg: SessionConfig, projectId: string): Promise<CompassProject> {
+  return requestJson<CompassProject>(OMS_URL, `/api/v1/projects/${enc(projectId)}/restore`, cfg, {
+    method: "POST",
+  });
+}
+
+export function purgeCompassProject(
+  cfg: SessionConfig,
+  projectId: string,
+  justification: string,
+): Promise<{ deleted: string; permanent: boolean }> {
+  return requestJson<{ deleted: string; permanent: boolean }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}?permanent=true`,
+    cfg,
+    {
+      method: "DELETE",
+      headers: { "X-Justification": `uri:${encodeURIComponent(justification)}` },
+    },
+  );
+}
+
+export function trashCompassResource(
+  cfg: SessionConfig,
+  projectId: string,
+  rowId: string,
+): Promise<{ trashed: boolean; id: string; purgeAfter: string }> {
+  return requestJson<{ trashed: boolean; id: string; purgeAfter: string }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/resources/${enc(rowId)}/trash`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function restoreCompassResource(
+  cfg: SessionConfig,
+  projectId: string,
+  rowId: string,
+): Promise<CompassProjectResource> {
+  return requestJson<CompassProjectResource>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/resources/${enc(rowId)}/restore`,
+    cfg,
+    { method: "POST" },
+  );
 }
 
 export function mountCompassResource(
@@ -5460,6 +5728,116 @@ export async function exportLiveReportPDF(
   };
 }
 
+export async function listLiveReportSubscriptions(
+  cfg: SessionConfig,
+  reportId: string,
+): Promise<LiveReportSubscription[]> {
+  const res = await requestJson<{ data?: LiveReportSubscription[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  body: CreateLiveReportSubscriptionInput,
+): Promise<LiveReportSubscription> {
+  return requestJson<LiveReportSubscription>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function updateLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+  body: Partial<CreateLiveReportSubscriptionInput>,
+): Promise<LiveReportSubscription> {
+  return requestJson<LiveReportSubscription>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}`,
+    cfg,
+    { method: "PUT", body },
+  );
+}
+
+export function deleteLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function runLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+): Promise<ReportSubscriptionRunResult> {
+  return requestJson<ReportSubscriptionRunResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}/run`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function listLiveReportSnapshots(
+  cfg: SessionConfig,
+  reportId: string,
+): Promise<LiveReportSnapshot[]> {
+  const res = await requestJson<{ data?: LiveReportSnapshot[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/snapshots`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function downloadLiveReportSnapshot(
+  cfg: SessionConfig,
+  snapshotId: string,
+): Promise<{ blob: Blob; filename: string; watermark: string; sha256: string }> {
+  const headers = buildHeaders(cfg, true);
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/reports/snapshots/${enc(snapshotId)}/download`,
+    { method: "GET", headers },
+  );
+  if (!resp.ok) {
+    let code = `HTTP_${resp.status}`;
+    let msg = resp.statusText || "Snapshot download failed";
+    try {
+      const errBody = (await resp.json()) as { errorCode?: string; message?: string };
+      if (errBody.errorCode) code = errBody.errorCode;
+      if (errBody.message) msg = errBody.message;
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError(resp.status, code, msg);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || `${snapshotId}.pdf`;
+  return {
+    blob,
+    filename,
+    watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
+    sha256: resp.headers.get("X-Report-SHA256") || "",
+  };
+}
+
 // ---------- Dataset Cascade Orchestration & Controlled Backfill APIs ----------
 
 export function getOrchestrationGraph(cfg: SessionConfig): Promise<OrchestrationGraph> {
@@ -5758,6 +6136,63 @@ export function propagateGraph(
   return requestJson<GraphPropagateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/graph/propagate`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+// ---------- AIP Execution Trace Waterfall Debugger & Branch-Only YAML Modeling Copilot ----------
+
+export async function listOntologyTraces(
+  cfg: SessionConfig,
+  opts: { kind?: string; sessionId?: string; status?: string; limit?: number } = {},
+): Promise<import("./types").ExecutionTrace[]> {
+  const qs = new URLSearchParams();
+  if (opts.kind) qs.set("kind", opts.kind);
+  if (opts.sessionId) qs.set("sessionId", opts.sessionId);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ traces?: import("./types").ExecutionTrace[] }>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces${q}`,
+    cfg,
+  );
+  return res.traces ?? [];
+}
+
+export function getOntologyTrace(
+  cfg: SessionConfig,
+  traceId: string,
+): Promise<import("./types").TraceDetail> {
+  return requestJson<import("./types").TraceDetail>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}`,
+    cfg,
+  );
+}
+
+export function replayOntologyTrace(
+  cfg: SessionConfig,
+  traceId: string,
+  body: import("./types").TraceReplayRequest,
+): Promise<import("./types").TraceReplayResult> {
+  return requestJson<import("./types").TraceReplayResult>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}/replay`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function proposeBranchCopilot(
+  cfg: SessionConfig,
+  branch: string,
+  body: import("./types").BranchCopilotRequest,
+): Promise<import("./types").BranchCopilotResponse> {
+  return requestJson<import("./types").BranchCopilotResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/copilot/propose`,
     cfg,
     { method: "POST", body },
   );

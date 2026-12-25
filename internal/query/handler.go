@@ -27,6 +27,7 @@ type Handler struct {
 	AllowedOntologies map[string]bool // optional allowlist for multi-ontology hosting
 	AllowAnyOntology  bool            // when true, route any {ont} through omsclient.Registry
 	Auth              auth.Authenticator
+	ServiceToken      string // internal service-to-service token (ONTO_IAM_SERVICE_TOKEN) for scheduled dispatch
 }
 
 // Routes mounts the endpoints.
@@ -34,6 +35,7 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(consistencyMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Post("/internal/report-subscriptions/dispatch", h.dispatchInternalReportSubscriptions)
 	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
 		return h.withOntologyAndScenario(fn)
 	}
@@ -117,6 +119,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Route("/reports", func(r chi.Router) {
 			r.Get("/", wrap(h.listLiveReports))
 			r.Post("/", wrap(h.createLiveReport))
+			r.Get("/snapshots/{snapshotId}/download", wrap(h.downloadLiveReportSnapshot))
 			r.Get("/{reportId}", wrap(h.getLiveReport))
 			r.Put("/{reportId}", wrap(h.updateLiveReport))
 			r.Delete("/{reportId}", wrap(h.deleteLiveReport))
@@ -124,6 +127,12 @@ func (h *Handler) Routes() http.Handler {
 			r.Put("/{reportId}/shares", wrap(h.replaceLiveReportShares))
 			r.Post("/{reportId}/render", wrap(h.renderLiveReport))
 			r.Post("/{reportId}/export-pdf", wrap(h.exportLiveReportPDF))
+			r.Get("/{reportId}/subscriptions", wrap(h.listLiveReportSubscriptions))
+			r.Post("/{reportId}/subscriptions", wrap(h.createLiveReportSubscription))
+			r.Put("/{reportId}/subscriptions/{subscriptionId}", wrap(h.updateLiveReportSubscription))
+			r.Delete("/{reportId}/subscriptions/{subscriptionId}", wrap(h.deleteLiveReportSubscription))
+			r.Post("/{reportId}/subscriptions/{subscriptionId}/run", wrap(h.runLiveReportSubscription))
+			r.Get("/{reportId}/snapshots", wrap(h.listLiveReportSnapshots))
 		})
 		r.Route("/attachments", func(r chi.Router) {
 			r.Post("/upload", wrap(h.uploadAttachment))

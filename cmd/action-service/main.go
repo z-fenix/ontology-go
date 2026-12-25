@@ -207,6 +207,7 @@ func main() {
 				Attachments:     attMgr,
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				Approvals:       &action.PGApprovalStore{DB: pool},
+				Delegations:     &action.PGApprovalDelegationStore{DB: pool},
 				Notify:          notifySvc,
 				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
 					return requesterTokens.Header(ctx, auth.ApprovalOfAction, approvalID)

@@ -269,6 +269,16 @@ func run() error {
 	}
 	go notifyWorker.Run(ctx, activeOrgs)
 	slog.Info("notification delivery worker started", "interval", notifyWorker.Interval)
+	if queryURL := strings.TrimSpace(os.Getenv("ONTO_QUERY_URL")); queryURL != "" && strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")) != "" {
+		reportSubPoller := &automate.ReportSubscriptionPoller{
+			QueryBaseURL: queryURL,
+			ServiceToken: strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")),
+			Interval:     envDuration("ONTO_REPORT_SUBSCRIPTION_POLL_INTERVAL", 30*time.Second),
+			Orgs:         activeOrgs,
+		}
+		go reportSubPoller.Run(ctx)
+		slog.Info("live report subscription scheduler started", "interval", reportSubPoller.Interval)
+	}
 	siemWorker := &audit.SIEMWorker{
 		Manager: &audit.SIEMManager{
 			Pool:       pool,
@@ -282,6 +292,36 @@ func run() error {
 	}
 	go siemWorker.Run(ctx)
 	slog.Info("audit SIEM streaming worker started", "interval", siemWorker.Interval)
+	trashPurgeInterval := envDuration("ONTO_COMPASS_TRASH_PURGE_INTERVAL", 10*time.Minute)
+	go func() {
+		purgeOnce := func() {
+			orgs, err := activeOrgs(ctx)
+			if err != nil {
+				slog.Warn("compass trash purge: failed to list orgs", "err", err)
+				return
+			}
+			for _, orgID := range orgs {
+				orgCtx := tenant.WithOrg(ctx, orgID)
+				if n, err := oms.PurgeExpiredTrash(orgCtx, pool); err != nil {
+					slog.Warn("compass trash purge failed", "org", orgID, "err", err)
+				} else if n > 0 {
+					slog.Info("compass expired trash purged", "org", orgID, "deleted", n)
+				}
+			}
+		}
+		purgeOnce()
+		ticker := time.NewTicker(trashPurgeInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purgeOnce()
+			}
+		}
+	}()
+	slog.Info("compass trash retention sweeper started", "interval", trashPurgeInterval)
 	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
 		archiveSched := &audit.ArchiveScheduler{
 			Archiver: &audit.Archiver{

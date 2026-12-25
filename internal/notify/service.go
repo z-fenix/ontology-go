@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -255,6 +256,261 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 		}
 	}
 
+	return res, nil
+}
+
+// ReportSnapshotRecipientInput delivers one per-recipient security-trimmed report snapshot
+// notification to a single user's in-app inbox and optional 1-to-1 personal SMTP email.
+// Group webhook channels (Feishu / DingTalk) are NEVER dispatched from this method.
+type ReportSnapshotRecipientInput struct {
+	Ontology         string
+	ReportID         string
+	ReportTitle      string
+	SubscriptionID   string
+	SubscriptionName string
+	SnapshotID       string
+	RecipientID      string
+	RecipientEmail   string
+	DeepLink         string
+	ChannelIDs       []string
+	AttachPDF        bool
+	PDFFilename      string
+	PDFBytes         []byte
+	GeneratedAt      time.Time
+	DedupeKey        string
+}
+
+// ReportSubscriptionGroupInput sends a strictly redacted summary notification (title + timestamp +
+// authenticated Console link only — zero KPI numbers, zero rows, zero attachments) to Feishu / DingTalk
+// group bot webhooks.
+type ReportSubscriptionGroupInput struct {
+	Ontology         string
+	ReportID         string
+	ReportTitle      string
+	SubscriptionID   string
+	SubscriptionName string
+	DeepLink         string
+	ChannelIDs       []string
+	GeneratedAt      time.Time
+	DedupeKey        string
+}
+
+// EmitReportSnapshotRecipient creates an in-app inbox item and 1-to-1 personal SMTP email delivery
+// for a single recipient's security-trimmed watermarked snapshot.
+func (s *Service) EmitReportSnapshotRecipient(ctx context.Context, in ReportSnapshotRecipientInput) (EmitResult, error) {
+	var res EmitResult
+	if s == nil || s.Store == nil || strings.TrimSpace(in.RecipientID) == "" {
+		return res, nil
+	}
+	now := s.now()
+	if !in.GeneratedAt.IsZero() {
+		now = in.GeneratedAt.UTC()
+	}
+	orgID := tenant.OrgFrom(ctx)
+	title := strings.TrimSpace(in.ReportTitle)
+	if title == "" {
+		title = in.ReportID
+	}
+	subject := fmt.Sprintf("[Scheduled Report] %s", title)
+	body := fmt.Sprintf("Your personalized watermarked snapshot for %q (%s) is ready. Open the authenticated link to download.", title, in.SubscriptionName)
+	ev := Event{
+		Ontology:     in.Ontology,
+		Category:     CategoryReportSubscription,
+		Severity:     SeverityInfo,
+		Title:        subject,
+		Body:         body,
+		DeepLink:     in.DeepLink,
+		ResourceKind: "LIVE_REPORT_SNAPSHOT",
+		ResourceID:   in.SnapshotID,
+		SummaryFields: map[string]string{
+			"Report":      title,
+			"Schedule":    in.SubscriptionName,
+			"GeneratedAt": now.Format(time.RFC3339),
+			"Snapshot":    in.SnapshotID,
+		},
+		DedupeKey: in.DedupeKey,
+	}
+	basePayload := s.buildSanitizedPayload(ev)
+
+	pref := DefaultPreference(orgID, in.RecipientID, CategoryReportSubscription)
+	if prefs, err := s.Store.ListPreferences(ctx, in.RecipientID); err == nil {
+		for _, p := range prefs {
+			if p.Category == CategoryReportSubscription {
+				pref = p
+				break
+			}
+		}
+	}
+
+	var inboxID string
+	if pref.InAppEnabled {
+		item := InboxItem{
+			ID:           newID("ntf"),
+			OrgID:        orgID,
+			RecipientID:  in.RecipientID,
+			Ontology:     in.Ontology,
+			Category:     CategoryReportSubscription,
+			Severity:     SeverityInfo,
+			Title:        subject,
+			Body:         body,
+			DeepLink:     in.DeepLink,
+			ResourceKind: "LIVE_REPORT_SNAPSHOT",
+			ResourceID:   in.SnapshotID,
+			Metadata:     basePayload,
+			DedupeKey:    in.DedupeKey,
+			CreatedAt:    now,
+		}
+		created, err := s.Store.InsertInboxItem(ctx, item)
+		if err != nil {
+			return res, err
+		}
+		if created {
+			inboxID = item.ID
+			res.InboxCreated++
+		} else {
+			res.SkippedDuplicates++
+		}
+	}
+
+	email := strings.TrimSpace(in.RecipientEmail)
+	if email == "" || !pref.EmailEnabled {
+		return res, nil
+	}
+	channels, err := s.Store.ListChannels(ctx)
+	if err != nil {
+		return res, err
+	}
+	for _, ch := range channels {
+		if !ch.Enabled || ch.Kind != ChannelEmailSMTP {
+			continue
+		}
+		if len(in.ChannelIDs) > 0 && !slices.Contains(in.ChannelIDs, ch.ID) {
+			continue
+		}
+		if len(ch.EventTypes) > 0 && !slices.Contains(ch.EventTypes, CategoryReportSubscription) {
+			continue
+		}
+		if len(ch.OntologyScope) > 0 && in.Ontology != "" && !slices.Contains(ch.OntologyScope, in.Ontology) {
+			continue
+		}
+		smtpPayload := make(map[string]any, len(basePayload)+2)
+		for k, v := range basePayload {
+			smtpPayload[k] = v
+		}
+		// Attach personal watermarked PDF ONLY on 1-to-1 personal SMTP email when explicitly enabled.
+		if in.AttachPDF && len(in.PDFBytes) > 0 {
+			smtpPayload["pdfAttachmentBase64"] = base64.StdEncoding.EncodeToString(in.PDFBytes)
+			smtpPayload["pdfAttachmentFilename"] = in.PDFFilename
+		}
+		d := Delivery{
+			ID:              newID("ndl"),
+			OrgID:           orgID,
+			InboxItemID:     inboxID,
+			ChannelID:       ch.ID,
+			ChannelKind:     ch.Kind,
+			RecipientID:     in.RecipientID,
+			RecipientTarget: email,
+			Subject:         subject,
+			Payload:         smtpPayload,
+			Status:          DeliveryPending,
+			MaxAttempts:     5,
+			NextAttemptAt:   now,
+			DedupeKey:       in.DedupeKey,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		created, derr := s.Store.EnqueueDelivery(ctx, d)
+		if derr != nil {
+			return res, derr
+		}
+		if created {
+			res.DeliveriesQueued++
+		} else {
+			res.SkippedDuplicates++
+		}
+	}
+	return res, nil
+}
+
+// EmitReportSubscriptionGroupNotice enqueues a strictly redacted summary card (report title,
+// generation timestamp, and authenticated Console URL only) to Feishu and DingTalk group webhooks.
+func (s *Service) EmitReportSubscriptionGroupNotice(ctx context.Context, in ReportSubscriptionGroupInput) (EmitResult, error) {
+	var res EmitResult
+	if s == nil || s.Store == nil {
+		return res, nil
+	}
+	now := s.now()
+	if !in.GeneratedAt.IsZero() {
+		now = in.GeneratedAt.UTC()
+	}
+	orgID := tenant.OrgFrom(ctx)
+	title := strings.TrimSpace(in.ReportTitle)
+	if title == "" {
+		title = in.ReportID
+	}
+	subject := fmt.Sprintf("[Scheduled Report] %s", title)
+	body := "A scheduled Live Report update has been generated. Sign in to the Ontology Console to open your permission-trimmed copy."
+	ev := Event{
+		Ontology:     in.Ontology,
+		Category:     CategoryReportSubscription,
+		Severity:     SeverityInfo,
+		Title:        subject,
+		Body:         body,
+		DeepLink:     in.DeepLink,
+		ResourceKind: "LIVE_REPORT",
+		ResourceID:   in.ReportID,
+		SummaryFields: map[string]string{
+			"Report":      title,
+			"Schedule":    in.SubscriptionName,
+			"GeneratedAt": now.Format(time.RFC3339),
+		},
+		DedupeKey: in.DedupeKey,
+	}
+	// Strictly redacted payload — zero KPI numbers, zero rows, zero binary attachments.
+	redactedPayload := s.buildSanitizedPayload(ev)
+
+	channels, err := s.Store.ListChannels(ctx)
+	if err != nil {
+		return res, err
+	}
+	for _, ch := range channels {
+		if !ch.Enabled || (ch.Kind != ChannelFeishu && ch.Kind != ChannelDingTalk) {
+			continue
+		}
+		if len(in.ChannelIDs) > 0 && !slices.Contains(in.ChannelIDs, ch.ID) {
+			continue
+		}
+		if len(ch.EventTypes) > 0 && !slices.Contains(ch.EventTypes, CategoryReportSubscription) {
+			continue
+		}
+		if len(ch.OntologyScope) > 0 && in.Ontology != "" && !slices.Contains(ch.OntologyScope, in.Ontology) {
+			continue
+		}
+		d := Delivery{
+			ID:              newID("ndl"),
+			OrgID:           orgID,
+			ChannelID:       ch.ID,
+			ChannelKind:     ch.Kind,
+			RecipientTarget: ch.Name,
+			Subject:         subject,
+			Payload:         redactedPayload,
+			Status:          DeliveryPending,
+			MaxAttempts:     5,
+			NextAttemptAt:   now,
+			DedupeKey:       in.DedupeKey,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		created, derr := s.Store.EnqueueDelivery(ctx, d)
+		if derr != nil {
+			return res, derr
+		}
+		if created {
+			res.DeliveriesQueued++
+		} else {
+			res.SkippedDuplicates++
+		}
+	}
 	return res, nil
 }
 

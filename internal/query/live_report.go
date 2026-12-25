@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
@@ -572,6 +573,13 @@ func (s *Service) CreateLiveReport(ctx context.Context, c Caller, req CreateLive
 	return &rec, nil
 }
 
+func (s *Service) evalReportCompass(ctx context.Context, c Caller, ont string, rec *LiveReport) (compassguard.Decision, error) {
+	if s.Compass == nil || rec == nil || strings.EqualFold(c.Kind, "SERVICE") {
+		return compassguard.Decision{Allowed: true}, nil
+	}
+	return s.Compass.Evaluate(ctx, s.compassSubject(c), compassguard.KindLiveReport, ont, rec.ID, rec.Title)
+}
+
 func (s *Service) ListLiveReports(ctx context.Context, c Caller, f LiveReportFilter) ([]LiveReport, error) {
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, nil)
@@ -582,12 +590,24 @@ func (s *Service) ListLiveReports(ctx context.Context, c Caller, f LiveReportFil
 	if err != nil {
 		return nil, err
 	}
+	var snap *compassguard.Snapshot
+	if s.Compass != nil && !strings.EqualFold(c.Kind, "SERVICE") {
+		snap, _ = s.Compass.LoadSnapshot(ctx, compassguard.KindLiveReport)
+	}
+	subj := s.compassSubject(c)
 	q := strings.ToLower(strings.TrimSpace(f.Search))
 	visFilter := strings.ToUpper(strings.TrimSpace(f.Visibility))
 	out := make([]LiveReport, 0, len(all))
 	for _, rec := range all {
 		shares := sharesByID[rec.ID]
 		role := s.effectiveReportRole(&rec, shares, c)
+		if snap != nil {
+			dec := snap.Evaluate(subj, compassguard.KindLiveReport, ont.APIName, rec.ID, rec.Title)
+			if !dec.Allowed {
+				continue
+			}
+			role = compassguard.MaxRole(role, dec.GrantedRole)
+		}
 		if role == "" {
 			continue
 		}
@@ -616,7 +636,14 @@ func (s *Service) GetLiveReport(ctx context.Context, c Caller, id string) (*Live
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveReportRole(rec, shares, c)
+	dec, err := s.evalReportCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveReportRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
@@ -637,7 +664,14 @@ func (s *Service) UpdateLiveReport(ctx context.Context, c Caller, id string, req
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveReportRole(rec, shares, c)
+	dec, err := s.evalReportCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveReportRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
@@ -696,7 +730,14 @@ func (s *Service) DeleteLiveReport(ctx context.Context, c Caller, id string) err
 	if err != nil {
 		return err
 	}
-	role := s.effectiveReportRole(rec, shares, c)
+	dec, err := s.evalReportCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		return dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveReportRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
@@ -716,7 +757,14 @@ func (s *Service) ListLiveReportShares(ctx context.Context, c Caller, id string)
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveReportRole(rec, shares, c)
+	dec, err := s.evalReportCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveReportRole(rec, shares, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
@@ -739,7 +787,14 @@ func (s *Service) ReplaceLiveReportShares(ctx context.Context, c Caller, id stri
 	if err != nil {
 		return nil, err
 	}
-	role := s.effectiveReportRole(rec, existing, c)
+	dec, err := s.evalReportCompass(ctx, c, ont.APIName, rec)
+	if err != nil {
+		return nil, err
+	}
+	if !dec.Allowed {
+		return nil, dec.Err()
+	}
+	role := compassguard.MaxRole(s.effectiveReportRole(rec, existing, c), dec.GrantedRole)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}

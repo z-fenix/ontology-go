@@ -23,18 +23,19 @@ type ErasureOptions struct {
 
 // ErasureResult reports physical rows deleted/scrubbed and S3 object keys to purge.
 type ErasureResult struct {
-	ObjectsDeleted       int64    `json:"objectsDeleted"`
-	LinksDeleted         int64    `json:"linksDeleted"`
-	SnapshotsDeleted     int64    `json:"snapshotsDeleted"`
-	OverlaysDeleted      int64    `json:"overlaysDeleted"`
-	EditsScrubbed        int64    `json:"editsScrubbed"`
-	OutboxScrubbed       int64    `json:"outboxScrubbed"`
-	AttachmentsDeleted   int64    `json:"attachmentsDeleted"`
-	MediaDocsDeleted     int64    `json:"mediaDocsDeleted"`
-	EmbeddingsDeleted    int64    `json:"embeddingsDeleted"`
-	MergeRecordsScrubbed int64    `json:"mergeRecordsScrubbed"`
-	AttachmentS3Keys     []string `json:"-"`
-	TombstoneWritten     bool     `json:"tombstoneWritten"`
+	ObjectsDeleted        int64    `json:"objectsDeleted"`
+	LinksDeleted          int64    `json:"linksDeleted"`
+	SnapshotsDeleted      int64    `json:"snapshotsDeleted"`
+	OverlaysDeleted       int64    `json:"overlaysDeleted"`
+	EditsScrubbed         int64    `json:"editsScrubbed"`
+	OutboxScrubbed        int64    `json:"outboxScrubbed"`
+	AttachmentsDeleted    int64    `json:"attachmentsDeleted"`
+	MediaDocsDeleted      int64    `json:"mediaDocsDeleted"`
+	EmbeddingsDeleted     int64    `json:"embeddingsDeleted"`
+	DomainMemoriesDeleted int64    `json:"domainMemoriesDeleted"`
+	MergeRecordsScrubbed  int64    `json:"mergeRecordsScrubbed"`
+	AttachmentS3Keys      []string `json:"-"`
+	TombstoneWritten      bool     `json:"tombstoneWritten"`
 }
 
 // ErasedTombstone is one row in edits.erased_object blocking Indexer re-import of an erased PK.
@@ -228,6 +229,16 @@ WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
 			return fmt.Errorf("delete object embeddings: %w", err)
 		}
 		res.EmbeddingsDeleted = tag.RowsAffected()
+
+		// 9b. Physically erase linked agent.domain_memory rows in the SAME transaction
+		tag, err = tx.Exec(ctx, `
+DELETE FROM agent.domain_memory
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete linked domain memories: %w", err)
+		}
+		res.DomainMemoriesDeleted = tag.RowsAffected()
 
 		// 10. Write anti-resync tombstone so Indexer/CDC/Pipelines do not re-import this PK
 		if opts.SuppressResync {

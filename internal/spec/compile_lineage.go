@@ -14,50 +14,90 @@ const (
 	LineageNodeConnector        LineageNodeKind = "CONNECTOR"
 	LineageNodeDatasourceColumn LineageNodeKind = "DATASOURCE_COLUMN"
 	LineageNodePipeline         LineageNodeKind = "PIPELINE"
+	LineageNodePipelineColumn   LineageNodeKind = "PIPELINE_COLUMN"
 	LineageNodeMaterialization  LineageNodeKind = "MATERIALIZATION"
 	LineageNodeIcebergDataset   LineageNodeKind = "ICEBERG_DATASET"
+	LineageNodeDatasetColumn    LineageNodeKind = "DATASET_COLUMN"
 	LineageNodeObjectType       LineageNodeKind = "OBJECT_TYPE"
+	LineageNodeSharedProperty   LineageNodeKind = "SHARED_PROPERTY"
 	LineageNodeProperty         LineageNodeKind = "PROPERTY"
 	LineageNodeCodeRule         LineageNodeKind = "CODE_RULE"
 	LineageNodeLinkType         LineageNodeKind = "LINK_TYPE"
 	LineageNodeLinkProperty     LineageNodeKind = "LINK_PROPERTY"
 	LineageNodeInterfaceType    LineageNodeKind = "INTERFACE_TYPE"
 	LineageNodeActionType       LineageNodeKind = "ACTION_TYPE"
+	LineageNodeActionParam      LineageNodeKind = "ACTION_PARAMETER"
+	LineageNodeActionWrite      LineageNodeKind = "ACTION_WRITE"
 	LineageNodeFunctionType     LineageNodeKind = "FUNCTION_TYPE"
 	LineageNodeAutomationType   LineageNodeKind = "AUTOMATION_TYPE"
 	LineageNodeWebhook          LineageNodeKind = "WEBHOOK"
 	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
 	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
+	LineageNodeWorkshopWidget   LineageNodeKind = "WORKSHOP_WIDGET"
 	LineageNodeQuiverBoard      LineageNodeKind = "QUIVER_BOARD"
+	LineageNodeLiveReport       LineageNodeKind = "LIVE_REPORT"
 	LineageNodeWritebackSink    LineageNodeKind = "WRITEBACK_SINK"
 	LineageNodeAgentType        LineageNodeKind = "AGENT_TYPE"
 	LineageNodeSDKApplication   LineageNodeKind = "SDK_APPLICATION"
 )
 
 // LineageLayerForKind maps every LineageNodeKind to its architectural tier (Layers 1..7):
-// 1: Connectors & Datasource Columns, 2: Data Pipelines, 3: Iceberg Datasets,
-// 4: Semantic Core (Object/Interface/Link/Property/CodeRule), 5: Logic & Automation,
-// 6: Applications & Analytics (ObjectView/Workshop/Quiver), 7: AI & Developer Ecosystem (AgentType/SDK Apps).
+// 1: Connectors & Datasource Columns, 2: Data Pipelines & Pipeline Columns,
+// 3: Iceberg Datasets & Dataset Columns, 4: Semantic Core (Object/Interface/Link/SharedProperty/Property/CodeRule),
+// 5: Logic, Action Params/Writes & Automation, 6: Applications & Analytics (ObjectView/Workshop/Widget/Quiver/LiveReport),
+// 7: AI & Developer Ecosystem (AgentType/SDK Apps).
 func LineageLayerForKind(kind LineageNodeKind) int {
 	switch kind {
 	case LineageNodeConnector, LineageNodeDatasourceColumn:
 		return 1
-	case LineageNodePipeline, LineageNodeMaterialization:
+	case LineageNodePipeline, LineageNodePipelineColumn, LineageNodeMaterialization:
 		return 2
-	case LineageNodeIcebergDataset:
+	case LineageNodeIcebergDataset, LineageNodeDatasetColumn:
 		return 3
 	case LineageNodeObjectType, LineageNodeInterfaceType, LineageNodeLinkType,
-		LineageNodeProperty, LineageNodeLinkProperty, LineageNodeCodeRule:
+		LineageNodeSharedProperty, LineageNodeProperty, LineageNodeLinkProperty, LineageNodeCodeRule:
 		return 4
-	case LineageNodeActionType, LineageNodeFunctionType, LineageNodeAutomationType,
+	case LineageNodeActionType, LineageNodeActionParam, LineageNodeActionWrite,
+		LineageNodeFunctionType, LineageNodeAutomationType,
 		LineageNodeWritebackSink, LineageNodeWebhook:
 		return 5
-	case LineageNodeObjectView, LineageNodeWorkshopApp, LineageNodeQuiverBoard:
+	case LineageNodeObjectView, LineageNodeWorkshopApp, LineageNodeWorkshopWidget,
+		LineageNodeQuiverBoard, LineageNodeLiveReport:
 		return 6
 	case LineageNodeAgentType, LineageNodeSDKApplication:
 		return 7
 	default:
 		return 4
+	}
+}
+
+// IsPropertyLevelKind reports whether kind represents a fine-grained field, column, parameter, or widget node.
+func IsPropertyLevelKind(kind LineageNodeKind) bool {
+	switch kind {
+	case LineageNodeDatasourceColumn,
+		LineageNodePipelineColumn,
+		LineageNodeDatasetColumn,
+		LineageNodeSharedProperty,
+		LineageNodeProperty,
+		LineageNodeLinkProperty,
+		LineageNodeActionParam,
+		LineageNodeActionWrite,
+		LineageNodeWorkshopWidget:
+		return true
+	}
+	return false
+}
+
+// NormalizeLineageNodeID resolves legacy or short lineage node ID aliases (ds: -> column:, sdk: -> sdk_app:).
+func NormalizeLineageNodeID(id string) string {
+	id = strings.TrimSpace(id)
+	switch {
+	case strings.HasPrefix(id, "ds:"):
+		return "column:" + strings.TrimPrefix(id, "ds:")
+	case strings.HasPrefix(id, "sdk:"):
+		return "sdk_app:" + strings.TrimPrefix(id, "sdk:")
+	default:
+		return id
 	}
 }
 
@@ -148,6 +188,21 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		})
 	}
 
+	// 1b. SharedProperties
+	for _, spName := range sortedMapKeys(ont.SharedProperties) {
+		sp := ont.SharedProperties[spName]
+		addNode(LineageNode{
+			ID:       "shared_prop:" + spName,
+			Kind:     LineageNodeSharedProperty,
+			Label:    firstNonEmpty(sp.DisplayName, spName),
+			Property: spName,
+			Metadata: map[string]string{
+				"type":        sp.Type.String(),
+				"sensitivity": string(sp.Sensitivity),
+			},
+		})
+	}
+
 	// 2. Interfaces (including EXTENDS inheritance edges)
 	for _, name := range sortedMapKeys(ont.InterfaceTypes) {
 		it := ont.InterfaceTypes[name]
@@ -224,6 +279,12 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if len(prop.Markings) > 0 {
 				pMeta["markings"] = strings.Join(prop.Markings, ",")
 			}
+			if prop.SharedProperty != "" {
+				pMeta["sharedProperty"] = prop.SharedProperty
+			}
+			if ot.StateMachine != nil && ot.StateMachine.Property == propName {
+				pMeta["stateMachine"] = "true"
+			}
 			addNode(LineageNode{
 				ID:         propID,
 				Kind:       LineageNodeProperty,
@@ -233,41 +294,58 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				Metadata:   pMeta,
 			})
 			addEdge(otID, propID, "OWNS_PROPERTY")
+			if prop.SharedProperty != "" && ont.SharedProperties[prop.SharedProperty] != nil {
+				addEdge("shared_prop:"+prop.SharedProperty, propID, "BINDS_SHARED_PROPERTY")
+			}
 
-			// Datasource column -> Property (supports single and multi-datasource bindings)
+			// Datasource column -> Property (supports single, multi-datasource, and transformSql projection bindings)
 			if !prop.IsDerived() && prop.Type.Base != TVector {
 				for idx, ds := range ot.EffectiveDatasources() {
 					col, ok := ds.ContributesProperty(ot, propName)
 					if !ok {
 						continue
 					}
-					dsID := fmt.Sprintf("ds:%s.%s.%s", ds.Connector, ds.Table, col)
-					if ds.Connector != "" {
-						connID := "conn:" + ds.Connector
+					addColNode := func(srcCol, rel string) {
+						dsID := fmt.Sprintf("column:%s.%s.%s", ds.Connector, ds.Table, srcCol)
+						if ds.Connector != "" {
+							connID := "conn:" + ds.Connector
+							addNode(LineageNode{
+								ID:    connID,
+								Kind:  LineageNodeConnector,
+								Label: ds.Connector,
+								Metadata: map[string]string{
+									"connector": ds.Connector,
+								},
+							})
+							addEdge(connID, dsID, "PROVIDES_SOURCE")
+						}
 						addNode(LineageNode{
-							ID:    connID,
-							Kind:  LineageNodeConnector,
-							Label: ds.Connector,
+							ID:    dsID,
+							Kind:  LineageNodeDatasourceColumn,
+							Label: fmt.Sprintf("%s.%s.%s", ds.Connector, ds.Table, srcCol),
 							Metadata: map[string]string{
+								"sourceId":  ds.EffectiveID(idx),
+								"lifecycle": string(ds.Lifecycle.Effective()),
+								"priority":  fmt.Sprintf("%d", ds.Priority),
 								"connector": ds.Connector,
+								"table":     ds.Table,
+								"column":    srcCol,
 							},
 						})
-						addEdge(connID, dsID, "PROVIDES_SOURCE")
+						addEdge(dsID, propID, rel)
 					}
-					addNode(LineageNode{
-						ID:    dsID,
-						Kind:  LineageNodeDatasourceColumn,
-						Label: fmt.Sprintf("%s.%s.%s", ds.Connector, ds.Table, col),
-						Metadata: map[string]string{
-							"sourceId":  ds.EffectiveID(idx),
-							"lifecycle": string(ds.Lifecycle.Effective()),
-							"priority":  fmt.Sprintf("%d", ds.Priority),
-							"connector": ds.Connector,
-							"table":     ds.Table,
-							"column":    col,
-						},
-					})
-					addEdge(dsID, propID, "INGESTS_TO")
+					if strings.TrimSpace(ds.TransformSQL) != "" {
+						projs := ParseSQLSelectProjections(ds.TransformSQL)
+						if srcCols := projs[strings.ToLower(col)]; len(srcCols) > 0 {
+							for _, sc := range srcCols {
+								addColNode(sc, "TRANSFORM_PROJECTS_TO")
+							}
+						} else {
+							addColNode(col, "INGESTS_TO")
+						}
+					} else {
+						addColNode(col, "INGESTS_TO")
+					}
 				}
 			}
 
@@ -347,7 +425,7 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				if col == "" {
 					col = ToSnake(epName)
 				}
-				dsID := fmt.Sprintf("ds:%s.%s.%s", lt.JoinTable.Connector, lt.JoinTable.Table, col)
+				dsID := fmt.Sprintf("column:%s.%s.%s", lt.JoinTable.Connector, lt.JoinTable.Table, col)
 				if lt.JoinTable.Connector != "" {
 					connID := "conn:" + lt.JoinTable.Connector
 					addNode(LineageNode{
@@ -507,18 +585,71 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if ap == nil {
 				continue
 			}
+			apID := "actionParam:" + actName + "." + pn
+			addNode(LineageNode{
+				ID:       apID,
+				Kind:     LineageNodeActionParam,
+				Label:    actName + "." + pn,
+				Property: pn,
+				Metadata: map[string]string{
+					"actionType": actName,
+					"type":       ap.Type.String(),
+				},
+			})
+			addEdge(actID, apID, "HAS_PARAMETER")
 			if ap.Type.ObjectType != "" {
 				paramOT[pn] = ap.Type.ObjectType
 				addEdge("ot:"+ap.Type.ObjectType, actID, "ACTION_PARAM")
+				addEdge("ot:"+ap.Type.ObjectType, apID, "BINDS_OBJECT_REF")
 			}
 			if ap.Type.Interface != "" {
 				addEdge("iface:"+ap.Type.Interface, actID, "ACTION_PARAM")
+				addEdge("iface:"+ap.Type.Interface, apID, "BINDS_INTERFACE_REF")
 			}
 			if ap.OptionsFrom != nil && ap.OptionsFrom.ObjectType != "" {
 				addEdge("ot:"+ap.OptionsFrom.ObjectType, actID, "PARAM_OPTIONS")
+				if optOT := ont.ObjectTypes[ap.OptionsFrom.ObjectType]; optOT != nil {
+					if ap.OptionsFrom.ValueField != "" && optOT.Properties[ap.OptionsFrom.ValueField] != nil {
+						addEdge("prop:"+optOT.APIName+"."+ap.OptionsFrom.ValueField, apID, "POPULATES_PARAM_OPTIONS")
+					}
+					if ap.OptionsFrom.LabelField != "" && optOT.Properties[ap.OptionsFrom.LabelField] != nil {
+						addEdge("prop:"+optOT.APIName+"."+ap.OptionsFrom.LabelField, apID, "POPULATES_PARAM_OPTIONS")
+					}
+				}
 			}
 			if ap.DefaultFromFunction != nil && ap.DefaultFromFunction.Function != "" {
 				addEdge("fn:"+ap.DefaultFromFunction.Function, actID, "PARAM_DEFAULT_FN")
+				addEdge("fn:"+ap.DefaultFromFunction.Function, apID, "PARAM_DEFAULT_FN")
+			}
+		}
+
+		// Dynamic approverFromProperty dependencies
+		if at.Approval != nil {
+			for _, st := range at.Approval.Stages {
+				path := strings.TrimSpace(st.ApproverFromProperty)
+				if path == "" {
+					continue
+				}
+				parts := strings.Split(path, ".")
+				if len(parts) == 2 {
+					if otName := paramOT[parts[0]]; otName != "" {
+						if ot := ont.ObjectTypes[otName]; ot != nil && ot.Properties[parts[1]] != nil {
+							addEdge("prop:"+otName+"."+parts[1], actID, "APPROVER_FROM_PROP")
+						}
+					}
+				} else if len(parts) == 3 {
+					if otName := paramOT[parts[0]]; otName != "" {
+						targetOT, links := resolveLinkPathLineage(ont, otName, parts[1])
+						for _, ln := range links {
+							addEdge("link:"+ln, actID, "APPROVER_VIA_LINK")
+						}
+						if targetOT != "" {
+							if tOT := ont.ObjectTypes[targetOT]; tOT != nil && tOT.Properties[parts[2]] != nil {
+								addEdge("prop:"+targetOT+"."+parts[2], actID, "APPROVER_FROM_PROP")
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -545,20 +676,47 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			}
 		}
 
+		addActionWrite := func(targetOT, propName string, rawVal any) {
+			if targetOT == "" || propName == "" {
+				return
+			}
+			awID := "actionWrite:" + actName + "." + targetOT + "." + propName
+			addNode(LineageNode{
+				ID:         awID,
+				Kind:       LineageNodeActionWrite,
+				Label:      actName + " -> " + targetOT + "." + propName,
+				ObjectType: targetOT,
+				Property:   propName,
+				Metadata: map[string]string{
+					"actionType": actName,
+				},
+			})
+			addEdge(actID, awID, "PERFORMS_WRITE")
+			addEdge(awID, "prop:"+targetOT+"."+propName, "ACTION_WRITES_PROP")
+			addEdge("prop:"+targetOT+"."+propName, actID, "ACTION_WRITES")
+			if s, ok := rawVal.(string); ok {
+				for _, pn := range extractTemplateParamRefs(s) {
+					if at.Parameters[pn] != nil {
+						addEdge("actionParam:"+actName+"."+pn, awID, "PARAM_FEEDS_WRITE")
+					}
+				}
+			}
+		}
+
 		// Built-in rules
 		for _, rule := range at.Rules {
 			switch rule.Kind {
 			case RuleCreate:
 				addEdge("ot:"+rule.ObjectType, actID, "ACTION_CREATES")
-				for prop := range rule.Set {
-					addEdge("prop:"+rule.ObjectType+"."+prop, actID, "ACTION_WRITES")
+				for _, prop := range sortedMapKeys(rule.Set) {
+					addActionWrite(rule.ObjectType, prop, rule.Set[prop])
 				}
 			case RuleModify:
 				if ref := ParamRef(rule.Object); ref != "" {
 					if otName := paramOT[ref]; otName != "" {
 						addEdge("ot:"+otName, actID, "ACTION_MODIFIES")
-						for prop := range rule.Set {
-							addEdge("prop:"+otName+"."+prop, actID, "ACTION_WRITES")
+						for _, prop := range sortedMapKeys(rule.Set) {
+							addActionWrite(otName, prop, rule.Set[prop])
 						}
 					}
 				}
@@ -586,6 +744,38 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		if at.Function != nil {
 			for _, wh := range at.Function.Webhooks {
 				addEdge(actID, "webhook:"+wh, "SIDE_EFFECT")
+			}
+		}
+	}
+
+	// 8b. StateMachine allowedActions -> property transitions (captures function-backed action state writes too)
+	for _, otName := range sortedMapKeys(ont.ObjectTypes) {
+		ot := ont.ObjectTypes[otName]
+		if ot == nil || ot.IsVirtual() || ot.StateMachine == nil || ot.StateMachine.Property == "" {
+			continue
+		}
+		smProp := ot.StateMachine.Property
+		propID := "prop:" + otName + "." + smProp
+		for _, tr := range ot.StateMachine.Transitions {
+			for _, actName := range tr.AllowedActions {
+				if ont.ActionTypes[actName] == nil {
+					continue
+				}
+				awID := "actionWrite:" + actName + "." + otName + "." + smProp
+				addNode(LineageNode{
+					ID:         awID,
+					Kind:       LineageNodeActionWrite,
+					Label:      actName + " -> " + otName + "." + smProp,
+					ObjectType: otName,
+					Property:   smProp,
+					Metadata: map[string]string{
+						"actionType":   actName,
+						"stateMachine": "true",
+					},
+				})
+				addEdge("action:"+actName, awID, "PERFORMS_WRITE")
+				addEdge(awID, propID, "TRANSITIONS_STATE_PROP")
+				addEdge(propID, "action:"+actName, "STATE_MACHINE_GOVERNS_TRANSITION")
 			}
 		}
 	}
@@ -650,9 +840,28 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		})
 		for _, otName := range ag.Capabilities.ObjectTypes {
 			if strings.HasPrefix(otName, "@") {
-				addEdge("iface:"+strings.TrimPrefix(otName, "@"), agID, "AGENT_USES_INTERFACE")
+				ifaceName := strings.TrimPrefix(otName, "@")
+				addEdge("iface:"+ifaceName, agID, "AGENT_USES_INTERFACE")
+				for _, candidateName := range sortedMapKeys(ont.ObjectTypes) {
+					cot := ont.ObjectTypes[candidateName]
+					if cot == nil || cot.IsVirtual() {
+						continue
+					}
+					for _, impl := range cot.Implements {
+						if impl == ifaceName {
+							for _, pn := range cot.PropertyOrder {
+								addEdge("prop:"+candidateName+"."+pn, agID, "AGENT_READS_PROP")
+							}
+						}
+					}
+				}
 			} else {
 				addEdge("ot:"+otName, agID, "AGENT_USES_OBJECT_TYPE")
+				if ot := ont.ObjectTypes[otName]; ot != nil {
+					for _, pn := range ot.PropertyOrder {
+						addEdge("prop:"+otName+"."+pn, agID, "AGENT_READS_PROP")
+					}
+				}
 			}
 		}
 		for _, ltName := range ag.Capabilities.LinkTypes {
@@ -660,6 +869,11 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		for _, actName := range ag.Capabilities.ActionTypes {
 			addEdge("action:"+actName, agID, "AGENT_USES_ACTION")
+			if at := ont.ActionTypes[actName]; at != nil {
+				for _, pn := range at.ParamOrder {
+					addEdge("actionParam:"+actName+"."+pn, agID, "AGENT_SUPPLIES_ACTION_PARAM")
+				}
+			}
 		}
 		for _, fnName := range ag.Capabilities.FunctionTypes {
 			addEdge("fn:"+fnName, agID, "AGENT_USES_FUNCTION")
@@ -800,17 +1014,36 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				addEdge("ot:"+v.ObjectType, appID, "WORKSHOP_USES_OBJECT_TYPE")
 			}
 		}
-		for _, w := range allWidgets {
+		for idx, w := range allWidgets {
+			widgetKey := strings.TrimSpace(w.ID)
+			if widgetKey == "" {
+				widgetKey = fmt.Sprintf("w%d", idx+1)
+			}
+			widgetID := "widget:" + appName + "." + widgetKey
 			widgetOT := w.ObjectType
 			if widgetOT == "" && w.InputVariable != "" {
 				widgetOT = varOT[w.InputVariable]
 			}
+			addNode(LineageNode{
+				ID:         widgetID,
+				Kind:       LineageNodeWorkshopWidget,
+				Label:      firstNonEmpty(w.Title, appName+"."+widgetKey),
+				ObjectType: widgetOT,
+				Metadata: map[string]string{
+					"workshopApp": appName,
+					"widgetId":    widgetKey,
+					"widgetKind":  w.Kind,
+				},
+			})
+			addEdge(appID, widgetID, "CONTAINS_WIDGET")
 			if widgetOT != "" {
 				addEdge("ot:"+widgetOT, appID, "WORKSHOP_USES_OBJECT_TYPE")
+				addEdge("ot:"+widgetOT, widgetID, "WIDGET_BINDS_OBJECT_TYPE")
 				if ot := ont.ObjectTypes[widgetOT]; ot != nil {
 					addWProp := func(propName string) {
 						if propName != "" && ot.Properties[propName] != nil {
 							addEdge("prop:"+widgetOT+"."+propName, appID, "WORKSHOP_USES_PROP")
+							addEdge("prop:"+widgetOT+"."+propName, widgetID, "WIDGET_BINDS_PROP")
 						}
 					}
 					for _, col := range w.Columns {
@@ -835,6 +1068,12 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					if w.TimeSeriesProperty != "" {
 						addWProp(w.TimeSeriesProperty)
 					}
+					if w.Queue != nil {
+						addWProp(w.Queue.SLADueProperty)
+						addWProp(w.Queue.PriorityProperty)
+						addWProp(w.Queue.AssigneeProperty)
+						addWProp(w.Queue.StatusProperty)
+					}
 				}
 				if w.Kind == "object_view" {
 					viewName := w.ObjectView
@@ -848,19 +1087,49 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					}
 					if viewName != "" && ont.ObjectViews[viewName] != nil {
 						addEdge("view:"+viewName, appID, "WORKSHOP_EMBEDS_VIEW")
+						addEdge("view:"+viewName, widgetID, "WIDGET_EMBEDS_VIEW")
 					}
 				}
 			}
 			if w.ActionType != "" && ont.ActionTypes[w.ActionType] != nil {
 				addEdge("action:"+w.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+				addEdge("action:"+w.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
+			}
+			for _, layer := range w.Layers {
+				layerOT := varOT[layer.InputVariable]
+				if layerOT == "" {
+					continue
+				}
+				addEdge("ot:"+layerOT, appID, "WORKSHOP_USES_OBJECT_TYPE")
+				addEdge("ot:"+layerOT, widgetID, "WIDGET_BINDS_OBJECT_TYPE")
+				if lot := ont.ObjectTypes[layerOT]; lot != nil {
+					if layer.GeoProperty != "" && lot.Properties[layer.GeoProperty] != nil {
+						addEdge("prop:"+layerOT+"."+layer.GeoProperty, appID, "WORKSHOP_USES_PROP")
+						addEdge("prop:"+layerOT+"."+layer.GeoProperty, widgetID, "WIDGET_BINDS_PROP")
+					}
+					if layer.ColorProperty != "" && lot.Properties[layer.ColorProperty] != nil {
+						addEdge("prop:"+layerOT+"."+layer.ColorProperty, appID, "WORKSHOP_USES_PROP")
+						addEdge("prop:"+layerOT+"."+layer.ColorProperty, widgetID, "WIDGET_BINDS_PROP")
+					}
+				}
+			}
+			if w.Queue != nil {
+				for _, qAct := range []*WorkshopQueueAction{w.Queue.ClaimAction, w.Queue.ReassignAction, w.Queue.ResolveAction} {
+					if qAct != nil && qAct.ActionType != "" && ont.ActionTypes[qAct.ActionType] != nil {
+						addEdge("action:"+qAct.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+						addEdge("action:"+qAct.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
+					}
+				}
 			}
 			addEventEdges := func(evs []WorkshopEventAction) {
 				for _, ev := range evs {
 					if ev.ActionType != "" && ont.ActionTypes[ev.ActionType] != nil {
 						addEdge("action:"+ev.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+						addEdge("action:"+ev.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
 					}
 					if ev.ObjectView != "" && ont.ObjectViews[ev.ObjectView] != nil {
 						addEdge("view:"+ev.ObjectView, appID, "WORKSHOP_EMBEDS_VIEW")
+						addEdge("view:"+ev.ObjectView, widgetID, "WIDGET_EMBEDS_VIEW")
 					}
 				}
 			}
@@ -911,7 +1180,12 @@ func (g *LineageGraph) Subgraph(nodeID, direction string, maxDepth int) LineageG
 		nodeMap[n.ID] = n
 	}
 	if _, ok := nodeMap[nodeID]; !ok {
-		return LineageGraph{}
+		alt := NormalizeLineageNodeID(nodeID)
+		if _, okAlt := nodeMap[alt]; okAlt {
+			nodeID = alt
+		} else {
+			return LineageGraph{}
+		}
 	}
 
 	outAdj := map[string][]LineageEdge{}
@@ -976,8 +1250,100 @@ func (g *LineageGraph) Subgraph(nodeID, direction string, maxDepth int) LineageG
 	return res
 }
 
+// ProjectGranularity returns either the full property/column-level graph (granularity == "" or "property")
+// or an asset-only projection (granularity == "asset") where fine-grained property/column/parameter/widget
+// nodes are collapsed while preserving cross-asset reachability.
+func (g *LineageGraph) ProjectGranularity(granularity string) *LineageGraph {
+	if g == nil {
+		return &LineageGraph{}
+	}
+	gran := strings.ToLower(strings.TrimSpace(granularity))
+	if gran == "" || gran == "property" {
+		return g
+	}
+	if gran != "asset" {
+		return g
+	}
+	isAsset := make(map[string]bool, len(g.Nodes))
+	outAdj := make(map[string][]LineageEdge, len(g.Nodes))
+	keptNodes := make([]LineageNode, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if !IsPropertyLevelKind(n.Kind) {
+			isAsset[n.ID] = true
+			keptNodes = append(keptNodes, n)
+		}
+	}
+	for _, e := range g.Edges {
+		outAdj[e.From] = append(outAdj[e.From], e)
+	}
+
+	edgeSet := map[string]LineageEdge{}
+	addEdge := func(from, to, rel string) {
+		if from == "" || to == "" || from == to {
+			return
+		}
+		k := from + "->" + to + ":" + rel
+		if _, exists := edgeSet[k]; !exists {
+			edgeSet[k] = LineageEdge{From: from, To: to, Relation: rel}
+		}
+	}
+	for _, src := range keptNodes {
+		// Direct edges between assets stay as-is; paths through only property-level nodes contract to asset->asset.
+		type qItem struct {
+			id    string
+			rel   string
+			depth int
+		}
+		visitedField := map[string]bool{}
+		q := []qItem{}
+		for _, e := range outAdj[src.ID] {
+			if isAsset[e.To] {
+				addEdge(src.ID, e.To, e.Relation)
+			} else if !visitedField[e.To] {
+				visitedField[e.To] = true
+				q = append(q, qItem{id: e.To, rel: e.Relation, depth: 1})
+			}
+		}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			if cur.depth >= 6 {
+				continue
+			}
+			for _, e := range outAdj[cur.id] {
+				if isAsset[e.To] {
+					if e.To != src.ID {
+						addEdge(src.ID, e.To, e.Relation)
+					}
+					continue
+				}
+				if !visitedField[e.To] {
+					visitedField[e.To] = true
+					q = append(q, qItem{id: e.To, rel: e.Relation, depth: cur.depth + 1})
+				}
+			}
+		}
+	}
+
+	edgeKeys := sortedMapKeys(edgeSet)
+	keptEdges := make([]LineageEdge, 0, len(edgeKeys))
+	for _, k := range edgeKeys {
+		keptEdges = append(keptEdges, edgeSet[k])
+	}
+	return &LineageGraph{
+		Nodes: keptNodes,
+		Edges: keptEdges,
+	}
+}
+
 // AnalyzeImpact computes the downstream blast radius of upgrading oldOnt to newOnt.
 func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
+	return AnalyzeImpactOnGraph(oldOnt, newOnt, nil, "", "")
+}
+
+// AnalyzeImpactOnGraph computes the downstream blast radius on an explicit (potentially full 7-layer)
+// lineage graph, supporting both diff-based analysis and single-node/property drill-down (focusNode).
+func AnalyzeImpactOnGraph(oldOnt, newOnt *CompiledOntology, graph *LineageGraph, focusNode, granularity string) ImpactReport {
 	base := oldOnt
 	if base == nil {
 		base = newOnt
@@ -996,19 +1362,17 @@ func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
 	if newOnt != nil {
 		rep.ToVersion = newOnt.Version
 	}
-	cs := Diff(oldOnt, newOnt)
-	rep.Changes = cs.Changes
-	for _, c := range cs.Changes {
-		if c.Breaking {
-			rep.BreakingCount++
+
+	if graph == nil {
+		graph = base.Lineage
+		if graph == nil {
+			graph = BuildLineage(base)
 		}
 	}
-
-	graph := base.Lineage
-	if graph == nil {
-		graph = BuildLineage(base)
+	if strings.EqualFold(strings.TrimSpace(granularity), "asset") {
+		graph = graph.ProjectGranularity("asset")
 	}
-	// Merge new ontology's lineage nodes when analyzing additions so newly impacted nodes resolve cleanly.
+
 	nodeMap := make(map[string]LineageNode, len(graph.Nodes))
 	outAdj := map[string][]LineageEdge{}
 	for _, n := range graph.Nodes {
@@ -1019,11 +1383,31 @@ func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
 	}
 
 	seedMap := map[string]string{} // nodeID -> change path
-	for _, ch := range cs.Changes {
-		if id := changePathToLineageNode(ch.Path); id != "" {
-			if _, ok := nodeMap[id]; ok {
-				if _, seen := seedMap[id]; !seen {
-					seedMap[id] = ch.Path
+	if trimmedFocus := strings.TrimSpace(focusNode); trimmedFocus != "" {
+		resolved := trimmedFocus
+		if _, ok := nodeMap[resolved]; !ok {
+			alt := NormalizeLineageNodeID(resolved)
+			if _, okAlt := nodeMap[alt]; okAlt {
+				resolved = alt
+			}
+		}
+		if _, ok := nodeMap[resolved]; ok {
+			seedMap[resolved] = resolved
+		}
+	} else {
+		cs := Diff(oldOnt, newOnt)
+		rep.Changes = cs.Changes
+		for _, c := range cs.Changes {
+			if c.Breaking {
+				rep.BreakingCount++
+			}
+		}
+		for _, ch := range cs.Changes {
+			if id := changePathToLineageNode(ch.Path); id != "" {
+				if _, ok := nodeMap[id]; ok {
+					if _, seen := seedMap[id]; !seen {
+						seedMap[id] = ch.Path
+					}
 				}
 			}
 		}
@@ -1050,7 +1434,7 @@ func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
 	for len(q) > 0 {
 		cur := q[0]
 		q = q[1:]
-		if cur.depth >= 8 {
+		if cur.depth >= 10 {
 			continue
 		}
 		for _, e := range outAdj[cur.id] {
@@ -1091,7 +1475,7 @@ func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
 	switch {
 	case rep.BreakingCount > 0 && len(rep.Impacted) >= 5:
 		rep.RiskLevel = "CRITICAL"
-	case rep.BreakingCount > 0:
+	case rep.BreakingCount > 0 || len(rep.Impacted) >= 8:
 		rep.RiskLevel = "HIGH"
 	case len(rep.Impacted) > 0:
 		rep.RiskLevel = "MEDIUM"
@@ -1099,6 +1483,214 @@ func AnalyzeImpact(oldOnt, newOnt *CompiledOntology) ImpactReport {
 		rep.RiskLevel = "LOW"
 	}
 	return rep
+}
+
+var (
+	reTemplateParam   = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)`)
+	reSQLIdentToken   = regexp.MustCompile(`[a-zA-Z_][a-zA-Z0-9_]*`)
+	reSQLAliasTail    = regexp.MustCompile(`(?is)^(.+?)\s+AS\s+["` + "`" + `\[]?([a-zA-Z_][a-zA-Z0-9_]*)["` + "`" + `\]]?\s*$`)
+	reSQLBareAliasEnd = regexp.MustCompile(`(?is)^(.+?)\s+["` + "`" + `\[]?([a-zA-Z_][a-zA-Z0-9_]*)["` + "`" + `\]]?\s*$`)
+	sqlKeywords       = map[string]bool{
+		"select": true, "from": true, "where": true, "as": true, "and": true, "or": true, "not": true,
+		"case": true, "when": true, "then": true, "else": true, "end": true, "null": true, "true": true,
+		"false": true, "is": true, "in": true, "like": true, "ilike": true, "between": true, "distinct": true,
+		"cast": true, "coalesce": true, "nullif": true, "concat": true, "upper": true, "lower": true,
+		"trim": true, "ltrim": true, "rtrim": true, "substring": true, "substr": true, "replace": true,
+		"left": true, "right": true, "length": true, "round": true, "floor": true, "ceil": true, "abs": true,
+		"sum": true, "avg": true, "min": true, "max": true, "count": true, "over": true, "partition": true,
+		"by": true, "order": true, "asc": true, "desc": true, "extract": true, "epoch": true, "text": true,
+		"varchar": true, "char": true, "int": true, "integer": true, "bigint": true, "smallint": true,
+		"double": true, "precision": true, "numeric": true, "decimal": true, "float": true, "real": true,
+		"boolean": true, "bool": true, "date": true, "timestamp": true, "timestamptz": true, "json": true,
+		"jsonb": true, "uuid": true, "now": true, "current_timestamp": true, "current_date": true,
+		"interval": true, "day": true, "days": true, "hour": true, "hours": true, "month": true, "year": true,
+	}
+)
+
+func extractTemplateParamRefs(s string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range reTemplateParam.FindAllStringSubmatch(s, -1) {
+		if len(m) >= 2 && !seen[m[1]] {
+			seen[m[1]] = true
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// ParseSQLSelectProjections extracts output-column -> upstream-source-column dependencies from
+// the final top-level SELECT clause of a read-only SQL query (transformSql or pipeline SQL node).
+func ParseSQLSelectProjections(sql string) map[string][]string {
+	cleaned := stripSQLStringLiterals(sql)
+	selectBody := extractFinalSelectList(cleaned)
+	if selectBody == "" {
+		return nil
+	}
+	parts := splitTopLevelCSV(selectBody)
+	out := make(map[string][]string, len(parts))
+	for _, raw := range parts {
+		item := strings.TrimSpace(raw)
+		if item == "" || item == "*" || strings.HasSuffix(item, ".*") {
+			continue
+		}
+		expr := item
+		alias := ""
+		if m := reSQLAliasTail.FindStringSubmatch(item); len(m) == 3 {
+			expr = strings.TrimSpace(m[1])
+			alias = strings.ToLower(m[2])
+		} else if !strings.ContainsAny(item, "()+-*/|") {
+			if m := reSQLBareAliasEnd.FindStringSubmatch(item); len(m) == 3 && !sqlKeywords[strings.ToLower(m[2])] {
+				expr = strings.TrimSpace(m[1])
+				alias = strings.ToLower(m[2])
+			}
+		}
+		refs := extractSQLColumnRefs(expr)
+		if alias == "" && len(refs) == 1 {
+			alias = strings.ToLower(refs[0])
+		}
+		if alias == "" {
+			continue
+		}
+		if len(refs) == 0 {
+			refs = []string{alias}
+		}
+		out[alias] = refs
+	}
+	return out
+}
+
+func stripSQLStringLiterals(s string) string {
+	var b strings.Builder
+	inSingle := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' {
+			if inSingle && i+1 < len(s) && s[i+1] == '\'' {
+				i++
+				continue
+			}
+			inSingle = !inSingle
+			b.WriteByte(' ')
+			continue
+		}
+		if !inSingle {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func extractFinalSelectList(sql string) string {
+	upper := strings.ToUpper(sql)
+	depth := 0
+	lastSelect := -1
+	for i := 0; i < len(upper); i++ {
+		switch upper[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && strings.HasPrefix(upper[i:], "SELECT") && isWordBoundary(upper, i, 6) {
+				lastSelect = i + 6
+			}
+		}
+	}
+	if lastSelect < 0 {
+		return ""
+	}
+	depth = 0
+	for i := lastSelect; i < len(upper); i++ {
+		switch upper[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && strings.HasPrefix(upper[i:], "FROM") && isWordBoundary(upper, i, 4) {
+				return strings.TrimSpace(sql[lastSelect:i])
+			}
+		}
+	}
+	return strings.TrimSpace(sql[lastSelect:])
+}
+
+func isWordBoundary(s string, idx, length int) bool {
+	if idx > 0 {
+		prev := s[idx-1]
+		if (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
+			return false
+		}
+	}
+	end := idx + length
+	if end < len(s) {
+		nxt := s[end]
+		if (nxt >= 'A' && nxt <= 'Z') || (nxt >= '0' && nxt <= '9') || nxt == '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func splitTopLevelCSV(s string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func extractSQLColumnRefs(expr string) []string {
+	seen := map[string]bool{}
+	var out []string
+	// Handle table.col by keeping col, and skip function names followed immediately by '('.
+	locs := reSQLIdentToken.FindAllStringIndex(expr, -1)
+	for i, loc := range locs {
+		tok := expr[loc[0]:loc[1]]
+		low := strings.ToLower(tok)
+		if sqlKeywords[low] {
+			continue
+		}
+		// Skip type casts (::type)
+		if loc[0] >= 2 && expr[loc[0]-2:loc[0]] == "::" {
+			continue
+		}
+		// Skip function names followed by '('
+		after := strings.TrimSpace(expr[loc[1]:])
+		if strings.HasPrefix(after, "(") {
+			continue
+		}
+		// Skip table/alias prefix before '.' (keep the column right after '.')
+		if strings.HasPrefix(after, ".") && i+1 < len(locs) {
+			continue
+		}
+		if !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func changePathToLineageNode(path string) string {

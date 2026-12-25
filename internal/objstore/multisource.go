@@ -273,6 +273,8 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 		return st, err
 	}
 	originSrc, originActor := opts.origin()
+	var driftSamples []StateMachineDriftSample
+	var quarantineRows []StateMachineDriftSample
 
 	type pendingFusion struct {
 		row    SourceRow
@@ -305,6 +307,21 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 					st.Skipped++
 					continue
 				}
+				if violated, fromSt, toSt, reason := CheckStateMachineSyncTransition(m.ot, nil, false, true, props); violated {
+					sample := StateMachineDriftSample{PK: r.PK, FromState: fromSt, ToState: toSt, Reason: reason, Payload: props}
+					if len(driftSamples) < 10 {
+						driftSamples = append(driftSamples, sample)
+					}
+					if m.ot.StateMachine.EffectiveEnforceOnSync() == "BLOCK" {
+						st.Skipped++
+						st.Quarantined++
+						if opts.PipelineID == "" {
+							quarantineRows = append(quarantineRows, sample)
+						}
+						continue
+					}
+					st.StateMachineDrifts++
+				}
 				next.states = map[string]sourceStateEntry{
 					sourceID: {TS: ts, Props: storable(m, props)},
 				}
@@ -325,9 +342,30 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 				for k := range props {
 					candSet[k] = true
 				}
+				prevEntry, hadPrev := state.sourceStates[sourceID]
 				state.sourceStates[sourceID] = sourceStateEntry{TS: ts, Props: storable(m, props)}
 				next.states = state.sourceStates
 				next.plan = resolveMultiSourceProps(m, dsByID, state.sourceStates, sortedKeys(candSet), state.edited, state.editTS, state.pipelineProps)
+				if violated, fromSt, toSt, reason := CheckStateMachineSyncTransition(m.ot, state.props, state.deleted, false, next.plan.write); violated {
+					sample := StateMachineDriftSample{PK: r.PK, FromState: fromSt, ToState: toSt, Reason: reason, Payload: props}
+					if len(driftSamples) < 10 {
+						driftSamples = append(driftSamples, sample)
+					}
+					if m.ot.StateMachine.EffectiveEnforceOnSync() == "BLOCK" {
+						if hadPrev {
+							state.sourceStates[sourceID] = prevEntry
+						} else {
+							delete(state.sourceStates, sourceID)
+						}
+						st.Skipped++
+						st.Quarantined++
+						if opts.PipelineID == "" {
+							quarantineRows = append(quarantineRows, sample)
+						}
+						continue
+					}
+					st.StateMachineDrifts++
+				}
 				w, err = updateMultiSourceRow(ctx, m, r.PK, next.plan, next.states)
 			}
 			if err != nil {
@@ -399,6 +437,16 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 			return st, err
 		}
 		if err := log.write(ctx, tx, m.ot.APIName, opts); err != nil {
+			return st, err
+		}
+	}
+	if len(quarantineRows) > 0 {
+		if err := insertSyncQuarantineRows(ctx, tx, ont.APIName, m.ot.APIName, sourceID, quarantineRows); err != nil {
+			return st, err
+		}
+	}
+	if st.StateMachineDrifts > 0 || st.Quarantined > 0 {
+		if err := RecordStateMachineDriftAlert(ctx, tx, ont.APIName, m.ot, st.StateMachineDrifts, st.Quarantined, driftSamples); err != nil {
 			return st, err
 		}
 	}

@@ -47,6 +47,7 @@ import { FormattedPropertyValue } from "../utils/propertyRender";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
+import { WorkshopOperationalQueueWidget, WorkshopSpatialMapWidget } from "./WorkshopSpatialAndQueueWidgets";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
@@ -1294,6 +1295,7 @@ export function WorkshopAppRenderer({
             if (
               (w.kind === "object_table" ||
                 w.kind === "tree_table" ||
+                w.kind === "operational_queue" ||
                 w.kind === "object_list" ||
                 w.kind === "kanban_board" ||
                 w.kind === "gantt_timeline" ||
@@ -1940,6 +1942,49 @@ export function WorkshopAppRenderer({
                   )}
                 </CardBody>
               </Card>
+            </div>
+          );
+        }
+
+        if (w.kind === "spatial_map") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopSpatialMapWidget
+                ontology={ontology}
+                widget={w}
+                title={title}
+                objectSets={objectSets}
+                onSelectObject={(row) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, row);
+                }}
+                onExecuteEvents={(evs, ctx) => executeEvents(evs, ctx)}
+                onSpatialFilter={(varName, q, spatialField) => updateSpatialFilter(varName, q, spatialField)}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "operational_queue") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = w.objectType || setState?.objectType || "";
+          const ot = otName ? ontology.objectTypes[otName] : undefined;
+          const selObj = w.outputVariable ? (variables[w.outputVariable] as ObjectView | null | undefined) : undefined;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopOperationalQueueWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                objectType={ot}
+                rows={setState?.rows ?? []}
+                selectedPk={selObj?.pk}
+                onSelectRow={(row) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, row);
+                }}
+                onRefresh={() => setRefreshTick((n) => n + 1)}
+                onExecuteEvents={(evs, ctx) => executeEvents(evs, ctx)}
+              />
             </div>
           );
         }

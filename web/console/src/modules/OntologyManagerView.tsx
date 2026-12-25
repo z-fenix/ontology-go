@@ -29,6 +29,7 @@ import {
 import { CodeRuleInspector } from "../components/CodeRuleInspector";
 import { GovernanceLineageHealthPanel } from "../components/GovernanceLineageHealthPanel";
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
+import { StateMachineContractCard } from "../components/StateMachineCard";
 import {
   Badge,
   Button,
@@ -680,6 +681,14 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                       </div>
                     </Card>
                   </div>
+
+                  {currentOT.stateMachine && (
+                    <StateMachineContractCard
+                      ontology={ontology}
+                      objectType={currentOT}
+                      onSelectAction={(actName) => setSelected({ kind: "action", id: actName })}
+                    />
+                  )}
 
                   {currentOT.datasources && currentOT.datasources.length > 1 && (
                     <Card>

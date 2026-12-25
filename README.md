@@ -91,6 +91,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | HC002 | 错误 | 数据完整性质检配置非法：healthChecks.completeness 引用的属性必须是存储列，maxNullRatio 必须在 [0, 1] 之间。 |
 | HC003 | 错误 | 引用完整性质检配置非法：healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。 |
 | HC004 | 错误 | 数据唯一性质检配置非法：healthChecks.uniqueness 引用的属性必须是当前对象类型的已声明存储列。 |
+| HC005 | 错误 | 高阶数据质检或级联熔断配置非法：healthChecks.volumeDrift、numericBounds/distribution、customPredicate（受控声明式 where 谓词）参数非法，或 onFailure（ALERT_ONLY / BLOCK_DOWNSTREAM）与严重级别配置冲突。 |
 | AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
 | AT002 | 错误 | 参数类型非法：参数类型必须是标量、objectRef<T> 或 objectRefList<T>，且 T 存在。 |
 | AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |
@@ -102,7 +103,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT009 | 错误 | 权限配置非法：permission.on 必须引用 objectRef 参数，且该对象类型配置了 authz。 |
 | AT010 | 警告 | 暴露给 Agent 的动作缺少说明：ai.exposeToAgents=true 时应填写 description。 |
 | AT011 | 错误 | 多跳关系访问非法：多跳访问只能经过单值导航，且不超过 3 跳。 |
-| AT012 | 错误 | 动作审批策略非法：approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组或 OpenFGA 关系。 |
+| AT012 | 错误 | 动作审批策略非法：approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组、OpenFGA 关系或合法的动态属性审批人（approverFromProperty）。 |
 | AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型、字段及级联 filter 中的 {{param}}/{{objParam.prop}} 必须存在。 |
 | AT014 | 错误 | 函数编辑权限声明非法：function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。 |
 | AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
@@ -151,6 +152,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW011 | 错误 | Workshop 实时订阅、批量动作或行内直改绑定非法：live/debounceMs 仅适用于 objectSet 变量；bulkActions 与 inlineEdit 必须绑定已声明的 ActionType 及合法对象/值参数，且行内直改禁止绑定主键或派生属性。 |
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
 | VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
+| VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
@@ -161,6 +163,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT037 | 错误 | 属性渲染元数据或条件格式规则非法：renderHints 的 format、precision、currencyCode 与 conditionalFormatting 算子/语义色阶必须合法且与属性数据类型兼容。 |
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
 | OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
+| OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

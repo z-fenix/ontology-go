@@ -2,16 +2,28 @@
 
 ---
 
-## 升级到下一版本（从 0.7.0 升级，尚未发布）
+## 未发布（从 0.8.0 升级）
 
 - **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；保留对象合并前和合并后的属性都要满足 `writePolicy`，此前只核对合并后的，否则返回 `403 WRITE_POLICY_DENIED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
 - **租户清退：没有删完就不再标记为已清退（无需迁移）**：
   - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
   - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。
   - 保留不删的有：4 张审计账本、归档回执、擦除回执、组织生命周期回执、审计保留策略；治理与安全记录（`oms.studio_audit`、`oms.function_host_audit`、`agent.security_event`、`iam.security_change_request`、`iam.jit_elevation`），其中有操作人姓名和事由；模型用量账本 `agent.usage_ledger`，用于结算。
-  - 动作执行与审批记录（`edits.action_run`、`edits.object_edit`、`edits.side_effect_run`、`edits.approval_request`、`edits.approval_decision`）会删除，清退后无法再追查该组织执行或批准过哪些动作；需要留档时请先自行备份。
+  - 动作执行与审批记录（`edits.action_run`、`edits.object_edit`、`edits.side_effect_run`、`edits.approval_request`、`edits.approval_decision`、`edits.approval_delegation`）会删除，清退后无法再追查该组织执行或批准过哪些动作；需要留档时请先自行备份。
   - 请先冻结组织，再清退：清退期间仍在写入的数据可能留下。
 - **擦除对象时一并清理合并账本（无需迁移）**：此前 `edits.object_merge_ledger` 仍保留被擦除对象合并前的属性、为主对象选定的字段值和迁移过的链接。现在擦除会清掉这些内容，回执的 `mergeRecordsScrubbed` 是清理的合并记录数。被擦除对象参与过的合并不能再拆分，返回 `409 OBJECT_PHYSICALLY_ERASED`，即使没有写入或已经清除“阻止再次同步”的记录；合并记录的 `erasedPks` 列出这些对象。只是与被合并对象有链接的对象被擦除后，合并仍可拆分，但不会恢复那条链接。**升级前已擦除的对象，请对同一编号再执行一次擦除**，以清理合并账本。
+
+---
+
+## 升级到 0.8.0（从 0.7.0 升级）
+
+**0.8.0** 在 0.7.0 基础上补齐了 Compass 全链路强制鉴权与 30 天回收站、`DomainMemory` CBAC 密级/人工核验/HTTP 428 物理擦除、声明式对象状态机与协作沙箱 Fork/Rebase/限时审批代理、7 层属性级列血缘与 5 类数据源零行 Schema Drift 预检/下游级联熔断器、Workshop 空间态势地图与 SLA 分诊队列、逐收件人安全裁剪活文档定时水印订阅，以及 AIP 瀑布流执行追踪调试重放器与仅限草稿分支的 YAML 建模副驾驶（数据库迁移 `000079`–`000083`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置项与第 44 条 Prometheus 告警，执行迁移 `000079`–`000083`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。
+
+- **迁移 `000079`（Compass 全链路强制鉴权、30 天回收站与 `DomainMemory` 企业治理）**：为 `oms.project` 与 `oms.project_resource` 新增软删回收站字段（`trashed_at`/`trashed_by`/`purge_after`，保留 30 天，恢复或清扫接口均受控）；扩展 `oms.project_resource` 资源种类支持 `ONTOLOGY`/`PIPELINE`/`WORKSHOP_APP`/`AGENT_WORKFLOW`/`MEDIA_SET`/`QUIVER_ANALYSIS`/`LIVE_REPORT`；新增统一只读 `internal/compassguard` 强制守门（挂载至 Compass 空间的资源严格执行祖先单调 CBAC Markings、密级及角色校验，未挂载资源 100% 向后兼容）；为 `agent.domain_memory` 新增 `markings`、`verification_status`（`PROPOSED`/`VERIFIED`/`REJECTED`）、`verified_by`/`verified_at`/`expires_at`，并扩展 `iam.erasure_receipt` 允许对 `DOMAIN_MEMORY` 执行强制 HTTP 428 事由确认的物理擦除（`DELETE /api/v1/ontologies/{ont}/memories/{id}/erase`）。
+- **迁移 `000080`（声明式状态机 `OT040`、协作沙箱 Fork/Rebase 与限时审批委托）**：元模型 `ObjectType` 新增 `stateMachine`（`property`、`initialState`、`states[]`、`transitions[]`，由规则 `OT040` 静态校验并在 `action-service` 写回前强制校验合法转移 `409 INVALID_STATE_TRANSITION`）；新增启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表 `edits.scenario_collaborator` 与 `edits.approval_delegation`，扩展 `edits.scenario` 支持只读共享协作与分支 `POST /scenarios/{id}/fork` + 三方 `POST /scenarios/{id}/rebase`（同字段冲突报 `409 SCENARIO_REBASE_CONFLICT`）；支持审批人配置带过期时间与范围限定的限时审批代理（`/api/v1/ontologies/{ont}/approvals/delegations`，严禁自批与代理链式转委托，审批回执同时落盘 `decided_by` 与 `on_behalf_of`）。
+- **迁移 `000081`（7 层属性/列级血缘、5 类数据源零行 Schema Drift 预检与 `BLOCK_DOWNSTREAM` 级联熔断）**：升级 `GET /api/v1/ontologies/{ont}/lineage` 至 7 层字段/列级有向图（L1 数据源列 → L2 管道节点列 → L3 Iceberg 列 → L4 语义属性/派生/外键/状态机 → L5 动作参数与写回 → L6 视图/Quiver/LiveReport → L7 智能体与 OSDK）；`internal/indexer` 统一零行元数据 Schema Drift 预检补齐 PostgreSQL、MySQL、SQL Server、ClickHouse 与 S3 Apache Parquet（Range GET 仅读 Footer）；元模型 `ObjectType.healthChecks` 新增 `volumeDrift`、`numericBounds`、`customPredicate` 与 `onFailure: ALERT_ONLY | BLOCK_DOWNSTREAM`（规则 `HC005`）；扩展 `ops.health_check_result` 新增 `on_failure`/`circuit_open` 并新增 PG 19 严格 RLS 表 `ops.health_circuit_override`；上游触发熔断时自动阻断管道级联与反向物化派发、记录 `SKIPPED_CIRCUIT_OPEN`、累加 `onto_pipeline_circuit_open_blocks_total` 并触发第 **44 条** Prometheus/Helm 告警 `OntologyDataHealthCircuitOpen`；紧急排障支持强制 HTTP 428 确认的单次人工放行（`POST /api/v1/ontologies/{ont}/health/circuit-override`）。
+- **迁移 `000082`（Workshop 空间态势地图与分诊队列 `VW014`、逐收件人安全裁剪活文档定时水印订阅）**：Workshop 新增离线可用多图层空间态势地图控件 `spatial_map`（`geopoint`/`geoshape` 叠加、矩形/多边形电子围栏圈选回写 `objectSet` 变量与要素事件）与一线 SLA 分诊队列控件 `operational_queue`（`OVERDUE`/`AT_RISK`/`ON_TRACK` 实时倒计时泳道与受控认领/转派/闭环动作，由规则 `VW014` 校验）；扩展 `notify.inbox_item` 与 `notify.user_preference` 支持 `REPORT_SUBSCRIPTION` 分类；新增 3 张启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表：`query.live_report_subscription`、`query.live_report_subscription_tick` 与 `query.live_report_snapshot`；`automate-service` 新增定时订阅调度器（新增配置项 `ONTO_REPORT_SUBSCRIPTION_POLL_INTERVAL`，默认 `30s`），按活跃 IAM 成员逐收件人独立加载权限并生成含本人专属水印的 PDF 快照（写入 `audit.read_log(channel='report_subscription')`），站内箱与 1 对 1 个人邮件推送专属下载深链（支持可选直附本人水印 PDF），飞书/钉钉群机器人强制零泄密（严禁附带明细数值或附件），下载端点严格校验 `caller.ID == snapshot.RecipientID`（他人访问一律返回 `403 SNAPSHOT_RECIPIENT_MISMATCH`）。
+- **迁移 `000083`（AIP 瀑布流执行追踪重放器与草稿分支 YAML 建模副驾驶）**：新增启用 PostgreSQL 19 严格行级安全并授予 `onto_tenant_rls` 的表 `agent.execution_trace` 与 `agent.execution_span`，自动落盘并脱敏（PII 与凭据零明文）`AGENT_TURN`、`AIP_LOGIC` 与 `WORKFLOW_STEP` 的全阶段瀑布流 Span（`PROMPT_RENDER`/`LLM_CALL`/`RAG_RETRIEVE`/`TOOL_CALL`/`SUBAGENT_DELEGATE`/`GUARDRAIL`）；提供 `GET /api/v1/ontologies/{ont}/traces`、`/traces/{traceId}` 与只读沙箱重放对比 `POST /traces/{traceId}/replay`（支持候选 `promptVersionId` / `model` 逐 Span 输出 Diff 与 Token/耗时/费用差值，`live` 缺密钥严格 `503 LLM_PROVIDER_NOT_CONFIGURED`）；OMS 新增 `POST /api/v1/ontologies/{ont}/branches/{branch}/copilot/propose` 仅限草稿分支的 YAML 建模副驾驶（对 `main` 或空分支硬锁 `403 COPILOT_MAIN_BRANCH_FORBIDDEN`，`live` 缺密钥严格 `503`，内置 `spec.Compile` + JSON Schema 至多 2 轮自动修复，严禁自动落盘，仅返回候选文件、统一 Diff、诊断与影响面供人工审阅应用）。
 
 ---
 

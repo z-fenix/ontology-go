@@ -14,8 +14,10 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Copy,
   GitBranch,
   GitCompare,
+  GitMerge,
   Layers,
   Maximize2,
   Play,
@@ -23,6 +25,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   X,
@@ -33,6 +36,7 @@ import {
   ApiError,
   applyAction,
   createScenario,
+  forkScenario,
   getLinkedObjects,
   getObject,
   getScenarioDetail,
@@ -43,6 +47,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
+import { ScenarioRebaseModal, ScenarioShareModal } from "../components/ScenarioCollabModals";
 import { ScenarioCompareModal } from "../components/ScenarioCompareModal";
 import { VertexGraphAnalyticsBar } from "../components/VertexGraphAnalyticsBar";
 import {
@@ -285,6 +290,9 @@ function VertexScenarioInner({
   const [baselineMap, setBaselineMap] = useState<Record<string, ObjectView | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [rebaseOpen, setRebaseOpen] = useState(false);
+  const [staleConflictBanner, setStaleConflictBanner] = useState(false);
   const [propagationMap, setPropagationMap] = useState<Map<string, PropagatedNodeImpact>>(() => new Map());
   const [newScnName, setNewScnName] = useState("");
   const [newScnDesc, setNewScnDesc] = useState("");
@@ -790,12 +798,30 @@ function VertexScenarioInner({
         toast(labelMap[op], { tone: op === "discard" ? "warning" : "success" });
       }
       if (op === "commit" || op === "discard") onActivateScenario("");
+      setStaleConflictBanner(false);
       void loadScenarios();
       void loadScenarioDetail(selectedScnId);
     } catch (e) {
       if (e instanceof ApiError && e.errorCode === "SCENARIO_VERSION_CHANGED") {
         setVersionMismatch({ msg: translateApiError(e, t) });
       }
+      if (e instanceof ApiError && e.errorCode === "STALE_OBJECT") {
+        setStaleConflictBanner(true);
+      }
+      toast(t("graph.toastTransitionFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    }
+  };
+
+  const handleForkScenario = async () => {
+    if (!selectedScnId) return;
+    try {
+      const forked = await forkScenario(session, selectedScnId, {});
+      toast(t("scenarioCollab.toastForked"), { tone: "success", detail: forked.name });
+      setSelectedScnId(forked.scenarioId);
+      onActivateScenario(forked.scenarioId);
+      void loadScenarios();
+      void loadScenarioDetail(forked.scenarioId);
+    } catch (e) {
       toast(t("graph.toastTransitionFailed"), { tone: "danger", detail: translateApiError(e, t) });
     }
   };
@@ -895,6 +921,20 @@ function VertexScenarioInner({
                   {currentScn.branchName}
                 </Badge>
               )}
+              {currentScn.parentScenarioId && (
+                <Badge tone="neutral" mono>
+                  {t("scenarioCollab.forkedFrom", { parent: currentScn.parentScenarioId.slice(-8) })}
+                </Badge>
+              )}
+              {detail?.callerRole && (
+                <Badge tone={detail.callerRole === "OWNER" ? "blue" : detail.callerRole === "CONTRIBUTOR" ? "amber" : "neutral"}>
+                  {detail.callerRole === "OWNER"
+                    ? t("scenarioCollab.roleOwner")
+                    : detail.callerRole === "CONTRIBUTOR"
+                      ? t("scenarioCollab.roleContributor")
+                      : t("scenarioCollab.roleViewer")}
+                </Badge>
+              )}
               <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
                 {t("graph.metaSummary", {
                   version: currentScn.baseOntologyVersion,
@@ -919,6 +959,26 @@ function VertexScenarioInner({
           >
             {locale === "en-US" ? "Compare Scenarios" : "多沙箱对比"}
           </Button>
+          {currentScn && (
+            <>
+              <Button
+                size="xs"
+                icon={<Share2 size={11} />}
+                onClick={() => setShareOpen(true)}
+                data-testid="vertex-share-scenario-btn"
+              >
+                {t("scenarioCollab.btnShare")}
+              </Button>
+              <Button
+                size="xs"
+                icon={<Copy size={11} />}
+                onClick={() => void handleForkScenario()}
+                data-testid="vertex-fork-scenario-btn"
+              >
+                {t("scenarioCollab.btnFork")}
+              </Button>
+            </>
+          )}
           {currentScn?.status === "OPEN" && (
             <Button size="xs" variant="warning" icon={<Send size={11} />} onClick={() => void handleTransition("propose")}>
               {t("graph.btnPropose")}
@@ -926,6 +986,14 @@ function VertexScenarioInner({
           )}
           {(currentScn?.status === "OPEN" || currentScn?.status === "PENDING_APPROVAL") && (
             <>
+              <Button
+                size="xs"
+                icon={<GitMerge size={11} />}
+                onClick={() => setRebaseOpen(true)}
+                data-testid="vertex-rebase-scenario-btn"
+              >
+                {t("scenarioCollab.btnRebase")}
+              </Button>
               <Button size="xs" variant="success" icon={<CheckCircle2 size={11} />} onClick={() => void handleTransition("commit")}>
                 {t("graph.btnCommit")}
               </Button>
@@ -936,6 +1004,19 @@ function VertexScenarioInner({
           )}
         </div>
       </div>
+
+      {staleConflictBanner && currentScn && (
+        <div className="px-5 pt-2 shrink-0">
+          <Callout tone="warning">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-[12px]">{t("scenarioCollab.staleBanner")}</span>
+              <Button size="xs" variant="primary" icon={<GitMerge size={11} />} onClick={() => setRebaseOpen(true)}>
+                {t("scenarioCollab.btnRebase")}
+              </Button>
+            </div>
+          </Callout>
+        </div>
+      )}
 
       {/* Deep Graph Analytics Toolbar (Shortest Path, Timeline Playback, Persisted Views) */}
       <VertexGraphAnalyticsBar
@@ -1620,6 +1701,33 @@ function VertexScenarioInner({
           onActivateScenario(scnId);
         }}
       />
+
+      {selectedScnId && (
+        <>
+          <ScenarioShareModal
+            open={shareOpen}
+            onClose={() => setShareOpen(false)}
+            session={session}
+            scenarioId={selectedScnId}
+            initialVisibility={currentScn?.visibility}
+            onUpdated={() => {
+              void loadScenarios();
+              void loadScenarioDetail(selectedScnId);
+            }}
+          />
+          <ScenarioRebaseModal
+            open={rebaseOpen}
+            onClose={() => setRebaseOpen(false)}
+            session={session}
+            scenarioId={selectedScnId}
+            onRebased={(updated) => {
+              setStaleConflictBanner(false);
+              setDetail(updated);
+              void loadScenarios();
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

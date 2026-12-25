@@ -171,43 +171,124 @@ func (o *output) sourceRow(row map[string]any, ts time.Time) objstore.SourceRow 
 }
 
 // materializeRows writes one batch of accepted rows inside tx. Their change events are held: the caller releases
-// them when all is written.
+// them when all is written. When the target ObjectType declares stateMachine with enforceOnSync=BLOCK, violating
+// rows are returned as QuarantineRow entries so callers persist them to pipeline.quarantine_row.
 func (e *Executor) materializeRows(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, out *output,
 	rows []map[string]any, actor string, ts time.Time) (inserted, updated int, err error) {
+	ins, upd, _, err := e.materializeRowsWithQuarantine(ctx, tx, ont, nil, "", out, rows, actor, ts)
+	return ins, upd, err
+}
+
+func (e *Executor) materializeRowsWithQuarantine(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, dag *CompiledDAG, runID string, out *output,
+	rows []map[string]any, actor string, ts time.Time) (inserted, updated int, quarantined []QuarantineRow, err error) {
 	if len(rows) == 0 || e.Objects == nil {
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
 	src := make([]objstore.SourceRow, 0, len(rows))
+	rawByIdx := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		src = append(src, out.sourceRow(r, ts))
+		rawByIdx = append(rawByIdx, r)
 	}
 	if out.appendOnly {
 		if src, err = keepNew(ctx, tx, out.ot, src); err != nil || len(src) == 0 {
-			return 0, 0, err
+			return 0, 0, nil, err
+		}
+	}
+	if out.ot.StateMachine != nil {
+		var driftSamples []objstore.StateMachineDriftSample
+		var driftCount, blockCount int
+		refs := make([]objstore.ObjectRef, len(src))
+		for i, r := range src {
+			refs[i] = objstore.ObjectRef{Type: out.ot.APIName, PK: r.PK}
+		}
+		existing, gerr := objstore.New(tx).GetMany(ctx, ont, refs)
+		if gerr != nil {
+			return 0, 0, nil, gerr
+		}
+		filtered := make([]objstore.SourceRow, 0, len(src))
+		isBlock := out.ot.StateMachine.EffectiveEnforceOnSync() == "BLOCK"
+		pipeID, pipeName, outNodeID := out.pipelineID, "", "output"
+		if dag != nil {
+			pipeName = dag.Def.APIName
+			if dag.OutputNode != nil && dag.OutputNode.ID != "" {
+				outNodeID = dag.OutputNode.ID
+			}
+		}
+		for i, r := range src {
+			cur := existing[refs[i]]
+			var prevProps map[string]any
+			isNew := cur == nil
+			prevDeleted := cur != nil && cur.Deleted
+			if cur != nil {
+				prevProps = cur.Props
+			}
+			violated, fromSt, toSt, reason := objstore.CheckStateMachineSyncTransition(out.ot, prevProps, prevDeleted, isNew, r.Props)
+			if violated {
+				sample := objstore.StateMachineDriftSample{PK: r.PK, FromState: fromSt, ToState: toSt, Reason: reason, Payload: r.Props}
+				if len(driftSamples) < 10 {
+					driftSamples = append(driftSamples, sample)
+				}
+				if isBlock {
+					blockCount++
+					payload := r.Props
+					if i < len(rawByIdx) && rawByIdx[i] != nil {
+						payload = rawByIdx[i]
+					}
+					quarantined = append(quarantined, QuarantineRow{
+						PipelineID:       pipeID,
+						RunID:            runID,
+						Ontology:         ont.APIName,
+						PipelineName:     pipeName,
+						TargetObjectType: out.ot.APIName,
+						NodeID:           outNodeID,
+						RuleName:         "state_machine",
+						Severity:         SeverityQuarantine,
+						RowPK:            r.PK,
+						RowPayload:       payload,
+						FailureReason:    reason,
+						Status:           "QUARANTINED",
+						CreatedAt:        ts,
+					})
+					continue
+				}
+				driftCount++
+			}
+			filtered = append(filtered, r)
+		}
+		if driftCount > 0 || blockCount > 0 {
+			if aerr := objstore.RecordStateMachineDriftAlert(ctx, tx, ont.APIName, out.ot, driftCount, blockCount, driftSamples); aerr != nil {
+				return 0, 0, nil, aerr
+			}
+		}
+		src = filtered
+		if len(src) == 0 {
+			return 0, 0, quarantined, nil
 		}
 	}
 	if err := e.applyMarkingInheritanceAndWritePolicy(ctx, tx, ont, out.ot, src, actor); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if out.ot.Datasource == nil {
-		return e.writeObjects(ctx, tx, ont, out.ot, src, actor)
+		ins, upd, werr := e.writeObjects(ctx, tx, ont, out.ot, src, actor)
+		return ins, upd, quarantined, werr
 	}
 	opts := objstore.SyncOptions{EmitOutbox: true, HoldEvents: true, PipelineID: out.pipelineID, PipelineActor: actor}
 	st, err := e.Objects.UpsertFromSourceWith(ctx, tx, ont, out.ot.APIName, src, opts)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if st.Skipped > 0 && !out.appendOnly {
 		// An object that was created while this batch was being written is skipped. The watermark will pass its
 		// row, so merge it now that it is visible. Objects that a user deleted are skipped again.
 		again, err := e.Objects.UpsertFromSourceWith(ctx, tx, ont, out.ot.APIName, src, opts)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 		st.Inserted += again.Inserted
 		st.Updated += again.Updated
 	}
-	return st.Inserted, st.Updated, nil
+	return st.Inserted, st.Updated, quarantined, nil
 }
 
 // keepNew returns the first row of every key that has no object yet, not even a deleted one.

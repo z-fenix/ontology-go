@@ -154,20 +154,21 @@ func (e *PGObjectEraser) EraseObject(
 
 	// 8. Record immutable ErasureReceipt with deterministic SHA-256 digest.
 	summary := map[string]any{
-		"objectsDeleted":       pgRes.ObjectsDeleted,
-		"linksDeleted":         pgRes.LinksDeleted,
-		"snapshotsDeleted":     pgRes.SnapshotsDeleted,
-		"overlaysDeleted":      pgRes.OverlaysDeleted,
-		"editsScrubbed":        pgRes.EditsScrubbed,
-		"mergeRecordsScrubbed": pgRes.MergeRecordsScrubbed,
-		"outboxScrubbed":       pgRes.OutboxScrubbed,
-		"attachmentsDeleted":   pgRes.AttachmentsDeleted,
-		"s3BlobsDeleted":       s3Deleted,
-		"mediaDocsDeleted":     pgRes.MediaDocsDeleted,
-		"embeddingsDeleted":    pgRes.EmbeddingsDeleted,
-		"openSearchDeleted":    openSearchDeleted,
-		"fgaTuplesDeleted":     fgaTuplesDeleted,
-		"tombstoneWritten":     pgRes.TombstoneWritten,
+		"objectsDeleted":        pgRes.ObjectsDeleted,
+		"linksDeleted":          pgRes.LinksDeleted,
+		"snapshotsDeleted":      pgRes.SnapshotsDeleted,
+		"overlaysDeleted":       pgRes.OverlaysDeleted,
+		"editsScrubbed":         pgRes.EditsScrubbed,
+		"mergeRecordsScrubbed":  pgRes.MergeRecordsScrubbed,
+		"outboxScrubbed":        pgRes.OutboxScrubbed,
+		"attachmentsDeleted":    pgRes.AttachmentsDeleted,
+		"s3BlobsDeleted":        s3Deleted,
+		"mediaDocsDeleted":      pgRes.MediaDocsDeleted,
+		"embeddingsDeleted":     pgRes.EmbeddingsDeleted,
+		"domainMemoriesDeleted": pgRes.DomainMemoriesDeleted,
+		"openSearchDeleted":     openSearchDeleted,
+		"fgaTuplesDeleted":      fgaTuplesDeleted,
+		"tombstoneWritten":      pgRes.TombstoneWritten,
 	}
 	if len(s3Warnings) > 0 {
 		summary["s3DeleteWarnings"] = s3Warnings

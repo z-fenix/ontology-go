@@ -1121,6 +1121,38 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/branches/{branch}/copilot/propose:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: proposeBranchCopilot
+      summary: Propose compiler-validated YAML changes on a draft branch (rejects main with 403, self-repairs up to 2 rounds, never auto-saves)
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Candidate YAML files, unified diff, compiler diagnostics, changeset, and Blast Radius.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: Live LLM provider is not configured (LLM_PROVIDER_NOT_CONFIGURED).
   /api/v1/ontologies/{ont}/branches/{branch}/export:
     parameters:
     - name: ont
@@ -3398,10 +3430,16 @@ paths:
           format: int64
       - name: scope
         in: query
-        description: Lineage scope ('static' default, or 'full' to merge Pipelines, Iceberg Datasets, Quiver Boards, and SDK Applications across Layers 1..7).
+        description: Lineage scope ('static' default, or 'full' to merge Pipelines, Iceberg Datasets, Quiver Boards, Live Reports, and SDK Applications across Layers 1..7).
         schema:
           type: string
           enum: [static, full]
+      - name: granularity
+        in: query
+        description: Lineage graph granularity ('property' default for full column/field/parameter/widget level, or 'asset' for collapsed coarse asset graph).
+        schema:
+          type: string
+          enum: [asset, property]
       - name: node
         in: query
         schema:
@@ -3463,6 +3501,58 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/impact:
+    post:
+      summary: Compute 7-layer property-level or asset-level downstream blast radius for a focused node or ontology diff
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                node:
+                  type: string
+                  description: Optional focused lineage node ID (e.g. prop:SupplyAlert.status, column:erp_db.public.sc_alerts.status, dscol:gold.col).
+                scope:
+                  type: string
+                  enum: [static, full]
+                granularity:
+                  type: string
+                  enum: [asset, property]
+                againstVersion:
+                  type: integer
+                  format: int64
+                targetVersion:
+                  type: integer
+                  format: int64
+                branch:
+                  type: string
+                files:
+                  type: array
+                  items:
+                    type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Impact blast-radius report.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
   /api/v1/ontologies/{ont}/diff/impact:
     post:
       summary: Compute downstream blast radius for draft YAML files or version comparison
@@ -3562,7 +3652,7 @@ paths:
           type: string
       responses:
         '200':
-          description: Fresh ontology health report.
+          description: Fresh ontology health report (including volumeDrift, numericBounds/distribution, customPredicate, circuitOpen, and activeOverrides).
           content:
             application/json:
               schema:
@@ -3572,6 +3662,62 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/health/circuit-override:
+    post:
+      summary: Grant a single-use emergency bypass for an open Data Health BLOCK_DOWNSTREAM circuit breaker (requires Checkpoints justification)
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Justification
+        in: header
+        required: false
+        description: Mandatory Checkpoints justification text when not provided in requestBody.justification.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [objectType]
+              properties:
+                objectType:
+                  type: string
+                checkName:
+                  type: string
+                targetKind:
+                  type: string
+                  enum: [PIPELINE, MATERIALIZATION]
+                targetId:
+                  type: string
+                justification:
+                  type: string
+                expiresInMinutes:
+                  type: integer
+                  minimum: 1
+                  maximum: 1440
+      responses:
+        '201':
+          description: Single-use circuit override persisted and recorded in iam.checkpoint_event.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '428':
+          description: 'JUSTIFICATION_REQUIRED: mandatory Checkpoints justification missing or too short.'
   /api/v1/ontologies/{ont}/health/alerts/{id}/ack:
     post:
       summary: Acknowledge a Data Health alert
@@ -4231,6 +4377,19 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/trash:
+    get:
+      operationId: listTrashedProjects
+      summary: List soft-deleted Compass folders and mounted resources in the 30-day Trash
+      tags: [compass]
+      responses:
+        '200':
+          description: Trashed Compass folders with daysRemaining and trashed resource mounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/projects/{projectId}:
     get:
       operationId: getProject
@@ -4275,13 +4434,14 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteProject
-      summary: Delete a Compass project space (409 FOLDER_NOT_EMPTY if child folders exist)
+      summary: Soft-delete a leaf Compass folder into 30-day Trash, or permanently purge with ?permanent=true (requires HTTP 428 justification)
       tags: [compass]
       parameters:
         - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: permanent, in: query, required: false, schema: { type: boolean } }
       responses:
         '200':
-          description: Deleted project confirmation.
+          description: Trashed or permanently purged folder confirmation.
           content:
             application/json:
               schema:
@@ -4291,6 +4451,44 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: 'FOLDER_NOT_EMPTY.'
+        '428':
+          description: 'JUSTIFICATION_REQUIRED for permanent purge.'
+  /api/v1/projects/{projectId}/trash:
+    post:
+      operationId: trashProject
+      summary: Soft-delete a Compass folder subtree and all its mounted resources into the 30-day Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Trashed folder IDs and 30-day purgeAfter timestamp.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/{projectId}/restore:
+    post:
+      operationId: restoreProject
+      summary: Restore a soft-deleted Compass folder subtree and its mounted resources from Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Restored Compass folder.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'PARENT_IN_TRASH or SLUG_CONFLICT.'
   /api/v1/projects/{projectId}/resources:
     get:
       operationId: listProjectResources
@@ -4310,7 +4508,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: mountProjectResource
-      summary: Mount an ontology, pipeline, Workshop app, Agent workflow, or Media Set into a Compass project
+      summary: Mount an ontology, pipeline, Workshop app, Agent workflow, Media Set, Quiver analysis, or Live Report into a Compass project
       tags: [compass]
       parameters:
         - { name: projectId, in: path, required: true, schema: { type: string } }
@@ -4349,6 +4547,38 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/{projectId}/resources/{resourceRowId}/trash:
+    post:
+      operationId: trashProjectResource
+      summary: Soft-delete a single mounted resource record into 30-day Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: resourceRowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Trashed resource mount confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/projects/{projectId}/resources/{resourceRowId}/restore:
+    post:
+      operationId: restoreProjectResource
+      summary: Restore a soft-deleted mounted resource record back into its active Compass folder
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: resourceRowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Restored resource mount record.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/internal/runtimes/routing:
     get:
       operationId: getInternalRuntimeRouting

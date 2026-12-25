@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
@@ -32,6 +33,22 @@ func (h *Handler) requireMedia(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func (h *Handler) checkMediaSetCompass(ctx context.Context, w http.ResponseWriter, r *http.Request, c Caller, ont, mediaSetID string) bool {
+	if h.Service == nil || h.Service.Compass == nil || strings.EqualFold(c.Kind, "SERVICE") || strings.TrimSpace(mediaSetID) == "" {
+		return true
+	}
+	dec, err := h.Service.Compass.Evaluate(ctx, h.Service.compassSubject(c), compassguard.KindMediaSet, ont, mediaSetID, "")
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return false
+	}
+	if !dec.Allowed {
+		httpx.WriteError(w, r, dec.Err())
+		return false
+	}
+	return true
+}
+
 func (h *Handler) listMediaSets(w http.ResponseWriter, r *http.Request) {
 	if !h.requireMedia(w, r) {
 		return
@@ -41,10 +58,23 @@ func (h *Handler) listMediaSets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ont := chi.URLParam(r, "ont")
-	sets, err := h.Service.Media.ListMediaSets(callerCtx(r.Context(), c), ont, c.Markings)
+	ctx := callerCtx(r.Context(), c)
+	sets, err := h.Service.Media.ListMediaSets(ctx, ont, c.Markings)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	if h.Service.Compass != nil && !strings.EqualFold(c.Kind, "SERVICE") {
+		if snap, serr := h.Service.Compass.LoadSnapshot(ctx, compassguard.KindMediaSet); serr == nil {
+			subj := h.Service.compassSubject(c)
+			filtered := make([]media.MediaSet, 0, len(sets))
+			for _, ms := range sets {
+				if snap.Evaluate(subj, compassguard.KindMediaSet, ont, ms.ID, ms.APIName).Allowed {
+					filtered = append(filtered, ms)
+				}
+			}
+			sets = filtered
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"mediaSets": sets})
 }
@@ -81,7 +111,11 @@ func (h *Handler) deleteMediaSet(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	msID := chi.URLParam(r, "mediaSetId")
-	if err := h.Service.Media.DeleteMediaSet(callerCtx(r.Context(), c), ont, msID); err != nil {
+	ctx := callerCtx(r.Context(), c)
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, msID) {
+		return
+	}
+	if err := h.Service.Media.DeleteMediaSet(ctx, ont, msID); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -98,9 +132,13 @@ func (h *Handler) listMediaDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	msID := chi.URLParam(r, "mediaSetId")
+	ctx := callerCtx(r.Context(), c)
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, msID) {
+		return
+	}
 	objType := strings.TrimSpace(r.URL.Query().Get("objectType"))
 	objPK := strings.TrimSpace(r.URL.Query().Get("objectPk"))
-	docs, err := h.Service.Media.ListDocuments(callerCtx(r.Context(), c), ont, msID, objType, objPK, c.Markings)
+	docs, err := h.Service.Media.ListDocuments(ctx, ont, msID, objType, objPK, c.Markings)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -118,6 +156,9 @@ func (h *Handler) ingestMediaDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	msID := chi.URLParam(r, "mediaSetId")
+	if !h.checkMediaSetCompass(callerCtx(r.Context(), c), w, r, c, ont, msID) {
+		return
+	}
 	embMode := strings.TrimSpace(r.Header.Get(media.EmbeddingModeHeader))
 
 	req := media.IngestDocumentRequest{
@@ -294,7 +335,15 @@ func (h *Handler) listMediaChunks(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	docID := chi.URLParam(r, "docId")
-	chunks, err := h.Service.Media.ListChunks(callerCtx(r.Context(), c), ont, docID, c.Markings)
+	ctx := callerCtx(r.Context(), c)
+	if h.Service.Compass != nil && !strings.EqualFold(c.Kind, "SERVICE") {
+		if doc, derr := h.Service.Media.GetDocument(ctx, ont, docID, c.Markings); derr == nil && doc != nil {
+			if !h.checkMediaSetCompass(ctx, w, r, c, ont, doc.MediaSetID) {
+				return
+			}
+		}
+	}
+	chunks, err := h.Service.Media.ListChunks(ctx, ont, docID, c.Markings)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -335,6 +384,9 @@ func (h *Handler) getMediaDocumentContent(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		h.recordDeniedRead(r, c, "MEDIA_DOWNLOAD", "MediaDocument", docID, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, doc.MediaSetID) {
 		return
 	}
 	if doc.ObjectType != "" && doc.ObjectPK != "" {
@@ -1267,6 +1319,9 @@ func (h *Handler) searchMediaSets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := callerCtx(r.Context(), c)
+	if req.MediaSetID != "" && !h.checkMediaSetCompass(ctx, w, r, c, req.Ontology, req.MediaSetID) {
+		return
+	}
 	resp, err := h.Service.Media.SearchChunks(ctx, req, func(vctx context.Context, objType, objPK string) (bool, error) {
 		return h.Service.isBoundObjectVisible(vctx, c, objType, objPK)
 	})
@@ -1274,6 +1329,18 @@ func (h *Handler) searchMediaSets(w http.ResponseWriter, r *http.Request) {
 		h.recordDeniedRead(r, c, "MEDIA_SEARCH", "MediaSet", "", err)
 		httpx.WriteError(w, r, err)
 		return
+	}
+	if h.Service.Compass != nil && !strings.EqualFold(c.Kind, "SERVICE") && len(resp.Hits) > 0 {
+		if snap, serr := h.Service.Compass.LoadSnapshot(ctx, compassguard.KindMediaSet); serr == nil {
+			subj := h.Service.compassSubject(c)
+			filtered := make([]media.ChunkHit, 0, len(resp.Hits))
+			for _, hit := range resp.Hits {
+				if snap.Evaluate(subj, compassguard.KindMediaSet, req.Ontology, hit.MediaSetID, hit.MediaSetName).Allowed {
+					filtered = append(filtered, hit)
+				}
+			}
+			resp.Hits = filtered
+		}
 	}
 	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
 		Operation:     "MEDIA_SEARCH",

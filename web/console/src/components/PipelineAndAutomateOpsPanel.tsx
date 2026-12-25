@@ -263,10 +263,14 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
               </thead>
               <tbody>
                 {pipelines.map((p) => (
-                  <tr key={p.objectType}>
+                  <tr key={`${p.objectType}-${p.sourceId || p.connector}`}>
                     <td className="font-mono-num font-semibold text-[12px]">{p.objectType}</td>
                     <td className="font-mono-num text-[12px]">
-                      <Badge tone="blue" mono>{p.connector}</Badge> {p.table}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge tone="blue" mono>{p.connector}</Badge>
+                        {p.connectorKind && <Badge tone="neutral" mono>{p.connectorKind}</Badge>}
+                        <span>{p.table}</span>
+                      </div>
                     </td>
                     <td>
                       <Badge tone={p.schemaDriftPolicy === "BLOCK" ? "red" : "amber"} mono>
@@ -324,12 +328,19 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                       {r.errorMessage || r.status === "FAILED" ? (
                         <span className="text-rose-600">{r.errorMessage || t("common.errorForOwners")}</span>
                       ) : r.schemaDrift?.detected ? (
-                        <span>
-                          {r.schemaDrift.missingColumns?.length ? `missing:[${r.schemaDrift.missingColumns.join(",")}] ` : ""}
-                          {r.schemaDrift.extraColumns?.length ? `extra:[${r.schemaDrift.extraColumns.join(",")}]` : ""}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {r.schemaDrift.connectorKind && <Badge tone="neutral" mono>{r.schemaDrift.connectorKind}</Badge>}
+                          <Badge tone="amber">{t("dataHealth.driftDetected")}</Badge>
+                          <span>
+                            {r.schemaDrift.missingColumns?.length ? `${t("dataHealth.driftMissing")}:[${r.schemaDrift.missingColumns.join(",")}] ` : ""}
+                            {r.schemaDrift.extraColumns?.length ? `${t("dataHealth.driftExtra")}:[${r.schemaDrift.extraColumns.join(",")}]` : ""}
+                          </span>
+                        </div>
                       ) : (
-                        <span style={{ color: "var(--text-muted)" }}>Clean</span>
+                        <div className="flex items-center gap-1">
+                          {r.schemaDrift?.connectorKind && <Badge tone="neutral" mono>{r.schemaDrift.connectorKind}</Badge>}
+                          <Badge tone="green">{t("dataHealth.driftClean")}</Badge>
+                        </div>
                       )}
                     </td>
                     <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>

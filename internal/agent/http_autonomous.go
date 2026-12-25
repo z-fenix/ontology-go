@@ -7,11 +7,16 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
+	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func (h *Handler) listDomainMemories(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -25,13 +30,28 @@ func (h *Handler) listDomainMemories(w http.ResponseWriter, r *http.Request, cal
 	}
 	objType := strings.TrimSpace(r.URL.Query().Get("objectType"))
 	objPK := strings.TrimSpace(r.URL.Query().Get("objectPk"))
+	statusParam := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	includeExpired := strings.EqualFold(r.URL.Query().Get("includeExpired"), "true")
 	limit := 50
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	list, err := h.Runtime.DomainGov.ListDomainMemories(r.Context(), ont, objType, objPK, limit)
+	scope := MemoryAccessScope{
+		Enforce:         true,
+		CallerMarkings:  caller.Markings,
+		ExcludeExpired:  !includeExpired,
+		ExcludeRejected: statusParam == "",
+	}
+	switch statusParam {
+	case MemoryStatusProposed, MemoryStatusVerified, MemoryStatusRejected:
+		scope.AllowedStatuses = []string{statusParam}
+		scope.ExcludeRejected = false
+	case "ALL":
+		scope.ExcludeRejected = false
+	}
+	list, err := h.Runtime.DomainGov.ListDomainMemories(WithMemoryAccess(r.Context(), scope), ont, objType, objPK, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_LIST_FAILED", "message": err.Error()})
 		return
@@ -45,16 +65,20 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		return
 	}
 	var in struct {
-		ID            string   `json:"id"`
-		Ontology      string   `json:"ontology"`
-		Scope         string   `json:"scope"`
-		ObjectType    string   `json:"objectType"`
-		ObjectPK      string   `json:"objectPk"`
-		Title         string   `json:"title"`
-		Content       string   `json:"content"`
-		Tags          []string `json:"tags"`
-		Confidence    float64  `json:"confidence"`
-		EmbeddingMode string   `json:"embeddingMode"`
+		ID                 string     `json:"id"`
+		Ontology           string     `json:"ontology"`
+		Scope              string     `json:"scope"`
+		ObjectType         string     `json:"objectType"`
+		ObjectPK           string     `json:"objectPk"`
+		Title              string     `json:"title"`
+		Content            string     `json:"content"`
+		Tags               []string   `json:"tags"`
+		Markings           []string   `json:"markings"`
+		VerificationStatus string     `json:"verificationStatus"`
+		ExpiresAt          *time.Time `json:"expiresAt"`
+		TTLDays            int        `json:"ttlDays"`
+		Confidence         float64    `json:"confidence"`
+		EmbeddingMode      string     `json:"embeddingMode"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
@@ -68,6 +92,14 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		in.Ontology = "mro"
 	}
 	if writeDenied(w, caller.mayUse(in.Ontology), "") {
+		return
+	}
+	normMarks := authz.NormalizeMarkings(in.Markings)
+	if len(normMarks) > 0 && !h.Runtime.isAdmin(caller) && !authz.SatisfiesMarkings(caller.Markings, normMarks) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"errorCode": "MARKING_DENIED",
+			"message":   "caller cannot attach CBAC markings they do not hold",
+		})
 		return
 	}
 	createdBy := caller.ID
@@ -92,19 +124,40 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		httpx.WriteError(w, r, err)
 		return
 	}
+	vStatus := normalizeMemoryStatus(in.VerificationStatus)
+	if vStatus == MemoryStatusRejected {
+		vStatus = MemoryStatusProposed
+	}
+	var verifiedBy string
+	var verifiedAt *time.Time
+	if vStatus == MemoryStatusVerified {
+		now := time.Now().UTC()
+		verifiedBy = caller.ID
+		verifiedAt = &now
+	}
+	expiresAt := in.ExpiresAt
+	if expiresAt == nil && in.TTLDays > 0 {
+		exp := time.Now().UTC().Add(time.Duration(in.TTLDays) * 24 * time.Hour)
+		expiresAt = &exp
+	}
 
 	saved, err := h.Runtime.DomainGov.UpsertDomainMemory(r.Context(), DomainMemory{
-		ID:            in.ID,
-		Ontology:      in.Ontology,
-		Scope:         in.Scope,
-		ObjectType:    in.ObjectType,
-		ObjectPK:      in.ObjectPK,
-		Title:         in.Title,
-		Content:       in.Content,
-		Tags:          in.Tags,
-		Confidence:    in.Confidence,
-		EmbeddingMode: vec.Mode,
-		CreatedBy:     createdBy,
+		ID:                 in.ID,
+		Ontology:           in.Ontology,
+		Scope:              in.Scope,
+		ObjectType:         in.ObjectType,
+		ObjectPK:           in.ObjectPK,
+		Title:              in.Title,
+		Content:            in.Content,
+		Tags:               in.Tags,
+		Markings:           normMarks,
+		VerificationStatus: vStatus,
+		VerifiedBy:         verifiedBy,
+		VerifiedAt:         verifiedAt,
+		ExpiresAt:          expiresAt,
+		Confidence:         in.Confidence,
+		EmbeddingMode:      vec.Mode,
+		CreatedBy:          createdBy,
 	}, vec.Values)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SAVE_FAILED", "message": err.Error()})
@@ -119,12 +172,13 @@ func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 	var in struct {
-		Ontology      string `json:"ontology"`
-		Query         string `json:"query"`
-		ObjectType    string `json:"objectType"`
-		ObjectPK      string `json:"objectPk"`
-		TopK          int    `json:"topK"`
-		EmbeddingMode string `json:"embeddingMode"`
+		Ontology        string `json:"ontology"`
+		Query           string `json:"query"`
+		ObjectType      string `json:"objectType"`
+		ObjectPK        string `json:"objectPk"`
+		TopK            int    `json:"topK"`
+		EmbeddingMode   string `json:"embeddingMode"`
+		IncludeProposed bool   `json:"includeProposed"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
@@ -146,12 +200,198 @@ func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, c
 		httpx.WriteError(w, r, err)
 		return
 	}
-	hits, err := h.Runtime.DomainGov.SearchDomainMemories(r.Context(), in.Ontology, in.Query, qVec, in.ObjectType, in.ObjectPK, in.TopK)
+	allowedStatuses := []string{MemoryStatusVerified}
+	if in.IncludeProposed {
+		allowedStatuses = []string{MemoryStatusVerified, MemoryStatusProposed}
+	}
+	memCtx := WithMemoryAccess(r.Context(), MemoryAccessScope{
+		Enforce:         true,
+		CallerMarkings:  caller.Markings,
+		ExcludeExpired:  true,
+		ExcludeRejected: true,
+		AllowedStatuses: allowedStatuses,
+	})
+	hits, err := h.Runtime.DomainGov.SearchDomainMemories(memCtx, in.Ontology, in.Query, qVec, in.ObjectType, in.ObjectPK, in.TopK)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SEARCH_FAILED", "message": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"query": in.Query, "hits": hits})
+}
+
+func (h *Handler) verifyDomainMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.DomainGov == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "DOMAIN_MEMORY_UNAVAILABLE", "message": "domain memory store unavailable"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	ontParam := strings.TrimSpace(chi.URLParam(r, "ont"))
+	var in struct {
+		Decision string `json:"decision"` // APPROVE | REJECT
+		Status   string `json:"status"`   // VERIFIED | REJECTED
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	targetStatus := ""
+	switch strings.ToUpper(strings.TrimSpace(in.Decision)) {
+	case "APPROVE", "APPROVED", "VERIFY", "VERIFIED":
+		targetStatus = MemoryStatusVerified
+	case "REJECT", "REJECTED":
+		targetStatus = MemoryStatusRejected
+	default:
+		switch strings.ToUpper(strings.TrimSpace(in.Status)) {
+		case MemoryStatusVerified:
+			targetStatus = MemoryStatusVerified
+		case MemoryStatusRejected:
+			targetStatus = MemoryStatusRejected
+		}
+	}
+	if targetStatus == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_DECISION", "message": "decision must be APPROVE or REJECT"})
+		return
+	}
+	old, err := h.Runtime.DomainGov.GetDomainMemory(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "MEMORY_NOT_FOUND", "message": "domain memory not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_VERIFY_FAILED", "message": err.Error()})
+		return
+	}
+	if ontParam != "" && old.Ontology != ontParam {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "MEMORY_NOT_FOUND", "message": "domain memory not found in ontology"})
+		return
+	}
+	if writeDenied(w, caller.mayUse(old.Ontology), "") {
+		return
+	}
+	if !authz.SatisfiesMarkings(caller.Markings, old.Markings) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_DENIED", "message": "caller lacks CBAC markings required to review this memory"})
+		return
+	}
+	canReview := h.Runtime.isAdmin(caller) || caller.hasAnyGroup("approvers", "auditors", "ontology_reviewers") || caller.isAny(old.CreatedBy)
+	if !canReview {
+		writeDenied(w, forbidden("reviewing domain memory %s requires administrator, reviewer, or creator privileges", id), "FORBIDDEN")
+		return
+	}
+	updated, err := h.Runtime.DomainGov.VerifyDomainMemory(r.Context(), id, targetStatus, caller.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_VERIFY_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) eraseDomainMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.DomainGov == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "DOMAIN_MEMORY_UNAVAILABLE", "message": "domain memory store unavailable"})
+		return
+	}
+	if !h.Runtime.isAdmin(caller) {
+		writeDenied(w, forbidden("physical erasure of domain memory requires administrator privileges"), "ERASURE_FORBIDDEN")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	ontParam := strings.TrimSpace(chi.URLParam(r, "ont"))
+
+	var body struct {
+		Justification string `json:"justification"`
+	}
+	if r.Body != nil {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+				return
+			}
+		}
+	}
+	just := strings.TrimSpace(body.Justification)
+	if just == "" {
+		just = audit.JustificationFromHeaders(r.Header)
+	}
+	orgID := tenant.OrgFrom(r.Context())
+	var pgPool = func() *PGDomainGovernanceStore {
+		pg, _ := h.Runtime.DomainGov.(*PGDomainGovernanceStore)
+		return pg
+	}()
+	minLen := 12
+	matchedPolicyID := ""
+	if pgPool != nil && pgPool.Pool != nil {
+		minLen, matchedPolicyID = audit.DataErasurePolicyRequirement(r.Context(), pgPool.Pool, orgID)
+	}
+	if len([]rune(just)) < minLen {
+		writeJSON(w, http.StatusPreconditionRequired, map[string]any{
+			"errorCode": "JUSTIFICATION_REQUIRED",
+			"message":   "mandatory compliance justification (X-Justification) must be at least " + strconv.Itoa(minLen) + " characters to physically erase a domain memory",
+		})
+		return
+	}
+
+	old, err := h.Runtime.DomainGov.GetDomainMemory(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "MEMORY_NOT_FOUND", "message": "domain memory not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_ERASE_FAILED", "message": err.Error()})
+		return
+	}
+	if ontParam != "" && old.Ontology != ontParam {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "MEMORY_NOT_FOUND", "message": "domain memory not found in ontology"})
+		return
+	}
+	if writeDenied(w, caller.mayUse(old.Ontology), "") {
+		return
+	}
+
+	receiptID := "ers_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if pgPool != nil && pgPool.Pool != nil {
+		if err := audit.AppendDataErasureCheckpoint(
+			r.Context(), pgPool.Pool, orgID, matchedPolicyID, caller.ID, caller.Roles,
+			"DomainMemory", old.ID, "domain_memory_physical_erase", just,
+			map[string]any{"ontology": old.Ontology, "objectType": old.ObjectType, "objectPk": old.ObjectPK, "receiptId": receiptID},
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "CHECKPOINT_RECORD_FAILED", "message": err.Error()})
+			return
+		}
+	}
+	if err := h.Runtime.DomainGov.DeleteDomainMemory(r.Context(), old.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_ERASE_FAILED", "message": err.Error()})
+		return
+	}
+	rec := audit.ErasureReceipt{
+		ID:             receiptID,
+		OrgID:          orgID,
+		TargetKind:     "DOMAIN_MEMORY",
+		Ontology:       old.Ontology,
+		ObjectType:     old.ObjectType,
+		TargetID:       old.ID,
+		Actor:          caller.ID,
+		Justification:  just,
+		SuppressResync: false,
+		Summary: map[string]any{
+			"domainMemoriesDeleted": 1,
+			"objectType":            old.ObjectType,
+			"objectPk":              old.ObjectPK,
+			"title":                 old.Title,
+		},
+		RecordedAt: time.Now().UTC(),
+	}
+	if pgPool != nil && pgPool.Pool != nil {
+		savedRec, rerr := audit.InsertErasureReceipt(r.Context(), pgPool.Pool, rec)
+		if rerr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "RECEIPT_RECORD_FAILED", "message": rerr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, savedRec)
+		return
+	}
+	rec.ReceiptSHA256 = audit.ComputeErasureReceiptSHA256(rec)
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (h *Handler) deleteDomainMemory(w http.ResponseWriter, r *http.Request, caller Caller) {

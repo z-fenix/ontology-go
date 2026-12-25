@@ -556,6 +556,200 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listScenarioShares
+      summary: List collaborative shares and visibility for a Scenario
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Scenario visibility and share list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [visibility, shares]
+                properties:
+                  visibility:
+                    type: string
+                    enum: [PRIVATE, SHARED, ORG]
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ScenarioShare'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: upsertScenarioShare
+      summary: Grant or update a collaborative Scenario share or visibility (OWNER required)
+      tags:
+      - scenarios
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertScenarioShareRequest'
+      responses:
+        '200':
+          description: Updated Scenario visibility and share list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [visibility, shares]
+                properties:
+                  scenario:
+                    $ref: '#/components/schemas/ScenarioMeta'
+                  visibility:
+                    type: string
+                    enum: [PRIVATE, SHARED, ORG]
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ScenarioShare'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/shares/{shareId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: shareId
+      in: path
+      required: true
+      schema:
+        type: string
+    delete:
+      operationId: deleteScenarioShare
+      summary: Revoke a collaborative share on a Scenario (OWNER required)
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Share revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/fork:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: forkScenario
+      summary: Deep-copy a Scenario's overlays and action history into an independent child Scenario
+      tags:
+      - scenarios
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForkScenarioRequest'
+      responses:
+        '201':
+          description: Newly forked child Scenario metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/rebase:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: rebaseScenario
+      summary: Perform 3-way property-level rebase of a Scenario onto current live baseline rows
+      description: Compares (base_props, current_live_row, scenario_props_delta), fast-forwards non-overlapping changes, returns 409 REBASE_CONFLICT on overlapping divergent changes unless resolutions[] are provided, and re-evaluates submissionCriteria, stateMachine, writePolicy, and PlannedEffects payloads (returning 409 REBASE_CRITERIA_VIOLATED if baseline invalidated a precondition).
+      tags:
+      - scenarios
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RebaseScenarioRequest'
+      responses:
+        '200':
+          description: Rebased Scenario detail and fast-forward/resolution summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RebaseScenarioResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: REBASE_CONFLICT, REBASE_CRITERIA_VIOLATED, SCENARIO_VERSION_CHANGED, or SCENARIO_SCHEMA_OUTDATED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/scenarios/{scenarioId}/propose:
     parameters:
     - name: ont
@@ -887,6 +1081,82 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/approvals/delegations:
+    get:
+      operationId: listApprovalDelegations
+      summary: List active and revoked single-hop approval vacation delegations
+      tags:
+      - approvals
+      responses:
+        '200':
+          description: Approval delegations involving the caller (or all tenant delegations for administrators).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delegations]
+                properties:
+                  delegations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApprovalDelegation'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createApprovalDelegation
+      summary: Create a single-hop, non-transitive approval vacation delegation
+      tags:
+      - approvals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApprovalDelegationRequest'
+      responses:
+        '201':
+          description: Created approval delegation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalDelegation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: DELEGATION_CHAIN_FORBIDDEN when creating a multi-hop or cyclic delegation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/approvals/delegations/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    delete:
+      operationId: revokeApprovalDelegation
+      summary: Revoke an active approval vacation delegation
+      tags:
+      - approvals
+      responses:
+        '200':
+          description: Revoked approval delegation record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalDelegation'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -1954,9 +2224,163 @@ components:
           type: string
         description:
           type: string
+        branchName:
+          type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
         ontologyVersion:
           type: integer
           format: int64
+    ScenarioShare:
+      type: object
+      required: [id, scenarioId, subjectType, subjectId, role, grantedBy, createdAt]
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        scenarioId:
+          type: string
+        subjectType:
+          type: string
+          enum: [USER, GROUP]
+        subjectId:
+          type: string
+        role:
+          type: string
+          enum: [VIEWER, CONTRIBUTOR, OWNER]
+        grantedBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    UpsertScenarioShareRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        subjectType:
+          type: string
+          enum: [USER, GROUP]
+        subjectId:
+          type: string
+        role:
+          type: string
+          enum: [VIEWER, CONTRIBUTOR, OWNER]
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+    ForkScenarioRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+    RebaseResolution:
+      type: object
+      required: [objectType, objectPk, strategy]
+      properties:
+        objectType:
+          type: string
+        objectPk:
+          type: string
+        property:
+          type: string
+        strategy:
+          type: string
+          enum: [KEEP_SCENARIO, TAKE_BASELINE, SET_VALUE]
+        value: {}
+    RebaseScenarioRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        resolutions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RebaseResolution'
+    RebaseScenarioResult:
+      type: object
+      required: [scenario, rebasedObjects, fastForwardedProperties, resolvedConflicts]
+      properties:
+        scenario:
+          $ref: '#/components/schemas/ScenarioDetail'
+        rebasedObjects:
+          type: integer
+        fastForwardedProperties:
+          type: integer
+        resolvedConflicts:
+          type: integer
+    ApprovalDelegation:
+      type: object
+      required: [id, delegatorId, delegateId, startsAt, endsAt, status, createdAt]
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        delegatorId:
+          type: string
+        delegatorGroups:
+          type: array
+          items:
+            type: string
+        delegateId:
+          type: string
+        ontologies:
+          type: array
+          items:
+            type: string
+        actionTypes:
+          type: array
+          items:
+            type: string
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, REVOKED]
+        createdAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    CreateApprovalDelegationRequest:
+      type: object
+      additionalProperties: false
+      required: [delegateId, endsAt]
+      properties:
+        delegatorId:
+          type: string
+        delegateId:
+          type: string
+        ontologies:
+          type: array
+          items:
+            type: string
+        actionTypes:
+          type: array
+          items:
+            type: string
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        reason:
+          type: string
     ScenarioStatus:
       type: string
       enum:
@@ -1965,6 +2389,7 @@ components:
       - COMMITTED
       - DISCARDED
       - SCHEMA_OUTDATED
+      - BRANCH_MERGED
     ScenarioMeta:
       type: object
       required:
@@ -1981,6 +2406,13 @@ components:
           type: string
         ontology:
           type: string
+        branchName:
+          type: string
+        parentScenarioId:
+          type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
         baseOntologyVersion:
           type: integer
           format: int64
@@ -2110,6 +2542,13 @@ components:
         - links
         - summary
         properties:
+          callerRole:
+            type: string
+            enum: [VIEWER, CONTRIBUTOR, OWNER]
+          shares:
+            type: array
+            items:
+              $ref: '#/components/schemas/ScenarioShare'
           steps:
             type: array
             items:

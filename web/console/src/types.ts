@@ -283,6 +283,21 @@ export interface MergeLedgerRecord {
   unmergeReason?: string;
 }
 
+export interface StateTransition {
+  from: string[];
+  to: string;
+  allowedActions?: string[];
+  description?: string;
+}
+
+export interface StateMachineSpec {
+  property: string;
+  initial: string;
+  terminalStates?: string[];
+  enforceOnSync?: "WARN" | "BLOCK" | string;
+  transitions: StateTransition[];
+}
+
 export interface ObjectType {
   rid?: string;
   apiName: string;
@@ -309,6 +324,7 @@ export interface ObjectType {
   authz?: AuthzConfig;
   restrictedView?: RestrictedViewPolicy;
   entityResolution?: EntityResolutionPolicy;
+  stateMachine?: StateMachineSpec;
   search?: SearchConfig;
   virtual?: { kind: string; actionType?: string };
 }
@@ -395,7 +411,9 @@ export interface ApprovalStage {
   mode?: "ANY" | "ALL" | string;
   requiredApprovals?: number;
   approverGroups?: string[];
+  approverUsers?: string[];
   approverRelation?: string;
+  approverFromProperty?: string;
   timeoutMinutes?: number;
   onTimeout?: "EXPIRE" | "ESCALATE" | string;
   escalateToGroups?: string[];
@@ -828,16 +846,24 @@ export interface LineageNode {
     | "PROPERTY"
     | "CODE_RULE"
     | "LINK_TYPE"
+    | "PIPELINE_COLUMN"
+    | "MATERIALIZATION"
+    | "DATASET_COLUMN"
+    | "SHARED_PROPERTY"
     | "LINK_PROPERTY"
     | "INTERFACE_TYPE"
     | "ACTION_TYPE"
+    | "ACTION_PARAMETER"
+    | "ACTION_WRITE"
     | "FUNCTION_TYPE"
     | "AUTOMATION_TYPE"
     | "WRITEBACK_SINK"
     | "WEBHOOK"
     | "OBJECT_VIEW"
     | "WORKSHOP_APP"
+    | "WORKSHOP_WIDGET"
     | "QUIVER_BOARD"
+    | "LIVE_REPORT"
     | "AGENT_TYPE"
     | "SDK_APPLICATION"
     | string;
@@ -858,6 +884,7 @@ export interface LineageResponse {
   ontology: string;
   version: number;
   scope?: "static" | "full" | string;
+  granularity?: "asset" | "property" | string;
   node?: string;
   direction?: string;
   depth?: number;
@@ -885,15 +912,43 @@ export interface HealthCheckResult {
   ontology: string;
   objectType: string;
   checkName: string;
-  checkKind: "FRESHNESS" | "COMPLETENESS" | "REFERENTIAL_INTEGRITY" | "UNIQUENESS" | string;
+  checkKind:
+    | "FRESHNESS"
+    | "COMPLETENESS"
+    | "REFERENTIAL_INTEGRITY"
+    | "UNIQUENESS"
+    | "VOLUME_DRIFT"
+    | "NUMERIC_BOUNDS"
+    | "DISTRIBUTION"
+    | "CUSTOM_PREDICATE"
+    | string;
   status: "HEALTHY" | "WARNING" | "UNHEALTHY" | "ERROR" | string;
   severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  onFailure?: "ALERT_ONLY" | "BLOCK_DOWNSTREAM" | string;
+  circuitOpen?: boolean;
   message: string;
   observedValue?: number | null;
   thresholdValue?: number | null;
   sampleCount: number;
   details?: Record<string, unknown>;
   checkedAt: string;
+}
+
+export interface HealthCircuitOverride {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  objectType: string;
+  checkName?: string;
+  targetKind?: "PIPELINE" | "MATERIALIZATION" | "" | string;
+  targetId?: string;
+  justification: string;
+  checkpointId?: string;
+  overriddenBy: string;
+  consumedAt?: string | null;
+  consumedByRun?: string;
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface HealthAlert {
@@ -916,6 +971,7 @@ export interface ObjectHealthSummary {
   objectType: string;
   displayName: string;
   status: string;
+  circuitOpen?: boolean;
   healthyCount: number;
   warningCount: number;
   unhealthyCount: number;
@@ -926,6 +982,7 @@ export interface OntologyHealthReport {
   ontology: string;
   orgId: string;
   overallStatus: string;
+  circuitOpen?: boolean;
   evaluatedAt: string;
   totalChecks: number;
   healthyCount: number;
@@ -933,6 +990,7 @@ export interface OntologyHealthReport {
   unhealthyCount: number;
   objects: ObjectHealthSummary[];
   alerts: HealthAlert[];
+  activeOverrides?: HealthCircuitOverride[];
 }
 
 export interface ApprovalDecision {
@@ -941,9 +999,36 @@ export interface ApprovalDecision {
   stageIndex: number;
   approverId: string;
   approverName?: string;
+  delegatedFrom?: string;
   decision: "APPROVE" | "REJECT" | "ESCALATE" | string;
   comment?: string;
   createdAt: string;
+}
+
+export interface ApprovalDelegation {
+  id: string;
+  orgId?: string;
+  delegatorId: string;
+  delegatorGroups?: string[];
+  delegateId: string;
+  ontologies?: string[];
+  actionTypes?: string[];
+  startsAt: string;
+  endsAt: string;
+  reason?: string;
+  status: "ACTIVE" | "REVOKED" | string;
+  createdAt: string;
+  revokedAt?: string | null;
+}
+
+export interface CreateApprovalDelegationRequest {
+  delegatorId?: string;
+  delegateId: string;
+  ontologies?: string[];
+  actionTypes?: string[];
+  startsAt?: string;
+  endsAt: string;
+  reason?: string;
 }
 
 export interface ApprovalRequest {
@@ -984,10 +1069,26 @@ export interface WatchDeltaEvent {
 
 export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED" | "BRANCH_MERGED";
 
+export type ScenarioVisibility = "PRIVATE" | "SHARED" | "ORG";
+export type ScenarioShareRole = "VIEWER" | "CONTRIBUTOR" | "OWNER";
+
+export interface ScenarioShare {
+  id: string;
+  orgId?: string;
+  scenarioId: string;
+  subjectType: "USER" | "GROUP";
+  subjectId: string;
+  role: ScenarioShareRole;
+  grantedBy: string;
+  createdAt: string;
+}
+
 export interface ScenarioMeta {
   scenarioId: string;
   ontology: string;
   branchName?: string;
+  parentScenarioId?: string;
+  visibility?: ScenarioVisibility | string;
   baseOntologyVersion: number;
   name: string;
   description?: string;
@@ -998,6 +1099,33 @@ export interface ScenarioMeta {
   createdAt: string;
   updatedAt: string;
   committedAt?: string;
+}
+
+export interface RebaseConflict {
+  objectType: string;
+  objectPk: string;
+  property: string;
+  kind: string;
+  baseVersion: number;
+  liveVersion: number;
+  baseValue?: unknown;
+  baselineValue?: unknown;
+  scenarioValue?: unknown;
+}
+
+export interface RebaseResolution {
+  objectType: string;
+  objectPk: string;
+  property?: string;
+  strategy: "KEEP_SCENARIO" | "TAKE_BASELINE" | "SET_VALUE";
+  value?: unknown;
+}
+
+export interface RebaseScenarioResult {
+  scenario: ScenarioDetail;
+  rebasedObjects: number;
+  fastForwardedProperties: number;
+  resolvedConflicts: number;
 }
 
 export interface PlannedEffect {
@@ -1039,6 +1167,8 @@ export interface ScenarioLinkOverlay {
 }
 
 export interface ScenarioDetail extends ScenarioMeta {
+  callerRole?: ScenarioShareRole | string;
+  shares?: ScenarioShare[];
   steps: ScenarioStepView[];
   objects: ScenarioObjectOverlay[];
   links: ScenarioLinkOverlay[];
@@ -1714,6 +1844,38 @@ export interface WorkshopButtonSpec {
   events: WorkshopEventActionSpec[];
 }
 
+export interface WorkshopMapLayerSpec {
+  id: string;
+  label?: string;
+  i18n?: I18nMap;
+  inputVariable: string;
+  geoProperty?: string;
+  colorProperty?: string;
+  color?: string;
+  opacity?: number;
+}
+
+export interface WorkshopQueueActionSpec {
+  actionType: string;
+  objectParam: string;
+  assigneeParam?: string;
+  paramBindings?: Record<string, string>;
+  label?: string;
+  i18n?: I18nMap;
+}
+
+export interface WorkshopOperationalQueueSpec {
+  priorityProperty?: string;
+  slaDueProperty: string;
+  assigneeProperty?: string;
+  statusProperty?: string;
+  atRiskMinutes?: number;
+  completedValues?: string[];
+  claimAction?: WorkshopQueueActionSpec;
+  reassignAction?: WorkshopQueueActionSpec;
+  resolveAction?: WorkshopQueueActionSpec;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -1727,6 +1889,8 @@ export interface WorkshopWidgetSpec {
     | "object_view"
     | "pivot_table"
     | "map"
+    | "spatial_map"
+    | "operational_queue"
     | "action_panel"
     | "timeseries_chart"
     | "kanban_board"
@@ -1774,6 +1938,8 @@ export interface WorkshopWidgetSpec {
   mediaSet?: string;
   geoProperty?: string;
   geofenceTargetVariable?: string;
+  layers?: WorkshopMapLayerSpec[];
+  queue?: WorkshopOperationalQueueSpec;
   agentType?: string;
   contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
@@ -2299,7 +2465,9 @@ export interface CompareScenariosResult {
 
 export interface PipelineConfigSummary {
   objectType: string;
+  sourceId?: string;
   connector: string;
+  connectorKind?: string;
   table: string;
   mode: string;
   transformSql?: string;
@@ -2308,10 +2476,12 @@ export interface PipelineConfigSummary {
 
 export interface SchemaDriftReport {
   detected: boolean;
+  connectorKind?: string;
   policy: string;
   missingColumns?: string[];
   extraColumns?: string[];
   sourceColumns?: string[];
+  sourceColumnTypes?: Record<string, string>;
 }
 
 export interface SyncRunRecord {
@@ -2883,6 +3053,11 @@ export interface DomainMemory {
   title: string;
   content: string;
   tags?: string[];
+  markings?: string[];
+  verificationStatus?: "PROPOSED" | "VERIFIED" | "REJECTED" | string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  expiresAt?: string;
   confidence: number;
   sourceSessionId?: string;
   embeddingMode: string;
@@ -3561,13 +3736,24 @@ export interface CompassProjectResource {
   id: string;
   orgId: string;
   projectId: string;
-  resourceKind: "ONTOLOGY" | "PIPELINE" | "WORKSHOP_APP" | "AGENT_WORKFLOW" | "MEDIA_SET" | "QUIVER_ANALYSIS" | string;
+  resourceKind:
+    | "ONTOLOGY"
+    | "PIPELINE"
+    | "WORKSHOP_APP"
+    | "AGENT_WORKFLOW"
+    | "MEDIA_SET"
+    | "QUIVER_ANALYSIS"
+    | "LIVE_REPORT"
+    | string;
   ontology?: string;
   resourceId: string;
   displayName: string;
   metadata?: Record<string, unknown>;
   addedBy?: string;
   createdAt: string;
+  trashedAt?: string;
+  trashedBy?: string;
+  purgeAfter?: string;
 }
 
 export interface CompassProject {
@@ -3590,6 +3776,15 @@ export interface CompassProject {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  trashedAt?: string;
+  trashedBy?: string;
+  purgeAfter?: string;
+  daysRemaining?: number;
+}
+
+export interface CompassTrashListResponse {
+  projects: CompassProject[];
+  resources: CompassProjectResource[];
 }
 
 export type CatalogAssetKind =
@@ -4107,7 +4302,8 @@ export type NotificationCategory =
   | "PROPOSAL_REVIEW"
   | "ACTION_NOTIFY"
   | "COMMENT_MENTION"
-  | "EXTRACTION_REVIEW";
+  | "EXTRACTION_REVIEW"
+  | "REPORT_SUBSCRIPTION";
 export type NotificationSeverity = "INFO" | "WARNING" | "URGENT";
 export type NotificationDeliveryStatus = "PENDING" | "SENDING" | "SENT" | "DEAD_LETTER";
 
@@ -4838,4 +5034,198 @@ export interface GraphPropagateResult {
   visitedNodes: number;
   truncated?: boolean;
   affectedNodes: PropagatedNodeImpact[];
+}
+
+export interface LiveReportSubscription {
+  subscriptionId: string;
+  orgId?: string;
+  reportId: string;
+  ontology: string;
+  name: string;
+  cronExpr: string;
+  timezone: string;
+  recipientUsers: string[];
+  recipientGroups: string[];
+  channelIds: string[];
+  attachPdfOnDirectEmail: boolean;
+  snapshotTtlHours: number;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateLiveReportSubscriptionInput {
+  name: string;
+  cronExpr: string;
+  timezone?: string;
+  recipientUsers?: string[];
+  recipientGroups?: string[];
+  channelIds?: string[];
+  attachPdfOnDirectEmail?: boolean;
+  snapshotTtlHours?: number;
+  enabled?: boolean;
+}
+
+export interface LiveReportSnapshot {
+  snapshotId: string;
+  orgId?: string;
+  subscriptionId: string;
+  reportId: string;
+  ontology: string;
+  recipientId: string;
+  filename: string;
+  watermarkText: string;
+  sha256: string;
+  sizeBytes: number;
+  renderedAt: string;
+  expiresAt: string;
+}
+
+export interface ReportSubscriptionRunResult {
+  subscriptionId: string;
+  reportId: string;
+  ontology: string;
+  tickMinute: string;
+  skippedDuplicate?: boolean;
+  recipientsResolved: number;
+  snapshotsCreated: number;
+  skippedUnauthorized?: number;
+  groupNoticesQueued: number;
+  snapshots?: LiveReportSnapshot[];
+}
+
+export type ExecutionTraceKind = "AGENT_TURN" | "AIP_LOGIC" | "WORKFLOW_STEP";
+export type ExecutionSpanKind =
+  | "PROMPT_RENDER"
+  | "LLM_CALL"
+  | "RAG_RETRIEVE"
+  | "TOOL_CALL"
+  | "SUBAGENT_DELEGATE"
+  | "GUARDRAIL";
+
+export interface ExecutionTrace {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  kind: ExecutionTraceKind | string;
+  sessionId?: string;
+  agentType?: string;
+  functionName?: string;
+  promptVersion?: string;
+  providerMode: "live" | "replay" | string;
+  model?: string;
+  actorId: string;
+  markings?: string[];
+  inputJson?: Record<string, unknown>;
+  outputJson?: Record<string, unknown>;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | "ABORTED" | string;
+  errorMessage?: string;
+  totalDurationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  createdAt: string;
+}
+
+export interface ExecutionSpan {
+  id: string;
+  orgId?: string;
+  traceId: string;
+  parentSpanId?: string;
+  seq: number;
+  spanKind: ExecutionSpanKind | string;
+  name: string;
+  inputJson?: Record<string, unknown>;
+  outputJson?: Record<string, unknown>;
+  metadataJson?: Record<string, unknown>;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | "BLOCKED" | string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface TraceDetail {
+  trace: ExecutionTrace;
+  spans: ExecutionSpan[];
+}
+
+export interface TraceReplayRequest {
+  promptVersionId?: string;
+  model?: string;
+  provider?: string;
+  providerMode?: "live" | "replay";
+}
+
+export interface SpanReplayDiff {
+  seq: number;
+  spanKind: string;
+  name: string;
+  baselineOutput: string;
+  candidateOutput: string;
+  unifiedDiff: string;
+  baselineTokens: number;
+  candidateTokens: number;
+  tokenDelta: number;
+  baselineDurationMs: number;
+  candidateDurationMs: number;
+  durationDeltaMs: number;
+  baselineCostCny: number;
+  candidateCostCny: number;
+  costDeltaCny: number;
+  changed: boolean;
+}
+
+export interface TraceReplayResult {
+  traceId: string;
+  ontology: string;
+  kind: string;
+  providerMode: string;
+  baselineModel: string;
+  candidateModel: string;
+  baselinePromptVersion?: string;
+  candidatePromptVersion?: string;
+  readOnlySandbox: boolean;
+  baselineOutput: string;
+  candidateOutput: string;
+  outputUnifiedDiff: string;
+  baselineTokens: number;
+  candidateTokens: number;
+  totalTokenDelta: number;
+  baselineDurationMs: number;
+  candidateDurationMs: number;
+  totalDurationDeltaMs: number;
+  baselineCostCny: number;
+  candidateCostCny: number;
+  totalCostDeltaCny: number;
+  spanDiffs: SpanReplayDiff[];
+}
+
+export interface BranchCopilotRequest {
+  prompt: string;
+  providerMode?: "live" | "replay";
+  provider?: string;
+  model?: string;
+}
+
+export interface BranchCopilotResponse {
+  ontology: string;
+  branch: string;
+  providerMode: string;
+  provider?: string;
+  model?: string;
+  valid: boolean;
+  attempts: number;
+  summary: string;
+  changedFiles: string[];
+  proposedFiles: SourceFile[];
+  unifiedDiff: string;
+  diagnostics?: SpecDiagnostic[];
+  changeset?: { changes?: SpecChange[] | null };
+  blastRadius?: ImpactReport;
 }

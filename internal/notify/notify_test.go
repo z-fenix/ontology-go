@@ -540,3 +540,92 @@ func TestUserPreferencesOptOutAndNonDefaultOrgSecretIsolation(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestReportSubscriptionZeroLeakAndDirectEmailPDF(t *testing.T) {
+	ctx := tenant.WithOrg(context.Background(), "default")
+	store := NewMemStore()
+	svc := NewService(store, nil, nil, nil)
+
+	chSMTP, err := svc.CreateChannel(ctx, "admin", ChannelInput{
+		Name:   "direct-smtp",
+		Kind:   ChannelEmailSMTP,
+		Config: map[string]any{"host": "127.0.0.1", "port": 2525, "tlsMode": "none", "fromAddress": "reports@onto.local"},
+	})
+	if err != nil {
+		t.Fatalf("create smtp: %v", err)
+	}
+	chFeishu, err := svc.CreateChannel(ctx, "admin", ChannelInput{
+		Name:   "ops-feishu",
+		Kind:   ChannelFeishu,
+		Config: map[string]any{"webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+	})
+	if err != nil {
+		t.Fatalf("create feishu: %v", err)
+	}
+
+	pdfSample := []byte("%PDF-1.4\n%Alice-Watermark\n%%EOF\n")
+	res1, err := svc.EmitReportSnapshotRecipient(ctx, ReportSnapshotRecipientInput{
+		Ontology:         "supply_chain",
+		ReportID:         "rpt_1",
+		ReportTitle:      "Weekly Executive Supply Risk",
+		SubscriptionID:   "sub_1",
+		SubscriptionName: "Monday 08:00",
+		SnapshotID:       "snap_alice",
+		RecipientID:      "alice",
+		RecipientEmail:   "alice@onto.local",
+		DeepLink:         "/?module=reports&ontology=supply_chain&reportId=rpt_1&snapshotId=snap_alice",
+		ChannelIDs:       []string{chSMTP.ID, chFeishu.ID},
+		AttachPDF:        true,
+		PDFFilename:      "weekly_alice.pdf",
+		PDFBytes:         pdfSample,
+		DedupeKey:        "sub_1:2026-01-01T08:00Z:alice",
+	})
+	if err != nil {
+		t.Fatalf("EmitReportSnapshotRecipient: %v", err)
+	}
+	if res1.InboxCreated != 1 || res1.DeliveriesQueued != 1 {
+		t.Fatalf("expected 1 inbox + 1 smtp delivery only (never feishu), got %+v", res1)
+	}
+
+	res2, err := svc.EmitReportSubscriptionGroupNotice(ctx, ReportSubscriptionGroupInput{
+		Ontology:         "supply_chain",
+		ReportID:         "rpt_1",
+		ReportTitle:      "Weekly Executive Supply Risk",
+		SubscriptionID:   "sub_1",
+		SubscriptionName: "Monday 08:00",
+		DeepLink:         "/?module=reports&ontology=supply_chain&reportId=rpt_1",
+		ChannelIDs:       []string{chSMTP.ID, chFeishu.ID},
+		DedupeKey:        "sub_1:2026-01-01T08:00Z:group",
+	})
+	if err != nil {
+		t.Fatalf("EmitReportSubscriptionGroupNotice: %v", err)
+	}
+	if res2.DeliveriesQueued != 1 {
+		t.Fatalf("expected 1 feishu group delivery, got %+v", res2)
+	}
+
+	deliveries, err := store.ListDeliveries(ctx, DeliveryFilter{Limit: 10})
+	if err != nil || len(deliveries) != 2 {
+		t.Fatalf("ListDeliveries: len=%d err=%v", len(deliveries), err)
+	}
+	for _, d := range deliveries {
+		switch d.ChannelKind {
+		case ChannelEmailSMTP:
+			if cfgString(d.Payload, "pdfAttachmentBase64") == "" {
+				t.Fatalf("expected pdfAttachmentBase64 on 1-to-1 personal SMTP delivery")
+			}
+			mimeBytes := buildSanitizedMIMEMessage("Ontology Reports", "reports@onto.local", d.RecipientTarget, d.Subject, d.Payload)
+			mimeStr := string(mimeBytes)
+			if !strings.Contains(mimeStr, "multipart/mixed") || !strings.Contains(mimeStr, "Content-Type: application/pdf; name=\"weekly_alice.pdf\"") {
+				t.Fatalf("expected multipart/mixed PDF MIME attachment, got:\n%s", mimeStr)
+			}
+		case ChannelFeishu:
+			if _, hasPDF := d.Payload["pdfAttachmentBase64"]; hasPDF {
+				t.Fatalf("security violation: feishu group payload must never carry pdfAttachmentBase64")
+			}
+			if cfgString(d.Payload, "resourceId") != "rpt_1" {
+				t.Fatalf("expected feishu group delivery to reference reportId only, got %+v", d.Payload)
+			}
+		}
+	}
+}

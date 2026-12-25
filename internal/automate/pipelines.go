@@ -3,6 +3,7 @@ package automate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // maxPipelineRuns is how many scheduled pipelines of one ontology a process runs at the same time.
@@ -19,9 +22,10 @@ const maxPipelineRuns = 4
 // PipelineScheduler runs the ACTIVE pipelines of an ontology at the times their scheduleCron names (in UTC), once
 // per tick however many replicas there are.
 type PipelineScheduler struct {
-	Store      *Store
-	Ontologies OntologySource
-	Pipelines  *pipeline.Executor
+	Store          *Store
+	Ontologies     OntologySource
+	Pipelines      *pipeline.Executor
+	CircuitBreaker pipeline.CircuitBreaker
 	// Tick is how often the scheduler wakes to check (default 1m).
 	Tick time.Duration
 
@@ -72,12 +76,51 @@ func (s *PipelineScheduler) check(ctx context.Context, from, to time.Time) error
 	return errors.Join(failed...)
 }
 
+func (s *PipelineScheduler) circuitBreaker() pipeline.CircuitBreaker {
+	if s.CircuitBreaker != nil {
+		return s.CircuitBreaker
+	}
+	if s.Store != nil && s.Store.Pool != nil {
+		return pipeline.NewPGCircuitBreaker(s.Store.Pool)
+	}
+	return nil
+}
+
 func (s *PipelineScheduler) runPipeline(ctx context.Context, ont *spec.CompiledOntology, def *pipeline.PipelineDefinition) {
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	case <-ctx.Done():
 		return
+	}
+	if cb := s.circuitBreaker(); cb != nil {
+		var mats []pipeline.MaterializationJob
+		if s.Store != nil && s.Store.Pool != nil {
+			mats, _ = pipeline.NewPGMaterializationStore(s.Store.Pool).ListJobs(ctx, ont.APIName)
+		}
+		upOTs := pipeline.ResolveUpstreamObjectTypesForPipeline(ont, def, mats)
+		blk, cerr := cb.CheckAndConsume(ctx, ont.APIName, upOTs, pipeline.OrchestrationTargetPipeline, def.ID, "schedule:"+def.APIName)
+		if cerr != nil {
+			slog.WarnContext(ctx, "pipeline: circuit breaker check failed", "ontology", ont.APIName, "pipeline", def.APIName, "err", cerr)
+		} else if blk.Blocked {
+			metrics.CountPipelineCircuitOpenBlock(tenant.OrgFrom(ctx), ont.APIName, pipeline.OrchestrationTargetPipeline, def.APIName, blk.ObjectType)
+			reason := fmt.Sprintf("data health circuit open on %s (%s): %s", blk.ObjectType, blk.CheckName, blk.Message)
+			slog.WarnContext(ctx, "pipeline: scheduled run skipped because Data Health circuit is open",
+				"ontology", ont.APIName, "pipeline", def.APIName, "objectType", blk.ObjectType, "check", blk.CheckName)
+			if s.Store != nil && s.Store.Pool != nil {
+				_, _ = pipeline.NewPGOrchestrationStore(s.Store.Pool).EnqueueEvent(ctx, pipeline.OrchestrationEvent{
+					Ontology:           ont.APIName,
+					UpstreamDataset:    "schedule:" + blk.ObjectType,
+					UpstreamSnapshotID: pipeline.SnapshotID(time.Now().UTC().UnixNano()),
+					TargetKind:         pipeline.OrchestrationTargetPipeline,
+					TargetID:           def.ID,
+					TargetName:         def.APIName,
+					Status:             pipeline.OrchestrationEventSkippedCircuitOpen,
+					Reason:             reason,
+				})
+			}
+			return
+		}
 	}
 	run, err := s.Pipelines.TryRun(ctx, ont, def, "schedule")
 	switch {
