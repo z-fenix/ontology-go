@@ -438,6 +438,7 @@ services:
       ONTO_FGA_URL: http://openfga:8080
       ONTO_FUNCTION_CALLBACK_URL: http://action-service:8081
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
+      ONTO_AUTOMATE_ENABLED: "true"
       ONTO_TEMPORAL_HOSTPORT: temporal:7233
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
     ports: ["${ONTO_ACTION_PORT:-8081}:8081"]
@@ -597,6 +598,7 @@ services:
       ONTO_DB_DSN: *db-dsn
       ONTO_OMS_URL: http://oms:8080
       ONTO_OMS_INTERNAL_URL: http://oms:8080
+      ONTO_IAM_URL: http://iam-service:8087
       ONTO_IAM_SERVICE_TOKEN: *iam-service-token
       ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
