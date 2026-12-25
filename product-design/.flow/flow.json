@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "ontology 本体平台界面设计",
+  "created_at": "2026-12-24T01:18:44-08:00",
+  "involves_ui": true,
+  "approvers": {
+    "design": [
+      "kun zhang"
+    ],
+    "product": [
+      "kun zhang"
+    ],
+    "tech": [
+      "kun zhang"
+    ]
+  },
+  "pencil_server": "pencil"
+}
