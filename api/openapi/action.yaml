@@ -1383,7 +1383,7 @@ paths:
       summary: Atomically merge duplicate source objects into a master target object
       tags:
       - governance
-      description: Validates entityResolution policy, unions CBAC markings onto the target, migrates FK/viaObjectType/M2M links, soft-deletes sources, prevents Indexer resurrection, and records an immutable merge ledger entry.
+      description: Validates entityResolution policy, unions CBAC markings onto the target, migrates FK/viaObjectType/M2M links, soft-deletes sources, prevents Indexer resurrection, and records an immutable merge ledger entry. Refused with 403 FIELD_NOT_PERMITTED if fieldResolutions names a property whose value the caller cannot see on each of the objects, with 403 WRITE_POLICY_DENIED unless the writePolicy allows MODIFY for the target both as it is and as merged and DELETE for the sources, with 409 INVALID_STATE_TRANSITION if fieldResolutions changes the state property of the target other than by a transition of its stateMachine that is open to every action, with 409 STALE_OBJECT if one of the objects changes meanwhile, and with 409 MERGE_REQUIRES_MAIN in a branch or a Scenario.
       parameters:
       - name: ont
         in: path
@@ -1426,8 +1426,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/EntityMerge'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1442,6 +1441,7 @@ paths:
       summary: List master-data entity merge ledger records in the active tenant
       tags:
       - governance
+      description: The caller's own merges; all merges of the tenant for administrators and audit groups.
       parameters:
       - name: ont
         in: path
@@ -1479,8 +1479,7 @@ paths:
                   merges:
                     type: array
                     items:
-                      type: object
-                      additionalProperties: true
+                      $ref: '#/components/schemas/EntityMerge'
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -1491,6 +1490,7 @@ paths:
       summary: Reverse an active entity merge with optimistic version conflict protection
       tags:
       - governance
+      description: Only for whoever did the merge, platform and organization administrators, and only if they may see and write all its objects. Anybody else gets the same 404 MERGE_NOT_FOUND as for an unknown merge. Only administrators may use force. Refused with 409 MERGE_REQUIRES_MAIN in a branch or a Scenario.
       parameters:
       - name: ont
         in: path
@@ -1519,8 +1519,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/EntityMerge'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -1752,6 +1751,39 @@ components:
         canExecute:
           type: boolean
           description: Whether the approved request waits for the caller to have it carried out.
+    EntityMerge:
+      type: object
+      description: A merge of duplicate objects, without the property values that the ledger keeps to be able to reverse it.
+      required: [id, orgId, ontology, objectType, targetPk, sourcePks, status, targetAfterVersion, actor, reason, mergedAt]
+      properties:
+        id: { type: string }
+        orgId: { type: string }
+        ontology: { type: string }
+        objectType: { type: string }
+        targetPk: { type: string }
+        sourcePks:
+          type: array
+          items: { type: string }
+        erasedPks:
+          type: array
+          description: Objects of the merge that were physically erased since. Such a merge cannot be undone.
+          items: { type: string }
+        status:
+          type: string
+          enum: [ACTIVE, UNMERGED]
+        targetAfterVersion: { type: integer, format: int64 }
+        migratedLinks:
+          type: array
+          description: The links moved to the target, only those between objects that the caller may see.
+          items:
+            type: object
+            additionalProperties: true
+        actor: { type: string }
+        reason: { type: string }
+        mergedAt: { type: string, format: date-time }
+        unmergedAt: { type: string, format: date-time }
+        unmergedBy: { type: string }
+        unmergeReason: { type: string }
     Error:
       type: object
       required:

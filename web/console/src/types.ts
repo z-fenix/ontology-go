@@ -273,7 +273,6 @@ export interface MergeLedgerRecord {
   targetPk: string;
   sourcePks: string[];
   status: "ACTIVE" | "UNMERGED" | string;
-  fieldResolutions?: Record<string, unknown>;
   targetAfterVersion: number;
   migratedLinks?: MigratedLinkRecord[];
   actor: string;
