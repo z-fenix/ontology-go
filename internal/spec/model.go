@@ -1274,7 +1274,8 @@ type AutomationTrigger struct {
 // AutomationObjectSetTrigger fires when objects enter/leave a filtered ObjectSet or its cardinality
 // crosses a configured threshold.
 type AutomationObjectSetTrigger struct {
-	ObjectType          string `json:"objectType" yaml:"objectType"`
+	ObjectType          string `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	InterfaceType       string `json:"interfaceType,omitempty" yaml:"interfaceType,omitempty"`
 	Mode                string `json:"mode" yaml:"mode"` // ADDED | REMOVED | THRESHOLD
 	Condition           string `json:"condition,omitempty" yaml:"condition,omitempty"`
 	ThresholdOp         string `json:"thresholdOp,omitempty" yaml:"thresholdOp,omitempty"` // gt | gte | lt | lte | eq
@@ -1303,7 +1304,8 @@ type AutomationTimeSeriesTrigger struct {
 // that already has internal/expr, not inside Compile). compileAutomation only checks that
 // Condition's {{ }} markers, if any are mistakenly used (CEL does not use them), are balanced.
 type AutomationEvent struct {
-	ObjectType         string   `json:"objectType" yaml:"objectType"`
+	ObjectType         string   `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	InterfaceType      string   `json:"interfaceType,omitempty" yaml:"interfaceType,omitempty"`
 	On                 string   `json:"on"` // CREATE | MODIFY | DELETE
 	Condition          string   `json:"condition,omitempty"`
 	Sources            []string `json:"sources,omitempty" yaml:"sources,omitempty"` // ACTION | DATASOURCE (empty = both)

@@ -19,7 +19,7 @@ tags:
 - name: interfaces
   description: Queries scoped to an interface type instead of one concrete object type (Spec 7.2).
 - name: objectSets
-  description: Composable relational ObjectSet algebra (base, filter, searchAround, union, intersect, subtract) and 24h-TTL temporary handles.
+  description: Composable relational ObjectSet algebra (base, filter, searchAround, narrowTo, union, intersect, subtract) and 24h-TTL temporary handles.
 - name: search
   description: Full-text and semantic (vector) search, backed by OpenSearch or, where none is configured, by the built-in
     PostgreSQL pgvector index (Spec 4.2).
@@ -3750,6 +3750,19 @@ components:
             from:
               $ref: '#/components/schemas/ObjectSetDef'
             link:
+              type: string
+        narrowTo:
+          type: object
+          required:
+          - from
+          additionalProperties: false
+          description: Narrow an interface ObjectSet to an implementing ObjectType or sub-InterfaceType (fails closed with 400 INVALID_INTERFACE_NARROWING otherwise).
+          properties:
+            from:
+              $ref: '#/components/schemas/ObjectSetDef'
+            objectType:
+              type: string
+            interfaceType:
               type: string
         union:
           type: array

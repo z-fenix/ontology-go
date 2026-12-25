@@ -132,10 +132,20 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 	}
 	switch {
 	case raw.Event != nil:
-		c.checkKeys(f, fieldNode(tn, "event"), p+".trigger.event", "objectType", "on", "condition", "sources", "includeInitialSync")
+		c.checkKeys(f, fieldNode(tn, "event"), p+".trigger.event", "objectType", "interfaceType", "on", "condition", "sources", "includeInitialSync")
 		ev := *raw.Event
 		at.Trigger.Event = &ev
-		if _, ok := c.out.ObjectTypes[ev.ObjectType]; !ok {
+		hasObj := strings.TrimSpace(ev.ObjectType) != ""
+		hasIf := strings.TrimSpace(ev.InterfaceType) != ""
+		if hasObj && hasIf {
+			c.errf("AU002", fieldPos(f, tn, "event"), p+".trigger.event.interfaceType", "trigger.event cannot declare both objectType and interfaceType")
+		} else if hasIf {
+			if _, ok := c.out.InterfaceTypes[ev.InterfaceType]; !ok {
+				c.errf("AU002", fieldPos(f, tn, "event"), p+".trigger.event.interfaceType", "unknown interface type %q%s", ev.InterfaceType, didYouMean(ev.InterfaceType, keys(c.out.InterfaceTypes)))
+			}
+		} else if !hasObj {
+			c.errf("AU002", fieldPos(f, tn, "event"), p+".trigger.event.objectType", "trigger.event must declare either objectType or interfaceType")
+		} else if _, ok := c.out.ObjectTypes[ev.ObjectType]; !ok {
 			c.errf("AU002", fieldPos(f, tn, "event"), p+".trigger.event.objectType", "unknown object type %q%s", ev.ObjectType, didYouMean(ev.ObjectType, keys(c.out.ObjectTypes)))
 		}
 		if !validEventOn[ev.On] {
@@ -163,10 +173,20 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 			c.errf("AU003", fieldPos(f, tn, "schedule"), p+".trigger.schedule.timezone", "unknown IANA time zone %q", sc.Timezone)
 		}
 	case raw.ObjectSet != nil:
-		c.checkKeys(f, fieldNode(tn, "objectSet"), p+".trigger.objectSet", "objectType", "mode", "condition", "thresholdOp", "thresholdValue", "pollIntervalSeconds")
+		c.checkKeys(f, fieldNode(tn, "objectSet"), p+".trigger.objectSet", "objectType", "interfaceType", "mode", "condition", "thresholdOp", "thresholdValue", "pollIntervalSeconds")
 		osTrig := *raw.ObjectSet
 		at.Trigger.ObjectSet = &osTrig
-		if _, ok := c.out.ObjectTypes[osTrig.ObjectType]; !ok {
+		hasObj := strings.TrimSpace(osTrig.ObjectType) != ""
+		hasIf := strings.TrimSpace(osTrig.InterfaceType) != ""
+		if hasObj && hasIf {
+			c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.interfaceType", "trigger.objectSet cannot declare both objectType and interfaceType")
+		} else if hasIf {
+			if _, ok := c.out.InterfaceTypes[osTrig.InterfaceType]; !ok {
+				c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.interfaceType", "unknown interface type %q%s", osTrig.InterfaceType, didYouMean(osTrig.InterfaceType, keys(c.out.InterfaceTypes)))
+			}
+		} else if !hasObj {
+			c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.objectType", "trigger.objectSet must declare either objectType or interfaceType")
+		} else if _, ok := c.out.ObjectTypes[osTrig.ObjectType]; !ok {
 			c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.objectType", "unknown object type %q%s", osTrig.ObjectType, didYouMean(osTrig.ObjectType, keys(c.out.ObjectTypes)))
 		}
 		if !validObjectSetModes[osTrig.Mode] {

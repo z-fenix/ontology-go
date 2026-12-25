@@ -103,8 +103,14 @@ func TriggerKindOf(at *spec.AutomationType) string {
 // EvaluateObjectSetTransition checks whether an outbox edit causes an object to enter (ADDED)
 // or leave (REMOVED) a CEL-defined ObjectSet.
 func EvaluateObjectSetTransition(cc *conditionCache, at *spec.AutomationType, ev Event) (bool, error) {
+	return EvaluateObjectSetTransitionInOntology(nil, cc, at, ev)
+}
+
+// EvaluateObjectSetTransitionInOntology checks whether an outbox edit causes an object (concrete
+// ObjectType or any type implementing trigger.objectSet.interfaceType) to enter or leave a CEL-defined ObjectSet.
+func EvaluateObjectSetTransitionInOntology(ont *spec.CompiledOntology, cc *conditionCache, at *spec.AutomationType, ev Event) (bool, error) {
 	tr := at.Trigger.ObjectSet
-	if tr == nil || tr.ObjectType != ev.ObjectType {
+	if tr == nil || !triggerMatchesObjectType(ont, tr.ObjectType, tr.InterfaceType, ev.ObjectType) {
 		return false, nil
 	}
 	mode := strings.ToUpper(tr.Mode)
@@ -432,9 +438,17 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 
 	case "EVENT":
 		tr := at.Trigger.Event
+		subjectLabel := tr.ObjectType
+		if subjectLabel == "" {
+			subjectLabel = "@" + tr.InterfaceType
+		}
 		for _, obj := range candidates {
+			objType := obj.Ref.Type
+			if objType == "" {
+				objType = tr.ObjectType
+			}
 			res.EvaluatedCount++
-			ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: tr.On, Source: objstore.OutboxSourceAction, Object: obj.Props}
+			ev := Event{ObjectType: objType, PK: obj.Ref.PK, Op: tr.On, Source: objstore.OutboxSourceAction, Object: obj.Props}
 			ok, cerr := cc.evalEvent(at.APIName, tr.Condition, ev)
 			if cerr != nil {
 				return nil, cerr
@@ -442,9 +456,10 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 			if ok {
 				res.MatchedCount++
 				params, _ := renderParams(at.Action.Parameters, eventVars(ev))
+				bindPolymorphicActionParams(ont, at, objType, obj.Ref.PK, params)
 				if len(res.Matches) < 25 {
 					res.Matches = append(res.Matches, DryRunMatch{
-						ObjectType:     tr.ObjectType,
+						ObjectType:     objType,
 						PK:             obj.Ref.PK,
 						RenderedParams: params,
 					})
@@ -452,26 +467,49 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 			}
 		}
 		res.WouldTrigger = res.MatchedCount > 0
-		res.Summary = fmt.Sprintf("Matched %d / %d %s objects against event condition", res.MatchedCount, res.EvaluatedCount, tr.ObjectType)
+		res.Summary = fmt.Sprintf("Matched %d / %d %s objects against event condition", res.MatchedCount, res.EvaluatedCount, subjectLabel)
 		return res, nil
 
 	case "OBJECT_SET":
 		tr := at.Trigger.ObjectSet
-		ot := ont.ObjectTypes[tr.ObjectType]
-		if tr.Mode == "THRESHOLD" && objects != nil && ot != nil && !ot.IsVirtual() {
-			if where, ok := TranslateConditionToWhere(ot, tr.Condition); ok {
-				rows, _, aggErr := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
-					Where:   where,
-					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
-				})
-				if aggErr != nil {
-					return nil, aggErr
+		subjectLabel := tr.ObjectType
+		if subjectLabel == "" {
+			subjectLabel = "@" + tr.InterfaceType
+		}
+		targetTypes := targetObjectTypesFor(ont, tr.ObjectType, tr.InterfaceType)
+		if tr.Mode == "THRESHOLD" && objects != nil && len(targetTypes) > 0 {
+			canPushdown := true
+			wheres := make(map[string]*objstore.Where, len(targetTypes))
+			for _, tn := range targetTypes {
+				ot := ont.ObjectTypes[tn]
+				if ot == nil || ot.IsVirtual() {
+					canPushdown = false
+					break
 				}
-				totalRows, _, _ := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
-					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
-				})
-				matched := extractAggCount(rows)
-				evaluated := extractAggCount(totalRows)
+				w, ok := TranslateConditionToWhere(ot, tr.Condition)
+				if !ok {
+					canPushdown = false
+					break
+				}
+				wheres[tn] = w
+			}
+			if canPushdown {
+				matched := 0
+				evaluated := 0
+				for _, tn := range targetTypes {
+					rows, _, aggErr := objects.Aggregate(ctx, ont, tn, objstore.AggQuery{
+						Where:   wheres[tn],
+						Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+					})
+					if aggErr != nil {
+						return nil, aggErr
+					}
+					totalRows, _, _ := objects.Aggregate(ctx, ont, tn, objstore.AggQuery{
+						Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+					})
+					matched += extractAggCount(rows)
+					evaluated += extractAggCount(totalRows)
+				}
 				if evaluated < matched {
 					evaluated = matched
 				}
@@ -483,16 +521,22 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 					res.Summary = fmt.Sprintf("SQL COUNT(*) ObjectSet size %d (threshold %s %d) -> trigger=%v",
 						matched, tr.ThresholdOp, *tr.ThresholdValue, res.WouldTrigger)
 				}
-				if sample, _, sErr := objects.Search(ctx, ont, tr.ObjectType, objstore.SearchQuery{Where: where, Limit: 25}); sErr == nil {
-					for _, obj := range sample {
-						ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
-						params, _ := renderParams(at.Action.Parameters, eventVars(ev))
-						res.Matches = append(res.Matches, DryRunMatch{
-							ObjectType:     tr.ObjectType,
-							PK:             obj.Ref.PK,
-							RenderedParams: params,
-							Note:           "ObjectSet member (THRESHOLD/SQL_AGGREGATE)",
-						})
+				for _, tn := range targetTypes {
+					if len(res.Matches) >= 25 {
+						break
+					}
+					if sample, _, sErr := objects.Search(ctx, ont, tn, objstore.SearchQuery{Where: wheres[tn], Limit: 25 - len(res.Matches)}); sErr == nil {
+						for _, obj := range sample {
+							ev := Event{ObjectType: tn, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
+							params, _ := renderParams(at.Action.Parameters, eventVars(ev))
+							bindPolymorphicActionParams(ont, at, tn, obj.Ref.PK, params)
+							res.Matches = append(res.Matches, DryRunMatch{
+								ObjectType:     tn,
+								PK:             obj.Ref.PK,
+								RenderedParams: params,
+								Note:           "ObjectSet member (THRESHOLD/SQL_AGGREGATE)",
+							})
+						}
 					}
 				}
 				return res, nil
@@ -501,12 +545,17 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 		res.EvaluationMode = EvalModeCELScan
 		var set setEvaluation
 		for _, obj := range candidates {
+			objType := obj.Ref.Type
+			if objType == "" {
+				objType = tr.ObjectType
+			}
 			if set.add(cc, at, obj.Props) {
-				ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
+				ev := Event{ObjectType: objType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
 				params, _ := renderParams(at.Action.Parameters, eventVars(ev))
+				bindPolymorphicActionParams(ont, at, objType, obj.Ref.PK, params)
 				if len(res.Matches) < 25 {
 					res.Matches = append(res.Matches, DryRunMatch{
-						ObjectType:     tr.ObjectType,
+						ObjectType:     objType,
 						PK:             obj.Ref.PK,
 						RenderedParams: params,
 						Note:           "ObjectSet member (" + tr.Mode + ")",
@@ -525,7 +574,7 @@ func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.A
 		} else {
 			res.WouldTrigger = res.MatchedCount > 0
 			res.Summary = fmt.Sprintf("ObjectSet (%s) contains %d / %d matching %s objects",
-				tr.Mode, res.MatchedCount, res.EvaluatedCount, tr.ObjectType)
+				tr.Mode, res.MatchedCount, res.EvaluatedCount, subjectLabel)
 		}
 		return res, nil
 

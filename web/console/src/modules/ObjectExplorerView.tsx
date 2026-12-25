@@ -30,6 +30,7 @@ import {
   getObject,
   searchByMode,
   searchObjects,
+  searchObjectSet,
   searchSavedObjectSet,
   watchObjectSetStream,
   type SessionConfig,
@@ -48,7 +49,7 @@ import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import { ObjectLifecycleStateBar } from "../components/StateMachineCard";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
-import { ObjectViewRenderer } from "../views/ViewEngine";
+import { ObjectViewRenderer, resolveObjectViewForObject } from "../views/ViewEngine";
 import {
   Badge,
   Button,
@@ -231,6 +232,83 @@ export function ObjectExplorerView({
     });
   }, [ontology]);
 
+  const interfaceTypes = useMemo(
+    () => Object.values(ontology.interfaceTypes ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.interfaceTypes],
+  );
+  const [explorerMode, setExplorerMode] = useState<"objects" | "interfaces">("objects");
+  const [selectedInterfaceName, setSelectedInterfaceName] = useState<string>(
+    () => interfaceTypes[0]?.apiName ?? "",
+  );
+  const [ifaceSearchAroundLink, setIfaceSearchAroundLink] = useState<string>("");
+  const [ifaceNarrowTarget, setIfaceNarrowTarget] = useState<string>("");
+  const [ifaceRows, setIfaceRows] = useState<ObjectView[]>([]);
+  const [ifaceLoading, setIfaceLoading] = useState<boolean>(false);
+  const [ifaceErr, setIfaceErr] = useState<string>("");
+
+  useEffect(() => {
+    if (!selectedInterfaceName || !ontology.interfaceTypes?.[selectedInterfaceName]) {
+      setSelectedInterfaceName(interfaceTypes[0]?.apiName ?? "");
+    }
+  }, [interfaceTypes, ontology.interfaceTypes, selectedInterfaceName]);
+
+  const currentInterface = selectedInterfaceName ? ontology.interfaceTypes?.[selectedInterfaceName] : undefined;
+
+  const ifaceImplObjectTypes = useMemo(() => {
+    if (!currentInterface) return [];
+    return Object.values(ontology.objectTypes ?? {})
+      .filter((ot) => (ot.implements ?? []).includes(currentInterface.apiName))
+      .sort((a, b) => a.apiName.localeCompare(b.apiName));
+  }, [currentInterface, ontology.objectTypes]);
+
+  const ifaceSubInterfaces = useMemo(() => {
+    if (!currentInterface) return [];
+    return Object.values(ontology.interfaceTypes ?? {})
+      .filter(
+        (cand) =>
+          cand.apiName !== currentInterface.apiName &&
+          ((cand.extends ?? []).includes(currentInterface.apiName) ||
+            (cand.ancestors ?? []).includes(currentInterface.apiName)),
+      )
+      .sort((a, b) => a.apiName.localeCompare(b.apiName));
+  }, [currentInterface, ontology.interfaceTypes]);
+
+  // Reset interface searchAround / narrowTo when switching interface.
+  useEffect(() => {
+    setIfaceSearchAroundLink("");
+    setIfaceNarrowTarget("");
+  }, [selectedInterfaceName]);
+
+  const fetchInterfaceObjects = useCallback(async () => {
+    if (explorerMode !== "interfaces" || !currentInterface) return;
+    setIfaceLoading(true);
+    setIfaceErr("");
+    try {
+      let ast: Record<string, unknown> = { base: { interfaceType: currentInterface.apiName } };
+      if (ifaceSearchAroundLink) {
+        ast = { searchAround: { from: ast, link: ifaceSearchAroundLink } };
+      }
+      if (ifaceNarrowTarget) {
+        if (ifaceNarrowTarget.startsWith("@")) {
+          ast = { narrowTo: { from: ast, interfaceType: ifaceNarrowTarget.slice(1) } };
+        } else {
+          ast = { narrowTo: { from: ast, objectType: ifaceNarrowTarget } };
+        }
+      }
+      const page = await searchObjectSet(session, { objectSet: ast, pageSize: 50 });
+      setIfaceRows(page.data ?? []);
+    } catch (e) {
+      setIfaceErr(translateApiError(e, t));
+      setIfaceRows([]);
+    } finally {
+      setIfaceLoading(false);
+    }
+  }, [explorerMode, currentInterface, ifaceSearchAroundLink, ifaceNarrowTarget, session, t]);
+
+  useEffect(() => {
+    void fetchInterfaceObjects();
+  }, [fetchInterfaceObjects]);
+
   const [selectedOTName, setSelectedOTName] = useState<string>(
     () => (initialObjectType && ontology.objectTypes[initialObjectType] ? initialObjectType : objectTypes[0]?.apiName ?? ""),
   );
@@ -332,19 +410,22 @@ export function ObjectExplorerView({
   const [aggMetricOp, setAggMetricOp] = useState<Exclude<AggregateMetricOp, "percentile">>("count");
   const [aggMetricField, setAggMetricField] = useState<string>("");
 
-  // 520px Object 360° Slide-over Drawer state
-  const declaredObjectView = useMemo(() => {
-    if (!currentOT) return undefined;
-    const matching = Object.values(ontology.objectViews ?? {}).filter((v) => v.objectType === currentOT.apiName);
-    return matching.find((v) => v.isDefault) ?? matching[0];
-  }, [currentOT, ontology.objectViews]);
-
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
   const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "comments" | "history" | "context">("props");
   const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
+
+  // 520px Object 360° Slide-over Drawer state (concrete ObjectView priority, fallback to implemented interface ObjectView)
+  const drawerTargetOT = useMemo(
+    () => (selectedObj ? ontology.objectTypes[selectedObj.type] : currentOT),
+    [selectedObj, ontology.objectTypes, currentOT],
+  );
+  const declaredObjectView = useMemo(
+    () => resolveObjectViewForObject(ontology, drawerTargetOT?.apiName),
+    [drawerTargetOT?.apiName, ontology],
+  );
 
   // Create-Object Actions targeting currentOT
   const createActions = useMemo(() => {
@@ -357,15 +438,19 @@ export function ObjectExplorerView({
   const [createBusy, setCreateBusy] = useState(false);
   const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string; rawErr?: unknown } | null>(null);
 
-  // Inline Action execution inside 360° Drawer
+  // Inline Action execution inside 360° Drawer (includes polymorphic objectRef<@Interface> actions)
   const applicableActions = useMemo(() => {
-    if (!currentOT) return [];
+    if (!drawerTargetOT) return [];
+    const implSet = new Set(drawerTargetOT.implements ?? []);
     return Object.values(ontology.actionTypes ?? {}).filter(
       (a) =>
-        Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName) ||
-        actionCreatesObjectType(a, currentOT.apiName),
+        Object.values(a.parameters ?? {}).some(
+          (p) =>
+            p.type.objectType === drawerTargetOT.apiName ||
+            (Boolean(p.type.interface) && implSet.has(p.type.interface!)),
+        ) || actionCreatesObjectType(a, drawerTargetOT.apiName),
     );
-  }, [ontology, currentOT]);
+  }, [ontology, drawerTargetOT]);
   const [chosenAction, setChosenAction] = useState<string>("");
   const [actionInitialValues, setActionInitialValues] = useState<Record<string, string>>({});
 
@@ -676,18 +761,29 @@ export function ObjectExplorerView({
 
   const open360Drawer = async (obj: ObjectView, initialTab?: "view" | "props" | "links" | "actions" | "comments" | "history" | "context") => {
     setSelectedObj(obj);
-    const matchedView = Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type && v.isDefault) ??
-      Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type);
+    const matchedView = resolveObjectViewForObject(ontology, obj.type);
     setDrawerTab(initialTab ?? (matchedView ? "view" : "props"));
     setContextRes(null);
     setLinkedMap({});
 
-    if (applicableActions.length > 0) {
-      const firstAct = applicableActions[0];
+    const objOT = ontology.objectTypes[obj.type];
+    const objImpls = new Set(objOT?.implements ?? []);
+    const actionsForObj = Object.values(ontology.actionTypes ?? {}).filter(
+      (a) =>
+        Object.values(a.parameters ?? {}).some(
+          (p) => p.type.objectType === obj.type || (Boolean(p.type.interface) && objImpls.has(p.type.interface!)),
+        ) || actionCreatesObjectType(a, obj.type),
+    );
+    if (actionsForObj.length > 0) {
+      const firstAct = actionsForObj[0];
       setChosenAction(firstAct.apiName);
       const prefill: Record<string, string> = {};
       for (const [pk, param] of Object.entries(firstAct.parameters ?? {})) {
-        if (param.type.objectType === obj.type) prefill[pk] = obj.pk;
+        if (param.type.objectType === obj.type) {
+          prefill[pk] = obj.pk;
+        } else if (param.type.interface && objImpls.has(param.type.interface)) {
+          prefill[pk] = JSON.stringify({ objectType: obj.type, primaryKey: obj.pk, type: obj.type, pk: obj.pk });
+        }
       }
       setActionInitialValues(prefill);
     } else {
@@ -880,32 +976,67 @@ export function ObjectExplorerView({
         </Callout>
       )}
 
-      {/* Top ObjectType Selector Strip + View Switcher */}
+      {/* Top ObjectType / Polymorphic Interface Selector Strip + View Switcher */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {objectTypes.map((ot) => {
-            const active = ot.apiName === currentOT.apiName;
-            const label = resolveLabel(ot, locale, ot.apiName);
-            const isVirtualTable = ot.datasource?.mode === "VIRTUAL";
-            return (
-              <Button
-                key={ot.apiName}
-                size="sm"
-                variant={active ? "primary" : "default"}
-                onClick={() => setSelectedOTName(ot.apiName)}
-                title={ot.apiName}
-              >
-                <span>{label}</span>
-                {isVirtualTable && (
-                  <span className="ml-1 rounded px-1 py-0 text-[9.5px] font-mono-num bg-indigo-500/20 text-indigo-700 dark:text-indigo-200">
-                    VIRTUAL
-                  </span>
-                )}
-              </Button>
-            );
-          })}
+        <div className="flex items-center gap-2 flex-wrap">
+          {interfaceTypes.length > 0 && (
+            <div data-testid="explorer-mode-switch">
+              <SegmentedControl
+                value={explorerMode}
+                onChange={setExplorerMode}
+                options={[
+                  { value: "objects", label: t("polymorphic.explorerModeObjects") },
+                  { value: "interfaces", label: t("polymorphic.explorerModeInterfaces") },
+                ]}
+              />
+            </div>
+          )}
+          {explorerMode === "objects" ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {objectTypes.map((ot) => {
+                const active = ot.apiName === currentOT.apiName;
+                const label = resolveLabel(ot, locale, ot.apiName);
+                const isVirtualTable = ot.datasource?.mode === "VIRTUAL";
+                return (
+                  <Button
+                    key={ot.apiName}
+                    size="sm"
+                    variant={active ? "primary" : "default"}
+                    onClick={() => setSelectedOTName(ot.apiName)}
+                    title={ot.apiName}
+                  >
+                    <span>{label}</span>
+                    {isVirtualTable && (
+                      <span className="ml-1 rounded px-1 py-0 text-[9.5px] font-mono-num bg-indigo-500/20 text-indigo-700">
+                        VIRTUAL
+                      </span>
+                    )}
+                  </Button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {interfaceTypes.map((it) => {
+                const active = it.apiName === currentInterface?.apiName;
+                return (
+                  <Button
+                    key={it.apiName}
+                    size="sm"
+                    variant={active ? "primary" : "default"}
+                    onClick={() => setSelectedInterfaceName(it.apiName)}
+                    data-testid={`explorer-iface-${it.apiName}`}
+                    title={`@${it.apiName}`}
+                  >
+                    <span>@{resolveLabel(it, locale, it.apiName)}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
+        {explorerMode === "objects" && (
         <div className="flex items-center gap-2 flex-wrap">
           {currentOT.entityResolution?.enabled && (
             <Button
@@ -978,8 +1109,162 @@ export function ObjectExplorerView({
             </>
           )}
         </div>
+        )}
       </div>
 
+      {/* Polymorphic Interface Explorer (searchAround + narrowTo + inherited 360° drawer) */}
+      {explorerMode === "interfaces" && currentInterface && (
+        <Card className="overflow-hidden" data-testid="explorer-interface-panel">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-2 flex-wrap">
+                <span>@{resolveLabel(currentInterface, locale, currentInterface.apiName)}</span>
+                <Badge tone="ai">
+                  {t("polymorphic.interfaceRowSummary", { count: ifaceImplObjectTypes.length })}
+                </Badge>
+                {ifaceSearchAroundLink && (
+                  <Badge tone="blue" mono>
+                    {t("polymorphic.searchAroundActiveBadge", { link: ifaceSearchAroundLink })}
+                  </Badge>
+                )}
+                {ifaceNarrowTarget && (
+                  <Badge tone="amber" mono>
+                    {t("polymorphic.narrowActiveBadge", { target: ifaceNarrowTarget })}
+                  </Badge>
+                )}
+              </span>
+            }
+            action={<Badge mono>{ifaceRows.length}</Badge>}
+          />
+          <CardBody className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>{t("polymorphic.searchAroundLabel")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={ifaceSearchAroundLink}
+                  disabled={(currentInterface.links ?? []).length === 0}
+                  onChange={(e) => {
+                    setIfaceSearchAroundLink(e.target.value);
+                    setIfaceNarrowTarget("");
+                  }}
+                  data-testid="explorer-iface-search-around"
+                >
+                  <option value="">
+                    {(currentInterface.links ?? []).length === 0
+                      ? t("polymorphic.noInterfaceLinks")
+                      : t("polymorphic.searchAroundNone")}
+                  </option>
+                  {(currentInterface.links ?? []).map((il) => (
+                    <option key={il.apiName} value={il.apiName}>
+                      {il.apiName} → {il.target}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>{t("polymorphic.narrowToLabel")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={ifaceNarrowTarget}
+                  disabled={Boolean(ifaceSearchAroundLink)}
+                  onChange={(e) => setIfaceNarrowTarget(e.target.value)}
+                  data-testid="explorer-iface-narrow-to"
+                >
+                  <option value="">{t("polymorphic.narrowToAll")}</option>
+                  {ifaceImplObjectTypes.map((ot) => (
+                    <option key={ot.apiName} value={ot.apiName}>
+                      {resolveLabel(ot, locale, ot.apiName)} ({ot.apiName})
+                    </option>
+                  ))}
+                  {ifaceSubInterfaces.map((sub) => (
+                    <option key={`@${sub.apiName}`} value={`@${sub.apiName}`}>
+                      @{resolveLabel(sub, locale, sub.apiName)} ({sub.apiName})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            {ifaceErr ? (
+              <Callout tone="danger">{ifaceErr}</Callout>
+            ) : ifaceLoading ? (
+              <div className="py-10 text-center">
+                <Spinner label={t("polymorphic.loadingInterface")} />
+              </div>
+            ) : ifaceRows.length === 0 ? (
+              <EmptyState title={t("polymorphic.emptyInterface")} />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="console-table compact">
+                  <thead>
+                    <tr>
+                      <th>{t("polymorphic.objectTypeColumn")}</th>
+                      <th>PK</th>
+                      {(ifaceNarrowTarget && !ifaceNarrowTarget.startsWith("@") && ontology.objectTypes[ifaceNarrowTarget]
+                        ? ontology.objectTypes[ifaceNarrowTarget].propertyOrder
+                            .filter((p) => ontology.objectTypes[ifaceNarrowTarget].properties[p]?.type?.base !== "vector")
+                            .slice(0, 5)
+                        : currentInterface.propertyOrder
+                      ).map((col) => {
+                        const propMeta =
+                          (ifaceNarrowTarget && !ifaceNarrowTarget.startsWith("@")
+                            ? ontology.objectTypes[ifaceNarrowTarget]?.properties?.[col]
+                            : undefined) ?? currentInterface.properties[col];
+                        return <th key={col}>{resolveLabel(propMeta, locale, col)}</th>;
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ifaceRows.map((row) => {
+                      const rowOT = ontology.objectTypes[row.type];
+                      const displayCols =
+                        ifaceNarrowTarget && !ifaceNarrowTarget.startsWith("@") && ontology.objectTypes[ifaceNarrowTarget]
+                          ? ontology.objectTypes[ifaceNarrowTarget].propertyOrder
+                              .filter((p) => ontology.objectTypes[ifaceNarrowTarget].properties[p]?.type?.base !== "vector")
+                              .slice(0, 5)
+                          : currentInterface.propertyOrder;
+                      return (
+                        <tr
+                          key={row.rid || `${row.type}:${row.pk}`}
+                          className="cursor-pointer"
+                          data-testid={`explorer-iface-row-${row.type}-${row.pk}`}
+                          onClick={() => void open360Drawer(row)}
+                        >
+                          <td>
+                            <Badge tone="blue">{resolveLabel(rowOT, locale, row.type)}</Badge>
+                          </td>
+                          <td className="font-mono-num text-[12px]">{row.pk}</td>
+                          {displayCols.map((col) => {
+                            const propMeta = rowOT?.properties?.[col] ?? currentInterface.properties[col];
+                            const val = col === rowOT?.primaryKey ? row.pk : row.properties?.[col];
+                            const enumRes =
+                              val !== null && val !== undefined && typeof val !== "object"
+                                ? resolveEnumLabel(val, propMeta, ontology, locale)
+                                : null;
+                            return (
+                              <td key={col} className="text-[12px]">
+                                {enumRes?.isLocalized ? (
+                                  <Badge tone={statusBadgeTone(enumRes.raw)}>{enumRes.label}</Badge>
+                                ) : (
+                                  <span className="font-mono-num">{formatCellValue(val)}</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      )}
+
+      {explorerMode === "objects" && (
+      <>
       {/* Point-in-Time (asOf) Historical Slice Bar */}
       <div
         data-testid="temporal-asof-bar"
@@ -1718,6 +2003,8 @@ export function ObjectExplorerView({
           )}
         </div>
       </Modal>
+      </>
+      )}
 
       {/* ====================================================================
           520px SLIDE-OVER OBJECT 360° DRAWER
@@ -1833,10 +2120,13 @@ export function ObjectExplorerView({
                 onTriggerAction={(actName, obj) => {
                   setChosenAction(actName);
                   const act = ontology.actionTypes[actName];
+                  const targetImpls = new Set(ontology.objectTypes[obj.type]?.implements ?? []);
                   const prefill: Record<string, string> = {};
                   for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
                     if (param.type.objectType === obj.type) prefill[pk] = obj.pk;
-                    else if (param.default !== undefined && param.default !== null) prefill[pk] = String(param.default);
+                    else if (param.type.interface && targetImpls.has(param.type.interface)) {
+                      prefill[pk] = JSON.stringify({ objectType: obj.type, primaryKey: obj.pk, type: obj.type, pk: obj.pk });
+                    } else if (param.default !== undefined && param.default !== null) prefill[pk] = String(param.default);
                   }
                   setActionInitialValues(prefill);
                   setDrawerTab("actions");
@@ -1849,10 +2139,10 @@ export function ObjectExplorerView({
               <Card className="overflow-hidden">
                 <table className="console-table compact">
                   <tbody>
-                    {propOrder.map((k) => {
-                      const prop = currentOT.properties[k];
+                    {(drawerTargetOT?.propertyOrder ?? Object.keys(selectedObj.properties ?? {})).map((k) => {
+                      const prop = drawerTargetOT?.properties[k];
                       const isRedacted = (selectedObj.__redacted ?? []).includes(k);
-                      const val = k === currentOT.primaryKey ? selectedObj.pk : selectedObj.properties[k];
+                      const val = k === drawerTargetOT?.primaryKey ? selectedObj.pk : selectedObj.properties[k];
                       const attObj =
                         prop?.type?.base === "attachment" && val && typeof val === "object"
                           ? (val as { attachmentId?: string; filename?: string })

@@ -81,33 +81,63 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var targetOT string
+	var targetIface string
 	switch {
 	case at.Trigger.Event != nil:
 		targetOT = at.Trigger.Event.ObjectType
+		targetIface = at.Trigger.Event.InterfaceType
 	case at.Trigger.ObjectSet != nil:
 		targetOT = at.Trigger.ObjectSet.ObjectType
+		targetIface = at.Trigger.ObjectSet.InterfaceType
 	case at.Trigger.TimeSeries != nil:
 		targetOT = at.Trigger.TimeSeries.ObjectType
 	}
 
+	var targetTypes []string
+	if targetOT != "" {
+		if ot := ont.ObjectTypes[targetOT]; ot != nil && !ot.IsVirtual() {
+			targetTypes = []string{targetOT}
+		}
+	} else if targetIface != "" {
+		for name, ot := range ont.ObjectTypes {
+			if ot != nil && !ot.IsVirtual() && ot.ImplementsInterface(targetIface) {
+				targetTypes = append(targetTypes, name)
+			}
+		}
+		sort.Strings(targetTypes)
+	}
+
 	var candidates []*objstore.Object
 	var objStore *objstore.Store
-	if targetOT != "" && ont.ObjectTypes[targetOT] != nil && !ont.ObjectTypes[targetOT].IsVirtual() {
+	if len(targetTypes) > 0 {
 		objStore = objstore.New(pool)
 		needCandidates := at.Trigger.ObjectSet == nil || at.Trigger.ObjectSet.Mode != "THRESHOLD"
 		if !needCandidates {
-			if _, ok := automate.TranslateConditionToWhere(ont.ObjectTypes[targetOT], at.Trigger.ObjectSet.Condition); !ok {
-				needCandidates = true
+			for _, tn := range targetTypes {
+				if _, ok := automate.TranslateConditionToWhere(ont.ObjectTypes[tn], at.Trigger.ObjectSet.Condition); !ok {
+					needCandidates = true
+					break
+				}
 			}
 		}
 		if needCandidates {
-			objs, _, serr := objStore.Search(r.Context(), ont, targetOT, objstore.SearchQuery{Limit: 100})
-			if serr != nil {
-				httpx.WriteError(w, r, serr)
-				return
+			perLimit := 100 / len(targetTypes)
+			if perLimit < 10 {
+				perLimit = 10
 			}
-			candidates = objs
+			for _, tn := range targetTypes {
+				objs, _, serr := objStore.Search(r.Context(), ont, tn, objstore.SearchQuery{Limit: perLimit})
+				if serr != nil {
+					httpx.WriteError(w, r, serr)
+					return
+				}
+				candidates = append(candidates, objs...)
+			}
 		}
+	}
+	historyOT := targetOT
+	if historyOT == "" && targetIface != "" {
+		historyOT = "@" + targetIface
 	}
 
 	started := time.Now()
@@ -126,7 +156,7 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 		AutomationName: at.APIName,
 		TriggerKind:    res.TriggerKind,
 		Status:         "DRY_RUN",
-		ObjectType:     targetOT,
+		ObjectType:     historyOT,
 		ActionType:     at.Action.Type,
 		Summary:        res.Summary,
 		DurationMs:     int(time.Since(started).Milliseconds()),

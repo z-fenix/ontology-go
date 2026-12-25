@@ -788,7 +788,7 @@
             Map<String, Object> objectSet, long ontologyVersion, String expiresAt) {
     }
 
-    /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, union, intersect, subtract). */
+    /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract). */
     public static final class ObjectSetExpr {
         private final Map<String, Object> raw;
 
@@ -845,6 +845,32 @@
             sa.put("link", java.util.Objects.requireNonNull(link, "link is required"));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("searchAround", sa);
+            return new ObjectSetExpr(m);
+        }
+
+        public ObjectSetExpr narrowTo(String objectType) {
+            String target = java.util.Objects.requireNonNull(objectType, "objectType is required");
+            if (target.startsWith("@")) {
+                return narrowToInterface(target.substring(1));
+            }
+            Map<String, Object> nt = new LinkedHashMap<>();
+            nt.put("from", raw);
+            nt.put("objectType", target);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("narrowTo", nt);
+            return new ObjectSetExpr(m);
+        }
+
+        public ObjectSetExpr narrowToInterface(String interfaceType) {
+            String target = java.util.Objects.requireNonNull(interfaceType, "interfaceType is required");
+            if (target.startsWith("@")) {
+                target = target.substring(1);
+            }
+            Map<String, Object> nt = new LinkedHashMap<>();
+            nt.put("from", raw);
+            nt.put("interfaceType", target);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("narrowTo", nt);
             return new ObjectSetExpr(m);
         }
 
@@ -2024,6 +2050,18 @@
         /** Starts a composable ObjectSet expression rooted at this interface type. */
         public ObjectSetExpr asExpr() {
             return ObjectSetExpr.baseInterface(apiName);
+        }
+
+        public ObjectSetExpr searchAround(String link) {
+            return asExpr().searchAround(link);
+        }
+
+        public ObjectSetExpr narrowTo(String objectType) {
+            return asExpr().narrowTo(objectType);
+        }
+
+        public ObjectSetExpr narrowToInterface(String interfaceType) {
+            return asExpr().narrowToInterface(interfaceType);
         }
     }
 

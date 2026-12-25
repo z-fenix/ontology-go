@@ -648,6 +648,8 @@ func queryErr(err error) error {
 		return ae
 	case errors.Is(err, objstore.ErrAsOfScanLimitExceeded):
 		return apperr.New(http.StatusUnprocessableEntity, "ASOF_SCAN_LIMIT_EXCEEDED", "%v", err)
+	case errors.Is(err, objstore.ErrInvalidInterfaceNarrowing):
+		return apperr.New(http.StatusBadRequest, "INVALID_INTERFACE_NARROWING", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidLinkedField):
 		return apperr.BadRequest("INVALID_LINKED_FIELD", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):

@@ -53,40 +53,133 @@ func interfaceType(ont *spec.CompiledOntology, iface string) (*spec.InterfaceTyp
 }
 
 // checkInterfaceWhere rejects a filter or sort that reaches outside the interface's own
-// properties: the interface is the query's whole surface, since a field only one implementing
-// type has would behave inconsistently (match on that type, error on every other).
-func checkInterfaceWhere(it *spec.InterfaceType, w *objstore.Where, orderBy []objstore.OrderBy) error {
-	allowed := func(field string) error {
-		root := field
-		if head, _, dotted := strings.Cut(field, "."); dotted {
-			root = head
-		}
-		if _, ok := it.Properties[root]; !ok {
-			return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
-				"%q is not a property of interface %q; interface queries can only filter and sort on the interface's own properties", root, it.APIName)
-		}
-		return nil
-	}
-	var walk func(w *objstore.Where) error
-	walk = func(w *objstore.Where) error {
-		if w == nil {
+// properties or declared interface links: the interface is the query's whole surface, since a
+// field only one implementing type has would behave inconsistently across implementing types.
+func checkInterfaceWhere(ont *spec.CompiledOntology, it *spec.InterfaceType, w *objstore.Where, orderBy []objstore.OrderBy) error {
+	var checkIface func(curIt *spec.InterfaceType, w *objstore.Where, depth int) error
+	var checkObj func(curOT *spec.ObjectType, w *objstore.Where, depth int) error
+
+	checkObj = func(curOT *spec.ObjectType, w *objstore.Where, depth int) error {
+		if w == nil || curOT == nil {
 			return nil
 		}
-		for _, sub := range w.And {
-			if err := walk(&sub); err != nil {
+		for i := range w.And {
+			if err := checkObj(curOT, &w.And[i], depth); err != nil {
 				return err
 			}
 		}
-		for _, sub := range w.Or {
-			if err := walk(&sub); err != nil {
+		for i := range w.Or {
+			if err := checkObj(curOT, &w.Or[i], depth); err != nil {
 				return err
 			}
 		}
-		if err := walk(w.Not); err != nil {
+		if err := checkObj(curOT, w.Not, depth); err != nil {
 			return err
 		}
 		if w.Link != nil {
-			return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED", "interface queries cannot traverse links")
+			hops := strings.Split(strings.TrimSpace(w.Link.Path), ".")
+			if len(hops) == 0 || hops[0] == "" {
+				return apperr.BadRequest("INVALID_QUERY", "link path is required")
+			}
+			if depth+len(hops) > objstore.MaxLinkDepth {
+				return apperr.BadRequest("INVALID_QUERY", "link filter exceeds maximum depth %d", objstore.MaxLinkDepth)
+			}
+			curName := curOT.APIName
+			for _, rawHop := range hops {
+				nav, ok := ont.Navigate(curName, strings.TrimSpace(rawHop))
+				if !ok {
+					return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED", "objectType %q has no link %q", curName, rawHop)
+				}
+				curName = nav.Target
+			}
+			return checkObj(ont.ObjectTypes[curName], w.Link.Where, depth+len(hops))
+		}
+		return nil
+	}
+
+	checkIface = func(curIt *spec.InterfaceType, w *objstore.Where, depth int) error {
+		if w == nil {
+			return nil
+		}
+		allowed := func(field string) error {
+			root := field
+			if head, _, dotted := strings.Cut(field, "."); dotted {
+				root = head
+			}
+			if _, ok := curIt.Properties[root]; !ok {
+				return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+					"%q is not a property of interface %q; interface queries can only filter and sort on the interface's own properties", root, curIt.APIName)
+			}
+			return nil
+		}
+		for i := range w.And {
+			if err := checkIface(curIt, &w.And[i], depth); err != nil {
+				return err
+			}
+		}
+		for i := range w.Or {
+			if err := checkIface(curIt, &w.Or[i], depth); err != nil {
+				return err
+			}
+		}
+		if err := checkIface(curIt, w.Not, depth); err != nil {
+			return err
+		}
+		if w.Link != nil {
+			hops := strings.Split(strings.TrimSpace(w.Link.Path), ".")
+			if len(hops) == 0 || hops[0] == "" {
+				return apperr.BadRequest("INVALID_QUERY", "link path is required")
+			}
+			if depth+len(hops) > objstore.MaxLinkDepth {
+				return apperr.BadRequest("INVALID_QUERY", "link filter exceeds maximum depth %d", objstore.MaxLinkDepth)
+			}
+			curKind := objstore.SetTargetInterface
+			curName := curIt.APIName
+			for _, rawHop := range hops {
+				hop := strings.TrimSpace(rawHop)
+				if hop == "" {
+					return apperr.BadRequest("INVALID_QUERY", "empty link path segment in %q", w.Link.Path)
+				}
+				if curKind == objstore.SetTargetInterface {
+					cIt := ont.InterfaceTypes[curName]
+					if cIt == nil {
+						return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED", "interface %q not found", curName)
+					}
+					var found *spec.InterfaceLink
+					for i := range cIt.Links {
+						if cIt.Links[i].APIName == hop {
+							found = &cIt.Links[i]
+							break
+						}
+					}
+					if found == nil {
+						return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+							"interface %q declares no link %q", curName, hop)
+					}
+					if strings.HasPrefix(found.Target, "@") {
+						curKind = objstore.SetTargetInterface
+						curName = strings.TrimPrefix(found.Target, "@")
+					} else {
+						curKind = objstore.SetTargetObject
+						curName = found.Target
+					}
+				} else {
+					nav, ok := ont.Navigate(curName, hop)
+					if !ok {
+						return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+							"objectType %q has no link %q", curName, hop)
+					}
+					curKind = objstore.SetTargetObject
+					curName = nav.Target
+				}
+			}
+			if w.Link.Where != nil {
+				if curKind == objstore.SetTargetInterface {
+					return checkIface(ont.InterfaceTypes[curName], w.Link.Where, depth+len(hops))
+				}
+				return checkObj(ont.ObjectTypes[curName], w.Link.Where, depth+len(hops))
+			}
+			return nil
 		}
 		for _, ref := range []*objstore.Cmp{w.Eq, w.Gt, w.Gte, w.Lt, w.Lte, w.Contains, w.StartsWith} {
 			if ref != nil {
@@ -115,14 +208,34 @@ func checkInterfaceWhere(it *spec.InterfaceType, w *objstore.Where, orderBy []ob
 				return err
 			}
 		}
+		if w.WithinPolygon != nil {
+			if err := allowed(w.WithinPolygon.Field); err != nil {
+				return err
+			}
+		}
+		if w.Intersects != nil {
+			if err := allowed(w.Intersects.Field); err != nil {
+				return err
+			}
+		}
+		if w.GeoContains != nil {
+			if err := allowed(w.GeoContains.Field); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	if err := walk(w); err != nil {
+	if err := checkIface(it, w, 0); err != nil {
 		return err
 	}
 	for _, ob := range orderBy {
-		if err := allowed(ob.Field); err != nil {
-			return err
+		root := ob.Field
+		if head, _, dotted := strings.Cut(ob.Field, "."); dotted {
+			root = head
+		}
+		if _, ok := it.Properties[root]; !ok {
+			return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+				"%q is not a property of interface %q; interface queries can only filter and sort on the interface's own properties", root, it.APIName)
 		}
 	}
 	return nil
@@ -158,54 +271,94 @@ func decodeScatterToken(s string) (scatterToken, error) {
 	return t, nil
 }
 
-func interfaceQueryFields(types []string, w *objstore.Where, extra []string) []objstore.QueryField {
-	set := map[string]bool{}
-	var walk func(*objstore.Where)
-	walk = func(w *objstore.Where) {
+func interfaceQueryFields(ont *spec.CompiledOntology, types []string, w *objstore.Where, extra []string) []objstore.QueryField {
+	seen := map[objstore.QueryField]bool{}
+	var out []objstore.QueryField
+	add := func(typ, field string) {
+		if typ == "" || field == "" {
+			return
+		}
+		qf := objstore.QueryField{Type: typ, Field: field}
+		if !seen[qf] {
+			seen[qf] = true
+			out = append(out, qf)
+		}
+	}
+	var walk func(curType string, w *objstore.Where)
+	walk = func(curType string, w *objstore.Where) {
 		if w == nil {
 			return
 		}
 		for i := range w.And {
-			walk(&w.And[i])
+			walk(curType, &w.And[i])
 		}
 		for i := range w.Or {
-			walk(&w.Or[i])
+			walk(curType, &w.Or[i])
 		}
-		walk(w.Not)
+		walk(curType, w.Not)
+		if w.Link != nil && ont != nil {
+			next := curType
+			okPath := true
+			for _, rawHop := range strings.Split(strings.TrimSpace(w.Link.Path), ".") {
+				nav, ok := ont.Navigate(next, strings.TrimSpace(rawHop))
+				if !ok {
+					okPath = false
+					break
+				}
+				next = nav.Target
+			}
+			if okPath {
+				walk(next, w.Link.Where)
+			}
+			return
+		}
 		for _, c := range []*objstore.Cmp{w.Eq, w.Gt, w.Gte, w.Lt, w.Lte, w.Contains, w.StartsWith} {
 			if c != nil && c.Field != "" {
-				set[c.Field] = true
+				add(curType, c.Field)
 			}
 		}
 		if w.In != nil && w.In.Field != "" {
-			set[w.In.Field] = true
+			add(curType, w.In.Field)
 		}
 		if w.IsNull != nil && w.IsNull.Field != "" {
-			set[w.IsNull.Field] = true
+			add(curType, w.IsNull.Field)
+		}
+		if w.WithinDistance != nil && w.WithinDistance.Field != "" {
+			add(curType, w.WithinDistance.Field)
+		}
+		if w.WithinBoundingBox != nil && w.WithinBoundingBox.Field != "" {
+			add(curType, w.WithinBoundingBox.Field)
+		}
+		if w.WithinPolygon != nil && w.WithinPolygon.Field != "" {
+			add(curType, w.WithinPolygon.Field)
+		}
+		if w.Intersects != nil && w.Intersects.Field != "" {
+			add(curType, w.Intersects.Field)
+		}
+		if w.GeoContains != nil && w.GeoContains.Field != "" {
+			add(curType, w.GeoContains.Field)
 		}
 	}
-	walk(w)
-	for _, f := range extra {
-		if f != "" {
-			set[f] = true
-		}
-	}
-	var out []objstore.QueryField
 	for _, t := range types {
-		for f := range set {
-			out = append(out, objstore.QueryField{Type: t, Field: f})
+		walk(t, w)
+		for _, f := range extra {
+			add(t, f)
 		}
 	}
 	return out
 }
 
 // resolveTypesVisMap narrows extra to what the caller may view of types and of the sources of their derived
-// properties. The strategy is the one shared by all of types, or scatter.
+// properties and any link filters in w. The strategy is the one shared by all of types, or scatter.
 func (s *Service) resolveTypesVisMap(ctx context.Context, c Caller, ont *spec.CompiledOntology, types []string, extra objstore.VisMap) (objstore.VisMap, string, error) {
+	return s.resolveTypesVisMapForWhere(ctx, c, ont, types, nil, extra)
+}
+
+func (s *Service) resolveTypesVisMapForWhere(ctx context.Context, c Caller, ont *spec.CompiledOntology, types []string, w *objstore.Where, extra objstore.VisMap) (objstore.VisMap, string, error) {
 	all := slices.Clone(types)
 	if _, ok := s.Store.(SetStore); ok {
 		for _, typ := range types {
-			all = append(all, objstore.LinkedTypes(ont, typ, nil)...)
+			all = append(all, objstore.LinkedTypes(ont, typ, w)...)
 		}
 	}
 	visMap, strategies, err := s.resolveVisibility(ctx, c, ont, all, extra)
@@ -241,14 +394,14 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	if err != nil {
 		return nil, err
 	}
-	if err := checkInterfaceWhere(it, req.Where, req.OrderBy); err != nil {
+	if err := checkInterfaceWhere(ont, it, req.Where, req.OrderBy); err != nil {
 		return nil, err
 	}
 	var sortFields []string
 	for _, ob := range req.OrderBy {
 		sortFields = append(sortFields, ob.Field)
 	}
-	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(types, req.Where, sortFields))
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(ont, types, req.Where, sortFields))
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +414,7 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	}
 
 	if ss, ok := s.Store.(SetStore); ok {
-		visMap, _, verr := s.resolveTypesVisMap(ctx, c, ont, types, extraVis)
+		visMap, _, verr := s.resolveTypesVisMapForWhere(ctx, c, ont, types, req.Where, extraVis)
 		if verr == nil {
 			hash := queryHash("@"+iface, req)
 			after, terr := s.pageTokens().decode(req.PageToken, ont.Version, hash)
@@ -332,7 +485,7 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 	if err != nil {
 		return nil, err
 	}
-	if err := checkInterfaceWhere(it, req.Where, nil); err != nil {
+	if err := checkInterfaceWhere(ont, it, req.Where, nil); err != nil {
 		return nil, err
 	}
 	var extraFields []string
@@ -352,13 +505,13 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 			extraFields = append(extraFields, m.Field)
 		}
 	}
-	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(types, req.Where, extraFields))
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(ont, types, req.Where, extraFields))
 	if err != nil {
 		return nil, err
 	}
 
 	if ss, ok := s.Store.(SetStore); ok {
-		visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, types, extraVis)
+		visMap, vis, err := s.resolveTypesVisMapForWhere(ctx, c, ont, types, req.Where, extraVis)
 		if err != nil {
 			return nil, err
 		}

@@ -712,7 +712,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	}
 
 	// Interface queries: polymorphic search and aggregate over shared properties, plus a union
-	// `object` field for inline fragments on concrete implementing types.
+	// `object` field for inline fragments on concrete implementing types and polymorphic interface links.
+	iobjs := map[string]*gql.Object{}
 	for _, iname := range sortedKeys(ont.InterfaceTypes) {
 		iname := iname
 		it := ont.InterfaceTypes[iname]
@@ -743,7 +744,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				},
 			})
 		}
-		ifields := gql.Fields{
+		baseFields := gql.Fields{
 			"type":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 			"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 			"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
@@ -751,7 +752,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			"redacted": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
 		}
 		if memberUnion != nil {
-			ifields["object"] = &gql.Field{
+			baseFields["object"] = &gql.Field{
 				Type:        memberUnion,
 				Description: "Concrete implementing object (use inline fragments such as `... on WorkOrder`).",
 				Resolve:     func(p gql.ResolveParams) (any, error) { return p.Source, nil },
@@ -761,15 +762,64 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		for _, pn := range it.PropertyOrder {
 			p := it.Properties[pn]
 			fname := gqlName(pn)
-			if _, clash := ifields[fname]; clash {
+			if _, clash := baseFields[fname]; clash {
 				fname = "prop_" + fname
 			}
-			ifields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj), Resolve: propField(pn)}
+			baseFields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj), Resolve: propField(pn)}
 			if ev := enumValueName(pn); ev != "" {
 				fieldValues[ev] = &gql.EnumValueConfig{Value: pn}
 			}
 		}
-		iobj := gql.NewObject(gql.ObjectConfig{Name: itn + "Object", Description: it.DisplayName, Fields: ifields})
+		linksCopy := append([]spec.InterfaceLink(nil), it.Links...)
+		iobj := gql.NewObject(gql.ObjectConfig{
+			Name:        itn + "Object",
+			Description: it.DisplayName,
+			Fields: gql.FieldsThunk(func() gql.Fields {
+				flds := gql.Fields{}
+				for k, v := range baseFields {
+					flds[k] = v
+				}
+				for _, il := range linksCopy {
+					var targetOut gql.Output
+					if strings.HasPrefix(il.Target, "@") {
+						targetOut = iobjs[strings.TrimPrefix(il.Target, "@")]
+					} else {
+						targetOut = objects[il.Target]
+					}
+					if targetOut == nil {
+						continue
+					}
+					fname := gqlName(il.APIName)
+					if _, clash := flds[fname]; clash {
+						fname = "link_" + fname
+					}
+					many := il.Cardinality != spec.CardOne
+					if many {
+						res.listFields[fname] = true
+						flds[fname] = &gql.Field{
+							Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(targetOut))),
+							Description: il.Target + " objects linked through interface link " + il.APIName + " (visible to you).",
+							Args: gql.FieldConfigArgument{
+								"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+								"asOf":     &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							},
+							Resolve: interfaceLinkResolver(be, il.APIName, true),
+						}
+					} else {
+						flds[fname] = &gql.Field{
+							Type:        targetOut,
+							Description: "The " + il.Target + " linked through interface link " + il.APIName + " (null when none is visible).",
+							Args: gql.FieldConfigArgument{
+								"asOf": &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							},
+							Resolve: interfaceLinkResolver(be, il.APIName, false),
+						}
+					}
+				}
+				return flds
+			}),
+		})
+		iobjs[iname] = iobj
 		ipage := gql.NewObject(gql.ObjectConfig{Name: itn + "Page", Fields: gql.Fields{
 			"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(iobj)))},
 			"nextPageToken":   &gql.Field{Type: gql.String},
@@ -936,7 +986,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		res.listFields["objectSetSearch"] = true
 		query["objectSetSearch"] = &gql.Field{
 			Type:        gql.NewNonNull(osPage),
-			Description: "Search over a composable ObjectSet AST (base, ref, filter, searchAround, union, intersect, subtract).",
+			Description: "Search over a composable ObjectSet AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract).",
 			Args: gql.FieldConfigArgument{
 				"objectSet": &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
 				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(osOrderBy))},
@@ -1725,6 +1775,40 @@ func propField(apiName string) gql.FieldResolveFn {
 		src, _ := p.Source.(map[string]any)
 		props, _ := src["properties"].(map[string]any)
 		return props[apiName], nil
+	}
+}
+
+func interfaceLinkResolver(be Backend, nav string, many bool) gql.FieldResolveFn {
+	return func(p gql.ResolveParams) (any, error) {
+		src, _ := p.Source.(map[string]any)
+		typ, _ := src["type"].(string)
+		pk, _ := src["pk"].(string)
+		if typ == "" || pk == "" {
+			if many {
+				return []any{}, nil
+			}
+			return nil, nil
+		}
+		size := 1
+		if many {
+			size, _ = p.Args["pageSize"].(int)
+		}
+		asOf, _ := p.Args["asOf"].(string)
+		out, err := be.LinksAt(p.Context, headersFrom(p.Context), typ, pk, nav, size, asOf)
+		if err != nil {
+			return nil, toGraphQLError(err)
+		}
+		data, _ := out["data"].([]any)
+		if !many {
+			if len(data) == 0 {
+				return nil, nil
+			}
+			return data[0], nil
+		}
+		if data == nil {
+			data = []any{}
+		}
+		return data, nil
 	}
 }
 

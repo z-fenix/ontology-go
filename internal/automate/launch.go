@@ -63,6 +63,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 		if err != nil {
 			return l.skip(ctx, ont, at, o, err.Error())
 		}
+		bindPolymorphicActionParams(ont, at, o.objectType, o.pk, params)
 		key := ""
 		if o.cause != "" {
 			key = "automate:" + ont.APIName + ":" + o.cause

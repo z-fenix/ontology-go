@@ -18,6 +18,7 @@ import type {
 
 export interface SpatialObjectSetBucket {
   objectType: string;
+  interfaceType?: string;
   rows: ObjectView[];
   spatial?: GeoSpatialQuery | null;
   spatialField?: string;
@@ -135,30 +136,34 @@ export function WorkshopSpatialMapWidget({
       const hidden = Boolean(hiddenLayers[layer.id]);
       const baseColor = layer.color || LAYER_PALETTE[idx % LAYER_PALETTE.length];
       const setState = objectSets[layer.inputVariable];
-      const ot: ObjectType | undefined = setState ? ontology.objectTypes[setState.objectType] : undefined;
+      const ot: ObjectType | undefined = setState?.objectType ? ontology.objectTypes[setState.objectType] : undefined;
+      const it = setState?.interfaceType ? ontology.interfaceTypes?.[setState.interfaceType] : undefined;
+      const propsMap = ot?.properties ?? it?.properties ?? {};
+      const propOrder = ot?.propertyOrder ?? it?.propertyOrder ?? Object.keys(propsMap);
       const layerLabel =
         layer.i18n?.[locale]?.displayName ||
         layer.label ||
-        (ot ? resolveLabel(ot, locale, ot.apiName) : layer.id);
+        (ot ? resolveLabel(ot, locale, ot.apiName) : it ? resolveLabel(it, locale, it.apiName) : layer.id);
 
       let geoField = layer.geoProperty;
-      if (!geoField && ot) {
-        geoField = ot.propertyOrder.find(
-          (p) => ot.properties[p]?.type?.base === "geopoint" || ot.properties[p]?.type?.base === "geoshape",
+      if (!geoField) {
+        geoField = propOrder.find(
+          (p) => propsMap[p]?.type?.base === "geopoint" || propsMap[p]?.type?.base === "geoshape",
         );
       }
-      const geoBase = geoField && ot ? ot.properties[geoField]?.type?.base : undefined;
-      const colorPropSpec = layer.colorProperty && ot ? ot.properties[layer.colorProperty] : undefined;
+      const geoBase = geoField ? propsMap[geoField]?.type?.base : undefined;
+      const colorPropSpec = layer.colorProperty ? propsMap[layer.colorProperty] : undefined;
 
       let count = 0;
       if (setState && geoField) {
         for (const r of setState.rows ?? []) {
+          const rowOT = ontology.objectTypes[r.type] ?? ot;
           const val = r.properties?.[geoField];
           const colorVal = layer.colorProperty ? r.properties?.[layer.colorProperty] : r.properties?.status;
           const color = evalCondFormatColor(colorPropSpec, colorVal, baseColor);
-          const featureKey = `${layer.id}:${r.pk}`;
-          const labelText = ot?.titleProperty ? String(r.properties?.[ot.titleProperty] ?? r.pk) : r.pk;
-          const subText = `${layerLabel} · ${String(colorVal ?? r.type)}`;
+          const featureKey = setState.interfaceType ? `${layer.id}:${r.type}:${r.pk}` : `${layer.id}:${r.pk}`;
+          const labelText = rowOT?.titleProperty ? String(r.properties?.[rowOT.titleProperty] ?? r.pk) : r.pk;
+          const subText = `${layerLabel} · ${resolveLabel(rowOT, locale, r.type)} · ${String(colorVal ?? "")}`;
 
           if (geoBase === "geopoint" || (val && typeof val === "object" && typeof (val as { lat?: unknown }).lat === "number")) {
             const g = val as { lat?: number; lon?: number } | undefined;
@@ -205,12 +210,15 @@ export function WorkshopSpatialMapWidget({
   const fenceTargetVar = widget.geofenceTargetVariable || widget.inputVariable || layers[0]?.inputVariable || "";
   const fenceTargetLayer = layers.find((l) => l.inputVariable === fenceTargetVar);
   const fenceTargetSet = fenceTargetVar ? objectSets[fenceTargetVar] : undefined;
-  const fenceTargetOT = fenceTargetSet ? ontology.objectTypes[fenceTargetSet.objectType] : undefined;
+  const fenceTargetOT = fenceTargetSet?.objectType ? ontology.objectTypes[fenceTargetSet.objectType] : undefined;
+  const fenceTargetIT = fenceTargetSet?.interfaceType ? ontology.interfaceTypes?.[fenceTargetSet.interfaceType] : undefined;
+  const fenceTargetProps = fenceTargetOT?.properties ?? fenceTargetIT?.properties ?? {};
+  const fenceTargetOrder = fenceTargetOT?.propertyOrder ?? fenceTargetIT?.propertyOrder ?? Object.keys(fenceTargetProps);
   const fenceGeoField =
     fenceTargetLayer?.geoProperty ||
     widget.geoProperty ||
-    fenceTargetOT?.propertyOrder.find(
-      (p) => fenceTargetOT.properties[p]?.type?.base === "geopoint" || fenceTargetOT.properties[p]?.type?.base === "geoshape",
+    fenceTargetOrder.find(
+      (p) => fenceTargetProps[p]?.type?.base === "geopoint" || fenceTargetProps[p]?.type?.base === "geoshape",
     );
 
   const activeFenceLabel = fenceTargetSet?.spatial
@@ -363,6 +371,7 @@ interface WorkshopOperationalQueueWidgetProps {
   widget: WorkshopWidgetSpec;
   title: string;
   objectType: ObjectType | undefined;
+  interfaceType?: string;
   rows: ObjectView[];
   selectedPk?: string;
   onSelectRow?: (row: ObjectView) => void;
@@ -376,6 +385,7 @@ export function WorkshopOperationalQueueWidget({
   widget,
   title,
   objectType,
+  interfaceType,
   rows,
   selectedPk,
   onSelectRow,
@@ -386,6 +396,8 @@ export function WorkshopOperationalQueueWidget({
   const locale = (i18n.language || getCurrentLocale()) as AppLocale;
   const { toast } = useToast();
   const cfg = widget.queue;
+  const distinctTypes = useMemo(() => new Set(rows.map((r) => r.type).filter(Boolean)), [rows]);
+  const isPolymorphic = Boolean(interfaceType) || distinctTypes.size > 1;
 
   const [lane, setLane] = useState<QueueLane>("ALL");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -411,6 +423,7 @@ export function WorkshopOperationalQueueWidget({
 
   const enriched = useMemo(() => {
     return rows.map((row) => {
+      const rowOT = ontology.objectTypes[row.type] ?? objectType;
       const dueRaw = cfg?.slaDueProperty ? row.properties?.[cfg.slaDueProperty] : undefined;
       const statusRaw = cfg?.statusProperty ? row.properties?.[cfg.statusProperty] : row.properties?.status;
       const priorityRaw = cfg?.priorityProperty ? row.properties?.[cfg.priorityProperty] : undefined;
@@ -419,14 +432,14 @@ export function WorkshopOperationalQueueWidget({
       const sla = classifySLA(dueRaw, statusRaw, completedSet, atRiskMinutes, nowMs);
       return {
         row,
-        titleText: objectType?.titleProperty ? String(row.properties?.[objectType.titleProperty] ?? row.pk) : row.pk,
+        titleText: rowOT?.titleProperty ? String(row.properties?.[rowOT.titleProperty] ?? row.pk) : row.pk,
         status: statusRaw == null ? "" : String(statusRaw),
         priority: priorityRaw == null ? "" : String(priorityRaw),
         assignee,
         sla,
       };
     });
-  }, [rows, cfg, completedSet, atRiskMinutes, nowMs, objectType?.titleProperty]);
+  }, [rows, cfg, completedSet, atRiskMinutes, nowMs, objectType, ontology.objectTypes]);
 
   const counts = useMemo(() => {
     const c = { ALL: enriched.length, OVERDUE: 0, AT_RISK: 0, ON_TRACK: 0, UNASSIGNED: 0, MINE: 0 };
@@ -467,7 +480,18 @@ export function WorkshopOperationalQueueWidget({
       setBusyKey(`${kind}:${row.pk}`);
       try {
         const params: Record<string, unknown> = {};
-        params[act.objectParam] = row.pk;
+        const actDef = ontology.actionTypes?.[act.actionType];
+        const objParamDef = actDef?.parameters?.[act.objectParam];
+        if (objParamDef?.type?.interface) {
+          params[act.objectParam] = {
+            objectType: row.type,
+            primaryKey: row.pk,
+            type: row.type,
+            pk: row.pk,
+          };
+        } else {
+          params[act.objectParam] = row.pk;
+        }
         for (const [k, v] of Object.entries(act.paramBindings ?? {})) {
           params[k] = v.replace(/^['"]|['"]$/g, "");
         }
@@ -617,7 +641,7 @@ export function WorkshopOperationalQueueWidget({
               const isReassigning = reassignRowPk === item.row.pk;
               return (
                 <div
-                  key={item.row.pk}
+                  key={`${item.row.type}:${item.row.pk}`}
                   onClick={() => {
                     setFocusedIdx(idx);
                     onSelectRow?.(item.row);
@@ -633,6 +657,11 @@ export function WorkshopOperationalQueueWidget({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        {isPolymorphic && (
+                          <Badge tone="blue">
+                            {resolveLabel(ontology.objectTypes[item.row.type], locale, item.row.type)}
+                          </Badge>
+                        )}
                         <span className="font-mono text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                           {item.row.pk}
                         </span>

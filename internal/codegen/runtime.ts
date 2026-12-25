@@ -218,12 +218,13 @@ export interface InterfaceAggregateRequest<F extends string = string, W = Where<
   asOf?: string;
 }
 
-/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, union, intersect, subtract). */
+/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract). */
 export type ObjectSetDef =
   | { base: { objectType?: string; interfaceType?: string } }
   | { ref: { objectSetId: string } }
   | { filter: { from: ObjectSetDef; where?: Where<string> } }
   | { searchAround: { from: ObjectSetDef; link: string } }
+  | { narrowTo: { from: ObjectSetDef; objectType?: string; interfaceType?: string } }
   | { union: ObjectSetDef[] }
   | { intersect: ObjectSetDef[] }
   | { subtract: { left: ObjectSetDef; right: ObjectSetDef } };
@@ -987,13 +988,28 @@ export class InterfaceSet<P, W = Where<keyof P & string>, Impl extends string = 
   asExpr(): ObjectSetExpr<Impl, P> {
     return new ObjectSetExpr<Impl, P>(this.t, { base: { interfaceType: this.apiName } });
   }
+
+  /** Traverses a declared interface link across all implementing object types. */
+  searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
+    return this.asExpr().searchAround<NT, NP>(link);
+  }
+
+  /** Narrows this interface ObjectSet to one concrete implementing object type. */
+  narrowTo<NT extends Impl = Impl, NP = Record<string, unknown>>(objectType: NT): ObjectSetExpr<NT, NP> {
+    return this.asExpr().narrowTo<NT, NP>(objectType);
+  }
+
+  /** Narrows this interface ObjectSet to a sub-interface that extends it. */
+  narrowToInterface<NI extends string = string, NP = P>(interfaceType: NI): ObjectSetExpr<NI, NP> {
+    return this.asExpr().narrowToInterface<NI, NP>(interfaceType);
+  }
 }
 
 function unwrapObjectSet(x: ObjectSetExpr<any, any> | ObjectSetDef): ObjectSetDef {
   return x instanceof ObjectSetExpr ? x.ast : x;
 }
 
-/** Composable ObjectSet expression supporting filter, searchAround, union, intersect, subtract, and 24h handles. */
+/** Composable ObjectSet expression supporting filter, searchAround, narrowTo, union, intersect, subtract, and 24h handles. */
 export class ObjectSetExpr<T extends string = string, P = Record<string, unknown>> {
   constructor(private readonly t: Transport, readonly ast: ObjectSetDef) {}
 
@@ -1003,6 +1019,29 @@ export class ObjectSetExpr<T extends string = string, P = Record<string, unknown
 
   searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
     return new ObjectSetExpr<NT, NP>(this.t, { searchAround: { from: this.ast, link } });
+  }
+
+  /** Narrows an interface ObjectSet to an implementing ObjectType or sub-InterfaceType ("@SubIface" or { interfaceType }). */
+  narrowTo<NT extends string = string, NP = Record<string, unknown>>(
+    target: NT | { objectType?: NT; interfaceType?: string },
+  ): ObjectSetExpr<NT, NP> {
+    if (typeof target === "string") {
+      if (target.startsWith("@")) {
+        return new ObjectSetExpr<NT, NP>(this.t, { narrowTo: { from: this.ast, interfaceType: target.slice(1) } });
+      }
+      return new ObjectSetExpr<NT, NP>(this.t, { narrowTo: { from: this.ast, objectType: target } });
+    }
+    return new ObjectSetExpr<NT, NP>(this.t, {
+      narrowTo: {
+        from: this.ast,
+        ...(target.objectType ? { objectType: target.objectType } : {}),
+        ...(target.interfaceType ? { interfaceType: target.interfaceType } : {}),
+      },
+    });
+  }
+
+  narrowToInterface<NI extends string = string, NP = Record<string, unknown>>(interfaceType: NI): ObjectSetExpr<NI, NP> {
+    return new ObjectSetExpr<NI, NP>(this.t, { narrowTo: { from: this.ast, interfaceType } });
   }
 
   union(...others: Array<ObjectSetExpr<T, P> | ObjectSetDef>): ObjectSetExpr<T, P> {

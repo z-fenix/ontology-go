@@ -305,7 +305,17 @@ export function GovernedActionForm({
         let resolved = "";
         if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
           const obj = raw as ObjectView;
-          resolved = !fieldPath || fieldPath === "pk" ? obj.pk : String(obj.properties?.[fieldPath] ?? "");
+          const pSpec = action.parameters[paramName];
+          if ((!fieldPath || fieldPath === "pk") && pSpec?.type?.kind === "objectRef" && pSpec.type.interface) {
+            resolved = JSON.stringify({
+              objectType: obj.type,
+              primaryKey: obj.pk,
+              type: obj.type,
+              pk: obj.pk,
+            });
+          } else {
+            resolved = !fieldPath || fieldPath === "pk" ? obj.pk : String(obj.properties?.[fieldPath] ?? "");
+          }
         } else if (raw !== null && raw !== undefined) {
           resolved = String(raw);
         }
@@ -717,6 +727,22 @@ export function GovernedActionForm({
       if (kind === "primitive" || kind === "scalar") {
         const coerced = coerceParamValue(raw, p.type.base);
         if (coerced !== undefined) out[pn] = coerced;
+      } else if (kind === "objectRef" && p.type.interface) {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+          try {
+            out[pn] = JSON.parse(trimmed);
+          } catch {
+            out[pn] = trimmed;
+          }
+        } else if (trimmed.includes(":")) {
+          const idx = trimmed.indexOf(":");
+          const objectType = trimmed.slice(0, idx).trim();
+          const primaryKey = trimmed.slice(idx + 1).trim();
+          out[pn] = { objectType, primaryKey, type: objectType, pk: primaryKey };
+        } else {
+          out[pn] = raw;
+        }
       } else {
         out[pn] = raw;
       }

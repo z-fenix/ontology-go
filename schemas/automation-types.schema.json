@@ -67,11 +67,17 @@
      "type": "object",
      "additionalProperties": false,
      "required": [
-      "objectType",
       "on"
+     ],
+     "oneOf": [
+      { "required": ["objectType"] },
+      { "required": ["interfaceType"] }
      ],
      "properties": {
       "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "interfaceType": {
        "$ref": "common.schema.json#/$defs/typeName"
       },
       "on": {
@@ -125,11 +131,17 @@
      "type": "object",
      "additionalProperties": false,
      "required": [
-      "objectType",
       "mode"
+     ],
+     "oneOf": [
+      { "required": ["objectType"] },
+      { "required": ["interfaceType"] }
      ],
      "properties": {
       "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "interfaceType": {
        "$ref": "common.schema.json#/$defs/typeName"
       },
       "mode": {

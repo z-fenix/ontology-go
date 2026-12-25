@@ -617,6 +617,11 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"searchAround": m{"type": "object", "required": []string{"from", "link"}, "additionalProperties": false, "properties": m{
 				"from": ref("ObjectSetDef"), "link": m{"type": "string"},
 			}},
+			"narrowTo": m{"type": "object", "required": []string{"from"}, "additionalProperties": false,
+				"description": "Narrow an interface ObjectSet to an implementing ObjectType or sub-InterfaceType (400 INVALID_INTERFACE_NARROWING on invalid target).",
+				"properties": m{
+					"from": ref("ObjectSetDef"), "objectType": m{"type": "string"}, "interfaceType": m{"type": "string"},
+				}},
 			"union":     m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
 			"intersect": m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
 			"subtract": m{"type": "object", "required": []string{"left", "right"}, "additionalProperties": false, "properties": m{

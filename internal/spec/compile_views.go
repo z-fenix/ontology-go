@@ -115,7 +115,7 @@ func (c *compiler) addWorkshopApp(f *File, n *yaml.Node) {
 func (c *compiler) compileObjectView(l located[ObjectView]) {
 	ov, f, n := l.v, l.file, l.node
 	p := "objectViews." + ov.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "objectType", "isDefault", "headerKpis", "propertyGroups", "linkedTables", "actions", "includeActionLogs", "timeseriesCharts")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "objectType", "interfaceType", "isDefault", "headerKpis", "propertyGroups", "linkedTables", "actions", "includeActionLogs", "timeseriesCharts")
 	if !reMemberName.MatchString(ov.APIName) {
 		c.errf("VW001", fieldPos(f, n, "apiName"), p+".apiName", "objectView apiName %q must match %s", ov.APIName, reMemberName)
 	}
@@ -126,38 +126,105 @@ func (c *compiler) compileObjectView(l located[ObjectView]) {
 		c.errf("VW001", posOf(f, n), p, "duplicate objectView %q (first defined at %s)", ov.APIName, prev.Pos)
 		return
 	}
-	ot := c.out.ObjectTypes[ov.ObjectType]
-	if ot == nil {
-		c.errf("VW001", fieldPos(f, n, "objectType"), p+".objectType", "objectView %q references unknown objectType %q%s", ov.APIName, ov.ObjectType, didYouMean(ov.ObjectType, keys(c.out.ObjectTypes)))
+	hasObj := strings.TrimSpace(ov.ObjectType) != ""
+	hasIf := strings.TrimSpace(ov.InterfaceType) != ""
+	if hasObj && hasIf {
+		c.errf("VW015", fieldPos(f, n, "interfaceType"), p+".interfaceType",
+			"objectView %q cannot declare both objectType and interfaceType", ov.APIName)
+		return
+	}
+	if !hasObj && !hasIf {
+		c.errf("VW015", posOf(f, n), p,
+			"objectView %q must declare either objectType or interfaceType", ov.APIName)
 		return
 	}
 
+	var ot *ObjectType
+	var it *InterfaceType
+	if hasIf {
+		it = c.out.InterfaceTypes[ov.InterfaceType]
+		if it == nil {
+			c.errf("VW015", fieldPos(f, n, "interfaceType"), p+".interfaceType",
+				"objectView %q references unknown interfaceType %q%s", ov.APIName, ov.InterfaceType, didYouMean(ov.InterfaceType, keys(c.out.InterfaceTypes)))
+			return
+		}
+	} else {
+		ot = c.out.ObjectTypes[ov.ObjectType]
+		if ot == nil {
+			c.errf("VW001", fieldPos(f, n, "objectType"), p+".objectType", "objectView %q references unknown objectType %q%s", ov.APIName, ov.ObjectType, didYouMean(ov.ObjectType, keys(c.out.ObjectTypes)))
+			return
+		}
+	}
+
+	lookupProp := func(name string) (*Property, string) {
+		if ot != nil {
+			return ot.Properties[name], ot.APIName
+		}
+		return it.Properties[name], "@" + it.APIName
+	}
+	refCode := "VW002"
+	if it != nil {
+		refCode = "VW015"
+	}
+
 	for i, kpi := range ov.HeaderKpis {
-		if ot.Properties[kpi.Property] == nil {
-			c.errf("VW002", fieldPos(f, n, "headerKpis"), fmt.Sprintf("%s.headerKpis[%d].property", p, i),
-				"objectView %q references unknown property %q on %s", ov.APIName, kpi.Property, ot.APIName)
+		if pr, owner := lookupProp(kpi.Property); pr == nil {
+			c.errf(refCode, fieldPos(f, n, "headerKpis"), fmt.Sprintf("%s.headerKpis[%d].property", p, i),
+				"objectView %q references unknown property %q on %s", ov.APIName, kpi.Property, owner)
 		}
 	}
 	for i, grp := range ov.PropertyGroups {
 		for _, propName := range grp.Properties {
-			if ot.Properties[propName] == nil {
-				c.errf("VW002", fieldPos(f, n, "propertyGroups"), fmt.Sprintf("%s.propertyGroups[%d].properties", p, i),
-					"objectView %q references unknown property %q on %s", ov.APIName, propName, ot.APIName)
+			if pr, owner := lookupProp(propName); pr == nil {
+				c.errf(refCode, fieldPos(f, n, "propertyGroups"), fmt.Sprintf("%s.propertyGroups[%d].properties", p, i),
+					"objectView %q references unknown property %q on %s", ov.APIName, propName, owner)
 			}
 		}
 	}
 	for i, lt := range ov.LinkedTables {
-		nav, ok := c.out.Navigate(ot.APIName, lt.Link)
-		if !ok {
-			c.errf("VW002", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].link", p, i),
-				"objectView %q references unknown link navigation %q on %s", ov.APIName, lt.Link, ot.APIName)
-			continue
-		}
-		if tgt := c.out.ObjectTypes[nav.Target]; tgt != nil {
-			for _, col := range lt.Columns {
-				if tgt.Properties[col] == nil {
-					c.errf("VW002", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].columns", p, i),
-						"linkedTable %q references unknown property %q on target %s", lt.Link, col, tgt.APIName)
+		if ot != nil {
+			nav, ok := c.out.Navigate(ot.APIName, lt.Link)
+			if !ok {
+				c.errf("VW002", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].link", p, i),
+					"objectView %q references unknown link navigation %q on %s", ov.APIName, lt.Link, ot.APIName)
+				continue
+			}
+			if tgt := c.out.ObjectTypes[nav.Target]; tgt != nil {
+				for _, col := range lt.Columns {
+					if tgt.Properties[col] == nil {
+						c.errf("VW002", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].columns", p, i),
+							"linkedTable %q references unknown property %q on target %s", lt.Link, col, tgt.APIName)
+					}
+				}
+			}
+		} else {
+			var found *InterfaceLink
+			for li := range it.Links {
+				if it.Links[li].APIName == lt.Link {
+					found = &it.Links[li]
+					break
+				}
+			}
+			if found == nil {
+				c.errf("VW015", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].link", p, i),
+					"objectView %q references unknown interface link %q on @%s", ov.APIName, lt.Link, it.APIName)
+				continue
+			}
+			if strings.HasPrefix(found.Target, "@") {
+				if tgtIt := c.out.InterfaceTypes[strings.TrimPrefix(found.Target, "@")]; tgtIt != nil {
+					for _, col := range lt.Columns {
+						if tgtIt.Properties[col] == nil {
+							c.errf("VW015", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].columns", p, i),
+								"linkedTable %q references unknown property %q on target interface @%s", lt.Link, col, tgtIt.APIName)
+						}
+					}
+				}
+			} else if tgt := c.out.ObjectTypes[found.Target]; tgt != nil {
+				for _, col := range lt.Columns {
+					if tgt.Properties[col] == nil {
+						c.errf("VW015", fieldPos(f, n, "linkedTables"), fmt.Sprintf("%s.linkedTables[%d].columns", p, i),
+							"linkedTable %q references unknown property %q on target %s", lt.Link, col, tgt.APIName)
+					}
 				}
 			}
 		}
@@ -169,12 +236,12 @@ func (c *compiler) compileObjectView(l located[ObjectView]) {
 		}
 	}
 	for i, ts := range ov.TimeSeriesCharts {
-		pr := ot.Properties[ts.Property]
+		pr, owner := lookupProp(ts.Property)
 		if pr == nil {
-			c.errf("VW002", fieldPos(f, n, "timeseriesCharts"), fmt.Sprintf("%s.timeseriesCharts[%d].property", p, i),
-				"objectView %q references unknown timeseries property %q on %s", ov.APIName, ts.Property, ot.APIName)
+			c.errf(refCode, fieldPos(f, n, "timeseriesCharts"), fmt.Sprintf("%s.timeseriesCharts[%d].property", p, i),
+				"objectView %q references unknown timeseries property %q on %s", ov.APIName, ts.Property, owner)
 		} else if pr.Type.Base != TTimeSeries {
-			c.errf("VW002", fieldPos(f, n, "timeseriesCharts"), fmt.Sprintf("%s.timeseriesCharts[%d].property", p, i),
+			c.errf(refCode, fieldPos(f, n, "timeseriesCharts"), fmt.Sprintf("%s.timeseriesCharts[%d].property", p, i),
 				"objectView %q timeseries slot %q has type %s, expected timeseries", ov.APIName, ts.Property, pr.Type)
 		}
 	}
@@ -234,7 +301,17 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 		}
 		switch v.Kind {
 		case "objectSet", "selectedObject":
-			if v.ObjectType == "" || c.out.ObjectTypes[v.ObjectType] == nil {
+			hasObj := strings.TrimSpace(v.ObjectType) != ""
+			hasIf := strings.TrimSpace(v.InterfaceType) != ""
+			if hasObj && hasIf {
+				c.errf("VW015", fieldPos(f, n, "variables"), vp+".interfaceType",
+					"variable %q of kind %s cannot declare both objectType and interfaceType", v.Name, v.Kind)
+			} else if hasIf {
+				if c.out.InterfaceTypes[v.InterfaceType] == nil {
+					c.errf("VW015", fieldPos(f, n, "variables"), vp+".interfaceType",
+						"variable %q of kind %s references unknown interfaceType %q%s", v.Name, v.Kind, v.InterfaceType, didYouMean(v.InterfaceType, keys(c.out.InterfaceTypes)))
+				}
+			} else if !hasObj || c.out.ObjectTypes[v.ObjectType] == nil {
 				c.errf("VW003", fieldPos(f, n, "variables"), vp+".objectType",
 					"variable %q of kind %s references unknown objectType %q%s", v.Name, v.Kind, v.ObjectType, didYouMean(v.ObjectType, keys(c.out.ObjectTypes)))
 			}
@@ -292,6 +369,7 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 			}
 		case "aggregation":
 			var ot *ObjectType
+			var it *InterfaceType
 			if v.SourceVariable != "" {
 				src, ok := vars[v.SourceVariable]
 				if !ok {
@@ -300,8 +378,16 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 				} else if src.Kind != "objectSet" {
 					c.errf("VW009", fieldPos(f, n, "variables"), vp+".sourceVariable",
 						"aggregation variable %q sourceVariable %q must be of kind objectSet (got %q)", v.Name, v.SourceVariable, src.Kind)
+				} else if src.InterfaceType != "" {
+					it = c.out.InterfaceTypes[src.InterfaceType]
 				} else {
 					ot = c.out.ObjectTypes[src.ObjectType]
+				}
+			} else if v.InterfaceType != "" {
+				it = c.out.InterfaceTypes[v.InterfaceType]
+				if it == nil {
+					c.errf("VW015", fieldPos(f, n, "variables"), vp+".interfaceType",
+						"aggregation variable %q references unknown interfaceType %q", v.Name, v.InterfaceType)
 				}
 			} else if v.ObjectType != "" {
 				ot = c.out.ObjectTypes[v.ObjectType]
@@ -311,7 +397,7 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 				}
 			} else {
 				c.errf("VW009", fieldPos(f, n, "variables"), vp+".sourceVariable",
-					"aggregation variable %q requires sourceVariable or objectType", v.Name)
+					"aggregation variable %q requires sourceVariable, objectType, or interfaceType", v.Name)
 			}
 			if v.Aggregation == nil {
 				c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation",
@@ -337,6 +423,15 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 					if v.Aggregation.GroupBy != "" && ot.Properties[v.Aggregation.GroupBy] == nil {
 						c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.groupBy",
 							"aggregation variable %q groupBy %q not declared on %s", v.Name, v.Aggregation.GroupBy, ot.APIName)
+					}
+				} else if it != nil {
+					if v.Aggregation.Field != "" && it.Properties[v.Aggregation.Field] == nil {
+						c.errf("VW015", fieldPos(f, n, "variables"), vp+".aggregation.field",
+							"aggregation variable %q field %q not declared on interface @%s", v.Name, v.Aggregation.Field, it.APIName)
+					}
+					if v.Aggregation.GroupBy != "" && it.Properties[v.Aggregation.GroupBy] == nil {
+						c.errf("VW015", fieldPos(f, n, "variables"), vp+".aggregation.groupBy",
+							"aggregation variable %q groupBy %q not declared on interface @%s", v.Name, v.Aggregation.GroupBy, it.APIName)
 					}
 				}
 			}
@@ -409,20 +504,25 @@ func (c *compiler) validateWorkshopWidget(
 	}
 	c.validateWorkshopVisibility(f, n, field, wp+".visibleWhen", "widget "+w.ID, w.VisibleWhen, vars)
 
-	// Resolve widget target ObjectType either explicitly or via bound inputVariable.
+	// Resolve widget target ObjectType or InterfaceType either explicitly or via bound inputVariable.
 	otName := w.ObjectType
+	itName := ""
 	if w.InputVariable != "" {
 		if v, ok := vars[w.InputVariable]; !ok {
 			c.errf("VW003", fieldPos(f, n, field), wp+".inputVariable",
 				"widget %q references undeclared inputVariable %q", w.ID, w.InputVariable)
 		} else if otName == "" {
 			otName = v.ObjectType
+			itName = v.InterfaceType
 		}
 	}
 	if w.OutputVariable != "" {
-		if _, ok := vars[w.OutputVariable]; !ok {
+		if v, ok := vars[w.OutputVariable]; !ok {
 			c.errf("VW003", fieldPos(f, n, field), wp+".outputVariable",
 				"widget %q references undeclared outputVariable %q", w.ID, w.OutputVariable)
+		} else if otName == "" && itName == "" && w.Kind == "filter_bar" {
+			otName = v.ObjectType
+			itName = v.InterfaceType
 		}
 	}
 	if w.ObjectView != "" && c.out.ObjectViews[w.ObjectView] == nil {
@@ -431,64 +531,80 @@ func (c *compiler) validateWorkshopWidget(
 	}
 
 	var ot *ObjectType
+	var it *InterfaceType
 	if otName != "" {
 		ot = c.out.ObjectTypes[otName]
 		if ot == nil {
 			c.errf("VW003", fieldPos(f, n, field), wp+".objectType",
 				"widget %q references unknown objectType %q%s", w.ID, otName, didYouMean(otName, keys(c.out.ObjectTypes)))
 		}
+	} else if itName != "" {
+		it = c.out.InterfaceTypes[itName]
 	}
+
+	var targetProps map[string]*Property
+	targetOwner := ""
+	propErrCode := "VW003"
 	if ot != nil {
+		targetProps = ot.Properties
+		targetOwner = ot.APIName
+	} else if it != nil {
+		targetProps = it.Properties
+		targetOwner = "@" + it.APIName
+		propErrCode = "VW015"
+	}
+
+	if targetProps != nil {
 		for _, col := range w.Columns {
-			if ot.Properties[col] == nil {
-				c.errf("VW003", fieldPos(f, n, field), wp+".columns",
-					"widget %q references unknown column %q on %s", w.ID, col, ot.APIName)
+			if targetProps[col] == nil {
+				c.errf(propErrCode, fieldPos(f, n, field), wp+".columns",
+					"widget %q references unknown column %q on %s", w.ID, col, targetOwner)
 			}
 		}
 		for _, col := range w.EditableColumns {
-			if ot.Properties[col] == nil {
-				c.errf("VW003", fieldPos(f, n, field), wp+".editableColumns",
-					"widget %q references unknown editableColumn %q on %s", w.ID, col, ot.APIName)
+			if targetProps[col] == nil {
+				c.errf(propErrCode, fieldPos(f, n, field), wp+".editableColumns",
+					"widget %q references unknown editableColumn %q on %s", w.ID, col, targetOwner)
 			}
 		}
 		for _, ff := range w.FilterFields {
-			if ot.Properties[ff] == nil {
-				c.errf("VW003", fieldPos(f, n, field), wp+".filterFields",
-					"widget %q references unknown filterField %q on %s", w.ID, ff, ot.APIName)
+			if targetProps[ff] == nil {
+				c.errf(propErrCode, fieldPos(f, n, field), wp+".filterFields",
+					"widget %q references unknown filterField %q on %s", w.ID, ff, targetOwner)
 			}
 		}
-		if w.GroupByProperty != "" && ot.Properties[w.GroupByProperty] == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".groupByProperty",
-				"widget %q references unknown groupByProperty %q on %s", w.ID, w.GroupByProperty, ot.APIName)
+		if w.GroupByProperty != "" && targetProps[w.GroupByProperty] == nil {
+			c.errf(propErrCode, fieldPos(f, n, field), wp+".groupByProperty",
+				"widget %q references unknown groupByProperty %q on %s", w.ID, w.GroupByProperty, targetOwner)
 		}
-		if w.StartProperty != "" && ot.Properties[w.StartProperty] == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".startProperty",
-				"widget %q references unknown startProperty %q on %s", w.ID, w.StartProperty, ot.APIName)
+		if w.StartProperty != "" && targetProps[w.StartProperty] == nil {
+			c.errf(propErrCode, fieldPos(f, n, field), wp+".startProperty",
+				"widget %q references unknown startProperty %q on %s", w.ID, w.StartProperty, targetOwner)
 		}
-		if w.EndProperty != "" && ot.Properties[w.EndProperty] == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".endProperty",
-				"widget %q references unknown endProperty %q on %s", w.ID, w.EndProperty, ot.APIName)
+		if w.EndProperty != "" && targetProps[w.EndProperty] == nil {
+			c.errf(propErrCode, fieldPos(f, n, field), wp+".endProperty",
+				"widget %q references unknown endProperty %q on %s", w.ID, w.EndProperty, targetOwner)
 		}
-		if w.AttachmentProperty != "" && ot.Properties[w.AttachmentProperty] == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".attachmentProperty",
-				"widget %q references unknown attachmentProperty %q on %s", w.ID, w.AttachmentProperty, ot.APIName)
+		if w.AttachmentProperty != "" && targetProps[w.AttachmentProperty] == nil {
+			c.errf(propErrCode, fieldPos(f, n, field), wp+".attachmentProperty",
+				"widget %q references unknown attachmentProperty %q on %s", w.ID, w.AttachmentProperty, targetOwner)
 		}
-		if w.Metric != nil && w.Metric.Field != "" && ot.Properties[w.Metric.Field] == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".metric.field",
-				"widget %q metric references unknown property %q on %s", w.ID, w.Metric.Field, ot.APIName)
+		if w.Metric != nil && w.Metric.Field != "" && targetProps[w.Metric.Field] == nil {
+			c.errf(propErrCode, fieldPos(f, n, field), wp+".metric.field",
+				"widget %q metric references unknown property %q on %s", w.ID, w.Metric.Field, targetOwner)
 		}
 		if w.TimeSeriesProperty != "" {
-			pr := ot.Properties[w.TimeSeriesProperty]
+			pr := targetProps[w.TimeSeriesProperty]
 			if pr == nil || pr.Type.Base != TTimeSeries {
-				c.errf("VW003", fieldPos(f, n, field), wp+".timeseriesProperty",
-					"widget %q timeseriesProperty %q must be a declared timeseries property on %s", w.ID, w.TimeSeriesProperty, ot.APIName)
+				c.errf(propErrCode, fieldPos(f, n, field), wp+".timeseriesProperty",
+					"widget %q timeseriesProperty %q must be a declared timeseries property on %s", w.ID, w.TimeSeriesProperty, targetOwner)
 			}
 		}
 		if w.GeoProperty != "" {
-			pr := ot.Properties[w.GeoProperty]
+			pr := targetProps[w.GeoProperty]
 			if pr == nil || (pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape) {
-				c.errf("VW003", fieldPos(f, n, field), wp+".geoProperty",
-					"widget %q geoProperty %q must be a geopoint or geoshape property on %s", w.ID, w.GeoProperty, ot.APIName)
+				c.errf(propErrCode, fieldPos(f, n, field), wp+".geoProperty",
+					"widget %q geoProperty %q must be a geopoint or geoshape property on %s", w.ID, w.GeoProperty, targetOwner)
 			}
 		}
 	}
@@ -509,18 +625,22 @@ func (c *compiler) validateWorkshopWidget(
 				c.errf("VW006", fieldPos(f, n, field), wp+".pivot.metricOp",
 					"pivot_table widget %q has invalid metricOp %q", w.ID, w.Pivot.MetricOp)
 			}
-			if ot != nil {
-				if ot.Properties[w.Pivot.RowProperty] == nil {
-					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.rowProperty",
-						"pivot_table widget %q rowProperty %q not declared on %s", w.ID, w.Pivot.RowProperty, ot.APIName)
+			if targetProps != nil {
+				pivotCode := "VW006"
+				if it != nil {
+					pivotCode = "VW015"
 				}
-				if ot.Properties[w.Pivot.ColumnProperty] == nil {
-					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.columnProperty",
-						"pivot_table widget %q columnProperty %q not declared on %s", w.ID, w.Pivot.ColumnProperty, ot.APIName)
+				if targetProps[w.Pivot.RowProperty] == nil {
+					c.errf(pivotCode, fieldPos(f, n, field), wp+".pivot.rowProperty",
+						"pivot_table widget %q rowProperty %q not declared on %s", w.ID, w.Pivot.RowProperty, targetOwner)
 				}
-				if w.Pivot.MetricField != "" && ot.Properties[w.Pivot.MetricField] == nil {
-					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.metricField",
-						"pivot_table widget %q metricField %q not declared on %s", w.ID, w.Pivot.MetricField, ot.APIName)
+				if targetProps[w.Pivot.ColumnProperty] == nil {
+					c.errf(pivotCode, fieldPos(f, n, field), wp+".pivot.columnProperty",
+						"pivot_table widget %q columnProperty %q not declared on %s", w.ID, w.Pivot.ColumnProperty, targetOwner)
+				}
+				if w.Pivot.MetricField != "" && targetProps[w.Pivot.MetricField] == nil {
+					c.errf(pivotCode, fieldPos(f, n, field), wp+".pivot.metricField",
+						"pivot_table widget %q metricField %q not declared on %s", w.ID, w.Pivot.MetricField, targetOwner)
 				}
 			}
 		}
@@ -564,9 +684,13 @@ func (c *compiler) validateWorkshopWidget(
 			if groupProp == "" {
 				c.errf("VW006", fieldPos(f, n, field), wp+".chart.groupBy",
 					"chart widget %q must declare chart.groupBy (or groupByProperty)", w.ID)
-			} else if ot != nil && ot.Properties[groupProp] == nil {
-				c.errf("VW006", fieldPos(f, n, field), wp+".chart.groupBy",
-					"chart widget %q groupBy references unknown property %q on %s", w.ID, groupProp, ot.APIName)
+			} else if targetProps != nil && targetProps[groupProp] == nil {
+				chartCode := "VW006"
+				if it != nil {
+					chartCode = "VW015"
+				}
+				c.errf(chartCode, fieldPos(f, n, field), wp+".chart.groupBy",
+					"chart widget %q groupBy references unknown property %q on %s", w.ID, groupProp, targetOwner)
 			}
 			op := w.Chart.MetricOp
 			if op == "" {
@@ -576,9 +700,13 @@ func (c *compiler) validateWorkshopWidget(
 				c.errf("VW006", fieldPos(f, n, field), wp+".chart.metricField",
 					"chart widget %q with metricOp=%s requires metricField", w.ID, op)
 			}
-			if w.Chart.MetricField != "" && ot != nil && ot.Properties[w.Chart.MetricField] == nil {
-				c.errf("VW006", fieldPos(f, n, field), wp+".chart.metricField",
-					"chart widget %q metricField references unknown property %q on %s", w.ID, w.Chart.MetricField, ot.APIName)
+			if w.Chart.MetricField != "" && targetProps != nil && targetProps[w.Chart.MetricField] == nil {
+				chartCode := "VW006"
+				if it != nil {
+					chartCode = "VW015"
+				}
+				c.errf(chartCode, fieldPos(f, n, field), wp+".chart.metricField",
+					"chart widget %q metricField references unknown property %q on %s", w.ID, w.Chart.MetricField, targetOwner)
 			}
 		}
 	}
@@ -688,6 +816,9 @@ func (c *compiler) validateWorkshopWidget(
 			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
 				c.errf("VW011", fieldPos(f, n, field), bp+".objectParam",
 					"bulkAction %q objectParam %q targets incompatible type for widget objectType %s", ba.ID, ba.ObjectParam, ot.APIName)
+			} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+				c.errf("VW015", fieldPos(f, n, field), bp+".objectParam",
+					"bulkAction %q objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ba.ID, ba.ObjectParam, it.APIName)
 			}
 			for paramName := range ba.ParamBindings {
 				if at.Parameters[paramName] == nil {
@@ -728,6 +859,9 @@ func (c *compiler) validateWorkshopWidget(
 							"inlineEdit cannot bind read-only derived property %q on %s", ie.Property, ot.APIName)
 					}
 				}
+			} else if it != nil && ie.Property != "" && it.Properties[ie.Property] == nil {
+				c.errf("VW015", fieldPos(f, n, field), ip+".property",
+					"inlineEdit property %q is not declared on interface @%s", ie.Property, it.APIName)
 			}
 			at := c.out.ActionTypes[ie.ActionType]
 			if at == nil {
@@ -742,6 +876,9 @@ func (c *compiler) validateWorkshopWidget(
 			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
 				c.errf("VW011", fieldPos(f, n, field), ip+".objectParam",
 					"inlineEdit for %q objectParam %q targets incompatible type for widget objectType %s", ie.Property, ie.ObjectParam, ot.APIName)
+			} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+				c.errf("VW015", fieldPos(f, n, field), ip+".objectParam",
+					"inlineEdit for %q objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic widget", ie.Property, ie.ObjectParam, it.APIName)
 			}
 			valParam := at.Parameters[ie.ValueParam]
 			if valParam == nil {
@@ -795,20 +932,24 @@ func (c *compiler) validateWorkshopWidget(
 		c.validateWorkshopSpatialMap(f, n, field, wp, w, vars)
 	}
 	if w.Kind == "operational_queue" {
-		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, vars)
+		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, it, vars)
 	}
+}
+
+func propsHaveGeoProperty(props map[string]*Property) bool {
+	for _, pr := range props {
+		if pr != nil && (pr.Type.Base == TGeoPoint || pr.Type.Base == TGeoShape) {
+			return true
+		}
+	}
+	return false
 }
 
 func objectTypeHasGeoProperty(ot *ObjectType) bool {
 	if ot == nil {
 		return false
 	}
-	for _, pr := range ot.Properties {
-		if pr != nil && (pr.Type.Base == TGeoPoint || pr.Type.Base == TGeoShape) {
-			return true
-		}
-	}
-	return false
+	return propsHaveGeoProperty(ot.Properties)
 }
 
 func (c *compiler) validateWorkshopSpatialMap(
@@ -852,28 +993,43 @@ func (c *compiler) validateWorkshopSpatialMap(
 				"spatial_map layer %q inputVariable %q must be of kind objectSet (got %q)", lid, vName, v.Kind)
 			continue
 		}
-		lot := c.out.ObjectTypes[v.ObjectType]
-		if lot == nil {
-			c.errf("VW014", fieldPos(f, n, field), lp+".inputVariable",
-				"spatial_map layer %q inputVariable %q references unknown objectType %q", lid, vName, v.ObjectType)
-			continue
+		var lProps map[string]*Property
+		var lOwner string
+		if v.InterfaceType != "" {
+			lit := c.out.InterfaceTypes[v.InterfaceType]
+			if lit == nil {
+				c.errf("VW015", fieldPos(f, n, field), lp+".inputVariable",
+					"spatial_map layer %q inputVariable %q references unknown interfaceType %q", lid, vName, v.InterfaceType)
+				continue
+			}
+			lProps = lit.Properties
+			lOwner = "@" + lit.APIName
+		} else {
+			lot := c.out.ObjectTypes[v.ObjectType]
+			if lot == nil {
+				c.errf("VW014", fieldPos(f, n, field), lp+".inputVariable",
+					"spatial_map layer %q inputVariable %q references unknown objectType %q", lid, vName, v.ObjectType)
+				continue
+			}
+			lProps = lot.Properties
+			lOwner = lot.APIName
 		}
 		if gp := strings.TrimSpace(layer.GeoProperty); gp != "" {
-			pr := lot.Properties[gp]
+			pr := lProps[gp]
 			if pr == nil {
 				c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
-					"spatial_map layer %q geoProperty %q not found on %s", lid, gp, lot.APIName)
+					"spatial_map layer %q geoProperty %q not found on %s", lid, gp, lOwner)
 			} else if pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape {
 				c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
-					"spatial_map layer %q geoProperty %s.%s has type %s, expected geopoint or geoshape", lid, lot.APIName, gp, pr.Type)
+					"spatial_map layer %q geoProperty %s.%s has type %s, expected geopoint or geoshape", lid, lOwner, gp, pr.Type)
 			}
-		} else if !objectTypeHasGeoProperty(lot) {
+		} else if !propsHaveGeoProperty(lProps) {
 			c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
-				"spatial_map layer %q objectType %s declares no geopoint or geoshape property", lid, lot.APIName)
+				"spatial_map layer %q %s declares no geopoint or geoshape property", lid, lOwner)
 		}
-		if cp := strings.TrimSpace(layer.ColorProperty); cp != "" && lot.Properties[cp] == nil {
+		if cp := strings.TrimSpace(layer.ColorProperty); cp != "" && lProps[cp] == nil {
 			c.errf("VW014", fieldPos(f, n, field), lp+".colorProperty",
-				"spatial_map layer %q colorProperty %q not found on %s", lid, cp, lot.APIName)
+				"spatial_map layer %q colorProperty %q not found on %s", lid, cp, lOwner)
 		}
 	}
 	if targetVar := strings.TrimSpace(w.GeofenceTargetVariable); targetVar != "" {
@@ -884,6 +1040,11 @@ func (c *compiler) validateWorkshopSpatialMap(
 		} else if tv.Kind != "objectSet" {
 			c.errf("VW014", fieldPos(f, n, field), wp+".geofenceTargetVariable",
 				"spatial_map widget %q geofenceTargetVariable %q must be of kind objectSet (got %q)", w.ID, targetVar, tv.Kind)
+		} else if tv.InterfaceType != "" {
+			if tit := c.out.InterfaceTypes[tv.InterfaceType]; tit == nil || !propsHaveGeoProperty(tit.Properties) {
+				c.errf("VW015", fieldPos(f, n, field), wp+".geofenceTargetVariable",
+					"spatial_map widget %q geofenceTargetVariable %q interfaceType @%s declares no geopoint or geoshape property", w.ID, targetVar, tv.InterfaceType)
+			}
 		} else if tot := c.out.ObjectTypes[tv.ObjectType]; !objectTypeHasGeoProperty(tot) {
 			c.errf("VW014", fieldPos(f, n, field), wp+".geofenceTargetVariable",
 				"spatial_map widget %q geofenceTargetVariable %q objectType %s declares no geopoint or geoshape property", w.ID, targetVar, tv.ObjectType)
@@ -898,9 +1059,10 @@ func (c *compiler) validateWorkshopOperationalQueue(
 	wp string,
 	w WorkshopWidget,
 	ot *ObjectType,
+	it *InterfaceType,
 	vars map[string]WorkshopVariable,
 ) {
-	if ot == nil {
+	if ot == nil && it == nil {
 		c.errf("VW014", fieldPos(f, n, field), wp+".inputVariable",
 			"operational_queue widget %q requires objectType or an objectSet inputVariable", w.ID)
 	}
@@ -920,29 +1082,40 @@ func (c *compiler) validateWorkshopOperationalQueue(
 		c.errf("VW014", fieldPos(f, n, field), wp+".queue.atRiskMinutes",
 			"operational_queue widget %q atRiskMinutes must be >= 0; got %d", w.ID, q.AtRiskMinutes)
 	}
+	var qProps map[string]*Property
+	qOwner := ""
+	qErrCode := "VW014"
+	if ot != nil {
+		qProps = ot.Properties
+		qOwner = ot.APIName
+	} else if it != nil {
+		qProps = it.Properties
+		qOwner = "@" + it.APIName
+		qErrCode = "VW015"
+	}
 	slaProp := strings.TrimSpace(q.SLADueProperty)
 	if slaProp == "" {
 		c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
 			"operational_queue widget %q requires queue.slaDueProperty", w.ID)
-	} else if ot != nil {
-		pr := ot.Properties[slaProp]
+	} else if qProps != nil {
+		pr := qProps[slaProp]
 		if pr == nil {
-			c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
-				"operational_queue widget %q slaDueProperty %q not found on %s", w.ID, slaProp, ot.APIName)
+			c.errf(qErrCode, fieldPos(f, n, field), wp+".queue.slaDueProperty",
+				"operational_queue widget %q slaDueProperty %q not found on %s", w.ID, slaProp, qOwner)
 		} else if pr.Type.Base != TTimestamp && pr.Type.Base != TDate {
-			c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
-				"operational_queue widget %q slaDueProperty %s.%s has type %s, expected timestamp or date", w.ID, ot.APIName, slaProp, pr.Type)
+			c.errf(qErrCode, fieldPos(f, n, field), wp+".queue.slaDueProperty",
+				"operational_queue widget %q slaDueProperty %s.%s has type %s, expected timestamp or date", w.ID, qOwner, slaProp, pr.Type)
 		}
 	}
-	if ot != nil {
+	if qProps != nil {
 		for _, pair := range []struct{ key, name string }{
 			{"priorityProperty", q.PriorityProperty},
 			{"assigneeProperty", q.AssigneeProperty},
 			{"statusProperty", q.StatusProperty},
 		} {
-			if p := strings.TrimSpace(pair.name); p != "" && ot.Properties[p] == nil {
-				c.errf("VW014", fieldPos(f, n, field), wp+".queue."+pair.key,
-					"operational_queue widget %q %s %q not found on %s", w.ID, pair.key, p, ot.APIName)
+			if p := strings.TrimSpace(pair.name); p != "" && qProps[p] == nil {
+				c.errf(qErrCode, fieldPos(f, n, field), wp+".queue."+pair.key,
+					"operational_queue widget %q %s %q not found on %s", w.ID, pair.key, p, qOwner)
 			}
 		}
 	}
@@ -964,6 +1137,9 @@ func (c *compiler) validateWorkshopOperationalQueue(
 		} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
 			c.errf("VW014", fieldPos(f, n, field), ap+".objectParam",
 				"operational_queue %s objectParam %q targets incompatible type for %s", slot, act.ObjectParam, ot.APIName)
+		} else if it != nil && !actionParamMatchesInterfaceType(objParam.Type, it) {
+			c.errf("VW015", fieldPos(f, n, field), ap+".objectParam",
+				"operational_queue %s objectParam %q must bind objectRef<@%s> (or an ancestor interface) for polymorphic queue", slot, act.ObjectParam, it.APIName)
 		}
 		if requireAssignee && strings.TrimSpace(act.AssigneeParam) == "" {
 			c.errf("VW014", fieldPos(f, n, field), ap+".assigneeParam",
@@ -1099,7 +1275,12 @@ func (c *compiler) validateWorkshopMarkdownCard(
 		switch v.Kind {
 		case "selectedObject":
 			if propName != "pk" && propName != "rid" && propName != "type" {
-				if ot := c.out.ObjectTypes[v.ObjectType]; ot != nil && ot.Properties[propName] == nil {
+				if v.InterfaceType != "" {
+					if it := c.out.InterfaceTypes[v.InterfaceType]; it != nil && it.Properties[propName] == nil {
+						c.errf("VW015", fieldPos(f, n, field), wp+".markdownTemplate",
+							"markdown_card widget %q references unknown property %q on interface @%s (variable %q)", w.ID, propName, it.APIName, varName)
+					}
+				} else if ot := c.out.ObjectTypes[v.ObjectType]; ot != nil && ot.Properties[propName] == nil {
 					c.errf("VW012", fieldPos(f, n, field), wp+".markdownTemplate",
 						"markdown_card widget %q references unknown property %q on %s (variable %q)", w.ID, propName, ot.APIName, varName)
 				}
@@ -1185,6 +1366,16 @@ func actionParamMatchesObjectType(pt ParamType, ot *ObjectType) bool {
 		return false
 	}
 	return false
+}
+
+func actionParamMatchesInterfaceType(pt ParamType, it *InterfaceType) bool {
+	if it == nil {
+		return true
+	}
+	if pt.Interface == "" {
+		return false
+	}
+	return pt.Interface == it.APIName || it.ExtendsInterface(pt.Interface)
 }
 
 func (c *compiler) validateWorkshopEvents(

@@ -202,6 +202,7 @@ export function serializeWorkshopAppYaml(app: WorkshopAppSpec, asList = true): s
       lines.push(`${baseIndent}  - name: ${yamlStr(v.name)}`);
       lines.push(`${baseIndent}    kind: ${yamlStr(v.kind)}`);
       if (v.objectType) lines.push(`${baseIndent}    objectType: ${yamlStr(v.objectType)}`);
+      if (v.interfaceType) lines.push(`${baseIndent}    interfaceType: ${yamlStr(v.interfaceType)}`);
       if (v.defaultValue !== undefined && v.defaultValue !== "") {
         lines.push(`${baseIndent}    defaultValue: ${JSON.stringify(v.defaultValue)}`);
       }

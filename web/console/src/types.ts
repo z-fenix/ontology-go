@@ -1711,7 +1711,8 @@ export interface ObjectViewSpec {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
-  objectType: string;
+  objectType?: string;
+  interfaceType?: string;
   isDefault?: boolean;
   headerKpis?: ViewHeaderKpiSpec[];
   propertyGroups?: ViewPropertyGroupSpec[];
@@ -1753,6 +1754,7 @@ export interface WorkshopVariableSpec {
   name: string;
   kind: "objectSet" | "selectedObject" | "scalar" | "function" | "aggregation" | string;
   objectType?: string;
+  interfaceType?: string;
   defaultValue?: unknown;
   live?: boolean;
   debounceMs?: number;

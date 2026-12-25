@@ -35,13 +35,14 @@ type ViewTimeSeriesSlot struct {
 	DefaultAgg      string  `yaml:"defaultAgg,omitempty" json:"defaultAgg,omitempty"`
 }
 
-// ObjectView declares a metadata-driven 360-degree view for one ObjectType.
+// ObjectView declares a metadata-driven 360-degree view for one ObjectType or polymorphic InterfaceType.
 type ObjectView struct {
 	APIName           string               `yaml:"apiName" json:"apiName"`
 	DisplayName       string               `yaml:"displayName,omitempty" json:"displayName,omitempty"`
 	Description       string               `yaml:"description,omitempty" json:"description,omitempty"`
 	I18n              I18nMap              `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	ObjectType        string               `yaml:"objectType" json:"objectType"`
+	ObjectType        string               `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	InterfaceType     string               `yaml:"interfaceType,omitempty" json:"interfaceType,omitempty"`
 	IsDefault         bool                 `yaml:"isDefault,omitempty" json:"isDefault,omitempty"`
 	HeaderKpis        []ViewHeaderKpi      `yaml:"headerKpis,omitempty" json:"headerKpis,omitempty"`
 	PropertyGroups    []ViewPropertyGroup  `yaml:"propertyGroups,omitempty" json:"propertyGroups,omitempty"`
@@ -78,6 +79,7 @@ type WorkshopVariable struct {
 	Name           string                       `yaml:"name" json:"name"`
 	Kind           string                       `yaml:"kind" json:"kind"` // objectSet | selectedObject | scalar | function | aggregation
 	ObjectType     string                       `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	InterfaceType  string                       `yaml:"interfaceType,omitempty" json:"interfaceType,omitempty"`
 	DefaultValue   any                          `yaml:"defaultValue,omitempty" json:"defaultValue,omitempty"`
 	Live           bool                         `yaml:"live,omitempty" json:"live,omitempty"`
 	DebounceMs     int                          `yaml:"debounceMs,omitempty" json:"debounceMs,omitempty"`

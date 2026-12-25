@@ -108,6 +108,10 @@ export function VisualWorkshopBuilder({
         .sort((a, b) => a.apiName.localeCompare(b.apiName)),
     [ontology.objectTypes],
   );
+  const interfaceTypes = useMemo(
+    () => Object.values(ontology.interfaceTypes ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.interfaceTypes],
+  );
   const actionTypes = useMemo(
     () => Object.keys(ontology.actionTypes ?? {}).sort(),
     [ontology.actionTypes],
@@ -446,16 +450,34 @@ export function VisualWorkshopBuilder({
                 </Select>
                 <Select
                   className="col-span-4 h-7 text-[12px]"
-                  value={v.objectType || ""}
+                  value={v.interfaceType ? `@${v.interfaceType}` : v.objectType || ""}
                   disabled={readOnly}
-                  onChange={(e) => updateVariable(i, { objectType: e.target.value || undefined })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.startsWith("@")) {
+                      updateVariable(i, { objectType: undefined, interfaceType: val.slice(1) });
+                    } else {
+                      updateVariable(i, { objectType: val || undefined, interfaceType: undefined });
+                    }
+                  }}
                 >
                   <option value="">--</option>
-                  {objectTypes.map((ot) => (
-                    <option key={ot.apiName} value={ot.apiName}>
-                      {ot.apiName}
-                    </option>
-                  ))}
+                  <optgroup label={t("polymorphic.bindObjectTypeGroup")}>
+                    {objectTypes.map((ot) => (
+                      <option key={ot.apiName} value={ot.apiName}>
+                        {ot.apiName}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {interfaceTypes.length > 0 && (
+                    <optgroup label={t("polymorphic.bindInterfaceTypeGroup")}>
+                      {interfaceTypes.map((it) => (
+                        <option key={`@${it.apiName}`} value={`@${it.apiName}`}>
+                          @{it.apiName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </Select>
                 <div className="col-span-1 flex justify-end">
                   {!readOnly && (

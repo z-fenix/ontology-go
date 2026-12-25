@@ -1236,6 +1236,18 @@ func (s *InterfaceSet[P]) AsExpr() *ObjectSetExpr {
 	return &ObjectSetExpr{t: s.t, AST: ObjectSetDef{"base": map[string]any{"interfaceType": s.APIName}}}
 }
 
+func (s *InterfaceSet[P]) SearchAround(link string) *ObjectSetExpr {
+	return s.AsExpr().SearchAround(link)
+}
+
+func (s *InterfaceSet[P]) NarrowTo(objectType string) *ObjectSetExpr {
+	return s.AsExpr().NarrowTo(objectType)
+}
+
+func (s *InterfaceSet[P]) NarrowToInterface(interfaceType string) *ObjectSetExpr {
+	return s.AsExpr().NarrowToInterface(interfaceType)
+}
+
 // ObjectSetExpr builds composable ObjectSet algebra expressions with live SSE watch support.
 type ObjectSetExpr struct {
 	t   *Transport
@@ -1248,6 +1260,17 @@ func (e *ObjectSetExpr) Filter(where Where) *ObjectSetExpr {
 
 func (e *ObjectSetExpr) SearchAround(link string) *ObjectSetExpr {
 	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"searchAround": map[string]any{"from": e.AST, "link": link}}}
+}
+
+func (e *ObjectSetExpr) NarrowTo(objectType string) *ObjectSetExpr {
+	if strings.HasPrefix(objectType, "@") {
+		return e.NarrowToInterface(strings.TrimPrefix(objectType, "@"))
+	}
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"narrowTo": map[string]any{"from": e.AST, "objectType": objectType}}}
+}
+
+func (e *ObjectSetExpr) NarrowToInterface(interfaceType string) *ObjectSetExpr {
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"narrowTo": map[string]any{"from": e.AST, "interfaceType": strings.TrimPrefix(interfaceType, "@")}}}
 }
 
 func (e *ObjectSetExpr) Union(others ...*ObjectSetExpr) *ObjectSetExpr {
