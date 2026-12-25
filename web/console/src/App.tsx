@@ -47,12 +47,13 @@ export function App() {
   const locale = getCurrentLocale();
   const { toast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialApprovalId, initialLink }] = useState(() => {
+  const [{ initialAppParam, initialPageParam, initialSavedViewParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialApprovalId, initialLink }] = useState(() => {
     const search = initialSearch(OIDC_CLIENT_ID);
     const urlParams = new URLSearchParams(search);
     return {
       initialAppParam: urlParams.get("app") || "",
       initialPageParam: urlParams.get("page") || "",
+      initialSavedViewParam: urlParams.get("savedView") || "",
       initialModeParam: urlParams.get("mode") || "",
       initialOntologyParam: urlParams.get("ontology") || "",
       initialBranchParam: urlParams.get("branch") || "main",
@@ -584,6 +585,7 @@ export function App() {
             session={session}
             initialAppName={initialAppParam}
             initialPageId={initialPageParam}
+            initialSavedViewId={initialSavedViewParam}
             onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
             onOpenStudio={() => setActivePage("model-studio")}
           />

@@ -14,7 +14,7 @@ export type PortalDestination =
   | { kind: "home" }
   | { kind: "inbox" }
   | { kind: "approvals"; target: ApprovalTarget }
-  | { kind: "app"; ontology: string; appName: string; pageId?: string }
+  | { kind: "app"; ontology: string; appName: string; pageId?: string; savedViewId?: string }
   | { kind: "console"; page: ConsolePage };
 
 /**
@@ -32,7 +32,8 @@ export function resolvePortalLink(
   if (appName) {
     const homes = apps.filter((a) => a.appName === appName).map((a) => a.ontology);
     const home = homes.includes(ontology) ? ontology : (homes[0] ?? ontology);
-    return { kind: "app", ontology: params.get("ontology") || home, appName, pageId: page || undefined };
+    const savedViewId = params.get("savedView") || undefined;
+    return { kind: "app", ontology: params.get("ontology") || home, appName, pageId: page || undefined, savedViewId };
   }
   const target = { ontology: params.get("ontology") || ontology };
   switch (page) {

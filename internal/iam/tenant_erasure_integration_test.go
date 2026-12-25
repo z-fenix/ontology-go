@@ -65,6 +65,8 @@ var organizationSeed = []string{
 	`INSERT INTO query.live_report_subscription (org_id, id, report_id, ontology, name, cron_expr, created_by) VALUES ($1, $1 || '-sub', $1 || '-rep', 'probe', 'weekly', '0 8 * * 1', 'alice')`,
 	`INSERT INTO query.live_report_subscription_tick (org_id, subscription_id, tick_minute) VALUES ($1, $1 || '-sub', now())`,
 	`INSERT INTO query.live_report_snapshot (org_id, id, subscription_id, report_id, ontology, recipient_id, s3_key, watermark_text, sha256, expires_at) VALUES ($1, $1 || '-snap', $1 || '-sub', $1 || '-rep', 'probe', 'alice', $1 || '/snap.pdf', 'alice', 'x', now())`,
+	`INSERT INTO query.workshop_saved_view (id, org_id, ontology, app_name, page_id, name, visibility, owner_id, state_json) VALUES ($1 || '-wsview', $1, 'probe', 'ops_app', 'main', 'My View', 'SHARED', 'alice', '{}')`,
+	`INSERT INTO query.workshop_saved_view_share (view_id, org_id, grantee_kind, grantee_id, role) VALUES ($1 || '-wsview', $1, 'USER', 'bob', 'VIEWER')`,
 	`INSERT INTO iam.audit_siem_sink (org_id, id, name, kind, endpoint, tls_ca_pem) VALUES ($1, $1 || '-sink', 'splunk', 'WEBHOOK', 'https://siem.customer.example', '')`,
 	`INSERT INTO iam.audit_siem_cursor (org_id, sink_id, table_name) VALUES ($1, $1 || '-sink', 'iam.audit_log')`,
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,

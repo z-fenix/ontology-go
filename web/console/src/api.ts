@@ -118,6 +118,10 @@ import type {
   UndoActionRequest,
   UndoActionResult,
   UpdateSavedObjectSetRequest,
+  CreateWorkshopSavedViewRequest,
+  UpdateWorkshopSavedViewRequest,
+  WorkshopSavedView,
+  WorkshopSavedViewShare,
   VersionDiffResult,
   VersionRecord,
   WatchDeltaEvent,
@@ -6275,4 +6279,91 @@ export function proposeBranchCopilot(
     cfg,
     { method: "POST", body },
   );
+}
+
+// ---------- Workshop Zero-Cache Saved Views ----------
+
+export async function listWorkshopSavedViews(
+  cfg: SessionConfig,
+  opts: { appName?: string; pageId?: string } = {},
+): Promise<WorkshopSavedView[]> {
+  const qs = new URLSearchParams();
+  if (opts.appName) qs.set("appName", opts.appName);
+  if (opts.pageId) qs.set("pageId", opts.pageId);
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ data?: WorkshopSavedView[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews${q}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createWorkshopSavedView(
+  cfg: SessionConfig,
+  req: CreateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+  );
+}
+
+export function updateWorkshopSavedView(
+  cfg: SessionConfig,
+  viewId: string,
+  req: UpdateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "PUT", body: req },
+  );
+}
+
+export async function deleteWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function replaceWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+  shares: WorkshopSavedViewShare[],
+  visibility?: "PRIVATE" | "SHARED" | "ORG",
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, ...(visibility ? { visibility } : {}) } },
+  );
+  return res.data ?? [];
 }

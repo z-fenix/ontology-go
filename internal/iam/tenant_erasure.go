@@ -88,7 +88,8 @@ var erasureCategories = []erasureCategory{
 		"agent.workflow_run", "agent.workflow_def", "agent.prompt_version", "agent.quota_policy"}},
 	{name: "analyses", tables: []string{"query.object_set", "query.saved_object_set_acl", "query.saved_object_set", "query.quiver_board_share",
 		"query.quiver_board", "query.vertex_graph_view_share", "query.vertex_graph_view", "query.live_report_share",
-		"query.live_report_snapshot", "query.live_report_subscription_tick", "query.live_report_subscription", "query.live_report"}},
+		"query.live_report_snapshot", "query.live_report_subscription_tick", "query.live_report_subscription", "query.live_report",
+		"query.workshop_saved_view_share", "query.workshop_saved_view"}},
 	{name: "exports", tables: []string{"query.export_job"}},
 	{name: "notifications", tables: []string{"notify.delivery", "notify.inbox_item", "notify.user_preference", "notify.channel"}},
 

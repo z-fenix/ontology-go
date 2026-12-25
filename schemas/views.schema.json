@@ -411,6 +411,7 @@
             "semantic_search",
             "markdown_card",
             "object_diff",
+            "quiver_card",
             "custom"
           ]
         },
@@ -489,6 +490,7 @@
           }
         },
         "chart": { "$ref": "views.schema.json#/$defs/workshopChartConfig" },
+        "quiverCard": { "$ref": "views.schema.json#/$defs/workshopQuiverCardConfig" },
         "events": { "$ref": "views.schema.json#/$defs/workshopWidgetEvents" },
         "buttons": {
           "type": "array",
@@ -502,6 +504,27 @@
         "timeseriesProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "customComponent": { "type": "string" },
         "config": { "type": "object" }
+      }
+    },
+    "workshopQuiverCardConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "boardId": { "type": "string" },
+        "cardId": { "type": "string" },
+        "cardKind": { "type": "string", "enum": ["aggregate_chart", "metric", "timeseries_formula"] },
+        "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "interfaceType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "chartType": { "type": "string", "enum": ["bar", "line", "area", "pie", "donut"] },
+        "groupBy": { "$ref": "common.schema.json#/$defs/memberName" },
+        "metricOp": { "type": "string", "enum": ["count", "sum", "avg", "min", "max", "countDistinct"] },
+        "metricField": { "$ref": "common.schema.json#/$defs/memberName" },
+        "formula": { "type": "string" },
+        "unit": { "type": "string" },
+        "parameterBindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
       }
     },
     "workshopPage": {
