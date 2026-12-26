@@ -239,7 +239,8 @@ VALUES ($1,$2,$3,1,false,$2,$4,$5,$6)`, ot.TableName),
 	}
 
 	// 3. Dispatch scheduled tick once -> must create 2 distinct security-trimmed snapshots.
-	tickTime := time.Date(2026, 12, 25, 8, 0, 12, 0, time.UTC)
+	// Downloads compare the expiry of a snapshot with the real clock. The tick is early in its minute for the repeated run.
+	tickTime := time.Now().UTC().Truncate(time.Minute).Add(12 * time.Second)
 	run1, err := svc.RunLiveReportSubscription(ctxAlphaOnt, *sub, tickTime, false)
 	if err != nil {
 		t.Fatalf("RunLiveReportSubscription #1: %v", err)
