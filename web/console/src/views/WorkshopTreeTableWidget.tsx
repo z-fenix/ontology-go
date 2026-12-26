@@ -14,7 +14,6 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  applyAction,
   applyActionBatch,
   searchObjects,
   validateAction,
@@ -49,6 +48,7 @@ import type {
   WorkshopWidgetSpec,
 } from "../types";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
   const entry = i18n?.[locale] ?? i18n?.[locale.startsWith("en") ? "en-US" : "zh-CN"];
@@ -226,6 +226,7 @@ export function WorkshopTreeTableWidget({
   const [editingCell, setEditingCell] = useState<{ pk: string; col: string } | null>(null);
   const [editDraft, setEditDraft] = useState<string>("");
   const [editBusy, setEditBusy] = useState(false);
+  const submitEdit = useRepeatableApply();
 
   const whereSignature = useMemo(() => JSON.stringify(baseWhere ?? null), [baseWhere]);
 
@@ -474,7 +475,7 @@ export function WorkshopTreeTableWidget({
         toast(failedCrit?.message || t("common.unknownError"), { tone: "danger" });
         return;
       }
-      const res = await applyAction(session, ie.actionType, parameters);
+      const res = await submitEdit(session, ie.actionType, parameters);
       setEditingCell(null);
       if (res.status === "PENDING_APPROVAL") {
         toast(t("workshopOps.inlinePendingApproval", { id: res.approvalId || res.actionRid || "" }), {
