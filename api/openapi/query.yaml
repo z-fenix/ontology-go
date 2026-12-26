@@ -2333,6 +2333,56 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/security/explain:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: explainObjectSecurity
+      summary: Explain seven-layer object, property, and action security decisions
+      description: >-
+        Zero-mutation, zero-side-channel seven-layer security debugger tracing L1 Tenant Org,
+        L2 Compass Space, L3 OpenFGA ReBAC, L4 RestrictedView ABAC rules, L5 CBAC Markings,
+        L6 Property Sensitivity/visibleToRelation/Cipher licenses, and L7 Kinetic Action
+        permission/WritePolicy/StateMachine eligibility. Non-administrators may only self-diagnose
+        objects already visible to them (invisible objects return 404 OBJECT_NOT_FOUND).
+      tags:
+      - governance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecurityExplainRequest'
+      responses:
+        '200':
+          description: Seven-layer security explanation, property access matrix, and action eligibility.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityExplainResult'
+        '400':
+          description: Missing objectType or pk.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Non-administrator attempted to inspect another user's access (SECURITY_EXPLAIN_FORBIDDEN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Object not found or invisible to caller (zero-side-channel self-diagnosis).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/restricted-views/simulate:
     post:
       operationId: simulateRestrictedView
@@ -3708,6 +3758,190 @@ components:
           type: object
           additionalProperties: true
           description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    SecurityExplainRequest:
+      type: object
+      required:
+      - objectType
+      - pk
+      properties:
+        userId:
+          type: string
+          description: Optional target user ID (administrators only; defaults to caller).
+        objectType:
+          type: string
+        pk:
+          type: string
+        actionType:
+          type: string
+          description: Optional single ActionType to diagnose; omits to evaluate all applicable ActionTypes.
+        ontologyVersion:
+          type: integer
+          format: int64
+    SecurityExplainLayer:
+      type: object
+      required:
+      - layer
+      - name
+      - status
+      - summary
+      properties:
+        layer:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum:
+          - ALLOW
+          - DENY
+          - PARTIAL
+          - NOT_APPLICABLE
+        summary:
+          type: string
+        remediation:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    SecurityExplainProperty:
+      type: object
+      required:
+      - property
+      - status
+      properties:
+        property:
+          type: string
+        status:
+          type: string
+          enum:
+          - READABLE
+          - MASKED_CIPHER
+          - REDACTED_SENSITIVITY
+          - REDACTED_MARKINGS
+        sensitivity:
+          type: string
+        requiredMarkings:
+          type: array
+          items:
+            type: string
+        missingMarkings:
+          type: array
+          items:
+            type: string
+        visibleToRelation:
+          type: string
+        unlockedByRelation:
+          type: boolean
+        cipherChannel:
+          type: string
+        canEncrypt:
+          type: boolean
+        canDecrypt:
+          type: boolean
+        reason:
+          type: string
+        remediation:
+          type: string
+    SecurityExplainAction:
+      type: object
+      required:
+      - actionType
+      - allowed
+      - permissionOk
+      - writePolicyOk
+      - stateMachineOk
+      - cipherEncryptOk
+      properties:
+        actionType:
+          type: string
+        allowed:
+          type: boolean
+        permissionOk:
+          type: boolean
+        writePolicyOk:
+          type: boolean
+        stateMachineOk:
+          type: boolean
+        cipherEncryptOk:
+          type: boolean
+        requiredRelation:
+          type: string
+        currentState:
+          type: string
+        allowedTargets:
+          type: array
+          items:
+            type: string
+        reasons:
+          type: array
+          items:
+            type: string
+        remediation:
+          type: string
+    SecurityExplainResult:
+      type: object
+      required:
+      - mode
+      - ontology
+      - ontologyVersion
+      - orgId
+      - subjectUserId
+      - objectType
+      - pk
+      - objectExists
+      - visible
+      - layers
+      - properties
+      - actions
+      properties:
+        mode:
+          type: string
+          enum:
+          - ADMIN_TRACE
+          - SELF_DIAGNOSIS
+        ontology:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        orgId:
+          type: string
+        subjectUserId:
+          type: string
+        subjectGroups:
+          type: array
+          items:
+            type: string
+        subjectRoles:
+          type: array
+          items:
+            type: string
+        subjectClearance:
+          type: string
+        subjectMarkings:
+          type: array
+          items:
+            type: string
+        objectType:
+          type: string
+        pk:
+          type: string
+        objectExists:
+          type: boolean
+        visible:
+          type: boolean
+        layers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainLayer'
+        properties:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainProperty'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainAction'
     ObjectView:
       type: object
       required:

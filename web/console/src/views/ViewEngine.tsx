@@ -56,6 +56,7 @@ import {
 } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { useRepeatableApply } from "../utils/repeatableApply";
+import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
@@ -577,15 +578,22 @@ export function ObjectViewRenderer({
               {(viewSpec.actions ?? []).map((actName) => {
                 const act = ontology.actionTypes?.[actName];
                 return (
-                  <Button
-                    key={actName}
-                    size="xs"
-                    variant="primary"
-                    icon={<Play size={11} />}
-                    onClick={() => onTriggerAction(actName, object)}
-                  >
-                    {resolveLabel(act, locale, actName)}
-                  </Button>
+                  <div key={actName} className="inline-flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Play size={11} />}
+                      onClick={() => onTriggerAction(actName, object)}
+                    >
+                      {resolveLabel(act, locale, actName)}
+                    </Button>
+                    <ActionWhyDisabledPopover
+                      session={session}
+                      objectType={object.type}
+                      pk={object.pk}
+                      actionType={actName}
+                    />
+                  </div>
                 );
               })}
             </div>
