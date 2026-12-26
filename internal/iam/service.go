@@ -28,6 +28,7 @@ type Service struct {
 	Store              Store
 	Compliance         ComplianceStore
 	SecurityGovernance SecurityGovernanceStore
+	CipherLicenses     CipherLicenseStore
 	Notify             *notify.Service
 	OntologyLoader     func(ctx context.Context, orgID, ontology string) (*spec.CompiledOntology, error)
 	Archiver           *audit.Archiver
@@ -68,17 +69,21 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 	}
 	var comp ComplianceStore
 	var secGov SecurityGovernanceStore
+	var cipherLics CipherLicenseStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		comp = NewPGComplianceStore(pg.Pool)
 		secGov = NewPGSecurityGovernanceStore(pg.Pool)
+		cipherLics = NewPGCipherLicenseStore(pg.Pool)
 	} else {
 		comp = NewMemoryComplianceStore()
 		secGov = NewMemSecurityGovernanceStore()
+		cipherLics = NewMemCipherLicenseStore()
 	}
 	s := &Service{
 		Store:              store,
 		Compliance:         comp,
 		SecurityGovernance: secGov,
+		CipherLicenses:     cipherLics,
 		Box:                box,
 		FGA:                fga,
 		Issuer:             issuer,

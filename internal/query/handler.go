@@ -59,6 +59,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Get("/{pk}/links/{link}", wrap(h.links))
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 				r.Get("/{pk}/media/{prop}", wrap(h.getObjectMediaReference))
+				r.Post("/{pk}/cipher/{prop}/decrypt", wrap(h.decryptObjectCipherProperty))
 			})
 		})
 		r.Route("/interfaces/{iface}", func(r chi.Router) {
@@ -174,6 +175,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
 		r.Post("/restricted-views/simulate", wrap(h.simulateRestrictedView))
+		r.Post("/security/explain", wrap(h.explainObjectSecurity))
 	})
 	return r
 }

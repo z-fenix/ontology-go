@@ -69,6 +69,7 @@ var organizationSeed = []string{
 	`INSERT INTO query.workshop_saved_view_share (view_id, org_id, grantee_kind, grantee_id, role) VALUES ($1 || '-wsview', $1, 'USER', 'bob', 'VIEWER')`,
 	`INSERT INTO iam.audit_siem_sink (org_id, id, name, kind, endpoint, tls_ca_pem) VALUES ($1, $1 || '-sink', 'splunk', 'WEBHOOK', 'https://siem.customer.example', '')`,
 	`INSERT INTO iam.audit_siem_cursor (org_id, sink_id, table_name) VALUES ($1, $1 || '-sink', 'iam.audit_log')`,
+	`INSERT INTO iam.cipher_license (id, org_id, ontology, channel, principal_kind, principal_id, permissions, granted_by) VALUES ($1 || '-clic', $1, 'probe', 'piiVault', 'USER', 'alice', ARRAY['ENCRYPT','DECRYPT'], 'alice')`,
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,
 	`INSERT INTO iam."group" (org_id, id, name, display_name, path) VALUES ($1, $1 || '-group', $1 || '-group', 'G', '/g')`,
 	`INSERT INTO iam."user" (org_id, id, username, display_name, primary_group_id) VALUES ($1, $1 || '-user', $1 || '-user', 'Jane Doe', $1 || '-group')`,

@@ -535,7 +535,7 @@ export function App() {
             setVertexSeedHint(null);
             if (targetPage) setActivePage(targetPage);
           }}
-          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+          onHealthUpdate={(ok, total) => setHealthRatio((prev) => (prev && prev.ok === ok && prev.total === total ? prev : { ok, total }))}
         />
       )}
 
@@ -682,7 +682,7 @@ export function App() {
         <PlatformMonitorView
           ontology={activeCompiled}
           session={session}
-          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+          onHealthUpdate={(ok, total) => setHealthRatio((prev) => (prev && prev.ok === ok && prev.total === total ? prev : { ok, total }))}
         />
       )}
     </ConsoleShell>

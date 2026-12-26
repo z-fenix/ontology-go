@@ -250,7 +250,13 @@ FOR UPDATE`, orgID, ontName, objTypeName, idemKey).Scan(
 			return qErr
 		}
 
-		st, uErr := objstore.New(pool).UpsertFromSourceWith(ctx, tx, compiled, objTypeName, sourceRows, objstore.SyncOptions{
+		osStore := objstore.New(pool)
+		if h.vault != nil {
+			osStore.CipherSealer = h.vault.SealCipherEnvelopeOnly
+		} else if h.secrets != nil && h.secrets.BuiltIn != nil {
+			osStore.CipherSealer = h.secrets.BuiltIn.SealCipherEnvelopeOnly
+		}
+		st, uErr := osStore.UpsertFromSourceWith(ctx, tx, compiled, objTypeName, sourceRows, objstore.SyncOptions{
 			EmitOutbox: true,
 			SourceID:   sourceID,
 		})

@@ -1751,6 +1751,89 @@ paths:
             buckets), points are the most recent ones and truncated is true.
         '403':
           description: Caller lacks clearance or Markings to access the timeseries property.
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/cipher/{prop}/decrypt:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: prop
+      in: path
+      required: true
+      description: Cipher-encrypted property apiName.
+      schema:
+        type: string
+    post:
+      operationId: decryptObjectCipherProperty
+      summary: Decrypt a single Cipher-encrypted property with mandatory 428 justification and fail-closed audit logging
+      description: >-
+        Verifies object visibility, property markings and sensitivity clearance, and an active
+        DECRYPT Cipher license for the property's channel, enforces a non-empty justification
+        (HTTP 428 CIPHER_DECRYPT_JUSTIFICATION_REQUIRED), writes a fail-closed tamper-evident
+        audit.read_log entry (channel=cipher_decrypt), and returns the decrypted plaintext value.
+      tags:
+      - objects
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                justification:
+                  type: string
+                  description: Business justification recorded in audit.read_log prior to decryption.
+      responses:
+        '200':
+          description: Decrypted single-field value and tamper-evident audit event ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CipherDecryptResult'
+        '400':
+          description: Target property is not configured with Cipher encryption (NOT_A_CIPHER_PROPERTY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Caller lacks markings, clearance, or active DECRYPT Cipher license (CIPHER_DECRYPT_DENIED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Object not found or invisible to caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '428':
+          description: Non-empty justification is required before decrypting this Cipher channel (CIPHER_DECRYPT_JUSTIFICATION_REQUIRED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Audit ledger or encryption key store unavailable; fails closed without returning plaintext.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}:
     parameters:
     - name: ont
@@ -2250,6 +2333,56 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/security/explain:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: explainObjectSecurity
+      summary: Explain seven-layer object, property, and action security decisions
+      description: >-
+        Zero-mutation, zero-side-channel seven-layer security debugger tracing L1 Tenant Org,
+        L2 Compass Space, L3 OpenFGA ReBAC, L4 RestrictedView ABAC rules, L5 CBAC Markings,
+        L6 Property Sensitivity/visibleToRelation/Cipher licenses, and L7 Kinetic Action
+        permission/WritePolicy/StateMachine eligibility. Non-administrators may only self-diagnose
+        objects already visible to them (invisible objects return 404 OBJECT_NOT_FOUND).
+      tags:
+      - governance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecurityExplainRequest'
+      responses:
+        '200':
+          description: Seven-layer security explanation, property access matrix, and action eligibility.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityExplainResult'
+        '400':
+          description: Missing objectType or pk.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Non-administrator attempted to inspect another user's access (SECURITY_EXPLAIN_FORBIDDEN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Object not found or invisible to caller (zero-side-channel self-diagnosis).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/restricted-views/simulate:
     post:
       operationId: simulateRestrictedView
@@ -3625,6 +3758,190 @@ components:
           type: object
           additionalProperties: true
           description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    SecurityExplainRequest:
+      type: object
+      required:
+      - objectType
+      - pk
+      properties:
+        userId:
+          type: string
+          description: Optional target user ID (administrators only; defaults to caller).
+        objectType:
+          type: string
+        pk:
+          type: string
+        actionType:
+          type: string
+          description: Optional single ActionType to diagnose; omits to evaluate all applicable ActionTypes.
+        ontologyVersion:
+          type: integer
+          format: int64
+    SecurityExplainLayer:
+      type: object
+      required:
+      - layer
+      - name
+      - status
+      - summary
+      properties:
+        layer:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum:
+          - ALLOW
+          - DENY
+          - PARTIAL
+          - NOT_APPLICABLE
+        summary:
+          type: string
+        remediation:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    SecurityExplainProperty:
+      type: object
+      required:
+      - property
+      - status
+      properties:
+        property:
+          type: string
+        status:
+          type: string
+          enum:
+          - READABLE
+          - MASKED_CIPHER
+          - REDACTED_SENSITIVITY
+          - REDACTED_MARKINGS
+        sensitivity:
+          type: string
+        requiredMarkings:
+          type: array
+          items:
+            type: string
+        missingMarkings:
+          type: array
+          items:
+            type: string
+        visibleToRelation:
+          type: string
+        unlockedByRelation:
+          type: boolean
+        cipherChannel:
+          type: string
+        canEncrypt:
+          type: boolean
+        canDecrypt:
+          type: boolean
+        reason:
+          type: string
+        remediation:
+          type: string
+    SecurityExplainAction:
+      type: object
+      required:
+      - actionType
+      - allowed
+      - permissionOk
+      - writePolicyOk
+      - stateMachineOk
+      - cipherEncryptOk
+      properties:
+        actionType:
+          type: string
+        allowed:
+          type: boolean
+        permissionOk:
+          type: boolean
+        writePolicyOk:
+          type: boolean
+        stateMachineOk:
+          type: boolean
+        cipherEncryptOk:
+          type: boolean
+        requiredRelation:
+          type: string
+        currentState:
+          type: string
+        allowedTargets:
+          type: array
+          items:
+            type: string
+        reasons:
+          type: array
+          items:
+            type: string
+        remediation:
+          type: string
+    SecurityExplainResult:
+      type: object
+      required:
+      - mode
+      - ontology
+      - ontologyVersion
+      - orgId
+      - subjectUserId
+      - objectType
+      - pk
+      - objectExists
+      - visible
+      - layers
+      - properties
+      - actions
+      properties:
+        mode:
+          type: string
+          enum:
+          - ADMIN_TRACE
+          - SELF_DIAGNOSIS
+        ontology:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        orgId:
+          type: string
+        subjectUserId:
+          type: string
+        subjectGroups:
+          type: array
+          items:
+            type: string
+        subjectRoles:
+          type: array
+          items:
+            type: string
+        subjectClearance:
+          type: string
+        subjectMarkings:
+          type: array
+          items:
+            type: string
+        objectType:
+          type: string
+        pk:
+          type: string
+        objectExists:
+          type: boolean
+        visible:
+          type: boolean
+        layers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainLayer'
+        properties:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainProperty'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecurityExplainAction'
     ObjectView:
       type: object
       required:
@@ -3655,6 +3972,52 @@ components:
           items:
             type: string
           description: Properties hidden because the caller's clearance is lower than their sensitivity.
+        __cipherFields:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CipherFieldMeta'
+          description: Metadata for Cipher-encrypted properties whose displayed values are masked until audited single-field decryption.
+    CipherFieldMeta:
+      type: object
+      required:
+      - channel
+      - masked
+      - canDecrypt
+      properties:
+        channel:
+          type: string
+          description: Bound Cipher channel apiName.
+        masked:
+          type: boolean
+          description: True when the value returned in properties is an irreversible display mask.
+        canDecrypt:
+          type: boolean
+          description: True when the caller currently holds an active DECRYPT license on this channel.
+    CipherDecryptResult:
+      type: object
+      required:
+      - objectType
+      - pk
+      - property
+      - channel
+      - auditEventId
+      properties:
+        objectType:
+          type: string
+        pk:
+          type: string
+        property:
+          type: string
+        channel:
+          type: string
+        value:
+          description: Decrypted single-field plaintext value (or null if unset).
+        maskedValue:
+          type: string
+          description: Irreversible display mask stored in the Cipher envelope.
+        auditEventId:
+          type: string
+          description: ID of the tamper-evident audit.read_log entry recorded before decryption.
     Visibility:
       type: string
       enum:

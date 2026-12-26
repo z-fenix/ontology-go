@@ -295,6 +295,9 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 			if err != nil {
 				return st, err
 			}
+			if err := s.sealSourceCipherProps(ctx, m, props); err != nil {
+				return st, err
+			}
 			ts := r.TS
 			if ts.IsZero() {
 				ts = time.Now().UTC()

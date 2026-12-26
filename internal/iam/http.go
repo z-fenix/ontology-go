@@ -240,6 +240,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/security/change-requests/{id}/cancel", h.requireAdmin(h.handleCancelSecurityChangeRequest))
 		r.Post("/access/simulate", h.requireAdmin(h.handleSimulateAccessImpact))
 
+		// Palantir Cipher Column-Level Encryption/Decryption Licenses (Four-Eyes Governed)
+		r.Get("/cipher/licenses", h.requireAdmin(h.handleListCipherLicenses))
+		r.Post("/cipher/licenses", h.requireAdmin(h.handleGrantCipherLicense))
+		r.Delete("/cipher/licenses/{id}", h.requireAdmin(h.handleRevokeCipherLicense))
+
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
 		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
 		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))

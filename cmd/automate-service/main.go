@@ -198,6 +198,9 @@ func run() error {
 
 	deliveries := writeback.NewEngine(pool, egress, secretProvider)
 	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
+	if secretProvider != nil && secretProvider.BuiltIn != nil && pipelines.Objects != nil {
+		pipelines.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherEnvelopeOnly
+	}
 	pipelines.RequireRunner = true
 	pipelines.Runner = pipeline.NewRunnerClientFromEnv()
 	materializations := pipeline.NewMaterializationExecutor(pool, pipelines.Runner)
@@ -347,6 +350,8 @@ func run() error {
 			Objects:          store,
 			Authz:            az,
 			Clearances:       clearances,
+			CipherStore:      secretProvider.BuiltIn,
+			CipherLicenses:   &action.PGCipherLicenseChecker{Pool: pool},
 			Committer:        committer,
 			RuntimeResolver:  rtReg.Resolve,
 			RuntimeSelector:  rtReg.Select,

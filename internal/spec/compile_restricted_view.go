@@ -43,6 +43,10 @@ func (c *compiler) checkRestrictedView(f string, n *yaml.Node, p string, ot *Obj
 				c.errf("RV002", rvPos, rp+".expr", "restrictedView property %s.%s cannot be a derived property", ot.APIName, propName)
 				continue
 			}
+			if prop.Cipher != nil { // rules read the stored ciphertext
+				c.errf("OT043", rvPos, rp+".expr", "restrictedView cannot refer to %s.%s, which is a Cipher encrypted property", ot.APIName, propName)
+				continue
+			}
 			switch prop.Type.Base {
 			case TString, TInteger, TLong, TDouble, TBoolean, TDate, TTimestamp, TArray:
 				// supported for SQL pushdown and in-memory evaluation

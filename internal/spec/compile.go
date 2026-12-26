@@ -14,7 +14,7 @@ import (
 // MaxPropertiesPerObjectType is the MVP limit (OT004).
 const MaxPropertiesPerObjectType = 500
 
-var knownKinds = []string{"ontology", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
+var knownKinds = []string{"ontology", "cipherChannel", "cipherChannels", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
 	"actionType", "actionTypes", "functionType", "functionTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks"}
 
@@ -25,12 +25,13 @@ type located[T any] struct {
 }
 
 type rawOntology struct {
-	APIName     string               `yaml:"apiName"`
-	DisplayName string               `yaml:"displayName"`
-	Description string               `yaml:"description"`
-	I18n        I18nMap              `yaml:"i18n"`
-	ActionLogs  bool                 `yaml:"actionLogs"`
-	Connectors  map[string]Connector `yaml:"connectors"`
+	APIName        string               `yaml:"apiName"`
+	DisplayName    string               `yaml:"displayName"`
+	Description    string               `yaml:"description"`
+	I18n           I18nMap              `yaml:"i18n"`
+	ActionLogs     bool                 `yaml:"actionLogs"`
+	Connectors     map[string]Connector `yaml:"connectors"`
+	CipherChannels []CipherChannel      `yaml:"cipherChannels"`
 }
 
 type rawValueType struct {
@@ -40,29 +41,30 @@ type rawValueType struct {
 }
 
 type rawProperty struct {
-	DisplayName       string               `yaml:"displayName"`
-	Description       string               `yaml:"description"`
-	I18n              I18nMap              `yaml:"i18n"`
-	Status            string               `yaml:"status"`
-	DeprecatedReason  string               `yaml:"deprecatedReason"`
-	ReplacedBy        string               `yaml:"replacedBy"`
-	Aliases           []string             `yaml:"aliases"`
-	AIHints           string               `yaml:"aiHints"`
-	Type              string               `yaml:"type"`
-	Required          bool                 `yaml:"required"`
-	Unique            bool                 `yaml:"unique"`
-	CodeRule          string               `yaml:"codeRule"`
-	SharedProperty    string               `yaml:"sharedProperty"`
-	ValueType         string               `yaml:"valueType"`
-	Constraints       Constraints          `yaml:"constraints"`
-	Sensitivity       string               `yaml:"sensitivity"`
-	Markings          []string             `yaml:"markings"`
-	VisibleToRelation string               `yaml:"visibleToRelation"`
-	DerivedFrom       string               `yaml:"derivedFrom"`
-	Derived           *DerivedSpec         `yaml:"derived"`
-	RenderHints       *PropertyRenderHints `yaml:"renderHints"`
-	MediaConstraint   *MediaConstraint     `yaml:"mediaConstraint"`
-	TimeSeries        *TimeSeriesConfig    `yaml:"timeseries"`
+	DisplayName       string                `yaml:"displayName"`
+	Description       string                `yaml:"description"`
+	I18n              I18nMap               `yaml:"i18n"`
+	Status            string                `yaml:"status"`
+	DeprecatedReason  string                `yaml:"deprecatedReason"`
+	ReplacedBy        string                `yaml:"replacedBy"`
+	Aliases           []string              `yaml:"aliases"`
+	AIHints           string                `yaml:"aiHints"`
+	Type              string                `yaml:"type"`
+	Required          bool                  `yaml:"required"`
+	Unique            bool                  `yaml:"unique"`
+	CodeRule          string                `yaml:"codeRule"`
+	SharedProperty    string                `yaml:"sharedProperty"`
+	ValueType         string                `yaml:"valueType"`
+	Constraints       Constraints           `yaml:"constraints"`
+	Sensitivity       string                `yaml:"sensitivity"`
+	Markings          []string              `yaml:"markings"`
+	VisibleToRelation string                `yaml:"visibleToRelation"`
+	DerivedFrom       string                `yaml:"derivedFrom"`
+	Derived           *DerivedSpec          `yaml:"derived"`
+	RenderHints       *PropertyRenderHints  `yaml:"renderHints"`
+	MediaConstraint   *MediaConstraint      `yaml:"mediaConstraint"`
+	Cipher            *PropertyCipherConfig `yaml:"cipher"`
+	TimeSeries        *TimeSeriesConfig     `yaml:"timeseries"`
 }
 
 type rawDatasource struct {
@@ -150,6 +152,7 @@ type rawLinkType struct {
 type compiler struct {
 	diags            Diagnostics
 	ontologies       []located[rawOntology]
+	cipherChannels   []located[CipherChannel]
 	codeRules        []located[CodeRule]
 	valueTypes       []located[rawValueType]
 	sharedProperties []located[rawSharedProperty]
@@ -182,6 +185,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		linkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
 			Connectors:       map[string]Connector{},
+			CipherChannels:   map[string]*CipherChannel{},
 			CodeRules:        map[string]*CodeRule{},
 			ValueTypes:       map[string]*ValueType{},
 			SharedProperties: map[string]*SharedProperty{},
@@ -202,6 +206,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		c.collect(f)
 	}
 	c.compileOntology()
+	for _, l := range c.cipherChannels {
+		c.compileCipherChannel(l)
+	}
 	for _, l := range c.codeRules {
 		c.compileCodeRule(l)
 	}
@@ -331,6 +338,18 @@ func (c *compiler) collect(f *File) {
 		if c.decode(f.Path, val, &r, "ontology") {
 			c.ontologies = append(c.ontologies, located[rawOntology]{r, val, f.Path})
 		}
+	case "cipherChannel":
+		var r CipherChannel
+		if c.decode(f.Path, val, &r, "cipherChannel") {
+			c.cipherChannels = append(c.cipherChannels, located[CipherChannel]{r, val, f.Path})
+		}
+	case "cipherChannels":
+		c.eachItem(f, val, "cipherChannels", func(n *yaml.Node) {
+			var r CipherChannel
+			if c.decode(f.Path, n, &r, "cipherChannels") {
+				c.cipherChannels = append(c.cipherChannels, located[CipherChannel]{r, n, f.Path})
+			}
+		})
 	case "codeRule":
 		var r CodeRule
 		if c.decode(f.Path, val, &r, "codeRule") {
@@ -469,7 +488,17 @@ func (c *compiler) compileOntology() {
 	for _, o := range c.ontologies[1:] {
 		c.errf("G001", posOf(o.file, o.node), "ontology", "duplicate `ontology` definition (first defined at %s)", posOf(first.file, first.node))
 	}
-	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "description", "i18n", "actionLogs", "connectors")
+	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "description", "i18n", "actionLogs", "connectors", "cipherChannels")
+	if len(first.v.CipherChannels) > 0 {
+		ccNode := fieldNode(first.node, "cipherChannels")
+		for i, ch := range first.v.CipherChannels {
+			var itemNode *yaml.Node
+			if ccNode != nil && i < len(ccNode.Content) {
+				itemNode = ccNode.Content[i]
+			}
+			c.cipherChannels = append(c.cipherChannels, located[CipherChannel]{ch, itemNode, first.file})
+		}
+	}
 	if !reOntologyName.MatchString(first.v.APIName) {
 		c.errf("G003", fieldPos(first.file, first.node, "apiName"), "ontology.apiName", "ontology apiName %q must match %s", first.v.APIName, reOntologyName)
 	}
@@ -684,6 +713,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	c.checkRetention(f, n, p, ot)
 	c.assignColumns(p, ot)
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
+	c.checkCipherProperties(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
 	c.checkSearch(f, n, p, ot)
 	c.checkEntityResolution(f, n, p, ot)
@@ -717,7 +747,11 @@ func (c *compiler) checkSearch(f string, n *yaml.Node, p string, ot *ObjectType)
 		case prop.Type.Base != TString:
 			c.errf("OT017", pos, sp+".textFields", "%s.%s is %s, not string; only string properties can be full-text indexed", ot.APIName, name, prop.Type.Base)
 		case !prop.Indexable():
-			c.errf("OT017", pos, sp+".textFields", "%s.%s has sensitivity %s, which is never indexed (max is %s)", ot.APIName, name, prop.Sensitivity, IndexSensitivityMax)
+			if prop.Cipher != nil {
+				c.errf("OT043", pos, sp+".textFields", "%s.%s is a Cipher encrypted property and cannot be full-text indexed", ot.APIName, name)
+			} else {
+				c.errf("OT017", pos, sp+".textFields", "%s.%s has sensitivity %s, which is never indexed (max is %s)", ot.APIName, name, prop.Sensitivity, IndexSensitivityMax)
+			}
 		}
 	}
 }
@@ -750,7 +784,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -771,6 +805,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			ValueType:         rp.ValueType,
 			Constraints:       rp.Constraints,
 			MediaConstraint:   rp.MediaConstraint,
+			Cipher:            rp.Cipher,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
 			Markings:          c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
 			VisibleToRelation: rp.VisibleToRelation,
@@ -857,6 +892,11 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			continue
 		}
 		src, ok := ot.Properties[prop.DerivedFrom]
+		if ok && src.Cipher != nil {
+			c.errf("OT043", prop.Pos, p+".properties."+name+".derivedFrom",
+				"vector derivedFrom cannot reference Cipher encrypted property %q", prop.DerivedFrom)
+			continue
+		}
 		if prop.Type.Base != TVector || !ok || (src.Type.Base != TString && src.Type.Base != TAttachment) {
 			c.errf("OT008", prop.Pos, p+".properties."+name+".derivedFrom",
 				"derivedFrom requires a vector property referencing a string or attachment property of the same object type; got %q%s",
@@ -1115,6 +1155,75 @@ var (
 	reMimePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+-]*/(\*|[a-zA-Z0-9][a-zA-Z0-9.+-]*)$`)
 	reDatasetIdent  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 )
+
+func (c *compiler) compileCipherChannel(l located[CipherChannel]) {
+	r, f, n := l.v, l.file, l.node
+	name := strings.TrimSpace(r.APIName)
+	p := "cipherChannels." + name
+	if n != nil {
+		c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "defaultMaskPattern", "requireJustification")
+	}
+	if !reMemberName.MatchString(name) {
+		c.errf("OT043", fieldPos(f, n, "apiName"), p+".apiName", "cipherChannel apiName %q must match %s", r.APIName, reMemberName)
+		return
+	}
+	if prev, dup := c.out.CipherChannels[name]; dup {
+		c.errf("OT043", posOf(f, n), p, "duplicate cipherChannel %q (first defined at %s)", name, prev.Pos)
+		return
+	}
+	if !ValidCipherMaskPattern(r.DefaultMaskPattern) {
+		c.errf("OT043", fieldPos(f, n, "defaultMaskPattern"), p+".defaultMaskPattern",
+			"cipherChannel defaultMaskPattern must be full, last4, or email; got %q", r.DefaultMaskPattern)
+	}
+	r.APIName = name
+	r.DefaultMaskPattern = EffectiveCipherMaskPattern(r.DefaultMaskPattern)
+	if r.DisplayName == "" {
+		r.DisplayName = name
+	}
+	r.Pos = posOf(f, n)
+	c.out.CipherChannels[name] = &r
+}
+
+func (c *compiler) checkCipherProperties(f string, n *yaml.Node, p string, ot *ObjectType) {
+	for _, name := range ot.PropertyOrder {
+		prop := ot.Properties[name]
+		if prop == nil || prop.Cipher == nil {
+			continue
+		}
+		pp := p + ".properties." + name + ".cipher"
+		chName := strings.TrimSpace(prop.Cipher.Channel)
+		ch := c.out.CipherChannels[chName]
+		if chName == "" || ch == nil {
+			c.errf("OT043", prop.Pos, pp+".channel",
+				"cipher channel %q is not declared in cipherChannels%s", prop.Cipher.Channel, didYouMean(chName, keys(c.out.CipherChannels)))
+		} else {
+			prop.Cipher.Channel = chName
+		}
+		if !ValidCipherMaskPattern(prop.Cipher.MaskPattern) {
+			c.errf("OT043", prop.Pos, pp+".maskPattern",
+				"cipher maskPattern must be full, last4, or email; got %q", prop.Cipher.MaskPattern)
+		} else if prop.Cipher.MaskPattern == "" && ch != nil {
+			prop.Cipher.MaskPattern = ch.DefaultMaskPattern
+		} else {
+			prop.Cipher.MaskPattern = EffectiveCipherMaskPattern(prop.Cipher.MaskPattern)
+		}
+		if prop.Type.Base != TString {
+			c.errf("OT043", prop.Pos, pp, "cipher can only be declared on stored string properties; got %s", prop.Type)
+		}
+		if prop.IsDerived() {
+			c.errf("OT043", prop.Pos, pp, "derived property %q cannot declare cipher", name)
+		}
+		if ot.IsVirtual() || ot.IsVirtualTable() {
+			c.errf("OT043", prop.Pos, pp, "virtual object type %q cannot declare cipher properties", ot.APIName)
+		}
+		if name == ot.PrimaryKey {
+			c.errf("OT043", prop.Pos, pp, "primaryKey property %q cannot declare cipher", name)
+		}
+		if name == ot.TitleProperty {
+			c.errf("OT043", prop.Pos, pp, "titleProperty %q cannot declare cipher", name)
+		}
+	}
+}
 
 func (c *compiler) validateMediaConstraint(f string, propNode *yaml.Node, path string, tr TypeRef, mc *MediaConstraint) {
 	if mc == nil {

@@ -5277,6 +5277,98 @@ export async function cancelSecurityChangeRequest(
   return res.changeRequest;
 }
 
+export async function listCipherLicenses(
+  cfg: SessionConfig,
+  filters?: { ontology?: string; channel?: string },
+): Promise<import("./types").CipherLicense[]> {
+  const qs = new URLSearchParams();
+  if (filters?.ontology) qs.set("ontology", filters.ontology);
+  if (filters?.channel) qs.set("channel", filters.channel);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ licenses?: import("./types").CipherLicense[] }>(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses${suffix}`,
+    cfg,
+  );
+  return res.licenses ?? [];
+}
+
+export async function grantCipherLicense(
+  cfg: SessionConfig,
+  input: {
+    ontology: string;
+    channel: string;
+    principalKind: "USER" | "GROUP";
+    principalId: string;
+    permissions: ("ENCRYPT" | "DECRYPT")[];
+    expiresAt?: string;
+    justification?: string;
+  },
+): Promise<{
+  status?: string;
+  license?: import("./types").CipherLicense;
+  changeRequest?: SecurityChangeRequest;
+  id?: string;
+}> {
+  const extraHeaders: Record<string, string> = {};
+  if (input.justification?.trim()) {
+    extraHeaders["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification.trim());
+  }
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses`,
+    cfg,
+    { method: "POST", body: input, headers: extraHeaders },
+  );
+}
+
+export async function revokeCipherLicense(
+  cfg: SessionConfig,
+  licenseId: string,
+  justification?: string,
+): Promise<{ status?: string; changeRequest?: SecurityChangeRequest } | void> {
+  const qs = justification?.trim() ? `?justification=${enc(justification.trim())}` : "";
+  const extraHeaders: Record<string, string> = {};
+  if (justification?.trim()) {
+    extraHeaders["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(justification.trim());
+  }
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses/${enc(licenseId)}${qs}`,
+    cfg,
+    { method: "DELETE", headers: extraHeaders },
+  );
+}
+
+export async function decryptObjectCipherField(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+  justification: string,
+): Promise<import("./types").CipherDecryptResponse> {
+  return requestJson<import("./types").CipherDecryptResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/cipher/${enc(property)}/decrypt`,
+    cfg,
+    { method: "POST", body: { justification } },
+  );
+}
+
+export async function explainObjectSecurity(
+  cfg: SessionConfig,
+  req: import("./types").SecurityExplainRequest,
+  ontologyOverride?: string,
+): Promise<import("./types").SecurityExplainResult> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson<import("./types").SecurityExplainResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/security/explain`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
 export function simulateAccessImpact(
   cfg: SessionConfig,
   req: AccessSimulateRequest,

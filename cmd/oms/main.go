@@ -142,6 +142,9 @@ func main() {
 	h.SetFunctionHost(fnHostSvc)
 
 	pipeExec := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
+	if secretProvider != nil && secretProvider.BuiltIn != nil && pipeExec.Objects != nil {
+		pipeExec.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherEnvelopeOnly
+	}
 	pipeExec.RequireRunner = true
 	pipeExec.Runner = pipeline.NewRunnerClientFromEnv()
 	pipeExec.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egressStore})

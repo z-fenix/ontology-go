@@ -56,6 +56,8 @@ import {
   rejectedObjectReason,
 } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
+import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
@@ -576,15 +578,22 @@ export function ObjectViewRenderer({
               {(viewSpec.actions ?? []).map((actName) => {
                 const act = ontology.actionTypes?.[actName];
                 return (
-                  <Button
-                    key={actName}
-                    size="xs"
-                    variant="primary"
-                    icon={<Play size={11} />}
-                    onClick={() => onTriggerAction(actName, object)}
-                  >
-                    {resolveLabel(act, locale, actName)}
-                  </Button>
+                  <div key={actName} className="inline-flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Play size={11} />}
+                      onClick={() => onTriggerAction(actName, object)}
+                    >
+                      {resolveLabel(act, locale, actName)}
+                    </Button>
+                    <ActionWhyDisabledPopover
+                      session={session}
+                      objectType={object.type}
+                      pk={object.pk}
+                      actionType={actName}
+                    />
+                  </div>
                 );
               })}
             </div>
@@ -647,8 +656,11 @@ export function ObjectViewRenderer({
                 const prop = resolvePropSpec(propName);
                 const isRedacted = redactedSet.has(propName);
                 const val = propName === ot?.primaryKey ? object.pk : object.properties?.[propName];
+                const cipherMeta =
+                  object.__cipherFields?.[propName] ??
+                  (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
                 const enumRes =
-                  !isRedacted && val !== null && val !== undefined && typeof val !== "object"
+                  !isRedacted && !cipherMeta && val !== null && val !== undefined && typeof val !== "object"
                     ? resolveEnumLabel(val, prop, ontology, locale)
                     : null;
                 return (
@@ -666,6 +678,15 @@ export function ObjectViewRenderer({
                         <Badge tone="amber">
                           <Lock size={10} /> {resolveSensitivityLabel(prop?.sensitivity, locale)}
                         </Badge>
+                      ) : cipherMeta ? (
+                        <CipherFieldBadgeAndModal
+                          session={session}
+                          objectType={object.type}
+                          pk={object.pk}
+                          property={propName}
+                          maskedValue={val}
+                          meta={cipherMeta}
+                        />
                       ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
                         <MediaReferenceBadge
                           session={session}
