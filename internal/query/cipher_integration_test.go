@@ -172,29 +172,24 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 	readAudit := audit.NewPGReadAuditStore(pool)
 	licStore := iam.NewPGCipherLicenseStore(pool)
 
-	newEngine := func(store *secrets.Store) *action.Engine {
-		return &action.Engine{
-			Ontologies:     prov,
-			Objects:        objStore,
-			Authz:          authz.AllowAll{},
-			Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
-			CipherStore:    store,
-			CipherLicenses: &action.PGCipherLicenseChecker{Pool: pool},
-			Committer:      committer,
-		}
+	eng := &action.Engine{
+		Ontologies:     prov,
+		Objects:        objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    stdSecretStore,
+		CipherLicenses: &action.PGCipherLicenseChecker{Pool: pool},
+		Committer:      committer,
 	}
-	newService := func(store *secrets.Store) *Service {
-		return &Service{
-			Ontologies:     prov,
-			Store:          objStore,
-			Authz:          authz.AllowAll{},
-			Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
-			CipherStore:    store,
-			CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
-			ReadAudit:      readAudit,
-		}
+	svc := &Service{
+		Ontologies:     prov,
+		Store:          objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    stdSecretStore,
+		CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
+		ReadAudit:      readAudit,
 	}
-	eng, svc := newEngine(stdSecretStore), newService(stdSecretStore)
 
 	orgACtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, "org_cipher_a"), true)
 	orgBCtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, "org_cipher_b"), true)
@@ -265,14 +260,32 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 	}
 
 	// 4. Repeat under GM SM4-GCM profile (dual-mode compliance).
-	if _, err := newEngine(gmSecretStore).Apply(orgACtx, action.ApplyRequest{
+	engGM := &action.Engine{
+		Ontologies:     prov,
+		Objects:        objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    gmSecretStore,
+		CipherLicenses: &action.PGCipherLicenseChecker{Pool: pool},
+		Committer:      committer,
+	}
+	if _, err := engGM.Apply(orgACtx, action.ApplyRequest{
 		ActionType: "createCustomer",
 		Actor:      writerLic,
 		Parameters: map[string]any{"id": "CUST-GM", "name": "Alice GM", "phone": "13900139999"},
 	}); err != nil {
 		t.Fatalf("createCustomer gm: %v", err)
 	}
-	gmDec, err := newService(gmSecretStore).DecryptCipherProperty(orgACtx, callerAlice, nil, "Customer", "CUST-GM", "phone", "SM4 audit test", "127.0.0.1")
+	svcGM := &Service{
+		Ontologies:     prov,
+		Store:          objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    gmSecretStore,
+		CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
+		ReadAudit:      readAudit,
+	}
+	gmDec, err := svcGM.DecryptCipherProperty(orgACtx, callerAlice, nil, "Customer", "CUST-GM", "phone", "SM4 audit test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("DecryptCipherProperty GM: %v", err)
 	}
@@ -366,8 +379,15 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 		t.Fatalf("empty justification: expected 428 CIPHER_DECRYPT_JUSTIFICATION_REQUIRED, got %v", err)
 	}
 
-	svcFailAudit := newService(stdSecretStore)
-	svcFailAudit.ReadAudit = failingCipherAuditStore{err: errors.New("audit db down")}
+	svcFailAudit := &Service{
+		Ontologies:     prov,
+		Store:          objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    stdSecretStore,
+		CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
+		ReadAudit:      failingCipherAuditStore{err: errors.New("audit db down")},
+	}
 	decFail, err := svcFailAudit.DecryptCipherProperty(orgACtx, callerAlice, nil, "Customer", "CUST-1", "phone", "ticket-1", "10.0.0.1")
 	if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusServiceUnavailable || ae.Code != "AUDIT_WRITE_FAILED" || decFail != nil {
 		t.Fatalf("failing audit must fail closed with 503 AUDIT_WRITE_FAILED and nil payload, got res=%+v err=%v", decFail, err)
