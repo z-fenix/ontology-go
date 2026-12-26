@@ -82,3 +82,13 @@ func (t *Template) Render(env *Env, vars map[string]any) (any, error) {
 	}
 	return out, nil
 }
+
+// TemplateMentions reports whether an expression of template s mentions the variable name.
+func TemplateMentions(s, name string) bool {
+	for _, ex := range ParseTemplate(s).exprs {
+		if mentions(ex, name) {
+			return true
+		}
+	}
+	return false
+}

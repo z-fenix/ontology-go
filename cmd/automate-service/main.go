@@ -199,7 +199,7 @@ func run() error {
 	deliveries := writeback.NewEngine(pool, egress, secretProvider)
 	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 	if secretProvider != nil && secretProvider.BuiltIn != nil && pipelines.Objects != nil {
-		pipelines.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherEnvelopeOnly
+		pipelines.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherUpdate
 	}
 	pipelines.RequireRunner = true
 	pipelines.Runner = pipeline.NewRunnerClientFromEnv()

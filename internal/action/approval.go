@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -292,7 +293,7 @@ type ApprovalRequest struct {
 	Status           string             `json:"status"`
 	CurrentStage     int                `json:"currentStage"`
 	Stages           []RequestStage     `json:"stages"`
-	Parameters       map[string]any     `json:"parameters"`
+	Parameters       KeptParameters     `json:"parameters"`
 	Actor            Actor              `json:"actor"`
 	BaselineVersions map[string]int64   `json:"baselineVersions,omitempty"`
 	Summary          string             `json:"summary,omitempty"`
@@ -334,7 +335,10 @@ type PGApprovalStore struct {
 
 func (s *PGApprovalStore) Create(ctx context.Context, req *ApprovalRequest) error {
 	stagesJSON, _ := json.Marshal(req.Stages)
-	paramsJSON, _ := json.Marshal(req.Parameters)
+	paramsJSON, err := req.Parameters.storageJSON()
+	if err != nil {
+		return err
+	}
 	actorJSON, _ := json.Marshal(req.Actor)
 	baseJSON, _ := json.Marshal(req.BaselineVersions)
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
@@ -630,6 +634,7 @@ func cloneApprovalRequest(r *ApprovalRequest) *ApprovalRequest {
 	if cp.Decisions == nil {
 		cp.Decisions = []ApprovalDecision{}
 	}
+	cp.Parameters = maps.Clone(r.Parameters) // JSON has only the masks of sealed values
 	cp.RequestKey, cp.RequestHash = r.RequestKey, r.RequestHash
 	return &cp
 }
@@ -665,7 +670,7 @@ func (e *Engine) shouldRequireApproval(ont *spec.CompiledOntology, at *spec.Acti
 	if err != nil {
 		return false, fmt.Errorf("approval.when does not compile: %w", err)
 	}
-	return prg.EvalBool(vars)
+	return prg.EvalBool(conditionVars(vars))
 }
 
 // openedRequest returns the approval request that an earlier call with the same idempotency key opened, or nil.
@@ -685,7 +690,7 @@ func (e *Engine) openedRequest(ctx context.Context, ont *spec.CompiledOntology, 
 		OntologyVersion: ar.OntologyVersion, Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}}, nil
 }
 
-func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string, val Validation, edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object) (*ApplyResult, error) {
+func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string, val Validation, edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object, sealedMasks map[string]string) (*ApplyResult, error) {
 	if e.Approvals == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "APPROVAL_STORE_UNAVAILABLE", "action %s requires approval but approval store is not configured", at.APIName)
 	}
@@ -709,6 +714,10 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 	if serr != nil {
 		return nil, serr
 	}
+	params, err := e.keepParams(ctx, ont, at, req.Parameters, sealedMasks)
+	if err != nil {
+		return nil, err
+	}
 	orgID := tenant.OrgFrom(ctx)
 	ar := &ApprovalRequest{
 		ID:               id,
@@ -720,7 +729,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		Status:           StatusPendingApproval,
 		CurrentStage:     0,
 		Stages:           stages,
-		Parameters:       req.Parameters,
+		Parameters:       params,
 		Actor:            req.Actor,
 		BaselineVersions: baseline,
 		Summary:          fmt.Sprintf("%s submitted by %s (%d stage(s))", at.DisplayName, req.Actor.ID, len(stages)),
@@ -736,8 +745,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 	// schedule without a request never runs.
 	res := &ApplyResult{}
 	if req.ScheduledAt != nil {
-		var err error
-		if res, err = e.createScheduledAction(ctx, ont, at, req, val, edits, objs, id, ScheduledStatusPendingApproval); err != nil {
+		if res, err = e.createScheduledAction(ctx, ont, at, req, val, edits, objs, sealedMasks, id, ScheduledStatusPendingApproval); err != nil {
 			return nil, err
 		}
 	}
@@ -1333,12 +1341,16 @@ func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, appro
 		}
 		return res.Commit, nil
 	}
+	params, err := e.openParams(ctx, ar.Parameters)
+	if err != nil {
+		return nil, err
+	}
 	ver := ar.OntologyVersion
 	actor := ar.Actor
 	actor.RawAuthHeader = requesterAuth
 	return e.Apply(ctx, ApplyRequest{
 		ActionType:               ar.ActionType,
-		Parameters:               ar.Parameters,
+		Parameters:               params,
 		OntologyVersion:          &ver,
 		Actor:                    actor,
 		Mode:                     ModeApply,
@@ -1359,7 +1371,11 @@ func (e *Engine) resolveStageObject(ctx context.Context, ar *ApprovalRequest, st
 		}
 	}
 	if at := ont.ActionTypes[ar.ActionType]; at != nil && at.Approval != nil {
-		for _, st := range requestStages(ctx, ont, at, ar.Parameters) {
+		params, err := e.openParams(ctx, ar.Parameters)
+		if err != nil {
+			return err
+		}
+		for _, st := range requestStages(ctx, ont, at, params) {
 			if st.Name == stage.Name {
 				stage.Object = st.Object
 			}

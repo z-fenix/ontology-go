@@ -52,7 +52,11 @@ func (e *Engine) scenarioStages(ctx context.Context, ont *spec.CompiledOntology,
 			return nil, apperr.Conflict("SCENARIO_APPROVAL_UNRESOLVED",
 				"step %d (%s) needs approval, but ontology v%d no longer says by whom", step.Seq, step.ActionType, ont.Version)
 		}
-		stages, err := e.resolveRequestStages(ctx, ont, at, step.Parameters, nil)
+		params, err := e.openParams(ctx, step.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		stages, err := e.resolveRequestStages(ctx, ont, at, params, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -107,7 +111,7 @@ func (e *Engine) requestScenarioApproval(ctx context.Context, ont *spec.Compiled
 	if stages, err = e.scenarioStages(ctx, ont, rec); err != nil {
 		return nil, err
 	}
-	steps := make([]map[string]any, 0, len(rec.Actions))
+	steps := make([]any, 0, len(rec.Actions))
 	for _, step := range rec.Actions {
 		steps = append(steps, map[string]any{"actionType": step.ActionType, "actorId": step.ActorID, "parameters": step.Parameters})
 	}

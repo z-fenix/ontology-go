@@ -144,7 +144,7 @@ func run(opt options) error {
 		}
 		ix.Store = objstore.New(ix.DB)
 		if vault != nil {
-			ix.Store.CipherSealer = vault.SealCipherEnvelopeOnly
+			ix.Store.CipherSealer = vault.SealCipherUpdate
 		}
 		if searchURL != "" {
 			ix.Search = &searchAdapter{searchSink(searchURL, ix.DB)}

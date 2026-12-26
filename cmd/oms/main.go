@@ -143,7 +143,7 @@ func main() {
 
 	pipeExec := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 	if secretProvider != nil && secretProvider.BuiltIn != nil && pipeExec.Objects != nil {
-		pipeExec.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherEnvelopeOnly
+		pipeExec.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherUpdate
 	}
 	pipeExec.RequireRunner = true
 	pipeExec.Runner = pipeline.NewRunnerClientFromEnv()

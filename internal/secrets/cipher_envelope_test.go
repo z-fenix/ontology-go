@@ -77,3 +77,51 @@ func TestCipherEnvelopeSealOpenMaskAndDualModeCrypto(t *testing.T) {
 		})
 	}
 }
+
+func TestSealCipherUpdateKeepsWhatIsStored(t *testing.T) {
+	ctx := context.Background()
+	oldKey, newKey := []byte("0123456789abcdef0123456789abcdef"), []byte("fedcba9876543210fedcba9876543210")
+	store, err := NewStore(nil, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := NewStoreWithPrevious(nil, newKey, [][]byte{oldKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost, err := NewStore(nil, newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.SealCipherUpdate(ctx, "piiVault", "last4", "13800135678", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		store                           *Store
+		channel, pattern, text, current string
+		keep                            bool
+	}{
+		"same":                  {store, "piiVault", "last4", "13800135678", stored, true},
+		"other text":            {store, "piiVault", "last4", "13900135678", stored, false},
+		"other mask":            {store, "piiVault", "full", "13800135678", stored, false},
+		"other channel":         {store, "hrVault", "last4", "13800135678", stored, false},
+		"retired key":           {rotated, "piiVault", "last4", "13800135678", stored, false},
+		"unknown key":           {lost, "piiVault", "last4", "13800135678", stored, false},
+		"stored in the clear":   {store, "piiVault", "last4", "13800135678", "13800135678", false},
+		"damaged":               {store, "piiVault", "last4", "13800135678", stored[:len(stored)-2], false},
+		"nothing stored so far": {store, "piiVault", "last4", "13800135678", "", false},
+	} {
+		got, err := tc.store.SealCipherUpdate(ctx, tc.channel, tc.pattern, tc.text, tc.current)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if (got == tc.current) != tc.keep {
+			t.Errorf("%s: kept = %t, want %t", name, got == tc.current, tc.keep)
+		}
+		if text, mask, err := tc.store.OpenCipherValue(ctx, tc.channel, got); err != nil || text != tc.text || mask != FormatCipherMask(tc.pattern, tc.text) {
+			t.Errorf("%s: holds (%q, %q, %v)", name, text, mask, err)
+		}
+	}
+}
