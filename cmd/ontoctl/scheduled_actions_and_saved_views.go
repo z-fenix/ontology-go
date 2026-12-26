@@ -79,16 +79,18 @@ func newScheduledActionsListCmd(stdout io.Writer) *cobra.Command {
 				return err
 			}
 			var out struct {
-				Items []struct {
+				ScheduledActions []struct {
 					ID          string `json:"id"`
 					ActionType  string `json:"actionType"`
 					Status      string `json:"status"`
 					ScheduledAt string `json:"scheduledAt"`
 					ActorID     string `json:"actorId"`
-				} `json:"items"`
+				} `json:"scheduledActions"`
 			}
-			_ = json.Unmarshal(raw, &out)
-			for _, it := range out.Items {
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return fmt.Errorf("list scheduled-actions: unreadable answer: %w", err)
+			}
+			for _, it := range out.ScheduledActions {
 				fmt.Fprintf(stdout, "%-24s %-22s %-18s %-26s actor=%s\n",
 					it.ID, it.ActionType, it.Status, it.ScheduledAt, it.ActorID)
 			}
@@ -97,7 +99,7 @@ func newScheduledActionsListCmd(stdout io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&actionURL, "action-url", envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"), "action-service base URL")
 	cmd.Flags().StringVar(&ontology, "ontology", "", "target ontology apiName")
-	cmd.Flags().StringVar(&status, "status", "", "optional status filter (PENDING_APPROVAL|SCHEDULED|COMMITTED|CANCELLED|FAILED_CONFLICT)")
+	cmd.Flags().StringVar(&status, "status", "", "optional status filter (PENDING_APPROVAL|SCHEDULED|EXECUTING|COMMITTED|CANCELLED|FAILED_CONFLICT|FAILED)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "maximum rows to return")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
