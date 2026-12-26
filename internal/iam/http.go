@@ -97,6 +97,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/runtime-policy", h.requireService(h.handleRuntimePolicy))
 		r.Post("/verify-pat", h.requireService(h.handleVerifyPAT))
 		r.Post("/approval-token", h.requireService(h.handleApprovalToken))
+		r.Post("/automation-token", h.requireService(h.handleAutomationToken))
 
 		// Authenticated user self-service & authorization evaluation
 		r.Get("/me", h.requireAuth(h.handleMe))

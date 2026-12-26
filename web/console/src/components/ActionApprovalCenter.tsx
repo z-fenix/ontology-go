@@ -166,6 +166,8 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
             ? isEn
               ? "Final approval passed — Action executed & committed"
               : "终审通过 — 动作已自动复核并落盘执行"
+            : res.applyResult?.status === "SCHEDULED" && res.applyResult.scheduledAt
+            ? t("actionApprovals.approvedForLater", { time: new Date(res.applyResult.scheduledAt).toLocaleString(getCurrentLocale()) })
             : res.request.status === "APPROVED"
             ? isEn
               ? "Approved — runs once the requester signs in and executes it"

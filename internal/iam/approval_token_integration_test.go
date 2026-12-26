@@ -38,6 +38,7 @@ func TestApprovedRequestsAreReadFromPostgreSQL(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM edits.approval_request WHERE id LIKE $1`, "%-"+run)
+		_, _ = pool.Exec(ctx, `DELETE FROM edits.scheduled_action WHERE id LIKE $1`, "%-"+run)
 		_, _ = pool.Exec(ctx, `DELETE FROM agent.session WHERE session_id = $1`, "s-"+run)
 		_, _ = pool.Exec(ctx, `DELETE FROM agent.workflow_def WHERE id = $1`, "wf-"+run)
 	})
@@ -76,7 +77,24 @@ VALUES ($1, 'default', $2, 'sales', $3, 'bob', $4, 'check', jsonb_build_object('
 	if err != nil || ar.Requester != "bob" || ar.Agent != "agent:helper" || ar.Ontology != "sales" || ar.DecidedBy != "alice" || time.Since(ar.DecidedAt) > time.Minute {
 		t.Errorf("workflow approval: %+v, %v", ar, err)
 	}
+	for id, status := range map[string]string{"due-": "EXECUTING", "waiting-": "SCHEDULED", "unapproved-": "PENDING_APPROVAL", "done-": "COMMITTED"} {
+		exec(`INSERT INTO edits.scheduled_action (id, org_id, ontology, action_type, actor_id, actor_kind, actor_on_behalf_of, scheduled_at, status)
+VALUES ($1, 'default', 'sales', 'act', 'agent:helper', 'agent', 'bob', now(), $2)`, id+run, status)
+	}
+	exec(`INSERT INTO edits.scheduled_action (id, org_id, ontology, action_type, actor_id, scheduled_at, status) VALUES ($1, 'default', 'sales', 'act', 'carol', now(), 'EXECUTING')`, "own-"+run)
+	ar, err = src.Approved(tenant.WithOrg(ctx, "default"), auth.ScheduledExecution, "due-"+run)
+	if err != nil || ar.Requester != "bob" || ar.Agent != "agent:helper" || ar.Ontology != "sales" || time.Since(ar.DecidedAt) > time.Minute {
+		t.Errorf("scheduled action of an agent: %+v, %v", ar, err)
+	}
+	ar, err = src.Approved(tenant.WithOrg(ctx, "default"), auth.ScheduledExecution, "own-"+run)
+	if err != nil || ar.Requester != "carol" || ar.Agent != "" {
+		t.Errorf("scheduled action of a user: %+v, %v", ar, err)
+	}
 	for _, tc := range [][3]string{
+		{"default", auth.ScheduledExecution, "waiting-"},
+		{"default", auth.ScheduledExecution, "unapproved-"},
+		{"default", auth.ScheduledExecution, "done-"},
+		{"acme", auth.ScheduledExecution, "due-"},
 		{"default", auth.ApprovalOfWorkflow, "undecided-"},
 		{"default", auth.ApprovalOfWorkflow, "finished-"},
 		{"default", auth.ApprovalOfWorkflow, "unknown-"}, // it may have been started by an agent

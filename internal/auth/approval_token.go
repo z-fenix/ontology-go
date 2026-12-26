@@ -18,9 +18,10 @@ import (
 
 // The kinds of approved requests a requester's token can be obtained for.
 const (
-	ApprovalOfAction   = "action"   // an approval request of the action service
-	ApprovalOfAgent    = "agent"    // an approval an agent session waits for
-	ApprovalOfWorkflow = "workflow" // a workflow run whose current approval step has been decided
+	ApprovalOfAction   = "action"    // an approval request of the action service
+	ApprovalOfAgent    = "agent"     // an approval an agent session waits for
+	ApprovalOfWorkflow = "workflow"  // a workflow run whose current approval step has been decided
+	ScheduledExecution = "scheduled" // a scheduled action that is due, whether it needed an approval or not
 )
 
 // ErrRequesterNeeded means that only the requester, with a token of their own, can have an approved request
@@ -31,8 +32,11 @@ var ErrRequesterNeeded = errors.New("the requester has to sign in to carry out t
 // because the account was disabled.
 var ErrRequesterRefused = errors.New("the requester may not act any more")
 
+// AutomationIDPrefix starts the ID of an automation, which acts as a service of its own: automate:<name>.
+const AutomationIDPrefix = "automate:"
+
 // RequesterTokens obtains the credentials with which a service carries out an approved request as its requester,
-// whose own token has usually expired by then.
+// whose own token has usually expired by then, and those of automations, which have no token of their own.
 type RequesterTokens struct {
 	IAMURL       string
 	ServiceToken string
@@ -40,6 +44,10 @@ type RequesterTokens struct {
 	Unverified bool
 	HTTP       *http.Client
 }
+
+// ErrNoAutomationTokens means that automations cannot sign in to other services: only the built-in IAM issues tokens
+// for them.
+var ErrNoAutomationTokens = errors.New("automations can only sign in with the built-in IAM (ONTO_IAM_URL and ONTO_IAM_SERVICE_TOKEN)")
 
 // RequesterTokensFromEnv reads the same configuration as FromEnv.
 func RequesterTokensFromEnv() *RequesterTokens {
@@ -51,20 +59,43 @@ func RequesterTokensFromEnv() *RequesterTokens {
 	}
 }
 
+// Available reports whether tokens can be obtained at all, or are not needed.
+func (t *RequesterTokens) Available() bool {
+	return t != nil && (t.Unverified || (t.IAMURL != "" && t.ServiceToken != ""))
+}
+
 // Header returns the Authorization header for the approved request of ctx's organization; it is empty when none is
 // needed. ErrRequesterNeeded is returned without the built-in IAM.
 func (t *RequesterTokens) Header(ctx context.Context, kind, approvalID string) (string, error) {
 	if t == nil || t.Unverified {
 		return "", nil
 	}
-	if t.IAMURL == "" || t.ServiceToken == "" {
+	if !t.Available() {
 		return "", ErrRequesterNeeded
 	}
-	body, err := json.Marshal(map[string]string{"kind": kind, "approvalId": approvalID, "orgId": tenant.OrgFrom(ctx)})
+	return t.issue(ctx, "token of the requester", "/api/v1/iam/approval-token", map[string]string{"kind": kind, "approvalId": approvalID})
+}
+
+// AutomationHeader returns the Authorization header with which an automation of ctx's organization reads the ontology.
+// ErrNoAutomationTokens is returned without the built-in IAM, and an empty header in development mode.
+func (t *RequesterTokens) AutomationHeader(ctx context.Context, ontology, automation string) (string, error) {
+	if !t.Available() {
+		return "", ErrNoAutomationTokens
+	}
+	if t.Unverified {
+		return "", nil
+	}
+	return t.issue(ctx, "token of the automation", "/api/v1/iam/automation-token", map[string]string{"ontology": ontology, "automation": automation})
+}
+
+// issue asks iam-service for a token in ctx's organization; what names the token in errors.
+func (t *RequesterTokens) issue(ctx context.Context, what, path string, request map[string]string) (string, error) {
+	request["orgId"] = tenant.OrgFrom(ctx)
+	body, err := json.Marshal(request)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.IAMURL+"/api/v1/iam/approval-token", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.IAMURL+path, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +103,7 @@ func (t *RequesterTokens) Header(ctx context.Context, kind, approvalID string) (
 	req.Header.Set("Authorization", "Bearer "+t.ServiceToken)
 	resp, err := t.HTTP.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("token of the requester: %w", err)
+		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -84,12 +115,38 @@ func (t *RequesterTokens) Header(ctx context.Context, kind, approvalID string) (
 		return "", fmt.Errorf("%w: %s", ErrRequesterRefused, out.Message)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token of the requester: HTTP %d %s", resp.StatusCode, out.Message)
+		return "", fmt.Errorf("%s: HTTP %d %s", what, resp.StatusCode, out.Message)
 	}
 	if err != nil || out.AccessToken == "" {
-		return "", fmt.Errorf("token of the requester: unreadable answer (%v)", err)
+		return "", fmt.Errorf("%s: unreadable answer (%v)", what, err)
 	}
 	return "Bearer " + out.AccessToken, nil
+}
+
+// Requester returns the requester of a request with the rights they have now, and the Authorization header that Header
+// returns for it. The errors are those of Header; there is no requester to ask about in development mode.
+func (t *RequesterTokens) Requester(ctx context.Context, kind, id string) (Principal, string, error) {
+	header, err := t.Header(ctx, kind, id)
+	if err != nil {
+		return Principal{}, "", err
+	}
+	claims, ok := unverifiedClaims(strings.TrimPrefix(header, "Bearer ")) // it comes from iam-service itself
+	if !ok {
+		return Principal{}, "", errors.New("token of the requester: unreadable")
+	}
+	p, err := Mapping{RequireOrgClaim: true}.Principal(claims)
+	return p, header, err
+}
+
+// unverifiedClaims reads the claims of a token without checking its signature.
+func unverifiedClaims(token string) (Claims, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims Claims
+	return claims, err == nil && json.Unmarshal(raw, &claims) == nil
 }
 
 // Outlives reports whether the credentials of an Authorization header are still good after d. It reads the expiry
@@ -99,13 +156,10 @@ func Outlives(header string, d time.Duration) bool {
 	if !ok {
 		return false
 	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	claims, ok := unverifiedClaims(token)
+	if !ok {
 		return strings.HasPrefix(token, "onto_pat_")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	var claims struct {
-		Exp float64 `json:"exp"`
-	}
-	return err == nil && json.Unmarshal(raw, &claims) == nil && time.Unix(int64(claims.Exp), 0).After(time.Now().Add(d))
+	exp, _ := claims["exp"].(float64)
+	return time.Unix(int64(exp), 0).After(time.Now().Add(d))
 }

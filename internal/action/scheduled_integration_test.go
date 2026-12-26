@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -217,9 +218,10 @@ func TestIntegrationScheduledActionsApprovalCancelAndConflict(t *testing.T) {
 	// Advance clock past scheduledAt and run ScheduledActionWorker
 	now = future.Add(1 * time.Minute)
 	worker := &ScheduledActionWorker{
-		Engine:   eng,
-		Ontology: ontName,
-		Now:      func() time.Time { return now },
+		Engine:    eng,
+		Requester: PresentRequester(&auth.RequesterTokens{Unverified: true}),
+		Ontology:  ontName,
+		Now:       func() time.Time { return now },
 	}
 	processed, err := worker.ProcessDueOnce(orgACtx)
 	if err != nil || processed != 2 {

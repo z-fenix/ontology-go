@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
@@ -21,13 +22,13 @@ const (
 	ActorService ActorKind = "SERVICE"
 )
 
-const automationActor = "automate:"
-
 // AutomationActor is the identity with which an automation runs its action.
-func AutomationActor(name string) Actor { return Actor{ID: automationActor + name, Kind: ActorService} }
+func AutomationActor(name string) Actor {
+	return Actor{ID: auth.AutomationIDPrefix + name, Kind: ActorService}
+}
 
 func isAutomation(a Actor) bool {
-	return a.Kind == ActorService && strings.HasPrefix(a.ID, automationActor)
+	return a.Kind == ActorService && strings.HasPrefix(a.ID, auth.AutomationIDPrefix)
 }
 
 // Actor is the authenticated caller.
