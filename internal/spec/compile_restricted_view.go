@@ -93,13 +93,11 @@ func sqlComparisonProblem(ot *ObjectType, n *RVNode) string {
 	if left == nil && n.LHS.Kind == RVOperandProp || right == nil && n.RHS.Kind == RVOperandProp {
 		return "" // reported already
 	}
-	switch {
-	case right != nil && (n.Op == "CONTAINS" || n.Op == "STARTS_WITH"):
-		return fmt.Sprintf("%s cannot have property %q on its right-hand side, only a value", n.Op, n.RHS.Name)
-	case left != nil && right != nil && n.Op == "IN":
-		return fmt.Sprintf("IN cannot look for property %q in property %q, only for a value", n.LHS.Name, n.RHS.Name)
-	case left != nil && right != nil && comparisonFamily(left.Base) != comparisonFamily(right.Base):
-		return fmt.Sprintf("it compares property %q (%s) with property %q (%s)", n.LHS.Name, left, n.RHS.Name, right)
+	if left != nil && right != nil {
+		return sqlPropertiesProblem(n, left, right)
+	}
+	if right != nil && (n.Op == "CONTAINS" || n.Op == "STARTS_WITH") {
+		return rightHandProblem(n)
 	}
 
 	array, other := n.LHS.Name, n.RHS
@@ -125,6 +123,44 @@ func sqlComparisonProblem(ot *ObjectType, n *RVNode) string {
 		return fmt.Sprintf("it compares array property %q with a single value; use %s CONTAINS <value>", array, array)
 	}
 	return fmt.Sprintf("%s does not work on array property %q", n.Op, array)
+}
+
+// sqlPropertiesProblem is sqlComparisonProblem for two properties, of the types left and right.
+func sqlPropertiesProblem(n *RVNode, left, right *TypeRef) string {
+	switch {
+	case n.Op == "IN" && right.Base == TArray:
+		return sqlLookupProblem(n.LHS.Name, left, n.RHS.Name, right)
+	case n.Op == "IN":
+		return fmt.Sprintf("IN cannot look for property %q in property %q, which is no array", n.LHS.Name, n.RHS.Name)
+	case n.Op == "CONTAINS" && left.Base == TArray:
+		return sqlLookupProblem(n.RHS.Name, right, n.LHS.Name, left)
+	case n.Op == "CONTAINS", n.Op == "STARTS_WITH":
+		return rightHandProblem(n)
+	case comparisonFamily(left.Base) != comparisonFamily(right.Base):
+		return fmt.Sprintf("it compares property %q (%s) with property %q (%s)", n.LHS.Name, left, n.RHS.Name, right)
+	case left.Base == TArray && n.Op != "==" && n.Op != "!=":
+		return fmt.Sprintf("%s does not work on array property %q", n.Op, n.LHS.Name)
+	}
+	return ""
+}
+
+// sqlLookupProblem tells why a property cannot be looked for in an array property, or "" if it can.
+func sqlLookupProblem(element string, elementType *TypeRef, array string, arrayType *TypeRef) string {
+	among := arrayType.Elem
+	switch {
+	case elementType.Base == TTimestamp && among != nil && among.Base == TTimestamp:
+		return fmt.Sprintf("it looks for timestamp property %q in property %q, whose elements may write the same moment in different ways", element, array)
+	case among == nil, comparisonFamily(elementType.Base) != comparisonFamily(among.Base), elementType.Base.IsTemporal() && elementType.Base != among.Base:
+		return fmt.Sprintf("it looks for property %q (%s) in property %q (%s)", element, elementType, array, arrayType)
+	}
+	return ""
+}
+
+func rightHandProblem(n *RVNode) string {
+	if n.Op == "CONTAINS" {
+		return fmt.Sprintf("CONTAINS cannot have property %q on its right-hand side, unless an array property is on the left", n.RHS.Name)
+	}
+	return fmt.Sprintf("%s cannot have property %q on its right-hand side, only a value", n.Op, n.RHS.Name)
 }
 
 // comparisonFamily is the same for the types whose properties PostgreSQL can compare with each other.

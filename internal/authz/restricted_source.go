@@ -50,7 +50,7 @@ func compileSourceCompareSQL(
 			if prop.Type.Base != spec.TArray || val == nil {
 				return rvFalseLit(dialect), nil
 			}
-			return s.hasElement(col, val)
+			return s.hasElement(col, prop, val)
 		}
 		if op = flipCompareOp(op); op == "" {
 			return "", errNotInSource
@@ -133,7 +133,7 @@ func (s sourceComparison) columnAndValue(col string, prop *spec.Property, op str
 	case val == nil:
 		return rvFalseLit(s.dialect), nil
 	case prop.Type.Base == spec.TArray && op == "CONTAINS":
-		return s.hasElement(col, val)
+		return s.hasElement(col, prop, val)
 	case s.unsure(prop, op):
 		return "", errNotInSource
 	}
@@ -226,26 +226,12 @@ func (s sourceComparison) match(col string, prop *spec.Property, op, part string
 	return col + " LIKE " + s.arg(part, "::text") + " ESCAPE '!'", nil
 }
 
-// hasElement reports whether the array col has an element that valuesEqual takes for val. Only PostgreSQL is asked:
+// hasElement reports whether the array col has an element that rvIsElement takes for val. Only PostgreSQL is asked:
 // elsewhere, how an array is kept is up to the source.
-func (s sourceComparison) hasElement(col string, val any) (string, error) {
-	if s.dialect != RVDialectPGSource {
+func (s sourceComparison) hasElement(col string, prop *spec.Property, val any) (string, error) {
+	forms := rvElementForms(prop, val)
+	if s.dialect != RVDialectPGSource || len(forms) == 0 {
 		return "", errNotInSource
-	}
-	equal := []any{val}
-	switch x := val.(type) {
-	case string:
-		// An id may be a number in the source. The text of a large one differs, so a NOT cannot rely on this.
-		if !s.negated && json.Valid([]byte(x)) {
-			equal = append(equal, json.RawMessage(x))
-		}
-	case bool:
-		equal = append(equal, fmt.Sprint(x))
-	default:
-		if _, ok := toFloat(val); !ok {
-			return "", errNotInSource
-		}
-		equal = append(equal, fmt.Sprint(val))
 	}
 	// The column may be a native array, json or jsonb. If it is something else, MatchRestrictedView decides.
 	array := "to_jsonb(" + col + ")"
@@ -253,8 +239,13 @@ func (s sourceComparison) hasElement(col string, val any) (string, error) {
 	if !s.negated {
 		conds = append(conds, "jsonb_typeof("+array+") <> 'array'")
 	}
-	for _, e := range equal {
-		b, err := json.Marshal([]any{e})
+	_, isText := val.(string)
+	for _, form := range forms {
+		// An id may be a number in the source. A large one may be read as another number, so a NOT cannot rely on this.
+		if _, textForm := form.(string); s.negated && isText && !textForm {
+			continue
+		}
+		b, err := json.Marshal([]any{form})
 		if err != nil {
 			return "", errNotInSource
 		}
