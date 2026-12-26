@@ -4,7 +4,7 @@
 
 ## 升级到 0.9.0（从 0.8.0 升级）
 
-**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000089`。**本版本含安全修复，建议尽快升级。**
+**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000090`。**本版本含安全修复，建议尽快升级。**
 
 升级步骤：
 
@@ -14,7 +14,7 @@
 4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。有多个组织时，再用下文“流水线读取平台数据库时按组织隔离”里的语句，找出要换来源的流水线。
 5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用，见下文“工作台应用”一条。已发布的版本继续可用。
 6. 不使用 Helm Chart 部署时，确认 `oms` 能访问 `query-service`（`ONTO_QUERY_URL`），`oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 是 `pipeline-runner` 能访问的地址，三者的 `ONTO_PIPELINE_RUNNER_TOKEN` 相同且不为空；要用托管 Iceberg 数据集的虚拟表时，给 `query-service` 配置 `ONTO_PIPELINE_RUNNER_URL` 和 `ONTO_PIPELINE_RUNNER_TOKEN`。
-7. 执行迁移 `000084`–`000089`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
+7. 执行迁移 `000084`–`000090`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
 8. 改好并重新启用被停用的外送目标，轮换下文提到的凭据。
 
 - **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
@@ -95,11 +95,12 @@
   - 每次查询和聚合最多等待 15 秒，超时返回错误。源系统较慢时，用 `query-service` 的 `ONTO_VIRTUAL_QUERY_TIMEOUT` 加长，例如 `30s`。
   - 读取记录的 `channel` 现在是 `virtual_table`，此前是请求的来源，按这个字段统计的报表请核对。读取审计写入失败时，读取虚拟表返回 `503 READ_AUDIT_UNAVAILABLE`，此前只有敏感数据才会这样。
   - 没有声明 `WRITEBACK` 效果的动作不能再新增、修改或删除虚拟表的对象，返回 `409 VIRTUAL_OBJECT_READ_ONLY`。`ontoctl validate` 查不出这类动作，请自行核对。
-- **新功能：定时动作和多步自动化（迁移 `000087`，规则 `AU010`）**：
-  - 迁移新增 `automate.mute_window`、`automate.digest_bucket` 和 `edits.scheduled_action` 三张表，并给 `automate.dead_letter` 增加列，不改动已有数据。新表按组织隔离，租户清退时一并删除。已有的自动化不受影响。
-  - **定时动作**：提交动作时填写将来的 `scheduledAt`，到时间再执行；需要审批的，批准后才进入队列。执行前，发起人和管理员可以撤回：`POST /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel`。执行时重新核对权限、状态机和对象版本；对象在此期间被改动时不执行，状态为 `FAILED_CONFLICT`，并通知发起人。
-  - **到时间后由 `automate-service` 执行。** Helm Chart 默认不启用它，请把 `components.automate.enabled` 设为 `true`，否则定时动作会一直停在 `SCHEDULED`。
+- **新功能：定时动作和多步自动化（迁移 `000087`、`000090`，规则 `AU010`）**：
+  - 迁移新增 `automate.mute_window`、`automate.digest_bucket` 和 `edits.scheduled_action` 三张表，并给 `automate.dead_letter` 增加列；`000090` 再给其中两张新表各增加一列和一个索引。都不改动已有数据。新表按组织隔离，租户清退时一并删除。已有的自动化不受影响。
+  - **定时动作**：提交动作时填写将来的 `scheduledAt`，到时间再执行；需要审批的，批准后也要等到计划时间才执行。执行前，发起人和管理员可以撤回：`POST /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel`。执行时按发起人当时的权限，以及对象当时的状态和版本重新核对。对象在此期间被改动时不执行，状态为 `FAILED_CONFLICT`；账号停用或失去权限时也不执行，状态为 `FAILED`。两种情况都会通知发起人。
+  - **使用定时动作需要 `automate-service` 和内置 IAM。** Helm Chart 默认不启用 `automate-service`，请把 `components.automate.enabled` 设为 `true`。不使用 Helm Chart 时，给 `action-service` 设置 `ONTO_AUTOMATE_ENABLED=true`，并给它和 `automate-service` 都设置 `ONTO_IAM_URL` 和 `ONTO_IAM_SERVICE_TOKEN`。缺少 `automate-service` 时提交返回 `501 SCHEDULED_ACTIONS_DISABLED`，使用外部身份源时返回 `501 SCHEDULED_ACTIONS_NEED_IAM`。
   - **多步自动化**：`automationType` 可以用 `effects` 依次调用函数、执行动作、发送通知和运行智能体，不能与顶层的 `action` 或 `effect` 同时使用。中途失败时进入死信，重放从失败的那一步继续。
+  - **函数步骤以自动化自己的身份 `automate:<名称>` 读取数据**，请在 OpenFGA 里把函数要读的对象授权给它；带安全标记或密级高于默认值的数据读不到。身份由内置 IAM 签发，使用外部身份源的部署不能运行函数步骤，返回 `FUNCTION_UNAVAILABLE`。
   - **静默和汇总**：`muteWindowSeconds` 在一段时间内只触发一次；`digestWindowSeconds` 把这段时间内的触发汇总成一条通知，不再逐条执行。
   - 全部服务升级完成之前，请不要发布使用这些设置的自动化，也不要提交定时动作：旧版服务不认识这些设置，提交 `scheduledAt` 会返回 `400 INVALID_BODY`。
 - **变更提案新增两项合并检查，升级后默认开启（迁移 `000088`，使用变更提案的部署可能需要处理）**：
