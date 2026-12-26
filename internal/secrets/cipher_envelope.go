@@ -92,29 +92,43 @@ func IsCipherEnvelopeForChannel(raw, channel string) bool {
 // (AES-256-GCM or GB/T 32907 SM4-GCM) and optional external KMS/HSM envelope key wrapper,
 // binding the channel name inside the authenticated payload to prevent cross-channel transplant.
 func (s *Store) SealCipherValue(ctx context.Context, channel, maskPattern, plaintext string) (envelope, mask string, err error) {
+	mask = FormatCipherMask(maskPattern, plaintext)
+	if envelope, err = s.SealCipherMasked(ctx, channel, mask, plaintext); err != nil {
+		return "", "", err
+	}
+	return envelope, mask, nil
+}
+
+// SealCipherMasked is SealCipherValue for a caller that has the mask already.
+func (s *Store) SealCipherMasked(ctx context.Context, channel, mask, plaintext string) (string, error) {
 	if s == nil {
-		return "", "", ErrMasterKeyNotConfigured
+		return "", ErrMasterKeyNotConfigured
 	}
 	channel = strings.TrimSpace(channel)
 	if channel == "" {
-		return "", "", errors.New("cipher channel is required")
+		return "", errors.New("cipher channel is required")
 	}
-	mask = FormatCipherMask(maskPattern, plaintext)
 	boundPayload := append([]byte("cipher-channel:"+channel+"\x00"), []byte(plaintext)...)
 	ct, nonce, err := s.EncryptSecret(ctx, boundPayload)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	env := CipherEnvelopePrefix + channel + "::" +
+	return CipherEnvelopePrefix + channel + "::" +
 		base64.RawURLEncoding.EncodeToString([]byte(mask)) + "::" +
 		base64.RawURLEncoding.EncodeToString(nonce) + "::" +
-		base64.RawURLEncoding.EncodeToString(ct)
-	return env, mask, nil
+		base64.RawURLEncoding.EncodeToString(ct), nil
 }
 
-// SealCipherEnvelopeOnly encrypts plaintext for channel and returns the CIPHER::v1 envelope string,
-// matching objstore.Store.CipherSealer.
-func (s *Store) SealCipherEnvelopeOnly(ctx context.Context, channel, maskPattern, plaintext string) (string, error) {
+// SealCipherUpdate returns the envelope to store for plaintext where current, if anything, is stored now, matching
+// objstore.Store.CipherSealer. Sealing the same text twice gives different envelopes; so current stays if it holds the
+// text already, with the right mask and under the active key, and a value that did not change does not look changed.
+func (s *Store) SealCipherUpdate(ctx context.Context, channel, maskPattern, plaintext, current string) (string, error) {
+	if IsCipherEnvelopeForChannel(current, channel) {
+		stored, mask, retired, err := s.openCipherValue(ctx, channel, current)
+		if err == nil && !retired && stored == plaintext && mask == FormatCipherMask(maskPattern, plaintext) {
+			return current, nil
+		}
+	}
 	env, _, err := s.SealCipherValue(ctx, channel, maskPattern, plaintext)
 	return env, err
 }
@@ -122,22 +136,28 @@ func (s *Store) SealCipherEnvelopeOnly(ctx context.Context, channel, maskPattern
 // OpenCipherValue verifies channel binding and decrypts a CIPHER::v1 envelope using the Store's
 // active key, previous retired keys, or configured KMS/HSM wrapper.
 func (s *Store) OpenCipherValue(ctx context.Context, expectedChannel, envelope string) (plaintext, mask string, err error) {
+	plaintext, mask, _, err = s.openCipherValue(ctx, expectedChannel, envelope)
+	return plaintext, mask, err
+}
+
+// openCipherValue also tells whether the envelope was sealed under a retired key.
+func (s *Store) openCipherValue(ctx context.Context, expectedChannel, envelope string) (plaintext, mask string, retired bool, err error) {
 	if s == nil {
-		return "", "", ErrMasterKeyNotConfigured
+		return "", "", false, ErrMasterKeyNotConfigured
 	}
 	ch, parsedMask, nonce, ct, ok := ParseCipherEnvelope(envelope)
 	if !ok || ch != strings.TrimSpace(expectedChannel) {
-		return "", "", ErrInvalidCipherEnvelope
+		return "", "", false, ErrInvalidCipherEnvelope
 	}
-	raw, _, err := s.DecryptSecret(ctx, ct, nonce)
+	raw, retired, err := s.DecryptSecret(ctx, ct, nonce)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	header := "cipher-channel:" + ch + "\x00"
 	if !strings.HasPrefix(string(raw), header) {
-		return "", "", ErrInvalidCipherEnvelope
+		return "", "", false, ErrInvalidCipherEnvelope
 	}
-	return string(raw[len(header):]), parsedMask, nil
+	return string(raw[len(header):]), parsedMask, retired, nil
 }
 
 // CheckCipherLicense reports whether userID or any group in groups holds an active (non-expired)

@@ -726,7 +726,11 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 		}
 		stepCtx := objstore.WithScenarioOverlay(baseCtx, runningOverlay)
 
-		rp, err := resolveParams(ont, at, step.Parameters)
+		params, err := e.openParams(baseCtx, step.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		rp, err := resolveParams(ont, at, params)
 		if err != nil {
 			ae := apperr.As(err)
 			return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
@@ -768,16 +772,7 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 			ae := apperr.As(err)
 			return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
 		}
-		val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-		for i, prg := range criteria {
-			passed, perr := prg.EvalBool(vars)
-			cr := CriterionResult{Index: i, Passed: passed && perr == nil}
-			if !cr.Passed {
-				cr.Message = at.SubmissionCriteria[i].Message
-				val.Result = "INVALID"
-			}
-			val.Criteria = append(val.Criteria, cr)
-		}
+		val := evalCriteria(at, criteria, vars)
 		if val.Result != StatusValid {
 			return nil, criteriaViolation(step, "SUBMISSION_CRITERIA_FAILED", firstFailure(val), map[string]any{"criteria": val.Criteria})
 		}
@@ -846,6 +841,11 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 				ae := apperr.As(verr)
 				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
 			}
+		}
+
+		// The caller stages these values anew, from opened parameters or as resolutions of conflicts.
+		if _, err := e.sealCipherEdits(stepCtx, ont, adjusted, stepObjs, actor); err != nil {
+			return nil, err
 		}
 
 		// Re-render PlannedEffects webhooks against the fresh rebased vars so no stale payload can ever be sent!

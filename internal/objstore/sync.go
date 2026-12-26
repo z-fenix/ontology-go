@@ -233,7 +233,9 @@ func cloneMap(in map[string]any) map[string]any {
 
 const cipherEnvelopePrefix = "CIPHER::v1::"
 
-func (s *Store) sealSourceCipherProps(ctx context.Context, m *tableMeta, props map[string]any) error {
+// sealSourceCipherProps encrypts the values of props that belong in encrypted properties. stored has the values that a
+// row of this source would replace; where nothing changed, their ciphertext stays, so that the row is no update.
+func (s *Store) sealSourceCipherProps(ctx context.Context, m *tableMeta, props, stored map[string]any) error {
 	if m == nil || len(props) == 0 {
 		return nil
 	}
@@ -259,7 +261,8 @@ func (s *Store) sealSourceCipherProps(ctx context.Context, m *tableMeta, props m
 			return fmt.Errorf("%w: cipher property %s.%s (channel %q) cannot be synced without a configured CipherSealer",
 				ErrInvalidEdit, m.ot.APIName, k, p.Cipher.Channel)
 		}
-		sealed, err := s.CipherSealer(ctx, p.Cipher.Channel, p.Cipher.EffectiveMaskPattern(), str)
+		current, _ := stored[k].(string)
+		sealed, err := s.CipherSealer(ctx, p.Cipher.Channel, p.Cipher.EffectiveMaskPattern(), str, current)
 		if err != nil {
 			return fmt.Errorf("seal cipher property %s.%s: %w", m.ot.APIName, k, err)
 		}
@@ -291,7 +294,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	for _, r := range rows {
 		pks = append(pks, r.PK)
 	}
-	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox || m.ot.StateMachine != nil)
+	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox || m.ot.StateMachine != nil || m.encrypted())
 	if err != nil {
 		return st, err
 	}
@@ -329,7 +332,11 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			if err != nil {
 				return st, err
 			}
-			if err := s.sealSourceCipherProps(ctx, m, props); err != nil {
+			var stored map[string]any
+			if state := cur[r.PK]; state != nil {
+				stored = state.props
+			}
+			if err := s.sealSourceCipherProps(ctx, m, props, stored); err != nil {
 				return st, err
 			}
 			next := pendingWrite{row: SourceRow{PK: r.PK, Props: props, TS: r.TS}, state: cur[r.PK]}

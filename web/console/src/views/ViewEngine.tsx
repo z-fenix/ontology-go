@@ -33,7 +33,6 @@ import {
 import {
   aggregateObjects,
   aggregateObjectSet,
-  applyAction,
   executeFunction,
   executeLogicFunction,
   getLinkedObjects,
@@ -56,6 +55,8 @@ import {
   rejectedObjectReason,
 } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
+import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
@@ -577,15 +578,22 @@ export function ObjectViewRenderer({
               {(viewSpec.actions ?? []).map((actName) => {
                 const act = ontology.actionTypes?.[actName];
                 return (
-                  <Button
-                    key={actName}
-                    size="xs"
-                    variant="primary"
-                    icon={<Play size={11} />}
-                    onClick={() => onTriggerAction(actName, object)}
-                  >
-                    {resolveLabel(act, locale, actName)}
-                  </Button>
+                  <div key={actName} className="inline-flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Play size={11} />}
+                      onClick={() => onTriggerAction(actName, object)}
+                    >
+                      {resolveLabel(act, locale, actName)}
+                    </Button>
+                    <ActionWhyDisabledPopover
+                      session={session}
+                      objectType={object.type}
+                      pk={object.pk}
+                      actionType={actName}
+                    />
+                  </div>
                 );
               })}
             </div>
@@ -1638,6 +1646,8 @@ export function WorkshopAppRenderer({
     [appSpec.variables],
   );
 
+  const submitAction = useRepeatableApply();
+
   // Declarative strongly-typed event pipeline runner (strictly zero eval).
   const executeEvents = useCallback(
     async (
@@ -1775,7 +1785,8 @@ export function WorkshopAppRenderer({
               payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
             }
             try {
-              const res = await applyAction(effectiveSession, act.actionType, payload);
+              const objects = [...Object.values(bound.objects), ...(ctx.row ? [ctx.row] : [])];
+              const res = await submitAction(effectiveSession, act.actionType, payload, { objects });
               if (res.status === "PENDING_APPROVAL") {
                 toast(
                   t("appBuilder.eventActionPendingApproval", { id: res.approvalId || res.actionRid || "pending" }),
@@ -1802,7 +1813,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, submitAction, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {

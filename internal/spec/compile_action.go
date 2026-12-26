@@ -177,6 +177,14 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 			}
 		}
 	}
+	for i, cr := range at.SubmissionCriteria {
+		c.checkEncryptedReads(posOf(f, n), fmt.Sprintf("%s.submissionCriteria[%d]", p, i), at, cr.Expr)
+	}
+	for _, pn := range at.ParamOrder {
+		if ap := at.Parameters[pn]; ap != nil {
+			c.checkEncryptedReads(ap.Pos, p+".parameters."+pn+".visibleWhen", at, ap.VisibleWhen)
+		}
+	}
 	c.checkActionApproval(f, n, p, at)
 
 	// AT011: link traversal in expressions and templates must follow existing single-valued links.
@@ -793,6 +801,7 @@ func (c *compiler) checkActionApproval(f string, n *yaml.Node, p string, at *Act
 			c.errf("AT012", posOf(f, an), ap+".when", "invalid approval.when expression: %v", err)
 		}
 	}
+	c.checkEncryptedReads(posOf(f, an), ap+".when", at, at.Approval.When)
 	if len(at.Approval.Stages) == 0 {
 		c.errf("AT012", posOf(f, an), ap+".stages", "approval must declare at least one stage")
 		return
@@ -817,6 +826,7 @@ func (c *compiler) checkActionApproval(f string, n *yaml.Node, p string, at *Act
 			c.errf("AT012", posOf(f, an), sp, "approval stage must specify approverGroups, approverRelation, or approverFromProperty")
 		}
 		if st.ApproverFromProperty != "" {
+			c.checkEncryptedReads(posOf(f, an), sp+".approverFromProperty", at, st.ApproverFromProperty)
 			c.checkApproverFromProperty(f, an, sp+".approverFromProperty", at, st)
 		}
 		if st.OnTimeout == "" {

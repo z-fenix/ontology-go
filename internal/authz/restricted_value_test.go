@@ -2,6 +2,7 @@ package authz
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -206,6 +207,90 @@ func TestRestrictedViewSearchesTheTextOfValues(t *testing.T) {
 					t.Errorf("%s with %T %v: %v, %v, want %v", expr, val, val, got, err, want)
 				}
 			}
+		}
+	}
+}
+
+// The elements of an array are not checked when they are written, and stores and sources hold them in different ways.
+func TestRestrictedViewLooksForElements(t *testing.T) {
+	ot := timedObjectType()
+	add := func(name string, base, elem spec.BaseType) {
+		ot.Properties[name] = &spec.Property{APIName: name, Column: name, Type: spec.TypeRef{Base: base}}
+		if elem != "" {
+			ot.Properties[name].Type.Elem = &spec.TypeRef{Base: elem}
+		}
+	}
+	add("owner", spec.TString, "")
+	add("level", spec.TInteger, "")
+	add("score", spec.TDouble, "")
+	add("sealed", spec.TBoolean, "")
+	add("tags", spec.TArray, spec.TString)
+	add("codes", spec.TArray, spec.TInteger)
+	add("flags", spec.TArray, spec.TBoolean)
+	add("days", spec.TArray, spec.TDate)
+	actor := ActorContext{ID: "7", Groups: []string{"a"}, Attributes: map[string]any{"no": "7", "number": 7.0, "million": 1e6, "word": "high", "yes": "Yes"}}
+	for _, tc := range []struct {
+		props map[string]any
+		want  map[string]bool
+	}{
+		{map[string]any{"owner": "a", "tags": []any{"a", nil}}, map[string]bool{
+			"owner IN tags": true, "tags CONTAINS owner": true, "NOT (owner IN tags)": false, "level IN tags": false, "tags CONTAINS actor.groups": false,
+		}},
+		{map[string]any{"owner": "A", "tags": []string{"a", "ab"}}, map[string]bool{"owner IN tags": false, "NOT (tags CONTAINS owner)": true}},
+		{map[string]any{"owner": nil, "tags": []any{nil, "<nil>"}}, map[string]bool{"owner IN tags": false, "NOT (owner IN tags)": true}},
+		{map[string]any{"owner": "a"}, map[string]bool{"owner IN tags": false, "NOT (tags CONTAINS owner)": true}},
+		{map[string]any{"owner": "[a]", "tags": []any{[]any{"a"}}}, map[string]bool{"owner IN tags": false}},
+		{map[string]any{"owner": "abc", "tags": "abc"}, map[string]bool{"owner IN tags": false}},
+		{map[string]any{"owner": "1000000", "tags": []any{1e6}}, map[string]bool{"owner IN tags": true, "tags CONTAINS actor.attributes.million": true}},
+		{map[string]any{"level": int64(7), "score": 7.0, "codes": []any{7.0, 1e6}}, map[string]bool{
+			"level IN codes": true, "codes CONTAINS score": true, "actor.id IN codes": true, "actor.attributes.no IN codes": true,
+			"actor.attributes.number IN codes": true, "'7.0' IN codes": true, "'1000000' IN codes": true, "codes CONTAINS actor.attributes.word": false,
+			"NOT (codes CONTAINS actor.attributes.no)": false, "NOT (codes CONTAINS actor.attributes.word)": true,
+		}},
+		{map[string]any{"level": int64(7), "codes": []any{"7", "008"}}, map[string]bool{"level IN codes": true, "7 IN codes": true, "'008' IN codes": true, "8 IN codes": false}},
+		{map[string]any{"level": int64(7), "codes": []any{int16(7), json.Number("8")}}, map[string]bool{"level IN codes": true, "'8' IN codes": true}},
+		{map[string]any{"sealed": true, "flags": []any{"true", false}}, map[string]bool{
+			"sealed IN flags": true, "true IN flags": true, "'FALSE' IN flags": true, "flags CONTAINS actor.attributes.yes": false}},
+		{map[string]any{"dueOn": time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), "days": []any{"2026-01-15"}}, map[string]bool{"dueOn IN days": true}},
+		{map[string]any{"dueOn": "2026-01-15", "days": []any{"2026-01-15"}}, map[string]bool{"dueOn IN days": true, "'2026-01-15' IN days": true}},
+		{map[string]any{"dueOn": "15.01.2026", "days": []any{"15.01.2026"}}, map[string]bool{"dueOn IN days": false, "NOT (dueOn IN days)": false}},
+	} {
+		for expr, want := range tc.want {
+			ot.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+			if got, _, _, err := MatchRestrictedView(ot, actor, tc.props); err != nil || got != want {
+				t.Errorf("%v: %s = %v, %v", tc.props, expr, got, err)
+			}
+		}
+	}
+
+	for expr, want := range map[string]string{
+		"codes CONTAINS '7'":               `(codes @> <[7]>::text::jsonb OR codes @> <["7"]>::text::jsonb)`,
+		"'a' IN tags":                      `(tags @> <["a"]>::text::jsonb)`,
+		"tags CONTAINS actor.groups":       "(FALSE)",
+		"NOT (actor.attributes.x IN tags)": "(NOT COALESCE((FALSE), FALSE))",
+	} {
+		ot.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+		colFn := func(prop string) (string, *spec.Property, error) {
+			return ot.Properties[prop].Column, ot.Properties[prop], nil
+		}
+		argFn := func(val any, cast string) string { return fmt.Sprintf("<%v>%s", val, cast) }
+		if got, _, _, err := CompileRestrictedViewSQL(ot, actor, colFn, argFn); err != nil || got != want {
+			t.Errorf("%s: %s, %v, want %s", expr, got, err, want)
+		}
+		// Every row of a virtual table is checked in memory, so its source need not look for one property in another.
+		ot.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: "owner IN tags"}}}
+		if got, _, _, err := CompileRestrictedViewDialectSQL(ot, actor, RVDialectPGSource, colFn, argFn); err == nil {
+			t.Errorf("a source got %s", got)
+		}
+	}
+	// Rules with timestamps are not published. An older one still fails instead of missing elements.
+	ot.Properties["slots"] = &spec.Property{APIName: "slots", Column: "slots", Type: spec.TypeRef{Base: spec.TArray, Elem: &spec.TypeRef{Base: spec.TTimestamp}}}
+	for _, expr := range []string{"openedAt IN slots", "slots CONTAINS openedAt", "tags IN tags", "owner IN owner", "owner CONTAINS owner"} {
+		ot.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+		if got, _, _, err := CompileRestrictedViewSQL(ot, actor, func(prop string) (string, *spec.Property, error) {
+			return ot.Properties[prop].Column, ot.Properties[prop], nil
+		}, func(any, string) string { return "?" }); err == nil {
+			t.Errorf("%s: %s", expr, got)
 		}
 	}
 }

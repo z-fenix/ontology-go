@@ -251,6 +251,71 @@ export interface CipherDecryptResponse {
   auditEventId: string;
 }
 
+export interface SecurityExplainRequest {
+  userId?: string;
+  objectType: string;
+  pk: string;
+  actionType?: string;
+  ontologyVersion?: number;
+}
+
+export interface SecurityExplainLayer {
+  layer: string;
+  name: string;
+  status: "ALLOW" | "DENY" | "PARTIAL" | "NOT_APPLICABLE" | string;
+  summary: string;
+  remediation?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface SecurityExplainProperty {
+  property: string;
+  status: "READABLE" | "MASKED_CIPHER" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
+  sensitivity?: string;
+  requiredMarkings?: string[];
+  missingMarkings?: string[];
+  visibleToRelation?: string;
+  unlockedByRelation?: boolean;
+  cipherChannel?: string;
+  canEncrypt?: boolean;
+  canDecrypt?: boolean;
+  reason?: string;
+  remediation?: string;
+}
+
+export interface SecurityExplainAction {
+  actionType: string;
+  allowed: boolean;
+  permissionOk: boolean;
+  writePolicyOk: boolean;
+  stateMachineOk: boolean;
+  cipherEncryptOk: boolean;
+  requiredRelation?: string;
+  currentState?: string;
+  allowedTargets?: string[];
+  reasons?: string[];
+  remediation?: string;
+}
+
+export interface SecurityExplainResult {
+  mode: "ADMIN_TRACE" | "SELF_DIAGNOSIS" | string;
+  ontology: string;
+  ontologyVersion: number;
+  orgId: string;
+  subjectUserId: string;
+  subjectGroups?: string[];
+  subjectRoles?: string[];
+  subjectClearance?: string;
+  subjectMarkings?: string[];
+  objectType: string;
+  pk: string;
+  objectExists: boolean;
+  visible: boolean;
+  layers: SecurityExplainLayer[];
+  properties: SecurityExplainProperty[];
+  actions: SecurityExplainAction[];
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;

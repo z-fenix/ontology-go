@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -1221,6 +1222,12 @@ func (c *compiler) checkCipherProperties(f string, n *yaml.Node, p string, ot *O
 		}
 		if name == ot.TitleProperty {
 			c.errf("OT043", prop.Pos, pp, "titleProperty %q cannot declare cipher", name)
+		}
+		if ot.StateMachine != nil && strings.TrimSpace(ot.StateMachine.Property) == name {
+			c.errf("OT043", prop.Pos, pp, "stateMachine property %q cannot declare cipher", name)
+		}
+		if slices.Contains(TupleProps(ot), name) {
+			c.errf("OT043", prop.Pos, pp, "property %q is part of an authz tuple and cannot declare cipher", name)
 		}
 	}
 }

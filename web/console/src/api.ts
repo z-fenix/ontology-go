@@ -5355,6 +5355,20 @@ export async function decryptObjectCipherField(
   );
 }
 
+export async function explainObjectSecurity(
+  cfg: SessionConfig,
+  req: import("./types").SecurityExplainRequest,
+  ontologyOverride?: string,
+): Promise<import("./types").SecurityExplainResult> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson<import("./types").SecurityExplainResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/security/explain`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
 export function simulateAccessImpact(
   cfg: SessionConfig,
   req: AccessSimulateRequest,

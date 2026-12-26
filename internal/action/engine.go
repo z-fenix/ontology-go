@@ -462,16 +462,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err := e.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 		return nil, err
 	}
-	val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-	for i, prg := range criteria {
-		passed, err := prg.EvalBool(vars)
-		cr := CriterionResult{Index: i, Passed: passed && err == nil}
-		if !cr.Passed {
-			cr.Message = at.SubmissionCriteria[i].Message
-			val.Result = "INVALID"
-		}
-		val.Criteria = append(val.Criteria, cr)
-	}
+	val := evalCriteria(at, criteria, vars)
 	if val.Result != StatusValid {
 		return nil, apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
 			WithDetails(map[string]any{"criteria": val.Criteria})
@@ -526,7 +517,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err != nil {
 		return nil, err
 	}
-	auditParams := maskCipherAuditParams(req.Parameters, sealedMasks)
+	auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
@@ -539,7 +530,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		if aerr != nil {
 			return nil, aerr
 		}
-		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
+		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
 	if req.ScheduledAt != nil {
@@ -556,11 +547,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, aerr
 		}
 		if need {
-			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
+			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs, sealedMasks)
 		}
 	}
 	if req.ScheduledAt != nil {
-		return e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, "", ScheduledStatusScheduled)
+		return e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, sealedMasks, "", ScheduledStatusScheduled)
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {

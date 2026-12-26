@@ -230,7 +230,7 @@ paths:
       summary: Run an action for several parameter sets
       tags:
       - actions
-      description: Runs the action across multiple parameter sets. By default each item commits or fails independently; set atomic=true to execute all items in one PostgreSQL transaction with intra-batch read-your-writes and full rollback on any error. The rate limit is charged per item.
+      description: Runs the action across multiple parameter sets. By default each item commits or fails independently; set atomic=true to execute all items in one PostgreSQL transaction with intra-batch read-your-writes and full rollback on any error. The rate limit is charged per item. A batch cannot schedule actions; if any item has scheduledAt, the whole batch is refused with 400 BATCH_SCHEDULING_UNSUPPORTED and nothing runs. Submit scheduled actions one by one to the apply endpoint.
       requestBody:
         required: true
         content:
@@ -1937,7 +1937,21 @@ components:
           minItems: 1
           maxItems: 100
           items:
-            $ref: '#/components/schemas/ApplyRequest'
+            $ref: '#/components/schemas/BatchRequestItem'
+    BatchRequestItem:
+      type: object
+      description: One invocation of the action. Unlike ApplyRequest it cannot have scheduledAt; a batch with such an item is refused with BATCH_SCHEDULING_UNSUPPORTED.
+      required:
+      - parameters
+      properties:
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Action parameters by apiName, as in ApplyRequest.
+        ontologyVersion:
+          type: integer
+          format: int64
+          description: 'Pin an ontology version (default: active).'
     CriterionResult:
       type: object
       required:
@@ -2090,6 +2104,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         targetVersions:
           type: object
           additionalProperties:
@@ -2701,6 +2716,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         edits:
           $ref: '#/components/schemas/EditSummary'
         plannedEffects:

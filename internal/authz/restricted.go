@@ -264,15 +264,10 @@ func compileRVCompareSQL(
 		}
 		lhsVal := resolveStaticOperand(n.LHS, actor)
 		if n.Op == "IN" {
-			// scalar IN array_property -> array_property @> '[val]'::jsonb
-			if prop.Type.Base != spec.TArray || lhsVal == nil {
+			if prop.Type.Base != spec.TArray {
 				return "FALSE", nil
 			}
-			b, err := json.Marshal([]any{lhsVal})
-			if err != nil {
-				return "FALSE", nil
-			}
-			return col + " @> " + argFn(string(b), "::text::jsonb"), nil
+			return rvElementSQL(col, prop, lhsVal, argFn), nil
 		}
 		// Flip symmetric/order operators to keep property on LHS.
 		flipped := flipCompareOp(n.Op)
@@ -290,6 +285,12 @@ func compileRVCompareSQL(
 	rCol, rProp, err := colFn(n.RHS.Name)
 	if err != nil {
 		return "", err
+	}
+	switch {
+	case n.Op == "IN" && rProp.Type.Base == spec.TArray && rvLooksUp(lProp):
+		return rvPropertyElementSQL(rCol, lCol, lProp), nil
+	case n.Op == "CONTAINS" && lProp.Type.Base == spec.TArray && rvLooksUp(rProp):
+		return rvPropertyElementSQL(lCol, rCol, rProp), nil
 	}
 	// A date starts at midnight in UTC, not in the time zone of the session.
 	switch l, r := lProp.Type.Base, rProp.Type.Base; {
@@ -360,11 +361,7 @@ func compilePropVsValueSQL(
 			return "FALSE", nil
 		}
 		if prop.Type.Base == spec.TArray {
-			b, err := json.Marshal([]any{val})
-			if err != nil {
-				return "FALSE", nil
-			}
-			return col + " @> " + argFn(string(b), "::text::jsonb"), nil
+			return rvElementSQL(col, prop, val, argFn), nil
 		}
 		s, _ := rvText("", val)
 		return rvSearchable(col, prop) + " ILIKE " + argFn("%"+rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
@@ -377,6 +374,28 @@ func compilePropVsValueSQL(
 	default:
 		return "", fmt.Errorf("unsupported restrictedView operator %q", op)
 	}
+}
+
+// rvElementSQL looks for val in the array col.
+func rvElementSQL(col string, prop *spec.Property, val any, argFn func(any, string) string) string {
+	var found []string
+	for _, form := range rvElementForms(prop, val) {
+		if b, err := json.Marshal([]any{form}); err == nil {
+			found = append(found, col+" @> "+argFn(string(b), "::text::jsonb"))
+		}
+	}
+	if len(found) == 0 {
+		return "FALSE"
+	}
+	return strings.Join(found, " OR ")
+}
+
+// rvPropertyElementSQL looks for the property col in array, a column of the same row. It compares the text of both,
+// for which numbers have no zeros at the end. Names with "_" at the start cannot be those of properties.
+func rvPropertyElementSQL(array, col string, prop *spec.Property) string {
+	return "EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(" + array + ") WHEN 'array' THEN " + array + ` END) AS "_rv"("_item") ` +
+		`WHERE CASE jsonb_typeof("_item") WHEN 'number' THEN trim_scale(("_item" #>> '{}')::numeric)::text ` +
+		`WHEN 'string' THEN "_item" #>> '{}' WHEN 'boolean' THEN "_item" #>> '{}' END = ` + rvSearchable(col, prop) + ")"
 }
 
 // rvSortable is col for PostgreSQL to sort as compareOrdered does: text by its bytes, whatever the collation.
@@ -457,6 +476,18 @@ func resolveStaticOperand(op spec.RVOperand, actor ActorContext) any {
 	default:
 		return nil
 	}
+}
+
+// EvalRestrictedViewRule evaluates one declarative RestrictedViewRule against one object's properties.
+func EvalRestrictedViewRule(ot *spec.ObjectType, rule spec.RestrictedViewRule, actor ActorContext, props map[string]any) (bool, error) {
+	if ot == nil {
+		return false, nil
+	}
+	ast, perr := spec.ParseRestrictedExpr(rule.Expr)
+	if perr != nil {
+		return false, fmt.Errorf("restrictedView %s parse: %w", ot.APIName, perr)
+	}
+	return evalRVNode(ot, ast, actor, props, false), nil
 }
 
 // MatchRestrictedView evaluates ot.RestrictedView in-memory against one object's properties.

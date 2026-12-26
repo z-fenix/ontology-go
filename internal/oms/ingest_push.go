@@ -252,9 +252,9 @@ FOR UPDATE`, orgID, ontName, objTypeName, idemKey).Scan(
 
 		osStore := objstore.New(pool)
 		if h.vault != nil {
-			osStore.CipherSealer = h.vault.SealCipherEnvelopeOnly
+			osStore.CipherSealer = h.vault.SealCipherUpdate
 		} else if h.secrets != nil && h.secrets.BuiltIn != nil {
-			osStore.CipherSealer = h.secrets.BuiltIn.SealCipherEnvelopeOnly
+			osStore.CipherSealer = h.secrets.BuiltIn.SealCipherUpdate
 		}
 		st, uErr := osStore.UpsertFromSourceWith(ctx, tx, compiled, objTypeName, sourceRows, objstore.SyncOptions{
 			EmitOutbox: true,

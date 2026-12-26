@@ -2,7 +2,6 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  applyAction,
   executeFunction,
   executeLogicFunction,
   getObject,
@@ -13,8 +12,9 @@ import {
 import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, Select } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
-import type { ActionFormSection, ActionParam, ActionType, CompiledOntology, I18nMap, ObjectView } from "../types";
+import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectView } from "../types";
 import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { MissingMarkingCallout } from "./MissingMarkingJitModal";
 
 const RE_MUSTACHE = /\{\{([^}]+)\}\}/g;
@@ -237,7 +237,7 @@ export interface GovernedActionFormProps {
   compact?: boolean;
   showCardHeader?: boolean;
   title?: string;
-  onApplied?: (res: Awaited<ReturnType<typeof applyAction>>) => void;
+  onApplied?: (res: ApplyResult) => void;
 }
 
 export function GovernedActionForm({
@@ -254,6 +254,7 @@ export function GovernedActionForm({
 }: GovernedActionFormProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
+  const submitAction = useRepeatableApply();
 
   const paramNames = useMemo(
     () => action.paramOrder ?? Object.keys(action.parameters ?? {}),
@@ -815,7 +816,7 @@ export function GovernedActionForm({
         }
         scheduledAtISO = parsed.toISOString();
       }
-      const res = await applyAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      const res = await submitAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
       if (res.status === "PENDING_APPROVAL" && res.scheduledActionId) {
         setStatusMsg({
           tone: "warning",

@@ -166,7 +166,7 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 	gmSecretStore.Profile = ontocrypto.ProfileGM
 
 	objStore := objstore.New(pool)
-	objStore.CipherSealer = stdSecretStore.SealCipherEnvelopeOnly
+	objStore.CipherSealer = stdSecretStore.SealCipherUpdate
 	committer := action.NewPGCommitter(pool, objStore)
 	prov := &mutableOntProvider{ont: ont}
 	readAudit := audit.NewPGReadAuditStore(pool)
