@@ -18,7 +18,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   aggregateObjects,
-  applyAction,
   createAgentSession,
   fetchMediaDocumentContent,
   getAgentSession,
@@ -60,6 +59,7 @@ import type {
 } from "../types";
 import { resolveEnumLabel, resolveLabel } from "../i18n/ontology";
 import { bindRowToAction } from "../utils/objectReferences";
+import { useRepeatableApply } from "../utils/repeatableApply";
 
 export interface ObjectSetViewState {
   objectType: string;
@@ -165,6 +165,7 @@ export function WorkshopKanbanWidget({
   const [draggingPk, setDraggingPk] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [movingPk, setMovingPk] = useState<string | null>(null);
+  const submitAction = useRepeatableApply();
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   const columns = useMemo(() => {
@@ -216,7 +217,7 @@ export function WorkshopKanbanWidget({
     try {
       const statusParam = widget.statusParam || groupPropName;
       const payload: Record<string, unknown> = { ...bound.params, [statusParam]: targetCol };
-      const res = await applyAction(session, widget.actionType, payload);
+      const res = await submitAction(session, widget.actionType, payload, { objects: [row] });
       if (res.status === "PENDING_APPROVAL") {
         toast(
           isEn
@@ -499,6 +500,7 @@ export function WorkshopGanttWidget({
   const [dragState, setDragState] = useState<GanttDragState | null>(null);
   const dragRef = useRef<GanttDragState | null>(null);
   const [committingPk, setCommittingPk] = useState<string | null>(null);
+  const submitAction = useRepeatableApply();
   const [ganttErr, setGanttErr] = useState<string | null>(null);
 
   const [editTarget, setEditTarget] = useState<{
@@ -591,7 +593,7 @@ export function WorkshopGanttWidget({
         if (widget.laneParam && nextLane !== undefined && nextLane.trim() !== "") {
           payload[widget.laneParam] = coerceFieldValue(nextLane.trim(), ot?.properties?.[groupProp]);
         }
-        const res = await applyAction(session, widget.actionType, payload);
+        const res = await submitAction(session, widget.actionType, payload, { objects: [row] });
         if (res.status === "PENDING_APPROVAL") {
           toast(
             t("appBuilder.ganttPendingApprovalToast", {
@@ -624,6 +626,7 @@ export function WorkshopGanttWidget({
       ot,
       session,
       startBase,
+      submitAction,
       t,
       toast,
       widget.actionType,
@@ -1052,6 +1055,7 @@ export function WorkshopEditableGridWidget({
 
   const [dirtyMap, setDirtyMap] = useState<Record<string, Record<string, string>>>({});
   const [submitting, setSubmitting] = useState<string | null>(null);
+  const submitAction = useRepeatableApply();
   const [gridMsg, setGridMsg] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
 
   const dirtyRowPks = Object.keys(dirtyMap).filter((pk) => Object.keys(dirtyMap[pk] ?? {}).length > 0);
@@ -1094,7 +1098,7 @@ export function WorkshopEditableGridWidget({
         const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
         payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);
       }
-      await applyAction(session, widget.actionType, payload);
+      await submitAction(session, widget.actionType, payload, { objects: [row] });
       setDirtyMap((prev) => {
         const next = { ...prev };
         delete next[row.pk];
@@ -1128,7 +1132,7 @@ export function WorkshopEditableGridWidget({
           const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
           payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);
         }
-        await applyAction(session, widget.actionType || "", payload);
+        await submitAction(session, widget.actionType || "", payload, { objects: [row] });
         ok++;
         setDirtyMap((prev) => {
           const next = { ...prev };

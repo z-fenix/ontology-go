@@ -33,7 +33,6 @@ import {
 import {
   aggregateObjects,
   aggregateObjectSet,
-  applyAction,
   executeFunction,
   executeLogicFunction,
   getLinkedObjects,
@@ -56,6 +55,7 @@ import {
   rejectedObjectReason,
 } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
@@ -1638,6 +1638,8 @@ export function WorkshopAppRenderer({
     [appSpec.variables],
   );
 
+  const submitAction = useRepeatableApply();
+
   // Declarative strongly-typed event pipeline runner (strictly zero eval).
   const executeEvents = useCallback(
     async (
@@ -1775,7 +1777,8 @@ export function WorkshopAppRenderer({
               payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
             }
             try {
-              const res = await applyAction(effectiveSession, act.actionType, payload);
+              const objects = [...Object.values(bound.objects), ...(ctx.row ? [ctx.row] : [])];
+              const res = await submitAction(effectiveSession, act.actionType, payload, { objects });
               if (res.status === "PENDING_APPROVAL") {
                 toast(
                   t("appBuilder.eventActionPendingApproval", { id: res.approvalId || res.actionRid || "pending" }),
@@ -1802,7 +1805,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, submitAction, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {

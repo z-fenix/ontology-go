@@ -6,7 +6,10 @@ import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { startBackend } from "./testing/backend";
 import { ontology as fleet, renderPage, session } from "./testing/fixtures";
-import type { CompiledOntology, ObjectView } from "./types";
+import type { CompiledOntology, ObjectView, WorkshopAppSpec, WorkshopWidgetSpec } from "./types";
+import { WorkshopEditableGridWidget, WorkshopGanttWidget, WorkshopKanbanWidget } from "./views/AdvancedWorkshopWidgets";
+import { WorkshopAppRenderer } from "./views/ViewEngine";
+import { WorkshopOperationalQueueWidget } from "./views/WorkshopSpatialAndQueueWidgets";
 import { WorkshopObjectTableWidget } from "./views/WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./views/WorkshopTreeTableWidget";
 
@@ -25,10 +28,19 @@ const ontology = {
       paramOrder: ["tail", "base"],
       rules: [{ createObject: { type: "Aircraft" } }],
     },
+    setStatus: {
+      apiName: "setStatus",
+      parameters: {
+        aircraft: { apiName: "aircraft", type: { kind: "objectRef", objectType: "Aircraft" } },
+        status: { apiName: "status", type: { kind: "primitive", base: "string" } },
+      },
+      paramOrder: ["aircraft", "status"],
+      rules: [],
+    },
   },
 } as unknown as CompiledOntology;
 
-const APPLY = `${ACTION}/actions/registerAircraft/apply`;
+const applyPath = (action: string) => `${ACTION}/actions/${action}/apply`;
 
 const answerLost = () => Promise.reject(new TypeError("Failed to fetch"));
 const applied = () => ({ status: "COMMITTED", actionRid: "ri.action-run.7" });
@@ -36,9 +48,9 @@ const refused = (status: number, errorCode: string, details?: Record<string, unk
   new Response(JSON.stringify({ errorCode, message: `refused: ${errorCode}`, details }), { status });
 
 /** Answers the submissions one after another and tells which key each one carried. */
-function answerInTurn(answers: Array<() => unknown>, routes: Parameters<typeof startBackend>[0] = {}) {
-  const backend = startBackend({ ...routes, [`POST ${APPLY}`]: () => answers[backend.to("POST", APPLY).length - 1]() });
-  const submissions = () => backend.to("POST", APPLY);
+function answerInTurn(answers: Array<() => unknown>, routes: Parameters<typeof startBackend>[0] = {}, action = "registerAircraft") {
+  const submissions = () => backend.to("POST", applyPath(action));
+  const backend = startBackend({ ...routes, [`POST ${applyPath(action)}`]: () => answers[submissions().length - 1]() });
   return {
     submissions,
     keys: () => submissions().map((r) => r.headers.get("Idempotency-Key")),
@@ -225,4 +237,202 @@ describe("the other places that submit one entry at a time", () => {
       await userEvent.click(await screen.findByRole("button", { name: /Simulate/ }));
       return () => screen.getByRole("button", { name: "Apply to Main" });
     }));
+});
+
+describe("running actions on the objects of a Workshop page", () => {
+  const aircraft = (pk: string): ObjectView => ({
+    type: "Aircraft",
+    pk,
+    rid: `ri.aircraft.${pk}`,
+    version: 1,
+    properties: { tail: pk, base: "SIN", status: "ACTIVE", dueAt: "2130-01-01T00:00:00Z" },
+  });
+  const rows = [aircraft("9V-SKA"), aircraft("9V-SKB"), aircraft("9V-SKC")];
+  const [first, second, third] = rows.map((r) => r.pk);
+
+  const answerStatusChanges = (answers: Array<() => unknown>) => {
+    const { submissions, keys } = answerInTurn(answers, { [`POST ${QUERY}/objects/Aircraft/search`]: () => ({ data: rows }) }, "setStatus");
+    return {
+      keys,
+      submissions,
+      /** Performs a step on the page and waits until its actions were submitted. */
+      submit: async (step: () => void | Promise<void>, count = 1) => {
+        const before = submissions().length;
+        await step();
+        await waitFor(() => expect(submissions()).toHaveLength(before + count));
+      },
+    };
+  };
+
+  const ready = async (testId: string) => {
+    const el = (await screen.findByTestId(testId)) as HTMLButtonElement;
+    await waitFor(() => expect(el.disabled).toBe(false));
+    return el;
+  };
+  const click = async (testId: string) => void fireEvent.click(await ready(testId));
+  const choose = async (testId: string, value: string) => void fireEvent.change(await ready(testId), { target: { value } });
+
+  const board = {
+    ontology,
+    session,
+    title: "Fleet",
+    setState: { rows, objectType: "Aircraft" } as never,
+    selected: null,
+    onSelect: () => {},
+    onRefresh: () => {},
+  };
+  const widget = (kind: string, config: Partial<WorkshopWidgetSpec> = {}): WorkshopWidgetSpec => ({
+    id: "board",
+    kind,
+    objectType: "Aircraft",
+    actionType: "setStatus",
+    objectParam: "aircraft",
+    statusParam: "status",
+    ...config,
+  });
+  const showGrid = () =>
+    renderPage(<WorkshopEditableGridWidget {...board} widget={widget("editable_grid", { columns: ["tail", "status"], editableColumns: ["status"] })} />);
+  const showBoard = () => renderPage(<WorkshopKanbanWidget {...board} widget={widget("kanban_board", { groupByProperty: "status" })} />);
+
+  const runStatus = (id: string, status: string, aircraftParam?: string) => ({
+    id,
+    label: id,
+    events: [
+      {
+        kind: "runAction",
+        actionType: "setStatus",
+        paramBindings: { status, ...(aircraftParam ? { aircraft: aircraftParam } : {}) },
+      },
+    ],
+  });
+  const showPage = (onRowClick?: WorkshopWidgetSpec["events"]) => {
+    const app: WorkshopAppSpec = {
+      apiName: "fleetDesk",
+      displayName: "Fleet Desk",
+      variables: [
+        { name: "fleet", kind: "objectSet", objectType: "Aircraft" },
+        { name: "selected", kind: "selectedObject", objectType: "Aircraft" },
+      ],
+      widgets: [
+        { id: "tbl", kind: "object_table", inputVariable: "fleet", outputVariable: "selected", columns: ["tail"], events: onRowClick },
+        {
+          id: "ops",
+          kind: "button_group",
+          buttons: [
+            runStatus("ground", "'GROUNDED'", "{{vars.selected}}"),
+            runStatus("release", "'ACTIVE'", "{{vars.selected}}"),
+            runStatus("releaseAll", "'ACTIVE'"),
+          ],
+        },
+      ],
+    };
+    renderPage(<WorkshopAppRenderer ontology={{ ...ontology, workshopApps: { fleetDesk: app } }} session={session} appSpec={app} />);
+  };
+  const clickRow = async (pk: string) => void fireEvent.click((await screen.findAllByText(pk))[0].closest("tr")!);
+
+  const widgets: Array<[string, () => unknown, (pk: string) => Promise<void>]> = [
+    ["a kanban board", showBoard, (pk) => choose(`kanban-move-${pk}`, "GROUNDED")],
+    [
+      "a timeline",
+      () => renderPage(<WorkshopGanttWidget {...board} widget={widget("gantt_timeline", { startProperty: "dueAt", editable: true, startParam: "status" })} />),
+      async (pk) => {
+        await click(`gantt-edit-${pk}`);
+        await click("gantt-edit-save-btn");
+      },
+    ],
+    [
+      "an editable grid",
+      showGrid,
+      async (pk) => {
+        await choose(`editable-cell-${pk}-status`, "GROUNDED");
+        await click(`editable-save-${pk}`);
+      },
+    ],
+    [
+      "a work queue",
+      () =>
+        renderPage(
+          <WorkshopOperationalQueueWidget
+            ontology={ontology}
+            session={session}
+            title="Queue"
+            objectType={ontology.objectTypes.Aircraft}
+            rows={rows}
+            widget={widget("operational_queue", {
+              queue: { slaDueProperty: "dueAt", resolveAction: { actionType: "setStatus", objectParam: "aircraft" } },
+            })}
+          />,
+        ),
+      (pk) => click(`queue-resolve-btn-${pk}`),
+    ],
+    [
+      "a click on a row",
+      () => showPage({ onRowClick: [{ kind: "runAction", actionType: "setStatus", paramBindings: { aircraft: "{{row}}" } }] }),
+      clickRow,
+    ],
+    [
+      "a button for the selected object",
+      showPage,
+      async (pk) => {
+        await clickRow(pk);
+        await click("workshop-btn-ground");
+      },
+    ],
+  ];
+
+  it.each(widgets)("%s repeats the key of an object after another one was changed", async (_name, show, change) => {
+    const { submit, keys, submissions } = answerStatusChanges([answerLost, applied, applied, applied]);
+    show();
+    await submit(() => change(first));
+    await submit(() => change(second));
+    await submit(() => change(first));
+    expect(submissions()[2].body).toEqual(submissions()[0].body);
+    expect(keys().every(Boolean)).toBe(true);
+    expect(keys()[2]).toBe(keys()[0]);
+    expect(keys()[1]).not.toBe(keys()[0]);
+  });
+
+  it("commits only the rows of a grid again whose answer got lost, each with its own key", async () => {
+    const { submit, keys, submissions } = answerStatusChanges([answerLost, applied, answerLost, applied, applied]);
+    showGrid();
+    for (const pk of [first, second, third]) await choose(`editable-cell-${pk}-status`, "GROUNDED");
+    await submit(() => void fireEvent.click(screen.getByRole("button", { name: "Batch Commit (3)" })), 3);
+    const again = await screen.findByRole("button", { name: "Batch Commit (2)" });
+    await waitFor(() => expect((again as HTMLButtonElement).disabled).toBe(false));
+    await submit(() => void fireEvent.click(again), 2);
+
+    expect(submissions().map((r) => (r.body as { parameters: { aircraft: string } }).parameters.aircraft)).toEqual([first, second, third, first, third]);
+    expect(keys().every(Boolean)).toBe(true);
+    expect(new Set(keys().slice(0, 3)).size).toBe(3);
+    expect(keys()[3]).toBe(keys()[0]);
+    expect(keys()[4]).toBe(keys()[2]);
+  });
+
+  it.each([
+    ["the same object", "workshop-btn-release"],
+    ["objects that the action does not name", "workshop-btn-releaseAll"],
+  ])("runs an action again after another change to %s", async (_what, change) => {
+    const { submit, keys, submissions } = answerStatusChanges([answerLost, applied, applied]);
+    showPage();
+    await clickRow(first);
+    await submit(() => click("workshop-btn-ground"));
+    await submit(() => click(change));
+    await submit(() => click("workshop-btn-ground"));
+    expect(submissions()[2].body).toEqual(submissions()[0].body);
+    expect(keys().every(Boolean)).toBe(true);
+    expect(new Set(keys()).size).toBe(3);
+  });
+
+  it("runs an action once if its button is clicked twice before the answer", async () => {
+    const { submit, keys } = answerStatusChanges([applied, applied]);
+    showPage();
+    await clickRow(first);
+    const button = await ready("workshop-btn-ground");
+    await submit(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    }, 2);
+    expect(keys()[0]).toBeTruthy();
+    expect(keys()[1]).toBe(keys()[0]);
+  });
 });
