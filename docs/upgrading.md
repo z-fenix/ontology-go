@@ -12,7 +12,7 @@
 2. 运行下文迁移 `000084` 和 `000085` 里的查询语句，记下会被停用的审计外送目标和仍需使用的凭据。明文密钥以及地址里的用户名和密码会被迁移清除，之后无法找回。
 3. 核对被引用的密钥：内容不能为空，引用的字段（`vault://名称#字段`）不能为 null 或空；默认组织以外的组织，`s3_parquet` 连接器要引用自己的密钥。密钥内容加密保存，无法用语句查出。没有改好的地方升级后会报错，见下文“密钥引用的字段没有值”“密钥内容为空”和“`s3_parquet` 连接器”三条。
 4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。有多个组织时，再用下文“流水线读取平台数据库时按组织隔离”里的语句，找出要换来源的流水线。
-5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用，见下文“工作台应用”一条。已发布的版本继续可用。
+5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用和行级限制规则，见下文“工作台应用”和“平台自有表上不支持的规则不能再发布”两条。已发布的版本继续可用。
 6. 不使用 Helm Chart 部署时，确认 `oms` 能访问 `query-service`（`ONTO_QUERY_URL`），`oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 是 `pipeline-runner` 能访问的地址，三者的 `ONTO_PIPELINE_RUNNER_TOKEN` 相同且不为空；要用托管 Iceberg 数据集的虚拟表时，给 `query-service` 配置 `ONTO_PIPELINE_RUNNER_URL` 和 `ONTO_PIPELINE_RUNNER_TOKEN`。
 7. 执行迁移 `000084`–`000091`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
 8. 改好并重新启用被停用的外送目标，轮换下文提到的凭据。
@@ -117,11 +117,14 @@
   - 迁移新增表 `iam.cipher_license`，不改动已有数据。新表按组织隔离，租户清退时一并删除。
   - 本体用 `cipherChannels` 声明加密通道，字符串属性用 `cipher` 指定通道。写入和同步时加密保存，读取时只返回掩码。
   - 通过动作写入需要该通道的 `ENCRYPT` 许可，否则返回 `403 CIPHER_ENCRYPT_DENIED`；查看明文需要 `DECRYPT` 许可，默认还要填写理由，每次都写入读取审计。许可由管理员在控制台或用 `ontoctl cipher licenses grant` 授予。
-  - 加密属性不能用来筛选、排序和汇总，返回 `400 CIPHER_FIELD_NOT_QUERYABLE`，只能判断是否为空；也不能用作主键、标题和全文检索字段，或在 `restrictedView`、`writePolicy` 的规则里引用。
+  - 加密属性不能用来筛选、排序和汇总，返回 `400 CIPHER_FIELD_NOT_QUERYABLE`，只能判断是否为空；也不能用作主键、标题、全文检索字段、`stateMachine` 属性或 `authz` 元组，或在 `restrictedView`、`writePolicy` 的规则以及动作的提交条件、显示条件、审批条件和 `approverFromProperty` 里引用。
+  - 审批单、定时计划、沙箱步骤和动作运行记录里，要写入加密属性的参数只显示掩码，审批人也看不到明文。但动作放进 Webhook 或通知里的参数，会随发送内容以明文保存。
   - **给已有属性加上 `cipher`，不会转换已经保存的数据。** 之后重新写入或同步的值才会加密，历史快照里以前的明文仍然保留。
   - 不使用 Helm Chart 时，请确认 `oms`、`action-service`、`query-service`、`indexer` 和 `automate-service` 使用相同的 `ONTO_SECRETS_MASTER_KEY`。丢失这个密钥后，加密的数据无法恢复。
+  - **更换主密钥或改用 KMS 后，必须一直保留原来的密钥**（放在 `ONTO_SECRETS_MASTER_KEY_PREVIOUS`；改用 KMS 时保留 `ONTO_SECRETS_MASTER_KEY`）。`recovery rotate-keys` 不会重新加密属性，`recovery check` 也不统计它们；删掉原来的密钥后，用它加密的属性无法恢复。同步来的属性会在更换后的下一次全量同步时改用新密钥，通过动作写入的不会。
   - 全部服务升级完成之前，请不要发布使用列加密的本体：旧版服务不认识这个设置，会把明文写进数据库。
-- **新功能：对象访问权限诊断（无需迁移）**：`POST /api/v1/ontologies/{ont}/security/explain` 逐层说明用户能不能看到某个对象、读取哪些属性和执行哪些动作，控制台里也可以使用。普通用户只能诊断自己能看到的对象；平台管理员、组织管理员和安全管理员可以诊断本组织的其他用户。
+- **新功能：对象访问权限诊断（无需迁移）**：`POST /api/v1/ontologies/{ont}/security/explain` 逐层说明用户能不能看到某个对象、读取哪些属性和执行哪些动作，控制台里也可以使用。普通用户只能诊断自己能看到的对象；平台管理员、组织管理员和安全管理员可以诊断本组织的其他用户。没有权限读取状态属性的人，只能看到动作是否被当前状态挡住，看不到状态的值。
+- **控制台重复提交动作时不再执行两次（无需迁移）**：提交后没有收到结果（例如网络超时）、又原样提交同一个动作时，返回第一次的结果。刷新页面或关闭表单之后再提交，以及批量执行、沙箱里的动作和重复提交的定时动作，不在此列。
 - **新功能：更多虚拟表来源（无需迁移，规则 `OT028`、`OT042`）**：
   - `mode: VIRTUAL` 可以使用 `mssql` 和 `clickhouse` 连接器，地址和出站白名单的规则与 PostgreSQL、MySQL 虚拟表相同。
   - 填写 `datasource.dataset` 可以直接查询平台托管的 Iceberg 数据集，不用填写连接器。没有指定 `datasetBranch` 时使用请求所在的分支，该分支没有这个数据集时使用 `main`。调用者缺少数据集的安全标记时返回 `403 MARKING_NOT_HELD`。
@@ -426,4 +429,4 @@ CI 用 `a154a31` 的程序和数据按这个顺序升级，并核对对象、权
   3. **在线预检与批量重加密**：
      - 先执行 `recovery rotate-keys --scope all --dry-run` 查看待重加密行数（覆盖 `iam.signing_key`、`iam.user.mfa_secret_enc`、`iam.identity_provider.secret_enc`、`oms.tenant_secret`）；
      - 确认无误后执行 `recovery rotate-keys --scope all` 在事务内完成幂等重加密，并在 `iam.audit_log` / `oms.secret_audit` 自动记录 `crypto.rotate_kek` / `ROTATE_KEK` 哈希链审计。
-  4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。
+  4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。**本体使用列加密时，不要移除 `ONTO_SECRETS_MASTER_KEY_PREVIOUS`**：以上检查不包括加密属性，见 0.9.0 的“列加密”一条。
