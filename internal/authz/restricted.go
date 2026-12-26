@@ -322,7 +322,7 @@ func compilePropVsValueSQL(
 	if !ok {
 		return rvBoolLit(RVDialectPG, negated), nil
 	}
-	bind := func(val any) string { return argFn(rvBound(prop, val), pgCastForValue(prop, val)) }
+	bind := func(val any) string { return argFn(rvBound(prop.Type.Base, val), pgCastForValue(prop, val)) }
 	switch op {
 	case "==":
 		if val == nil {
@@ -366,14 +366,14 @@ func compilePropVsValueSQL(
 			}
 			return col + " @> " + argFn(string(b), "::text::jsonb"), nil
 		}
-		s, col := fmt.Sprint(val), rvSearchable(col, prop)
-		return col + " ILIKE " + argFn("%"+rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
+		s, _ := rvText("", val)
+		return rvSearchable(col, prop) + " ILIKE " + argFn("%"+rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
 	case "STARTS_WITH":
 		if val == nil {
 			return "FALSE", nil
 		}
-		s, col := fmt.Sprint(val), rvSearchable(col, prop)
-		return col + " LIKE " + argFn(rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
+		s, _ := rvText("", val)
+		return rvSearchable(col, prop) + " LIKE " + argFn(rvLikeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
 	default:
 		return "", fmt.Errorf("unsupported restrictedView operator %q", op)
 	}
@@ -387,11 +387,15 @@ func rvSortable(col string, prop *spec.Property) string {
 	return col
 }
 
-// rvSearchable is col for PostgreSQL to search its text, if that is the same as in memory.
+// rvSearchable is col for PostgreSQL to search its text, which is that of rvText.
 func rvSearchable(col string, prop *spec.Property) string {
 	switch prop.Type.Base {
 	case spec.TInteger, spec.TLong, spec.TBoolean, spec.TDate:
 		return "(" + col + ")::text"
+	case spec.TDouble:
+		return "(" + col + ")::text::numeric::text" // as text first, since numeric keeps 15 digits only
+	case spec.TTimestamp:
+		return "(to_json((" + col + ") AT TIME ZONE 'UTC') #>> '{}' || 'Z')"
 	}
 	return col
 }
@@ -554,12 +558,16 @@ func evalRVCompareValues(op string, lhs, rhs any) bool {
 			}
 			return false
 		}
-		return strings.Contains(strings.ToLower(fmt.Sprint(lhs)), strings.ToLower(fmt.Sprint(rhs)))
+		text, _ := rvText("", lhs)
+		part, _ := rvText("", rhs)
+		return strings.Contains(strings.ToLower(text), strings.ToLower(part))
 	case "STARTS_WITH":
 		if lhs == nil || rhs == nil {
 			return false
 		}
-		return strings.HasPrefix(fmt.Sprint(lhs), fmt.Sprint(rhs))
+		text, _ := rvText("", lhs)
+		part, _ := rvText("", rhs)
+		return strings.HasPrefix(text, part)
 	}
 	return false
 }

@@ -139,7 +139,8 @@ func (s sourceComparison) columnAndValue(col string, prop *spec.Property, op str
 	}
 	switch op {
 	case "CONTAINS", "STARTS_WITH":
-		return s.match(col, prop, op, fmt.Sprint(val))
+		part, _ := rvText("", val)
+		return s.match(col, prop, op, part)
 	case "IN":
 		var values []string
 		for _, item := range toAnySlice(val) {
@@ -179,7 +180,7 @@ func (s sourceComparison) value(prop *spec.Property, val any) (string, error) {
 		return "", errNotInSource
 	}
 	cast, t := pgCastForValue(prop, val), time.Time{}
-	val = rvBound(prop, val)
+	val = rvBound(prop.Type.Base, val)
 	if prop.Type.Base == spec.TTimestamp {
 		t, _ = val.(time.Time)
 		cast = "" // PostgreSQL then takes a timestamp for a column without a time zone, whatever the zone of the session
