@@ -175,6 +175,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
 		r.Post("/restricted-views/simulate", wrap(h.simulateRestrictedView))
+		r.Post("/security/explain", wrap(h.explainObjectSecurity))
 	})
 	return r
 }

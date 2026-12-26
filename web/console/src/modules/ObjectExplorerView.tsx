@@ -35,6 +35,7 @@ import {
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
@@ -2346,7 +2347,17 @@ export function ObjectExplorerView({
                 ) : (
                   <>
                     <div>
-                      <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
+                        {chosenAction && (
+                          <ActionWhyDisabledPopover
+                            session={session}
+                            objectType={selectedObj.type}
+                            pk={selectedObj.pk}
+                            actionType={chosenAction}
+                          />
+                        )}
+                      </div>
                       <Select
                         value={chosenAction}
                         onChange={(e) => {

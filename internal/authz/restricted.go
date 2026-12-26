@@ -459,6 +459,18 @@ func resolveStaticOperand(op spec.RVOperand, actor ActorContext) any {
 	}
 }
 
+// EvalRestrictedViewRule evaluates one declarative RestrictedViewRule against one object's properties.
+func EvalRestrictedViewRule(ot *spec.ObjectType, rule spec.RestrictedViewRule, actor ActorContext, props map[string]any) (bool, error) {
+	if ot == nil {
+		return false, nil
+	}
+	ast, perr := spec.ParseRestrictedExpr(rule.Expr)
+	if perr != nil {
+		return false, fmt.Errorf("restrictedView %s parse: %w", ot.APIName, perr)
+	}
+	return evalRVNode(ot, ast, actor, props, false), nil
+}
+
 // MatchRestrictedView evaluates ot.RestrictedView in-memory against one object's properties.
 // It decides as CompileRestrictedViewSQL does, for single-object reads, time-travel snapshots, actions,
 // media bindings, and policy simulation.
