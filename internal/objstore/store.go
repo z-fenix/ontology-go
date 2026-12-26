@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,8 +127,9 @@ const (
 type Store struct {
 	db DB
 	// CipherSealer encrypts plaintext values for Cipher-protected properties during datasource,
-	// pipeline, and webhook-push ingestion so plaintext never reaches obj.*, edits.outbox, or history.
-	CipherSealer func(ctx context.Context, channel, maskPattern, plaintext string) (string, error)
+	// pipeline, and webhook-push ingestion so plaintext never reaches obj.*, edits.outbox, or history. current is
+	// what is stored now, if anything; it is the answer when it holds plaintext already.
+	CipherSealer func(ctx context.Context, channel, maskPattern, plaintext, current string) (string, error)
 }
 
 // New returns a Store using db for reads.
@@ -181,6 +183,11 @@ func (m *tableMeta) lookup(name string) (column, error) {
 		return column{}, fmt.Errorf("%w: property %q is not stored in the object table", ErrInvalidEdit, name)
 	}
 	return column{}, fmt.Errorf("%w: unknown property %q on %s", ErrInvalidEdit, name, m.ot.APIName)
+}
+
+// encrypted reports whether any property is stored as ciphertext.
+func (m *tableMeta) encrypted() bool {
+	return slices.ContainsFunc(m.cols, func(c column) bool { return c.prop.Cipher != nil })
 }
 
 func (m *tableMeta) selectList() string {

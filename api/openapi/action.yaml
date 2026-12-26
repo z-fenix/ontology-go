@@ -2100,6 +2100,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         targetVersions:
           type: object
           additionalProperties:
@@ -2711,6 +2712,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         edits:
           $ref: '#/components/schemas/EditSummary'
         plannedEffects:

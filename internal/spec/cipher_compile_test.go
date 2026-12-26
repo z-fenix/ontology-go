@@ -148,3 +148,90 @@ func TestRowRulesCannotReferToEncryptedProperties(t *testing.T) {
 		}
 	}
 }
+
+// Conditions of actions read the stored ciphertext too: an approval that depends on one would never be asked for.
+func TestActionConditionsCannotReferToEncryptedProperties(t *testing.T) {
+	compile := func(object, action string) Diagnostics {
+		t.Helper()
+		files, load := LoadFS(fstest.MapFS{
+			"ontology.yaml":   {Data: []byte("ontology:\n  apiName: secure_ops\n  displayName: Secure Ops\n  cipherChannels:\n    - apiName: piiVault\n")},
+			"interfaces.yaml": {Data: []byte("interfaceType:\n  apiName: Tracked\n  properties:\n    level: { type: string }\n")},
+			"links.yaml": {Data: []byte(`
+linkTypes:
+  - apiName: caseSuspect
+    from: { objectType: Case, apiName: suspect, cardinality: ONE }
+    to: { objectType: Person, apiName: cases, cardinality: MANY }
+    foreignKey: { on: Case, property: suspectId }
+`)},
+			"objects.yaml": {Data: []byte(`
+objectTypes:
+  - apiName: Person
+    primaryKey: id
+    titleProperty: id
+    properties:
+      id: { type: string, required: true }
+      phone: { type: string, cipher: { channel: piiVault } }
+      city: { type: string }
+  - apiName: Case
+    primaryKey: id
+    titleProperty: id
+    implements: [Tracked]
+    authz: { fgaType: case` + object + ` }
+    properties:
+      id: { type: string, required: true }
+      level: { type: string, cipher: { channel: piiVault } }
+      phone: { type: string }
+      suspectId: { type: string }
+`)},
+			"action.yaml": {Data: []byte(`
+actionType:
+  apiName: closeCase
+  parameters:
+    case: { type: objectRef<Case>, required: true }
+    others: { type: objectRefList<Case> }
+    thing: { type: "objectRef<@Tracked>" }
+    level: { type: string }
+  rules:
+    - modifyObject: { object: "{{case}}", set: { level: "{{level}}" } }
+` + action)},
+		}, "test")
+		if load.HasErrors(false) {
+			t.Fatalf("load: %v", load)
+		}
+		_, diags := Compile(files)
+		return slices.DeleteFunc(diags, func(d Diagnostic) bool { return d.Severity != SevError })
+	}
+	criterion := func(expr string) string {
+		return "  submissionCriteria:\n    - { expr: \"" + expr + "\", message: no }\n"
+	}
+	approval := func(field string) string {
+		return "  approval:\n    " + field + "\n    stages:\n      - { name: lead, approverGroups: [leads] }\n"
+	}
+	for name, tc := range map[string]struct{ object, action, property string }{
+		"criterion":               {action: criterion("case.level != 'SECRET'"), property: "Case.level"},
+		"criterion through link":  {action: criterion("case.suspect.phone.startsWith('139')"), property: "Person.phone"},
+		"criterion on a list":     {action: criterion("others.all(o, o.level == 'OPEN')"), property: "Case.level"},
+		"criterion on interface":  {action: criterion("thing.level == 'OPEN'"), property: "Case.level"},
+		"approval condition":      {action: approval("when: \"case.level == 'SECRET'\""), property: "Case.level"},
+		"approver from property":  {action: "  approval:\n    stages:\n      - { name: lead, approverFromProperty: case.level }\n", property: "Case.level"},
+		"approver through a link": {action: "  approval:\n    stages:\n      - { name: lead, approverFromProperty: case.suspect.phone }\n", property: "Person.phone"},
+		"state machine":           {object: " }\n    stateMachine: { property: level, initial: OPEN, transitions: [{ from: OPEN, to: DONE }]", property: "level"},
+		"authz tuple":             {object: ", tuples: [{ relation: unit, target: \"unit:{{level}}\" }]", property: "level"},
+	} {
+		diags := compile(tc.object, tc.action)
+		if len(diags) != 1 || diags[0].Code != "OT043" || !strings.Contains(diags[0].Message, tc.property) {
+			t.Errorf("%s: got %v, want one OT043 about %s", name, diags, tc.property)
+		}
+	}
+	for name, action := range map[string]string{
+		"parameter of the same name": criterion("level != '' && level.size() < 9"),
+		"property of the same name":  criterion("case.phone != ''"),
+		"other type through a link":  criterion("case.suspect.city == 'BJ' && others.all(o, o.phone != '')"),
+		"text that looks like it":    criterion("case.phone != 'case.level'"),
+		"approval":                   approval("when: \"case.phone == '110' || level == 'SECRET'\""),
+	} {
+		if diags := compile("", action); len(diags) != 0 {
+			t.Errorf("%s: %v", name, diags)
+		}
+	}
+}
