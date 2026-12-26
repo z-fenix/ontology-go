@@ -115,6 +115,10 @@ func docFiles(policy, expr, datasource string) map[string]string {
     openedAt: timestamp
     tags: array<string>
     labels: array<string>
+    codes: array<integer>
+    flags: array<boolean>
+    days: array<date>
+    slots: array<timestamp>
   %s:
     rules:
       - expr: %q
@@ -142,15 +146,22 @@ var rulesThatCannotRun = map[string]string{
 	"tags > labels":                  `array property "tags"`,
 	"id == 'x' OR NOT (tags == 'a')": `"tags" with a single value`,
 
-	// What a text or an array is searched for is the same for all rows.
-	"owner IN tags":            `property "owner" in property "tags"`,
-	"tags CONTAINS owner":      `property "owner" on its right-hand side`,
+	// Only an array can be searched for another property, and only for one of the type of its elements.
 	"owner CONTAINS approver":  `property "approver" on its right-hand side`,
 	"owner STARTS_WITH id":     `property "id" on its right-hand side`,
-	"owner IN approver":        `property "owner" in property "approver"`,
+	"tags STARTS_WITH owner":   `property "owner" on its right-hand side`,
+	"owner IN approver":        `property "owner" in property "approver", which is no array`,
 	"actor.id CONTAINS owner":  `property "owner" on its right-hand side`,
 	"'ab' STARTS_WITH owner":   `property "owner" on its right-hand side`,
 	"actor.groups CONTAINS id": `property "id" on its right-hand side`,
+	"level IN tags":            `property "level" (integer) in property "tags" (array<string>)`,
+	"codes CONTAINS owner":     `property "owner" (string) in property "codes" (array<integer>)`,
+	"sealed IN codes":          `property "sealed" (boolean) in property "codes" (array<integer>)`,
+	"tags IN labels":           `property "tags" (array<string>) in property "labels" (array<string>)`,
+	"day IN slots":             `property "day" (date) in property "slots" (array<timestamp>)`,
+	"openedAt IN slots":        `timestamp property "openedAt"`,
+	"slots CONTAINS openedAt":  `timestamp property "openedAt"`,
+	"days CONTAINS openedAt":   `property "openedAt" (timestamp) in property "days" (array<date>)`,
 
 	// Properties of types that have nothing in common.
 	"level == owner":     `"level" (integer) with property "owner" (string)`,
@@ -177,7 +188,7 @@ func TestRestrictedViewRulesThatCannotRunInSQL(t *testing.T) {
 	}
 
 	// Each comparison of a rule is reported.
-	_, diags := compileMap(t, docFiles("restrictedView", "owner IN tags OR (level == owner AND id == actor.id)", ""))
+	_, diags := compileMap(t, docFiles("restrictedView", "owner IN approver OR (level == owner AND id == actor.id)", ""))
 	if got := strings.Count(strings.Join(diags.Codes(), " "), "RV004"); got != 2 {
 		t.Errorf("a rule with two such comparisons: RV004 reported %d times: %v", got, diags)
 	}
@@ -197,6 +208,14 @@ func TestRestrictedViewRulesThatRunInSQL(t *testing.T) {
 		"tags != actor.groups",
 		"actor.roles == tags",
 		"tags == actor.attributes.teams", // may be a list
+		"owner IN tags",
+		"NOT (tags CONTAINS owner)",
+		"level IN codes",
+		"codes CONTAINS pages",
+		"score IN codes",
+		"sealed IN flags",
+		"days CONTAINS day",
+		"'1' IN codes",
 		"tags == labels",
 		"tags != labels",
 
