@@ -4,7 +4,7 @@
 
 ## 升级到 0.9.0（从 0.8.0 升级）
 
-**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000090`。**本版本含安全修复，建议尽快升级。**
+**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增列加密、对象访问权限诊断和媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000091`。**本版本含安全修复，建议尽快升级。**
 
 升级步骤：
 
@@ -14,7 +14,7 @@
 4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。有多个组织时，再用下文“流水线读取平台数据库时按组织隔离”里的语句，找出要换来源的流水线。
 5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用，见下文“工作台应用”一条。已发布的版本继续可用。
 6. 不使用 Helm Chart 部署时，确认 `oms` 能访问 `query-service`（`ONTO_QUERY_URL`），`oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 是 `pipeline-runner` 能访问的地址，三者的 `ONTO_PIPELINE_RUNNER_TOKEN` 相同且不为空；要用托管 Iceberg 数据集的虚拟表时，给 `query-service` 配置 `ONTO_PIPELINE_RUNNER_URL` 和 `ONTO_PIPELINE_RUNNER_TOKEN`。
-7. 执行迁移 `000084`–`000090`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
+7. 执行迁移 `000084`–`000091`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
 8. 改好并重新启用被停用的外送目标，轮换下文提到的凭据。
 
 - **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
@@ -98,7 +98,7 @@
 - **新功能：定时动作和多步自动化（迁移 `000087`、`000090`，规则 `AU010`）**：
   - 迁移新增 `automate.mute_window`、`automate.digest_bucket` 和 `edits.scheduled_action` 三张表，并给 `automate.dead_letter` 增加列；`000090` 再给其中两张新表各增加一列和一个索引。都不改动已有数据。新表按组织隔离，租户清退时一并删除。已有的自动化不受影响。
   - **定时动作**：提交动作时填写将来的 `scheduledAt`，到时间再执行；需要审批的，批准后也要等到计划时间才执行。执行前，发起人和管理员可以撤回：`POST /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel`。执行时按发起人当时的权限，以及对象当时的状态和版本重新核对。对象在此期间被改动时不执行，状态为 `FAILED_CONFLICT`；账号停用或失去权限时也不执行，状态为 `FAILED`。两种情况都会通知发起人。
-  - **使用定时动作需要 `automate-service` 和内置 IAM。** Helm Chart 默认不启用 `automate-service`，请把 `components.automate.enabled` 设为 `true`。不使用 Helm Chart 时，给 `action-service` 设置 `ONTO_AUTOMATE_ENABLED=true`，并给它和 `automate-service` 都设置 `ONTO_IAM_URL` 和 `ONTO_IAM_SERVICE_TOKEN`。缺少 `automate-service` 时提交返回 `501 SCHEDULED_ACTIONS_DISABLED`，使用外部身份源时返回 `501 SCHEDULED_ACTIONS_NEED_IAM`。
+  - **使用定时动作需要 `automate-service` 和内置 IAM。** Helm Chart 默认不启用 `automate-service`，请把 `components.automate.enabled` 设为 `true`。不使用 Helm Chart 时，给 `action-service` 设置 `ONTO_AUTOMATE_ENABLED=true`，并给它和 `automate-service` 都设置 `ONTO_IAM_URL` 和 `ONTO_IAM_SERVICE_TOKEN`。缺少 `automate-service` 时提交返回 `501 SCHEDULED_ACTIONS_DISABLED`，使用外部身份源时返回 `501 SCHEDULED_ACTIONS_NEED_IAM`。批量接口 `applyBatch` 不支持定时，任何一项带有 `scheduledAt` 时整批拒绝，返回 `400 BATCH_SCHEDULING_UNSUPPORTED`。
   - **多步自动化**：`automationType` 可以用 `effects` 依次调用函数、执行动作、发送通知和运行智能体，不能与顶层的 `action` 或 `effect` 同时使用。中途失败时进入死信，重放从失败的那一步继续。
   - **函数步骤以自动化自己的身份 `automate:<名称>` 读取数据**，请在 OpenFGA 里把函数要读的对象授权给它；带安全标记或密级高于默认值的数据读不到。身份由内置 IAM 签发，使用外部身份源的部署不能运行函数步骤，返回 `FUNCTION_UNAVAILABLE`。
   - **静默和汇总**：`muteWindowSeconds` 在一段时间内只触发一次；`digestWindowSeconds` 把这段时间内的触发汇总成一条通知，不再逐条执行。
@@ -113,6 +113,15 @@
   - **筛选书签**：用户可以保存工作台应用的筛选条件，并分享给用户、用户组或整个组织。书签只保存条件，含有对象主键或数据行时返回 `400 SAVED_VIEW_FORBIDDEN_ROW_CACHE`；打开时按查看人当时的权限重新查询，已经不存在的属性会略过，并列在 `staleProperties` 里。
   - **`quiver_card` 组件**：在工作台应用里嵌入 Quiver 图表，用 `parameterBindings` 传入应用的变量，点击图表可以用 `events.onChartClick` 改写变量。
   - 全部服务升级完成之前，请不要发布使用 `quiver_card` 的应用：旧版服务不认识这个组件。
+- **新功能：列加密（迁移 `000091`，规则 `OT043`）**：
+  - 迁移新增表 `iam.cipher_license`，不改动已有数据。新表按组织隔离，租户清退时一并删除。
+  - 本体用 `cipherChannels` 声明加密通道，字符串属性用 `cipher` 指定通道。写入和同步时加密保存，读取时只返回掩码。
+  - 通过动作写入需要该通道的 `ENCRYPT` 许可，否则返回 `403 CIPHER_ENCRYPT_DENIED`；查看明文需要 `DECRYPT` 许可，默认还要填写理由，每次都写入读取审计。许可由管理员在控制台或用 `ontoctl cipher licenses grant` 授予。
+  - 加密属性不能用来筛选、排序和汇总，返回 `400 CIPHER_FIELD_NOT_QUERYABLE`，只能判断是否为空；也不能用作主键、标题和全文检索字段，或在 `restrictedView`、`writePolicy` 的规则里引用。
+  - **给已有属性加上 `cipher`，不会转换已经保存的数据。** 之后重新写入或同步的值才会加密，历史快照里以前的明文仍然保留。
+  - 不使用 Helm Chart 时，请确认 `oms`、`action-service`、`query-service`、`indexer` 和 `automate-service` 使用相同的 `ONTO_SECRETS_MASTER_KEY`。丢失这个密钥后，加密的数据无法恢复。
+  - 全部服务升级完成之前，请不要发布使用列加密的本体：旧版服务不认识这个设置，会把明文写进数据库。
+- **新功能：对象访问权限诊断（无需迁移）**：`POST /api/v1/ontologies/{ont}/security/explain` 逐层说明用户能不能看到某个对象、读取哪些属性和执行哪些动作，控制台里也可以使用。普通用户只能诊断自己能看到的对象；平台管理员、组织管理员和安全管理员可以诊断本组织的其他用户。
 - **新功能：更多虚拟表来源（无需迁移，规则 `OT028`、`OT042`）**：
   - `mode: VIRTUAL` 可以使用 `mssql` 和 `clickhouse` 连接器，地址和出站白名单的规则与 PostgreSQL、MySQL 虚拟表相同。
   - 填写 `datasource.dataset` 可以直接查询平台托管的 Iceberg 数据集，不用填写连接器。没有指定 `datasetBranch` 时使用请求所在的分支，该分支没有这个数据集时使用 `main`。调用者缺少数据集的安全标记时返回 `403 MARKING_NOT_HELD`。
