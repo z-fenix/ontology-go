@@ -4,12 +4,19 @@
 
 ## 升级到 0.9.0（从 0.8.0 升级）
 
-**0.9.0** 在 0.8.0 基础上补齐了全栈多态接口（`interface` / `interfaceType` ObjectSet、Action、ObjectView 与 Workshop 绑定，规则 `VW015`）、一等 `mediaReference` 多模态引用属性（规则 `OT041`，对象与文档双层交集鉴权 `403 MEDIA_REFERENCE_ACCESS_DENIED`、`206` Range 流式媒体与 `409 MEDIA_DOCUMENT_REFERENCED` 擦除保护）、零拷贝 OLAP 虚拟表联邦（`clickhouse`/`mssql`/托管 `iceberg` 无外网 DuckDB 沙箱，规则 `OT042` 与 `409 VIRTUAL_OBJECT_READ_ONLY`）、多步有序自动化效应链与静默/摘要防风暴窗口（规则 `AU010`）及可撤回延时定时动作（审批后触发、乐观锁冲突标记 `FAILED_CONFLICT`）、分支级五语言 OSDK 协同开发（预发布 SemVer 与 `409 SDK_RELEASE_REQUIRES_MAIN` 正式发版硬锁）及变更提案六门禁（`sdk_consumer_compatibility` + `aip_eval_regression`），以及 Workshop 零缓存筛选书签（`query.workshop_saved_view`）与参数化 `quiver_card` 嵌入控件（数据库迁移 `000084`–`000089`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置项与安全收紧说明，执行迁移 `000084`–`000089`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。
+**0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增列加密、对象访问权限诊断和媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000091`。**本版本含安全修复，建议尽快升级。**
 
-- **迁移 `000087`（多步自动化防风暴窗口、断点死信重放与可撤回延时动作）**：新增开启 PostgreSQL 19 严格 RLS（`ENABLE`/`FORCE ROW LEVEL SECURITY`）并授予 `onto_tenant_rls` 的表 `automate.mute_window`、`automate.digest_bucket` 与 `edits.scheduled_action`，并为 `automate.dead_letter` 增补 `failed_step_index`、`step_outputs_json`、`occasion_vars_json` 列。支持 `AutomationType.effects[]`（规则 `AU010`）、静默/摘要窗口及 `POST /actions/{action}/apply` 可选 `scheduledAt` 参数（含 `GET /scheduled-actions` 与 `POST /scheduled-actions/{id}/cancel`）；全部新表已纳入租户安全清退清单。
-- **迁移 `000088`（变更提案六门禁与分支级五语言 OSDK 协同开发）**：为 `oms.branch_protection` 增补带安全默认值的 `require_sdk_compat BOOLEAN NOT NULL DEFAULT TRUE` 与 `eval_gate_mode TEXT NOT NULL DEFAULT 'replay'`（`replay|live|off`），向后兼容 0.8.0。`GET/POST /sdkApps/{appId}` 及 `ontoctl sdk generate --branch` 支持草稿分支预发布 SemVer（`<ver>-branch.<slug>.v<headVersion>`）；`POST /sdkApps/{appId}/releases` 在携带非 `main` 分支时严格返回 `409 SDK_RELEASE_REQUIRES_MAIN`。变更提案新增 `sdk_consumer_compatibility` 与 `aip_eval_regression` 门禁（`live` 模式未配置真实 LLM 密钥时严格返回 `503 LLM_PROVIDER_NOT_CONFIGURED` 阻断合入）。
-- **迁移 `000089`（Workshop 零缓存筛选书签与参数化 `quiver_card` 控件）**：新增开启 PostgreSQL 19 严格 RLS 并授予 `onto_tenant_rls` 的表 `query.workshop_saved_view` 与 `query.workshop_saved_view_share`（已纳入租户清退 `analyses` 类别）。`POST/PUT /workshopSavedViews` 严禁在 `state` 中缓存对象主键或数据行（违规返回 `400 SAVED_VIEW_FORBIDDEN_ROW_CACHE`），加载时按当前查看人实时权限与最新本体模式非阻塞剔除陈旧属性（返回 `staleProperties[]`）。`WorkshopApp` 新增 `quiver_card` 控件（规则 `VW015`）支持 `parameterBindings`、分支/沙箱透传与 `events.onChartClick` 变量回写。
-- **多模态引用属性（规则 `OT041`）与零拷贝 OLAP 虚拟表联邦（规则 `OT042`，无需迁移）**：新增可选环境变量 `ONTO_VIRTUAL_QUERY_TIMEOUT`（默认 `15s`）。对象声明 `mediaReference` 时读取流式媒体强制执行对象与文档双层交集鉴权并写入 fail-closed `audit.read_log(channel='media_reference')`，仍被对象引用的媒体文档拒绝删除（`409 MEDIA_DOCUMENT_REFERENCED`）；`clickhouse`/`mssql`/托管 `iceberg` 虚拟表查询严格写入 `audit.read_log(channel='virtual_table')` 并拒绝无写回目标的本地修改动作（`409 VIRTUAL_OBJECT_READ_ONLY`）。
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 运行下文迁移 `000084` 和 `000085` 里的查询语句，记下会被停用的审计外送目标和仍需使用的凭据。明文密钥以及地址里的用户名和密码会被迁移清除，之后无法找回。
+3. 核对被引用的密钥：内容不能为空，引用的字段（`vault://名称#字段`）不能为 null 或空；默认组织以外的组织，`s3_parquet` 连接器要引用自己的密钥。密钥内容加密保存，无法用语句查出。没有改好的地方升级后会报错，见下文“密钥引用的字段没有值”“密钥内容为空”和“`s3_parquet` 连接器”三条。
+4. 把流水线外部数据源的主机加进各组织的出站白名单，默认组织也要；数据库地址里不再支持的参数也要改掉。见下文“流水线读取外部数据源时遵守组织的出站白名单”一条。有多个组织时，再用下文“流水线读取平台数据库时按组织隔离”里的语句，找出要换来源的流水线。
+5. 用新版 `ontoctl validate` 检查本体，修改不能通过编译的工作台应用和行级限制规则，见下文“工作台应用”和“平台自有表上不支持的规则不能再发布”两条。已发布的版本继续可用。
+6. 不使用 Helm Chart 部署时，确认 `oms` 能访问 `query-service`（`ONTO_QUERY_URL`），`oms` 和 `automate-service` 的 `ONTO_OMS_INTERNAL_URL` 是 `pipeline-runner` 能访问的地址，三者的 `ONTO_PIPELINE_RUNNER_TOKEN` 相同且不为空；要用托管 Iceberg 数据集的虚拟表时，给 `query-service` 配置 `ONTO_PIPELINE_RUNNER_URL` 和 `ONTO_PIPELINE_RUNNER_TOKEN`。
+7. 执行迁移 `000084`–`000091`（Helm 升级自动执行），滚动更新全部服务和控制台：先更新 `oms` 和 `automate-service`，再更新 `pipeline-runner`。Helm 会同时更新它们，期间失败的流水线请在升级后重新运行。最后运行 `recovery check`。
+8. 改好并重新启用被停用的外送目标，轮换下文提到的凭据。
+
 - **迁移 `000084`（审计 SIEM 外送的密钥与地址收紧，升级后可能需要处理）**：
   - 密钥引用只接受本组织密钥库里的条目：`vault://名称` 或 `vault://名称#字段`。此前 `env://变量名` 会把服务进程的环境变量发往外送地址，其他内容会原样当作密钥保存并在列表里返回。现在保存时返回 `400 SIEM_SECRET_REF_UNSUPPORTED`。Webhook 地址只接受 `https://`，否则返回 `400 SIEM_ENDPOINT_NOT_HTTPS`，跳转到 `http://` 也会中止。内网测试请用自签证书，并把 CA 证书填进外送目标。
   - **已保存的不合规目标会被停用**，列表的 `disabledReason` 和控制台写明原因：`ENV_SECRET_REF`（保留原引用名）、`PLAINTEXT_SECRET_REMOVED`（明文已从库中清除，无法恢复）、`ENDPOINT_NOT_HTTPS`。请把密钥存入本组织密钥库，改好配置后重新启用；外送从上次的位置继续，停用期间的审计记录会补送。升级前可用此语句查看会受影响的目标：`SELECT org_id, name, kind, endpoint FROM iam.audit_siem_sink WHERE auth_secret_ref NOT LIKE 'vault://%' AND auth_secret_ref <> '' OR kind = 'WEBHOOK' AND endpoint !~* '^https://';`
@@ -79,6 +86,54 @@
     - `map`、`semantic_search`、`kanban_board`、`gantt_timeline`、`editable_grid`、`object_list`、`pivot_table`、`custom` 绑定了接口变量。这些组件按对象类型取字段，此前没有内容或只显示编号；自定义组件拿到的 `objectType` 是空的。
   - 已发布的版本继续可用，由控制台在执行时拦截：选中对象的类型与参数不符时不提交，并写明原因。如果两个类型有意共用编号，请绑定保存编号的属性（如 `{{row.orderId}}`），不要绑定 `{{row}}` 或 `{{row.pk}}`。
   - 应用之间跳转时，地址在 `var_变量名` 之外增加 `var_变量名.type`（对象类型）。以前只有编号的链接，对绑定对象类型的变量仍然有效；对接口变量不会选中对象，并提示原因。
+- **新功能：按接口查询、展示和触发（无需迁移，规则 `VW015`、`AU002`、`AU006`）**：
+  - **对象集**：新增 `narrowTo`，把接口的对象集收窄到某个实现类型或下级接口，目标不符时返回 `400 INVALID_INTERFACE_NARROWING`；接口对象集可以沿接口声明的关系 `searchAround`，按接口查询时也可以用这些关系筛选。GraphQL 的接口类型新增关系字段，生成的 SDK 和 MCP 工具同样支持。
+  - **视图与工作台**：`objectView` 以及 `workshopApp` 的 `objectSet`、`selectedObject` 变量可以用 `interfaceType` 代替 `objectType`，两者只能填一个。没有自己视图的对象类型使用接口的默认视图。
+  - **自动化**：`trigger.event` 和 `trigger.objectSet` 可以用 `interfaceType`，由实现该接口的对象类型共同触发；虚拟表不参与。
+  - 全部服务升级完成之前，请不要发布使用 `interfaceType` 的视图、应用或自动化：旧版服务不认识这个字段。
+- **虚拟表的查询、审计和写入有变化（无需迁移，已使用虚拟表的部署升级后可能需要处理）**：
+  - 每次查询和聚合最多等待 15 秒，超时返回错误。源系统较慢时，用 `query-service` 的 `ONTO_VIRTUAL_QUERY_TIMEOUT` 加长，例如 `30s`。
+  - 读取记录的 `channel` 现在是 `virtual_table`，此前是请求的来源，按这个字段统计的报表请核对。读取审计写入失败时，读取虚拟表返回 `503 READ_AUDIT_UNAVAILABLE`，此前只有敏感数据才会这样。
+  - 没有声明 `WRITEBACK` 效果的动作不能再新增、修改或删除虚拟表的对象，返回 `409 VIRTUAL_OBJECT_READ_ONLY`。`ontoctl validate` 查不出这类动作，请自行核对。
+- **新功能：定时动作和多步自动化（迁移 `000087`、`000090`，规则 `AU010`）**：
+  - 迁移新增 `automate.mute_window`、`automate.digest_bucket` 和 `edits.scheduled_action` 三张表，并给 `automate.dead_letter` 增加列；`000090` 再给其中两张新表各增加一列和一个索引。都不改动已有数据。新表按组织隔离，租户清退时一并删除。已有的自动化不受影响。
+  - **定时动作**：提交动作时填写将来的 `scheduledAt`，到时间再执行；需要审批的，批准后也要等到计划时间才执行。执行前，发起人和管理员可以撤回：`POST /api/v1/ontologies/{ont}/scheduled-actions/{id}/cancel`。执行时按发起人当时的权限，以及对象当时的状态和版本重新核对。对象在此期间被改动时不执行，状态为 `FAILED_CONFLICT`；账号停用或失去权限时也不执行，状态为 `FAILED`。两种情况都会通知发起人。
+  - **使用定时动作需要 `automate-service` 和内置 IAM。** Helm Chart 默认不启用 `automate-service`，请把 `components.automate.enabled` 设为 `true`。不使用 Helm Chart 时，给 `action-service` 设置 `ONTO_AUTOMATE_ENABLED=true`，并给它和 `automate-service` 都设置 `ONTO_IAM_URL` 和 `ONTO_IAM_SERVICE_TOKEN`。缺少 `automate-service` 时提交返回 `501 SCHEDULED_ACTIONS_DISABLED`，使用外部身份源时返回 `501 SCHEDULED_ACTIONS_NEED_IAM`。批量接口 `applyBatch` 不支持定时，任何一项带有 `scheduledAt` 时整批拒绝，返回 `400 BATCH_SCHEDULING_UNSUPPORTED`。
+  - **多步自动化**：`automationType` 可以用 `effects` 依次调用函数、执行动作、发送通知和运行智能体，不能与顶层的 `action` 或 `effect` 同时使用。中途失败时进入死信，重放从失败的那一步继续。
+  - **函数步骤以自动化自己的身份 `automate:<名称>` 读取数据**，请在 OpenFGA 里把函数要读的对象授权给它；带安全标记或密级高于默认值的数据读不到。身份由内置 IAM 签发，使用外部身份源的部署不能运行函数步骤，返回 `FUNCTION_UNAVAILABLE`。
+  - **静默和汇总**：`muteWindowSeconds` 在一段时间内只触发一次；`digestWindowSeconds` 把这段时间内的触发汇总成一条通知，不再逐条执行。
+  - 全部服务升级完成之前，请不要发布使用这些设置的自动化，也不要提交定时动作：旧版服务不认识这些设置，提交 `scheduledAt` 会返回 `400 INVALID_BODY`。
+- **变更提案新增两项合并检查，升级后默认开启（迁移 `000088`，使用变更提案的部署可能需要处理）**：
+  - 迁移给 `oms.branch_protection` 增加 `require_sdk_compat`（默认 `TRUE`）和 `eval_gate_mode`（默认 `replay`）。还没有合并的提案同样要通过这两项检查。两项都可以在分支保护设置里关闭。
+  - **SDK 兼容检查**（`sdk_consumer_compatibility`）：有破坏性变更时，合并要填写 `acknowledgeBreaking` 和至少 8 个字符的理由，否则返回 `428 BREAKING_CHANGE_ACK_REQUIRED`，并列出受影响的 SDK 应用。
+  - **评测检查**（`aip_eval_regression`）：提案改动了绑定评测套件的 AIP 逻辑或智能体时，合并前会运行这些套件，不通过时返回 `409 AIP_EVAL_REGRESSION_FAILED`。`oms` 需要能访问 `agent-service`（`ONTO_AGENT_URL`，Helm Chart 启用 `agent` 时自动填写），否则返回 `503 AGENT_EVAL_UNAVAILABLE`。模式为 `live` 时要配置模型密钥，否则返回 `503 LLM_PROVIDER_NOT_CONFIGURED`。
+- **新功能：草稿分支的 SDK 预发布（无需迁移）**：五种语言的 SDK 可以从草稿分支预览和下载，用控制台的分支选择或 `ontoctl sdk generate --branch`，版本号形如 `<版本>-branch.<分支>.v<分支版本>`。正式版本只能从 `main` 发布，否则返回 `409 SDK_RELEASE_REQUIRES_MAIN`。
+- **新功能：工作台筛选书签和 Quiver 图表组件（迁移 `000089`，规则 `VW015`）**：
+  - 迁移新增 `query.workshop_saved_view` 和 `query.workshop_saved_view_share` 两张表，不改动已有数据。新表按组织隔离，租户清退时在 `analyses` 类别里删除。
+  - **筛选书签**：用户可以保存工作台应用的筛选条件，并分享给用户、用户组或整个组织。书签只保存条件，含有对象主键或数据行时返回 `400 SAVED_VIEW_FORBIDDEN_ROW_CACHE`；打开时按查看人当时的权限重新查询，已经不存在的属性会略过，并列在 `staleProperties` 里。
+  - **`quiver_card` 组件**：在工作台应用里嵌入 Quiver 图表，用 `parameterBindings` 传入应用的变量，点击图表可以用 `events.onChartClick` 改写变量。
+  - 全部服务升级完成之前，请不要发布使用 `quiver_card` 的应用：旧版服务不认识这个组件。
+- **新功能：列加密（迁移 `000091`，规则 `OT043`）**：
+  - 迁移新增表 `iam.cipher_license`，不改动已有数据。新表按组织隔离，租户清退时一并删除。
+  - 本体用 `cipherChannels` 声明加密通道，字符串属性用 `cipher` 指定通道。写入和同步时加密保存，读取时只返回掩码。
+  - 通过动作写入需要该通道的 `ENCRYPT` 许可，否则返回 `403 CIPHER_ENCRYPT_DENIED`；查看明文需要 `DECRYPT` 许可，默认还要填写理由，每次都写入读取审计。许可由管理员在控制台或用 `ontoctl cipher licenses grant` 授予。
+  - 加密属性不能用来筛选、排序和汇总，返回 `400 CIPHER_FIELD_NOT_QUERYABLE`，只能判断是否为空；也不能用作主键、标题、全文检索字段、`stateMachine` 属性或 `authz` 元组，或在 `restrictedView`、`writePolicy` 的规则以及动作的提交条件、显示条件、审批条件和 `approverFromProperty` 里引用。
+  - 审批单、定时计划、沙箱步骤和动作运行记录里，要写入加密属性的参数只显示掩码，审批人也看不到明文。但动作放进 Webhook 或通知里的参数，会随发送内容以明文保存。
+  - **给已有属性加上 `cipher`，不会转换已经保存的数据。** 之后重新写入或同步的值才会加密，历史快照里以前的明文仍然保留。
+  - 不使用 Helm Chart 时，请确认 `oms`、`action-service`、`query-service`、`indexer` 和 `automate-service` 使用相同的 `ONTO_SECRETS_MASTER_KEY`。丢失这个密钥后，加密的数据无法恢复。
+  - **更换主密钥或改用 KMS 后，必须一直保留原来的密钥**（放在 `ONTO_SECRETS_MASTER_KEY_PREVIOUS`；改用 KMS 时保留 `ONTO_SECRETS_MASTER_KEY`）。`recovery rotate-keys` 不会重新加密属性，`recovery check` 也不统计它们；删掉原来的密钥后，用它加密的属性无法恢复。同步来的属性会在更换后的下一次全量同步时改用新密钥，通过动作写入的不会。
+  - 全部服务升级完成之前，请不要发布使用列加密的本体：旧版服务不认识这个设置，会把明文写进数据库。
+- **新功能：对象访问权限诊断（无需迁移）**：`POST /api/v1/ontologies/{ont}/security/explain` 逐层说明用户能不能看到某个对象、读取哪些属性和执行哪些动作，控制台里也可以使用。普通用户只能诊断自己能看到的对象；平台管理员、组织管理员和安全管理员可以诊断本组织的其他用户。没有权限读取状态属性的人，只能看到动作是否被当前状态挡住，看不到状态的值。
+- **控制台重复提交动作时不再执行两次（无需迁移）**：提交后没有收到结果（例如网络超时）、又原样提交同一个动作时，返回第一次的结果。刷新页面或关闭表单之后再提交，以及批量执行、沙箱里的动作和重复提交的定时动作，不在此列。
+- **新功能：更多虚拟表来源（无需迁移，规则 `OT028`、`OT042`）**：
+  - `mode: VIRTUAL` 可以使用 `mssql` 和 `clickhouse` 连接器，地址和出站白名单的规则与 PostgreSQL、MySQL 虚拟表相同。
+  - 填写 `datasource.dataset` 可以直接查询平台托管的 Iceberg 数据集，不用填写连接器。没有指定 `datasetBranch` 时使用请求所在的分支，该分支没有这个数据集时使用 `main`。调用者缺少数据集的安全标记时返回 `403 MARKING_NOT_HELD`。
+  - 查询托管数据集需要 `query-service` 能访问新版 `pipeline-runner`。Helm Chart 已自动填写地址，令牌沿用 `ONTO_PIPELINE_RUNNER_TOKEN`。没有配置或访问不到时，查询会报错。
+- **新功能：媒体引用属性（无需迁移，规则 `OT041`）**：
+  - 属性和动作参数可以使用 `mediaReference` 类型，指向文档库里的一个文件，并可用 `mediaConstraint` 限制文档库和文件类型，不符时动作返回 `422 MEDIA_CONSTRAINT_VIOLATION`。
+  - 通过 `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}` 读取文件。调用者要同时有对象和文档库的权限，否则返回 `403 MEDIA_REFERENCE_ACCESS_DENIED`；每次读取都写入读取审计（`channel` 为 `media_reference`），写入失败时不返回内容。
+  - 仍被对象引用的文件和文档库不能删除，返回 `409 MEDIA_DOCUMENT_REFERENCED`。擦除对象时，对其所属文件的引用一并清除，回执的 `mediaRefsTombstoned` 是清除的数量。
+  - 全部服务升级完成之前，请不要发布使用 `mediaReference` 或上述新虚拟表来源的本体：旧版服务不认识。
 - **控制台支持的最低浏览器内核为 Chromium 111（无需迁移）**：此前 `web/console` 在较旧的内核（例如 Chromium 111）里整页空白，现在可以正常打开和查看 PDF 引用。支持 Chrome、Edge 的最近两个主版本，以及内核为 Chromium 111 及以上的国产浏览器；更旧的内核和 IE 兼容模式会显示“浏览器版本过旧”提示。升级前请核对用户浏览器的内核版本，见[信创手册](xinchuang.md)第 5 节。
 - **PDF 引用的高亮框位置修正（无需迁移）**：页面高于查看区域时，高亮框此前会偏上，现在与引用的文字对齐。
 - **行级限制：平台自有表上不支持的规则不能再发布（无需迁移，规则 `RV004`，本体可能需要修改）**：
@@ -374,4 +429,4 @@ CI 用 `a154a31` 的程序和数据按这个顺序升级，并核对对象、权
   3. **在线预检与批量重加密**：
      - 先执行 `recovery rotate-keys --scope all --dry-run` 查看待重加密行数（覆盖 `iam.signing_key`、`iam.user.mfa_secret_enc`、`iam.identity_provider.secret_enc`、`oms.tenant_secret`）；
      - 确认无误后执行 `recovery rotate-keys --scope all` 在事务内完成幂等重加密，并在 `iam.audit_log` / `oms.secret_audit` 自动记录 `crypto.rotate_kek` / `ROTATE_KEK` 哈希链审计。
-  4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。
+  4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。**本体使用列加密时，不要移除 `ONTO_SECRETS_MASTER_KEY_PREVIOUS`**：以上检查不包括加密属性，见 0.9.0 的“列加密”一条。
