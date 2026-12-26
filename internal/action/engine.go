@@ -449,6 +449,9 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
 			WithDetails(map[string]any{"criteria": val.Criteria})
 	}
+	if err := e.checkSchedule(req); err != nil {
+		return nil, err
+	}
 
 	// 7. validate-only stops here (nothing is written)
 	if req.Mode == ModeValidate {
@@ -515,14 +518,6 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
-	if req.ScheduledAt != nil {
-		if e.SchedulingRefused != nil {
-			return nil, e.SchedulingRefused
-		}
-		if !req.ScheduledAt.After(e.nowTime()) {
-			return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
-		}
-	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {

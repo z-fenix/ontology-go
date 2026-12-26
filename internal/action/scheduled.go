@@ -553,6 +553,23 @@ func SchedulingRefusal(automateEnabled bool, tokens *auth.RequesterTokens) error
 	return nil
 }
 
+// checkSchedule returns why the action of req cannot be scheduled for the time it asks for, or nil if it can or asks
+// for none.
+func (e *Engine) checkSchedule(req ApplyRequest) error {
+	switch {
+	case req.ScheduledAt == nil:
+		return nil
+	case req.ScenarioID != "":
+		return apperr.BadRequest("SCENARIO_SCHEDULING_UNSUPPORTED",
+			"an action cannot be scheduled inside a scenario; omit scheduledAt to simulate it, or leave out %s to schedule it", ScenarioHeader)
+	case e.SchedulingRefused != nil:
+		return e.SchedulingRefused
+	case !req.ScheduledAt.After(e.nowTime()):
+		return apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+	}
+	return nil
+}
+
 const (
 	// scheduledClaimLease is how long a worker has for an action before another one takes it over.
 	scheduledClaimLease = 5 * time.Minute
