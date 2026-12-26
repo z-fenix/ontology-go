@@ -1960,6 +1960,11 @@ components:
           type: boolean
         message:
           type: string
+        parameterErrors:
+          type: object
+          description: Per-parameter validation messages returned by hosted validation functions (AT016).
+          additionalProperties:
+            type: string
     Validation:
       type: object
       required:
@@ -1975,6 +1980,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CriterionResult'
+        parameterErrors:
+          type: object
+          description: Merged per-parameter validation errors across failed submission criteria.
+          additionalProperties:
+            type: string
     LinkEdit:
       type: object
       required:

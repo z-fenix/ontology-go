@@ -106,10 +106,35 @@ type ActionApproval struct {
 	Stages []ApprovalStage `yaml:"stages" json:"stages"`
 }
 
-// Criterion is a submission precondition (CEL expression returning bool).
+const (
+	// MinCriterionFunctionTimeoutMs is the lower bound for submissionCriteria[].function.timeoutMs (AT016).
+	MinCriterionFunctionTimeoutMs = 100
+	// MaxCriterionFunctionTimeoutMs is the upper bound for submissionCriteria[].function.timeoutMs (AT016).
+	MaxCriterionFunctionTimeoutMs = 5000
+	// DefaultCriterionFunctionTimeoutMs is used when submissionCriteria[].function.timeoutMs is omitted.
+	DefaultCriterionFunctionTimeoutMs = 3000
+)
+
+// CriterionFunction binds a submission criterion to a hosted read-only FunctionType (AT016).
+type CriterionFunction struct {
+	Ref       string            `yaml:"ref" json:"ref"`
+	Params    map[string]string `yaml:"params,omitempty" json:"params,omitempty"`
+	TimeoutMs int               `yaml:"timeoutMs,omitempty" json:"timeoutMs,omitempty"`
+}
+
+// EffectiveTimeoutMs returns the configured timeout in milliseconds, defaulting to 3000ms.
+func (f *CriterionFunction) EffectiveTimeoutMs() int {
+	if f == nil || f.TimeoutMs <= 0 {
+		return DefaultCriterionFunctionTimeoutMs
+	}
+	return f.TimeoutMs
+}
+
+// Criterion is a submission precondition: either a boolean CEL expression or a hosted validation FunctionType (AT003, AT016).
 type Criterion struct {
-	Expr    string `yaml:"expr" json:"expr"`
-	Message string `yaml:"message" json:"message"`
+	Expr     string             `yaml:"expr,omitempty" json:"expr,omitempty"`
+	Function *CriterionFunction `yaml:"function,omitempty" json:"function,omitempty"`
+	Message  string             `yaml:"message,omitempty" json:"message,omitempty"`
 }
 
 // RuleKind enumerates the built-in action rules.

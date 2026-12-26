@@ -2383,6 +2383,77 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/writeback-status:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getObjectWritebackStatus
+      summary: Get external writeback synchronization status for one object
+      description: >-
+        Returns per-sink external writeback status (PENDING, SYNCED, RETRYING, FAILED_DLQ, DISCARDED)
+        from edits.object_writeback_status, or virtual STAGED_IN_SCENARIO entries when the object is
+        modified inside an active X-Onto-Scenario Copy-on-Write sandbox. Non-administrators receive
+        statuses and timestamps with raw external lastError details stripped.
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Per-object writeback synchronization status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectWritebackStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/writeback-status/batch:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: batchObjectWritebackStatus
+      summary: Batch-fetch external writeback synchronization status for up to 200 objects
+      description: >-
+        Returns writeback status entries keyed by primary key for visible objects only (missing or
+        invisible PKs are omitted with zero existence side-channel). Non-administrators have raw
+        lastError details stripped.
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchWritebackStatusRequest'
+      responses:
+        '200':
+          description: Writeback synchronization status map keyed by visible PK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchWritebackStatusResult'
+        '400':
+          description: Missing objectType or more than 200 pks requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/restricted-views/simulate:
     post:
       operationId: simulateRestrictedView
@@ -3944,6 +4015,99 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SecurityExplainAction'
+    ObjectWritebackSinkStatus:
+      type: object
+      required:
+      - sinkName
+      - status
+      - lastOutboxId
+      - attempts
+      properties:
+        sinkName:
+          type: string
+        status:
+          type: string
+          enum:
+          - PENDING
+          - SYNCED
+          - RETRYING
+          - FAILED_DLQ
+          - DISCARDED
+          - STAGED_IN_SCENARIO
+        lastOutboxId:
+          type: integer
+          format: int64
+        attempts:
+          type: integer
+        lastError:
+          type: string
+          description: External target error message (returned to administrators only).
+        lastDeliveredAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ObjectWritebackStatus:
+      type: object
+      required:
+      - ontology
+      - objectType
+      - pk
+      - sinks
+      properties:
+        ontology:
+          type: string
+        objectType:
+          type: string
+        pk:
+          type: string
+        overallStatus:
+          type: string
+          enum:
+          - PENDING
+          - SYNCED
+          - RETRYING
+          - FAILED_DLQ
+          - DISCARDED
+          - STAGED_IN_SCENARIO
+        stagedInScenario:
+          type: boolean
+        sinks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectWritebackSinkStatus'
+    BatchWritebackStatusRequest:
+      type: object
+      required:
+      - objectType
+      - pks
+      properties:
+        objectType:
+          type: string
+        pks:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+    BatchWritebackStatusResult:
+      type: object
+      required:
+      - ontology
+      - objectType
+      - results
+      properties:
+        ontology:
+          type: string
+        objectType:
+          type: string
+        results:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ObjectWritebackStatus'
     ObjectView:
       type: object
       required:

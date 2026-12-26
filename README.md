@@ -107,6 +107,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型、字段及级联 filter 中的 {{param}}/{{objParam.prop}} 必须存在。 |
 | AT014 | 错误 | 函数编辑权限声明非法：function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。 |
 | AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
+| AT016 | 错误 | 动作函数型提交校验器配置非法：submissionCriteria 每项必须精确声明 expr 或 function 之一；function.ref 仅允许绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 非确定性函数），params 模板引用的动作参数与函数参数必须匹配，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
 | WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
 | MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |

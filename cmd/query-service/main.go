@@ -198,6 +198,7 @@ func main() {
 			Clearances:       clearances,
 			CipherStore:      secProvider.BuiltIn,
 			CipherLicenses:   &query.PGCipherLicenseResolver{Pool: pool},
+			WritebackStatus:  query.NewPGWritebackStatusStore(pool),
 			Visible:          visible,
 			FGAModel:         fgaModel,
 			DirectTuples:     directTuples,

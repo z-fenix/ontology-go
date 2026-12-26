@@ -604,7 +604,11 @@ export interface ActionType {
   sections?: ActionFormSection[];
   permission?: { on: string; relation: string };
   approval?: ActionApproval;
-  submissionCriteria?: Array<{ expr: string; message?: string }>;
+  submissionCriteria?: Array<{
+    expr?: string;
+    function?: { ref: string; params?: Record<string, string>; timeoutMs?: number };
+    message?: string;
+  }>;
   rules?: unknown[];
   function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string> };
   sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
@@ -1036,7 +1040,16 @@ export interface ApplyResult {
   scheduledAt?: string;
   status: string;
   ontologyVersion: number;
-  validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
+  validation?: {
+    result: string;
+    criteria: Array<{
+      index: number;
+      passed: boolean;
+      message?: string;
+      parameterErrors?: Record<string, string>;
+    }>;
+    parameterErrors?: Record<string, string>;
+  };
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
@@ -5599,4 +5612,37 @@ export interface BranchCopilotResponse {
   diagnostics?: SpecDiagnostic[];
   changeset?: { changes?: SpecChange[] | null };
   blastRadius?: ImpactReport;
+}
+
+export type ObjectWritebackSyncState =
+  | "PENDING"
+  | "SYNCED"
+  | "RETRYING"
+  | "FAILED_DLQ"
+  | "DISCARDED"
+  | "STAGED_IN_SCENARIO";
+
+export interface ObjectWritebackSinkStatus {
+  sinkName: string;
+  status: ObjectWritebackSyncState | string;
+  lastOutboxId: number;
+  attempts: number;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  updatedAt?: string;
+}
+
+export interface ObjectWritebackStatus {
+  ontology: string;
+  objectType: string;
+  pk: string;
+  overallStatus?: ObjectWritebackSyncState | string;
+  stagedInScenario?: boolean;
+  sinks: ObjectWritebackSinkStatus[];
+}
+
+export interface BatchWritebackStatusResult {
+  ontology: string;
+  objectType: string;
+  results: Record<string, ObjectWritebackStatus>;
 }

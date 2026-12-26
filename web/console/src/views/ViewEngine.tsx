@@ -57,6 +57,7 @@ import {
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { useRepeatableApply } from "../utils/repeatableApply";
 import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
+import { ObjectWritebackStatusHeaderBadge } from "../components/WritebackStatusBadge";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
@@ -568,6 +569,12 @@ export function ObjectViewRenderer({
                   {t("polymorphic.inheritedViewBadge")} · @{viewSpec.interfaceType}
                 </Badge>
               )}
+              <ObjectWritebackStatusHeaderBadge
+                session={session}
+                ontology={ontology}
+                objectType={object.type}
+                pk={object.pk}
+              />
             </div>
             <h3 className="text-[16px] font-semibold mt-1 truncate" style={{ color: "var(--text-primary)" }}>
               {headline}
