@@ -43,6 +43,10 @@ func (c *compiler) checkRestrictedView(f string, n *yaml.Node, p string, ot *Obj
 				c.errf("RV002", rvPos, rp+".expr", "restrictedView property %s.%s cannot be a derived property", ot.APIName, propName)
 				continue
 			}
+			if prop.Cipher != nil { // rules read the stored ciphertext
+				c.errf("OT043", rvPos, rp+".expr", "restrictedView cannot refer to %s.%s, which is a Cipher encrypted property", ot.APIName, propName)
+				continue
+			}
 			if !restrictedViewSupports(prop.Type.Base) {
 				c.errf("RV002", rvPos, rp+".expr", "restrictedView property %s.%s has unsupported type %s", ot.APIName, propName, prop.Type)
 			}
@@ -76,7 +80,7 @@ func restrictedViewSupports(b BaseType) bool {
 // supports.
 func restrictedViewType(ot *ObjectType, o RVOperand) *TypeRef {
 	prop := ot.Properties[o.Name]
-	if o.Kind != RVOperandProp || prop == nil || prop.IsDerived() || !restrictedViewSupports(prop.Type.Base) {
+	if o.Kind != RVOperandProp || prop == nil || prop.IsDerived() || prop.Cipher != nil || !restrictedViewSupports(prop.Type.Base) {
 		return nil
 	}
 	return &prop.Type
@@ -87,7 +91,7 @@ func restrictedViewType(ot *ObjectType, o RVOperand) *TypeRef {
 func sqlComparisonProblem(ot *ObjectType, n *RVNode) string {
 	left, right := restrictedViewType(ot, n.LHS), restrictedViewType(ot, n.RHS)
 	if left == nil && n.LHS.Kind == RVOperandProp || right == nil && n.RHS.Kind == RVOperandProp {
-		return "" // RV002
+		return "" // reported already
 	}
 	if left != nil && right != nil {
 		return sqlPropertiesProblem(n, left, right)
