@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -151,6 +152,24 @@ func evalRVCompare(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, prop
 	if n.LHS.Kind == spec.RVOperandProp && n.RHS.Kind == spec.RVOperandProp && lhs == nil && rhs == nil {
 		return false // as in SQL, two unknown values are not equal
 	}
+	if array, element, ok := rvArrayLookup(n); ok {
+		p, e := ot.Properties[array.Name], ot.Properties[element.Name]
+		items, v := toAnySlice(props[array.Name]), resolveEvalOperand(element, actor, props)
+		if element.Kind != spec.RVOperandProp {
+			e = nil
+		}
+		if p != nil && p.Type.Base == spec.TArray && items != nil && (e == nil || rvLooksUp(e)) {
+			if e != nil && v != nil {
+				if v, ok = rvValue(e.Type.Base, v); !ok {
+					return negated
+				}
+				if e.Type.Base == spec.TDate {
+					v, _ = rvText(spec.TDate, v)
+				}
+			}
+			return rvIsElement(items, rvElementForms(p, v))
+		}
+	}
 	if n.Op == "CONTAINS" || n.Op == "STARTS_WITH" {
 		if p := ot.Properties[n.LHS.Name]; n.LHS.Kind == spec.RVOperandProp && p != nil && p.Type.Base != spec.TArray && lhs != nil {
 			text, ok := rvText(p.Type.Base, lhs)
@@ -178,6 +197,88 @@ func evalRVCompare(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, prop
 		lhs, rhs = l, r
 	}
 	return evalRVCompareValues(n.Op, lhs, rhs)
+}
+
+// rvArrayLookup is the array in which n looks for an element, if it does.
+func rvArrayLookup(n *spec.RVNode) (array, element spec.RVOperand, ok bool) {
+	switch n.Op {
+	case "IN":
+		array, element = n.RHS, n.LHS
+	case "CONTAINS":
+		array, element = n.LHS, n.RHS
+	}
+	return array, element, array.Kind == spec.RVOperandProp
+}
+
+// rvLooksUp reports whether SQL can look for the property e in an array of the same row. The elements of an array may
+// write the same moment in different ways.
+func rvLooksUp(e *spec.Property) bool {
+	return e.Type.Base != spec.TTimestamp && e.Type.Base != spec.TArray
+}
+
+// rvElementForms lists what an element of the array p may be to equal v, or nothing if v is no single value. The
+// elements are not checked when they are written, so numbers and truth values may be there as text, and the other way
+// round. As for other properties, the type of the elements tells how to read v: '1.0' is a number among numbers.
+func rvElementForms(p *spec.Property, v any) []any {
+	given, isText := v.(string)
+	if p.Type.Elem != nil {
+		switch p.Type.Elem.Base {
+		case spec.TInteger, spec.TLong, spec.TDouble, spec.TBoolean:
+			if read, ok := rvValue(p.Type.Elem.Base, v); ok {
+				v = read
+			}
+		}
+	}
+	if n, ok := v.(json.Number); ok {
+		v, _ = rvValue(spec.TDouble, n.String())
+	}
+	text, _ := rvText("", v)
+	var forms []any
+	_, isNumber := toFloat(v)
+	switch _, isBool := v.(bool); {
+	case isNumber, isBool:
+		forms = []any{v, text}
+	case !isText:
+		return nil
+	default:
+		forms = []any{text}
+		if n, ok := rvValue(spec.TDouble, text); ok {
+			if same, _ := rvText("", n); same == text {
+				forms = append(forms, n)
+			}
+		} else if text == "true" || text == "false" {
+			forms = append(forms, text == "true")
+		}
+	}
+	if isText && given != text {
+		forms = append(forms, given)
+	}
+	return forms
+}
+
+// rvIsElement reports whether one of items has one of forms.
+func rvIsElement(items, forms []any) bool {
+	for _, item := range items {
+		number, isNumber := toFloat(item)
+		truth, isBool := item.(bool)
+		for _, form := range forms {
+			switch form := form.(type) {
+			case bool:
+				if isBool && truth == form {
+					return true
+				}
+			case string:
+				if !isNumber && !isBool && item != nil && toAnySlice(item) == nil && fmt.Sprint(item) == form {
+					return true
+				}
+			default:
+				if f, _ := toFloat(form); isNumber && number == f {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // rvBound is a value of rvArg as the SQL binds it.

@@ -64,6 +64,8 @@ func checkRestrictedTickets(t *testing.T, kind string) {
 		{"T-1 T-3", []string{"assignees CONTAINS actor.id"}},
 		{"T-2 T-4 T-5 T-6", []string{"NOT (actor.id IN assignees)"}},
 		{"T-6", []string{"5 IN assignees"}},
+		{"T-1", []string{"ownerId IN assignees"}},
+		{"T-2 T-3 T-4 T-5 T-6", []string{"NOT (assignees CONTAINS ownerId)"}},
 		{"T-1 T-2 T-3 T-4 T-5 T-6", []string{"region == actor.department OR actor.id == 'alice'"}},
 		{"", []string{"region == actor.department AND actor.id == 'bob'"}},
 		{"T-1 T-2", []string{"region == actor.department"}},
