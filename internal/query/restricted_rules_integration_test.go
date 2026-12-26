@@ -112,9 +112,6 @@ func TestIntegrationRestrictedViewRulesThatCompileRun(t *testing.T) {
 	}
 	for _, prop := range properties {
 		for _, op := range []string{"==", "!=", ">", ">=", "<", "<=", "IN", "CONTAINS", "STARTS_WITH"} {
-			if (op == "CONTAINS" || op == "STARTS_WITH") && (prop == "score" || prop == "openedAt") {
-				continue // compiles, but the database does not search the text of these types
-			}
 			for _, operand := range operands {
 				check(prop + " " + op + " " + operand)
 				if !strings.HasPrefix(operand, "(") { // a rule cannot begin with a list
