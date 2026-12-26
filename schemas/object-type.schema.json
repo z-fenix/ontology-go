@@ -923,7 +923,7 @@
    }
   },
   "restrictedView": {
-   "description": "Declarative ABAC row-level filter pushed down to SQL WHERE and strictly intersected (AND) with Tenant RLS, OpenFGA, and CBAC Markings (RV001-RV003).",
+   "description": "Declarative ABAC row-level filter pushed down to SQL WHERE and strictly intersected (AND) with Tenant RLS, OpenFGA, and CBAC Markings (RV001-RV004).",
    "type": "object",
    "additionalProperties": false,
    "required": [
