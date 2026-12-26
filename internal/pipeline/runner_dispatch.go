@@ -332,7 +332,8 @@ func (e *Executor) CancelRun(ctx context.Context, ontology, runID string) (*Pipe
 
 // MaterializeBatch handles the internal callback from pipeline-runner for OBJECT_TYPE OUTPUT nodes.
 // It reuses existing Expectations (including REF_INTEGRITY), quarantine dead-letter persistence,
-// tombstone protection, attribute-level merge, and edits.outbox event delivery.
+// tombstone protection, attribute-level merge, and edits.outbox event delivery. The watermark stays: pipeline-runner
+// saves it with the end of the run, when all outputs are written.
 func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntology, req RunnerMaterializeRequest) (*RunnerMaterializeResult, error) {
 	if e.Store == nil {
 		return nil, fmt.Errorf("pipeline store is not configured")
@@ -346,6 +347,10 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 		return nil, err
 	}
 	out, err := newOutputForTarget(ont, dag, req.OutputNodeID, req.TargetObjectType)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := writtenByRunner(def, req)
 	if err != nil {
 		return nil, err
 	}
@@ -391,10 +396,27 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 			return nil
 		}
 		accepted := make([]map[string]any, 0, len(validIdx))
+		var values []string
 		for _, idx := range validIdx {
 			accepted = append(accepted, req.Rows[idx])
+			if objects != nil {
+				values = append(values, req.RowWatermarks[idx])
+			}
 		}
 		res.OutputRows = len(accepted)
+		if objects != nil && out != nil {
+			if !req.LookbackKnown {
+				if err := objects.forget(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if accepted, err = objects.newest(ctx, tx, out, rowBatch{rows: accepted, values: values}); err != nil {
+				return err
+			}
+			if err := objects.prune(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if out != nil && len(accepted) > 0 {
 			ins, upd, smQuarantined, merr := e.materializeRowsWithQuarantine(ctx, tx, ont, dag, req.RunID, out, accepted, req.TriggeredBy, now)
 			if merr != nil {
@@ -422,11 +444,6 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 		return nil, err
 	}
 
-	if res.Status == "SUCCEEDED" && req.FinalBatch {
-		if err := e.Store.UpdateDefinitionCursors(ctx, def.ID, req.WatermarkAfter, req.SourceCursors); err != nil {
-			slog.WarnContext(ctx, "pipeline: update cursors after materialize", "pipelineId", def.ID, "err", err)
-		}
-	}
 	if e.Datasets != nil && len(req.IcebergCommits) > 0 {
 		for _, c := range req.IcebergCommits {
 			_ = e.Datasets.UpdateDatasetSnapshot(ctx, req.Ontology, c.Dataset, int64(c.SnapshotID), req.RunID)
@@ -437,6 +454,26 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 	}
 	metrics.CountPipelineRun(res.Status, res.QuarantinedRows)
 	return res, nil
+}
+
+// writtenByRunner returns the record of the objects that pipeline-runner writes, or nil without a look-back.
+func writtenByRunner(def *PipelineDefinition, req RunnerMaterializeRequest) (*written, error) {
+	back, err := parseLookback(def.WatermarkLookback)
+	if err != nil {
+		return nil, err
+	}
+	if !back.on() || len(req.RowWatermarks) == 0 || req.WatermarkAfter == "" {
+		return nil, nil
+	}
+	if len(req.RowWatermarks) != len(req.Rows) {
+		return nil, fmt.Errorf("%d watermark values for %d rows", len(req.RowWatermarks), len(req.Rows))
+	}
+	switch req.WatermarkType { // it becomes a part of queries
+	case "date", "timestamp", "timestamptz", "numeric":
+	default:
+		return nil, fmt.Errorf("unknown watermark type %q", req.WatermarkType)
+	}
+	return &written{pipelineID: def.ID, lookback: back, last: req.WatermarkAfter, typ: req.WatermarkType}, nil
 }
 
 func newOutputForTarget(ont *spec.CompiledOntology, dag *CompiledDAG, outputNodeID, targetOT string) (*output, error) {

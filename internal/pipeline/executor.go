@@ -555,7 +555,9 @@ type compiledResult struct {
 
 // resultQuery wraps the compiled pipeline. When the result has the watermark column, every row also carries the
 // highest value of it, taken in the column's own type and order, and rows come oldest first so that the newest
-// version of an object is written last. limit 0 means all rows, together with the source rows at the watermark.
+// version of an object is written last. The result does not have updatedAtColumn; its highest value among the objects
+// that the sources read counts then, and rows come in any order, as each object has only one version. limit 0 means
+// all rows, together with the source rows at the watermark.
 func resultQuery(ctx context.Context, tx pgx.Tx, compiled *CompiledSQL, wmCol string, limit int) (*compiledResult, error) {
 	inner := compiled.SQL
 	if limit > 0 {
@@ -579,7 +581,15 @@ func resultQuery(ctx context.Context, tx pgx.Tx, compiled *CompiledSQL, wmCol st
 	if err := describe.Err(); err != nil {
 		return nil, err
 	}
-	if wmCol == "" || wmType == 0 {
+	var updates []string
+	if wmCol == updatedAtColumn {
+		for _, src := range compiled.sources {
+			if src.updates != "" {
+				updates = append(updates, src.updates)
+			}
+		}
+	}
+	if wmCol == "" || wmType == 0 && updates == nil {
 		return q, nil
 	}
 	wm, lookback := compiled.watermark, compiled.watermark.Lookback
@@ -588,7 +598,29 @@ func resultQuery(ctx context.Context, tx pgx.Tx, compiled *CompiledSQL, wmCol st
 		return fmt.Sprintf("$%d", len(q.args))
 	}
 	col := "o." + qIdent(wmCol)
+	if wmType == pgtype.TextOID && updates == nil { // UNION nodes return text, in which 9 is higher than 10
+		typ, err := watermarkTypeOfSources(ctx, tx, compiled.sources)
+		if err != nil {
+			return nil, err
+		}
+		if typ != "" {
+			col = fmt.Sprintf("CASE WHEN pg_input_is_valid(%[1]s, %[2]s) THEN %[1]s::%[3]s END", col, pgQuoteLiteral(typ), typ)
+			if err := tx.QueryRow(ctx, `SELECT $1::text::regtype::oid`, typ).Scan(&wmType); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if updates != nil {
+		if wmType == 0 {
+			col = "NULL"
+		}
+		col += "::timestamptz" // as said, UNION nodes return text
+		wmType = pgtype.TimestamptzOID
+	}
 	last := fmt.Sprintf("SELECT %[1]s AS v FROM _pipe_rows AS o WHERE %[1]s IS NOT NULL", col)
+	for _, u := range updates {
+		last += " UNION ALL " + u
+	}
 	extra := ""
 	if lookback.on() {
 		if err := tx.QueryRow(ctx, `SELECT $1::oid::regtype::text`, wmType).Scan(&q.watermarkType); err != nil {
@@ -619,6 +651,30 @@ func resultQuery(ctx context.Context, tx pgx.Tx, compiled *CompiledSQL, wmCol st
 SELECT o.*, (SELECT value FROM _pipe_last) AS %[3]s%[4]s
 FROM _pipe_rows AS o ORDER BY %[5]s NULLS FIRST`, inner, last, qIdent(watermarkColumn), extra, col)
 	return q, nil
+}
+
+// watermarkTypeOfSources returns the type that the watermark columns of all sources have, or "" if it is text or they
+// have different types. Integers of any size count as bigint.
+func watermarkTypeOfSources(ctx context.Context, tx pgx.Tx, sources []incrementalSource) (string, error) {
+	common := ""
+	for _, src := range sources {
+		if src.text {
+			return "", nil
+		}
+		var typ, category string
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.oid::regtype::text, t.typcategory::text
+FROM pg_type AS t WHERE t.oid = pg_typeof((SELECT %s FROM %s WHERE false))::oid`, src.column, src.from)).Scan(&typ, &category); err != nil {
+			return "", err
+		}
+		if typ == "smallint" || typ == "integer" {
+			typ = "bigint"
+		}
+		if category == "S" || common != "" && typ != common {
+			return "", nil
+		}
+		common = typ
+	}
+	return common, nil
 }
 
 // rowBatch is a part of a result.

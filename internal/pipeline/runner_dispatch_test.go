@@ -217,13 +217,23 @@ func TestRunnerDispatchAsyncCancelAndMaterializeCallback(t *testing.T) {
 			{"id": "P-1", "cost": 120.5},
 			{"id": "P-2", "cost": -5.0},
 		},
-		FinalBatch: true,
 	})
 	if err != nil {
 		t.Fatalf("MaterializeBatch: %v", err)
 	}
 	if matRes.OutputRows != 1 || matRes.QuarantinedRows != 1 {
 		t.Fatalf("expected 1 valid + 1 quarantined row, got %+v", matRes)
+	}
+}
+
+// OMS is upgraded before pipeline-runner, and it refuses requests with fields that it does not know.
+func TestBatchesOfAnEarlierRunnerAreAccepted(t *testing.T) {
+	dec := json.NewDecoder(strings.NewReader(`{"runId": "prun_1", "orgId": "acme", "ontology": "mro", "pipelineId": "p", "pipelineName": "p",
+  "targetObjectType": "Part", "outputNodeId": "out", "rows": [{"id": "P-1"}], "watermarkAfter": "9", "finalBatch": true}`))
+	dec.DisallowUnknownFields()
+	var req RunnerMaterializeRequest
+	if err := dec.Decode(&req); err != nil || len(req.Rows) != 1 {
+		t.Errorf("request = %+v, %v", req, err)
 	}
 }
 

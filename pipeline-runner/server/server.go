@@ -165,7 +165,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	s.previewCount.Add(1)
 	pCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := s.Engine.Execute(pCtx, req)
+	res, err := s.execute(pCtx, req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -256,7 +256,7 @@ func (s *Server) runJobAsync(ctx context.Context, cancel context.CancelFunc, req
 		}
 	}()
 
-	res, err := s.Engine.Execute(ctx, req)
+	res, err := s.execute(ctx, req)
 	stopHB()
 
 	if err != nil {
@@ -338,7 +338,7 @@ func (s *Server) persistTerminalStatus(req engine.JobRequest, status, errMsg str
 		return
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -433,26 +433,28 @@ ON CONFLICT (id) DO NOTHING`,
 
 	// Update dataset last_snapshot_id & pipeline definition cursors on success.
 	if run.Status == "SUCCEEDED" {
+		if err := saveProgress(ctx, tx, req, res.Progress); err != nil {
+			_ = tx.Rollback()
+			slog.Error("pipeline-runner save watermark failed", "runId", run.ID, "err", err)
+			s.persistTerminalStatus(req, "FAILED", "the rows were written, but the watermark was not saved, so the next run reads them again: "+err.Error(), nil)
+			return
+		}
 		for _, c := range run.IcebergCommits {
 			_, _ = tx.ExecContext(ctx, `
 UPDATE pipeline.dataset
 SET last_snapshot_id = $3, last_run_id = $4, updated_at = now()
 WHERE ontology = $1 AND name = $2`, req.Ontology, c.Dataset, int64(c.SnapshotID), run.ID)
 		}
-		if run.WatermarkAfter != "" || len(run.SourceCursors) > 0 {
-			var scParam any
-			if len(run.SourceCursors) > 0 {
-				scParam = string(scRaw)
-			}
+		if len(run.SourceCursors) > 0 {
 			_, _ = tx.ExecContext(ctx, `
 UPDATE pipeline.definition
-SET watermark_value = CASE WHEN $2 <> '' THEN $2 ELSE watermark_value END,
-    snapshot_cursors = CASE WHEN $3::jsonb IS NOT NULL THEN snapshot_cursors || $3::jsonb ELSE snapshot_cursors END,
-    updated_at = now()
-WHERE id = $1`, req.Definition.ID, run.WatermarkAfter, scParam)
+SET snapshot_cursors = snapshot_cursors || $2::jsonb, updated_at = now()
+WHERE id = $1`, req.Definition.ID, string(scRaw))
 		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		slog.Error("pipeline-runner save run failed", "runId", run.ID, "err", err)
+	}
 }
 
 // --- Dataset catalog endpoints ---
