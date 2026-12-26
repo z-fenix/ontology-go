@@ -133,6 +133,12 @@ func classifyMigration(active, next *CompiledOntology, m Migration) (migrationVe
 			return verdictSkip, alreadyApplied
 		}
 		return verdictApply, ""
+	case MigTransformProperty:
+		pn := prop(newOT, m.Property)
+		if pn == nil || m.Property == newOT.PrimaryKey || pn.IsDerived() || pn.Cipher != nil || pn.Type.Base == TVector {
+			return verdictInvalid, fmt.Sprintf("transformProperty: %s has no eligible persisted property %q", m.ObjectType, m.Property)
+		}
+		return verdictApply, ""
 	}
 	return verdictInvalid, fmt.Sprintf("unsupported migration type %q", m.Type)
 }

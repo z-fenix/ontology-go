@@ -712,6 +712,77 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/migrations/backfills:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listMigrationBackfills
+      summary: List batched migration backfill jobs
+      tags:
+      - versions
+      description: Lists asynchronous large-table migration backfill and transformProperty jobs for this ontology, newest first, including processed row counts, skipped concurrently-edited row counts, and resume cursors.
+      responses:
+        '200':
+          description: Migration backfill jobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationBackfillJobList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/migrations/backfills/{jobId}/resume:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      description: Migration backfill job ID.
+      schema:
+        type: string
+    post:
+      operationId: resumeMigrationBackfill
+      summary: Resume a failed migration backfill job
+      tags:
+      - versions
+      description: Re-queues a FAILED large-table migration backfill job from its saved lastPk cursor without overwriting concurrently edited rows.
+      responses:
+        '200':
+          description: Resumed migration backfill job.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - job
+                properties:
+                  job:
+                    $ref: '#/components/schemas/MigrationBackfillJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/indexes:
     parameters:
     - name: ont
@@ -5211,6 +5282,7 @@ components:
           - dropProperty
           - castProperty
           - backfill
+          - transformProperty
           - dropObjectType
           - dropAllEdits
         objectType:
@@ -5268,6 +5340,89 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AppliedMigration'
+    MigrationBackfillJob:
+      type: object
+      required:
+      - id
+      - ontology
+      - ontologyVersion
+      - migrationKey
+      - objectType
+      - property
+      - mode
+      - status
+      - totalEstimated
+      - processedRows
+      - skippedEditedRows
+      - createdAt
+      - updatedAt
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        ontology:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        migrationKey:
+          type: string
+        objectType:
+          type: string
+        property:
+          type: string
+        mode:
+          type: string
+          enum:
+          - TRANSFORM_EXPR
+          - DEFAULT_VALUE
+        expr:
+          type: string
+        defaultValue: {}
+        status:
+          type: string
+          enum:
+          - PENDING
+          - RUNNING
+          - SUCCEEDED
+          - FAILED
+        totalEstimated:
+          type: integer
+          format: int64
+        processedRows:
+          type: integer
+          format: int64
+        skippedEditedRows:
+          type: integer
+          format: int64
+        lastPk:
+          type: string
+        lastError:
+          type: string
+        createdBy:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    MigrationBackfillJobList:
+      type: object
+      required:
+      - jobs
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationBackfillJob'
     Version:
       type: object
       required:

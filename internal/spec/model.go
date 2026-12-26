@@ -314,12 +314,37 @@ type SharedProperty struct {
 	Pos         SourcePos               `json:"-"`
 }
 
-// DerivedSpec computes a read-only property at query time in SQL.
-// Exactly one of Select, Aggregate, or Expr must be set (OT019).
+const (
+	// MinDerivedFunctionTimeoutMs is the lower bound for derived.function.timeoutMs (OT044).
+	MinDerivedFunctionTimeoutMs = 100
+	// MaxDerivedFunctionTimeoutMs is the upper bound for derived.function.timeoutMs (OT044).
+	MaxDerivedFunctionTimeoutMs = 5000
+	// DefaultDerivedFunctionTimeoutMs is used when derived.function.timeoutMs is omitted.
+	DefaultDerivedFunctionTimeoutMs = 2000
+)
+
+// DerivedFunction computes a read-only property per page via a hosted batch FunctionType (OT044).
+type DerivedFunction struct {
+	Ref             string   `yaml:"ref" json:"ref"`
+	InputProperties []string `yaml:"inputProperties" json:"inputProperties"`
+	TimeoutMs       int      `yaml:"timeoutMs,omitempty" json:"timeoutMs,omitempty"`
+}
+
+// EffectiveTimeoutMs returns the configured batch timeout in milliseconds, defaulting to 2000ms.
+func (f *DerivedFunction) EffectiveTimeoutMs() int {
+	if f == nil || f.TimeoutMs <= 0 {
+		return DefaultDerivedFunctionTimeoutMs
+	}
+	return f.TimeoutMs
+}
+
+// DerivedSpec computes a read-only property at query time in SQL (OT019) or via page-vectorized hosted FunctionType (OT044).
+// Exactly one of Select, Aggregate, Expr, or Function must be set.
 type DerivedSpec struct {
 	Select    *DerivedSelect    `yaml:"select,omitempty" json:"select,omitempty"`
 	Aggregate *DerivedAggregate `yaml:"aggregate,omitempty" json:"aggregate,omitempty"`
 	Expr      *DerivedExpr      `yaml:"expr,omitempty" json:"expr,omitempty"`
+	Function  *DerivedFunction  `yaml:"function,omitempty" json:"function,omitempty"`
 }
 
 // DerivedSelect pulls a property across 1..3 single-valued (ONE) link hops (e.g. "aircraft").
@@ -467,8 +492,13 @@ type Property struct {
 	Pos               SourcePos               `json:"-"`
 }
 
-// IsDerived reports whether p is a query-time SQL derived property (not materialized in obj.*).
+// IsDerived reports whether p is a query-time derived property (not materialized in obj.*).
 func (p *Property) IsDerived() bool { return p != nil && p.Derived != nil }
+
+// IsFunctionDerived reports whether p is a page-vectorized hosted FunctionType derived property (OT044).
+func (p *Property) IsFunctionDerived() bool {
+	return p != nil && p.Derived != nil && p.Derived.Function != nil
+}
 
 // InterfaceLink is a relationship requirement declared on an InterfaceType (Interfaces v2).
 // Target is either a concrete ObjectType name or "@<InterfaceName>".

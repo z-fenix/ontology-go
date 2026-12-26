@@ -40,6 +40,7 @@ import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
+import { ComputeErrorBadge } from "../components/ComputeErrorBadge";
 import { WritebackStatusBadge } from "../components/WritebackStatusBadge";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
@@ -530,6 +531,8 @@ export function WorkshopObjectTableWidget({
                             <Badge tone="amber">
                               <Lock size={9} />
                             </Badge>
+                          ) : row.__computeErrors?.[c] ? (
+                            <ComputeErrorBadge property={c} code={row.__computeErrors[c]} compact />
                           ) : isEditing && ie ? (
                             <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                               {inlineEnumOpts && inlineEnumOpts.length > 0 ? (

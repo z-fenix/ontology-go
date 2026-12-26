@@ -31,6 +31,7 @@
             "dropProperty",
             "castProperty",
             "backfill",
+            "transformProperty",
             "dropObjectType",
             "dropAllEdits"
           ]
@@ -53,6 +54,11 @@
         },
         "default": {
           "$ref": "common.schema.json#/$defs/literal"
+        },
+        "expr": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Sandboxed CEL expression over object.* persisted properties (transformProperty, MG004)."
         }
       },
       "allOf": [
@@ -100,6 +106,21 @@
             "required": [
               "property",
               "default"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "transformProperty"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "property",
+              "expr"
             ]
           }
         }

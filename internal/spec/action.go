@@ -272,13 +272,14 @@ type Webhook struct {
 type MigrationKind string
 
 const (
-	MigRenameProperty   MigrationKind = "renameProperty"
-	MigDropProperty     MigrationKind = "dropProperty"
-	MigCastProperty     MigrationKind = "castProperty"
-	MigDropObjectType   MigrationKind = "dropObjectType"
-	MigRenameObjectType MigrationKind = "renameObjectType"
-	MigBackfill         MigrationKind = "backfill"
-	MigDropAllEdits     MigrationKind = "dropAllEdits"
+	MigRenameProperty    MigrationKind = "renameProperty"
+	MigDropProperty      MigrationKind = "dropProperty"
+	MigCastProperty      MigrationKind = "castProperty"
+	MigDropObjectType    MigrationKind = "dropObjectType"
+	MigRenameObjectType  MigrationKind = "renameObjectType"
+	MigBackfill          MigrationKind = "backfill"
+	MigTransformProperty MigrationKind = "transformProperty"
+	MigDropAllEdits      MigrationKind = "dropAllEdits"
 )
 
 // Migration declares an intentional breaking change between versions.
@@ -290,6 +291,7 @@ type Migration struct {
 	To         string        `yaml:"to,omitempty" json:"to,omitempty"`
 	Property   string        `yaml:"property,omitempty" json:"property,omitempty"`
 	Default    any           `yaml:"default,omitempty" json:"default,omitempty"`
+	Expr       string        `yaml:"expr,omitempty" json:"expr,omitempty"`
 	Pos        SourcePos     `yaml:"-" json:"-"`
 }
 

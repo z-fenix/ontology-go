@@ -243,13 +243,13 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, ot.Implements)
 		}
 	}
-	c.checkDerivedProperties()
 	for _, l := range c.webhooks {
 		c.compileWebhook(l)
 	}
 	for _, l := range c.functionTypes {
 		c.compileFunctionType(l)
 	}
+	c.checkDerivedProperties()
 	c.checkTimeSeriesProperties()
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)

@@ -211,6 +211,8 @@ type Service struct {
 	Logic           LogicExecutor
 	Virtual         *VirtualTableExecutor
 	Webhooks        *webhook.Executor
+
+	derivedFnCache derivedFnCache
 }
 
 // ObjectView is an object as returned to a caller.
@@ -223,6 +225,7 @@ type ObjectView struct {
 	Properties     map[string]any             `json:"properties"`
 	Redacted       []string                   `json:"__redacted,omitempty"`
 	CipherFields   map[string]CipherFieldMeta `json:"__cipherFields,omitempty"`
+	ComputeErrors  map[string]string          `json:"__computeErrors,omitempty"`
 	LinkProperties map[string]any             `json:"linkProperties,omitempty"`
 	LinkRedacted   []string                   `json:"__linkRedacted,omitempty"`
 	MergedFromPK   string                     `json:"mergedFromPk,omitempty"`
@@ -439,7 +442,7 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 				if !markingBlocked && !clearanceBlocked {
 					continue
 				}
-				if _, present := props[pn]; present {
+				if _, present := props[pn]; present || dp.IsFunctionDerived() {
 					props[pn] = nil
 					redSet[pn] = true
 					red = append(red, pn)
@@ -456,6 +459,7 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 			Markings: authz.ObjectEffectiveMarkings(ot, o.Markings), Properties: props, Redacted: red, CipherFields: cipherMeta,
 		})
 	}
+	s.evaluateFunctionDerivedViews(ctx, c, ont, out)
 	return out, nil
 }
 
@@ -471,6 +475,12 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 		p := ot.Properties[f.Field]
 		if p == nil {
 			continue
+		}
+		if p.IsFunctionDerived() {
+			return apperr.New(http.StatusBadRequest, "FUNCTION_DERIVED_NOT_FILTERABLE",
+				"function-derived property %s.%s cannot be used in filters, sorts, or aggregations; materialize via pipeline for SQL queries",
+				f.Type, f.Field).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field})
 		}
 		if p.Cipher != nil && !f.NullCheckOnly {
 			return apperr.New(http.StatusBadRequest, "CIPHER_FIELD_NOT_QUERYABLE",
@@ -513,6 +523,12 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 		p := ot.Properties[f.Field]
 		if p == nil {
 			continue
+		}
+		if p.IsFunctionDerived() {
+			return nil, apperr.New(http.StatusBadRequest, "FUNCTION_DERIVED_NOT_FILTERABLE",
+				"function-derived property %s.%s cannot be used in filters, sorts, or aggregations; materialize via pipeline for SQL queries",
+				f.Type, f.Field).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field})
 		}
 		if p.Cipher != nil && !f.NullCheckOnly {
 			return nil, apperr.New(http.StatusBadRequest, "CIPHER_FIELD_NOT_QUERYABLE",
@@ -683,6 +699,8 @@ func queryErr(err error) error {
 		return apperr.New(http.StatusUnprocessableEntity, "ASOF_SCAN_LIMIT_EXCEEDED", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidInterfaceNarrowing):
 		return apperr.New(http.StatusBadRequest, "INVALID_INTERFACE_NARROWING", "%v", err)
+	case errors.Is(err, objstore.ErrFunctionDerivedNotQueryable):
+		return apperr.New(http.StatusBadRequest, "FUNCTION_DERIVED_NOT_FILTERABLE", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidLinkedField):
 		return apperr.BadRequest("INVALID_LINKED_FIELD", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):

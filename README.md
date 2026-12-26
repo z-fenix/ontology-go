@@ -113,6 +113,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |
 | MG002 | 警告 | 迁移已经执行过：当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。 |
 | MG003 | 警告 | 重命名后源列变了：重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。 |
+| MG004 | 错误 | 表达式属性转换迁移（transformProperty）配置非法：transformProperty 必须指向已声明的非虚拟对象类型上存在的持久化非主键、非派生、非 Cipher、非向量目标属性，且 expr 必须通过沙箱 CEL 语法校验并仅允许读取同行 object.* 非派生非密文持久化属性。 |
 | SCH001 | 错误 | 不符合 JSON Schema：文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。 |
 | IF001 | 错误 | 接口类型重复或命名非法：interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。 |
 | IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、geoshape、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
@@ -169,6 +170,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
 | OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
 | OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields、向量 derivedFrom、stateMachine 或 authz 元组，也不能被 restrictedView 或 writePolicy 的规则，以及动作的 submissionCriteria、visibleWhen、approval.when 和 approverFromProperty 引用。 |
+| OT044 | 错误 | 函数派生属性（derived.function）配置非法：derived.function 不可与 select/aggregate/expr 共存，ref 必须绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 函数），inputProperties 必须非空、无重复且全部为同一对象类型上已声明的非派生非 Cipher 非向量持久化属性，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

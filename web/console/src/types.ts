@@ -124,6 +124,7 @@ export interface DerivedSpec {
   select?: { link: string; property: string };
   aggregate?: { link: string; op: string; property?: string; where?: { field: string; eq?: unknown; in?: unknown[] } };
   expr?: { op: string; args: unknown[] };
+  function?: { ref: string; inputProperties: string[]; timeoutMs?: number };
 }
 
 export type SemanticStatus = "EXPERIMENTAL" | "ACTIVE" | "DEPRECATED";
@@ -921,6 +922,30 @@ export interface AppliedMigration {
   details?: Record<string, unknown>;
 }
 
+export interface MigrationBackfillJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  ontologyVersion: number;
+  migrationKey: string;
+  objectType: string;
+  property: string;
+  mode: "TRANSFORM_EXPR" | "DEFAULT_VALUE" | string;
+  expr?: string;
+  defaultValue?: unknown;
+  status: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | string;
+  totalEstimated: number;
+  processedRows: number;
+  skippedEditedRows: number;
+  lastPk?: string;
+  lastError?: string;
+  createdBy?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ObjectView {
   type: string;
   pk: string;
@@ -930,6 +955,7 @@ export interface ObjectView {
   properties: Record<string, unknown>;
   __redacted?: string[];
   __cipherFields?: Record<string, CipherFieldMeta>;
+  __computeErrors?: Record<string, string>;
   linkProperties?: Record<string, unknown>;
   __linkRedacted?: string[];
   mergedFromPk?: string;

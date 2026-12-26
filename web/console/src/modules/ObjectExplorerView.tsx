@@ -38,6 +38,7 @@ import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover
 import { ObjectWritebackStatusHeaderBadge } from "../components/WritebackStatusBadge";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
+import { ComputeErrorBadge } from "../components/ComputeErrorBadge";
 import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
@@ -1690,6 +1691,7 @@ export function ObjectExplorerView({
                               const cipherMeta =
                                 obj.__cipherFields?.[col] ??
                                 (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
+                              const computeErr = obj.__computeErrors?.[col];
                               if (isRedacted) {
                                 return (
                                   <td key={col}>
@@ -1711,6 +1713,13 @@ export function ObjectExplorerView({
                                       meta={cipherMeta}
                                       compact
                                     />
+                                  </td>
+                                );
+                              }
+                              if (computeErr) {
+                                return (
+                                  <td key={col}>
+                                    <ComputeErrorBadge property={col} code={computeErr} compact />
                                   </td>
                                 );
                               }
@@ -2175,6 +2184,7 @@ export function ObjectExplorerView({
                       const cipherMeta =
                         selectedObj.__cipherFields?.[k] ??
                         (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
+                      const computeErr = selectedObj.__computeErrors?.[k];
                       const attObj =
                         prop?.type?.base === "attachment" && val && typeof val === "object"
                           ? (val as { attachmentId?: string; filename?: string })
@@ -2206,6 +2216,8 @@ export function ObjectExplorerView({
                                 maskedValue={val}
                                 meta={cipherMeta}
                               />
+                            ) : computeErr ? (
+                              <ComputeErrorBadge property={k} code={computeErr} />
                             ) : attObj?.attachmentId ? (
                               <Button
                                 size="xs"

@@ -59,6 +59,7 @@ import { useRepeatableApply } from "../utils/repeatableApply";
 import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
 import { ObjectWritebackStatusHeaderBadge } from "../components/WritebackStatusBadge";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
+import { ComputeErrorBadge } from "../components/ComputeErrorBadge";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
@@ -666,8 +667,9 @@ export function ObjectViewRenderer({
                 const cipherMeta =
                   object.__cipherFields?.[propName] ??
                   (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
+                const computeErr = object.__computeErrors?.[propName];
                 const enumRes =
-                  !isRedacted && !cipherMeta && val !== null && val !== undefined && typeof val !== "object"
+                  !isRedacted && !cipherMeta && !computeErr && val !== null && val !== undefined && typeof val !== "object"
                     ? resolveEnumLabel(val, prop, ontology, locale)
                     : null;
                 return (
@@ -694,6 +696,8 @@ export function ObjectViewRenderer({
                           maskedValue={val}
                           meta={cipherMeta}
                         />
+                      ) : computeErr ? (
+                        <ComputeErrorBadge property={propName} code={computeErr} />
                       ) : prop?.type?.base === "mediaReference" && isMediaReferenceValue(val) ? (
                         <MediaReferenceBadge
                           session={session}

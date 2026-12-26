@@ -19,14 +19,26 @@ import (
 
 // Service runs the publish state machine and serves metadata. Spec §5.3.
 type Service struct {
-	store           *Store
-	codeGen         *idgen.Engine
-	indexes         *IndexBuilder
-	pipelines       *pipeline.Executor
-	notifySvc       *notify.Service
-	pkgVerifyPolicy pkgbundle.VerifyPolicy
-	copilotGen      CopilotGenerator
-	evalGate        EvalGateRunner
+	store                *Store
+	codeGen              *idgen.Engine
+	indexes              *IndexBuilder
+	backfillWorker       *MigrationBackfillWorker
+	syncBackfillRowLimit int64
+	backfillBatchSize    int
+	pipelines            *pipeline.Executor
+	notifySvc            *notify.Service
+	pkgVerifyPolicy      pkgbundle.VerifyPolicy
+	copilotGen           CopilotGenerator
+	evalGate             EvalGateRunner
+}
+
+// SetMigrationBackfillWorker attaches the background worker woken when large tables enqueue backfill jobs.
+func (s *Service) SetMigrationBackfillWorker(w *MigrationBackfillWorker) { s.backfillWorker = w }
+
+// SetMigrationBackfillLimits overrides the sync row limit (default 10000) and batch size (default 5000).
+func (s *Service) SetMigrationBackfillLimits(syncLimit int64, batchSize int) {
+	s.syncBackfillRowLimit = syncLimit
+	s.backfillBatchSize = batchSize
 }
 
 // NewService builds the OMS service.

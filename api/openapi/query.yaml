@@ -4143,6 +4143,11 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/CipherFieldMeta'
           description: Metadata for Cipher-encrypted properties whose displayed values are masked until audited single-field decryption.
+        __computeErrors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Non-silent per-property error codes (e.g. FUNCTION_UNAVAILABLE) when a page-vectorized function-derived property failed or timed out during read-time evaluation.
     CipherFieldMeta:
       type: object
       required:

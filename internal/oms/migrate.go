@@ -103,6 +103,7 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		}
 	}
 	var steps []MigrationStep
+	enqueuedBackfill := false
 	for _, m := range plan.Apply {
 		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepApplied}
 		rec := AppliedMigration{Key: recordKey(m, next.Version), Type: string(m.Type), ObjectType: m.ObjectType,
@@ -120,8 +121,12 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 			continue
 		}
 		if st.Status == StepApplied {
-			if st.Details, err = s.dataStep(ctx, tx, next, m); err != nil {
+			var asyncQueued bool
+			if st.Details, asyncQueued, err = s.dataStep(ctx, tx, next, m, rec.Key, actor); err != nil {
 				return nil, fmt.Errorf("migration %s: %w", m.Key(), err)
+			}
+			if asyncQueued {
+				enqueuedBackfill = true
 			}
 			if err := s.store.UpdateMigrationDetails(ctx, tx, next.APIName, rec.Key, st.Details); err != nil {
 				return nil, err
@@ -132,35 +137,38 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 	for _, m := range plan.Skipped {
 		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
 	}
-	return steps, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	if enqueuedBackfill && s.backfillWorker != nil {
+		s.backfillWorker.Wake()
+	}
+	return steps, nil
 }
 
 // dataStep runs the data part of one migration inside tx and returns what it changed.
-func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration, migKey, actor string) (map[string]any, bool, error) {
 	switch m.Type {
 	case spec.MigRenameProperty:
 		markers, err := objstore.RenameEditedProperty(ctx, tx, next, m.ObjectType, m.From, m.To)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		history, err := renameEditHistory(ctx, tx, next.APIName, m.ObjectType, m.From, m.To)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"from": m.From, "to": m.To, "editMarkers": markers, "editHistory": history}, nil
-	case spec.MigBackfill:
-		n, err := objstore.BackfillProperty(ctx, tx, next, m.ObjectType, m.Property, m.Default)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"property": m.Property, "backfilled": n}, nil
+		return map[string]any{"from": m.From, "to": m.To, "editMarkers": markers, "editHistory": history}, false, nil
+	case spec.MigBackfill, spec.MigTransformProperty:
+		return s.runOrEnqueueBackfill(ctx, tx, next, m, migKey, actor)
 	case spec.MigDropAllEdits:
-		return dropAllEdits(ctx, tx, next, m)
+		details, err := dropAllEdits(ctx, tx, next, m)
+		return details, false, err
 	case spec.MigCastProperty:
-		return map[string]any{"property": m.Property}, nil
+		return map[string]any{"property": m.Property}, false, nil
 	}
 	// dropProperty and dropObjectType keep their columns and tables (soft delete).
-	return map[string]any{}, nil
+	return map[string]any{}, false, nil
 }
 
 // renameEditHistory renames the property in the stored edit records (changes and before) of typ,

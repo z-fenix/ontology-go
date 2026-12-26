@@ -1,0 +1,356 @@
+package query
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+const (
+	// MaxDerivedFunctionBatchSize caps rows sent per single batch invocation to a hosted runtime (OT044).
+	MaxDerivedFunctionBatchSize = 200
+	// DerivedFunctionCacheTTL bounds visibility-scoped in-process caching of function-derived values.
+	DerivedFunctionCacheTTL = 15 * time.Second
+	// DerivedFunctionCacheMaxEntries bounds memory usage of the in-process derived-value cache.
+	DerivedFunctionCacheMaxEntries = 8192
+
+	// ComputeErrorFunctionUnavailable is surfaced in ObjectView.__computeErrors when a derived function fails.
+	ComputeErrorFunctionUnavailable = "FUNCTION_UNAVAILABLE"
+)
+
+type derivedFnCacheEntry struct {
+	value     any
+	expiresAt time.Time
+}
+
+type derivedFnCache struct {
+	mu      sync.Mutex
+	entries map[string]derivedFnCacheEntry
+}
+
+func (c *derivedFnCache) get(key string, now time.Time) (any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(e.expiresAt) {
+		delete(c.entries, key)
+		return nil, false
+	}
+	return e.value, true
+}
+
+func (c *derivedFnCache) put(key string, val any, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]derivedFnCacheEntry, 128)
+	}
+	if len(c.entries) >= DerivedFunctionCacheMaxEntries {
+		for k, e := range c.entries {
+			if now.After(e.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= DerivedFunctionCacheMaxEntries {
+			c.entries = make(map[string]derivedFnCacheEntry, 128)
+		}
+	}
+	c.entries[key] = derivedFnCacheEntry{value: val, expiresAt: now.Add(DerivedFunctionCacheTTL)}
+}
+
+func (s *Service) resolveDerivedRuntime(ctx context.Context, ont *spec.CompiledOntology, runtimeName string, c Caller) *action.RemoteRuntime {
+	var rt *action.RemoteRuntime
+	if s.RuntimeSelector != nil {
+		rt = s.RuntimeSelector(ctx, action.RuntimeRouteContext{
+			Ontology:         ont.APIName,
+			RuntimeName:      runtimeName,
+			Branch:           tenant.BranchFrom(ctx),
+			ActorID:          c.ID,
+			Groups:           c.Groups,
+			RequestedVersion: tenant.FunctionVersionFrom(ctx),
+		})
+	}
+	if rt == nil && s.RuntimeResolver != nil {
+		rt = s.RuntimeResolver(ont.APIName, runtimeName)
+	}
+	if rt == nil && s.Runtimes != nil {
+		rt = s.Runtimes[runtimeName]
+	}
+	return rt
+}
+
+func computeVisibilityHash(c Caller, redacted []string) string {
+	groups := append([]string(nil), c.Groups...)
+	sort.Strings(groups)
+	markings := append([]string(nil), c.Markings...)
+	sort.Strings(markings)
+	reds := append([]string(nil), redacted...)
+	sort.Strings(reds)
+
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "clr=%s|grp=%s|mrk=%s|red=%s",
+		c.Clearance,
+		strings.Join(groups, ","),
+		strings.Join(markings, ","),
+		strings.Join(reds, ","),
+	)
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// evaluateFunctionDerivedViews computes all non-redacted derived.function properties across
+// the already visibility-filtered, redacted, and Cipher-masked page of ObjectViews.
+// Rows are evaluated in batches of <= 200 with a 15s visibility-scoped cache. On timeout or
+// runtime failure, the main object row stays intact with prop=nil and __computeErrors[prop]=FUNCTION_UNAVAILABLE.
+func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, ont *spec.CompiledOntology, views []ObjectView) {
+	if len(views) == 0 || ont == nil {
+		return
+	}
+
+	type propTaskKey struct {
+		objectType string
+		propName   string
+	}
+	type rowTarget struct {
+		viewIdx  int
+		cacheKey string
+	}
+
+	orgID := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
+	scenarioID := ""
+	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
+		scenarioID = ov.ScenarioID
+	}
+	now := time.Now()
+
+	grouped := map[propTaskKey][]rowTarget{}
+	var orderedKeys []propTaskKey
+
+	for idx := range views {
+		v := &views[idx]
+		ot := ont.ObjectTypes[v.Type]
+		if ot == nil {
+			continue
+		}
+		var visHash string
+		for _, pn := range ot.PropertyOrder {
+			p := ot.Properties[pn]
+			if !p.IsFunctionDerived() {
+				continue
+			}
+			// Security-trimmed: if this property itself was redacted by clearance or CBAC markings, skip compute.
+			if slices.Contains(v.Redacted, pn) {
+				continue
+			}
+			if visHash == "" {
+				visHash = computeVisibilityHash(c, v.Redacted)
+			}
+			fnRef := p.Derived.Function.Ref
+			ck := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s|%s|%s|%d",
+				orgID, ont.APIName, ont.Version, branch, scenarioID, visHash, fnRef, pn, v.PK, v.Version)
+			if cached, hit := s.derivedFnCache.get(ck, now); hit {
+				if v.Properties == nil {
+					v.Properties = map[string]any{}
+				}
+				v.Properties[pn] = cached
+				continue
+			}
+			tk := propTaskKey{objectType: ot.APIName, propName: pn}
+			if _, exists := grouped[tk]; !exists {
+				orderedKeys = append(orderedKeys, tk)
+			}
+			grouped[tk] = append(grouped[tk], rowTarget{viewIdx: idx, cacheKey: ck})
+		}
+	}
+
+	if len(orderedKeys) == 0 {
+		return
+	}
+
+	markUnavailable := func(targets []rowTarget, propName string) {
+		for _, tgt := range targets {
+			v := &views[tgt.viewIdx]
+			if v.Properties == nil {
+				v.Properties = map[string]any{}
+			}
+			v.Properties[propName] = nil
+			if v.ComputeErrors == nil {
+				v.ComputeErrors = map[string]string{}
+			}
+			v.ComputeErrors[propName] = ComputeErrorFunctionUnavailable
+		}
+	}
+
+	for _, tk := range orderedKeys {
+		targets := grouped[tk]
+		ot := ont.ObjectTypes[tk.objectType]
+		prop := ot.Properties[tk.propName]
+		df := prop.Derived.Function
+		ft := ont.FunctionTypes[df.Ref]
+		if ft == nil || ft.IsLLM() || ft.Function.Runtime == "" || ft.Function.Ref == "" {
+			markUnavailable(targets, tk.propName)
+			continue
+		}
+		rt := s.resolveDerivedRuntime(ctx, ont, ft.Function.Runtime, c)
+		if rt == nil {
+			markUnavailable(targets, tk.propName)
+			continue
+		}
+
+		for start := 0; start < len(targets); start += MaxDerivedFunctionBatchSize {
+			end := min(start+MaxDerivedFunctionBatchSize, len(targets))
+			chunk := targets[start:end]
+
+			batchRows := make([]map[string]any, 0, len(chunk))
+			for _, tgt := range chunk {
+				v := &views[tgt.viewIdx]
+				projected := make(map[string]any, len(df.InputProperties))
+				for _, inp := range df.InputProperties {
+					if slices.Contains(v.Redacted, inp) {
+						continue
+					}
+					if val, ok := v.Properties[inp]; ok {
+						projected[inp] = val
+					}
+				}
+				batchRows = append(batchRows, map[string]any{
+					"pk":         v.PK,
+					"version":    v.Version,
+					"properties": projected,
+				})
+			}
+
+			fnCtx, cancel := context.WithTimeout(ctx, time.Duration(df.EffectiveTimeoutMs())*time.Millisecond)
+			rawOut, err := rt.CallQuery(fnCtx, ont, ft.Function.Ref, action.QueryInvokeInput{
+				Ontology:   ont.APIName,
+				ScenarioID: scenarioID,
+				Actor: action.QueryActor{
+					ID:         c.ID,
+					OrgID:      c.OrgID,
+					Kind:       c.Kind,
+					OnBehalfOf: c.OnBehalfOf,
+					Groups:     c.Groups,
+					Roles:      c.Roles,
+					Clearance:  c.Clearance,
+					Markings:   c.Markings,
+				},
+				Params: map[string]any{
+					"objectType": tk.objectType,
+					"property":   tk.propName,
+					"rows":       batchRows,
+				},
+				AllowedWebhooks: ft.AllowedWebhooks(),
+			})
+			cancel()
+			if err != nil {
+				markUnavailable(chunk, tk.propName)
+				continue
+			}
+
+			valuesByPK, errorsByPK, ok := parseDerivedFunctionBatchOutput(rawOut)
+			if !ok {
+				markUnavailable(chunk, tk.propName)
+				continue
+			}
+
+			cacheTime := time.Now()
+			for _, tgt := range chunk {
+				v := &views[tgt.viewIdx]
+				if v.Properties == nil {
+					v.Properties = map[string]any{}
+				}
+				if rowErr := errorsByPK[v.PK]; rowErr != "" {
+					v.Properties[tk.propName] = nil
+					if v.ComputeErrors == nil {
+						v.ComputeErrors = map[string]string{}
+					}
+					v.ComputeErrors[tk.propName] = ComputeErrorFunctionUnavailable
+					continue
+				}
+				val, present := valuesByPK[v.PK]
+				if !present {
+					v.Properties[tk.propName] = nil
+					if v.ComputeErrors == nil {
+						v.ComputeErrors = map[string]string{}
+					}
+					v.ComputeErrors[tk.propName] = ComputeErrorFunctionUnavailable
+					continue
+				}
+				v.Properties[tk.propName] = val
+				s.derivedFnCache.put(tgt.cacheKey, val, cacheTime)
+			}
+		}
+	}
+}
+
+func parseDerivedFunctionBatchOutput(raw any) (values map[string]any, rowErrors map[string]string, ok bool) {
+	values = map[string]any{}
+	rowErrors = map[string]string{}
+	switch x := raw.(type) {
+	case map[string]any:
+		if rawErrs, hasErrs := x["errors"].(map[string]any); hasErrs {
+			for k, v := range rawErrs {
+				if v != nil {
+					rowErrors[k] = fmt.Sprint(v)
+				}
+			}
+		}
+		if nested, hasValues := x["values"].(map[string]any); hasValues {
+			for k, v := range nested {
+				values[k] = v
+			}
+			return values, rowErrors, true
+		}
+		if resultsArr, hasResults := x["results"].([]any); hasResults {
+			return parseDerivedFunctionBatchSlice(resultsArr, values, rowErrors)
+		}
+		// Plain map keyed directly by PK: {"WO-1": 0.92, "WO-2": 0.15}
+		for k, v := range x {
+			if k == "errors" {
+				continue
+			}
+			values[k] = v
+		}
+		return values, rowErrors, true
+	case []any:
+		return parseDerivedFunctionBatchSlice(x, values, rowErrors)
+	default:
+		return nil, nil, false
+	}
+}
+
+func parseDerivedFunctionBatchSlice(arr []any, values map[string]any, rowErrors map[string]string) (map[string]any, map[string]string, bool) {
+	for _, item := range arr {
+		m, isMap := item.(map[string]any)
+		if !isMap {
+			return nil, nil, false
+		}
+		pk, _ := m["pk"].(string)
+		if pk == "" {
+			continue
+		}
+		if errMsg, hasErr := m["error"].(string); hasErr && strings.TrimSpace(errMsg) != "" {
+			rowErrors[pk] = errMsg
+			continue
+		}
+		values[pk] = m["value"]
+	}
+	return values, rowErrors, true
+}

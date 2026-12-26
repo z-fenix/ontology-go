@@ -427,7 +427,7 @@ func MigrationCoverage(cs ChangeSet, migrations []Migration) []Change {
 					return true
 				}
 			case AddRequiredProp:
-				if m.Type == MigBackfill && pathHasProp(c.Path, m.ObjectType, m.Property) {
+				if (m.Type == MigBackfill || m.Type == MigTransformProperty) && pathHasProp(c.Path, m.ObjectType, m.Property) {
 					return true
 				}
 				if m.Type == MigRenameProperty && pathHasProp(c.Path, m.ObjectType, m.To) {

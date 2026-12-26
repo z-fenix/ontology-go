@@ -52,6 +52,7 @@ var organizationSeed = []string{
 	`INSERT INTO oms.ontology_version_file (org_id, ontology, branch, version, path, content) VALUES ($1, 'probe', 'main', 1, 'ontology.yaml', '')`,
 	`INSERT INTO oms.branch (org_id, ontology, name, base_version, head_version, created_by) VALUES ($1, 'probe', 'draft', 1, 1, 'alice')`,
 	`INSERT INTO oms.applied_migration (org_id, ontology, migration_key, kind, version, status, applied_by) VALUES ($1, 'probe', 'k', 'ddl', 1, 'APPLIED', 'alice')`,
+	`INSERT INTO oms.migration_backfill_job (id, org_id, ontology, ontology_version, migration_key, object_type, property, mode, expr, status, created_by) VALUES ($1 || '-bf', $1, 'probe', 1, 'transformProperty:Person:name@1', 'Person', 'name', 'TRANSFORM_EXPR', 'object.name', 'PENDING', 'alice')`,
 	`INSERT INTO oms.project (org_id, id, slug, display_name, parent_id) VALUES ($1, $1 || '-a', 'a', 'A', NULL), ($1, $1 || '-b', 'b', 'B', $1 || '-a'), ($1, $1 || '-c', 'c', 'C', $1 || '-b')`,
 	`INSERT INTO pipeline.definition (org_id, id, ontology, api_name) VALUES ($1, $1 || '-pipe', 'probe', 'people')`,
 	`INSERT INTO pipeline.run (org_id, id, pipeline_id, ontology, pipeline_name, mode, status) VALUES ($1, $1 || '-run', $1 || '-pipe', 'probe', 'people', 'RUN', 'SUCCEEDED')`,
@@ -159,7 +160,7 @@ func (e erasureEnv) organization(name string) string {
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
 			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.media_set", "oms.tenant_secret",
-			"oms.ontology_version", "oms.branch", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
+			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
 			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger"} {

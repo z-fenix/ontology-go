@@ -4,6 +4,7 @@ import type {
   AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
+  MigrationBackfillJob,
   ApplyBatchResponse,
   ApplyResult,
   ApprovalDelegation,
@@ -286,6 +287,25 @@ export async function diffBranch(cfg: SessionConfig, branch: string): Promise<Sp
 export async function listMigrations(cfg: SessionConfig): Promise<AppliedMigration[]> {
   const res = await requestJson<{ migrations?: AppliedMigration[] }>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/migrations`, cfg);
   return res.migrations ?? [];
+}
+
+export async function listMigrationBackfills(cfg: SessionConfig): Promise<MigrationBackfillJob[]> {
+  const res = await requestJson<{ jobs?: MigrationBackfillJob[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/migrations/backfills`,
+    cfg,
+  );
+  return res.jobs ?? [];
+}
+
+export async function resumeMigrationBackfill(cfg: SessionConfig, jobId: string): Promise<MigrationBackfillJob> {
+  const res = await requestJson<{ job: MigrationBackfillJob }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/migrations/backfills/${enc(jobId)}/resume`,
+    cfg,
+    { method: "POST" },
+  );
+  return res.job;
 }
 
 export interface FunctionRuntimeRecord {

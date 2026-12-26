@@ -16,14 +16,23 @@ type BoolCompiler func(at *ActionType, expr string) error
 // TemplateChecker validates every embedded expression in a template string.
 type TemplateChecker func(at *ActionType, template string) error
 
+// TransformExprChecker validates a transformProperty CEL expression against an ObjectType (MG004).
+type TransformExprChecker func(ot *ObjectType, expr string) error
+
 var (
-	boolCompiler    BoolCompiler
-	templateChecker TemplateChecker
+	boolCompiler         BoolCompiler
+	templateChecker      TemplateChecker
+	transformExprChecker TransformExprChecker
 )
 
 // SetExprHooks wires the CEL validators in. Called from an init in package expr's bridge file.
 func SetExprHooks(bc BoolCompiler, tc TemplateChecker) {
 	boolCompiler, templateChecker = bc, tc
+}
+
+// SetTransformExprHook wires the transformProperty CEL validator in from package expr.
+func SetTransformExprHook(fn TransformExprChecker) {
+	transformExprChecker = fn
 }
 
 type rawActionParam struct {
@@ -1198,10 +1207,10 @@ func (c *compiler) compileMigration(l located[Migration], i int) {
 	m := l.v
 	m.Pos = posOf(l.file, l.node)
 	p := fmt.Sprintf("migrations[%d]", i)
-	c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default")
+	c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default", "expr")
 	c.out.Migrations = append(c.out.Migrations, m)
-	if msg := c.migrationProblem(m); msg != "" {
-		c.errf("MG001", m.Pos, p, "%s", msg)
+	if code, msg := c.migrationProblemWithCode(m); msg != "" {
+		c.errf(code, m.Pos, p, "%s", msg)
 		return
 	}
 	for _, prev := range c.out.Migrations[:len(c.out.Migrations)-1] {
@@ -1218,6 +1227,57 @@ func (c *compiler) compileMigration(l located[Migration], i int) {
 				m.ObjectType, m.To, np.Column, ToSnake(m.From), m.To, ToSnake(m.From))
 		}
 	}
+}
+
+func (c *compiler) migrationProblemWithCode(m Migration) (string, string) {
+	if m.Type == MigTransformProperty {
+		if msg := c.transformMigrationProblem(m); msg != "" {
+			return "MG004", msg
+		}
+		return "", ""
+	}
+	if msg := c.migrationProblem(m); msg != "" {
+		return "MG001", msg
+	}
+	return "", ""
+}
+
+func (c *compiler) transformMigrationProblem(m Migration) string {
+	if m.ObjectType == "" {
+		return "transformProperty: objectType is required"
+	}
+	ot := c.out.ObjectTypes[m.ObjectType]
+	if ot == nil {
+		return fmt.Sprintf("transformProperty: object type %q is not defined%s", m.ObjectType, didYouMean(m.ObjectType, keys(c.out.ObjectTypes)))
+	}
+	if ot.IsVirtual() || ot.IsVirtualTable() {
+		return fmt.Sprintf("transformProperty: object type %q is virtual and cannot run persisted backfill migrations", m.ObjectType)
+	}
+	if m.Property == "" {
+		return "transformProperty needs property"
+	}
+	prop := ot.Properties[m.Property]
+	switch {
+	case prop == nil:
+		return fmt.Sprintf("transformProperty: %s has no property %q%s", m.ObjectType, m.Property, didYouMean(m.Property, ot.PropertyOrder))
+	case m.Property == ot.PrimaryKey:
+		return fmt.Sprintf("transformProperty: %s.%s cannot target primaryKey", m.ObjectType, m.Property)
+	case prop.IsDerived():
+		return fmt.Sprintf("transformProperty: %s.%s cannot target a derived property", m.ObjectType, m.Property)
+	case prop.Cipher != nil:
+		return fmt.Sprintf("transformProperty: %s.%s cannot target a Cipher-encrypted property", m.ObjectType, m.Property)
+	case prop.Type.Base == TVector:
+		return fmt.Sprintf("transformProperty: %s.%s cannot target a vector property", m.ObjectType, m.Property)
+	}
+	if strings.TrimSpace(m.Expr) == "" {
+		return "transformProperty needs expr (sandboxed CEL expression over object.* persisted properties)"
+	}
+	if transformExprChecker != nil {
+		if err := transformExprChecker(ot, m.Expr); err != nil {
+			return fmt.Sprintf("transformProperty: %v", err)
+		}
+	}
+	return ""
 }
 
 // migrationProblem checks a migration against the version being compiled (MG001). Whether it
@@ -1296,7 +1356,7 @@ func (c *compiler) migrationProblem(m Migration) string {
 	case MigRenameObjectType:
 		return "renameObjectType is not supported yet: add the new object type, copy the data, then drop the old one"
 	default:
-		return fmt.Sprintf("unknown migration type %q (one of renameProperty, dropProperty, castProperty, backfill, dropObjectType, dropAllEdits)", m.Type)
+		return fmt.Sprintf("unknown migration type %q (one of renameProperty, dropProperty, castProperty, backfill, transformProperty, dropObjectType, dropAllEdits)", m.Type)
 	}
 	return ""
 }

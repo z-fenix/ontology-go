@@ -796,6 +796,32 @@
        }
       }
      }
+    },
+    "function": {
+     "type": "object",
+     "additionalProperties": false,
+     "description": "Page-vectorized hosted FunctionType derived property (OT044).",
+     "required": [
+      "ref",
+      "inputProperties"
+     ],
+     "properties": {
+      "ref": {
+       "$ref": "common.schema.json#/$defs/memberName"
+      },
+      "inputProperties": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       }
+      },
+      "timeoutMs": {
+       "type": "integer",
+       "minimum": 100,
+       "maximum": 5000
+      }
+     }
     }
    }
   },

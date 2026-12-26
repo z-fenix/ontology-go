@@ -82,6 +82,8 @@ func main() {
 	svc.SetCodeEngine(codeEng)
 	indexes := oms.NewIndexBuilder(pool)
 	svc.SetIndexBuilder(indexes)
+	backfillWorker := oms.NewMigrationBackfillWorker(svc, pool)
+	svc.SetMigrationBackfillWorker(backfillWorker)
 	secretProvider, err := secrets.ProviderFromEnv(pool, "oms")
 	if err != nil {
 		slog.Error("secrets configuration", "err", err)
@@ -234,12 +236,18 @@ func main() {
 	}()
 	builderStopped := make(chan struct{})
 	go func() { indexes.Run(ctx); close(builderStopped) }()
+	backfillStopped := make(chan struct{})
+	go func() { backfillWorker.Run(ctx); close(backfillStopped) }()
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
 	select {
 	case <-builderStopped:
+	case <-shutCtx.Done():
+	}
+	select {
+	case <-backfillStopped:
 	case <-shutCtx.Done():
 	}
 	slog.Info("oms stopped")
