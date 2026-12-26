@@ -60,8 +60,10 @@ func (h *Handler) Routes() http.Handler {
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 				r.Get("/{pk}/media/{prop}", wrap(h.getObjectMediaReference))
 				r.Post("/{pk}/cipher/{prop}/decrypt", wrap(h.decryptObjectCipherProperty))
+				r.Get("/{pk}/writeback-status", wrap(h.getObjectWritebackStatus))
 			})
 		})
+		r.Post("/writeback-status/batch", wrap(h.batchObjectWritebackStatus))
 		r.Route("/interfaces/{iface}", func(r chi.Router) {
 			r.Post("/search", wrap(h.interfaceSearch))
 			r.Post("/aggregate", wrap(h.interfaceAggregate))

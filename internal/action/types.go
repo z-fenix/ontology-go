@@ -89,15 +89,17 @@ type ApplyRequest struct {
 
 // CriterionResult is the outcome of one submission criterion.
 type CriterionResult struct {
-	Index   int    `json:"index"`
-	Passed  bool   `json:"passed"`
-	Message string `json:"message,omitempty"`
+	Index           int               `json:"index"`
+	Passed          bool              `json:"passed"`
+	Message         string            `json:"message,omitempty"`
+	ParameterErrors map[string]string `json:"parameterErrors,omitempty"`
 }
 
 // Validation summarizes criteria evaluation.
 type Validation struct {
-	Result   string            `json:"result"` // VALID | INVALID
-	Criteria []CriterionResult `json:"criteria"`
+	Result          string            `json:"result"` // VALID | INVALID
+	Criteria        []CriterionResult `json:"criteria"`
+	ParameterErrors map[string]string `json:"parameterErrors,omitempty"`
 }
 
 // RefJSON is an object reference in API responses.

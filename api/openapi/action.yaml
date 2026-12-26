@@ -70,7 +70,7 @@ paths:
       summary: Validate an action without running it
       tags:
       - actions
-      description: Checks parameters, permissions and submission criteria; writes nothing.
+      description: Checks parameters, permissions, submission criteria and, when given, scheduledAt; writes nothing.
       requestBody:
         required: true
         content:
@@ -111,8 +111,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '501':
-          description: FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
-            engine.
+          description: 'FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
+            engine. For a request with scheduledAt: SCHEDULED_ACTIONS_DISABLED (automate-service is not enabled) or
+            SCHEDULED_ACTIONS_NEED_IAM (the deployment does not use the built-in IAM).'
           content:
             application/json:
               schema:
@@ -1923,7 +1924,7 @@ components:
         scheduledAt:
           type: string
           format: date-time
-          description: Optional future RFC3339 timestamp to defer execution. The action never runs earlier, also when it is approved before. When it is due it is checked again, with the rights its initiator has by then; if the initiator may not act any more, it ends as FAILED with REQUESTER_NOT_PERMITTED and the initiator is notified.
+          description: Optional future RFC3339 timestamp to defer execution. The action never runs earlier, also when it is approved before. When it is due it is checked again, with the rights its initiator has by then; if the initiator may not act any more, it ends as FAILED with REQUESTER_NOT_PERMITTED and the initiator is notified. A time that is not in the future is refused with 400 INVALID_SCHEDULED_AT. Inside a scenario (X-Onto-Scenario) an action cannot be scheduled; it is refused with 400 SCENARIO_SCHEDULING_UNSUPPORTED and not applied to the scenario.
     BatchRequest:
       type: object
       required:
@@ -1964,6 +1965,11 @@ components:
           type: boolean
         message:
           type: string
+        parameterErrors:
+          type: object
+          description: Per-parameter validation messages returned by hosted validation functions (AT016).
+          additionalProperties:
+            type: string
     Validation:
       type: object
       required:
@@ -1979,6 +1985,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CriterionResult'
+        parameterErrors:
+          type: object
+          description: Merged per-parameter validation errors across failed submission criteria.
+          additionalProperties:
+            type: string
     LinkEdit:
       type: object
       required:

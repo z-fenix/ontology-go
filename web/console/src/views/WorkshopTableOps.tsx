@@ -1,8 +1,9 @@
 import { Check, CheckSquare, Edit3, Lock, Play, Table2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   applyActionBatch,
+  batchObjectWritebackStatus,
   validateAction,
   type SessionConfig,
 } from "../api";
@@ -30,6 +31,7 @@ import type {
   CompiledOntology,
   I18nMap,
   ObjectView,
+  ObjectWritebackStatus,
   WorkshopBulkActionSpec,
   WorkshopInlineEditColumnSpec,
   WorkshopWidgetSpec,
@@ -38,6 +40,7 @@ import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
+import { WritebackStatusBadge } from "../components/WritebackStatusBadge";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
   const entry = i18n?.[locale] ?? i18n?.[locale.startsWith("en") ? "en-US" : "zh-CN"];
@@ -154,6 +157,49 @@ export function WorkshopObjectTableWidget({
   const [editDraft, setEditDraft] = useState<string>("");
   const [editBusy, setEditBusy] = useState(false);
   const submitEdit = useRepeatableApply();
+
+  // Optional external writeback synchronization status column
+  const hasDeclaredWritebackSinks = useMemo(() => {
+    if (!otName) return false;
+    return Object.values(ontology.writebackSinks ?? {}).some(
+      (s) => s && s.enabled !== false && s.objectType === otName,
+    );
+  }, [ontology.writebackSinks, otName]);
+  const [showWritebackCol, setShowWritebackCol] = useState<boolean>(
+    () => w.config?.showWritebackStatus === true || (w.config?.showWritebackStatus !== false && hasDeclaredWritebackSinks),
+  );
+  const [wbStatusMap, setWbStatusMap] = useState<Record<string, ObjectWritebackStatus>>({});
+
+  useEffect(() => {
+    if (w.config?.showWritebackStatus === true) {
+      setShowWritebackCol(true);
+    } else if (w.config?.showWritebackStatus === false) {
+      setShowWritebackCol(false);
+    } else if (hasDeclaredWritebackSinks) {
+      setShowWritebackCol(true);
+    }
+  }, [w.config?.showWritebackStatus, hasDeclaredWritebackSinks]);
+
+  const rowPksKey = useMemo(() => rows.map((r) => r.pk).join("\u001f"), [rows]);
+  useEffect(() => {
+    if (!showWritebackCol || isPolymorphic || !otName || rows.length === 0) {
+      setWbStatusMap({});
+      return;
+    }
+    let active = true;
+    const pks = rows.slice(0, 200).map((r) => r.pk);
+    batchObjectWritebackStatus(session, otName, pks)
+      .then((res) => {
+        if (active) setWbStatusMap(res.results ?? {});
+      })
+      .catch(() => {
+        if (active) setWbStatusMap({});
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showWritebackCol, isPolymorphic, otName, rowPksKey, session.ontology, session.token, session.actor, session.scenarioId, session.branch]);
 
   const toggleRow = (pk: string) => {
     setSelectedPks((prev) => (prev.includes(pk) ? prev.filter((x) => x !== pk) : [...prev, pk]));
@@ -309,6 +355,16 @@ export function WorkshopObjectTableWidget({
         }
         action={
           <div className="flex items-center gap-1.5">
+            {!isPolymorphic && otName && (
+              <Button
+                size="xs"
+                variant={showWritebackCol ? "primary" : "ghost"}
+                onClick={() => setShowWritebackCol((v) => !v)}
+                data-testid={`workshop-toggle-writeback-col-${w.id}`}
+              >
+                {t("writebackStatus.toggleColumnBtn")}
+              </Button>
+            )}
             {w.outputVariable && (
               <Badge tone="ai" mono>
                 → {w.outputVariable}
@@ -398,6 +454,9 @@ export function WorkshopObjectTableWidget({
                     </th>
                   );
                 })}
+                {showWritebackCol && !isPolymorphic && (
+                  <th data-testid={`workshop-col-writeback-${w.id}`}>{t("writebackStatus.columnTitle")}</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -542,6 +601,11 @@ export function WorkshopObjectTableWidget({
                         </td>
                       );
                     })}
+                    {showWritebackCol && !isPolymorphic && (
+                      <td data-testid={`workshop-writeback-cell-${row.pk}`}>
+                        <WritebackStatusBadge status={wbStatusMap[row.pk]} compact />
+                      </td>
+                    )}
                   </tr>
                 );
               })}

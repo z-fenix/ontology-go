@@ -35,6 +35,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
+import { ObjectWritebackStatusHeaderBadge } from "../components/WritebackStatusBadge";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
@@ -2040,6 +2041,12 @@ export function ObjectExplorerView({
             <>
               <Badge tone="blue">{resolveLabel(ontology.objectTypes[selectedObj.type], locale, selectedObj.type)}</Badge>
               <span className="font-mono-num">{selectedObj.pk}</span>
+              <ObjectWritebackStatusHeaderBadge
+                session={session}
+                ontology={ontology}
+                objectType={selectedObj.type}
+                pk={selectedObj.pk}
+              />
             </>
           )
         }

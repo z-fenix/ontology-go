@@ -115,6 +115,9 @@ func (e *Engine) compiledAction(ont *spec.CompiledOntology, at *spec.ActionType)
 	}
 	criteria := make([]*expr.Program, len(at.SubmissionCriteria))
 	for i, c := range at.SubmissionCriteria {
+		if c.Function != nil {
+			continue
+		}
 		if criteria[i], err = env.Compile(c.Expr); err != nil {
 			return nil, nil, fmt.Errorf("criterion %d of %s does not compile: %w", i, at.APIName, err)
 		}
@@ -462,10 +465,20 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err := e.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 		return nil, err
 	}
-	val := evalCriteria(at, criteria, vars)
+	val, err := e.evalSubmissionCriteria(ctx, ont, at, criteria, vars, rp, objs, req.Actor)
+	if err != nil {
+		return nil, err
+	}
 	if val.Result != StatusValid {
+		details := map[string]any{"criteria": val.Criteria}
+		if len(val.ParameterErrors) > 0 {
+			details["parameterErrors"] = val.ParameterErrors
+		}
 		return nil, apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
-			WithDetails(map[string]any{"criteria": val.Criteria})
+			WithDetails(details)
+	}
+	if err := e.checkSchedule(req); err != nil {
+		return nil, err
 	}
 
 	// 7. validate-only stops here (nothing is written)
@@ -533,14 +546,6 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
-	if req.ScheduledAt != nil {
-		if e.SchedulingRefused != nil {
-			return nil, e.SchedulingRefused
-		}
-		if !req.ScheduledAt.After(e.nowTime()) {
-			return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
-		}
-	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {

@@ -68,7 +68,7 @@ var erasureCategories = []erasureCategory{
 	{name: "media", tables: []string{"media.chunk", "media.extraction_draft", "media.document_version", "media.document",
 		"media.extraction_pipeline", "media.media_set"}},
 	{name: "scenarios", tables: []string{"edits.scenario_share", "edits.scenario_action", "edits.scenario_link_overlay", "edits.scenario_object_overlay", "edits.scenario"}},
-	{name: "changeEvents", tables: []string{"edits.outbox", "edits.held_event", "edits.writeback_dlq", "edits.writeback_sink_cursor"}},
+	{name: "changeEvents", tables: []string{"edits.outbox", "edits.held_event", "edits.object_writeback_status", "edits.writeback_dlq", "edits.writeback_sink_cursor"}},
 	{name: "actionRuns", tables: []string{"edits.scheduled_action", "edits.object_edit", "edits.side_effect_run", "edits.action_run"}},
 	{name: "approvals", tables: []string{"edits.approval_decision", "edits.approval_request", "edits.approval_delegation"}},
 	{name: "erasureTombstones", tables: []string{"edits.erased_object"}},

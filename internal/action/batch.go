@@ -219,10 +219,17 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 			return nil, failAt(err)
 		}
-		val := evalCriteria(at, criteria, vars)
+		val, cerr := staged.evalSubmissionCriteria(ctx, ont, at, criteria, vars, rp, objs, req.Actor)
+		if cerr != nil {
+			return nil, failAt(cerr)
+		}
 		if val.Result != StatusValid {
+			details := map[string]any{"criteria": val.Criteria}
+			if len(val.ParameterErrors) > 0 {
+				details["parameterErrors"] = val.ParameterErrors
+			}
 			return nil, failAt(apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
-				WithDetails(map[string]any{"criteria": val.Criteria}))
+				WithDetails(details))
 		}
 
 		if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {

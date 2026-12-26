@@ -162,13 +162,9 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 		}
 	}
 
-	// AT003: submission criteria must compile to bool.
+	// AT003 / AT016: submission criteria must declare either a boolean CEL expr or a hosted validation FunctionType.
+	c.checkSubmissionCriteria(f, n, p, at)
 	if boolCompiler != nil {
-		for i, cr := range at.SubmissionCriteria {
-			if err := boolCompiler(at, cr.Expr); err != nil {
-				c.errf("AT003", posOf(f, n), fmt.Sprintf("%s.submissionCriteria[%d]", p, i), "invalid expression: %v", err)
-			}
-		}
 		for _, pn := range at.ParamOrder {
 			if ap := at.Parameters[pn]; ap != nil && ap.VisibleWhen != "" {
 				if err := boolCompiler(at, ap.VisibleWhen); err != nil {
@@ -176,9 +172,6 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 				}
 			}
 		}
-	}
-	for i, cr := range at.SubmissionCriteria {
-		c.checkEncryptedReads(posOf(f, n), fmt.Sprintf("%s.submissionCriteria[%d]", p, i), at, cr.Expr)
 	}
 	for _, pn := range at.ParamOrder {
 		if ap := at.Parameters[pn]; ap != nil {
@@ -344,6 +337,141 @@ func (c *compiler) validateActionParamTemplateRefs(code string, pos SourcePos, p
 		} else if refParam.Type.Interface != "" {
 			if iface := c.out.InterfaceTypes[refParam.Type.Interface]; iface != nil && iface.Properties[propName] == nil {
 				c.errf(code, pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refName, didYouMean(propName, iface.PropertyOrder))
+			}
+		}
+	}
+}
+
+func (c *compiler) checkSubmissionCriteria(f string, n *yaml.Node, p string, at *ActionType) {
+	scNode := fieldNode(n, "submissionCriteria")
+	for i, cr := range at.SubmissionCriteria {
+		cp := fmt.Sprintf("%s.submissionCriteria[%d]", p, i)
+		pos := posOf(f, n)
+		var itemNode *yaml.Node
+		if scNode != nil && scNode.Kind == yaml.SequenceNode && i < len(scNode.Content) {
+			itemNode = scNode.Content[i]
+			pos = posOf(f, itemNode)
+			c.checkKeys(f, itemNode, cp, "expr", "function", "message")
+		}
+		hasExpr := strings.TrimSpace(cr.Expr) != ""
+		hasFn := cr.Function != nil
+		if hasExpr == hasFn {
+			c.errf("AT016", pos, cp, "submissionCriteria[%d] must specify exactly one of expr or function", i)
+			continue
+		}
+		if hasExpr {
+			if boolCompiler != nil {
+				if err := boolCompiler(at, cr.Expr); err != nil {
+					c.errf("AT003", pos, cp, "invalid expression: %v", err)
+				}
+			}
+			c.checkEncryptedReads(pos, cp, at, cr.Expr)
+			continue
+		}
+		fnSpec := cr.Function
+		fnPath := cp + ".function"
+		if itemNode != nil {
+			if fnNode := fieldNode(itemNode, "function"); fnNode != nil {
+				c.checkKeys(f, fnNode, fnPath, "ref", "params", "timeoutMs")
+			}
+		}
+		ref := strings.TrimSpace(fnSpec.Ref)
+		if ref == "" {
+			c.errf("AT016", pos, fnPath+".ref", "validation function ref is required")
+			continue
+		}
+		ft := c.out.FunctionTypes[ref]
+		switch {
+		case ft == nil:
+			if c.hasActionTypeNamed(ref) {
+				c.errf("AT016", pos, fnPath+".ref",
+					"validation criterion cannot bind write actionType %q; only hosted read-only functionTypes are allowed", ref)
+			} else {
+				c.errf("AT016", pos, fnPath+".ref",
+					"validation function references unknown functionType %q%s", ref, didYouMean(ref, keys(c.out.FunctionTypes)))
+			}
+		case ft.IsLLM():
+			c.errf("AT016", pos, fnPath+".ref",
+				"validation function %q cannot be a non-deterministic kind=llm AIP Logic function; use a hosted read-only functionType", ref)
+		case ft.Function.Runtime == "" || ft.Function.Ref == "":
+			c.errf("AT016", pos, fnPath+".ref",
+				"validation function %q must be a hosted runtime functionType (with function.runtime and function.ref)", ref)
+		}
+		if fnSpec.TimeoutMs != 0 && (fnSpec.TimeoutMs < MinCriterionFunctionTimeoutMs || fnSpec.TimeoutMs > MaxCriterionFunctionTimeoutMs) {
+			c.errf("AT016", pos, fnPath+".timeoutMs",
+				"validation function timeoutMs must be between %d and %d (got %d)",
+				MinCriterionFunctionTimeoutMs, MaxCriterionFunctionTimeoutMs, fnSpec.TimeoutMs)
+		}
+		for _, fpk := range keys(fnSpec.Params) {
+			if ft != nil && ft.Parameters[fpk] == nil {
+				c.errf("AT016", pos, fnPath+".params."+fpk,
+					"validation function passes unknown parameter %q to functionType %s%s", fpk, ft.APIName, didYouMean(fpk, ft.ParamOrder))
+			}
+			raw := fnSpec.Params[fpk]
+			c.validateCriterionFunctionParamTemplate(pos, fnPath+".params."+fpk, at, raw)
+			normalized := normalizeParamsPrefixInTemplate(raw)
+			c.checkEncryptedReads(pos, fnPath+".params."+fpk, at, normalized)
+		}
+		if ft != nil {
+			for _, reqName := range ft.ParamOrder {
+				fp := ft.Parameters[reqName]
+				if fp != nil && fp.Required && fp.Default == nil {
+					if _, provided := fnSpec.Params[reqName]; !provided {
+						c.errf("AT016", pos, fnPath+".params",
+							"validation function omits required parameter %q of functionType %s", reqName, ft.APIName)
+					}
+				}
+			}
+		}
+	}
+}
+
+// normalizeParamsPrefixInTemplate strips an optional leading "params." inside {{...}} tokens so
+// {{params.workOrder.prop}} and {{workOrder.prop}} share the same parameter and cipher validation.
+func normalizeParamsPrefixInTemplate(raw string) string {
+	return reActionMustacheToken.ReplaceAllStringFunc(raw, func(tok string) string {
+		inner := strings.TrimSpace(tok[2 : len(tok)-2])
+		if strings.HasPrefix(inner, "params.") {
+			return "{{" + strings.TrimSpace(strings.TrimPrefix(inner, "params.")) + "}}"
+		}
+		return tok
+	})
+}
+
+func (c *compiler) validateCriterionFunctionParamTemplate(pos SourcePos, path string, at *ActionType, raw string) {
+	openN, closeN := countTemplates(raw)
+	if openN != closeN {
+		c.errf("AT016", pos, path, "unbalanced template braces in %q", raw)
+		return
+	}
+	for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
+		inner := strings.TrimSpace(m[1])
+		inner = strings.TrimPrefix(inner, "params.")
+		parsed := reActionParamPath.FindStringSubmatch(inner)
+		if parsed == nil {
+			c.errf("AT016", pos, path, "template %q must reference {{params.param}}, {{params.objParam.prop}}, {{param}}, or {{objParam.prop}}", m[0])
+			continue
+		}
+		refName, propName := parsed[1], parsed[2]
+		refParam := at.Parameters[refName]
+		if refParam == nil {
+			c.errf("AT016", pos, path, "references unknown action parameter %q%s", refName, didYouMean(refName, at.ParamOrder))
+			continue
+		}
+		if propName == "" || propName == "pk" {
+			continue
+		}
+		if refParam.Type.Kind != KindObjectRef {
+			c.errf("AT016", pos, path, "parameter %q is not an objectRef and cannot access property %q", refName, propName)
+			continue
+		}
+		if refParam.Type.ObjectType != "" {
+			if refOT := c.out.ObjectTypes[refParam.Type.ObjectType]; refOT != nil && refOT.Properties[propName] == nil {
+				c.errf("AT016", pos, path, "property %q not found on %s (parameter %q)%s", propName, refOT.APIName, refName, didYouMean(propName, refOT.PropertyOrder))
+			}
+		} else if refParam.Type.Interface != "" {
+			if iface := c.out.InterfaceTypes[refParam.Type.Interface]; iface != nil && iface.Properties[propName] == nil {
+				c.errf("AT016", pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refName, didYouMean(propName, iface.PropertyOrder))
 			}
 		}
 	}

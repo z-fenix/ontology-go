@@ -140,6 +140,9 @@ type Service struct {
 	CipherStore    *secrets.Store
 	CipherLicenses CipherLicenseResolver
 
+	// WritebackStatus reads per-object external writeback sync status (edits.object_writeback_status).
+	WritebackStatus WritebackStatusStore
+
 	// Visible enables permission push-down (nil: one Check per candidate object).
 	Visible *authz.VisibleSets
 

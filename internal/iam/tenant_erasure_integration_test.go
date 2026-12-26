@@ -34,6 +34,7 @@ var organizationSeed = []string{
 	`INSERT INTO edits.scenario_object_overlay (org_id, scenario_id, object_type, object_pk, op) VALUES ($1, $1 || '-scn', 'Person', 'P-1', 'MODIFY')`,
 	`INSERT INTO edits.scenario_share (org_id, id, scenario_id, subject_type, subject_id, role, granted_by) VALUES ($1, $1 || '-share', $1 || '-scn', 'USER', 'bob', 'VIEWER', 'alice')`,
 	`INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload) VALUES ($1, 'probe', 'Person', 'P-1', 'ObjectEdited', '{"name":"Jane Doe"}')`,
+	`INSERT INTO edits.object_writeback_status (org_id, ontology, object_type, pk, sink_name, status, last_outbox_id, attempts) VALUES ($1, 'probe', 'Person', 'P-1', 'erpSync', 'PENDING', 1, 0)`,
 	`INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind, request_hash, parameters, status) VALUES ($1, $1 || '-act', 'probe', 1, 'rename', 'alice', 'USER', '', '{"name":"Jane Doe"}', 'COMMITTED')`,
 	`INSERT INTO edits.scheduled_action (id, org_id, ontology, action_type, actor_id, scheduled_at, status) VALUES ($1 || '-sched', $1, 'probe', 'rename', 'alice', now() + interval '1 hour', 'SCHEDULED')`,
 	`INSERT INTO automate.mute_window (org_id, ontology, automation_name, scope_key, muted_until) VALUES ($1, 'probe', 'triage', 'obj:P-1', now() + interval '5 minutes')`,
@@ -157,7 +158,7 @@ func (e erasureEnv) organization(name string) string {
 	e.t.Cleanup(func() { // the append-only ledgers stay, nobody can delete them
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
-			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "media.media_set", "oms.tenant_secret",
+			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.media_set", "oms.tenant_secret",
 			"oms.ontology_version", "oms.branch", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",

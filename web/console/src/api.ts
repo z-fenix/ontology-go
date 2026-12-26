@@ -5369,6 +5369,32 @@ export async function explainObjectSecurity(
   );
 }
 
+export async function getObjectWritebackStatus(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+): Promise<import("./types").ObjectWritebackStatus> {
+  return requestJson<import("./types").ObjectWritebackStatus>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/writeback-status`,
+    cfg,
+    { includeScenario: true },
+  );
+}
+
+export async function batchObjectWritebackStatus(
+  cfg: SessionConfig,
+  objectType: string,
+  pks: string[],
+): Promise<import("./types").BatchWritebackStatusResult> {
+  return requestJson<import("./types").BatchWritebackStatusResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback-status/batch`,
+    cfg,
+    { method: "POST", body: { objectType, pks }, includeScenario: true },
+  );
+}
+
 export function simulateAccessImpact(
   cfg: SessionConfig,
   req: AccessSimulateRequest,
