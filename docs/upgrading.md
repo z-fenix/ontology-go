@@ -2,6 +2,25 @@
 
 ---
 
+## 升级到 1.0.0（从 0.9.0 升级）
+
+**1.0.0** 为 `ontology-go` 正式 GA 里程碑版本，在 0.9.0 基础上补齐全部企业级数据安全、运行时诊断、托管校验与大表迁移闭环：
+- **列加密与访问许可（迁移 `000091`，规则 `OT043`）**：支持 `cipherChannels` 与字符串字段列级信封加密、不可逆显示掩码、`ENCRYPT`/`DECRYPT` 独立许可、单字段审计解密（强制填写理由并写 `audit.read_log`），以及管理台与 `ontoctl cipher` 治理工具。
+- **七层对象访问权限诊断器（无需迁移）**：新增 `POST /api/v1/ontologies/{ont}/security/explain`、`ontoctl security explain`、控制台安全诊断面板与 Object 360°「为何不可执行？」气泡，只读穿透 OpenFGA、受限视图、CBAC Markings、列脱敏、Cipher 许可、写策略与动作提交条件七层权限链路。
+- **托管函数动作提交校验器与对象级外部写回状态账本（迁移 `000092`，规则 `AT016`）**：`submissionCriteria` 支持托管只读函数校验并返回字段级 `parameterErrors`（容器不可用时严格 fail-closed 返回 `503 VALIDATION_FUNCTION_UNAVAILABLE`）；新增 `edits.object_writeback_status` 严格 RLS 账本、`GET .../writeback-status` 与批量查询接口，在 Object 360° 与 Workshop 表格展示实时写回同步徽标（CoW 沙箱内展示 `STAGED_IN_SCENARIO` 绝不污染主库）。
+- **定时动作幂等键去重（迁移 `000093`）**：同一调用者与 `Idempotency-Key` 提交定时动作仅入队一次，避免重试产生重复定时任务。
+- **按页向量化函数派生属性与大表表达式分批回填迁移（迁移 `000094`，规则 `OT044`、`MG004`）**：`derived.function` 对当前页可见脱敏快照按最多 200 行单次批量求值、15 秒权限隔离短缓存并显式返回 `__computeErrors`（严禁对未物化函数派生列过滤/排序/聚合，返回 `400 FUNCTION_DERIVED_NOT_FILTERABLE`）；新增 `transformProperty` 沙箱 CEL 转换迁移与 `oms.migration_backfill_job` 双轨引擎（`<= 10,000` 行发布事务内同步完成，`> 10,000` 行按 `5,000` 行/批短事务后台推进并自动跳过 `_edited_props` 并发人工编辑行），配套 `GET/POST .../migrations/backfills`、控制台进度卡片与 `ontoctl migrations backfill-status`。
+- **全协议与可视化搭建器拉齐、Workshop × AIP 沙箱方案卡与红队安全评测门禁（迁移 `000095`）**：`VisualWorkshopBuilder` 完整覆盖 `quiver_card`/`pivot_table`/`object_list`/`aip_agent` 并保证无损 YAML 双向同步；MCP Server 与 GraphQL Gateway 全面拉齐 `geoshape`、高阶分桶/百分位、时态 `asOf`、`timeseries_formula`、`mediaReference`/`media_reference_meta`、`workshopSavedViews` 与定时动作查询/人工确认取消；Workshop 嵌入式 `aip_agent` 强制执行 Scenario-First 策略并展示含 KPI 前后 Delta 的「沙箱方案预览卡」；`EvalCase.securityAssertions`（`expectInjectionBlocked`/`expectTaintApprovalDowngrade`/`forbiddenOutputPatterns`/`simulateCaller`）在 `replay` 与 `live` 双模强守门并联动变更提案第 6 门禁 `aip_eval_regression`。
+
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 确认待升级环境无重复迁移序号，使用 Helm Chart `1.0.0`（或手动依次）执行数据库迁移 `000091`–`000095`。五项迁移均为新增严格 RLS 表/列与约束扩展，不改动已有业务对象数据，且所有新表均已接入 `onto_tenant_rls` 与租户清退体系。
+3. 滚动更新全部平台服务与控制台：`oms`、`action-service`、`query-service`、`agent-service`、`automate-service`、`mcp-server`、`graphql-gateway`、`iam-service` 与 `web-console`（Helm 升级会自动滚动更新，自建部署请确保最后重启 `web-console` 以刷新上游服务地址）。
+4. 在使用 `derived.function`（`OT044`）、`submissionCriteria[].function`（`AT016`）或 `transformProperty`（`MG004`）发布新本体前，先用新版 `ontoctl validate` 做编译期静态检查；升级完成后运行 `recovery check` 验证集群健康。
+
+---
+
 ## 升级到 0.9.0（从 0.8.0 升级）
 
 **0.9.0** 新增按接口查询、展示和触发，新增定时动作、多步自动化、草稿分支的 SDK 预发布、变更提案的两项合并检查、工作台筛选书签和 Quiver 图表组件，新增列加密、对象访问权限诊断和媒体引用属性，以及 SQL Server、ClickHouse 和托管 Iceberg 数据集的虚拟表，并修复 0.8.0 里的安全与数据问题：审计外送可能把服务的环境变量发往外部，并以明文保存和返回密钥，合并与拆分重复对象的权限检查不完整，自动化模拟触发会显示无权查看的对象，工作台动作可能改到编号相同的其他对象，密钥内容为空时仍会不带凭据继续发送，流水线读取外部数据源时不检查出站白名单、读取平台数据库时不按组织隔离，租户清退总是失败。数据库迁移为 `000084`–`000091`。**本版本含安全修复，建议尽快升级。**

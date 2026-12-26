@@ -312,4 +312,98 @@ describe("writing Workshop YAML", () => {
     expect(parse(serializeWorkshopAppYaml(app))).toEqual({ workshopApps: [expected] });
     expect(parse(serializeWorkshopAppYaml(app, false))).toEqual({ workshopApp: expected });
   });
+
+  it("round-trips quiver_card, pivot_table, object_list, and aip_agent widgets losslessly while preserving comments", () => {
+    const src = `# Operations Workbench v1.0
+workshopApp:
+  apiName: opsHub
+  displayName: Ops Hub
+  variables:
+    - name: orders
+      kind: objectSet
+      objectType: WorkOrder
+    - name: selectedOrder
+      kind: selectedObject
+      objectType: WorkOrder
+  widgets:
+    - id: q1
+      kind: quiver_card
+      title: Status Breakdown
+      quiverCard:
+        boardId: qb_ops
+        cardId: card_status
+        cardKind: aggregate_chart
+        objectType: WorkOrder
+        chartType: donut
+        groupBy: status
+        metricOp: countDistinct
+        metricField: id
+        parameterBindings:
+          region: activeRegion
+      events:
+        onChartClick:
+          - kind: setVariable
+            targetVariable: orders
+            filterField: status
+            value: "{{clicked.group}}"
+    - id: p1
+      kind: pivot_table
+      title: Priority x Status
+      inputVariable: orders
+      pivot:
+        rowProperty: priority
+        columnProperty: status
+        metricOp: p95
+        metricField: estimatedHours
+        unit: h
+    - id: l1
+      kind: object_list
+      title: Work Order Feed
+      inputVariable: orders
+      outputVariable: selectedOrder
+      columns: [id, title, status]
+      events:
+        onRowClick:
+          - kind: openDrawer
+            objectView: workOrderDetail
+    - id: a1
+      kind: aip_agent
+      title: Ops Copilot
+      agentType: mroCopilot
+      contextVariables: [orders, selectedOrder]
+`;
+    const edited = edit(src, (app) => ({
+      widgets: app.widgets!.map((w) => {
+        if (w.id === "q1") {
+          return {
+            ...w,
+            quiverCard: { ...w.quiverCard, chartType: "bar", parameterBindings: { region: "activeRegion", status: "selectedStatus" } },
+          };
+        }
+        if (w.id === "p1") {
+          return { ...w, pivot: { ...w.pivot!, metricOp: "sum", unit: "hrs" } };
+        }
+        if (w.id === "l1") {
+          return { ...w, columns: ["id", "title", "priority", "status"] };
+        }
+        if (w.id === "a1") {
+          return { ...w, agentType: "fleetCopilot", contextVariables: ["orders"] };
+        }
+        return w;
+      }),
+    }));
+
+    expect(edited).toContain("# Operations Workbench v1.0");
+    const reparsed = parseWorkshopAppYaml(edited);
+    expect(reparsed).not.toBeNull();
+    const byId = Object.fromEntries((reparsed!.app.widgets ?? []).map((w) => [w.id, w]));
+    expect(byId.q1.quiverCard?.chartType).toBe("bar");
+    expect(byId.q1.quiverCard?.parameterBindings).toEqual({ region: "activeRegion", status: "selectedStatus" });
+    expect(byId.q1.events?.onChartClick?.[0]).toMatchObject({ kind: "setVariable", targetVariable: "orders", filterField: "status" });
+    expect(byId.p1.pivot).toMatchObject({ rowProperty: "priority", columnProperty: "status", metricOp: "sum", metricField: "estimatedHours", unit: "hrs" });
+    expect(byId.l1.columns).toEqual(["id", "title", "priority", "status"]);
+    expect(byId.l1.events?.onRowClick?.[0]?.kind).toBe("openDrawer");
+    expect(byId.a1.agentType).toBe("fleetCopilot");
+    expect(byId.a1.contextVariables).toEqual(["orders"]);
+  });
 });

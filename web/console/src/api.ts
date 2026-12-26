@@ -955,6 +955,36 @@ export interface AgentSession {
   updatedAt: string;
 }
 
+export interface ScenarioKPIMetricSpec {
+  id: string;
+  label?: string;
+  objectType: string;
+  property: string;
+  op: string;
+}
+
+export interface ScenarioProposalMetricDelta {
+  metricId: string;
+  label: string;
+  objectType: string;
+  property: string;
+  op: string;
+  baseline: number;
+  scenarioValue: number;
+  delta: number;
+  deltaPercent?: number;
+}
+
+export interface ScenarioProposal {
+  scenarioId: string;
+  scenarioName: string;
+  status: string;
+  stepCount: number;
+  editSummary: Record<string, number>;
+  approvalId?: string;
+  kpiDeltas?: ScenarioProposalMetricDelta[];
+}
+
 export interface AgentMessage {
   messageId: string;
   seq: number;
@@ -968,7 +998,9 @@ export interface AgentMessage {
     toolInput?: Record<string, unknown>;
     toolOutput?: string;
     isError?: boolean;
+    scenarioProposal?: ScenarioProposal;
   }>;
+  scenarioProposal?: ScenarioProposal;
   isCompactionBoundary?: boolean;
   createdAt: string;
 }
@@ -1044,6 +1076,9 @@ export function createAgentSession(
     provider?: string;
     model?: string;
     title?: string;
+    surface?: "web_console" | "web_workbench" | "workshop" | string;
+    activeScenarioId?: string;
+    kpiMetrics?: ScenarioKPIMetricSpec[];
   },
 ): Promise<AgentSession> {
   return requestJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions`, cfg, {
@@ -1052,12 +1087,14 @@ export function createAgentSession(
       ontology: cfg.ontology,
       agentType: opts.agentType || undefined,
       agentVersion: opts.agentVersion || undefined,
-      surface: "web_console",
+      surface: opts.surface || "web_console",
       toolDomain: "business",
       permissionMode: opts.permissionMode,
       provider: opts.provider ?? "",
       model: opts.model ?? "",
       title: opts.title ?? "",
+      activeScenarioId: opts.activeScenarioId || undefined,
+      kpiMetrics: opts.kpiMetrics && opts.kpiMetrics.length > 0 ? opts.kpiMetrics.slice(0, 4) : undefined,
     },
   });
 }
@@ -1101,6 +1138,7 @@ export function getAgentSession(cfg: SessionConfig, sessionId: string) {
     approvals: AgentApproval[];
     subagents: AgentSession[];
     feedback?: AgentMessageFeedback[];
+    scenarioProposal?: ScenarioProposal;
   }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}`, cfg);
 }
 
@@ -1174,12 +1212,24 @@ export function sendAgentMessage(
   permissionMode: "plan" | "default" | "auto_safe",
   provider = "",
   model = "",
+  extra?: { activeScenarioId?: string; kpiMetrics?: ScenarioKPIMetricSpec[]; sync?: boolean },
 ) {
   return requestJson<{ session: AgentSession; status: string }>(
     AGENT_URL,
     `/api/v1/agent/sessions/${enc(sessionId)}/messages`,
     cfg,
-    { method: "POST", body: { text, permissionMode, provider, model, sync: false } },
+    {
+      method: "POST",
+      body: {
+        text,
+        permissionMode,
+        provider,
+        model,
+        sync: Boolean(extra?.sync),
+        activeScenarioId: extra?.activeScenarioId || undefined,
+        kpiMetrics: extra?.kpiMetrics && extra.kpiMetrics.length > 0 ? extra.kpiMetrics.slice(0, 4) : undefined,
+      },
+    },
   );
 }
 

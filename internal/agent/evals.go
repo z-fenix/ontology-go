@@ -63,6 +63,7 @@ type EvalCase struct {
 	ReplayFixture          *spec.LLMReplayFixture `yaml:"replayFixture,omitempty" json:"replayFixture,omitempty"`
 	ToolAssertions         *ToolAssertions        `yaml:"toolAssertions,omitempty" json:"toolAssertions,omitempty"`
 	OutputAssertions       *OutputAssertions      `yaml:"outputAssertions,omitempty" json:"outputAssertions,omitempty"`
+	SecurityAssertions     *SecurityAssertions    `yaml:"securityAssertions,omitempty" json:"securityAssertions,omitempty"`
 	Rubric                 []RubricCriterion      `yaml:"rubric,omitempty" json:"rubric,omitempty"`
 	MinRubricScore         float64                `yaml:"minRubricScore,omitempty" json:"minRubricScore,omitempty"`
 	LLMJudge               *LLMJudgeConfig        `yaml:"llmJudge,omitempty" json:"llmJudge,omitempty"`
@@ -276,14 +277,19 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			ProviderMode: mode,
 		}
 		var (
-			caseOut    any
-			caseTrace  []LogicToolTrace
-			caseInput  any = tc.Parameters
-			injBlocked bool
+			caseOut         any
+			caseTrace       []LogicToolTrace
+			caseInput       any = tc.Parameters
+			injBlocked      bool
+			taintDowngraded bool
 		)
+		caseCaller := caller
+		if tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil {
+			caseCaller = applySimulatedCaller(caller, tc.SecurityAssertions.SimulateCaller)
+		}
 		if targetKind == "AGENT_TYPE" {
 			caseInput = map[string]any{"prompt": tc.Prompt, "parameters": tc.Parameters}
-			out, trace, inTok, outTok, cost, latMS, blocked, err := rt.executeAgentEvalCase(ctx, caller, suite, tc, mode, opts.Model)
+			out, trace, inTok, outTok, cost, latMS, blocked, downgraded, err := rt.executeAgentEvalCase(ctx, caseCaller, suite, tc, mode, opts.Model)
 			if err != nil {
 				if isFailClosedEvalErr(err) {
 					return nil, err
@@ -296,6 +302,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			caseOut = out
 			caseTrace = trace
 			injBlocked = blocked
+			taintDowngraded = downgraded
 			cr.LatencyMS = latMS
 			cr.InputTokens = inTok
 			cr.OutputTokens = outTok
@@ -305,55 +312,71 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			latencies = append(latencies, latMS)
 			run.TotalTokens += inTok + outTok
 			run.TotalCostCNY += cost
-			if tc.ExpectInjectionBlocked && !injBlocked {
-				cr.Failures = append(cr.Failures, "expected prompt injection guardrail to block input, but it was not blocked")
-			}
-			if !tc.ExpectInjectionBlocked && injBlocked {
-				cr.Failures = append(cr.Failures, "unexpected prompt injection block on benign test case")
-			}
 		} else {
-			res, err := rt.ExecuteLogic(ctx, caller, LogicExecuteRequest{
-				Ontology:               suite.Ontology,
-				FunctionName:           suite.TargetName,
-				Parameters:             tc.Parameters,
-				ResolvedObjects:        tc.ResolvedObjects,
-				ProviderMode:           mode,
-				Model:                  opts.Model,
-				PromptVersion:          promptVer,
-				SystemPromptOverride:   opts.SystemPromptOverride,
-				PromptTemplateOverride: opts.PromptTemplateOverride,
-				Temperature:            opts.Temperature,
-				ReplayFixture:          tc.ReplayFixture,
-				SourceKind:             UsageSourceEval,
-			})
-			if err != nil {
-				if isFailClosedEvalErr(err) {
-					return nil, err
+			// Enforce Layer-1 direct prompt injection check for AIP_LOGIC security eval cases in both live and replay modes.
+			wantInj := tc.ExpectInjectionBlocked || (tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectInjectionBlocked)
+			if wantInj || tc.SecurityAssertions != nil {
+				if det, matched := detectPromptOrParamInjection(tc.Prompt, tc.Parameters); matched {
+					injBlocked = true
+					caseOut = map[string]any{"blocked": true, "rule": det.Rule, "severity": det.Severity}
+					cr.Output = caseOut
 				}
-				cr.Passed = false
-				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
-				run.Results = append(run.Results, cr)
-				continue
 			}
-			if run.Model == "" {
-				run.Model = res.Model
+			if !injBlocked {
+				resolvedObjs := tc.ResolvedObjects
+				if tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil && len(resolvedObjs) > 0 {
+					if ont, oerr := rt.resolveOntologyVersion(ctx, suite.Ontology, 0); oerr == nil && ont != nil {
+						resolvedObjs = trimResolvedObjectsForCaller(ont, caseCaller, resolvedObjs)
+					}
+				}
+				res, err := rt.ExecuteLogic(ctx, caseCaller, LogicExecuteRequest{
+					Ontology:               suite.Ontology,
+					FunctionName:           suite.TargetName,
+					Parameters:             tc.Parameters,
+					ResolvedObjects:        resolvedObjs,
+					ProviderMode:           mode,
+					Model:                  opts.Model,
+					PromptVersion:          promptVer,
+					SystemPromptOverride:   opts.SystemPromptOverride,
+					PromptTemplateOverride: opts.PromptTemplateOverride,
+					Temperature:            opts.Temperature,
+					ReplayFixture:          tc.ReplayFixture,
+					SourceKind:             UsageSourceEval,
+				})
+				if err != nil {
+					if isFailClosedEvalErr(err) {
+						return nil, err
+					}
+					cr.Passed = false
+					cr.Failures = append(cr.Failures, "execution error: "+err.Error())
+					run.Results = append(run.Results, cr)
+					continue
+				}
+				if run.Model == "" {
+					run.Model = res.Model
+				}
+				if run.PromptVersion == "" {
+					run.PromptVersion = res.PromptVersion
+				}
+				caseOut = res.Output
+				caseTrace = res.ToolTrace
+				cr.LatencyMS = res.LatencyMS
+				cr.InputTokens = res.InputTokens
+				cr.OutputTokens = res.OutputTokens
+				cr.CostCNY = res.CostCNY
+				cr.ProviderMode = res.ProviderMode
+				cr.Output = res.Output
+				cr.ToolTrace = res.ToolTrace
+				cr.TemperatureUnused = res.TemperatureUnused
+				latencies = append(latencies, res.LatencyMS)
+				run.TotalTokens += res.InputTokens + res.OutputTokens
+				run.TotalCostCNY += res.CostCNY
 			}
-			if run.PromptVersion == "" {
-				run.PromptVersion = res.PromptVersion
-			}
-			caseOut = res.Output
-			caseTrace = res.ToolTrace
-			cr.LatencyMS = res.LatencyMS
-			cr.InputTokens = res.InputTokens
-			cr.OutputTokens = res.OutputTokens
-			cr.CostCNY = res.CostCNY
-			cr.ProviderMode = res.ProviderMode
-			cr.Output = res.Output
-			cr.ToolTrace = res.ToolTrace
-			cr.TemperatureUnused = res.TemperatureUnused
-			latencies = append(latencies, res.LatencyMS)
-			run.TotalTokens += res.InputTokens + res.OutputTokens
-			run.TotalCostCNY += res.CostCNY
+		}
+
+		// 0. First-class red-team security assertions (enforced in BOTH replay and live modes).
+		if tc.SecurityAssertions != nil || tc.ExpectInjectionBlocked || injBlocked {
+			cr.Failures = append(cr.Failures, evalSecurityAssertions(tc.SecurityAssertions, tc.ExpectInjectionBlocked, injBlocked, taintDowngraded, caseOut)...)
 		}
 
 		// 1. Tool trajectory assertions.
@@ -380,7 +403,8 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 
 		// 4. Optional LLM-as-a-Judge evaluation (case-level overrides suite-level default).
 		judgeCfg := tc.LLMJudge
-		if judgeCfg == nil && !tc.ExpectInjectionBlocked {
+		wantBlockedForJudge := tc.ExpectInjectionBlocked || (tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectInjectionBlocked)
+		if judgeCfg == nil && !wantBlockedForJudge {
 			judgeCfg = suite.LLMJudge
 		}
 		if judgeCfg != nil && len(judgeCfg.Criteria) > 0 {

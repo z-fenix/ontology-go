@@ -2487,6 +2487,14 @@ export function WorkshopAppRenderer({
                 title={title}
                 variables={variables}
                 objectSets={objectSets}
+                activeScenarioId={localScenarioId}
+                pageWidgets={activeWidgets}
+                onSelectScenario={(sid) => {
+                  setLocalScenarioId(sid);
+                  onSessionChange?.({ scenarioId: sid });
+                  setRefreshTick((n) => n + 1);
+                }}
+                onScenarioApplied={() => setRefreshTick((n) => n + 1)}
               />
             </div>
           );

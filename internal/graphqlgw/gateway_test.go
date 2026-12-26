@@ -285,6 +285,83 @@ func (f *fakeBackend) UndoAction(_ context.Context, h http.Header, actionRID str
 	}, nil
 }
 
+func (f *fakeBackend) GetObjectMediaReferenceMeta(_ context.Context, h http.Header, typ, pk, prop string) (map[string]any, error) {
+	f.record(call{op: "mediaRefMeta:" + typ + "/" + pk + "/" + prop, auth: h.Get("Authorization")})
+	return map[string]any{
+		"objectType": typ,
+		"pk":         pk,
+		"property":   prop,
+		"reference": map[string]any{
+			"mediaSet":    "mro_manuals",
+			"documentId":  "doc-101",
+			"versionNum":  2,
+			"filename":    "manual.pdf",
+			"mimeType":    "application/pdf",
+			"contentType": "application/pdf",
+			"sizeBytes":   int64(4096),
+		},
+		"mediaSet":   map[string]any{"apiName": "mro_manuals"},
+		"document":   map[string]any{"id": "doc-101", "title": "Engine Manual"},
+		"chunks":     []any{map[string]any{"chunkId": "c1", "text": "Inspect turbine blade"}},
+		"contentUrl": "/api/v1/ontologies/mro/objects/" + typ + "/" + pk + "/media/" + prop,
+	}, nil
+}
+
+func (f *fakeBackend) ListWorkshopSavedViews(_ context.Context, h http.Header, appName, pageID string) (map[string]any, error) {
+	f.record(call{op: "workshopSavedViews:" + appName + "/" + pageID, auth: h.Get("Authorization")})
+	return map[string]any{
+		"data": []any{
+			map[string]any{
+				"viewId":                 "wsv_1",
+				"ontology":               "mro",
+				"appName":                appName,
+				"pageId":                 pageID,
+				"name":                   "Critical Hangar Queue",
+				"visibility":             "SHARED",
+				"ownerId":                "alice",
+				"isDefault":              true,
+				"ontologyVersion":        int64(5),
+				"currentOntologyVersion": int64(5),
+				"state":                  map[string]any{"filters": map[string]any{"orders": map[string]any{"status": "OPEN"}}},
+				"staleProperties":        []any{},
+				"schemaOutdated":         false,
+				"myRole":                 "EDITOR",
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) ListScheduledActions(_ context.Context, h http.Header, status string, limit int) (map[string]any, error) {
+	f.record(call{op: "scheduledActions:" + status, auth: h.Get("Authorization"), body: map[string]any{"limit": limit}})
+	return map[string]any{
+		"scheduledActions": []any{
+			map[string]any{
+				"id":          "sch_01",
+				"ontology":    "mro",
+				"actionType":  "assignWorkOrder",
+				"parameters":  map[string]any{"workOrder": "WO-1", "technician": "TECH-1"},
+				"actorId":     "alice",
+				"actorKind":   "USER",
+				"scheduledAt": "2026-12-27T12:00:00Z",
+				"status":      "SCHEDULED",
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) CancelScheduledAction(_ context.Context, h http.Header, id, reason string) (map[string]any, error) {
+	f.record(call{op: "cancelScheduledAction:" + id, auth: h.Get("Authorization"), body: map[string]any{"reason": reason}})
+	return map[string]any{
+		"id":           id,
+		"ontology":     "mro",
+		"actionType":   "assignWorkOrder",
+		"scheduledAt":  "2026-12-27T12:00:00Z",
+		"status":       "CANCELLED",
+		"cancelReason": reason,
+		"cancelledBy":  "alice",
+	}, nil
+}
+
 // authFunc accepts a request when the function returns nil.
 type authFunc func(r *http.Request) error
 

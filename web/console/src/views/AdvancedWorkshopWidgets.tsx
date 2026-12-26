@@ -2,8 +2,11 @@ import {
   Bot,
   CalendarRange,
   Check,
+  CheckCircle2,
   Edit3,
+  Eye,
   FileText,
+  FlaskConical,
   Grid3X3,
   GripVertical,
   Kanban,
@@ -25,8 +28,11 @@ import {
   listMediaDocuments,
   listMediaSets,
   sendAgentMessage,
+  transitionScenario,
   type AgentMessage,
   type AgentMessageFeedback,
+  type ScenarioKPIMetricSpec,
+  type ScenarioProposal,
   type SessionConfig,
 } from "../api";
 import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
@@ -1921,6 +1927,10 @@ export function WorkshopAipAgentWidget({
   title,
   variables,
   objectSets,
+  activeScenarioId,
+  pageWidgets,
+  onSelectScenario,
+  onScenarioApplied,
 }: {
   ontology: CompiledOntology;
   session: SessionConfig;
@@ -1928,8 +1938,14 @@ export function WorkshopAipAgentWidget({
   title: string;
   variables: Record<string, unknown>;
   objectSets: Record<string, ObjectSetViewState>;
+  activeScenarioId?: string;
+  pageWidgets?: WorkshopWidgetSpec[];
+  onSelectScenario?: (scenarioId: string) => void;
+  onScenarioApplied?: () => void;
 }) {
   const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const { toast } = useToast();
   const agentSpec = widget.agentType ? ontology.agentTypes?.[widget.agentType] : undefined;
 
   const [sessionId, setSessionId] = useState<string>("");
@@ -1937,7 +1953,31 @@ export function WorkshopAipAgentWidget({
   const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, AgentMessageFeedback>>({});
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [submittingScenarioId, setSubmittingScenarioId] = useState<string>("");
+  const [submittedScenarios, setSubmittedScenarios] = useState<Record<string, string>>({});
   const [errorMsg, setErrorMsg] = useState("");
+
+  // Extract up to 4 bound KPI metrics from metric_card widgets on the active Workshop page
+  const boundKPIMetrics = useMemo<ScenarioKPIMetricSpec[]>(() => {
+    const out: ScenarioKPIMetricSpec[] = [];
+    for (const pw of pageWidgets ?? []) {
+      if (out.length >= 4) break;
+      if (pw.kind !== "metric_card" || !pw.metric) continue;
+      const os = pw.inputVariable ? objectSets[pw.inputVariable] : undefined;
+      const otName = pw.objectType || os?.objectType || "";
+      if (!otName) continue;
+      const ot = ontology.objectTypes?.[otName];
+      const prop = pw.metric.field || ot?.primaryKey || "id";
+      out.push({
+        id: pw.id,
+        label: pw.i18n?.[locale]?.displayName || pw.title || pw.id,
+        objectType: otName,
+        property: prop,
+        op: pw.metric.op || "count",
+      });
+    }
+    return out;
+  }, [pageWidgets, objectSets, ontology.objectTypes, locale]);
 
   const contextSummary = useMemo(() => {
     const varNames = widget.contextVariables && widget.contextVariables.length > 0
@@ -1978,6 +2018,8 @@ export function WorkshopAipAgentWidget({
     return items;
   }, [widget.contextVariables, variables, objectSets]);
 
+  const effectiveActiveScenario = activeScenarioId ?? session.scenarioId ?? "";
+
   const handleSend = async () => {
     const userText = input.trim();
     if (!userText || !widget.agentType) return;
@@ -1990,6 +2032,9 @@ export function WorkshopAipAgentWidget({
           agentType: widget.agentType,
           permissionMode: (agentSpec?.permissionMode as "plan" | "default" | "auto_safe") || "default",
           title: `${title} (${widget.agentType})`,
+          surface: "workshop",
+          activeScenarioId: effectiveActiveScenario || undefined,
+          kpiMetrics: boundKPIMetrics,
         });
         sid = created.sessionId;
         setSessionId(sid);
@@ -2001,16 +2046,27 @@ export function WorkshopAipAgentWidget({
               Object.fromEntries(contextSummary.map((c) => [c.name, c.payload])),
             )}\n\n`
           : "";
+      const countRenderable = (list: AgentMessage[]) =>
+        list.filter((m) => m.role === "assistant" && (Boolean(renderMessageText(m)) || Boolean(extractProposal(m)))).length;
+      const prevRenderable = countRenderable(messages);
+
       await sendAgentMessage(
         session,
         sid,
         `${ctxPayload}${userText}`,
         (agentSpec?.permissionMode as "plan" | "default" | "auto_safe") || "default",
+        "",
+        "",
+        {
+          activeScenarioId: effectiveActiveScenario || undefined,
+          kpiMetrics: boundKPIMetrics,
+          sync: true,
+        },
       );
       setInput("");
 
-      // Poll up to 8 short ticks for the assistant message (or return immediate messages).
-      for (let i = 0; i < 8; i++) {
+      // Poll until the multi-step agent turn + CoW Scenario CompareScenarios completes (up to 20s).
+      for (let i = 0; i < 40; i++) {
         const detail = await getAgentSession(session, sid);
         const visibleMsgs = (detail.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
         setMessages(visibleMsgs);
@@ -2019,8 +2075,11 @@ export function WorkshopAipAgentWidget({
           for (const fb of detail.feedback) nextFb[fb.messageId] = fb;
           setFeedbackByMsg(nextFb);
         }
-        if (detail.session?.status !== "RUNNING") break;
-        await new Promise((r) => setTimeout(r, 400));
+        const st = detail.session?.status;
+        if (st !== "RUNNING" && (countRenderable(visibleMsgs) > prevRenderable || st === "FAILED" || st === "ABORTED")) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 500));
       }
     } catch (e) {
       setErrorMsg((e as Error).message);
@@ -2029,10 +2088,43 @@ export function WorkshopAipAgentWidget({
     }
   };
 
+  const handlePreviewScenario = (proposal: ScenarioProposal) => {
+    onSelectScenario?.(proposal.scenarioId);
+    toast(t("appBuilder.scenarioProposalPreviewToast", { name: proposal.scenarioName || proposal.scenarioId }), {
+      tone: "info",
+    });
+  };
+
+  const handleSubmitScenario = async (proposal: ScenarioProposal) => {
+    setSubmittingScenarioId(proposal.scenarioId);
+    setErrorMsg("");
+    try {
+      const res = await transitionScenario(session, proposal.scenarioId, "propose");
+      const nextStatus = String(res?.status || "PENDING_APPROVAL");
+      setSubmittedScenarios((prev) => ({ ...prev, [proposal.scenarioId]: nextStatus }));
+      toast(t("appBuilder.scenarioProposalSubmittedToast", { name: proposal.scenarioName || proposal.scenarioId }), {
+        tone: "success",
+      });
+      onScenarioApplied?.();
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    } finally {
+      setSubmittingScenarioId("");
+    }
+  };
+
+  const extractProposal = (msg: AgentMessage): ScenarioProposal | undefined => {
+    if (msg.scenarioProposal) return msg.scenarioProposal;
+    for (const b of msg.content ?? []) {
+      if (b.scenarioProposal) return b.scenarioProposal;
+    }
+    return undefined;
+  };
+
   const renderMessageText = (msg: AgentMessage): string => {
     const blocks = msg.content ?? [];
     const txt = blocks
-      .filter((b) => b.type === "text" && b.text)
+      .filter((b) => (b.type === "text" || b.type === "scenario_proposal") && b.text)
       .map((b) => b.text)
       .join("\n")
       .trim();
@@ -2054,6 +2146,11 @@ export function WorkshopAipAgentWidget({
         }
         action={
           <div className="flex items-center gap-1.5 flex-wrap">
+            {effectiveActiveScenario && (
+              <Badge tone="amber" mono>
+                <FlaskConical size={10} /> {effectiveActiveScenario.slice(0, 12)}
+              </Badge>
+            )}
             <Badge tone="ai" mono>
               {widget.agentType || "agent"}
             </Badge>
@@ -2086,7 +2183,7 @@ export function WorkshopAipAgentWidget({
 
         {/* Message feed */}
         <div
-          className="rounded-[8px] border p-2.5 flex flex-col gap-2 min-h-[160px] max-h-[280px] overflow-y-auto"
+          className="rounded-[8px] border p-2.5 flex flex-col gap-2 min-h-[160px] max-h-[340px] overflow-y-auto"
           style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
         >
           {messages.length === 0 ? (
@@ -2096,12 +2193,15 @@ export function WorkshopAipAgentWidget({
           ) : (
             messages.map((m) => {
               const text = renderMessageText(m);
-              if (!text) return null;
+              const proposal = m.role === "assistant" ? extractProposal(m) : undefined;
+              if (!text && !proposal) return null;
+              const propStatus = proposal ? submittedScenarios[proposal.scenarioId] || proposal.status : "";
+              const isPreviewing = Boolean(proposal && effectiveActiveScenario === proposal.scenarioId);
               return (
                 <div
                   key={m.messageId || `${m.seq}-${m.role}`}
                   className={`rounded-[8px] px-2.5 py-2 text-[12px] ${
-                    m.role === "user" ? "ml-6 border" : "mr-4 border"
+                    m.role === "user" ? "ml-6 border" : "mr-2 border"
                   }`}
                   style={
                     m.role === "user"
@@ -2114,7 +2214,125 @@ export function WorkshopAipAgentWidget({
                   </div>
                   {m.role === "assistant" ? (
                     <>
-                      <MarkdownContent content={text} />
+                      {text && <MarkdownContent content={text} />}
+                      {proposal && (
+                        <div
+                          className="mt-2 rounded-lg border p-2.5 flex flex-col gap-2"
+                          style={{
+                            borderColor: "var(--accent)",
+                            background: "var(--bg-surface-muted)",
+                          }}
+                          data-testid="workshop-scenario-proposal-card"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <FlaskConical size={13} style={{ color: "var(--accent)" }} />
+                              <span className="font-semibold text-[12px] truncate" style={{ color: "var(--text-primary)" }}>
+                                {t("appBuilder.scenarioProposalTitle")} · {proposal.scenarioName || proposal.scenarioId}
+                              </span>
+                            </div>
+                            <Badge tone={propStatus === "PENDING_APPROVAL" ? "amber" : propStatus === "COMMITTED" ? "green" : "ai"} mono>
+                              {propStatus || "OPEN"}
+                            </Badge>
+                          </div>
+
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {t("appBuilder.scenarioProposalProtectedHint")}
+                          </div>
+
+                          {/* Coalesced Edit Summary Chips */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone="green" mono>
+                              {t("appBuilder.scenarioProposalCreated", { count: proposal.editSummary?.created ?? 0 })}
+                            </Badge>
+                            <Badge tone="blue" mono>
+                              {t("appBuilder.scenarioProposalModified", { count: proposal.editSummary?.modified ?? 0 })}
+                            </Badge>
+                            <Badge tone="red" mono>
+                              {t("appBuilder.scenarioProposalDeleted", { count: proposal.editSummary?.deleted ?? 0 })}
+                            </Badge>
+                            {(proposal.editSummary?.links ?? 0) > 0 && (
+                              <Badge tone="neutral" mono>
+                                {t("appBuilder.scenarioProposalLinks", { count: proposal.editSummary?.links ?? 0 })}
+                              </Badge>
+                            )}
+                          </div>
+
+                          {/* KPI Before -> After Deltas (up to 4) */}
+                          {proposal.kpiDeltas && proposal.kpiDeltas.length > 0 && (
+                            <div className="flex flex-col gap-1">
+                              <div className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                                {t("appBuilder.scenarioProposalKpiHeading")}
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {proposal.kpiDeltas.slice(0, 4).map((kpi) => {
+                                  const sign = kpi.delta > 0 ? "+" : "";
+                                  const deltaTone: BadgeTone =
+                                    kpi.delta === 0 ? "neutral" : kpi.delta > 0 ? "green" : "amber";
+                                  const kpiWidget = pageWidgets?.find((pw) => pw.id === kpi.metricId);
+                                  const kpiLabel =
+                                    kpiWidget?.i18n?.[locale]?.displayName ||
+                                    kpi.label ||
+                                    `${kpi.objectType}.${kpi.property}`;
+                                  return (
+                                    <div
+                                      key={kpi.metricId}
+                                      className="rounded border px-2 py-1.5 flex flex-col gap-0.5"
+                                      style={{
+                                        borderColor: "var(--border-subtle)",
+                                        background: "var(--bg-surface)",
+                                      }}
+                                      data-testid={`proposal-kpi-delta-${kpi.metricId}`}
+                                    >
+                                      <div className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                                        {kpiLabel}
+                                      </div>
+                                      <div className="flex items-center justify-between gap-1 font-mono-num text-[11.5px]">
+                                        <span style={{ color: "var(--text-secondary)" }}>
+                                          {kpi.baseline.toLocaleString()} → {kpi.scenarioValue.toLocaleString()}
+                                        </span>
+                                        <Badge tone={deltaTone} mono>
+                                          {sign}
+                                          {kpi.delta.toLocaleString()}
+                                          {kpi.deltaPercent !== undefined ? ` (${sign}${kpi.deltaPercent.toFixed(1)}%)` : ""}
+                                        </Badge>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Dual Interactive Actions */}
+                          <div className="flex items-center gap-2 flex-wrap pt-1">
+                            <Button
+                              size="xs"
+                              variant={isPreviewing ? "default" : "primary"}
+                              icon={<Eye size={11} />}
+                              onClick={() => handlePreviewScenario(proposal)}
+                              data-testid={`proposal-preview-scenario-${proposal.scenarioId}`}
+                            >
+                              {isPreviewing
+                                ? t("appBuilder.scenarioProposalPreviewingBtn")
+                                : t("appBuilder.scenarioProposalPreviewBtn")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              icon={<CheckCircle2 size={11} />}
+                              loading={submittingScenarioId === proposal.scenarioId}
+                              disabled={propStatus === "PENDING_APPROVAL" || propStatus === "COMMITTED"}
+                              onClick={() => void handleSubmitScenario(proposal)}
+                              data-testid={`proposal-submit-scenario-${proposal.scenarioId}`}
+                            >
+                              {submittingScenarioId === proposal.scenarioId
+                                ? t("appBuilder.scenarioProposalSubmittingBtn")
+                                : t("appBuilder.scenarioProposalSubmitBtn")}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                       {sessionId && m.messageId && (
                         <AgentMessageFeedbackBar
                           session={session}

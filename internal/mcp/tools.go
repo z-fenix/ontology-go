@@ -11,30 +11,35 @@ import (
 
 // Tool names.
 const (
-	ToolDescribe            = "ontology_describe"
-	ToolGet                 = "objects_get"
-	ToolLinks               = "objects_links"
-	ToolSearch              = "objects_search"
-	ToolAggregate           = "objects_aggregate"
-	ToolContext             = "objects_context"
-	ToolObjectSetCreate     = "object_sets_create"
-	ToolObjectSetSearch     = "object_sets_search"
-	ToolObjectSetAggregate  = "object_sets_aggregate"
-	ToolInterfaceSearch     = "interfaces_search"
-	ToolInterfaceAggregate  = "interfaces_aggregate"
-	ToolTextSearch          = "objects_text_search"
-	ToolSemanticSearch      = "objects_semantic_search"
-	ToolHybridSearch        = "objects_hybrid_search"
-	ToolScenarioCreate      = "scenario_create"
-	ToolScenarioList        = "scenario_list"
-	ToolScenarioApplyAction = "scenario_apply_action"
-	ToolScenarioDiff        = "scenario_diff"
-	ToolScenarioPropose     = "scenario_propose"
-	ToolScenarioUpgrade     = "scenario_upgrade"
-	ToolScenarioDiscard     = "scenario_discard"
-	ToolValidate            = "action_validate"
-	actionPrefix            = "action_"
-	functionPrefix          = "function_"
+	ToolDescribe               = "ontology_describe"
+	ToolGet                    = "objects_get"
+	ToolLinks                  = "objects_links"
+	ToolSearch                 = "objects_search"
+	ToolAggregate              = "objects_aggregate"
+	ToolContext                = "objects_context"
+	ToolObjectSetCreate        = "object_sets_create"
+	ToolObjectSetSearch        = "object_sets_search"
+	ToolObjectSetAggregate     = "object_sets_aggregate"
+	ToolInterfaceSearch        = "interfaces_search"
+	ToolInterfaceAggregate     = "interfaces_aggregate"
+	ToolTextSearch             = "objects_text_search"
+	ToolSemanticSearch         = "objects_semantic_search"
+	ToolHybridSearch           = "objects_hybrid_search"
+	ToolScenarioCreate         = "scenario_create"
+	ToolScenarioList           = "scenario_list"
+	ToolScenarioApplyAction    = "scenario_apply_action"
+	ToolScenarioDiff           = "scenario_diff"
+	ToolScenarioPropose        = "scenario_propose"
+	ToolScenarioUpgrade        = "scenario_upgrade"
+	ToolScenarioDiscard        = "scenario_discard"
+	ToolTimeSeriesFormula      = "timeseries_formula"
+	ToolMediaReferenceMeta     = "media_reference_meta"
+	ToolWorkshopSavedViewsList = "workshop_saved_views_list"
+	ToolScheduledActionsList   = "scheduled_actions_list"
+	ToolScheduledActionsCancel = "scheduled_actions_cancel"
+	ToolValidate               = "action_validate"
+	actionPrefix               = "action_"
+	functionPrefix             = "function_"
 )
 
 func readOnly(title string) map[string]any {
@@ -58,12 +63,17 @@ func whereSchema() map[string]any {
 	geoPt := map[string]any{"type": "object", "properties": map[string]any{
 		"lat": map[string]any{"type": "number"}, "lon": map[string]any{"type": "number"}},
 		"required": []string{"lat", "lon"}}
+	geoShapeCmp := map[string]any{"type": "object", "properties": map[string]any{
+		"field": map[string]any{"type": "string"},
+		"shape": map[string]any{"type": "object", "description": "GeoJSON geometry (Point, LineString, Polygon, MultiPolygon) in WGS84"}},
+		"required": []string{"field", "shape"}}
 	return map[string]any{
 		"type": "object",
 		"description": "Filter. Exactly one operator per condition: and/or (arrays of conditions), not (condition), " +
 			"eq/gt/gte/lt/lte/contains/startsWith ({field, value}), in ({field, values}), isNull ({field}), " +
 			"withinDistance ({field, center: {lat, lon}, distanceMeters}), " +
 			"withinBoundingBox ({field, topLeft: {lat, lon}, bottomRight: {lat, lon}}), " +
+			"withinPolygon/intersects/geoContains ({field, shape} GeoJSON geometry; contains with {field, shape} is also normalized to geoContains), " +
 			"link ({path: <link name>, where: <condition>}, at most 3 levels). " +
 			"field accepts dotted paths (up to depth 3) on typed struct properties.",
 		"properties": map[string]any{
@@ -81,6 +91,9 @@ func whereSchema() map[string]any {
 			"withinBoundingBox": map[string]any{"type": "object", "properties": map[string]any{
 				"field": map[string]any{"type": "string"}, "topLeft": geoPt, "bottomRight": geoPt},
 				"required": []string{"field", "topLeft", "bottomRight"}},
+			"withinPolygon": geoShapeCmp,
+			"intersects":    geoShapeCmp,
+			"geoContains":   geoShapeCmp,
 			"link": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"},
 				"where": map[string]any{"type": "object"}}, "required": []string{"path"}},
 		},
@@ -135,8 +148,47 @@ func objectSetSchema() map[string]any {
 
 func metricArraySchema() map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
-		"op":    map[string]any{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}},
-		"field": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "required": []string{"op"}}}
+		"op":         map[string]any{"type": "string", "enum": []string{"count", "countDistinct", "sum", "avg", "min", "max", "percentile", "p50", "p90", "p95", "p99"}},
+		"field":      map[string]any{"type": "string"},
+		"name":       map[string]any{"type": "string"},
+		"percentile": map[string]any{"type": "number", "minimum": 0.001, "maximum": 0.999, "description": "Quantile in (0, 1) when op is percentile"}},
+		"required": []string{"op"}}}
+}
+
+func groupByBucketsSchema() map[string]any {
+	return map[string]any{
+		"type":        "array",
+		"description": "Bucketed grouping dimensions supporting exact, dateHistogram (with IANA timeZone), and numeric range buckets.",
+		"items": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"field":    map[string]any{"type": "string"},
+				"kind":     map[string]any{"type": "string", "enum": []string{"exact", "dateHistogram", "range"}},
+				"name":     map[string]any{"type": "string"},
+				"interval": map[string]any{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
+				"timeZone": map[string]any{"type": "string", "description": "IANA timezone for dateHistogram (default UTC)"},
+				"ranges": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"label": map[string]any{"type": "string"},
+							"from":  map[string]any{"type": "number"},
+							"to":    map[string]any{"type": "number"},
+						},
+					},
+				},
+			},
+			"required": []string{"field"},
+		},
+	}
+}
+
+func asOfSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": "Optional RFC 3339 historical point-in-time timestamp for temporal queries.",
+	}
 }
 
 func orderByArraySchema() map[string]any {
@@ -155,28 +207,31 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"description": "Limit the description to one object type"}}),
 			Annotations: readOnly("Describe the ontology")},
 		{Name: ToolGet, Title: "Get an object",
-			Description: "Read one object by primary key. Properties above your clearance are null and listed in __redacted.",
-			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"}}, "objectType", "pk"),
+			Description: "Read one object by primary key, optionally at a historical RFC 3339 asOf timestamp. Properties above your clearance are null and listed in __redacted.",
+			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"}, "asOf": asOfSchema()}, "objectType", "pk"),
 			Annotations: readOnly("Get an object")},
 		{Name: ToolLinks, Title: "Follow a link",
-			Description: "List the objects linked to an object through a link name (see ontology_describe).",
+			Description: "List the objects linked to an object through a link name (see ontology_describe), optionally at a historical asOf timestamp.",
 			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"},
-				"link": map[string]any{"type": "string"}, "pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}},
+				"link": map[string]any{"type": "string"}, "pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}, "asOf": asOfSchema()},
 				"objectType", "pk", "link"),
 			Annotations: readOnly("Follow a link")},
 		{Name: ToolSearch, Title: "Search objects",
-			Description: "Find objects of one type with a filter, sort and pagination. Pass nextPageToken back as pageToken for more.",
+			Description: "Find objects of one type with a filter, sort, optional temporal asOf timestamp, and pagination. Pass nextPageToken back as pageToken for more.",
 			InputSchema: schema(map[string]any{"objectType": objType, "where": whereSchema(),
 				"orderBy":   orderByArraySchema(),
 				"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-				"pageToken": map[string]any{"type": "string"}}, "objectType"),
+				"pageToken": map[string]any{"type": "string"},
+				"asOf":      asOfSchema()}, "objectType"),
 			Annotations: readOnly("Search objects")},
 		{Name: ToolAggregate, Title: "Aggregate objects",
-			Description: "Count, sum, avg, min or max over objects of one type, optionally grouped by properties.",
+			Description: "Count, countDistinct, sum, avg, min, max, or percentile (p50/p90/p95/p99) over objects of one type, optionally grouped by properties or dateHistogram/range buckets.",
 			InputSchema: schema(map[string]any{"objectType": objType, "where": whereSchema(),
-				"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"metrics": metricArraySchema(),
-				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}},
+				"groupBy":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"groupByBuckets": groupByBucketsSchema(),
+				"metrics":        metricArraySchema(),
+				"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+				"asOf":           asOfSchema()},
 				"objectType"),
 			Annotations: readOnly("Aggregate objects")},
 		{Name: ToolContext, Title: "Assemble a token-budgeted subgraph context",
@@ -202,19 +257,92 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 			InputSchema: schema(map[string]any{"objectSet": objectSetSchema()}, "objectSet"),
 			Annotations: readOnly("Register an ObjectSet handle")},
 		{Name: ToolObjectSetSearch, Title: "Search an ObjectSet",
-			Description: "Evaluate a composable ObjectSet AST (including multi-hop searchAround and set algebra) with sorting and pagination.",
+			Description: "Evaluate a composable ObjectSet AST (including multi-hop searchAround and set algebra) with sorting, optional asOf timestamp, and pagination.",
 			InputSchema: schema(map[string]any{"objectSet": objectSetSchema(),
 				"orderBy":   orderByArraySchema(),
 				"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-				"pageToken": map[string]any{"type": "string"}}, "objectSet"),
+				"pageToken": map[string]any{"type": "string"},
+				"asOf":      asOfSchema()}, "objectSet"),
 			Annotations: readOnly("Search an ObjectSet")},
 		{Name: ToolObjectSetAggregate, Title: "Aggregate an ObjectSet",
-			Description: "Count, sum, avg, min or max over a composable ObjectSet AST, optionally grouped by properties.",
+			Description: "Count, countDistinct, sum, avg, min, max, or percentile over a composable ObjectSet AST, optionally grouped by properties or dateHistogram/range buckets.",
 			InputSchema: schema(map[string]any{"objectSet": objectSetSchema(),
-				"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"metrics": metricArraySchema(),
-				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "objectSet"),
+				"groupBy":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"groupByBuckets": groupByBucketsSchema(),
+				"metrics":        metricArraySchema(),
+				"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+				"asOf":           asOfSchema()}, "objectSet"),
 			Annotations: readOnly("Aggregate an ObjectSet")},
+		{Name: ToolTimeSeriesFormula, Title: "Evaluate a timeseries formula pipeline",
+			Description: "Run a deterministic multi-step timeseries formula pipeline (rollingMean, rollingStd, derivative, cumsum, shift, binaryOp, zscoreAnomaly) over authorized timeseries properties.",
+			InputSchema: schema(map[string]any{
+				"series": map[string]any{
+					"type": "array", "minItems": 1,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"alias":      map[string]any{"type": "string"},
+							"objectType": objType,
+							"pk":         map[string]any{"type": "string"},
+							"property":   map[string]any{"type": "string"},
+							"interval":   map[string]any{"type": "string"},
+							"agg":        map[string]any{"type": "string"},
+						},
+						"required": []string{"alias", "objectType", "pk", "property"},
+					},
+				},
+				"steps": map[string]any{
+					"type": "array", "minItems": 1,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"output":   map[string]any{"type": "string"},
+							"op":       map[string]any{"type": "string"},
+							"input":    map[string]any{"type": "string"},
+							"left":     map[string]any{"type": "string"},
+							"right":    map[string]any{"type": "string"},
+							"binaryOp": map[string]any{"type": "string"},
+							"window":   map[string]any{"type": "integer"},
+							"shift":    map[string]any{"type": "string"},
+							"sigma":    map[string]any{"type": "number"},
+						},
+						"required": []string{"output", "op"},
+					},
+				},
+				"from":  map[string]any{"type": "string"},
+				"to":    map[string]any{"type": "string"},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+			}, "series", "steps"),
+			Annotations: readOnly("Evaluate timeseries formula")},
+		{Name: ToolMediaReferenceMeta, Title: "Inspect a governed mediaReference property",
+			Description: "Read governed Media Set document metadata and authorized text chunks referenced by an object's mediaReference property under dual object + mediaSet authorization.",
+			InputSchema: schema(map[string]any{
+				"objectType": objType,
+				"pk":         map[string]any{"type": "string"},
+				"property":   map[string]any{"type": "string", "description": "mediaReference property apiName"},
+			}, "objectType", "pk", "property"),
+			Annotations: readOnly("Inspect mediaReference metadata")},
+		{Name: ToolWorkshopSavedViewsList, Title: "List Workshop saved filter views",
+			Description: "List zero-cache Workshop saved views visible to the caller, optionally filtered by appName and pageId.",
+			InputSchema: schema(map[string]any{
+				"appName": map[string]any{"type": "string"},
+				"pageId":  map[string]any{"type": "string"},
+			}),
+			Annotations: readOnly("List Workshop saved views")},
+		{Name: ToolScheduledActionsList, Title: "List scheduled actions",
+			Description: "List deferred/cancellable actions visible to the caller, optionally filtered by status.",
+			InputSchema: schema(map[string]any{
+				"status": map[string]any{"type": "string", "enum": []string{"PENDING_APPROVAL", "SCHEDULED", "EXECUTING", "COMMITTED", "CANCELLED", "FAILED_CONFLICT", "FAILED"}},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+			}),
+			Annotations: readOnly("List scheduled actions")},
+		{Name: ToolScheduledActionsCancel, Title: "Cancel a scheduled action",
+			Description: "Cancel a pending scheduled action before execution. A human must confirm cancellation via MCP elicitation first.",
+			InputSchema: schema(map[string]any{
+				"id":     map[string]any{"type": "string", "description": "Scheduled action ID"},
+				"reason": map[string]any{"type": "string", "description": "Cancellation rationale"},
+			}, "id"),
+			Annotations: map[string]any{"title": "Cancel scheduled action", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
 	}
 }
 
@@ -272,18 +400,21 @@ func interfaceSearchTool(ifaces []string) Tool {
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
 			"orderBy":   orderByArraySchema(),
 			"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-			"pageToken": map[string]any{"type": "string"}}, "interfaceType"),
+			"pageToken": map[string]any{"type": "string"},
+			"asOf":      asOfSchema()}, "interfaceType"),
 		Annotations: readOnly("Search by interface")}
 }
 
 func interfaceAggregateTool(ifaces []string) Tool {
 	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
 	return Tool{Name: ToolInterfaceAggregate, Title: "Aggregate by interface",
-		Description: "Count, sum, avg, min or max across every concrete type implementing an interface, optionally grouped by interface properties.",
+		Description: "Count, countDistinct, sum, avg, min, max, or percentile across every concrete type implementing an interface, optionally grouped by interface properties or buckets.",
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
-			"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"metrics": metricArraySchema(),
-			"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "interfaceType"),
+			"groupBy":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"groupByBuckets": groupByBucketsSchema(),
+			"metrics":        metricArraySchema(),
+			"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+			"asOf":           asOfSchema()}, "interfaceType"),
 		Annotations: readOnly("Aggregate by interface")}
 }
 

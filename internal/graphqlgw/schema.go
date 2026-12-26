@@ -45,6 +45,10 @@ type Backend interface {
 	SavedObjectSetSearch(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error)
+	ListWorkshopSavedViews(ctx context.Context, h http.Header, appName, pageID string) (map[string]any, error)
+	ListScheduledActions(ctx context.Context, h http.Header, status string, limit int) (map[string]any, error)
+	CancelScheduledAction(ctx context.Context, h http.Header, id, reason string) (map[string]any, error)
 	ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
@@ -209,7 +213,8 @@ var reservedTypes = map[string]bool{
 	"ID": true, "JSON": true, "Long": true, "AggregateResult": true, "AggregateGroup": true, "MetricInput": true,
 	"MetricOp": true, "SortDirection": true, "ActionResult": true, "Validation": true, "Criterion": true, "OntologyInfo": true,
 	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
-	"GeoPoint": true, "GeoPointInput": true, "MediaReference": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
+	"GeoPoint": true, "GeoPointInput": true, "MediaReference": true, "MediaReferenceMetadata": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
+	"WorkshopSavedView": true, "ScheduledAction": true,
 	"ContextCitation": true, "ContextResult": true,
 	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true,
 	"SavedObjectSet":            true,
@@ -341,16 +346,20 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
 	}})
 	mediaReferenceObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReference", Description: "Governed Media Set document reference envelope.", Fields: gql.Fields{
-		"mediaSet":   &gql.Field{Type: gql.String, Resolve: srcField("mediaSet")},
-		"documentId": &gql.Field{Type: gql.String, Resolve: srcField("documentId")},
-		"versionNum": &gql.Field{Type: gql.Int, Resolve: srcField("versionNum")},
-		"page":       &gql.Field{Type: gql.Int, Resolve: srcField("page")},
-		"mimeType":   &gql.Field{Type: gql.String, Resolve: srcField("mimeType")},
-		"filename":   &gql.Field{Type: gql.String, Resolve: srcField("filename")},
-		"sha256":     &gql.Field{Type: gql.String, Resolve: srcField("sha256")},
-		"locator":    &gql.Field{Type: gql.String, Resolve: srcField("locator")},
-		"bbox":       &gql.Field{Type: jsonScalar, Resolve: srcField("bbox")},
-		"erased":     &gql.Field{Type: gql.Boolean, Resolve: srcField("_erased")},
+		"mediaSet":    &gql.Field{Type: gql.String, Resolve: srcField("mediaSet")},
+		"documentId":  &gql.Field{Type: gql.String, Resolve: srcField("documentId")},
+		"versionNum":  &gql.Field{Type: gql.Int, Resolve: srcField("versionNum")},
+		"page":        &gql.Field{Type: gql.Int, Resolve: srcField("page")},
+		"mimeType":    &gql.Field{Type: gql.String, Resolve: srcField("mimeType")},
+		"contentType": &gql.Field{Type: gql.String, Resolve: srcField("contentType")},
+		"filename":    &gql.Field{Type: gql.String, Resolve: srcField("filename")},
+		"title":       &gql.Field{Type: gql.String, Resolve: srcField("title")},
+		"sizeBytes":   &gql.Field{Type: longScalar, Resolve: srcField("sizeBytes")},
+		"sha256":      &gql.Field{Type: gql.String, Resolve: srcField("sha256")},
+		"locator":     &gql.Field{Type: gql.String, Resolve: srcField("locator")},
+		"bbox":        &gql.Field{Type: jsonScalar, Resolve: srcField("bbox")},
+		"markings":    &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("markings")},
+		"erased":      &gql.Field{Type: gql.Boolean, Resolve: srcField("_erased")},
 	}})
 	geoPointInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GeoPointInput", Description: "WGS84 geographic coordinate.", Fields: gql.InputObjectConfigFieldMap{
 		"lat": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
@@ -1323,6 +1332,125 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 	}
 
+	mediaRefMetaObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReferenceMetadata", Description: "Governed Media Reference resolution metadata and authorized chunks.", Fields: gql.Fields{
+		"objectType": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"property":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("property")},
+		"reference":  &gql.Field{Type: mediaReferenceObj, Resolve: srcField("reference")},
+		"mediaSet":   &gql.Field{Type: jsonScalar, Resolve: srcField("mediaSet")},
+		"document":   &gql.Field{Type: jsonScalar, Resolve: srcField("document")},
+		"chunks":     &gql.Field{Type: jsonScalar, Resolve: srcField("chunks")},
+		"contentUrl": &gql.Field{Type: gql.String, Resolve: srcField("contentUrl")},
+	}})
+	if _, dup := query["mediaReference"]; !dup {
+		query["mediaReference"] = &gql.Field{
+			Type:        mediaRefMetaObj,
+			Description: "Resolve governed metadata and authorized chunks for an object's mediaReference property.",
+			Args: gql.FieldConfigArgument{
+				"objectType": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"pk":         &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"property":   &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				pk, _ := p.Args["pk"].(string)
+				prop, _ := p.Args["property"].(string)
+				out, err := be.GetObjectMediaReferenceMeta(p.Context, headersFrom(p.Context), typ, pk, prop)
+				if err != nil {
+					if isNotFound(err) {
+						return nil, nil
+					}
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	savedViewObj := gql.NewObject(gql.ObjectConfig{Name: "WorkshopSavedView", Description: "Zero-cache declarative Workshop saved filter view.", Fields: gql.Fields{
+		"viewId":                 &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("viewId")},
+		"ontology":               &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ontology")},
+		"appName":                &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("appName")},
+		"pageId":                 &gql.Field{Type: gql.String, Resolve: srcField("pageId")},
+		"name":                   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("name")},
+		"description":            &gql.Field{Type: gql.String, Resolve: srcField("description")},
+		"visibility":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("visibility")},
+		"ownerId":                &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ownerId")},
+		"isDefault":              &gql.Field{Type: gql.Boolean, Resolve: srcField("isDefault")},
+		"ontologyVersion":        &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"currentOntologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("currentOntologyVersion")},
+		"state":                  &gql.Field{Type: jsonScalar, Resolve: srcField("state")},
+		"staleProperties":        &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("staleProperties")},
+		"schemaOutdated":         &gql.Field{Type: gql.Boolean, Resolve: srcField("schemaOutdated")},
+		"myRole":                 &gql.Field{Type: gql.String, Resolve: srcField("myRole")},
+		"createdAt":              &gql.Field{Type: gql.String, Resolve: srcField("createdAt")},
+		"updatedAt":              &gql.Field{Type: gql.String, Resolve: srcField("updatedAt")},
+	}})
+	if _, dup := query["workshopSavedViews"]; !dup {
+		query["workshopSavedViews"] = &gql.Field{
+			Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(savedViewObj))),
+			Description: "List zero-cache Workshop saved views visible to the caller.",
+			Args: gql.FieldConfigArgument{
+				"appName": &gql.ArgumentConfig{Type: gql.String},
+				"pageId":  &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				appName, _ := p.Args["appName"].(string)
+				pageID, _ := p.Args["pageId"].(string)
+				out, err := be.ListWorkshopSavedViews(p.Context, headersFrom(p.Context), appName, pageID)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				if data, ok := out["data"].([]any); ok && data != nil {
+					return data, nil
+				}
+				return []any{}, nil
+			},
+		}
+	}
+
+	scheduledActionObj := gql.NewObject(gql.ObjectConfig{Name: "ScheduledAction", Description: "Deferred cancellable action record.", Fields: gql.Fields{
+		"id":           &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("id")},
+		"ontology":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ontology")},
+		"actionType":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("actionType")},
+		"parameters":   &gql.Field{Type: jsonScalar, Resolve: srcField("parameters")},
+		"actorId":      &gql.Field{Type: gql.String, Resolve: srcField("actorId")},
+		"actorKind":    &gql.Field{Type: gql.String, Resolve: srcField("actorKind")},
+		"approvalId":   &gql.Field{Type: gql.String, Resolve: srcField("approvalId")},
+		"scheduledAt":  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("scheduledAt")},
+		"status":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+		"cancelReason": &gql.Field{Type: gql.String, Resolve: srcField("cancelReason")},
+		"cancelledBy":  &gql.Field{Type: gql.String, Resolve: srcField("cancelledBy")},
+		"cancelledAt":  &gql.Field{Type: gql.String, Resolve: srcField("cancelledAt")},
+		"actionRunId":  &gql.Field{Type: gql.String, Resolve: srcField("actionRunId")},
+		"errorCode":    &gql.Field{Type: gql.String, Resolve: srcField("errorCode")},
+		"errorMessage": &gql.Field{Type: gql.String, Resolve: srcField("errorMessage")},
+		"createdAt":    &gql.Field{Type: gql.String, Resolve: srcField("createdAt")},
+		"updatedAt":    &gql.Field{Type: gql.String, Resolve: srcField("updatedAt")},
+	}})
+	if _, dup := query["scheduledActions"]; !dup {
+		query["scheduledActions"] = &gql.Field{
+			Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(scheduledActionObj))),
+			Description: "List deferred scheduled actions visible to the caller.",
+			Args: gql.FieldConfigArgument{
+				"status": &gql.ArgumentConfig{Type: gql.String},
+				"limit":  &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				status, _ := p.Args["status"].(string)
+				limit, _ := p.Args["limit"].(int)
+				out, err := be.ListScheduledActions(p.Context, headersFrom(p.Context), status, limit)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				if items, ok := out["scheduledActions"].([]any); ok && items != nil {
+					return items, nil
+				}
+				return []any{}, nil
+			},
+		}
+	}
+
 	// Read-only FunctionTypes: exposed as typed Query fields.
 	for _, fname := range sortedKeys(ont.FunctionTypes) {
 		fname := fname
@@ -1548,6 +1676,25 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["skipWriteback"] = true
 				}
 				out, err := be.UndoAction(p.Context, headersFrom(p.Context), rid, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["cancelScheduledAction"]; !dup {
+		mutation["cancelScheduledAction"] = &gql.Field{
+			Type:        gql.NewNonNull(scheduledActionObj),
+			Description: "Cancel a pending scheduled action before execution.",
+			Args: gql.FieldConfigArgument{
+				"id":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"reason": &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				id, _ := p.Args["id"].(string)
+				reason, _ := p.Args["reason"].(string)
+				out, err := be.CancelScheduledAction(p.Context, headersFrom(p.Context), id, reason)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

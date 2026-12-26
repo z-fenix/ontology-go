@@ -79,11 +79,12 @@ type Runtime struct {
 	// Notify, when set, emits in-app and external channel notifications for Agent & Workflow HITL approvals.
 	Notify *notify.Service
 
-	mu       sync.Mutex
-	paused   map[string]Caller // see keepCaller
-	cancels  map[string]context.CancelFunc
-	subs     map[string]map[chan StreamEvent]struct{}
-	piiVault map[string]*PIIRedactor // strictly in-memory per-session reversible PII tokenizers; never persisted
+	mu              sync.Mutex
+	paused          map[string]Caller // see keepCaller
+	cancels         map[string]context.CancelFunc
+	subs            map[string]map[chan StreamEvent]struct{}
+	piiVault        map[string]*PIIRedactor            // strictly in-memory per-session reversible PII tokenizers; never persisted
+	workshopMetrics map[string][]ScenarioKPIMetricSpec // optional bound Workshop KPI cards (<= 4) per session
 }
 
 // NewRuntime initializes a complete Agent Runtime.
@@ -295,16 +296,18 @@ func (rt *Runtime) recordSecurityEvent(ctx context.Context, ev SecurityEvent) {
 }
 
 type CreateSessionInput struct {
-	Ontology       string
-	AgentType      string
-	AgentVersion   int64
-	TaskID         string
-	Surface        Surface
-	ToolDomain     ToolDomain
-	PermissionMode PermissionMode
-	Provider       string
-	Model          string
-	Title          string
+	Ontology         string
+	AgentType        string
+	AgentVersion     int64
+	TaskID           string
+	Surface          Surface
+	ToolDomain       ToolDomain
+	PermissionMode   PermissionMode
+	Provider         string
+	Model            string
+	Title            string
+	ActiveScenarioID string
+	KPIMetrics       []ScenarioKPIMetricSpec
 }
 
 func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSessionInput) (*Session, error) {
@@ -381,25 +384,29 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 		canary = NewCanaryToken()
 	}
 	sess := &Session{
-		OrgID:          tenant.OrgFrom(ctx),
-		SessionID:      "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
-		Ontology:       in.Ontology,
-		AgentType:      pinnedAgentType,
-		AgentVersion:   pinnedVersion,
-		CanaryToken:    canary,
-		TaskID:         in.TaskID,
-		ActorID:        caller.ID,
-		ActorGroups:    caller.Groups,
-		Surface:        in.Surface,
-		ToolDomain:     in.ToolDomain,
-		PermissionMode: in.PermissionMode,
-		ProviderName:   prov.Name(),
-		ModelName:      model,
-		Status:         SessionIdle,
-		Title:          title,
+		OrgID:            tenant.OrgFrom(ctx),
+		SessionID:        "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+		Ontology:         in.Ontology,
+		AgentType:        pinnedAgentType,
+		AgentVersion:     pinnedVersion,
+		CanaryToken:      canary,
+		TaskID:           in.TaskID,
+		ActorID:          caller.ID,
+		ActorGroups:      caller.Groups,
+		Surface:          in.Surface,
+		ToolDomain:       in.ToolDomain,
+		PermissionMode:   in.PermissionMode,
+		ProviderName:     prov.Name(),
+		ModelName:        model,
+		ActiveScenarioID: strings.TrimSpace(in.ActiveScenarioID),
+		Status:           SessionIdle,
+		Title:            title,
 	}
 	if err := rt.Store.CreateSession(ctx, sess); err != nil {
 		return nil, err
+	}
+	if len(in.KPIMetrics) > 0 {
+		rt.setSessionKPIMetrics(sess.SessionID, in.KPIMetrics)
 	}
 	rt.emit(ctx, sess.SessionID, "session.created", map[string]any{
 		"sessionId": sess.SessionID, "ontology": sess.Ontology,
@@ -1375,27 +1382,20 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 				ExcerptRedacted: sess.TaintReason,
 			})
 		}
-		if sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation && !taintDowngraded {
+		// Workshop-embedded aip_agent ALWAYS enforces Scenario-First: never write directly to
+		// production main even in auto_safe mode — stage into a session CoW Scenario and emit a
+		// structured ScenarioProposal card with CompareScenarios KPI deltas.
+		workshopScenarioFirst := sess.Surface == SurfaceWorkshop
+		if sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation && !taintDowngraded && !workshopScenarioFirst {
 			out, err := backend.Apply(ctx, hdrs, td.ActionName, call.ToolInput, "agent-"+sess.SessionID+"-"+call.ToolUseID)
 			txt, isErr := formatBackendOut(out, err)
 			rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, isErr, time.Since(start))
 			return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: txt, IsError: isErr}, false
 		}
 
-		// Try CoW Scenario auto-staging first so reviewers see exact simulated object diff!
-		scenarioID := sess.ActiveScenarioID
-		if scenarioID == "" {
-			if sc, serr := backend.CreateScenario(ctx, hdrs, map[string]any{
-				"name":        fmt.Sprintf("Agent Sandbox (%s)", td.ActionName),
-				"description": fmt.Sprintf("Auto-staged by Agent Session %s for action %s", sess.SessionID, td.ActionName),
-			}); serr == nil {
-				if sid, _ := sc["scenarioId"].(string); sid != "" {
-					scenarioID = sid
-					sess.ActiveScenarioID = sid
-					_ = rt.Store.UpdateSession(ctx, sess)
-				}
-			}
-		}
+		// Try CoW Scenario auto-staging first so reviewers and Workshop users see the exact simulated
+		// object diff and KPI deltas before promoting to production!
+		scenarioID := rt.ensureOpenScenario(ctx, backend, hdrs, sess, td.ActionName)
 
 		if scenarioID != "" {
 			staged, serr := backend.ApplyInScenario(ctx, hdrs, scenarioID, td.ActionName, call.ToolInput)
@@ -1408,12 +1408,38 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 				if td.RequireHumanConfirmation {
 					reqRole = "approvers"
 				}
-				return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalScenarioPromote,
+				approvalID := "apr-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+				proposal := rt.buildScenarioProposal(ctx, ont, backend, hdrs, sess, scenarioID, diffDetail, approvalID)
+				if proposal != nil {
+					diffDetail["scenarioProposal"] = proposal
+				}
+				res := rt.pauseForApprovalWithID(ctx, approvalID, sess, turnID, caller, call, ApprovalScenarioPromote,
 					fmt.Sprintf("审批沙箱推演并落地：%s", td.ActionName),
 					fmt.Sprintf("已在 CoW Scenario `%s` 完成沙箱模拟（未修改生产基线）。审批通过后将原子合并至生产数据。", scenarioID),
 					reqRole,
 					map[string]any{"toolName": td.Name, "actionName": td.ActionName, "scenarioId": scenarioID, "parameters": call.ToolInput},
-					diffDetail), true
+					diffDetail)
+				if proposal != nil {
+					rt.emit(ctx, sess.SessionID, "scenario.proposal", map[string]any{
+						"turnId":           turnID,
+						"approvalId":       approvalID,
+						"scenarioProposal": proposal,
+					})
+					_ = rt.Store.AppendMessage(ctx, &Message{
+						SessionID:        sess.SessionID,
+						TurnID:           turnID,
+						Role:             "assistant",
+						ScenarioProposal: proposal,
+						Content: []ContentBlock{
+							{
+								Type:             "scenario_proposal",
+								Text:             fmt.Sprintf("Staged `%s` in CoW Scenario `%s` (production baseline untouched).", td.ActionName, scenarioID),
+								ScenarioProposal: proposal,
+							},
+						},
+					})
+				}
+				return res, true
 			}
 			// If validation/permission failed (422/403), return the real governance error to the model immediately rather than pausing!
 			if be, ok := serr.(*mcp.BackendError); ok && (be.Status == http.StatusUnprocessableEntity || be.Status == http.StatusBadRequest || be.Status == http.StatusForbidden) {
@@ -1441,9 +1467,14 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 
 func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID string, caller Caller, call ContentBlock,
 	kind ApprovalKind, title, summary, reqRole string, payload, diff map[string]any) ContentBlock {
+	return rt.pauseForApprovalWithID(ctx, "apr-"+strings.ReplaceAll(uuid.NewString(), "-", "")[:10], sess, turnID, caller, call, kind, title, summary, reqRole, payload, diff)
+}
+
+func (rt *Runtime) pauseForApprovalWithID(ctx context.Context, approvalID string, sess *Session, turnID string, caller Caller, call ContentBlock,
+	kind ApprovalKind, title, summary, reqRole string, payload, diff map[string]any) ContentBlock {
 
 	app := &Approval{
-		ApprovalID:           "apr-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		ApprovalID:           approvalID,
 		SessionID:            sess.SessionID,
 		TurnID:               turnID,
 		CallID:               call.ToolUseID,
