@@ -188,6 +188,10 @@ func main() {
 			approverGroups = auditGroups
 		}
 		requesterTokens := auth.RequesterTokensFromEnv()
+		schedulingRefused := action.SchedulingRefusal(os.Getenv("ONTO_AUTOMATE_ENABLED") == "true", requesterTokens)
+		if schedulingRefused != nil {
+			slog.Info("scheduled actions are refused", "reason", schedulingRefused)
+		}
 		attMgr := attachment.FromEnv(pool)
 		var osClient *search.Client
 		if sURL := strings.TrimSpace(os.Getenv("ONTO_SEARCH_URL")); sURL != "" {
@@ -200,18 +204,21 @@ func main() {
 		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
-				Dispatcher:       &workflow.Dispatcher{Client: tc},
-				SyncWait:         envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
-				RuntimeResolver:  rtReg.Resolve,
-				RuntimeSelector:  rtReg.Select,
-				Visible:          visible,
-				Attachments:      attMgr,
-				MediaRefs:        &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
-				Scenarios:        &objstore.PGScenarioStore{DB: pool},
-				Approvals:        &action.PGApprovalStore{DB: pool},
-				Delegations:      &action.PGApprovalDelegationStore{DB: pool},
-				ScheduledActions: &action.PGScheduledActionStore{DB: pool},
-				Notify:           notifySvc,
+				CipherStore:       secretProvider.BuiltIn,
+				CipherLicenses:    &action.PGCipherLicenseChecker{Pool: pool},
+				Dispatcher:        &workflow.Dispatcher{Client: tc},
+				SyncWait:          envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
+				RuntimeResolver:   rtReg.Resolve,
+				RuntimeSelector:   rtReg.Select,
+				Visible:           visible,
+				Attachments:       attMgr,
+				MediaRefs:         &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
+				Scenarios:         &objstore.PGScenarioStore{DB: pool},
+				Approvals:         &action.PGApprovalStore{DB: pool},
+				Delegations:       &action.PGApprovalDelegationStore{DB: pool},
+				ScheduledActions:  &action.PGScheduledActionStore{DB: pool},
+				SchedulingRefused: schedulingRefused,
+				Notify:            notifySvc,
 				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
 					return requesterTokens.Header(ctx, auth.ApprovalOfAction, approvalID)
 				},

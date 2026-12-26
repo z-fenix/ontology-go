@@ -36,6 +36,13 @@
           "type": "boolean",
           "description": "Synthesize zero-copy virtual [<Action>Log] object types and ActionLog interface for all action types."
         },
+        "cipherChannels": {
+          "type": "array",
+          "description": "Column-level envelope encryption channels declared for this ontology (OT043).",
+          "items": {
+            "$ref": "ontology.schema.json#/$defs/cipherChannel"
+          }
+        },
         "connectors": {
           "type": "object",
           "description": "Datasource connectors by name.",
@@ -186,6 +193,40 @@
               }
             }
           }
+        }
+      }
+    },
+    "cipherChannel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName"
+      ],
+      "description": "Named column-level envelope encryption channel (OT043).",
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
+        "defaultMaskPattern": {
+          "type": "string",
+          "enum": [
+            "full",
+            "last4",
+            "email"
+          ]
+        },
+        "requireJustification": {
+          "type": "boolean",
+          "description": "Whether single-field decryption requires a non-empty justification (HTTP 428 when omitted; defaults to true)."
         }
       }
     }

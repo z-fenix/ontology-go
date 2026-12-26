@@ -55,7 +55,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | G004 | 错误 | 保留的属性名：以 `_` 开头的名字留给系统列。 |
 | G005 | 错误 | 结构错误或未知字段：字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。 |
 | G006 | 错误 | 顶层 kind 不唯一：每个文件只能有一个顶层 kind 键。 |
-| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。 |
+| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。 |
 | VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
 | VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
 | VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
@@ -167,6 +167,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
 | OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
+| OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields 或向量 derivedFrom。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
@@ -1159,6 +1160,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
+| `ONTO_AUTOMATE_ENABLED` | 不设 | 设在 action-service 上：`true` 表示已部署 automate-service，可以预约定时动作；否则预约被拒绝。Helm 按 `components.automate.enabled` 自动设置 |
+| `ONTO_QUERY_URL` | 不设 | query-service 的地址，函数步骤要用 |
 | `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
 | `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则与管道定时的检查间隔 |
 | `ONTO_AUTOMATE_WATCH_INTERVAL` | `1m` | 阈值与时序触发器的评估间隔；触发器自己的 `pollIntervalSeconds` 优先 |
@@ -1175,6 +1178,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **模拟触发**：`POST /api/v1/ontologies/{ont}/automations/{name}/dry-run` 不执行动作，返回每个对象类型检查和符合的数量，不按调用者的权限过滤；明细最多 25 条，只列调用者能查看的对象，每个有这类对象的类型至少一条，动作参数里受限字段的值置为 null，并列在 `redactedParams`。OMS 带着调用者的身份向 query-service 核对权限，地址是 `ONTO_QUERY_URL`（默认 `http://query-service:8082`）；核对不了时返回 `503 OBJECT_ACCESS_UNAVAILABLE`，不返回结果。
 - **故障与重试**：授权服务、本体服务或数据库不可用时，事件留在原位，恢复后继续，同一事件对同一规则只执行一次。动作本身失败则记为 `FAILED` 并进入死信队列。
 - **审批**：动作需要审批时，自动化提交审批申请，执行记为 `PENDING_APPROVAL`，通过后以该自动化的身份执行。同一事件重复投递只产生一份申请。
+- **函数步骤**：`effects` 里的 `functionCall` 以该自动化的身份 `automate:<名称>` 调用 query-service，和它的动作步骤一致。函数要读的对象需要在 OpenFGA 里授权给这个身份；它没有组、角色和标记，读不到带标记或高密级的数据。身份由内置 IAM 签发短期只读令牌，使用外部身份源的部署不能运行函数步骤（`FUNCTION_UNAVAILABLE`）。
+- **定时动作**：提交动作时带上 `scheduledAt`，由 automate-service 到时执行；需要审批的，通过后也要等到计划时间，到期前可以撤回。执行时按发起人当时的权限以及对象当时的状态和版本重新检查，账号停用或失去权限时不执行并通知发起人。iam-service 暂时连不上时稍后重试，超过计划时间 24 小时记为 `FAILED`。执行中断的动作和汇总通知在 5 分钟后由其他副本接手，不会重复执行。没有启用 automate-service（`SCHEDULED_ACTIONS_DISABLED`）或内置 IAM（`SCHEDULED_ACTIONS_NEED_IAM`）时，预约被拒绝。
 - **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。
 - **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
 

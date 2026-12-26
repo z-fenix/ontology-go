@@ -581,6 +581,9 @@
     "mediaConstraint": {
      "$ref": "object-type.schema.json#/$defs/mediaConstraint"
     },
+    "cipher": {
+     "$ref": "object-type.schema.json#/$defs/propertyCipher"
+    },
     "sensitivity": {
      "type": "string",
      "enum": [
@@ -637,6 +640,27 @@
       "type": "string",
       "minLength": 3
      }
+    }
+   }
+  },
+  "propertyCipher": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "channel"
+   ],
+   "description": "Binds a stored string property to a declared CipherChannel for column-level envelope encryption (OT043).",
+   "properties": {
+    "channel": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "maskPattern": {
+     "type": "string",
+     "enum": [
+      "full",
+      "last4",
+      "email"
+     ]
     }
    }
   },

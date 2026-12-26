@@ -42,7 +42,7 @@ func TestCompileForeignKeyLink(t *testing.T) {
 	if !reflect.DeepEqual(args, []any{"OPEN", "SIN"}) {
 		t.Errorf("args = %v", args)
 	}
-	want := []QueryField{{"WorkOrder", "status"}, {"Aircraft", "baseAirport"}}
+	want := []QueryField{{Type: "WorkOrder", Field: "status"}, {Type: "Aircraft", Field: "baseAirport"}}
 	if !reflect.DeepEqual(fields, want) {
 		t.Errorf("fields = %v", fields)
 	}
@@ -124,7 +124,7 @@ func TestCompileRejects(t *testing.T) {
 
 func TestQueryFieldsIncludesExtras(t *testing.T) {
 	f, err := QueryFields(loadExample(t), "WorkOrder", nil, []string{"estimatedCost"})
-	if err != nil || len(f) != 1 || f[0] != (QueryField{"WorkOrder", "estimatedCost"}) {
+	if err != nil || len(f) != 1 || f[0] != (QueryField{Type: "WorkOrder", Field: "estimatedCost"}) {
 		t.Fatalf("fields = %v, %v", f, err)
 	}
 	if _, err := QueryFields(loadExample(t), "WorkOrder", nil, []string{"bogus"}); !errors.Is(err, ErrInvalidQuery) {

@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -68,6 +69,10 @@ type Engine struct {
 	Webhooks *webhook.Executor
 	// Clearances enforces property-level sensitivity redaction before passing objects into action functions.
 	Clearances authz.Clearances
+	// CipherStore and CipherLicenses enforce ENCRYPT licenses and seal Cipher-protected properties
+	// into CIPHER::v1 envelopes before persistence into obj.*, edits.*, history, or CoW Scenarios.
+	CipherStore    *secrets.Store
+	CipherLicenses CipherLicenseChecker
 	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion. Nil means the CodeGen of
 	// a PGCommitter.
 	CodeGen *idgen.Engine
@@ -77,6 +82,8 @@ type Engine struct {
 	Delegations ApprovalDelegationStore
 	// ScheduledActions stores deferred/cancellable actions (edits.scheduled_action).
 	ScheduledActions ScheduledActionStore
+	// SchedulingRefused, when set, is why actions cannot be scheduled in this deployment (SchedulingRefusal).
+	SchedulingRefused error
 	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
 	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
@@ -127,27 +134,32 @@ func (e *Engine) loader(ctx context.Context) ObjectLoader {
 
 func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 	return &Engine{
-		Ontologies:      e.Ontologies,
-		Objects:         loader,
-		Authz:           e.Authz,
-		Committer:       e.Committer,
-		Dispatcher:      e.Dispatcher,
-		SyncWait:        e.SyncWait,
-		StaleRetries:    e.StaleRetries,
-		Runtimes:        e.Runtimes,
-		RuntimeResolver: e.RuntimeResolver,
-		RuntimeSelector: e.RuntimeSelector,
-		Visible:         e.Visible,
-		Attachments:     e.Attachments,
-		MediaRefs:       e.MediaRefs,
-		Scenarios:       e.Scenarios,
-		ApproverGroups:  e.ApproverGroups,
-		Webhooks:        e.Webhooks,
-		Clearances:      e.Clearances,
-		CodeGen:         e.CodeGen,
-		Approvals:       e.Approvals,
-		RequesterToken:  e.RequesterToken,
-		Now:             e.Now,
+		Ontologies:       e.Ontologies,
+		Objects:          loader,
+		Authz:            e.Authz,
+		Committer:        e.Committer,
+		Dispatcher:       e.Dispatcher,
+		SyncWait:         e.SyncWait,
+		StaleRetries:     e.StaleRetries,
+		Runtimes:         e.Runtimes,
+		RuntimeResolver:  e.RuntimeResolver,
+		RuntimeSelector:  e.RuntimeSelector,
+		Visible:          e.Visible,
+		Attachments:      e.Attachments,
+		MediaRefs:        e.MediaRefs,
+		Scenarios:        e.Scenarios,
+		ApproverGroups:   e.ApproverGroups,
+		Webhooks:         e.Webhooks,
+		Clearances:       e.Clearances,
+		CipherStore:      e.CipherStore,
+		CipherLicenses:   e.CipherLicenses,
+		CodeGen:          e.CodeGen,
+		Approvals:        e.Approvals,
+		Delegations:      e.Delegations,
+		ScheduledActions: e.ScheduledActions,
+		Notify:           e.Notify,
+		RequesterToken:   e.RequesterToken,
+		Now:              e.Now,
 	}
 }
 
@@ -492,6 +504,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, err
 		}
 	}
+	sealedMasks, err := e.sealCipherEdits(ctx, ont, edits, objs, req.Actor)
+	if err != nil {
+		return nil, err
+	}
+	auditParams := maskCipherAuditParams(req.Parameters, sealedMasks)
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
@@ -507,8 +524,13 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
-	if req.ScheduledAt != nil && !req.ScheduledAt.After(e.nowTime()) {
-		return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+	if req.ScheduledAt != nil {
+		if e.SchedulingRefused != nil {
+			return nil, e.SchedulingRefused
+		}
+		if !req.ScheduledAt.After(e.nowTime()) {
+			return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+		}
 	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
@@ -516,27 +538,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, aerr
 		}
 		if need {
-			aprRes, err := e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
-			if err != nil {
-				return nil, err
-			}
-			if req.ScheduledAt != nil {
-				sa, _, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, aprRes.ApprovalID, ScheduledStatusPendingApproval)
-				if serr != nil {
-					return nil, serr
-				}
-				aprRes.ScheduledActionID = sa.ID
-				aprRes.ScheduledAt = &sa.ScheduledAt
-			}
-			return aprRes, nil
+			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
 		}
 	}
 	if req.ScheduledAt != nil {
-		_, schedRes, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
-		if serr != nil {
-			return nil, serr
-		}
-		return schedRes, nil
+		return e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {
@@ -562,7 +568,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
 	in := &CommitInput{
 		Ontology: ont, ActionRID: newActionRID(), ActionType: at.APIName, Actor: req.Actor,
-		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: req.Parameters,
+		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: auditParams,
 		Edits: edits, Before: before, BeforeVersions: beforeVers, BeforeMarkings: beforeMarks,
 		Effects: effects, Result: res, CausalDepth: req.CausalDepth,
 	}

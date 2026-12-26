@@ -39,8 +39,9 @@ and DingTalk notifications lead to http://127.0.0.1:5174. Set security.consoleUr
 {{- end }}
 {{- if not (index .Values.components "automate").enabled }}
 
-components.automate is disabled. Without it no automations, scheduled pipelines or write-back run, notifications stay
-in the inbox of the console, and audit ledgers and expired objects are not archived.
+components.automate is disabled. Without it no automations, scheduled pipelines or write-back run, actions cannot be
+scheduled for later, notifications stay in the inbox of the console, and audit ledgers and expired objects are not
+archived.
 {{- end }}
 
 Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.

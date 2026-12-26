@@ -15,7 +15,7 @@ func TestOntoctlScheduledActionsAndSavedViewsCLI(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ontologies/mro/scheduled-actions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{
+				"scheduledActions": []map[string]any{
 					{"id": "sched_abc123", "actionType": "assignWorkOrder", "status": "SCHEDULED", "scheduledAt": "2026-12-26T10:00:00Z", "actorId": "alice"},
 				},
 			})

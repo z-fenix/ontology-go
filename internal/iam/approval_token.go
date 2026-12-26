@@ -40,7 +40,8 @@ type ApprovedRequests interface {
 	Approved(ctx context.Context, kind, id string) (*ApprovedRequest, error)
 }
 
-// pgApprovedRequests reads the approvals of the action and agent services, and the workflow runs of the latter.
+// pgApprovedRequests reads the approvals and scheduled actions of the action service, and the approvals and workflow
+// runs of the agent service.
 type pgApprovedRequests struct{ pool *pgxpool.Pool }
 
 func (s pgApprovedRequests) Approved(ctx context.Context, kind, id string) (*ApprovedRequest, error) {
@@ -58,6 +59,14 @@ WHERE r.org_id = $1 AND r.id = $2 AND r.status = 'WAITING_APPROVAL' AND r.starte
 			return tx.QueryRow(ctx, `SELECT ontology, requester_id, decided_by, decided_at FROM agent.approval
 WHERE org_id = $1 AND approval_id = $2 AND status = 'APPROVED' AND decided_at IS NOT NULL`, org, id).
 				Scan(&ar.Ontology, &ar.Requester, &ar.DecidedBy, &ar.DecidedAt)
+		case auth.ScheduledExecution: // from when a worker takes it on until the result is recorded
+			var kind, onBehalfOf string
+			err := tx.QueryRow(ctx, `SELECT ontology, actor_id, actor_kind, actor_on_behalf_of, updated_at FROM edits.scheduled_action
+WHERE org_id = $1 AND id = $2 AND status = 'EXECUTING'`, org, id).Scan(&ar.Ontology, &ar.Requester, &kind, &onBehalfOf, &ar.DecidedAt)
+			if kind == "agent" {
+				ar.Requester, ar.Agent = onBehalfOf, ar.Requester
+			}
+			return err
 		}
 		var raw []byte
 		if err := tx.QueryRow(ctx, `SELECT r.ontology, r.actor, r.updated_at, coalesce((SELECT d.approver_id FROM edits.approval_decision d
@@ -101,6 +110,10 @@ func (s *Service) IssueForApproval(ctx context.Context, kind, id string) (*Token
 	if time.Since(ar.DecidedAt) > approvalTokenWindow {
 		return nil, ar, fmt.Errorf("%w: it was approved more than %s ago", errApprovalToken, approvalTokenWindow)
 	}
+	if clientID, ok := strings.CutPrefix(ar.Requester, clientIDPrefix); ok && kind == auth.ScheduledExecution {
+		tok, err := s.issueForClient(ctx, clientID, ar.Ontology)
+		return tok, ar, err
+	}
 	user, err := s.Store.GetUserByUsername(ctx, ar.Requester)
 	if errors.Is(err, ErrNotFound) {
 		return nil, ar, fmt.Errorf("%w: %q has no account", errApprovalToken, ar.Requester)
@@ -116,7 +129,7 @@ func (s *Service) IssueForApproval(ctx context.Context, kind, id string) (*Token
 		return nil, ar, err
 	}
 	opts := IssueOptions{Scopes: []string{"ontology:read"}, Ontologies: []string{ar.Ontology}, TTL: approvalTokenTTL}
-	if kind != auth.ApprovalOfAction {
+	if kind != auth.ApprovalOfAction && kind != auth.ScheduledExecution {
 		opts.Scopes = append(opts.Scopes, "ontology:write")
 	}
 	if ar.Agent != "" {
@@ -130,6 +143,20 @@ func (s *Service) IssueForApproval(ctx context.Context, kind, id string) (*Token
 	return tok, ar, err
 }
 
+// issueForClient issues the token for what an application scheduled that signed in as itself, if it still could.
+func (s *Service) issueForClient(ctx context.Context, clientID, ontology string) (*TokenResponse, error) {
+	app, err := s.Store.GetApplication(ctx, clientID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if err != nil || !app.Enabled || app.OrgID != tenant.OrgFrom(ctx) || !slices.Contains(app.GrantTypes, GrantClientCredentials) ||
+		(len(app.AllowedOntologies) > 0 && !slices.Contains(app.AllowedOntologies, ontology)) {
+		return nil, fmt.Errorf("%w: the application %q may not use ontology %q in this organization", errApprovalToken, clientID, ontology)
+	}
+	return s.IssueTokens(ctx, app.identity(), IssueOptions{ClientID: clientID, Scopes: []string{auth.ScopeOntologyRead},
+		Ontologies: []string{ontology}, TTL: approvalTokenTTL})
+}
+
 func (h *Handler) handleApprovalToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Kind       string `json:"kind"`
@@ -141,9 +168,9 @@ func (h *Handler) handleApprovalToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	org, err := tenant.NormalizeOrgID(req.OrgID)
-	kinds := []string{auth.ApprovalOfAction, auth.ApprovalOfAgent, auth.ApprovalOfWorkflow}
+	kinds := []string{auth.ApprovalOfAction, auth.ApprovalOfAgent, auth.ApprovalOfWorkflow, auth.ScheduledExecution}
 	if err != nil || req.ApprovalID == "" || !slices.Contains(kinds, req.Kind) {
-		writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "kind (action, agent or workflow), approvalId and a valid orgId are required")
+		writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "kind (action, agent, workflow or scheduled), approvalId and a valid orgId are required")
 		return
 	}
 	ctx := tenant.WithOrg(r.Context(), org)

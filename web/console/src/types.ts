@@ -207,6 +207,50 @@ export interface MediaReferenceMetaResponse {
   contentUrl: string;
 }
 
+export interface CipherChannel {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  defaultMaskPattern?: "full" | "last4" | "email" | string;
+  requireJustification?: boolean;
+}
+
+export interface PropertyCipherConfig {
+  channel: string;
+  maskPattern?: "full" | "last4" | "email" | string;
+}
+
+export interface CipherFieldMeta {
+  channel: string;
+  masked: boolean;
+  canDecrypt: boolean;
+}
+
+export interface CipherLicense {
+  id: string;
+  orgId: string;
+  ontology: string;
+  channel: string;
+  principalKind: "USER" | "GROUP" | string;
+  principalId: string;
+  permissions: ("ENCRYPT" | "DECRYPT" | string)[];
+  expiresAt?: string | null;
+  grantedBy: string;
+  justification?: string;
+  createdAt: string;
+}
+
+export interface CipherDecryptResponse {
+  objectType: string;
+  pk: string;
+  property: string;
+  channel: string;
+  value: unknown;
+  maskedValue?: string;
+  auditEventId: string;
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -220,6 +264,7 @@ export interface Property {
   sharedProperty?: string;
   constraints?: Constraints;
   mediaConstraint?: MediaConstraint;
+  cipher?: PropertyCipherConfig;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
@@ -735,6 +780,7 @@ export interface CompiledOntology {
   checksum?: string;
   actionLogs?: boolean;
   connectors?: Record<string, Connector>;
+  cipherChannels?: Record<string, CipherChannel>;
   codeRules?: Record<string, CodeRule>;
   valueTypes?: Record<string, ValueType>;
   sharedProperties?: Record<string, Property>;
@@ -814,6 +860,7 @@ export interface ObjectView {
   markings?: string[];
   properties: Record<string, unknown>;
   __redacted?: string[];
+  __cipherFields?: Record<string, CipherFieldMeta>;
   linkProperties?: Record<string, unknown>;
   __linkRedacted?: string[];
   mergedFromPk?: string;
@@ -4817,7 +4864,8 @@ export type SecurityChangeKind =
   | "EGRESS_POLICY"
   | "SCIM_TOKEN"
   | "AUDIT_RETENTION"
-  | "ROLE_BINDING";
+  | "ROLE_BINDING"
+  | "CIPHER_LICENSE";
 
 export interface SecurityChangeRequest {
   id: string;

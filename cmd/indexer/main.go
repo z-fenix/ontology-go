@@ -143,6 +143,9 @@ func run(opt options) error {
 			ix.Connections.Addresses = indexer.OrganizationAddresses{Secrets: vault, Egress: secrets.EgressStoreFromEnv(orgPool)}
 		}
 		ix.Store = objstore.New(ix.DB)
+		if vault != nil {
+			ix.Store.CipherSealer = vault.SealCipherEnvelopeOnly
+		}
 		if searchURL != "" {
 			ix.Search = &searchAdapter{searchSink(searchURL, ix.DB)}
 		}

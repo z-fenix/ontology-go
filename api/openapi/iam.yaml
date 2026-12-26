@@ -1126,6 +1126,45 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/automation-token:
+    post:
+      operationId: issueAutomationToken
+      summary: Issue the short-lived token with which an automation reads the ontology
+      description: Signs the automation in as the service automate:<name>, without groups, roles, clearance or markings. The token has the scope ontology:read and covers the given ontology only.
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - ontology
+                - automation
+              properties:
+                orgId:
+                  type: string
+                ontology:
+                  type: string
+                automation:
+                  type: string
+                  description: apiName of the automation.
   /api/v1/iam/me:
     get:
       operationId: getCurrentIdentity
@@ -3579,6 +3618,94 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/cipher/licenses:
+    get:
+      operationId: listCipherLicenses
+      summary: List tenant-isolated column-level Cipher encryption/decryption licenses
+      tags:
+        - security-governance
+      parameters:
+        - name: ontology
+          in: query
+          schema:
+            type: string
+        - name: channel
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active Cipher licenses for the organization.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: grantCipherLicense
+      summary: Grant or update a Cipher channel license (queues Four-Eyes approval when enabled)
+      tags:
+        - security-governance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "201":
+          description: License granted directly.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "202":
+          description: Queued for Four-Eyes dual approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/cipher/licenses/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Cipher license identifier.
+        schema:
+          type: string
+    delete:
+      operationId: revokeCipherLicense
+      summary: Revoke a Cipher channel license (queues Four-Eyes approval when enabled)
+      tags:
+        - security-governance
+      responses:
+        "200":
+          description: License revoked directly.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "202":
+          description: Queued for Four-Eyes dual approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/iam/security/change-requests:
     get:
       operationId: listSecurityChangeRequests

@@ -125,6 +125,9 @@ const (
 // Store reads and writes object tables.
 type Store struct {
 	db DB
+	// CipherSealer encrypts plaintext values for Cipher-protected properties during datasource,
+	// pipeline, and webhook-push ingestion so plaintext never reaches obj.*, edits.outbox, or history.
+	CipherSealer func(ctx context.Context, channel, maskPattern, plaintext string) (string, error)
 }
 
 // New returns a Store using db for reads.

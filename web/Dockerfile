@@ -20,7 +20,6 @@ WORKDIR /app
 COPY ${APP_DIR}/package.json ${APP_DIR}/package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund --no-package-lock; fi
 COPY ${APP_DIR}/ ./
-# The type check of web/console alone needs about 750 MB.
 ENV NODE_OPTIONS=--max-old-space-size=1536
 RUN npx tsc --noEmit -p tsconfig.json && npx vite build
 

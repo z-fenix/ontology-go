@@ -10,6 +10,15 @@
   "ontology": {
    "$ref": "ontology.schema.json#/$defs/ontology"
   },
+  "cipherChannel": {
+   "$ref": "ontology.schema.json#/$defs/cipherChannel"
+  },
+  "cipherChannels": {
+   "type": "array",
+   "items": {
+    "$ref": "ontology.schema.json#/$defs/cipherChannel"
+   }
+  },
   "codeRule": {
    "$ref": "code-rules.schema.json#/$defs/codeRule"
   },

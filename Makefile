@@ -148,9 +148,11 @@ run-indexer: build
 # Dev only: authorization disabled. Spec 7.2's Automate: polls edits.outbox for event triggers and
 # a cron scheduler for schedule triggers; set ONTO_METRICS_ADDR for /healthz and /metrics (it has
 # no business HTTP API of its own, see cmd/automate-service's doc comment). Write-back actions run
-# on action-service's Temporal worker, so start `make run-action` first.
+# on action-service's Temporal worker, so start `make run-action` first; start it with ONTO_AUTOMATE_ENABLED=true to
+# schedule actions. Function steps call query-service (`make run-query`).
 run-automate: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_AUTHZ_ALLOW_ALL=true ONTO_METRICS_ADDR=:9099 \
+	ONTO_AUTH_DEV_HEADERS=true ONTO_QUERY_URL=http://localhost:8082 \
 	ONTO_TEMPORAL_HOSTPORT=localhost:7233 ./bin/automate-service
 
 # Dev only: authorization disabled, dev identity headers. Example:
