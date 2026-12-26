@@ -615,10 +615,14 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 
 	// ---- Layer 7: Kinetic Action Eligibility (Permission, WritePolicy, StateMachine, Cipher ENCRYPT) ----
 	targetActions := selectExplainActions(ont, ot, req.ActionType)
+	showState, err := s.mayReadState(ctx, c, ont, ot, obj)
+	if err != nil {
+		return nil, err
+	}
 	allowedActions := 0
 	deniedActions := 0
 	for _, at := range targetActions {
-		ae := s.explainActionForObject(ctx, ont, ot, obj, req.PK, at, subject, subjectPerson, hasPerson, res.Visible, allowedEncrypt)
+		ae := s.explainActionForObject(ctx, ont, ot, obj, req.PK, at, subject, subjectPerson, hasPerson, res.Visible, showState, allowedEncrypt)
 		if ae.Allowed {
 			allowedActions++
 		} else {
@@ -655,6 +659,23 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 	})
 
 	return res, nil
+}
+
+// mayReadState says whether c, who gets the answer, may read the state of obj. It is about c and not about the person
+// whose access is explained: an administrator asks about others, but reads only what is open to the administrator.
+func (s *Service) mayReadState(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, obj *objstore.Object) (bool, error) {
+	if obj == nil || ot.StateMachine == nil {
+		return false, nil
+	}
+	if visible, err := s.visibleObject(ctx, c, ot, obj); err != nil || !visible {
+		return false, err
+	}
+	views, err := s.views(ctx, c, ont, []*objstore.Object{obj})
+	if err != nil {
+		return false, err
+	}
+	_, encrypted := views[0].CipherFields[ot.StateMachine.Property]
+	return !encrypted && !slices.Contains(views[0].Redacted, ot.StateMachine.Property), nil
 }
 
 func selectExplainActions(ont *spec.CompiledOntology, ot *spec.ObjectType, explicit string) []*spec.ActionType {
@@ -711,6 +732,7 @@ func (s *Service) explainActionForObject(
 	subjectPerson string,
 	hasPerson bool,
 	objectVisible bool,
+	showState bool, // whether the answer may tell the state that the object is in
 	allowedEncrypt map[string]bool,
 ) SecurityExplainAction {
 	ae := SecurityExplainAction{
@@ -776,19 +798,22 @@ func (s *Service) explainActionForObject(
 		if raw := obj.Props[sm.Property]; raw != nil {
 			curState = strings.TrimSpace(fmt.Sprint(raw))
 		}
-		ae.CurrentState = curState
 		targets := sm.AllowedTargets(curState, at.APIName)
-		ae.AllowedTargets = targets
+		inTerminal, inState, fromTerminal := "a terminal state", "the current state", "A terminal state"
+		if showState { // the targets tell the state as well
+			ae.CurrentState, ae.AllowedTargets = curState, targets
+			inTerminal, inState, fromTerminal = fmt.Sprintf("terminal state %q", curState), fmt.Sprintf("current state %q", curState), fmt.Sprintf("Terminal state %q", curState)
+		}
 
 		touchesState := actionTouchesStateMachine(at, ot, sm)
 		if touchesState {
 			if sm.IsTerminal(curState) {
 				ae.StateMachineOK = false
-				ae.Reasons = append(ae.Reasons, fmt.Sprintf("StateMachine property %q is in terminal state %q", sm.Property, curState))
-				remediations = append(remediations, fmt.Sprintf("Terminal state %q cannot transition via %q", curState, at.APIName))
+				ae.Reasons = append(ae.Reasons, fmt.Sprintf("StateMachine property %q is in %s", sm.Property, inTerminal))
+				remediations = append(remediations, fmt.Sprintf("%s cannot transition via %q", fromTerminal, at.APIName))
 			} else if len(targets) == 0 {
 				ae.StateMachineOK = false
-				ae.Reasons = append(ae.Reasons, fmt.Sprintf("StateMachine forbids action %q from current state %q", at.APIName, curState))
+				ae.Reasons = append(ae.Reasons, fmt.Sprintf("StateMachine forbids action %q from %s", at.APIName, inState))
 				remediations = append(remediations, fmt.Sprintf("Move %s.%s to a state with an outgoing transition permitting %q", ot.APIName, sm.Property, at.APIName))
 			}
 		}
