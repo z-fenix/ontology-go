@@ -81,6 +81,19 @@ func newScheduledExecution(t *testing.T) *scheduledExecution {
       - createObject:
           objectType: WorkOrder
           set: { id: "{{id}}", title: "{{title}}" }
+  - apiName: createApprovedWO
+    parameters:
+      id: { type: string, required: true }
+      title: { type: string, required: true }
+    approval:
+      stages:
+        - name: lead-review
+          approverGroups: ["approvers"]
+          minApprovals: 1
+    rules:
+      - createObject:
+          objectType: WorkOrder
+          set: { id: "{{id}}", title: "{{title}}" }
 `)}}, ".")
 	ont, compiled := spec.Compile(loaded)
 	if diags = append(diags, compiled...); diags.HasErrors(false) {
@@ -110,7 +123,8 @@ func newScheduledExecution(t *testing.T) *scheduledExecution {
 	t.Cleanup(f.iamSrv.Close)
 	t.Cleanup(func() {
 		for _, table := range []string{"iam.user_group WHERE user_id IN (SELECT id FROM iam.user WHERE org_id = $1)", "iam.user WHERE org_id = $1",
-			"iam.group WHERE org_id = $1", "iam.organization WHERE id = $1", "edits.scheduled_action WHERE org_id = $1"} {
+			"iam.group WHERE org_id = $1", "iam.organization WHERE id = $1", "edits.scheduled_action WHERE org_id = $1",
+			"edits.approval_request WHERE org_id = $1"} {
 			_, _ = pool.Exec(context.Background(), "DELETE FROM "+table, f.org)
 		}
 	})

@@ -664,7 +664,7 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 		ActionRID:      commitRID,
 		ActionType:     actionTypeName,
 		Actor:          actor,
-		RequestHash:    requestHash(actionTypeName, params),
+		RequestHash:    requestHash(actionTypeName, params, nil),
 		Parameters:     params,
 		Edits:          edits,
 		Before:         before,

@@ -177,6 +177,15 @@ VALUES ($1, $2, $3, 'piiVault', 'USER', 'alice', '{ENCRYPT}', 'admin')`, "lic-"+
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.at != nil {
+				again, err := eng.Apply(ctx, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if again.ScheduledActionID != res.ScheduledActionID || again.ApprovalID != res.ApprovalID {
+					t.Errorf("repeating the request gave %+v, want the action of %+v", again, res)
+				}
+			}
 			answer, err := json.Marshal(tc.finish(t, res))
 			if err != nil {
 				t.Fatal(err)
