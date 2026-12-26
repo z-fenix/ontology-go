@@ -2,7 +2,6 @@ import { Check, CheckSquare, Edit3, Lock, Play, Table2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  applyAction,
   applyActionBatch,
   validateAction,
   type SessionConfig,
@@ -37,6 +36,7 @@ import type {
 } from "../types";
 import { bindRowToAction } from "../utils/objectReferences";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 
 function localize(i18n: I18nMap | undefined, fallback: string, locale: string): string {
@@ -153,6 +153,7 @@ export function WorkshopObjectTableWidget({
   const [editingCell, setEditingCell] = useState<{ pk: string; col: string } | null>(null);
   const [editDraft, setEditDraft] = useState<string>("");
   const [editBusy, setEditBusy] = useState(false);
+  const submitEdit = useRepeatableApply();
 
   const toggleRow = (pk: string) => {
     setSelectedPks((prev) => (prev.includes(pk) ? prev.filter((x) => x !== pk) : [...prev, pk]));
@@ -276,7 +277,7 @@ export function WorkshopObjectTableWidget({
         toast(failedCrit?.message || t("common.unknownError"), { tone: "danger" });
         return;
       }
-      const res = await applyAction(session, ie.actionType, parameters);
+      const res = await submitEdit(session, ie.actionType, parameters);
       setEditingCell(null);
       if (res.status === "PENDING_APPROVAL") {
         toast(t("workshopOps.inlinePendingApproval", { id: res.approvalId || res.actionRid || "" }), {

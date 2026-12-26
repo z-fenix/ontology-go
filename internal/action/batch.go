@@ -219,16 +219,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 			return nil, failAt(err)
 		}
-		val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-		for i, prg := range criteria {
-			passed, perr := prg.EvalBool(vars)
-			cr := CriterionResult{Index: i, Passed: passed && perr == nil}
-			if !cr.Passed {
-				cr.Message = at.SubmissionCriteria[i].Message
-				val.Result = "INVALID"
-			}
-			val.Criteria = append(val.Criteria, cr)
-		}
+		val := evalCriteria(at, criteria, vars)
 		if val.Result != StatusValid {
 			return nil, failAt(apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
 				WithDetails(map[string]any{"criteria": val.Criteria}))
@@ -271,7 +262,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err != nil {
 			return nil, failAt(err)
 		}
-		auditParams := maskCipherAuditParams(req.Parameters, sealedMasks)
+		auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {

@@ -34,7 +34,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ApiError,
-  applyAction,
   createScenario,
   forkScenario,
   getLinkedObjects,
@@ -66,6 +65,7 @@ import {
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { ActionParam, ApplyResult, CompiledOntology, GraphPropagateResult, ObjectView, PropagatedNodeImpact, ScenarioDetail, ScenarioMeta, ScenarioObjectOverlay } from "../types";
+import { useRepeatableApply } from "../utils/repeatableApply";
 
 interface VertexScenarioViewProps {
   ontology: CompiledOntology;
@@ -321,6 +321,7 @@ function VertexScenarioInner({
   // Action Simulator Form
   const [selectedAction, setSelectedAction] = useState<string>(actions[0]?.apiName ?? "");
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const submitAction = useRepeatableApply();
   const [actionResult, setActionResult] = useState<ApplyResult | null>(null);
   const [actionErr, setActionErr] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -852,7 +853,7 @@ function VertexScenarioInner({
       const res =
         mode === "validate"
           ? await validateAction({ ...session, scenarioId: selectedScnId }, selectedAction, payload)
-          : await applyAction(session, selectedAction, payload, { scenarioId: selectedScnId });
+          : await submitAction(session, selectedAction, payload, { scenarioId: selectedScnId });
       setActionResult(res);
       if (mode === "apply" && selectedScnId) {
         const created = (res.edits?.created ?? []).map((c) => c.pk).join(", ");

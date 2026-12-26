@@ -23,7 +23,6 @@ import { useTranslation } from "react-i18next";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
   aggregateObjects,
-  applyAction,
   assembleObjectsContext,
   downloadAttachmentUrl,
   getLinkedObjects,
@@ -43,6 +42,7 @@ import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { MissingMarkingCallout } from "../components/MissingMarkingJitModal";
@@ -439,6 +439,7 @@ export function ObjectExplorerView({
   const [createActionName, setCreateActionName] = useState("");
   const [createParams, setCreateParams] = useState<Record<string, string>>({});
   const [createBusy, setCreateBusy] = useState(false);
+  const submitCreateAction = useRepeatableApply();
   const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string; rawErr?: unknown } | null>(null);
 
   // Inline Action execution inside 360° Drawer (includes polymorphic objectRef<@Interface> actions)
@@ -871,7 +872,7 @@ export function ObjectExplorerView({
     setCreateMsg(null);
     try {
       const payload = buildPayloadFromForm(act, createParams);
-      const res = await applyAction(session, createActionName, payload);
+      const res = await submitCreateAction(session, createActionName, payload);
       const createdPks = (res.edits?.created ?? []).map((c) => c.pk).join(", ");
       toast(t("explorer.actionSuccess"), {
         tone: "success",

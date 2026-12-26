@@ -167,7 +167,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
 | OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
-| OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields 或向量 derivedFrom，也不能被 restrictedView 或 writePolicy 的规则引用。 |
+| OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields、向量 derivedFrom、stateMachine 或 authz 元组，也不能被 restrictedView 或 writePolicy 的规则，以及动作的 submissionCriteria、visibleWhen、approval.when 和 approverFromProperty 引用。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
@@ -183,6 +183,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | RV001 | 错误 | Restricted View 规则表达式非法：restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。 |
 | RV002 | 错误 | Restricted View 引用了不支持的属性：restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。 |
 | RV003 | 错误 | Restricted View 引用了未知主体属性：restrictedView 仅允许引用 actor.id、actor.orgId、actor.email、actor.department、actor.groups、actor.roles 或 actor.attributes.<key>。 |
+| RV004 | 错误 | Restricted View 规则无法在平台自有表上执行：数组属性只支持 `属性 CONTAINS 值`、`值 IN 属性`，以及用 == 或 != 与 null、列表或另一个数组属性比较；这里的值也可以是同一行的另一个属性，但类型须与数组元素相同，或同为数值，且不能是时间戳。此外 CONTAINS 和 STARTS_WITH 的右边不能是属性，IN 的两边不能都是属性；相互比较的两个属性必须类型相同，或同为数值，或同为日期与时间戳。VIRTUAL 数据源的类型和 writePolicy 不受此限制。 |
 
 规则说明：
 - 字段名写错（G005）会直接报错，不会被静默忽略。

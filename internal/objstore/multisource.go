@@ -295,7 +295,11 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 			if err != nil {
 				return st, err
 			}
-			if err := s.sealSourceCipherProps(ctx, m, props); err != nil {
+			var stored map[string]any
+			if state := cur[r.PK]; state != nil {
+				stored = state.sourceStates[sourceID].Props
+			}
+			if err := s.sealSourceCipherProps(ctx, m, props, stored); err != nil {
 				return st, err
 			}
 			ts := r.TS

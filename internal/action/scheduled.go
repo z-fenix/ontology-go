@@ -42,7 +42,7 @@ type ScheduledAction struct {
 	OrgID          string           `json:"orgId"`
 	Ontology       string           `json:"ontology"`
 	ActionType     string           `json:"actionType"`
-	Parameters     map[string]any   `json:"parameters"`
+	Parameters     KeptParameters   `json:"parameters"`
 	TargetVersions map[string]int64 `json:"targetVersions,omitempty"`
 	ActorID        string           `json:"actorId"`
 	ActorKind      ActorKind        `json:"actorKind"`
@@ -105,7 +105,7 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 	if rec.ActorKind == "" {
 		rec.ActorKind = ActorUser
 	}
-	rec.Parameters = map[string]any{}
+	rec.Parameters = KeptParameters{}
 	if len(rawParams) > 0 {
 		_ = json.Unmarshal(rawParams, &rec.Parameters)
 	}
@@ -145,7 +145,7 @@ func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledActio
 	if kind == "" {
 		kind = "user"
 	}
-	rawParams, err := json.Marshal(rec.Parameters)
+	rawParams, err := rec.Parameters.storageJSON()
 	if err != nil {
 		return err
 	}
@@ -409,6 +409,7 @@ func (e *Engine) createScheduledAction(
 	val Validation,
 	edits []objstore.Edit,
 	objs map[objstore.ObjectRef]*objstore.Object,
+	sealedMasks map[string]string,
 	approvalID string,
 	status string,
 ) (*ApplyResult, error) {
@@ -416,12 +417,16 @@ func (e *Engine) createScheduledAction(
 		return nil, apperr.New(http.StatusNotImplemented, "SCHEDULED_ACTION_STORE_UNAVAILABLE",
 			"scheduled actions store is not configured")
 	}
+	params, err := e.keepParams(ctx, ont, at, req.Parameters, sealedMasks)
+	if err != nil {
+		return nil, err
+	}
 	when := req.ScheduledAt.UTC()
 	rec := &ScheduledAction{
 		OrgID:           tenant.OrgFrom(ctx),
 		Ontology:        ont.APIName,
 		ActionType:      at.APIName,
-		Parameters:      req.Parameters,
+		Parameters:      params,
 		TargetVersions:  captureTargetVersions(objs, edits),
 		ActorID:         req.Actor.ID,
 		ActorKind:       req.Actor.Kind,
@@ -718,9 +723,13 @@ func (w *ScheduledActionWorker) execute(ctx context.Context, rec *ScheduledActio
 			return nil, err
 		}
 	}
+	params, err := w.Engine.openParams(ctx, rec.Parameters)
+	if err != nil {
+		return nil, err
+	}
 	return w.Engine.Apply(objstore.WithCallerMarkings(ctx, actor.Markings), ApplyRequest{
 		ActionType:               rec.ActionType,
-		Parameters:               rec.Parameters,
+		Parameters:               params,
 		IdempotencyKey:           key,
 		Actor:                    actor,
 		Mode:                     ModeApply,
@@ -733,7 +742,14 @@ func (w *ScheduledActionWorker) execute(ctx context.Context, rec *ScheduledActio
 // whether the action was carried out. Any other error is an answer that another attempt would only repeat.
 func undecided(err error) bool {
 	var ae *apperr.Error
-	return !errors.As(err, &ae) || ae.Code == "AUTHZ_UNAVAILABLE" || ae.Code == "ONTOLOGY_UNAVAILABLE"
+	if !errors.As(err, &ae) {
+		return true
+	}
+	switch ae.Code {
+	case "AUTHZ_UNAVAILABLE", "ONTOLOGY_UNAVAILABLE", "CIPHER_KEY_UNAVAILABLE", "CIPHER_LICENSE_UNAVAILABLE":
+		return true
+	}
+	return false
 }
 
 func (h *Handler) listScheduledActions(w http.ResponseWriter, r *http.Request) {

@@ -3868,8 +3868,10 @@ components:
           type: string
         currentState:
           type: string
+          description: State of the object. Left out when the caller may not read the state property.
         allowedTargets:
           type: array
+          description: States that the action may lead to. Left out when the caller may not read the state property.
           items:
             type: string
         reasons:

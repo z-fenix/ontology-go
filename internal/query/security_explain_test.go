@@ -2,8 +2,11 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -257,5 +260,70 @@ func TestExplainObjectSecurityZeroSideChannelAndSevenLayerTrace(t *testing.T) {
 	}
 	if len(selfRes.Actions) != 1 || selfRes.Actions[0].Allowed || selfRes.Actions[0].PermissionOK || selfRes.Actions[0].StateMachineOK {
 		t.Fatalf("expected closeOrder blocked by permission + terminal stateMachine, got %+v", selfRes.Actions)
+	}
+}
+
+// The diagnosis answers why an action is blocked, but it must not tell the state to someone who cannot read it.
+func TestExplainObjectSecurityHidesUnreadableState(t *testing.T) {
+	ref := objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"}
+	engineer := Caller{ID: "carol", OrgID: "default", Department: "SIN", Groups: []string{"engineers"}, Markings: []string{"COMPARTMENT:MAINT"}}
+	admin := Caller{ID: "alice", OrgID: "default", Groups: []string{"sys_admin"}, Roles: []string{"platform_admin"}, Markings: []string{"COMPARTMENT:MAINT"}}
+	orgAdmin := Caller{ID: "olga", OrgID: "default", Department: "SIN", Groups: []string{"engineers"}, Roles: []string{"org_admin"}, Markings: []string{"COMPARTMENT:MAINT"}}
+	viewers := map[string]bool{
+		"user:carol|viewer|work_order:WO-1": true, "user:alice|viewer|work_order:WO-1": true, "user:olga|viewer|work_order:WO-1": true,
+	}
+	restricted := func(p *spec.Property) { p.Sensitivity = spec.SensRestricted }
+
+	for name, tc := range map[string]struct {
+		caller  Caller
+		user    string
+		state   string
+		protect func(*spec.Property)
+		tuples  map[string]bool
+		shown   bool
+	}{
+		"readable":                         {caller: engineer, state: "CLOSED", shown: true},
+		"above the clearance":              {caller: engineer, state: "CLOSED", protect: restricted},
+		"not terminal, no transition":      {caller: engineer, state: "ON_HOLD", protect: restricted},
+		"needs a marking":                  {caller: engineer, state: "CLOSED", protect: func(p *spec.Property) { p.Markings = []string{"COMPARTMENT:AVIONICS"} }},
+		"unlocked by a relation":           {caller: engineer, state: "CLOSED", protect: func(p *spec.Property) { restricted(p); p.VisibleToRelation = "finance_viewer" }, tuples: map[string]bool{"user:carol|finance_viewer|work_order:WO-1": true}, shown: true},
+		"admin with the clearance":         {caller: admin, user: "carol", state: "CLOSED", protect: restricted, shown: true},
+		"admin without the clearance":      {caller: orgAdmin, user: "carol", state: "CLOSED", protect: restricted},
+		"admin who cannot see the object":  {caller: admin, user: "carol", state: "CLOSED", tuples: map[string]bool{"user:alice|viewer|work_order:WO-1": false}},
+		"admin asking about a cleared one": {caller: orgAdmin, user: "dana", state: "CLOSED", protect: restricted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ont := compileExplainTestOntology(t)
+			if tc.protect != nil {
+				tc.protect(ont.ObjectTypes["WorkOrder"].Properties["status"])
+			}
+			tuples := maps.Clone(viewers)
+			maps.Copy(tuples, tc.tuples)
+			svc := &Service{
+				Ontologies: &staticOntSource{ont: ont},
+				Store: &explainStubStore{objs: map[objstore.ObjectRef]*objstore.Object{ref: {Ref: ref, OrgID: "default",
+					Props: map[string]any{"id": "WO-1", "title": "Turbine Check", "base": "SIN", "status": tc.state}}}},
+				Authz:      &explainStubAuthz{tuples: tuples},
+				Clearances: authz.Clearances{"engineers": spec.SensConfidential, "sys_admin": spec.SensRestricted},
+				RecipientAuth: &StaticRecipientAuthResolver{UsersByID: map[string]RecipientAuthProfile{
+					"carol": {UserID: "carol", Department: "SIN", Groups: []string{"engineers"}, Markings: []string{"COMPARTMENT:MAINT"}},
+					"dana":  {UserID: "dana", Department: "SIN", Groups: []string{"sys_admin"}, Markings: []string{"COMPARTMENT:MAINT"}},
+				}},
+			}
+			res, err := svc.ExplainObjectSecurity(context.Background(), tc.caller, SecurityExplainRequest{UserID: tc.user, ObjectType: "WorkOrder", PK: "WO-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if shown := strings.Contains(string(raw), tc.state); shown != tc.shown {
+				t.Errorf("answer tells the state = %t, want %t: %s", shown, tc.shown, raw)
+			}
+			if a := res.Actions[0]; a.StateMachineOK || a.Allowed || !strings.Contains(strings.Join(a.Reasons, " "), "StateMachine") {
+				t.Errorf("the state must still block the action: %+v", a)
+			}
+		})
 	}
 }

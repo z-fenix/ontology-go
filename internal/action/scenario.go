@@ -38,7 +38,7 @@ type ScenarioStepView struct {
 	ActionRID      string          `json:"actionRid"`
 	ActionType     string          `json:"actionType"`
 	ActorID        string          `json:"actorId"`
-	Parameters     map[string]any  `json:"parameters"`
+	Parameters     KeptParameters  `json:"parameters"`
 	Edits          EditSummary     `json:"edits"`
 	PlannedEffects []PlannedEffect `json:"plannedEffects,omitempty"`
 	// RequiresApproval tells that committing the scenario waits for this action's approvers.
@@ -922,7 +922,7 @@ func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOnt
 }
 
 func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOntology, at *spec.ActionType,
-	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect, needsApproval bool) (*ApplyResult, error) {
+	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect, needsApproval bool, sealedMasks map[string]string) (*ApplyResult, error) {
 
 	// Collect all referenced baseline objects so AppendScenarioActionSerial can fold under FOR UPDATE
 	// even if concurrent contributors touched objects since rec was initially read.
@@ -958,6 +958,10 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 		}
 		effectsRaw = b
 	}
+	params, err := e.keepParams(baseCtx, ont, at, req.Parameters, sealedMasks)
+	if err != nil {
+		return nil, err
+	}
 	actionRID := newActionRID()
 	entry := objstore.ScenarioActionEntry{
 		ScenarioID:     req.ScenarioID,
@@ -965,7 +969,7 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 		ActionType:     at.APIName,
 		ActorID:        req.Actor.ID,
 		OnBehalfOf:     req.Actor.OnBehalfOf,
-		Parameters:     req.Parameters,
+		Parameters:     params,
 		Edits:          edits,
 		PlannedEffects: effectsRaw,
 
