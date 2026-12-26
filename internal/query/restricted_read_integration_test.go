@@ -195,6 +195,8 @@ func TestIntegrationRestrictedViewOnTimes(t *testing.T) {
 		"openedAt != 'soon'":                                         "",
 		"NOT (dueOn == 'soon')":                                      "",
 		"openedAt != 'soon' OR openedAt == '2026-01-01T08:00:00.0Z'": "V-1 ",
+		"openedAt STARTS_WITH '2026-01-01T00:00:00Z'":                "V-2 ",
+		"openedAt CONTAINS 't08'":                                    "V-1 ",
 	} {
 		visit.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
 		page, err := s.Search(ctx, caller, "Visit", SearchRequest{})
@@ -223,7 +225,7 @@ func TestIntegrationRestrictedViewAgreesWithMemory(t *testing.T) {
 	for _, p := range []struct {
 		name string
 		base spec.BaseType
-	}{{"id", spec.TString}, {"owner", spec.TString}, {"approver", spec.TString}, {"level", spec.TInteger}, {"score", spec.TDouble}, {"sealed", spec.TBoolean}, {"day", spec.TDate}} {
+	}{{"id", spec.TString}, {"owner", spec.TString}, {"approver", spec.TString}, {"level", spec.TInteger}, {"score", spec.TDouble}, {"sealed", spec.TBoolean}, {"day", spec.TDate}, {"opened", spec.TTimestamp}, {"ratio", spec.TDouble}} {
 		doc.Properties[p.name] = &spec.Property{APIName: p.name, Column: p.name, Type: spec.TypeRef{Base: p.base}, Required: p.name == "id"}
 		doc.PropertyOrder = append(doc.PropertyOrder, p.name)
 	}
@@ -238,10 +240,10 @@ func TestIntegrationRestrictedViewAgreesWithMemory(t *testing.T) {
 		}
 	}
 	docs := []objstore.Edit{
-		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-1"}, Changes: map[string]any{"owner": "a", "approver": "a", "level": int64(15), "score": 2.5, "sealed": true, "day": "2026-01-15"}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-1"}, Changes: map[string]any{"owner": "a", "approver": "a", "level": int64(15), "score": 2.5, "sealed": true, "day": "2026-01-15", "opened": "2026-01-15T04:00:00.5Z", "ratio": 1000000.0}},
 		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-2"}, Changes: map[string]any{}},
-		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-3"}, Changes: map[string]any{"owner": "5", "approver": "C", "level": int64(3), "score": 10.0, "sealed": false, "day": "2026-02-01"}},
-		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-4"}, Changes: map[string]any{"owner": "B", "level": int64(14)}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-3"}, Changes: map[string]any{"owner": "5", "approver": "C", "level": int64(3), "score": 10.0, "sealed": false, "day": "2026-02-01", "opened": "2026-02-01T00:30:00+08:00", "ratio": 0.00001}},
+		{Ref: objstore.ObjectRef{Type: "Doc", PK: "D-4"}, Changes: map[string]any{"owner": "B", "level": int64(14), "opened": "2025-12-31T23:59:59Z", "ratio": 1e15}},
 	}
 	store := objstore.New(pool)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -255,7 +257,7 @@ func TestIntegrationRestrictedViewAgreesWithMemory(t *testing.T) {
 	}
 	s := &Service{Ontologies: fakeOnt{ont}, Store: store, Authz: authz.AllowAll{}}
 	caller := Caller{ID: "alice", Groups: []string{"a", "b"}, Attributes: map[string]any{
-		"word": "high", "text": "9", "half": 14.5, "whole": 15.0, "mixed": []any{"3", "high"}, "yes": "yes", "true": "true"}}
+		"word": "high", "text": "9", "half": 14.5, "whole": 15.0, "mixed": []any{"3", "high"}, "yes": "yes", "true": "true", "million": 1000000.0}}
 	for _, tc := range []struct{ expr, want string }{
 		// Two properties without a value are not equal, and not different either.
 		{"owner == approver", "D-1 "},
@@ -292,6 +294,19 @@ func TestIntegrationRestrictedViewAgreesWithMemory(t *testing.T) {
 		{"NOT (level STARTS_WITH '1')", "D-2 D-3 "},
 		{"sealed STARTS_WITH 'tr'", "D-1 "},
 		{"day STARTS_WITH '2026-01'", "D-1 "},
+		// Times are in UTC, and decimals have no exponent.
+		{"opened STARTS_WITH '2026-01'", "D-1 D-3 "},
+		{"opened STARTS_WITH '2026-01-31T16:30:00Z'", "D-3 "},
+		{"opened CONTAINS 't04:00:00.5z'", "D-1 "},
+		{"NOT (opened STARTS_WITH '2026')", "D-2 D-4 "},
+		{"opened CONTAINS '+'", ""},
+		{"score CONTAINS '.5'", "D-1 "},
+		{"score STARTS_WITH 10", "D-3 "},
+		{"NOT (score STARTS_WITH 2.5)", "D-2 D-3 D-4 "},
+		{"ratio STARTS_WITH '10000'", "D-1 D-4 "},
+		{"ratio STARTS_WITH actor.attributes.million", "D-1 D-4 "},
+		{"ratio STARTS_WITH '0.00001'", "D-3 "},
+		{"ratio CONTAINS 'e'", ""},
 	} {
 		doc.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: tc.expr}}}
 		memory := ""
