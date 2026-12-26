@@ -31,6 +31,7 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 		"default/action/fresh":    {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
 		"default/agent/fresh":     {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
 		"default/workflow/fresh":  {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
+		"default/scheduled/due":   {Ontology: "sales", Requester: "bob", DecidedAt: now},
 		"default/action/by-agent": {Ontology: "mro", Requester: "bob", Agent: "agent:ontology-agent-delegator", DecidedBy: "alice", DecidedAt: now},
 		"default/action/ungrant":  {Ontology: "sales", Requester: "bob", Agent: "agent:ontology-agent-delegator", DecidedBy: "alice", DecidedAt: now},
 		"default/action/old":      {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now.Add(-time.Hour)},
@@ -53,6 +54,7 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 		{"action", "fresh", "sales", "", []string{"ontology:read"}},
 		{"agent", "fresh", "sales", "", []string{"ontology:read", "ontology:write"}},
 		{"workflow", "fresh", "sales", "", []string{"ontology:read", "ontology:write"}},
+		{"scheduled", "due", "sales", "", []string{"ontology:read"}},
 		{"action", "by-agent", "mro", "agent:ontology-agent-delegator", []string{"ontology:read"}},
 	} {
 		got := ask(testServiceToken, "default", tc.kind, tc.id)
@@ -109,7 +111,53 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 	for _, l := range logs {
 		results[l.Outcome]++
 	}
-	if err != nil || results["SUCCESS"] != 4 || results["DENIED"] != 5 {
-		t.Errorf("audit log: %v, %v, want 4 issued and 5 refused tokens", results, err)
+	if err != nil || results["SUCCESS"] != 5 || results["DENIED"] != 5 {
+		t.Errorf("audit log: %v, %v, want 5 issued and 5 refused tokens", results, err)
+	}
+}
+
+// A service client has no account; what it scheduled runs as long as it could sign in itself.
+func TestScheduledActionsOfServiceClients(t *testing.T) {
+	svc, _, srv, store := newTestIAM(t)
+	svc.ServiceToken = testServiceToken
+	svc.Approvals = fakeApproved{
+		"default/scheduled/nightly": {Ontology: "sales", Requester: "client:nightly-job", DecidedAt: time.Now()},
+		"acme/scheduled/nightly":    {Ontology: "sales", Requester: "client:nightly-job", DecidedAt: time.Now()},
+	}
+	job := Application{ClientID: "nightly-job", DisplayName: "Nightly job", OrgID: "default", ClientType: "CONFIDENTIAL", Enabled: true,
+		GrantTypes: []string{GrantClientCredentials}, AllowedScopes: []string{"ontology:read", "ontology:write"}, AllowedOntologies: []string{"sales"}}
+	ask := func(org string, change func(*Application)) apiReply {
+		t.Helper()
+		app := job
+		if change != nil {
+			change(&app)
+		}
+		if err := store.UpsertApplication(t.Context(), &app); err != nil {
+			t.Fatal(err)
+		}
+		return callAPI(t, "POST", srv.URL+"/api/v1/iam/approval-token", testServiceToken, `{"orgId":"`+org+`","kind":"scheduled","approvalId":"nightly"}`)
+	}
+
+	got := ask("default", nil)
+	raw, _ := got.Body["access_token"].(string)
+	claims, res, err := svc.VerifyToken(t.Context(), raw)
+	if got.Status != http.StatusOK || err != nil {
+		t.Fatalf("HTTP %d %v, %v", got.Status, got.Body, err)
+	}
+	if res.User.Username != "client:nightly-job" || claims["actor_kind"] != "SERVICE" || claims["scope"] != "ontology:read" || claims["clearance"] != ClearanceInternal {
+		t.Errorf("token of %q: %v", res.User.Username, claims)
+	}
+	for name, change := range map[string]func(*Application){
+		"disabled":               func(a *Application) { a.Enabled = false },
+		"grant type withdrawn":   func(a *Application) { a.GrantTypes = []string{GrantAuthorizationCode} },
+		"ontology withdrawn":     func(a *Application) { a.AllowedOntologies = []string{"mro"} },
+		"another organization's": func(a *Application) { a.OrgID = "acme" },
+	} {
+		if got := ask("default", change); got.Status != http.StatusForbidden || got.Body["access_token"] != nil {
+			t.Errorf("%s: HTTP %d %v, want 403", name, got.Status, got.Body)
+		}
+	}
+	if got := ask("acme", nil); got.Status != http.StatusForbidden {
+		t.Errorf("a client of another organization: HTTP %d, want 403", got.Status)
 	}
 }

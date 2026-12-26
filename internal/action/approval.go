@@ -732,9 +732,24 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		RequestKey:       req.IdempotencyKey,
 		RequestHash:      hash,
 	}
-	if err := e.Approvals.Create(ctx, ar); errors.Is(err, ErrIdempotencyRace) {
-		return e.openedRequest(ctx, ont, at, req, hash)
-	} else if err != nil {
+	// The schedule comes first: a request without one would run the action as soon as it is approved, whereas a
+	// schedule without a request never runs.
+	res := &ApplyResult{}
+	if req.ScheduledAt != nil {
+		var err error
+		if res, err = e.createScheduledAction(ctx, ont, at, req, val, edits, objs, id, ScheduledStatusPendingApproval); err != nil {
+			return nil, err
+		}
+	}
+	if err := e.Approvals.Create(ctx, ar); err != nil {
+		if req.ScheduledAt != nil {
+			if cerr := e.ScheduledActions.CancelByApproval(ctx, ont.APIName, id, "system", "the approval request was not opened"); cerr != nil {
+				slog.WarnContext(ctx, "schedule without an approval request not cancelled", "scheduledActionId", res.ScheduledActionID, "err", cerr)
+			}
+		}
+		if errors.Is(err, ErrIdempotencyRace) {
+			return e.openedRequest(ctx, ont, at, req, hash)
+		}
 		return nil, apperr.New(http.StatusInternalServerError, "APPROVAL_CREATE_FAILED", "cannot create approval request").Wrap(err)
 	}
 	e.notifyApprovalStage(ctx, ar, 0, false)
@@ -746,7 +761,39 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		OntologyVersion: ont.Version,
 		Validation:      val,
 		Edits:           summarize(edits),
+
+		ScheduledActionID: res.ScheduledActionID,
+		ScheduledAt:       res.ScheduledAt,
 	}, nil
+}
+
+// scheduleOf returns the scheduled action that waits for the approval of ar, or nil if ar's action runs as soon as
+// it is approved.
+func (e *Engine) scheduleOf(ctx context.Context, ar *ApprovalRequest) (*ScheduledAction, error) {
+	if e.ScheduledActions == nil {
+		return nil, nil
+	}
+	sa, err := e.ScheduledActions.FindByApprovalID(ctx, ar.Ontology, ar.ID)
+	if err != nil {
+		return nil, scheduleUnavailable(ar, err)
+	}
+	return sa, nil
+}
+
+func scheduleUnavailable(ar *ApprovalRequest, err error) error {
+	return apperr.New(http.StatusServiceUnavailable, "SCHEDULED_ACTION_UNAVAILABLE",
+		"the schedule of approval request %s could not be read or changed; try again", ar.ID).Wrap(err)
+}
+
+// cancelSchedule withdraws what waits for ar, which will not be approved any more.
+func (e *Engine) cancelSchedule(ctx context.Context, ar *ApprovalRequest, by, reason string) error {
+	if e.ScheduledActions == nil {
+		return nil
+	}
+	if err := e.ScheduledActions.CancelByApproval(ctx, ar.Ontology, ar.ID, by, reason); err != nil {
+		return scheduleUnavailable(ar, err)
+	}
+	return nil
 }
 
 // refreshApprovalTimeout applies EXPIRE or ESCALATE transitions if a pending stage has timed out.
@@ -802,14 +849,15 @@ func (e *Engine) refreshApprovalTimeout(ctx context.Context, ar *ApprovalRequest
 			return e.Approvals.Get(ctx, ar.Ontology, ar.ID)
 		}
 	}
+	reason := fmt.Sprintf("stage %q timed out after %d minute(s)", st.Name, st.TimeoutMinutes)
+	if err := e.cancelSchedule(ctx, ar, "system:timeout", reason); err != nil {
+		return nil, err
+	}
 	ar.Status = ApprovalExpired
-	ar.ErrorMessage = fmt.Sprintf("stage %q timed out after %d minute(s)", st.Name, st.TimeoutMinutes)
+	ar.ErrorMessage = reason
 	ar.UpdatedAt = now
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
-	}
-	if e.ScheduledActions != nil {
-		_ = e.ScheduledActions.CancelByApproval(ctx, ar.Ontology, ar.ID, "system:timeout", ar.ErrorMessage)
 	}
 	e.reopenScenario(ctx, ar)
 	return ar, nil
@@ -962,7 +1010,11 @@ type ApprovalView struct {
 
 // viewFor tells actor, who may see the request, what they can do about it.
 func (e *Engine) viewFor(ctx context.Context, actor Actor, ar *ApprovalRequest) ApprovalView {
-	view := ApprovalView{ApprovalRequest: ar, CanExecute: mayExecute(actor, ar) == nil}
+	view := ApprovalView{ApprovalRequest: ar}
+	if mayExecute(actor, ar) == nil {
+		sa, err := e.scheduleOf(ctx, ar)
+		view.CanExecute = err == nil && sa == nil
+	}
 	if ar.Status != StatusPendingApproval || ar.CurrentStage < 0 || ar.CurrentStage >= len(ar.Stages) {
 		return view
 	}
@@ -1027,8 +1079,20 @@ func (e *Engine) GetApproval(ctx context.Context, ontology, id string) (*Approva
 	return e.refreshApprovalTimeout(ctx, ar)
 }
 
+// approvalsOf returns the votes for the current stage of ar.
+func approvalsOf(ar *ApprovalRequest) []ApprovalDecision {
+	var out []ApprovalDecision
+	for _, d := range ar.Decisions {
+		if d.StageIndex == ar.CurrentStage && d.Decision == "APPROVE" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // DecideApproval records an APPROVE or REJECT vote on the current stage and, when the final stage
-// reaches quorum, executes the queued action with optimistic baseline version checks.
+// reaches quorum, executes the queued action with optimistic baseline version checks, or lets it wait for the time
+// it is scheduled for. After an error the approver can decide again: what was recorded by then is completed.
 func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approver Actor, decision, comment string) (*ApprovalDecisionResult, error) {
 	ctx = actorCtx(ctx, approver)
 	if decision != "APPROVE" && decision != "REJECT" {
@@ -1046,28 +1110,43 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	}
 	stage := ar.Stages[ar.CurrentStage]
 	voter := person(approver)
-	standing, delegatedFrom, err := e.authorizeVote(ctx, ar, approver, &stage)
+	scheduled, err := e.scheduleOf(ctx, ar)
 	if err != nil {
 		return nil, err
 	}
 
 	now := e.nowTime()
-	dec := ApprovalDecision{
-		RequestID:     ar.ID,
-		StageIndex:    ar.CurrentStage,
-		ApproverID:    voter,
-		ApproverName:  approver.ID,
-		DelegatedFrom: delegatedFrom,
-		Decision:      decision,
-		Comment:       comment,
-		Satisfies:     standing,
-		CreatedAt:     now,
-	}
-	if err := e.Approvals.AddDecision(ctx, dec); err != nil {
-		return nil, apperr.Conflict("ALREADY_DECIDED", "could not record approval decision: %v", err)
-	}
-	ar.Decisions = append(ar.Decisions, dec)
 	ar.UpdatedAt = now
+	// The deciding vote of this approver was recorded, but not what follows from it.
+	unfinished := slices.ContainsFunc(ar.Decisions, func(d ApprovalDecision) bool {
+		return d.StageIndex == ar.CurrentStage && d.ApproverID == voter && d.Decision == decision
+	}) && (decision == "REJECT" || stage.satisfiedBy(approvalsOf(ar)))
+	if !unfinished {
+		standing, delegatedFrom, err := e.authorizeVote(ctx, ar, approver, &stage)
+		if err != nil {
+			return nil, err
+		}
+		if decision == "REJECT" {
+			if err := e.cancelSchedule(ctx, ar, voter, comment); err != nil {
+				return nil, err
+			}
+		}
+		dec := ApprovalDecision{
+			RequestID:     ar.ID,
+			StageIndex:    ar.CurrentStage,
+			ApproverID:    voter,
+			ApproverName:  approver.ID,
+			DelegatedFrom: delegatedFrom,
+			Decision:      decision,
+			Comment:       comment,
+			Satisfies:     standing,
+			CreatedAt:     now,
+		}
+		if err := e.Approvals.AddDecision(ctx, dec); err != nil {
+			return nil, apperr.Conflict("ALREADY_DECIDED", "could not record approval decision: %v", err)
+		}
+		ar.Decisions = append(ar.Decisions, dec)
+	}
 
 	if decision == "REJECT" {
 		ar.Status = ApprovalRejected
@@ -1075,21 +1154,12 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
-		if e.ScheduledActions != nil {
-			_ = e.ScheduledActions.CancelByApproval(ctx, ar.Ontology, ar.ID, voter, comment)
-		}
 		e.reopenScenario(ctx, ar)
 		e.notifyApprovalDecided(ctx, ar, voter, ApprovalRejected, comment)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
-	var approvals []ApprovalDecision
-	for _, d := range ar.Decisions {
-		if d.StageIndex == ar.CurrentStage && d.Decision == "APPROVE" {
-			approvals = append(approvals, d)
-		}
-	}
-	if !stage.satisfiedBy(approvals) {
+	if !stage.satisfiedBy(approvalsOf(ar)) {
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
@@ -1108,31 +1178,59 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
+	// A scheduled action waits for its time; approving it never carries it out. The schedule is activated before the
+	// request leaves PENDING_APPROVAL, so that the approver can decide again if either fails.
+	if scheduled != nil {
+		if err := e.activateSchedule(ctx, ar, scheduled); err != nil {
+			return nil, err
+		}
+	}
 	ar.Status = ApprovalApproved
 	ar.ExpiresAt = nil
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
 	}
-	// If this approval guards a deferred scheduled action, transition it to SCHEDULED instead of executing early.
-	if e.ScheduledActions != nil {
-		if sa, serr := e.ScheduledActions.ActivateAfterApproval(ctx, ar.Ontology, ar.ID); serr == nil && sa != nil {
-			e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)
-			return &ApprovalDecisionResult{
-				Request: ar,
-				ApplyResult: &ApplyResult{
-					Status:            StatusScheduled,
-					ApprovalID:        ar.ID,
-					ApprovalRID:       ar.RID,
-					ScheduledActionID: sa.ID,
-					ScheduledAt:       &sa.ScheduledAt,
-					OntologyVersion:   ar.OntologyVersion,
-				},
-			}, nil
-		}
+	if scheduled != nil {
+		e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)
+		return &ApprovalDecisionResult{
+			Request: ar,
+			ApplyResult: &ApplyResult{
+				Status:            StatusScheduled,
+				ApprovalID:        ar.ID,
+				ApprovalRID:       ar.RID,
+				ScheduledActionID: scheduled.ID,
+				ScheduledAt:       &scheduled.ScheduledAt,
+				OntologyVersion:   ar.OntologyVersion,
+			},
+		}, nil
 	}
 	res, err := e.finishApproved(ctx, ar, voter, "")
 	e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)
 	return res, err
+}
+
+// activateSchedule lets the scheduled action of ar run at its time. If it was withdrawn meanwhile, ar is closed.
+func (e *Engine) activateSchedule(ctx context.Context, ar *ApprovalRequest, scheduled *ScheduledAction) error {
+	active, err := e.ScheduledActions.ActivateAfterApproval(ctx, ar.Ontology, ar.ID)
+	if err != nil {
+		return scheduleUnavailable(ar, err)
+	}
+	if active != nil {
+		return nil
+	}
+	now, err := e.ScheduledActions.Get(ctx, ar.Ontology, scheduled.ID)
+	if err != nil {
+		return scheduleUnavailable(ar, err)
+	}
+	if now != nil && now.Status != ScheduledStatusCancelled {
+		return nil // activated by an earlier attempt
+	}
+	ar.Status = ApprovalRejected
+	ar.ErrorMessage = "the scheduled action was withdrawn"
+	if err := e.Approvals.Update(ctx, ar); err != nil {
+		return err
+	}
+	return apperr.Conflict("SCHEDULED_ACTION_CANCELLED", "scheduled action %s was withdrawn before it was approved", scheduled.ID)
 }
 
 // ExecuteApproved carries out an approved request that waits for its requester's credentials, with those of the
@@ -1145,6 +1243,12 @@ func (e *Engine) ExecuteApproved(ctx context.Context, ontology, id string, actor
 	}
 	if err := mayExecute(actor, ar); err != nil {
 		return nil, err
+	}
+	if sa, err := e.scheduleOf(ctx, ar); err != nil {
+		return nil, err
+	} else if sa != nil {
+		return nil, apperr.Conflict("ACTION_SCHEDULED", "approval request %s is for scheduled action %s, which runs at %s",
+			ar.ID, sa.ID, sa.ScheduledAt.UTC().Format(time.RFC3339))
 	}
 	return e.finishApproved(ctx, ar, ar.Decisions[len(ar.Decisions)-1].ApproverID, actor.RawAuthHeader)
 }

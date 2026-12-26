@@ -38,6 +38,8 @@ The shared config file. In-cluster URLs of the enabled components are defaults; 
 {{- $_ := set $defaults "function" $fn }}
 {{- end }}
 {{- end }}
+{{- /* Without automate-service nothing would carry out scheduled actions: action-service then refuses them. */}}
+{{- $_ := set $defaults "automate" (dict "enabled" (index $c "automate").enabled) }}
 {{- $cfg := mergeOverwrite $defaults (deepCopy (default (dict) .Values.config)) }}
 apiVersion: v1
 kind: ConfigMap

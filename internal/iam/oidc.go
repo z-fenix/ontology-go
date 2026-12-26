@@ -300,6 +300,25 @@ func (h *Handler) grantRefreshToken(w http.ResponseWriter, r *http.Request, para
 	writeJSON(w, http.StatusOK, tok)
 }
 
+// clientIDPrefix starts the username of an application that signs in as itself: client:<client ID>.
+const clientIDPrefix = "client:"
+
+// identity is who an application is when it signs in as itself.
+func (a *Application) identity() *ResolvedIdentity {
+	return &ResolvedIdentity{
+		User: &User{
+			ID:          "svc-" + a.ClientID,
+			OrgID:       a.OrgID,
+			Username:    clientIDPrefix + a.ClientID,
+			DisplayName: a.DisplayName,
+			Kind:        "SERVICE",
+			Status:      UserStatusActive,
+		},
+		EffectiveGroups:    []string{"service"},
+		EffectiveClearance: ClearanceInternal,
+	}
+}
+
 func (h *Handler) grantClientCredentials(w http.ResponseWriter, r *http.Request, params url.Values, clientID, clientSecret string) {
 	app, err := h.authenticateClient(r.Context(), clientID, clientSecret, true)
 	if err != nil {
@@ -310,19 +329,7 @@ func (h *Handler) grantClientCredentials(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	scopes := filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes)
-	res := &ResolvedIdentity{
-		User: &User{
-			ID:          "svc-" + app.ClientID,
-			OrgID:       app.OrgID,
-			Username:    "client:" + app.ClientID,
-			DisplayName: app.DisplayName,
-			Kind:        "SERVICE",
-			Status:      UserStatusActive,
-		},
-		EffectiveGroups:    []string{"service"},
-		EffectiveClearance: ClearanceInternal,
-	}
-	tok, err := h.Svc.IssueTokens(r.Context(), res, IssueOptions{
+	tok, err := h.Svc.IssueTokens(r.Context(), app.identity(), IssueOptions{
 		ClientID: app.ClientID,
 		Scopes:   scopes,
 	})

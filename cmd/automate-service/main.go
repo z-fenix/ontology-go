@@ -49,6 +49,7 @@ import (
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/connector"
@@ -357,7 +358,7 @@ func run() error {
 		}
 		fnInvoker := &automate.HTTPFunctionInvoker{
 			BaseURL: os.Getenv("ONTO_QUERY_URL"),
-			Token:   os.Getenv("ONTO_IAM_SERVICE_TOKEN"),
+			Tokens:  auth.RequesterTokensFromEnv(),
 		}
 		stepNotifier := &automate.ServiceStepNotifier{Service: notifySvc}
 		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)
@@ -404,9 +405,10 @@ func run() error {
 				Interval:   envDuration("ONTO_AUTOMATE_RETRY_INTERVAL", 5*time.Second),
 			},
 			&action.ScheduledActionWorker{
-				Engine:   engine,
-				Ontology: sc.Ontology,
-				Interval: envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+				Engine:    engine,
+				Requester: action.PresentRequester(auth.RequesterTokensFromEnv()),
+				Ontology:  sc.Ontology,
+				Interval:  envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
 			},
 			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Functions: fnInvoker, Notifier: stepNotifier, Tick: tick},
 			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},

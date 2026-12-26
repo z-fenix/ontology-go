@@ -1126,6 +1126,45 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/automation-token:
+    post:
+      operationId: issueAutomationToken
+      summary: Issue the short-lived token with which an automation reads the ontology
+      description: Signs the automation in as the service automate:<name>, without groups, roles, clearance or markings. The token has the scope ontology:read and covers the given ontology only.
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - ontology
+                - automation
+              properties:
+                orgId:
+                  type: string
+                ontology:
+                  type: string
+                automation:
+                  type: string
+                  description: apiName of the automation.
   /api/v1/iam/me:
     get:
       operationId: getCurrentIdentity
