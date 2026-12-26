@@ -260,8 +260,15 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 	}
 
 	// 4. Repeat under GM SM4-GCM profile (dual-mode compliance).
-	engGM := *eng
-	engGM.CipherStore = gmSecretStore
+	engGM := &action.Engine{
+		Ontologies:     prov,
+		Objects:        objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    gmSecretStore,
+		CipherLicenses: &action.PGCipherLicenseChecker{Pool: pool},
+		Committer:      committer,
+	}
 	if _, err := engGM.Apply(orgACtx, action.ApplyRequest{
 		ActionType: "createCustomer",
 		Actor:      writerLic,
@@ -269,8 +276,15 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("createCustomer gm: %v", err)
 	}
-	svcGM := *svc
-	svcGM.CipherStore = gmSecretStore
+	svcGM := &Service{
+		Ontologies:     prov,
+		Store:          objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    gmSecretStore,
+		CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
+		ReadAudit:      readAudit,
+	}
 	gmDec, err := svcGM.DecryptCipherProperty(orgACtx, callerAlice, nil, "Customer", "CUST-GM", "phone", "SM4 audit test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("DecryptCipherProperty GM: %v", err)
@@ -365,8 +379,15 @@ func TestCipherColumnEncryptionAndAuditIntegration(t *testing.T) {
 		t.Fatalf("empty justification: expected 428 CIPHER_DECRYPT_JUSTIFICATION_REQUIRED, got %v", err)
 	}
 
-	svcFailAudit := *svc
-	svcFailAudit.ReadAudit = failingCipherAuditStore{err: errors.New("audit db down")}
+	svcFailAudit := &Service{
+		Ontologies:     prov,
+		Store:          objStore,
+		Authz:          authz.AllowAll{},
+		Clearances:     authz.Clearances{"sec_group": spec.SensRestricted},
+		CipherStore:    stdSecretStore,
+		CipherLicenses: &PGCipherLicenseResolver{Pool: pool},
+		ReadAudit:      failingCipherAuditStore{err: errors.New("audit db down")},
+	}
 	decFail, err := svcFailAudit.DecryptCipherProperty(orgACtx, callerAlice, nil, "Customer", "CUST-1", "phone", "ticket-1", "10.0.0.1")
 	if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusServiceUnavailable || ae.Code != "AUDIT_WRITE_FAILED" || decFail != nil {
 		t.Fatalf("failing audit must fail closed with 503 AUDIT_WRITE_FAILED and nil payload, got res=%+v err=%v", decFail, err)
