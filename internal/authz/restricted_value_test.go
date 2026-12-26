@@ -1,6 +1,8 @@
 package authz
 
 import (
+	"encoding/json"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -146,6 +148,63 @@ func TestRestrictedViewTimesForSources(t *testing.T) {
 			}
 			if err != nil || tc.want == nil && (len(args) > 0 || sql != tc.sql) || tc.want != nil && (len(args) != 1 || args[0] != tc.want) {
 				t.Errorf("dialect %d, %s: %s with %v, %v", dialect, tc.expr, sql, args, err)
+			}
+		}
+	}
+}
+
+// CONTAINS and STARTS_WITH search the text of a value, whichever way a store, a snapshot, a source or the parameters of
+// an action hold it.
+func TestRestrictedViewSearchesTheTextOfValues(t *testing.T) {
+	ot := timedObjectType()
+	for name, base := range map[string]spec.BaseType{"score": spec.TDouble, "level": spec.TInteger, "code": spec.TString} {
+		ot.Properties[name] = &spec.Property{APIName: name, Type: spec.TypeRef{Base: base}, Column: name}
+	}
+	four := time.Date(2026, 1, 1, 4, 0, 0, 0, time.UTC)
+	actor := ActorContext{Attributes: map[string]any{"million": 1000000.0, "numbers": []any{7.0, 1000000.0}}}
+	for _, tc := range []struct {
+		prop string
+		vals []any
+		want map[string]bool
+	}{
+		{"openedAt", []any{four, four.In(time.FixedZone("", 8*3600)), "2026-01-01T04:00:00Z", "2026-01-01T12:00:00.000+08:00", "2026-01-01 04:00:00"}, map[string]bool{
+			"openedAt STARTS_WITH '2026-01-01T04:00:00Z'": true,
+			"openedAt CONTAINS 't04:'":                    true,
+			"openedAt CONTAINS '+'":                       false,
+			"NOT (openedAt STARTS_WITH '2026-01-01T12')":  true,
+		}},
+		{"openedAt", []any{"01.01.2026"}, map[string]bool{
+			"openedAt CONTAINS '2026'":       false,
+			"NOT (openedAt CONTAINS '2027')": false,
+		}},
+		{"dueOn", []any{four, "2026-01-01", "2026-01-01T00:00:00Z"}, map[string]bool{
+			"dueOn STARTS_WITH '2026-01-01'": true,
+			"dueOn CONTAINS ':'":             false,
+		}},
+		{"score", []any{1000000.0, int64(1000000), "1000000", "1e6", json.Number("1e6")}, map[string]bool{
+			"score STARTS_WITH '1000000'":                true,
+			"score STARTS_WITH actor.attributes.million": true,
+			"score CONTAINS 'e'":                         false,
+		}},
+		{"score", []any{0.0, math.Copysign(0, -1)}, map[string]bool{"score STARTS_WITH '0'": true}},
+		{"level", []any{int64(1000000), 1000000.0, "1000000"}, map[string]bool{
+			"level STARTS_WITH '1000000'":                true,
+			"level STARTS_WITH actor.attributes.million": true,
+		}},
+		{"code", []any{"1000000"}, map[string]bool{
+			"code == actor.attributes.million":          true,
+			"code != actor.attributes.million":          false,
+			"code IN actor.attributes.numbers":          true,
+			"code CONTAINS actor.attributes.million":    true,
+			"actor.attributes.million STARTS_WITH '10'": true,
+		}},
+	} {
+		for _, val := range tc.vals {
+			for expr, want := range tc.want {
+				ot.RestrictedView = &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: expr}}}
+				if got, _, _, err := MatchRestrictedView(ot, actor, map[string]any{tc.prop: val}); err != nil || got != want {
+					t.Errorf("%s with %T %v: %v, %v, want %v", expr, val, val, got, err, want)
+				}
 			}
 		}
 	}

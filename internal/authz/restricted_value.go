@@ -76,9 +76,30 @@ func rvValue(base spec.BaseType, v any) (any, bool) {
 		_, ok := v.(bool)
 		return v, ok
 	case spec.TString:
-		return fmt.Sprint(v), toAnySlice(v) == nil
+		text, _ := rvText("", v)
+		return text, toAnySlice(v) == nil
 	}
 	return v, true
+}
+
+// rvText is the text of v, a value of a property of type base, or "" for any other: times are in UTC as the API
+// returns them, and numbers have no exponent, as rvSearchable has it. It reports false if v is no such value.
+func rvText(base spec.BaseType, v any) (string, bool) {
+	if base == spec.TString {
+		base = ""
+	}
+	v, ok := rvValue(base, v)
+	if f, isNumber := toFloat(v); isNumber && base == spec.TDouble {
+		v = f
+	}
+	switch x := rvBound(base, v).(type) {
+	case time.Time:
+		return x.Format(time.RFC3339Nano), ok
+	case float64:
+		return strconv.FormatFloat(x+0, 'f', -1, 64), ok // -0 is 0
+	default:
+		return fmt.Sprint(x), ok
+	}
 }
 
 // rvArg reads what a rule compares a property of type base with. It reports false if that is no such value: the
@@ -130,6 +151,15 @@ func evalRVCompare(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, prop
 	if n.LHS.Kind == spec.RVOperandProp && n.RHS.Kind == spec.RVOperandProp && lhs == nil && rhs == nil {
 		return false // as in SQL, two unknown values are not equal
 	}
+	if n.Op == "CONTAINS" || n.Op == "STARTS_WITH" {
+		if p := ot.Properties[n.LHS.Name]; n.LHS.Kind == spec.RVOperandProp && p != nil && p.Type.Base != spec.TArray && lhs != nil {
+			text, ok := rvText(p.Type.Base, lhs)
+			if !ok {
+				return negated
+			}
+			lhs = text
+		}
+	}
 	if base := rvBase(ot, n); base != "" {
 		read := func(o spec.RVOperand, v, other any) (any, bool) {
 			if o.Kind != spec.RVOperandProp {
@@ -151,7 +181,7 @@ func evalRVCompare(ot *spec.ObjectType, n *spec.RVNode, actor ActorContext, prop
 }
 
 // rvBound is a value of rvArg as the SQL binds it.
-func rvBound(prop *spec.Property, val any) any {
+func rvBound(base spec.BaseType, val any) any {
 	t, ok := val.(time.Time)
 	switch {
 	case !ok:
@@ -160,7 +190,7 @@ func rvBound(prop *spec.Property, val any) any {
 		return "infinity"
 	case t.Equal(rvStartOfTime):
 		return "-infinity"
-	case prop.Type.Base == spec.TDate:
+	case base == spec.TDate:
 		return t.Format(time.DateOnly)
 	}
 	return t
