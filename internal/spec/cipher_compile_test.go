@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -106,5 +107,44 @@ objectType:
 	}
 	if !strings.Contains(fmt.Sprint(badDiags), "unknownChan") {
 		t.Fatalf("expected unknownChan in diagnostics: %v", badDiags)
+	}
+}
+
+// Rules on rows read the stored ciphertext, so that one with != or NOT would let every row through.
+func TestRowRulesCannotReferToEncryptedProperties(t *testing.T) {
+	compile := func(policy, property, expr string) Diagnostics {
+		t.Helper()
+		files, load := LoadFS(fstest.MapFS{
+			"ontology.yaml": {Data: []byte("ontology:\n  apiName: secure_ops\n  displayName: Secure Ops\n  cipherChannels:\n    - apiName: piiVault\n")},
+			"shared.yaml":   {Data: []byte("sharedProperties:\n  - apiName: sealedUnit\n    type: string\n    cipher: { channel: piiVault }\n")},
+			"case.yaml": {Data: []byte("objectType:\n  apiName: Case\n  primaryKey: id\n  titleProperty: id\n  properties:\n" +
+				"    id: { type: string, required: true }\n    owner: { type: string }\n    unit: " + property + "\n" +
+				"  " + policy + ":\n    rules:\n      - expr: \"" + expr + "\"\n")},
+		}, "test")
+		if load.HasErrors(false) {
+			t.Fatalf("load: %v", load)
+		}
+		_, diags := Compile(files)
+		return slices.DeleteFunc(diags, func(d Diagnostic) bool { return d.Severity != SevError })
+	}
+	encrypted := map[string]string{
+		"own cipher":             "{ type: string, cipher: { channel: piiVault } }",
+		"cipher of shared field": "{ sharedProperty: sealedUnit }",
+	}
+	for _, policy := range []string{"restrictedView", "writePolicy"} {
+		for name, property := range encrypted {
+			for _, expr := range []string{"unit != 'BLACK'", "owner == actor.id OR NOT unit == 'BLACK'", "actor.department == unit"} {
+				diags := compile(policy, property, expr)
+				if len(diags) != 1 || diags[0].Code != "OT043" || !strings.Contains(diags[0].Message, "Case.unit") {
+					t.Errorf("%s on a property with %s, %q: got %v, want one OT043 about Case.unit", policy, name, expr, diags)
+				}
+			}
+			if diags := compile(policy, property, "owner == actor.id"); diags.HasErrors(false) {
+				t.Errorf("%s that does not refer to the property with %s: %v", policy, name, diags)
+			}
+		}
+		if diags := compile(policy, "{ type: string }", "unit != 'BLACK'"); diags.HasErrors(false) {
+			t.Errorf("%s on a property without cipher: %v", policy, diags)
+		}
 	}
 }
