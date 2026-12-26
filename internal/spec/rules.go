@@ -145,6 +145,7 @@ var DiagRules = []DiagRule{
 	{Code: "RV001", Severity: SevError, Title: "Restricted View 规则表达式非法", Description: "restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。"},
 	{Code: "RV002", Severity: SevError, Title: "Restricted View 引用了不支持的属性", Description: "restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。"},
 	{Code: "RV003", Severity: SevError, Title: "Restricted View 引用了未知主体属性", Description: "restrictedView 仅允许引用 actor.id、actor.orgId、actor.email、actor.department、actor.groups、actor.roles 或 actor.attributes.<key>。"},
+	{Code: "RV004", Severity: SevError, Title: "Restricted View 规则无法在平台自有表上执行", Description: "数组属性只支持 `属性 CONTAINS 值`、`值 IN 属性`，以及用 == 或 != 与 null、列表或另一个数组属性比较；CONTAINS 和 STARTS_WITH 的右边不能是属性，IN 的两边不能都是属性；相互比较的两个属性必须类型相同，或同为数值，或同为日期与时间戳。VIRTUAL 数据源的类型和 writePolicy 不受此限制。"},
 }
 
 // DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.
