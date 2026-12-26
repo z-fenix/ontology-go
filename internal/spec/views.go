@@ -228,6 +228,23 @@ type WorkshopOperationalQueueConfig struct {
 	ResolveAction    *WorkshopQueueAction `yaml:"resolveAction,omitempty" json:"resolveAction,omitempty"`
 }
 
+// WorkshopQuiverCardConfig embeds a persisted Quiver board card or inline analytics card inside a WorkshopApp,
+// binding Workshop scalar/object/objectSet variables dynamically and supporting onChartClick write-back.
+type WorkshopQuiverCardConfig struct {
+	BoardID           string            `yaml:"boardId,omitempty" json:"boardId,omitempty"`
+	CardID            string            `yaml:"cardId,omitempty" json:"cardId,omitempty"`
+	CardKind          string            `yaml:"cardKind,omitempty" json:"cardKind,omitempty"` // aggregate_chart | metric | timeseries_formula
+	ObjectType        string            `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	InterfaceType     string            `yaml:"interfaceType,omitempty" json:"interfaceType,omitempty"`
+	ChartType         string            `yaml:"chartType,omitempty" json:"chartType,omitempty"` // bar | line | area | pie | donut
+	GroupBy           string            `yaml:"groupBy,omitempty" json:"groupBy,omitempty"`
+	MetricOp          string            `yaml:"metricOp,omitempty" json:"metricOp,omitempty"`
+	MetricField       string            `yaml:"metricField,omitempty" json:"metricField,omitempty"`
+	Formula           string            `yaml:"formula,omitempty" json:"formula,omitempty"`
+	Unit              string            `yaml:"unit,omitempty" json:"unit,omitempty"`
+	ParameterBindings map[string]string `yaml:"parameterBindings,omitempty" json:"parameterBindings,omitempty"`
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                          `yaml:"id" json:"id"`
@@ -273,6 +290,7 @@ type WorkshopWidget struct {
 	Pivot                  *WorkshopPivotConfig            `yaml:"pivot,omitempty" json:"pivot,omitempty"`
 	Metric                 *WorkshopMetricConfig           `yaml:"metric,omitempty" json:"metric,omitempty"`
 	Chart                  *WorkshopChartConfig            `yaml:"chart,omitempty" json:"chart,omitempty"`
+	QuiverCard             *WorkshopQuiverCardConfig       `yaml:"quiverCard,omitempty" json:"quiverCard,omitempty"`
 	Events                 *WorkshopWidgetEvents           `yaml:"events,omitempty" json:"events,omitempty"`
 	Buttons                []WorkshopButtonSpec            `yaml:"buttons,omitempty" json:"buttons,omitempty"`
 	ActionType             string                          `yaml:"actionType,omitempty" json:"actionType,omitempty"`

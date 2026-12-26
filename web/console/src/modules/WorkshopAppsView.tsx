@@ -12,6 +12,7 @@ interface WorkshopAppsViewProps {
   session: SessionConfig;
   initialAppName?: string;
   initialPageId?: string;
+  initialSavedViewId?: string;
   onSessionChange?: (patch: Partial<SessionConfig>) => void;
   onOpenStudio?: () => void;
 }
@@ -47,6 +48,7 @@ export function WorkshopAppsView({
   session,
   initialAppName,
   initialPageId,
+  initialSavedViewId,
   onSessionChange,
   onOpenStudio,
 }: WorkshopAppsViewProps) {
@@ -223,6 +225,10 @@ export function WorkshopAppsView({
     pageCount > 1 && activePageId ? `&page=${encodeURIComponent(activePageId)}` : ""
   }`;
 
+  const resolvedSavedViewId =
+    initialSavedViewId ||
+    (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("savedView") || "" : "");
+
   return (
     <div className="flex flex-col gap-4">
       {/* Header selector bar */}
@@ -306,6 +312,7 @@ export function WorkshopAppsView({
         session={session}
         appSpec={activeApp}
         initialPageId={activePageId}
+        initialSavedViewId={resolvedSavedViewId || undefined}
         initialVarParams={pendingVarParams}
         syncUrl
         onPageChange={setActivePageId}

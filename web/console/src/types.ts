@@ -2006,6 +2006,77 @@ export interface WorkshopOperationalQueueSpec {
   resolveAction?: WorkshopQueueActionSpec;
 }
 
+export interface WorkshopQuiverCardConfig {
+  boardId?: string;
+  cardId?: string;
+  cardKind?: "aggregate_chart" | "metric" | "timeseries_formula" | string;
+  objectType?: string;
+  interfaceType?: string;
+  chartType?: "bar" | "line" | "area" | "pie" | "donut" | string;
+  groupBy?: string;
+  metricOp?: AggregateMetricOp | string;
+  metricField?: string;
+  formula?: string;
+  unit?: string;
+  parameterBindings?: Record<string, string>;
+}
+
+export interface WorkshopSavedViewShare {
+  granteeKind: "USER" | "GROUP";
+  granteeId: string;
+  role: "VIEWER" | "EDITOR";
+  createdAt?: string;
+}
+
+export interface WorkshopSavedViewState {
+  filters?: Record<string, Record<string, string>>;
+  searchTexts?: Record<string, string>;
+  geofences?: Record<string, Record<string, unknown>>;
+  queueFilter?: Record<string, unknown>;
+  scalarVariables?: Record<string, unknown>;
+}
+
+export interface WorkshopSavedView {
+  viewId: string;
+  orgId?: string;
+  ontology: string;
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility: "PRIVATE" | "SHARED" | "ORG";
+  ownerId: string;
+  isDefault: boolean;
+  ontologyVersion: number;
+  currentOntologyVersion?: number;
+  state: WorkshopSavedViewState;
+  staleProperties?: string[];
+  schemaOutdated?: boolean;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER" | string;
+  shares?: WorkshopSavedViewShare[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkshopSavedViewRequest {
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state: WorkshopSavedViewState;
+  shares?: WorkshopSavedViewShare[];
+}
+
+export interface UpdateWorkshopSavedViewRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state?: WorkshopSavedViewState;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -2013,6 +2084,7 @@ export interface WorkshopWidgetSpec {
     | "filter_bar"
     | "metric_card"
     | "chart"
+    | "quiver_card"
     | "object_table"
     | "tree_table"
     | "object_list"
@@ -2074,6 +2146,7 @@ export interface WorkshopWidgetSpec {
   contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
   chart?: WorkshopChartConfigSpec;
+  quiverCard?: WorkshopQuiverCardConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
