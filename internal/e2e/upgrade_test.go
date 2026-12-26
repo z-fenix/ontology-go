@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -73,7 +74,7 @@ func TestUpgrade(t *testing.T) {
 	sameView(t, p.seen(t), before)
 	var found recovery.Report
 	if err := p.recovery(t, "check", &found); err != nil || len(found.Problems) > 0 {
-		t.Errorf("recovery check = %+v, %v", found, err)
+		t.Errorf("recovery check = %s, %v", must(json.Marshal(found)), err)
 	}
 
 	p.sync(t)
