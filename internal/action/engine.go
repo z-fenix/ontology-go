@@ -172,12 +172,18 @@ func newActionRID() string {
 }
 
 // requestHash fingerprints the request for idempotency-key reuse detection.
-// encoding/json sorts map keys, so the hash is stable for equal parameters.
-func requestHash(actionType string, params map[string]any) string {
+// encoding/json sorts map keys, so the hash is stable for equal parameters. scheduledAt is nil for an action that
+// runs at once.
+func requestHash(actionType string, params map[string]any, scheduledAt *time.Time) string {
+	if scheduledAt != nil {
+		utc := scheduledAt.UTC()
+		scheduledAt = &utc
+	}
 	b, _ := json.Marshal(struct {
 		A string         `json:"a"`
 		P map[string]any `json:"p"`
-	}{actionType, params})
+		S *time.Time     `json:"s,omitempty"`
+	}{actionType, params, scheduledAt})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -312,17 +318,12 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if req.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
 	}
-	hash := requestHash(req.ActionType, req.Parameters)
+	hash := requestHash(req.ActionType, req.Parameters, req.ScheduledAt)
 
 	// 2. idempotency (baseline commits only; scenario steps are isolated inside the sandbox)
 	if req.ScenarioID == "" && req.Mode == ModeApply && req.IdempotencyKey != "" {
-		if res, err := e.replay(ctx, req, hash); res != nil || err != nil {
+		if res, err := e.answeredBefore(ctx, ont, at, req, hash); res != nil || err != nil {
 			return res, err
-		}
-		if !req.BypassApproval {
-			if res, err := e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
-				return res, err
-			}
 		}
 	}
 
@@ -357,7 +358,7 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			continue // re-read objects (step 4) and try again
 		}
 		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
-			if r, rerr := e.replay(baseCtx, req, hash); r != nil || rerr != nil {
+			if r, rerr := e.answeredBefore(baseCtx, ont, at, req, hash); r != nil || rerr != nil {
 				return r, rerr
 			}
 		}
@@ -365,15 +366,32 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 }
 
-// replay returns the stored result for a reused idempotency key, or (nil, nil) when unused.
+// answeredBefore returns the answer to an earlier request with the same idempotency key, or (nil, nil) when the key is
+// unused. That request ran the action, asked for approval or scheduled the action.
+func (e *Engine) answeredBefore(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
+	res, err := e.replay(ctx, req, hash)
+	if res != nil || err != nil || req.BypassApproval {
+		return res, err
+	}
+	if res, err = e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
+		return res, err
+	}
+	return e.scheduledBefore(ctx, ont, at, req, hash)
+}
+
+func idempotencyKeyReused() error {
+	return apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
+		"idempotency key was already used with different parameters or another time")
+}
+
+// replay returns the stored result of the run that used the idempotency key, or (nil, nil) when none did.
 func (e *Engine) replay(ctx context.Context, req ApplyRequest, hash string) (*ApplyResult, error) {
 	prior, err := e.Committer.FindByIdempotency(ctx, req.Actor.ID, req.ActionType, req.IdempotencyKey)
 	if err != nil || prior == nil {
 		return nil, err
 	}
 	if prior.RequestHash != hash {
-		return nil, apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
-			"idempotency key was already used with different parameters")
+		return nil, idempotencyKeyReused()
 	}
 	switch prior.Status {
 	case StatusCommitted:
@@ -542,7 +560,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		}
 	}
 	if req.ScheduledAt != nil {
-		return e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
+		return e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, "", ScheduledStatusScheduled)
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {

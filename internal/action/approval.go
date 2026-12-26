@@ -678,11 +678,20 @@ func (e *Engine) openedRequest(ctx context.Context, ont *spec.CompiledOntology, 
 		return nil, err
 	}
 	if ar.RequestHash != hash {
-		return nil, apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
-			"idempotency key was already used with different parameters")
+		return nil, idempotencyKeyReused()
 	}
-	return &ApplyResult{Status: StatusPendingApproval, ApprovalID: ar.ID, ApprovalRID: ar.RID, CurrentStage: ar.CurrentStage,
-		OntologyVersion: ar.OntologyVersion, Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}}, nil
+	res := &ApplyResult{Status: StatusPendingApproval, ApprovalID: ar.ID, ApprovalRID: ar.RID, CurrentStage: ar.CurrentStage,
+		OntologyVersion: ar.OntologyVersion, Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}}
+	if req.ScheduledAt != nil {
+		scheduled, err := e.scheduleOf(ctx, ar)
+		if err != nil {
+			return nil, err
+		}
+		if scheduled != nil {
+			res.ScheduledActionID, res.ScheduledAt = scheduled.ID, &scheduled.ScheduledAt
+		}
+	}
+	return res, nil
 }
 
 func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string, val Validation, edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object) (*ApplyResult, error) {
@@ -737,7 +746,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 	res := &ApplyResult{}
 	if req.ScheduledAt != nil {
 		var err error
-		if res, err = e.createScheduledAction(ctx, ont, at, req, val, edits, objs, id, ScheduledStatusPendingApproval); err != nil {
+		if res, err = e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, id, ScheduledStatusPendingApproval); err != nil {
 			return nil, err
 		}
 	}

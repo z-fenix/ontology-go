@@ -3,6 +3,7 @@ package action
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -30,9 +31,20 @@ func (m *memScheduledActions) Create(_ context.Context, rec *ScheduledAction) er
 	if err := m.fail["create"]; err != nil {
 		return err
 	}
-	rec.ID = "sched_1"
+	if rec.RequestKey != "" && m.byKey(rec.ActorID, rec.RequestKey) != nil {
+		return ErrIdempotencyRace
+	}
+	rec.ID = fmt.Sprintf("sched_%d", len(m.recs)+1)
 	m.recs = append(m.recs, rec)
 	return nil
+}
+
+func (m *memScheduledActions) byKey(actorID, key string) *ScheduledAction {
+	return m.find(func(r *ScheduledAction) bool { return r.ActorID == actorID && r.RequestKey == key })
+}
+
+func (m *memScheduledActions) FindByKey(_ context.Context, _, _, actorID, key string) (*ScheduledAction, error) {
+	return m.byKey(actorID, key), m.fail["find"]
 }
 
 func (m *memScheduledActions) Get(_ context.Context, _, id string) (*ScheduledAction, error) {
@@ -291,7 +303,7 @@ func TestScheduledActionsWaitForTheirWriteback(t *testing.T) {
 		{StatusCommitted, ScheduledStatusCommitted},
 	} {
 		committer.byKey["bob|updateBudget|scheduled:sched_1"] = &PriorRun{ActionRID: "ri.run", Status: step.run,
-			RequestHash: requestHash(rec.ActionType, rec.Parameters)}
+			RequestHash: requestHash(rec.ActionType, rec.Parameters, nil)}
 		if n, err := worker.ProcessDueOnce(t.Context()); err != nil || n != 1 || rec.Status != step.want {
 			t.Errorf("write-back %s: %d processed, %v, scheduled action %s, want %s", step.run, n, err, rec.Status, step.want)
 		}

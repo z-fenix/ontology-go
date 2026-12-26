@@ -292,7 +292,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 
-		hash := requestHash(req.ActionType, req.Parameters)
+		hash := requestHash(req.ActionType, req.Parameters, nil)
 		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
 		inputs = append(inputs, &CommitInput{
 			Ontology:       ont,

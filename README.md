@@ -330,7 +330,7 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 
 执行流程（`internal/action/engine.go`，对应 Spec §7.3）：
 1. 解析 ontology 版本和动作类型
-2. 幂等检查：同一个 key、相同参数时直接返回原结果；参数不同返回 409 `IDEMPOTENCY_KEY_REUSED`
+2. 幂等检查：同一个 key、相同参数时直接返回原结果，定时动作返回第一次预约的动作；参数或 `scheduledAt` 不同返回 409 `IDEMPOTENCY_KEY_REUSED`
 3. 参数解析：一次收集全部问题（未知参数、缺必填、类型或约束不符），填默认值
 4. 加载引用对象：不存在和无权查看都返回 `OBJECT_NOT_FOUND`，避免泄露对象是否存在
 5. 动作权限：按调用者检查；Agent 按它代表的用户检查（Agent 能否使用该本体由令牌决定，见“认证”一节）；授权服务不可用时返回 503，失败关闭

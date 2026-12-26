@@ -144,7 +144,11 @@ paths:
         in: header
         required: false
         description: 'Makes retries safe: the same key with the same parameters returns the first run''s result;
-          with different parameters it fails with IDEMPOTENCY_KEY_REUSED.'
+          with different parameters it fails with IDEMPOTENCY_KEY_REUSED. With scheduledAt, the same key, parameters
+          and time return the action that was scheduled first, also after its time: with status SCHEDULED or PENDING_APPROVAL,
+          and with status COMMITTED and its actionRid once an action that needed no approval ran. Another time, or none,
+          counts as different parameters. If an action that needed no approval was withdrawn or failed, the key fails
+          with ACTION_RUN_FAILED, whose details name the scheduledActionId; use a new key to schedule it again.'
         schema:
           type: string
           maxLength: 200

@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
@@ -63,11 +64,18 @@ type ScheduledAction struct {
 	ErrorMessage    string     `json:"errorMessage,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
+	// RequestKey is the idempotency key of the call that scheduled the action, RequestHash what it asked for. Both
+	// are empty for an action that needs approval: its approval request has them.
+	RequestKey  string `json:"-"`
+	RequestHash string `json:"-"`
 }
 
 // ScheduledActionStore persists deferred/cancellable actions under PostgreSQL 19 strict RLS.
 type ScheduledActionStore interface {
+	// Create stores rec. It returns ErrIdempotencyRace if the actor already scheduled an action with its RequestKey.
 	Create(ctx context.Context, rec *ScheduledAction) error
+	// FindByKey returns the action an actor scheduled with an idempotency key, or nil.
+	FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ScheduledAction, error)
 	Get(ctx context.Context, ontology, id string) (*ScheduledAction, error)
 	FindByApprovalID(ctx context.Context, ontology, approvalID string) (*ScheduledAction, error)
 	List(ctx context.Context, ontology, actorID, status string, includeAll bool, limit int) ([]*ScheduledAction, error)
@@ -97,7 +105,7 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 		&rec.ApprovalID, &rec.ScheduledAt, &rec.Status,
 		&rec.CancelReason, &rec.CancelledBy, &rec.CancelledAt,
 		&rec.ActionRunID, &rec.ErrorCode, &rec.ErrorMessage,
-		&rec.CreatedAt, &rec.UpdatedAt,
+		&rec.CreatedAt, &rec.UpdatedAt, &rec.RequestKey, &rec.RequestHash,
 	); err != nil {
 		return nil, err
 	}
@@ -129,7 +137,7 @@ const scheduledSelectCols = `
 id, org_id, ontology, action_type, parameters_json, target_versions_json,
 actor_id, actor_kind, actor_on_behalf_of, actor_groups, actor_roles, actor_clearance, actor_markings,
 approval_id, scheduled_at, status, cancel_reason, cancelled_by, cancelled_at,
-action_run_id, error_code, error_message, created_at, updated_at`
+action_run_id, error_code, error_message, created_at, updated_at, request_key, request_hash`
 
 func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledAction) error {
 	if s == nil || s.DB == nil {
@@ -170,18 +178,45 @@ func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledActio
 		marks = []string{}
 	}
 	return tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 INSERT INTO edits.scheduled_action (
   id, org_id, ontology, action_type, parameters_json, target_versions_json,
   actor_id, actor_kind, actor_groups, actor_roles, actor_clearance, actor_markings,
-  approval_id, scheduled_at, status, actor_on_behalf_of
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+  approval_id, scheduled_at, status, actor_on_behalf_of, request_key, request_hash
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 RETURNING created_at, updated_at`,
 			rec.ID, rec.OrgID, rec.Ontology, rec.ActionType, rawParams, rawVers,
 			rec.ActorID, kind, groups, roles, rec.ActorClearance, marks,
-			rec.ApprovalID, rec.ScheduledAt.UTC(), rec.Status, rec.ActorOnBehalfOf,
+			rec.ApprovalID, rec.ScheduledAt.UTC(), rec.Status, rec.ActorOnBehalfOf, rec.RequestKey, rec.RequestHash,
 		).Scan(&rec.CreatedAt, &rec.UpdatedAt)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.ConstraintName == "ux_edits_scheduled_action_key" {
+			return ErrIdempotencyRace
+		}
+		return err
 	})
+}
+
+func (s *PGScheduledActionStore) FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ScheduledAction, error) {
+	if s == nil || s.DB == nil || key == "" {
+		return nil, nil
+	}
+	var out []*ScheduledAction
+	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+scheduledSelectCols+`
+FROM edits.scheduled_action
+WHERE org_id = $1 AND ontology = $2 AND action_type = $3 AND actor_id = $4 AND request_key = $5 AND request_key <> ''`,
+			tenant.OrgFrom(ctx), ontology, actionType, actorID, key)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, scanScheduledAction)
+		return err
+	})
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	return out[0], nil
 }
 
 func (s *PGScheduledActionStore) Get(ctx context.Context, ontology, id string) (*ScheduledAction, error) {
@@ -358,7 +393,7 @@ WHERE s.id = due.id
 RETURNING s.id, s.org_id, s.ontology, s.action_type, s.parameters_json, s.target_versions_json,
           s.actor_id, s.actor_kind, s.actor_on_behalf_of, s.actor_groups, s.actor_roles, s.actor_clearance, s.actor_markings,
           s.approval_id, s.scheduled_at, s.status, s.cancel_reason, s.cancelled_by, s.cancelled_at,
-          s.action_run_id, s.error_code, s.error_message, s.created_at, s.updated_at`,
+          s.action_run_id, s.error_code, s.error_message, s.created_at, s.updated_at, s.request_key, s.request_hash`,
 			tenant.OrgFrom(ctx), ontology, now.UTC(), limit, now.UTC().Add(-scheduledClaimLease))
 		if err != nil {
 			return err
@@ -401,11 +436,37 @@ func captureTargetVersions(objs map[objstore.ObjectRef]*objstore.Object, edits [
 	return vers
 }
 
+// scheduledBefore returns the answer to a request whose idempotency key already scheduled an action, or nil.
+func (e *Engine) scheduledBefore(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
+	if e.ScheduledActions == nil {
+		return nil, nil
+	}
+	rec, err := e.ScheduledActions.FindByKey(ctx, ont.APIName, at.APIName, req.Actor.ID, req.IdempotencyKey)
+	if err != nil || rec == nil {
+		return nil, err
+	}
+	if rec.RequestHash != hash {
+		return nil, idempotencyKeyReused()
+	}
+	res := &ApplyResult{Status: StatusScheduled, ScheduledActionID: rec.ID, ScheduledAt: &rec.ScheduledAt, OntologyVersion: ont.Version,
+		Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}, Edits: summarize(nil)}
+	switch rec.Status {
+	case ScheduledStatusCommitted:
+		res.Status, res.ActionRID = StatusCommitted, rec.ActionRunID
+	case ScheduledStatusCancelled, ScheduledStatusFailed, ScheduledStatusFailedConflict:
+		return nil, apperr.New(http.StatusConflict, "ACTION_RUN_FAILED",
+			"the action scheduled with this idempotency key ended as %s; use a new key to schedule it again", rec.Status).
+			WithDetails(map[string]any{"scheduledActionId": rec.ID})
+	}
+	return res, nil
+}
+
 func (e *Engine) createScheduledAction(
 	ctx context.Context,
 	ont *spec.CompiledOntology,
 	at *spec.ActionType,
 	req ApplyRequest,
+	hash string,
 	val Validation,
 	edits []objstore.Edit,
 	objs map[objstore.ObjectRef]*objstore.Object,
@@ -434,7 +495,12 @@ func (e *Engine) createScheduledAction(
 		ScheduledAt:     when,
 		Status:          status,
 	}
-	if err := e.ScheduledActions.Create(ctx, rec); err != nil {
+	if approvalID == "" && req.IdempotencyKey != "" {
+		rec.RequestKey, rec.RequestHash = req.IdempotencyKey, hash
+	}
+	if err := e.ScheduledActions.Create(ctx, rec); errors.Is(err, ErrIdempotencyRace) {
+		return nil, err
+	} else if err != nil {
 		return nil, apperr.New(http.StatusInternalServerError, "SCHEDULED_ACTION_CREATE_FAILED",
 			"cannot persist scheduled action").Wrap(err)
 	}
