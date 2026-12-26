@@ -78,6 +78,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newReportCmd(stdout, stderr),
 		newScheduledActionsCmd(stdout, stderr),
 		newSavedViewsCmd(stdout, stderr),
+		newCipherCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

@@ -308,6 +308,7 @@ type SharedProperty struct {
 	Sensitivity Sensitivity             `json:"sensitivity"`
 	Markings    []string                `json:"markings,omitempty"`
 	RenderHints *PropertyRenderHints    `json:"renderHints,omitempty"`
+	Cipher      *PropertyCipherConfig   `json:"cipher,omitempty"`
 	Fields      map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder  []string                `json:"fieldOrder,omitempty"`
 	Pos         SourcePos               `json:"-"`
@@ -364,6 +365,68 @@ type TimeSeriesConfig struct {
 	DefaultInterval string `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
 }
 
+// Cipher mask pattern constants for column-level envelope-encrypted properties (OT043).
+const (
+	CipherMaskFull  = "full"
+	CipherMaskLast4 = "last4"
+	CipherMaskEmail = "email"
+)
+
+// ValidCipherMaskPattern reports whether pat is an accepted Cipher mask pattern (empty means "full").
+func ValidCipherMaskPattern(pat string) bool {
+	switch strings.ToLower(strings.TrimSpace(pat)) {
+	case "", CipherMaskFull, CipherMaskLast4, CipherMaskEmail:
+		return true
+	}
+	return false
+}
+
+// EffectiveCipherMaskPattern returns the normalized mask pattern, defaulting to "full".
+func EffectiveCipherMaskPattern(pat string) string {
+	switch strings.ToLower(strings.TrimSpace(pat)) {
+	case CipherMaskLast4:
+		return CipherMaskLast4
+	case CipherMaskEmail:
+		return CipherMaskEmail
+	default:
+		return CipherMaskFull
+	}
+}
+
+// CipherChannel declares a named column-level envelope encryption channel on an Ontology (OT043).
+type CipherChannel struct {
+	APIName              string    `yaml:"apiName" json:"apiName"`
+	DisplayName          string    `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description          string    `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n                 I18nMap   `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	DefaultMaskPattern   string    `yaml:"defaultMaskPattern,omitempty" json:"defaultMaskPattern,omitempty"`     // full (default) | last4 | email
+	RequireJustification *bool     `yaml:"requireJustification,omitempty" json:"requireJustification,omitempty"` // default true
+	Pos                  SourcePos `yaml:"-" json:"-"`
+}
+
+// EffectiveRequireJustification reports whether decrypting properties in this channel
+// requires a non-empty justification (HTTP 428 when omitted). Defaults to true.
+func (c *CipherChannel) EffectiveRequireJustification() bool {
+	if c == nil || c.RequireJustification == nil {
+		return true
+	}
+	return *c.RequireJustification
+}
+
+// PropertyCipherConfig binds a stored string Property to a declared CipherChannel (OT043).
+type PropertyCipherConfig struct {
+	Channel     string `yaml:"channel" json:"channel"`
+	MaskPattern string `yaml:"maskPattern,omitempty" json:"maskPattern,omitempty"` // full | last4 | email
+}
+
+// EffectiveMaskPattern returns the configured display mask pattern, defaulting to "full".
+func (c *PropertyCipherConfig) EffectiveMaskPattern() string {
+	if c == nil || strings.TrimSpace(c.MaskPattern) == "" {
+		return CipherMaskFull
+	}
+	return strings.ToLower(strings.TrimSpace(c.MaskPattern))
+}
+
 // MediaConstraint restricts which Media Sets and MIME types a `mediaReference` property may link to (OT041).
 type MediaConstraint struct {
 	AllowedMediaSets []string `yaml:"allowedMediaSets,omitempty" json:"allowedMediaSets,omitempty"`
@@ -389,6 +452,7 @@ type Property struct {
 	ValueType         string                  `json:"valueType,omitempty"`
 	Constraints       Constraints             `json:"constraints"`
 	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
+	Cipher            *PropertyCipherConfig   `json:"cipher,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
@@ -1104,7 +1168,7 @@ const IndexSensitivityMax = SensInternal
 
 // Indexable reports whether p may be written to the search index at all.
 func (p *Property) Indexable() bool {
-	if p.IsDerived() || len(p.Markings) > 0 {
+	if p.IsDerived() || len(p.Markings) > 0 || p.Cipher != nil {
 		return false
 	}
 	switch p.Sensitivity {
@@ -1182,6 +1246,7 @@ type CompiledOntology struct {
 	GitCommit        string                     `json:"gitCommit,omitempty"`
 	ActionLogs       bool                       `json:"actionLogs,omitempty"`
 	Connectors       map[string]Connector       `json:"connectors"`
+	CipherChannels   map[string]*CipherChannel  `json:"cipherChannels,omitempty"`
 	CodeRules        map[string]*CodeRule       `json:"codeRules,omitempty"`
 	ValueTypes       map[string]*ValueType      `json:"valueTypes"`
 	SharedProperties map[string]*SharedProperty `json:"sharedProperties,omitempty"`

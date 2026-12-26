@@ -103,10 +103,11 @@ func (w *Where) op() (string, error) {
 	return ops[0], nil
 }
 
-// QueryField is a property referenced by a query (used for field-level permission checks).
+// QueryField is a property referenced by a query (used for field-level permission and Cipher checks).
 type QueryField struct {
-	Type  string
-	Field string
+	Type          string
+	Field         string
+	NullCheckOnly bool
 }
 
 type builder struct {
@@ -247,9 +248,13 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		}
 		return "NOT COALESCE((" + s + "), FALSE)", nil // NULL comparisons count as "not matching"
 	case "isNull":
+		startIdx := len(b.fields)
 		col, _, err := b.propExpr(m, alias, w.IsNull.Field)
 		if err != nil {
 			return "", err
+		}
+		for i := startIdx; i < len(b.fields); i++ {
+			b.fields[i].NullCheckOnly = true
 		}
 		return col + " IS NULL", nil
 	case "in":

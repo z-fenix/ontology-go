@@ -196,6 +196,8 @@ func main() {
 			Store:            store,
 			Authz:            az,
 			Clearances:       clearances,
+			CipherStore:      secProvider.BuiltIn,
+			CipherLicenses:   &query.PGCipherLicenseResolver{Pool: pool},
 			Visible:          visible,
 			FGAModel:         fgaModel,
 			DirectTuples:     directTuples,
@@ -300,7 +302,7 @@ func searchEmbedder() search.Embedder {
 	return &search.OpenAIEmbedder{URL: url, APIKey: os.Getenv("ONTO_EMBEDDER_API_KEY"), Model: os.Getenv("ONTO_EMBEDDER_MODEL"), Dim: dim}
 }
 
-func mustSecrets(pool *pgxpool.Pool) webhook.SecretProvider {
+func mustSecrets(pool *pgxpool.Pool) *secrets.Provider {
 	vaultStore, err := secrets.StoreFromEnv(pool)
 	if err != nil {
 		fatal("secrets vault configuration", err)

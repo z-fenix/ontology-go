@@ -267,6 +267,11 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 				return nil, failAt(err)
 			}
 		}
+		sealedMasks, err := staged.sealCipherEdits(ctx, ont, edits, objs, req.Actor)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		auditParams := maskCipherAuditParams(req.Parameters, sealedMasks)
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
@@ -295,7 +300,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			ActionType:     at.APIName,
 			Actor:          req.Actor,
 			RequestHash:    hash,
-			Parameters:     req.Parameters,
+			Parameters:     auditParams,
 			Edits:          edits,
 			Before:         before,
 			BeforeVersions: beforeVers,

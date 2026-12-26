@@ -36,6 +36,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
+import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
 import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
@@ -1683,12 +1684,30 @@ export function ObjectExplorerView({
                               const prop = currentOT.properties[col];
                               const isRedacted = redactedSet.has(col);
                               const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
+                              const cipherMeta =
+                                obj.__cipherFields?.[col] ??
+                                (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
                               if (isRedacted) {
                                 return (
                                   <td key={col}>
                                     <Badge tone="neutral">
                                       <Lock size={10} /> {t("explorer.redactedBadge")}
                                     </Badge>
+                                  </td>
+                                );
+                              }
+                              if (cipherMeta) {
+                                return (
+                                  <td key={col}>
+                                    <CipherFieldBadgeAndModal
+                                      session={session}
+                                      objectType={obj.type}
+                                      pk={obj.pk}
+                                      property={col}
+                                      maskedValue={val}
+                                      meta={cipherMeta}
+                                      compact
+                                    />
                                   </td>
                                 );
                               }
@@ -2144,6 +2163,9 @@ export function ObjectExplorerView({
                       const prop = drawerTargetOT?.properties[k];
                       const isRedacted = (selectedObj.__redacted ?? []).includes(k);
                       const val = k === drawerTargetOT?.primaryKey ? selectedObj.pk : selectedObj.properties[k];
+                      const cipherMeta =
+                        selectedObj.__cipherFields?.[k] ??
+                        (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
                       const attObj =
                         prop?.type?.base === "attachment" && val && typeof val === "object"
                           ? (val as { attachmentId?: string; filename?: string })
@@ -2166,6 +2188,15 @@ export function ObjectExplorerView({
                               <Badge tone="amber">
                                 <Lock size={10} /> {t("explorer.redactedLabel")} · {resolveSensitivityLabel(prop?.sensitivity, locale)}
                               </Badge>
+                            ) : cipherMeta ? (
+                              <CipherFieldBadgeAndModal
+                                session={session}
+                                objectType={selectedObj.type}
+                                pk={selectedObj.pk}
+                                property={k}
+                                maskedValue={val}
+                                meta={cipherMeta}
+                              />
                             ) : attObj?.attachmentId ? (
                               <Button
                                 size="xs"

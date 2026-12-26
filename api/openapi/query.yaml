@@ -1751,6 +1751,89 @@ paths:
             buckets), points are the most recent ones and truncated is true.
         '403':
           description: Caller lacks clearance or Markings to access the timeseries property.
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/cipher/{prop}/decrypt:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: prop
+      in: path
+      required: true
+      description: Cipher-encrypted property apiName.
+      schema:
+        type: string
+    post:
+      operationId: decryptObjectCipherProperty
+      summary: Decrypt a single Cipher-encrypted property with mandatory 428 justification and fail-closed audit logging
+      description: >-
+        Verifies object visibility, property markings and sensitivity clearance, and an active
+        DECRYPT Cipher license for the property's channel, enforces a non-empty justification
+        (HTTP 428 CIPHER_DECRYPT_JUSTIFICATION_REQUIRED), writes a fail-closed tamper-evident
+        audit.read_log entry (channel=cipher_decrypt), and returns the decrypted plaintext value.
+      tags:
+      - objects
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                justification:
+                  type: string
+                  description: Business justification recorded in audit.read_log prior to decryption.
+      responses:
+        '200':
+          description: Decrypted single-field value and tamper-evident audit event ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CipherDecryptResult'
+        '400':
+          description: Target property is not configured with Cipher encryption (NOT_A_CIPHER_PROPERTY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Caller lacks markings, clearance, or active DECRYPT Cipher license (CIPHER_DECRYPT_DENIED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Object not found or invisible to caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '428':
+          description: Non-empty justification is required before decrypting this Cipher channel (CIPHER_DECRYPT_JUSTIFICATION_REQUIRED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Audit ledger or encryption key store unavailable; fails closed without returning plaintext.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/media/{prop}:
     parameters:
     - name: ont
@@ -3655,6 +3738,52 @@ components:
           items:
             type: string
           description: Properties hidden because the caller's clearance is lower than their sensitivity.
+        __cipherFields:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CipherFieldMeta'
+          description: Metadata for Cipher-encrypted properties whose displayed values are masked until audited single-field decryption.
+    CipherFieldMeta:
+      type: object
+      required:
+      - channel
+      - masked
+      - canDecrypt
+      properties:
+        channel:
+          type: string
+          description: Bound Cipher channel apiName.
+        masked:
+          type: boolean
+          description: True when the value returned in properties is an irreversible display mask.
+        canDecrypt:
+          type: boolean
+          description: True when the caller currently holds an active DECRYPT license on this channel.
+    CipherDecryptResult:
+      type: object
+      required:
+      - objectType
+      - pk
+      - property
+      - channel
+      - auditEventId
+      properties:
+        objectType:
+          type: string
+        pk:
+          type: string
+        property:
+          type: string
+        channel:
+          type: string
+        value:
+          description: Decrypted single-field plaintext value (or null if unset).
+        maskedValue:
+          type: string
+          description: Irreversible display mask stored in the Cipher envelope.
+        auditEventId:
+          type: string
+          description: ID of the tamper-evident audit.read_log entry recorded before decryption.
     Visibility:
       type: string
       enum:

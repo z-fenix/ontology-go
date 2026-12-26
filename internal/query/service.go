@@ -32,6 +32,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -131,7 +132,13 @@ type Service struct {
 	Ontologies OntologySource
 	Store      Store
 	Authz      authz.Authorizer
+	// Clearances enforces property-level sensitivity redaction.
 	Clearances authz.Clearances
+
+	// CipherStore and CipherLicenses mask Cipher-protected properties on read and serve
+	// single-field audited decryption via POST /objects/{type}/{pk}/cipher/{prop}/decrypt.
+	CipherStore    *secrets.Store
+	CipherLicenses CipherLicenseResolver
 
 	// Visible enables permission push-down (nil: one Check per candidate object).
 	Visible *authz.VisibleSets
@@ -205,16 +212,17 @@ type Service struct {
 
 // ObjectView is an object as returned to a caller.
 type ObjectView struct {
-	Type           string         `json:"type"`
-	PK             string         `json:"pk"`
-	RID            string         `json:"rid"`
-	Version        int64          `json:"version"`
-	Markings       []string       `json:"markings,omitempty"`
-	Properties     map[string]any `json:"properties"`
-	Redacted       []string       `json:"__redacted,omitempty"`
-	LinkProperties map[string]any `json:"linkProperties,omitempty"`
-	LinkRedacted   []string       `json:"__linkRedacted,omitempty"`
-	MergedFromPK   string         `json:"mergedFromPk,omitempty"`
+	Type           string                     `json:"type"`
+	PK             string                     `json:"pk"`
+	RID            string                     `json:"rid"`
+	Version        int64                      `json:"version"`
+	Markings       []string                   `json:"markings,omitempty"`
+	Properties     map[string]any             `json:"properties"`
+	Redacted       []string                   `json:"__redacted,omitempty"`
+	CipherFields   map[string]CipherFieldMeta `json:"__cipherFields,omitempty"`
+	LinkProperties map[string]any             `json:"linkProperties,omitempty"`
+	LinkRedacted   []string                   `json:"__linkRedacted,omitempty"`
+	MergedFromPK   string                     `json:"mergedFromPk,omitempty"`
 }
 
 // Page is one page of objects.
@@ -336,10 +344,15 @@ func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectTy
 
 func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) ObjectView {
 	props, red := authz.RedactWithMarkings(ot, o.Props, s.Clearances.LevelFor(c.Groups, c.Clearance), c.Markings, nil)
+	redSet := make(map[string]bool, len(red))
+	for _, r := range red {
+		redSet[r] = true
+	}
+	cipherMeta := maskCipherViewProps(ot, props, redSet, nil)
 	return ObjectView{
 		Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version,
 		Markings:   authz.ObjectEffectiveMarkings(ot, o.Markings),
-		Properties: props, Redacted: red,
+		Properties: props, Redacted: red, CipherFields: cipherMeta,
 	}
 }
 
@@ -377,6 +390,8 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 		}
 		allowedByRel[k] = allowed
 	}
+
+	allowedDecrypt := s.allowedDecryptChannels(ctx, c, ont)
 
 	out := make([]ObjectView, 0, len(objs))
 	for _, o := range objs {
@@ -432,15 +447,17 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 		if len(red) > 1 {
 			sort.Strings(red)
 		}
+		cipherMeta := maskCipherViewProps(ot, props, redSet, allowedDecrypt)
 		out = append(out, ObjectView{
 			Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version,
-			Markings: authz.ObjectEffectiveMarkings(ot, o.Markings), Properties: props, Redacted: red,
+			Markings: authz.ObjectEffectiveMarkings(ot, o.Markings), Properties: props, Redacted: red, CipherFields: cipherMeta,
 		})
 	}
 	return out, nil
 }
 
-// checkFields rejects queries that read properties above the caller's static clearance or missing CBAC markings.
+// checkFields rejects queries that read properties above the caller's static clearance, missing CBAC markings,
+// or querying Cipher-encrypted properties beyond isNull.
 func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) error {
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	for _, f := range fields {
@@ -451,6 +468,12 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 		p := ot.Properties[f.Field]
 		if p == nil {
 			continue
+		}
+		if p.Cipher != nil && !f.NullCheckOnly {
+			return apperr.New(http.StatusBadRequest, "CIPHER_FIELD_NOT_QUERYABLE",
+				"cipher-encrypted property %s.%s (channel %q) cannot be used in filters, sorts, or aggregations (only isNull is permitted)",
+				f.Type, f.Field, p.Cipher.Channel).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field, "channel": p.Cipher.Channel})
 		}
 		if !authz.PropertyPermittedByMarkings(p, c.Markings) {
 			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
@@ -464,7 +487,7 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 	return nil
 }
 
-// checkFieldsWithScope enforces field CBAC Markings and clearances for SQL queries:
+// checkFieldsWithScope enforces Cipher query guards, field CBAC Markings, and clearances for SQL queries:
 // CBAC Markings are mandatory and never bypassed by visibleToRelation. When static clearance is too low,
 // a property with visibleToRelation is permitted ONLY when visibleToRelation can be compiled into
 // a SQL row-scope restriction (ANDed into the returned VisMap to prevent filter/sort/aggregate side channels).
@@ -487,6 +510,12 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 		p := ot.Properties[f.Field]
 		if p == nil {
 			continue
+		}
+		if p.Cipher != nil && !f.NullCheckOnly {
+			return nil, apperr.New(http.StatusBadRequest, "CIPHER_FIELD_NOT_QUERYABLE",
+				"cipher-encrypted property %s.%s (channel %q) cannot be used in filters, sorts, or aggregations (only isNull is permitted)",
+				f.Type, f.Field, p.Cipher.Channel).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field, "channel": p.Cipher.Channel})
 		}
 		if !authz.PropertyPermittedByMarkings(p, c.Markings) {
 			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
