@@ -40,7 +40,7 @@ export function PdfDocumentView({
   const [numPages, setNumPages] = useState<number>(Math.max(1, pageCountHint));
   const [pageNum, setPageNum] = useState<number>(Math.max(1, initialPage || bboxes?.[0]?.page || 1));
   const [scale, setScale] = useState<number>(1.15);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(Boolean(blobUrl));
   const [docVersion, setDocVersion] = useState<number>(0);
   const [renderErr, setRenderErr] = useState<string>("");
   const [canvasDims, setCanvasDims] = useState<{ width: number; height: number }>({ width: 520, height: 680 });
