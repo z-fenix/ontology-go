@@ -100,6 +100,7 @@
 | D-1008 | 驳回意见为空 | 1440×900 | v7b0Pf | screenshots/D-1008-1440-900-v7b0Pf.png | AC-132 | B01 |
 | D-1008 | 当前阶段不由我处理 | 1440×900 | Z7SjF | screenshots/D-1008-1440-900-Z7SjF.png | AC-138 | B08 |
 | D-1008 | 批准后执行失败 | 1440×900 | sNCkf | screenshots/D-1008-1440-900-sNCkf.png | AC-139 | B08 |
+| D-1008 | 内容已擦除的审批单 | 1440×900 | q1EUg | screenshots/D-1008-1440-900-q1EUg.png | AC-791 | B18 |
 | D-1009 | 可返回旧版 | 1440×900 | XepoH | screenshots/D-1009-1440-900-XepoH.png | AC-143 | B01 |
 | D-1010 | 委托列表 | 1440×900 | iZzJK | screenshots/D-1010-1440-900-iZzJK.png | AC-148 | B10 |
 | D-1010 | 新建委托 | 1440×900 | qbb8v | screenshots/D-1010-1440-900-qbb8v.png | AC-148 | B10 |
@@ -260,6 +261,7 @@
 | D-4016 | 拆分恢复 | 1440×900 | cMuaJ | screenshots/D-4016-1440-900-cMuaJ.png | AC-452 | B08 |
 | D-4016 | 合并后又被修改：管理员 | 1440×900 | bsTCq | screenshots/D-4016-1440-900-bsTCq.png | AC-453 | B08 |
 | D-4016 | 合并后又被修改：其他人 | 1440×900 | VTDVh | screenshots/D-4016-1440-900-VTDVh.png | AC-453 | B08 |
+| D-4016 | 没有合并权限 | 1440×900 | biuJU | screenshots/D-4016-1440-900-biuJU.png | AC-4001 | B18 |
 | D-4017 | 分步填写 | 1440×900 | JPP9L | screenshots/D-4017-1440-900-JPP9L.png | AC-456 | B08 |
 | D-4017 | 上级字段变化 | 1440×900 | lsoOM | screenshots/D-4017-1440-900-lsoOM.png | AC-457 | B08 |
 | D-4017 | 候选很多 | 1440×900 | DcWzg | screenshots/D-4017-1440-900-DcWzg.png | AC-458 | B08 |
@@ -353,6 +355,7 @@
 | D-5009 | 编辑框已有内容 | 1440×900 | b3PZms | screenshots/D-5009-1440-900-b3PZms.png | AC-530 | B09 |
 | D-5009 | 会话已过期 | 1440×900 | sHdiU | screenshots/D-5009-1440-900-sHdiU.png | AC-532 | B09 |
 | D-5009 | 提示模板 | 1440×900 | l1uOS | screenshots/D-5009-1440-900-l1uOS.png | AC-533 | B09 |
+| D-5009 | 不能查看提示模板 | 1440×900 | lbQyN | screenshots/D-5009-1440-900-lbQyN.png | AC-586 | B18 |
 | D-5010 | 展开下级 | 1440×900 | qjGrE | screenshots/D-5010-1440-900-qjGrE.png | AC-534 | B09 |
 | D-5010 | 到达最大层级 | 1440×900 | z1hp6 | screenshots/D-5010-1440-900-z1hp6.png | AC-535 | B09 |
 | D-5010 | 下级很多 | 1440×900 | exYMs | screenshots/D-5010-1440-900-exYMs.png | AC-536 | B09 |
@@ -451,6 +454,7 @@
 | D-6013 | 不能重放 | 1440×900 | XMYwD | screenshots/D-6013-1440-900-XMYwD.png | AC-652 | B10 |
 | D-6013 | 重放前先查看内容 | 1440×900 | KshRZ | screenshots/D-6013-1440-900-KshRZ.png | AC-653 | B10 |
 | D-6013 | 查看他人会话 | 1440×900 | mnsY3 | screenshots/D-6013-1440-900-mnsY3.png | AC-655 | B10 |
+| D-6013 | 超过保留天数 | 1440×900 | Xlom0 | screenshots/D-6013-1440-900-Xlom0.png | AC-656 | B18 |
 | D-7001 | 资源列表 | 1440×900 | IQ2qL | screenshots/D-7001-1440-900-IQ2qL.png | AC-701 | B07 |
 | D-7001 | 项目为空 | 1440×900 | v8lZP | screenshots/D-7001-1440-900-v8lZP.png | AC-702 | B07 |
 | D-7001 | 新建子文件夹 | 1440×900 | QTvCR | screenshots/D-7001-1440-900-QTvCR.png | AC-743 | B09 |
@@ -479,6 +483,7 @@
 | D-7006 | 归档完成 | 1440×900 | bPffc | screenshots/D-7006-1440-900-bPffc.png | AC-713 | B07 |
 | D-7006 | 天数低于下限 | 1440×900 | uLzhw | screenshots/D-7006-1440-900-uLzhw.png | AC-714 | B07 |
 | D-7006 | 校验失败 | 1440×900 | MukxT | screenshots/D-7006-1440-900-MukxT.png | AC-715 | B07 |
+| D-7006 | 有记录没有外送 | 1440×900 | hQWlM | screenshots/D-7006-1440-900-hQWlM.png | AC-793 | B18 |
 | D-7007 | 新建用户 | 1440×900 | kvIhy | screenshots/D-7007-1440-900-kvIhy.png | AC-717 | B07 |
 | D-7007 | 密码不符 | 1440×900 | MnYEp | screenshots/D-7007-1440-900-MnYEp.png | AC-718 | B07 |
 | D-7007 | 跨组织 | 1440×900 | zRg4a | screenshots/D-7007-1440-900-zRg4a.png | AC-719 | B07 |
@@ -507,6 +512,7 @@
 | D-7014 | 没有权限 | 1440×900 | XXPXW | screenshots/D-7014-1440-900-XXPXW.png | AC-740 | B07 |
 | D-7014 | 一并清理记忆和追踪 | 1440×900 | Ekg6w | screenshots/D-7014-1440-900-Ekg6w.png | AC-764 | B10 |
 | D-7014 | 擦除没有完成 | 1440×900 | w5vHMU | screenshots/D-7014-1440-900-w5vHMU.png | AC-773 | B10 |
+| D-7014 | 清理会话和快照 | 1440×900 | l4qu8P | screenshots/D-7014-1440-900-l4qu8P.png | AC-792 | B18 |
 | D-7015 | 确认不一致 | 1440×900 | FAQf7 | screenshots/D-7015-1440-900-FAQf7.png | AC-728 | B07 |
 | D-7015 | 清退没有完成 | 1440×900 | hjtJY | screenshots/D-7015-1440-900-hjtJY.png | AC-739 | B07 |
 | D-7015 | 清退完成 | 1440×900 | x9wkT | screenshots/D-7015-1440-900-x9wkT.png | AC-757、AC-758 | B09 |
@@ -529,6 +535,9 @@
 | D-7017 | 发送时对方拒绝鉴权 | 1440×900 | lVtev | screenshots/D-7017-1440-900-lVtev.png | AC-786 | B12 |
 | D-7017 | 旧目标没有密钥引用 | 1440×900 | To1dW | screenshots/D-7017-1440-900-To1dW.png | AC-787 | B12 |
 | D-7017 | 密钥内容为空 | 1440×900 | XuZPg | screenshots/D-7017-1440-900-XuZPg.png | AC-790 | B17 |
+| D-7017 | 停用等待批准 | 1440×900 | f9ZfTD | screenshots/D-7017-1440-900-f9ZfTD.png | AC-794 | B18 |
+| D-7017 | 两个密钥相同 | 1440×900 | sbbKu | screenshots/D-7017-1440-900-sbbKu.png | AC-795 | B18 |
+| D-7017 | 旧目标只有一个密钥引用 | 1440×900 | u5bAn | screenshots/D-7017-1440-900-u5bAn.png | AC-796 | B18 |
 | D-7018 | 外部保管 | 1440×900 | y12lXs | screenshots/D-7018-1440-900-y12lXs.png | AC-755 | B09 |
 | D-7018 | 读取失败 | 1440×900 | fb2iU | screenshots/D-7018-1440-900-fb2iU.png | AC-756 | B09 |
 | D-7019 | 恢复文件夹 | 1440×900 | EzEeM | screenshots/D-7019-1440-900-EzEeM.png | AC-765 | B10 |
@@ -555,6 +564,7 @@
 | D-8003 | 选择最高密级 | 1440×900 | tK1QE | screenshots/D-8003-1440-900-tK1QE.png | AC-814 | B14 |
 | D-8003 | 文件超过大小 | 1440×900 | Wsh4F | screenshots/D-8003-1440-900-Wsh4F.png | AC-815 | B14 |
 | D-8003 | 写入失败 | 1440×900 | X3LjGm | screenshots/D-8003-1440-900-X3LjGm.png | AC-816 | B14 |
+| D-8003 | 审核人不能选自己 | 1440×900 | Uobl7 | screenshots/D-8003-1440-900-Uobl7.png | AC-898 | B18 |
 | D-8004 | 预检结果 | 1440×900 | lDSZk | screenshots/D-8004-1440-900-lDSZk.png | AC-817 | B14 |
 | D-8004 | 识别不到题目 | 1440×900 | nLoyy | screenshots/D-8004-1440-900-nLoyy.png | AC-818 | B14 |
 | D-8004 | 原件保存失败 | 1440×900 | XFlTC | screenshots/D-8004-1440-900-XFlTC.png | AC-819 | B14 |
@@ -601,6 +611,7 @@
 | D-8011 | 发起人生成草稿 | 1440×900 | mpkpB | screenshots/D-8011-1440-900-mpkpB.png | AC-848、AC-852 | B14 |
 | D-8011 | 权限已撤销 | 1440×900 | pHjXN | screenshots/D-8011-1440-900-pHjXN.png | AC-853 | B14 |
 | D-8011 | 没有问卷原件 | 1440×900 | isxJL | screenshots/D-8011-1440-900-isxJL.png | AC-854 | B14 |
+| D-8011 | 旧任务的发起人就是审核人 | 1440×900 | egT6L | screenshots/D-8011-1440-900-egT6L.png | AC-899 | B18 |
 | D-8012 | 解释差异 | 1440×900 | yWwHa | screenshots/D-8012-1440-900-yWwHa.png | AC-855 | B14 |
 | D-8012 | 填入意见 | 1440×900 | In16L | screenshots/D-8012-1440-900-In16L.png | AC-856 | B14 |
 | D-8012 | 模型不可用 | 1440×900 | a6uKW | screenshots/D-8012-1440-900-a6uKW.png | AC-857 | B14 |
