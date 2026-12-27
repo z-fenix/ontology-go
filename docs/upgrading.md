@@ -5,8 +5,6 @@
 ## 升级到 1.0.0（从 0.9.0 升级）
 
 **1.0.0** 为 `ontology-go` 正式 GA 里程碑版本，在 0.9.0 基础上补齐全部企业级数据安全、运行时诊断、托管校验与大表迁移闭环：
-- **列加密与访问许可（迁移 `000091`，规则 `OT043`）**：支持 `cipherChannels` 与字符串字段列级信封加密、不可逆显示掩码、`ENCRYPT`/`DECRYPT` 独立许可、单字段审计解密（强制填写理由并写 `audit.read_log`），以及管理台与 `ontoctl cipher` 治理工具。
-- **七层对象访问权限诊断器（无需迁移）**：新增 `POST /api/v1/ontologies/{ont}/security/explain`、`ontoctl security explain`、控制台安全诊断面板与 Object 360°「为何不可执行？」气泡，只读穿透 OpenFGA、受限视图、CBAC Markings、列脱敏、Cipher 许可、写策略与动作提交条件七层权限链路。
 - **托管函数动作提交校验器与对象级外部写回状态账本（迁移 `000092`，规则 `AT016`）**：`submissionCriteria` 支持托管只读函数校验并返回字段级 `parameterErrors`（容器不可用时严格 fail-closed 返回 `503 VALIDATION_FUNCTION_UNAVAILABLE`）；新增 `edits.object_writeback_status` 严格 RLS 账本、`GET .../writeback-status` 与批量查询接口，在 Object 360° 与 Workshop 表格展示实时写回同步徽标（CoW 沙箱内展示 `STAGED_IN_SCENARIO` 绝不污染主库）。
 - **定时动作幂等键去重（迁移 `000093`）**：同一调用者与 `Idempotency-Key` 提交定时动作仅入队一次，避免重试产生重复定时任务。
 - **按页向量化函数派生属性与大表表达式分批回填迁移（迁移 `000094`，规则 `OT044`、`MG004`）**：`derived.function` 对当前页可见脱敏快照按最多 200 行单次批量求值、15 秒权限隔离短缓存并显式返回 `__computeErrors`（严禁对未物化函数派生列过滤/排序/聚合，返回 `400 FUNCTION_DERIVED_NOT_FILTERABLE`）；新增 `transformProperty` 沙箱 CEL 转换迁移与 `oms.migration_backfill_job` 双轨引擎（`<= 10,000` 行发布事务内同步完成，`> 10,000` 行按 `5,000` 行/批短事务后台推进并自动跳过 `_edited_props` 并发人工编辑行），配套 `GET/POST .../migrations/backfills`、控制台进度卡片与 `ontoctl migrations backfill-status`。
@@ -15,9 +13,42 @@
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 确认待升级环境无重复迁移序号，使用 Helm Chart `1.0.0`（或手动依次）执行数据库迁移 `000091`–`000095`。五项迁移均为新增严格 RLS 表/列与约束扩展，不改动已有业务对象数据，且所有新表均已接入 `onto_tenant_rls` 与租户清退体系。
+2. 执行数据库迁移 `000092`–`000095`，再更新服务。Helm 升级会按这个顺序自动执行。四项迁移只新增表、列和约束，不改动已有业务对象数据。没有执行迁移就更新服务时，带幂等键的动作和有回写目标的对象会提交失败。
 3. 滚动更新全部平台服务与控制台：`oms`、`action-service`、`query-service`、`agent-service`、`automate-service`、`mcp-server`、`graphql-gateway`、`iam-service` 与 `web-console`（Helm 升级会自动滚动更新，自建部署请确保最后重启 `web-console` 以刷新上游服务地址）。
-4. 在使用 `derived.function`（`OT044`）、`submissionCriteria[].function`（`AT016`）或 `transformProperty`（`MG004`）发布新本体前，先用新版 `ontoctl validate` 做编译期静态检查；升级完成后运行 `recovery check` 验证集群健康。
+4. 全部服务升级完成之前，请不要发布使用下文各项新功能的本体：旧版服务不认识这些设置。在使用 `derived.function`（`OT044`）、`submissionCriteria[].function`（`AT016`）或 `transformProperty`（`MG004`）发布新本体前，先用新版 `ontoctl validate` 做编译期静态检查；升级完成后运行 `recovery check` 验证集群健康。
+
+- **新功能：对象的外部回写状态（迁移 `000092`）**：
+  - 迁移新增表 `edits.object_writeback_status`，按组织隔离，租户清退时在 `changeEvents` 类别里删除。
+  - 对象有回写目标（`writebackSinks`）时，控制台会显示最近一次变更是否已经写回外部系统：等待发送（`PENDING`）、已同步（`SYNCED`）、重试中（`RETRYING`）、进入死信（`FAILED_DLQ`）或已放弃（`DISCARDED`）。接口为 `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/writeback-status`，批量查询用 `POST /api/v1/ontologies/{ont}/writeback-status/batch`，一次最多 200 个对象。
+  - 能看到对象的用户都能看到状态；失败原因只有平台管理员、组织管理员和安全管理员能看到。
+  - 升级前的变更没有状态，对象下一次变更后才会显示。
+- **重复提交定时动作时不再产生两个计划（迁移 `000093`，解析返回结果的集成请核对）**：
+  - 迁移给 `edits.scheduled_action` 增加两列和一个唯一索引。
+  - 用同一个 `Idempotency-Key` 重复提交相同的动作、参数和 `scheduledAt` 时，返回第一次创建的定时动作，此前会再创建一个，两个都会执行。控制台没有收到结果时再次提交，也不再重复。
+  - 计划时间现在算作请求的一部分：同一个键换了时间，或去掉时间，返回 `409 IDEMPOTENCY_KEY_REUSED`。不带计划时间的请求不受影响，已经用过的键继续有效。
+  - 不需要审批的定时动作执行后，用同一个键再次提交会返回 `COMMITTED` 和 `actionRid`；撤回或失败后返回 `409 ACTION_RUN_FAILED`，要重新预约请换一个键。
+- **沙箱和校验接口现在检查 `scheduledAt`（无需迁移，使用这两处的集成请核对）**：
+  - 在沙箱里提交带 `scheduledAt` 的动作，返回 `400 SCENARIO_SCHEDULING_UNSUPPORTED`，沙箱不变。此前会忽略计划时间，立即写进沙箱。
+  - 校验动作（`validate`）时，计划时间不晚于当前时间返回 `400 INVALID_SCHEDULED_AT`；不能使用定时动作的部署返回 `501 SCHEDULED_ACTIONS_DISABLED` 或 `501 SCHEDULED_ACTIONS_NEED_IAM`。此前会忽略计划时间，返回校验通过。
+- **对象较多时，回填在发布之后分批执行（迁移 `000094`，使用 `backfill` 迁移的本体请核对）**：
+  - 迁移新增表 `oms.migration_backfill_job`，按组织隔离，租户清退时在 `ontologies` 类别里删除。
+  - 本组织里该类型的对象不超过 10,000 个时，回填仍在发布时一次完成。超过时，发布先完成，新版本立即生效，再由 `oms` 每批处理 5,000 个对象。**处理完之前，还没有轮到的对象在这个属性上仍为空，必填属性也一样**；依赖它的动作和集成请等回填完成后再使用。
+  - 查看进度：`ontoctl migrations backfill-status --ontology <本体>`，或 `GET /api/v1/ontologies/{ont}/migrations/backfills`。`oms` 停止或重启后，任务会从停下的位置继续，最多等一分半钟。任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>`，从停下的位置继续。
+- **新功能：按表达式转换属性（规则 `MG004`）**：
+  - 迁移类型 `transformProperty` 用 `expr` 计算新值，写进已有对象，例如 `object.priority <= 2 ? "URGENT" : "NORMAL"`。表达式只能读取同一个对象的属性，不能读取加密、派生和向量属性。用户改过这个属性的对象会跳过。对象较多时同样分批执行，见上一条。
+  - 每条 `transformProperty` 只执行一次，可以留在源文件里；要再转换一次，请换一个 `id`。执行过以后又改了表达式时，发布返回 `409 MIGRATION_CHANGED`。
+  - 属性可能为空时，请在表达式里先判断，例如 `object.priority != null && object.priority <= 2`，否则遇到空值会失败：对象不多时发布失败；分批执行时任务停在出错的那一批。改好表达式后重新发布即可，`id` 保持不变：任务会从停下的位置继续，已经转换的对象不会再转换。
+  - 数据来自数据源的属性，对象下次从数据源同步时会重新写成数据源里的值。这类属性请同时修改数据源。
+- **新功能：用函数校验动作（规则 `AT016`）**：
+  - `submissionCriteria` 的每一项可以用 `function` 代替 `expr`，调用托管的只读函数。函数返回 `valid`，不通过时可以附上 `message` 和各参数的 `parameterErrors`，控制台显示在对应的参数旁。不能使用大模型函数（`kind: llm`）。
+  - 默认最多等 3 秒，`timeoutMs` 可以设为 100–5000。函数超时、出错或没有配置运行时，动作不会执行，返回 `503 VALIDATION_FUNCTION_UNAVAILABLE`。定时动作到时间执行、审批通过后执行时也会校验，这时函数不可用会使它们失败，需要重新提交。
+  - 函数收到的是参数原文，包括将要写入加密属性的参数；对象上的加密属性不会传给函数。
+- **新功能：由函数计算的派生属性（规则 `OT044`）**：
+  - 派生属性可以用 `derived.function` 指定托管的只读函数和它要读的属性，读取对象时按页计算，每次调用最多 200 个对象，同一个用户看到的结果最多缓存 15 秒。函数的耗时会计入查询时间：每次调用默认最多等 2 秒，`timeoutMs` 可以设为 100–5000。
+  - 不能用来筛选、排序和汇总，返回 `400 FUNCTION_DERIVED_NOT_FILTERABLE`。函数不可用时，对象照常返回，这个属性为空，并在 `__computeErrors` 里标明 `FUNCTION_UNAVAILABLE`。
+  - 无权读取其中任何一个输入属性的用户，看不到计算结果。
+- **工作台里嵌入的智能体不再直接修改数据（控件 `aip_agent`，迁移 `000095`）**：以自动模式（`auto_safe`）运行时，它发起的动作现在也先写进沙箱，审批通过后才写入正式数据。此前不需要确认的动作会直接执行。其他地方的智能体不变。
+- **智能体评测的回放模式现在也执行安全防护（无需迁移，使用评测作为合并检查的本体请核对）**：智能体把 `indirectInjection` 设为 `BLOCK`，并且录制的工具输出命中注入规则时，用例会被拦截，没有声明 `expectInjectionBlocked` 的用例因此不再通过。
 
 ---
 
