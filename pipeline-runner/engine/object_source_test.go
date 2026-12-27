@@ -136,10 +136,12 @@ func TestObjectSourcesReadTheColumnsOfPropertiesLive(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(engine.MaterializeResult{Status: "SUCCEEDED", OutputRows: len(written.Rows)})
 	}))
 	t.Cleanup(oms.Close)
-	run := func(watermark string) *engine.PipelineRun {
+	var lookback string
+	var progress *engine.Progress
+	run := func(column, watermark string) *engine.PipelineRun {
 		t.Helper()
-		job := workOrderJob(meta, "RUN", engine.NodeConfig{}, "dueAt", watermark)
-		job.CallbackURL = oms.URL
+		job := workOrderJob(meta, "RUN", engine.NodeConfig{}, column, watermark)
+		job.CallbackURL, job.Definition.WatermarkLookback, job.Progress = oms.URL, lookback, progress
 		res, err := eng.Execute(t.Context(), job)
 		if err != nil {
 			t.Fatal(err)
@@ -147,9 +149,10 @@ func TestObjectSourcesReadTheColumnsOfPropertiesLive(t *testing.T) {
 		if res.Run.Status != "SUCCEEDED" {
 			t.Fatalf("run = %s: %s", res.Run.Status, res.Run.ErrorMessage)
 		}
+		progress = res.Progress
 		return res.Run
 	}
-	first := run("")
+	first := run("dueAt", "")
 	if got := ids(written.Rows); got != "WO-1 WO-2 WO-3" || first.WatermarkAfter == "" {
 		t.Fatalf("first run: rows = %q, watermark = %q", got, first.WatermarkAfter)
 	}
@@ -159,8 +162,48 @@ func TestObjectSourcesReadTheColumnsOfPropertiesLive(t *testing.T) {
 		}
 	}
 	execSQL(t, db, `INSERT INTO `+meta.TableName+` ("_updated_at", work_order_id, tail_number, due_at) VALUES ('2026-03-06T12:00:00Z', 'WO-6', 'B-1003', '2026-04-06T12:00:00Z')`)
-	second := run(first.WatermarkAfter)
+	second := run("dueAt", first.WatermarkAfter)
 	if got := ids(written.Rows); got != "WO-6" || second.WatermarkAfter <= first.WatermarkAfter {
 		t.Errorf("second run: rows = %q, watermark %q after %q", got, second.WatermarkAfter, first.WatermarkAfter)
+	}
+
+	// The rows do not contain when an object changed, and the filter drops WO-4, which changed last.
+	execSQL(t, db, `UPDATE `+meta.TableName+` SET "_updated_at" = '2026-03-07T12:00:00Z' WHERE work_order_id = 'WO-4'`)
+	watermark := run("_updated_at", "").WatermarkAfter
+	if got := ids(written.Rows); got != "WO-1 WO-2 WO-3 WO-6" {
+		t.Errorf("all changes: rows = %q", got)
+	}
+	for _, row := range written.Rows {
+		if _, listed := row["_updated_at"]; listed {
+			t.Errorf("row = %v; want the properties only", row)
+		}
+	}
+	if after := run("_updated_at", watermark).WatermarkAfter; len(written.Rows) != 0 || after != watermark {
+		t.Errorf("no changes since %q: rows = %v, watermark %q", watermark, written.Rows, after)
+	}
+	execSQL(t, db, `UPDATE `+meta.TableName+` SET "_updated_at" = '2026-03-07T12:00:00.5Z' WHERE work_order_id = 'WO-2'`)
+	watermark = run("_updated_at", watermark).WatermarkAfter
+	if got := ids(written.Rows); got != "WO-2" {
+		t.Errorf("one change: rows = %q", got)
+	}
+	if run("_updated_at", watermark); len(written.Rows) != 0 {
+		t.Errorf("no changes since %q: rows = %v", watermark, written.Rows)
+	}
+
+	// A transaction that took long commits changes with an earlier time.
+	lookback = "24h"
+	if run("_updated_at", watermark); ids(written.Rows) != "WO-2" { // all of it once
+		t.Errorf("a new look-back: rows = %q", ids(written.Rows))
+	}
+	execSQL(t, db, `UPDATE `+meta.TableName+` SET "_updated_at" = '2026-03-07T11:00:00Z' WHERE work_order_id = 'WO-3'`)
+	if after := run("_updated_at", watermark).WatermarkAfter; ids(written.Rows) != "WO-3" || after != watermark {
+		t.Errorf("a late change: rows = %q, watermark %q after %q", ids(written.Rows), after, watermark)
+	}
+	execSQL(t, db, `UPDATE `+meta.TableName+` SET "_updated_at" = '2026-03-07T11:30:00Z' WHERE work_order_id = 'WO-1'`)
+	if run("_updated_at", watermark); ids(written.Rows) != "WO-1" {
+		t.Errorf("another late change: rows = %q", ids(written.Rows))
+	}
+	if run("_updated_at", watermark); len(written.Rows) != 0 {
+		t.Errorf("no changes with a look-back: rows = %v", written.Rows)
 	}
 }

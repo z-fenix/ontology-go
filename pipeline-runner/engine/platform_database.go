@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -63,6 +64,79 @@ func (e *Engine) platformAddress(org string, ofObjects bool) (string, error) {
 	}
 	settings["options"] = strings.TrimSpace(options)
 	return formatDatabaseAddress("postgres", settings), nil
+}
+
+// platformSession reads the platform's own database for the sources of a run.
+type platformSession struct {
+	engine   *Engine
+	db       *sql.DB
+	inTx     bool
+	attached []string
+}
+
+// begin has all sources read the same snapshot. Between two snapshots, a row could be written that the first source
+// misses while the watermark, which the second one has a part in, passes its value.
+func (p *platformSession) begin(ctx context.Context) error {
+	if _, err := p.db.ExecContext(ctx, `LOAD postgres`); err != nil {
+		return fmt.Errorf("load postgres extension: %w", err)
+	}
+	_, err := p.db.ExecContext(ctx, `BEGIN TRANSACTION`)
+	p.inTx = err == nil
+	return err
+}
+
+// read calls fn with the name under which the database is attached. Tables that hold objects are read in one session,
+// those of the deployment in another, as row-level security does not apply to them.
+func (p *platformSession) read(ctx context.Context, org string, ofObjects bool, fn func(alias string) error) error {
+	address, err := p.engine.platformAddress(org, ofObjects)
+	if err != nil {
+		return err
+	}
+	alias := "src_local_pg"
+	if ofObjects {
+		alias = "src_ont_pg"
+	}
+	if !slices.Contains(p.attached, alias) {
+		if err := attachDatabase(ctx, p.db, "postgres", address, alias); err != nil {
+			return err
+		}
+		p.attached = append(p.attached, alias)
+	}
+	return withoutAddressOf(fn(alias), "postgres", address)
+}
+
+// end detaches the database, so that no other node can read it.
+func (p *platformSession) end(ctx context.Context) error {
+	if p.inTx {
+		if _, err := p.db.ExecContext(ctx, `COMMIT`); err != nil {
+			return fmt.Errorf("end the snapshot of the platform database: %w", err)
+		}
+		p.inTx = false
+	}
+	for _, alias := range p.attached {
+		if _, err := p.db.ExecContext(ctx, `DETACH `+alias); err != nil {
+			return fmt.Errorf("detach the platform database: %w", err)
+		}
+	}
+	p.attached = nil
+	return nil
+}
+
+// sourceNodes returns the source nodes of a pipeline, first those that read the platform's own database.
+func sourceNodes(order []*PipelineNode) (sources []*PipelineNode, ofPlatform int) {
+	var others []*PipelineNode
+	for _, n := range order {
+		if n.Kind != NodeSource {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(n.Config.SourceKind)) {
+		case "", "OBJECT_TYPE", "PG_TABLE":
+			sources = append(sources, n)
+		default:
+			others = append(others, n)
+		}
+	}
+	return append(sources, others...), len(sources)
 }
 
 // ofOrganization is the condition for the rows of org in a table of schema obj. It holds without row-level security.

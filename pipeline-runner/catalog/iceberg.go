@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -380,11 +381,14 @@ func (m *Manager) RollbackDataset(ctx context.Context, namespace, dataset, targe
 }
 
 // WriteRows atomically writes rows into an Apache Iceberg dataset (auto-creating the table on first write,
-// enforcing STRICT / ADD_COLUMNS schema evolution, and isolating writes on named branches).
+// enforcing STRICT / ADD_COLUMNS schema evolution, and isolating writes on named branches). types has the types of
+// columns for which no row has a value; without one, such a column is created as text, which takes any later value.
+// Nothing is written while the table does not exist and no columns are known.
 func (m *Manager) WriteRows(
 	ctx context.Context,
 	orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
 	columns []string,
+	types map[string]string,
 	rows []map[string]any,
 ) (int64, int64, error) {
 	if branch == "" {
@@ -403,6 +407,12 @@ func (m *Manager) WriteRows(
 	}
 	ident := m.tableIdent(namespace, dataset)
 	inferredCols, inferredTypes := inferColumnsAndTypes(columns, rows)
+	newColumnType := func(col string) iceberg.Type {
+		if t := inferredTypes[col]; t != nil {
+			return t
+		}
+		return parseIcebergType(types[col])
+	}
 
 	exists, err := m.cat.CheckTableExists(ctx, ident)
 	if err != nil {
@@ -410,6 +420,9 @@ func (m *Manager) WriteRows(
 	}
 	var tbl *table.Table
 	if !exists {
+		if len(inferredCols) == 0 && len(rows) == 0 {
+			return 0, 0, nil
+		}
 		if len(inferredCols) == 0 {
 			return 0, 0, engine.NewAPIError(http.StatusBadRequest, "EMPTY_SCHEMA", "cannot create dataset %q with zero columns", dataset)
 		}
@@ -418,7 +431,7 @@ func (m *Manager) WriteRows(
 			fields = append(fields, iceberg.NestedField{
 				ID:       i + 1,
 				Name:     col,
-				Type:     inferredTypes[col],
+				Type:     newColumnType(col),
 				Required: false,
 			})
 		}
@@ -440,7 +453,7 @@ func (m *Manager) WriteRows(
 
 	// Enforce schema evolution policy (STRICT vs ADD_COLUMNS).
 	if len(inferredCols) > 0 {
-		tbl, err = m.reconcileSchema(ctx, tbl, inferredCols, inferredTypes, schemaEvolution)
+		tbl, err = m.reconcileSchema(ctx, tbl, inferredCols, inferredTypes, newColumnType, schemaEvolution)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -509,6 +522,7 @@ func (m *Manager) reconcileSchema(
 	tbl *table.Table,
 	inferredCols []string,
 	inferredTypes map[string]iceberg.Type,
+	newColumnType func(col string) iceberg.Type,
 	policy string,
 ) (*table.Table, error) {
 	curSchema := tbl.Schema()
@@ -520,7 +534,7 @@ func (m *Manager) reconcileSchema(
 	for _, col := range inferredCols {
 		inType := inferredTypes[col]
 		if curField, ok := existing[col]; ok {
-			if !typesCompatible(curField.Type, inType) {
+			if inType != nil && !typesCompatible(curField.Type, inType) {
 				return nil, engine.NewAPIError(http.StatusUnprocessableEntity, "SCHEMA_INCOMPATIBLE",
 					"column %q has incompatible type %s (table expects %s)", col, inType.String(), curField.Type.String())
 			}
@@ -538,7 +552,7 @@ func (m *Manager) reconcileSchema(
 	tx := tbl.NewTransaction()
 	us := tx.UpdateSchema(true, false)
 	for _, col := range toAdd {
-		us.AddColumn([]string{col}, inferredTypes[col], "", false, nil)
+		us.AddColumn([]string{col}, newColumnType(col), "", false, nil)
 	}
 	if err := us.Commit(); err != nil {
 		return nil, fmt.Errorf("stage schema evolution: %w", err)
@@ -618,7 +632,7 @@ func (m *Manager) ScanDatasetIncremental(
 	ctx context.Context,
 	namespace, dataset, branch string,
 	lastSnapshotID int64,
-) (rows []map[string]any, cols []string, currentSnapshotID int64, fallbackFull bool, err error) {
+) (rows []map[string]any, schema []engine.DatasetSchemaField, currentSnapshotID int64, fallbackFull bool, err error) {
 	if branch == "" {
 		branch = table.MainBranch
 	}
@@ -629,21 +643,21 @@ func (m *Manager) ScanDatasetIncremental(
 	snap := tbl.SnapshotByName(branch)
 	if snap == nil {
 		if branch == table.MainBranch && tbl.CurrentSnapshot() == nil {
-			return []map[string]any{}, schemaColumnNames(tbl.Schema()), 0, false, nil
+			return []map[string]any{}, schemaToFields(tbl.Schema()), 0, false, nil
 		}
 		return nil, nil, 0, false, engine.NewAPIError(http.StatusNotFound, "BRANCH_NOT_FOUND", "branch %q not found", branch)
 	}
 	currentSnapshotID = snap.SnapshotID
-	cols = schemaColumnNames(tbl.Schema())
+	schema = schemaToFields(tbl.Schema())
 	if lastSnapshotID == currentSnapshotID {
-		return []map[string]any{}, cols, currentSnapshotID, false, nil
+		return []map[string]any{}, schema, currentSnapshotID, false, nil
 	}
 	if lastSnapshotID == 0 {
 		full, serr := m.ScanDataset(ctx, namespace, dataset, branch, currentSnapshotID, 0)
 		if serr != nil {
 			return nil, nil, 0, false, serr
 		}
-		return full.Rows, full.Columns, currentSnapshotID, false, nil
+		return full.Rows, full.Schema, currentSnapshotID, false, nil
 	}
 
 	// Verify append-only linear ancestry from currentSnapshotID back to lastSnapshotID.
@@ -654,7 +668,7 @@ func (m *Manager) ScanDatasetIncremental(
 		if serr != nil {
 			return nil, nil, 0, true, serr
 		}
-		return full.Rows, full.Columns, currentSnapshotID, true, nil
+		return full.Rows, full.Schema, currentSnapshotID, true, nil
 	}
 
 	// True O(delta) Iceberg manifest incremental scan: read ONLY data files added after lastSnapshotID.
@@ -679,7 +693,7 @@ func (m *Manager) ScanDatasetIncremental(
 		}
 	}
 	if len(deltaTasks) == 0 {
-		return []map[string]any{}, cols, currentSnapshotID, false, nil
+		return []map[string]any{}, schema, currentSnapshotID, false, nil
 	}
 	_, rdr, err := curScan.ReadTasks(ctx, deltaTasks)
 	if err != nil {
@@ -689,7 +703,7 @@ func (m *Manager) ScanDatasetIncremental(
 	if err != nil {
 		return nil, nil, 0, false, err
 	}
-	return deltaRows, cols, currentSnapshotID, false, nil
+	return deltaRows, schema, currentSnapshotID, false, nil
 }
 
 func (m *Manager) loadTable(ctx context.Context, namespace, dataset string) (*table.Table, error) {
@@ -760,17 +774,6 @@ func schemaToFields(s *iceberg.Schema) []engine.DatasetSchemaField {
 	return out
 }
 
-func schemaColumnNames(s *iceberg.Schema) []string {
-	if s == nil {
-		return nil
-	}
-	out := make([]string, 0, len(s.Fields()))
-	for _, f := range s.Fields() {
-		out = append(out, f.Name)
-	}
-	return out
-}
-
 func parseIcebergType(t string) iceberg.Type {
 	switch strings.ToLower(strings.TrimSpace(t)) {
 	case "int", "integer", "int32":
@@ -794,7 +797,7 @@ func typesCompatible(existing, incoming iceberg.Type) bool {
 	if existing.Equals(incoming) {
 		return true
 	}
-	// Allow widening int32 -> int64, int -> float64, float32 -> float64, or string fallback for null-only batches.
+	// Allow widening int32 -> int64, int -> float64, float32 -> float64, and any value in a string column.
 	if existing.Equals(iceberg.PrimitiveTypes.Int64) && incoming.Equals(iceberg.PrimitiveTypes.Int32) {
 		return true
 	}
@@ -807,6 +810,8 @@ func typesCompatible(existing, incoming iceberg.Type) bool {
 	return false
 }
 
+// inferColumnsAndTypes returns the columns of rows and their types. A column without any value has no type: an
+// incremental run may find no rows at all, or only some that lack the value.
 func inferColumnsAndTypes(columns []string, rows []map[string]any) ([]string, map[string]iceberg.Type) {
 	colOrder := make([]string, 0, len(columns))
 	seen := map[string]bool{}
@@ -846,10 +851,9 @@ func inferColumnsAndTypes(columns []string, rows []map[string]any) ([]string, ma
 				}
 			}
 		}
-		if inferred == nil {
-			inferred = iceberg.PrimitiveTypes.String
+		if inferred != nil {
+			types[col] = inferred
 		}
-		types[col] = inferred
 	}
 	return colOrder, types
 }
@@ -985,7 +989,12 @@ func appendArrowValue(b array.Builder, v any) {
 		case []byte:
 			tb.Append(string(x))
 		default:
-			tb.Append(fmt.Sprint(x))
+			switch reflect.ValueOf(x).Kind() {
+			case reflect.Slice, reflect.Map, reflect.Struct:
+				tb.Append(engine.JSONText(x))
+			default:
+				tb.Append(fmt.Sprint(x))
+			}
 		}
 	default:
 		b.AppendNull()

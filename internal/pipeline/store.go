@@ -29,7 +29,6 @@ type Store interface {
 	GetRun(ctx context.Context, ontology, runID string) (*PipelineRun, error)
 	UpdateRun(ctx context.Context, run PipelineRun) error
 	MarkRunCancelRequested(ctx context.Context, ontology, runID string) (*PipelineRun, error)
-	UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error
 	ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error)
 
 	InsertQuarantineRows(ctx context.Context, rows []QuarantineRow) error
@@ -517,22 +516,6 @@ RETURNING id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target
 	return out, err
 }
 
-func (s *PGStore) UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error {
-	var cursorsRaw []byte
-	if len(snapshotCursors) > 0 {
-		cursorsRaw, _ = json.Marshal(snapshotCursors)
-	}
-	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-UPDATE pipeline.definition
-SET watermark_value = CASE WHEN $2 <> '' THEN $2 ELSE watermark_value END,
-    snapshot_cursors = CASE WHEN $3::jsonb IS NOT NULL THEN snapshot_cursors || $3::jsonb ELSE snapshot_cursors END,
-    updated_at = now()
-WHERE id = $1`, id, watermark, nullableBytes(cursorsRaw))
-		return err
-	})
-}
-
 func (s *PGStore) ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -982,28 +965,6 @@ func (m *MemoryStore) MarkRunCancelRequested(ctx context.Context, ontology, runI
 		}
 	}
 	return nil, ErrNotFound
-}
-
-func (m *MemoryStore) UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d, ok := m.defs[id]
-	if !ok {
-		return ErrNotFound
-	}
-	if watermark != "" {
-		d.WatermarkValue = watermark
-	}
-	if len(snapshotCursors) > 0 {
-		if d.SnapshotCursors == nil {
-			d.SnapshotCursors = map[string]int64{}
-		}
-		for k, v := range snapshotCursors {
-			d.SnapshotCursors[k] = v
-		}
-	}
-	m.defs[id] = d
-	return nil
 }
 
 func (m *MemoryStore) ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error) {

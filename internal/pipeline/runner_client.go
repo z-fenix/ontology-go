@@ -107,14 +107,18 @@ type RunnerMaterializeRequest struct {
 	PipelineName     string             `json:"pipelineName"`
 	TargetObjectType string             `json:"targetObjectType"`
 	OutputNodeID     string             `json:"outputNodeId"`
-	Rows             []map[string]any   `json:"rows"`
+	Rows             []map[string]any   `json:"rows"`                    // oldest first
+	RowWatermarks    []string           `json:"rowWatermarks,omitempty"` // with a look-back: the watermark value of each row
+	WatermarkType    string             `json:"watermarkType,omitempty"` // and their type in PostgreSQL
+	LookbackKnown    bool               `json:"lookbackKnown,omitempty"` // the last run recorded all of the look-back
 	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
 	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
 	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
 	CompiledSQL      string             `json:"compiledSql,omitempty"`
 	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
 	TriggeredBy      string             `json:"triggeredBy,omitempty"`
-	FinalBatch       bool               `json:"finalBatch"`
+	// FinalBatch has no effect. A pipeline-runner of an earlier release sends it, and unknown fields are refused.
+	FinalBatch bool `json:"finalBatch"`
 }
 
 // RunnerEgressCheck is POSTed by pipeline-runner to OMS /internal/pipelines/egress/check before it connects to the
@@ -355,16 +359,18 @@ func (c *RunnerClient) PreviewDataset(ctx context.Context, req RunnerDatasetRequ
 
 // RunnerDatasetWriteRequest commits tabular rows directly into a managed Apache Iceberg v2 dataset.
 type RunnerDatasetWriteRequest struct {
-	OrgID           string           `json:"orgId"`
-	Ontology        string           `json:"ontology"`
-	Namespace       string           `json:"namespace"`
-	Dataset         string           `json:"dataset"`
-	Branch          string           `json:"branch,omitempty"`
-	Mode            string           `json:"mode,omitempty"`            // APPEND | OVERWRITE
-	SchemaEvolution string           `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
-	RunID           string           `json:"runId,omitempty"`
-	Columns         []string         `json:"columns,omitempty"`
-	Rows            []map[string]any `json:"rows"`
+	OrgID           string   `json:"orgId"`
+	Ontology        string   `json:"ontology"`
+	Namespace       string   `json:"namespace"`
+	Dataset         string   `json:"dataset"`
+	Branch          string   `json:"branch,omitempty"`
+	Mode            string   `json:"mode,omitempty"`            // APPEND | OVERWRITE
+	SchemaEvolution string   `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	RunID           string   `json:"runId,omitempty"`
+	Columns         []string `json:"columns,omitempty"`
+	// ColumnTypes has the types of new columns for which no row has a value: boolean, long or double, else text.
+	ColumnTypes map[string]string `json:"columnTypes,omitempty"`
+	Rows        []map[string]any  `json:"rows"`
 }
 
 // RunnerDatasetWriteResult returns the atomic Apache Iceberg snapshot ID and verified row count.

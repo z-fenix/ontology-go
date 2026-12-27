@@ -477,7 +477,14 @@ type incrementalSource struct {
 	from   string // table expression
 	row    string // the whole source row
 	column string // its watermark column
+	text   bool   // the values of the column are text
+	// updates selects the values of updatedAtColumn in the rows that the run reads, for a source of objects that is
+	// read by them. They are no property, so the result does not contain them.
+	updates string
 }
+
+// updatedAtColumn is when an object last changed.
+const updatedAtColumn = "_updated_at"
 
 // rowDigest identifies a source row by its content.
 func (s incrementalSource) rowDigest() string { return fmt.Sprintf("md5(%s::text)::uuid", s.row) }
@@ -579,12 +586,15 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 					src := incrementalSource{nodeID: n.ID, from: tblIdent + " AS _src", row: "(_src.*)"}
 					if p := ot.Properties[wmCol]; p != nil && objstore.Stored(p) {
 						src.column = "_src." + qIdent(objstore.ColumnName(p))
-					} else if wmCol == "_updated_at" {
-						src.column = `_src."_updated_at"`
+					} else if wmCol == updatedAtColumn {
+						src.column = "_src." + qIdent(updatedAtColumn)
 					}
 					if src.column != "" {
 						if cond := unread(src); cond != "" {
 							where += " AND " + cond
+						}
+						if wmCol == updatedAtColumn {
+							sources[len(sources)-1].updates = fmt.Sprintf("SELECT %s FROM %s WHERE %s", src.column, src.from, where)
 						}
 					}
 				}
@@ -651,7 +661,7 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 					if wm.Lookback.on() {
 						return nil, fmt.Errorf("watermarkLookback does not work with INLINE source %q: its values are text", n.ID)
 					}
-					if cond := unread(incrementalSource{nodeID: n.ID, from: from, row: "elem",
+					if cond := unread(incrementalSource{nodeID: n.ID, from: from, row: "elem", text: true,
 						column: fmt.Sprintf("COALESCE(elem->>%s, '')", pgQuoteLiteral(wmCol))}); cond != "" {
 						where = " WHERE " + cond
 					}

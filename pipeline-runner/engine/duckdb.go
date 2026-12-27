@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +30,7 @@ type IcebergBackend interface {
 		ctx context.Context,
 		orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
 		columns []string,
+		types map[string]string,
 		rows []map[string]any,
 	) (snapshotID int64, rowsWritten int64, err error)
 	ScanDataset(
@@ -40,7 +43,7 @@ type IcebergBackend interface {
 		ctx context.Context,
 		namespace, dataset, branch string,
 		lastSnapshotID int64,
-	) (rows []map[string]any, cols []string, currentSnapshotID int64, fallbackFull bool, err error)
+	) (rows []map[string]any, schema []DatasetSchemaField, currentSnapshotID int64, fallbackFull bool, err error)
 }
 
 // Config configures DuckDB resource limits and extension loading for each pipeline job.
@@ -104,6 +107,7 @@ type RunResult struct {
 	Preview        *PreviewResult
 	Run            *PipelineRun
 	QuarantineRows []QuarantineRow
+	Progress       *Progress // of a run that succeeded, for the next one
 }
 
 // Execute runs either a read-only PREVIEW or a full RUN inside an isolated DuckDB instance.
@@ -157,15 +161,31 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 	combinedQuality.Rules = []RuleResult{}
 	var totalInputRows int
 	var watermarkAfter string
+	read, err := newIncrementalRead(req, jobDir)
+	if err != nil {
+		return nil, err
+	}
 
 	// Controlled source loading: materialize ALL SOURCE nodes first while declared external connectors are reachable.
-	for _, n := range order {
-		if n.Kind != NodeSource {
-			continue
+	sources, ofPlatform := sourceNodes(order)
+	platform := &platformSession{engine: e, db: db}
+	if ofPlatform > 1 {
+		if err := platform.begin(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for i, n := range sources {
+		if i == ofPlatform {
+			if err := platform.end(ctx); err != nil {
+				return nil, err
+			}
 		}
 		nStart := time.Now()
 		tblName := safeTempTableName("src", n.ID)
-		rowCount, sqlDesc, srcSnapID, err := e.loadSourceNode(ctx, db, jobDir, req, n, tblName)
+		rowCount, sqlDesc, srcSnapID, err := e.loadSourceNode(ctx, db, jobDir, req, n, tblName, read, platform)
+		if err == nil {
+			err = read.noteTimes(ctx, db, tblName, read.watermarkOf(n).column)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("source node %q: %w", n.ID, err)
 		}
@@ -186,6 +206,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		})
 	}
 
+	if err := platform.end(ctx); err != nil {
+		return nil, err
+	}
+
 	// HARD SECURITY BARRIER: Permanently disable all DuckDB filesystem, HTTP, S3, and external database access
 	// before executing any FILTER, JOIN, UNION, DERIVE, or user-authored SQL node.
 	if _, err := db.ExecContext(ctx, `SET enable_external_access = false`); err != nil {
@@ -195,6 +219,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 	// Execute all non-SOURCE, non-OUTPUT transformation and expectation nodes in topological order.
 	var outputNodes []*PipelineNode
 	var lastDataNodeID string
+	var checked []string // tables whose rows a rule may have rejected
 	for _, n := range order {
 		if n.Kind == NodeSource {
 			lastDataNodeID = n.ID
@@ -303,6 +328,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			sqlStmt = fmt.Sprintf("-- PYTHON transform %s/%s (%d -> %d rows)", n.Config.RuntimeName, n.Config.FunctionRef, len(rows), len(outRowsData))
 			outRows = len(outRowsData)
 		case NodeAIPLogic:
+			checked = append(checked, nodeTables[ups[0]])
 			cols, rows, rerr := queryTableRows(ctx, db, nodeTables[ups[0]], 0)
 			if rerr != nil {
 				return nil, fmt.Errorf("read input for AIP_LOGIC node %q: %w", n.ID, rerr)
@@ -315,7 +341,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				allQuarantine = append(allQuarantine, qRows...)
 				combinedQuality.QuarantinedRows += len(qRows)
 			}
-			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, validRows); err != nil {
+			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, validRows); err == nil {
+				err = keepTypes(ctx, db, nodeTables[ups[0]], tblName, slices.Collect(maps.Values(n.Config.OutputColumns))...)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("materialize AIP_LOGIC node %q result: %w", n.ID, err)
 			}
 			nodeTables[n.ID] = tblName
@@ -337,6 +366,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			})
 			continue
 		case NodeExpectations:
+			checked = append(checked, nodeTables[ups[0]])
 			cols, rows, rerr := queryTableRows(ctx, db, nodeTables[ups[0]], 0)
 			if rerr != nil {
 				return nil, fmt.Errorf("read input for expectations node %q: %w", n.ID, rerr)
@@ -351,7 +381,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				combinedQuality.Blocked = true
 			}
 			combinedQuality.Rules = append(combinedQuality.Rules, qr.Rules...)
-			if err = insertRowsIntoTempTable(ctx, db, tblName, cols, validRows); err != nil {
+			if err = insertRowsIntoTempTable(ctx, db, tblName, cols, validRows); err == nil {
+				err = keepTypes(ctx, db, nodeTables[ups[0]], tblName)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("materialize expectations node %q: %w", n.ID, err)
 			}
 			nodeTables[n.ID] = tblName
@@ -379,14 +412,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		})
 	}
 
-	// Compute updated watermark if a watermarkColumn is configured.
-	if wmCol := strings.TrimSpace(req.Definition.WatermarkColumn); wmCol != "" && reSafeIdent.MatchString(wmCol) && lastDataNodeID != "" {
-		if v := maxColumnValue(ctx, db, nodeTables[lastDataNodeID], wmCol); v != "" {
-			watermarkAfter = v
+	if lastDataNodeID != "" {
+		if watermarkAfter, err = read.next(ctx, db, len(sources), nodeTables[lastDataNodeID], checked); err != nil {
+			return nil, fmt.Errorf("find the next watermark: %w", err)
 		}
-	}
-	if watermarkAfter == "" {
-		watermarkAfter = req.Definition.WatermarkValue
 	}
 
 	compiledSQL := strings.Join(compiledLog, ";\n")
@@ -469,6 +498,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		run.DurationMs = int(fin.Sub(start).Milliseconds())
 		return &RunResult{Run: run, QuarantineRows: allQuarantine}, nil
 	}
+	progress, err := read.progress(ctx, db, watermarkAfter, req.Definition.WatermarkLookback)
+	if err != nil {
+		return nil, fmt.Errorf("record the rows that were read: %w", err)
+	}
 
 	for _, outNode := range outputNodes {
 		oStart := time.Now()
@@ -477,10 +510,6 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			continue
 		}
 		upTbl := nodeTables[ups[0]]
-		cols, rows, qerr := queryTableRows(ctx, db, upTbl, 0)
-		if qerr != nil {
-			return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
-		}
 		targetKind := strings.ToUpper(strings.TrimSpace(outNode.Config.TargetKind))
 		if targetKind == "" {
 			if outNode.Config.DatasetName != "" && outNode.Config.TargetObjectType == "" {
@@ -494,6 +523,17 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		case "ICEBERG_DATASET":
 			if e.Iceberg == nil {
 				return nil, NewAPIError(http.StatusServiceUnavailable, "ICEBERG_UNAVAILABLE", "iceberg catalog manager is not configured")
+			}
+			cols, rows, qerr := queryTableRows(ctx, db, upTbl, 0)
+			if qerr != nil {
+				return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
+			}
+			if len(rows) == 0 && slices.Equal(cols, []string{noColumns}) {
+				cols = nil
+			}
+			types, terr := valueTypes(ctx, db, upTbl)
+			if terr != nil {
+				return nil, fmt.Errorf("read types of output node %q: %w", outNode.ID, terr)
 			}
 			branch := strings.TrimSpace(outNode.Config.DatasetBranch)
 			if branch == "" {
@@ -510,20 +550,22 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			snapID, written, werr := e.Iceberg.WriteRows(
 				ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
 				outNode.Config.DatasetName, branch, mode, evo, req.RunID,
-				cols, rows,
+				cols, types, rows,
 			)
 			if werr != nil {
 				return nil, fmt.Errorf("write iceberg dataset %q: %w", outNode.Config.DatasetName, werr)
 			}
 			run.OutputRows += int(written)
 			run.InsertedRows += int(written)
-			run.IcebergCommits = append(run.IcebergCommits, IcebergCommitRef{
-				Dataset:     outNode.Config.DatasetName,
-				Branch:      branch,
-				SnapshotID:  SnapshotID(snapID),
-				RowsWritten: written,
-				Mode:        mode,
-			})
+			if snapID != 0 {
+				run.IcebergCommits = append(run.IcebergCommits, IcebergCommitRef{
+					Dataset:     outNode.Config.DatasetName,
+					Branch:      branch,
+					SnapshotID:  SnapshotID(snapID),
+					RowsWritten: written,
+					Mode:        mode,
+				})
+			}
 			run.NodeMetrics = append(run.NodeMetrics, NodeMetric{
 				NodeID:     outNode.ID,
 				Kind:       outNode.Kind,
@@ -538,7 +580,23 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			if req.CallbackURL == "" {
 				return nil, NewAPIError(http.StatusBadGateway, "CALLBACK_URL_MISSING", "OBJECT_TYPE materialization requires OMS callbackUrl")
 			}
-			matRes, merr := e.callbackMaterialize(ctx, req, outNode, rows, watermarkAfter, run.IcebergCommits, sourceCursors, compiledSQL, run.NodeMetrics)
+			out, qerr := read.oldestFirst(ctx, db, upTbl)
+			if qerr != nil {
+				return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
+			}
+			matRes, merr := e.callbackMaterialize(ctx, req, MaterializeRequest{
+				TargetObjectType: outNode.Config.TargetObjectType,
+				OutputNodeID:     outNode.ID,
+				Rows:             out.rows,
+				RowWatermarks:    out.watermarks,
+				WatermarkType:    out.typ,
+				LookbackKnown:    read.lookback.on() && read.complete,
+				WatermarkAfter:   watermarkAfter,
+				IcebergCommits:   run.IcebergCommits,
+				SourceCursors:    sourceCursors,
+				CompiledSQL:      compiledSQL,
+				NodeMetrics:      run.NodeMetrics,
+			})
 			if merr != nil {
 				return nil, fmt.Errorf("materialize OBJECT_TYPE %q: %w", outNode.Config.TargetObjectType, merr)
 			}
@@ -558,7 +616,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				NodeID:     outNode.ID,
 				Kind:       outNode.Kind,
 				Label:      outNode.Label,
-				InputRows:  len(rows),
+				InputRows:  len(out.rows),
 				OutputRows: matRes.OutputRows,
 				DurationMs: int(time.Since(oStart).Milliseconds()),
 				Status:     "OK",
@@ -573,7 +631,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 	fin := time.Now().UTC()
 	run.FinishedAt = &fin
 	run.DurationMs = int(fin.Sub(start).Milliseconds())
-	return &RunResult{Run: run, QuarantineRows: allQuarantine}, nil
+	return &RunResult{Run: run, QuarantineRows: allQuarantine, Progress: progress}, nil
 }
 
 func (e *Engine) configureDuckDB(ctx context.Context, db *sql.DB, spillDir string) error {
@@ -616,16 +674,14 @@ func (e *Engine) loadSourceNode(
 	req JobRequest,
 	n *PipelineNode,
 	tblName string,
+	read *incrementalRead,
+	platform *platformSession,
 ) (int, string, int64, error) {
 	sk := strings.ToUpper(strings.TrimSpace(n.Config.SourceKind))
 	if sk == "" {
 		sk = "OBJECT_TYPE"
 	}
-	wmCol := strings.TrimSpace(n.Config.WatermarkColumn)
-	if wmCol == "" {
-		wmCol = strings.TrimSpace(req.Definition.WatermarkColumn)
-	}
-	wmClause := buildWatermarkPredicate(wmCol, req.Definition.WatermarkValue)
+	wm := read.watermarkOf(n)
 
 	switch sk {
 	case "INLINE":
@@ -643,30 +699,31 @@ func (e *Engine) loadSourceNode(
 		if !ok || meta.TableName == "" {
 			return 0, "", 0, fmt.Errorf("missing object source metadata for %q", n.Config.ObjectType)
 		}
-		alias := "src_ont_pg"
 		selectCols, err := selectProperties(meta)
 		if err != nil {
 			return 0, "", 0, err
 		}
-		if !strings.HasPrefix(wmCol, "_") { // the columns of the platform, such as _updated_at, are no properties
-			wmClause = buildWatermarkPredicate(meta.ColumnNames[wmCol], req.Definition.WatermarkValue)
+		loaded, named := tblName, wm.column
+		if wm.hidden = strings.HasPrefix(named, "_"); wm.hidden { // the columns of the platform, such as _updated_at, are no properties
+			selectCols += ", " + qIdent(named)
+			loaded += "_all"
+		} else {
+			wm.column = meta.ColumnNames[named]
 		}
 		org, err := organizationOf(req)
 		if err != nil {
 			return 0, "", 0, err
 		}
-		address, err := e.platformAddress(org, true)
-		if err != nil {
+		conditions := []string{ofOrganization(org), `NOT COALESCE("_deleted", false)`}
+		if err := platform.read(ctx, org, true, func(alias string) error {
+			return read.copyUnread(ctx, db, n.ID, loaded, selectCols, qualifyAttachedTable(alias, meta.TableName), conditions, wm, named)
+		}); err != nil {
 			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
 		}
-		where := ofOrganization(org) + ` AND NOT COALESCE("_deleted", false)`
-		if wmClause != "" {
-			where += " AND " + wmClause
-		}
-		pgTbl := qualifyAttachedTable(alias, meta.TableName)
-		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s WHERE %s`, tblName, selectCols, pgTbl, where)
-		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
-			return 0, "", 0, fmt.Errorf("read ontology postgres: %w", err)
+		if wm.hidden {
+			if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP VIEW %s AS SELECT * EXCLUDE (%s) FROM %s`, tblName, qIdent(named), loaded)); err != nil {
+				return 0, "", 0, err
+			}
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE OBJECT_TYPE %s.%s", req.Ontology, n.Config.ObjectType), 0, nil
 
@@ -685,25 +742,13 @@ func (e *Engine) loadSourceNode(
 		if err != nil {
 			return 0, "", 0, err
 		}
-		address, err := e.platformAddress(org, ofObjects)
-		if err != nil {
-			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
-		}
-		alias := "src_local_pg"
 		var conditions []string
 		if ofObjects {
 			conditions = append(conditions, ofOrganization(org))
 		}
-		if wmClause != "" {
-			conditions = append(conditions, wmClause)
-		}
-		where := ""
-		if len(conditions) > 0 {
-			where = " WHERE " + strings.Join(conditions, " AND ")
-		}
-		pgTbl := qualifyAttachedTable(alias, n.Config.TableName)
-		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, pgTbl, where)
-		if err := readDatabase(ctx, db, "postgres", address, alias, q); err != nil {
+		if err := platform.read(ctx, org, ofObjects, func(alias string) error {
+			return read.copyUnread(ctx, db, n.ID, tblName, "*", qualifyAttachedTable(alias, n.Config.TableName), conditions, wm, wm.column)
+		}); err != nil {
 			return 0, "", 0, fmt.Errorf("read local postgres: %w", err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE PG_TABLE %s", n.Config.TableName), 0, nil
@@ -715,7 +760,7 @@ func (e *Engine) loadSourceNode(
 		}
 		gate := newEgressGate(ctx, req)
 		defer gate.close()
-		rowCount, sqlDesc, snapID, err := e.loadConnectorSource(ctx, db, jobDir, n, sec, gate, tblName, wmClause)
+		rowCount, sqlDesc, snapID, err := e.loadConnectorSource(ctx, db, jobDir, n, sec, gate, tblName, read)
 		return rowCount, sqlDesc, snapID, gate.explain(sec.Name, err)
 
 	case "ICEBERG_DATASET":
@@ -729,7 +774,7 @@ func (e *Engine) loadSourceNode(
 		incMode := strings.ToUpper(strings.TrimSpace(n.Config.IncrementalMode))
 		var (
 			rows      []map[string]any
-			cols      []string
+			schema    []DatasetSchemaField
 			snapID    int64
 			scanErr   error
 			descExtra string
@@ -737,7 +782,7 @@ func (e *Engine) loadSourceNode(
 		if incMode == "SNAPSHOT" && n.Config.DatasetSnapshotID == 0 {
 			lastSnap := req.Definition.SnapshotCursors[n.ID]
 			var fallback bool
-			rows, cols, snapID, fallback, scanErr = e.Iceberg.ScanDatasetIncremental(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, lastSnap)
+			rows, schema, snapID, fallback, scanErr = e.Iceberg.ScanDatasetIncremental(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, lastSnap)
 			if fallback {
 				descExtra = " (incremental fallback->full)"
 			}
@@ -746,21 +791,23 @@ func (e *Engine) loadSourceNode(
 			if serr != nil {
 				scanErr = serr
 			} else {
-				rows, cols, snapID = prev.Rows, prev.Columns, int64(prev.SnapshotID)
+				rows, schema, snapID = prev.Rows, prev.Schema, int64(prev.SnapshotID)
 			}
 		}
 		if scanErr != nil {
 			return 0, "", 0, scanErr
 		}
+		cols, types := datasetTypes(schema)
 		if err := loadJSONRowsIntoTempTable(ctx, db, jobDir, tblName, cols, rows); err != nil {
 			return 0, "", 0, err
 		}
-		if wmClause != "" && incMode == "WATERMARK" {
-			filteredTbl := tblName + "_wm"
-			if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s WHERE %s`, filteredTbl, tblName, wmClause)); err != nil {
+		if err := setTypes(ctx, db, tblName, types); err != nil {
+			return 0, "", 0, err
+		}
+		if incMode == "WATERMARK" {
+			if err := read.keepUnread(ctx, db, n.ID, tblName, wm); err != nil {
 				return 0, "", 0, err
 			}
-			_, _ = db.ExecContext(ctx, fmt.Sprintf(`DROP TABLE %s; ALTER TABLE %s RENAME TO %s`, tblName, filteredTbl, tblName))
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE ICEBERG_DATASET %s@%s (snap=%d)%s", n.Config.DatasetName, branch, snapID, descExtra), snapID, nil
 
@@ -784,16 +831,28 @@ func selectProperties(meta ObjectSourceMeta) (string, error) {
 	return strings.Join(list, ", "), nil
 }
 
-// readDatabase attaches a database under alias while it runs query. Its errors do not contain the address.
-func readDatabase(ctx context.Context, db *sql.DB, kind, dsn, alias, query string) error {
+// readDatabase attaches a database under alias while read runs. Its errors do not contain the address.
+func readDatabase(ctx context.Context, db *sql.DB, kind, dsn, alias string, read func() error) error {
+	if err := attachDatabase(ctx, db, kind, dsn, alias); err != nil {
+		return err
+	}
+	defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
+	return withoutAddressOf(read(), kind, dsn)
+}
+
+func attachDatabase(ctx context.Context, db *sql.DB, kind, dsn, alias string) error {
 	if _, err := db.ExecContext(ctx, `LOAD `+kind); err != nil {
 		return fmt.Errorf("load %s extension: %w", kind, err)
 	}
-	if _, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE %s, READ_ONLY)`, escLit(dsn), alias, kind)); err != nil {
-		return withoutAddress(err, kind, dsn)
+	_, err := db.ExecContext(ctx, fmt.Sprintf(`ATTACH '%s' AS %s (TYPE %s, READ_ONLY)`, escLit(dsn), alias, kind))
+	return withoutAddress(err, kind, dsn)
+}
+
+// withoutAddressOf is withoutAddress for errors that may also be refusals, which do not come from the database.
+func withoutAddressOf(err error, kind, dsn string) error {
+	if isRefusal(err) {
+		return err
 	}
-	defer db.ExecContext(ctx, fmt.Sprintf(`DETACH %s`, alias))
-	_, err := db.ExecContext(ctx, query)
 	return withoutAddress(err, kind, dsn)
 }
 
@@ -805,7 +864,7 @@ func (e *Engine) loadConnectorSource(
 	sec ConnectorSecret,
 	gate *egressGate,
 	tblName string,
-	wmClause string,
+	read *incrementalRead,
 ) (int, string, int64, error) {
 	kind := strings.ToLower(strings.TrimSpace(sec.Kind))
 	if kind == "" {
@@ -815,11 +874,8 @@ func (e *Engine) loadConnectorSource(
 	if resPath == "" {
 		resPath = strings.TrimSpace(n.Config.TableName)
 	}
-	where := ""
-	if wmClause != "" {
-		where = " WHERE " + wmClause
-	}
 
+	wm := read.watermarkOf(n)
 	switch kind {
 	case "postgres", "mysql":
 		if !reSafeTblPath.MatchString(resPath) {
@@ -833,8 +889,9 @@ func (e *Engine) loadConnectorSource(
 			}
 		}
 		alias := "conn_" + kind + "_" + sanitizeViewIdent(n.ID)
-		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, qualifyAttachedTable(alias, resPath), where)
-		if err := readDatabase(ctx, db, kind, address, alias, q); err != nil {
+		if err := readDatabase(ctx, db, kind, address, alias, func() error {
+			return read.copyUnread(ctx, db, n.ID, tblName, "*", qualifyAttachedTable(alias, resPath), nil, wm, wm.column)
+		}); err != nil {
 			return 0, "", 0, fmt.Errorf("read %s connector %q: %w", kind, sec.Name, err)
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(%s) %s.%s", kind, sec.Name, resPath), 0, nil
@@ -918,8 +975,7 @@ func (e *Engine) loadConnectorSource(
 		default:
 			readerFn = fmt.Sprintf("read_parquet('%s')", escLit(uri))
 		}
-		q := fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s%s`, tblName, readerFn, where)
-		if _, err := db.ExecContext(ctx, q); err != nil {
+		if err := read.copyUnread(ctx, db, n.ID, tblName, "*", readerFn, nil, wm, wm.column); err != nil {
 			return 0, "", 0, err
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(s3/%s) %s", format, sec.Name), 0, nil
@@ -966,12 +1022,8 @@ func (e *Engine) loadConnectorSource(
 		if err := loadJSONRowsIntoTempTable(ctx, db, jobDir, tblName, nil, rows); err != nil {
 			return 0, "", 0, err
 		}
-		if wmClause != "" {
-			filteredTbl := tblName + "_wm"
-			if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM %s WHERE %s`, filteredTbl, tblName, wmClause)); err != nil {
-				return 0, "", 0, err
-			}
-			_, _ = db.ExecContext(ctx, fmt.Sprintf(`DROP TABLE %s; ALTER TABLE %s RENAME TO %s`, tblName, filteredTbl, tblName))
+		if err := read.keepUnread(ctx, db, n.ID, tblName, wm); err != nil {
+			return 0, "", 0, err
 		}
 		return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE CONNECTOR(rest) %s", sec.Name), 0, nil
 
@@ -1074,31 +1126,14 @@ func (e *Engine) invokePythonTransform(
 func (e *Engine) callbackMaterialize(
 	ctx context.Context,
 	req JobRequest,
-	outNode *PipelineNode,
-	rows []map[string]any,
-	watermarkAfter string,
-	commits []IcebergCommitRef,
-	sourceCursors map[string]int64,
-	compiledSQL string,
-	nodeMetrics []NodeMetric,
+	matReq MaterializeRequest,
 ) (*MaterializeResult, error) {
-	matReq := MaterializeRequest{
-		RunID:            req.RunID,
-		OrgID:            req.OrgID,
-		Ontology:         req.Ontology,
-		PipelineID:       req.Definition.ID,
-		PipelineName:     req.Definition.APIName,
-		TargetObjectType: outNode.Config.TargetObjectType,
-		OutputNodeID:     outNode.ID,
-		Rows:             rows,
-		WatermarkAfter:   watermarkAfter,
-		IcebergCommits:   commits,
-		SourceCursors:    sourceCursors,
-		CompiledSQL:      compiledSQL,
-		NodeMetrics:      nodeMetrics,
-		TriggeredBy:      req.TriggeredBy,
-		FinalBatch:       true,
-	}
+	matReq.RunID = req.RunID
+	matReq.OrgID = req.OrgID
+	matReq.Ontology = req.Ontology
+	matReq.PipelineID = req.Definition.ID
+	matReq.PipelineName = req.Definition.APIName
+	matReq.TriggeredBy = req.TriggeredBy
 	raw, err := json.Marshal(matReq)
 	if err != nil {
 		return nil, err
@@ -1345,17 +1380,10 @@ func rhsNum(r, lit string) string {
 	return fmt.Sprintf(`TRY_CAST('%s' AS DOUBLE)`, escLit(lit))
 }
 
-func buildWatermarkPredicate(col, wmVal string) string {
-	if col == "" || strings.TrimSpace(wmVal) == "" || !reSafeIdent.MatchString(col) {
-		return ""
-	}
-	return fmt.Sprintf(`CAST(%s AS VARCHAR) > '%s'`, qIdent(col), escLit(wmVal))
-}
-
 func loadJSONRowsIntoTempTable(ctx context.Context, db *sql.DB, jobDir, tblName string, cols []string, rows []map[string]any) error {
 	if len(rows) == 0 {
 		if len(cols) == 0 {
-			cols = []string{"_empty"}
+			cols = []string{noColumns}
 		}
 		defs := make([]string, 0, len(cols))
 		for _, c := range cols {
@@ -1364,7 +1392,7 @@ func loadJSONRowsIntoTempTable(ctx context.Context, db *sql.DB, jobDir, tblName 
 			}
 		}
 		if len(defs) == 0 {
-			defs = []string{`"_empty" VARCHAR`}
+			defs = []string{qIdent(noColumns) + ` VARCHAR`}
 		}
 		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (%s)`, tblName, strings.Join(defs, ", ")))
 		return err
@@ -1397,7 +1425,7 @@ func insertRowsIntoTempTable(ctx context.Context, db *sql.DB, tblName string, co
 		sort.Strings(cols)
 	}
 	if len(cols) == 0 {
-		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s ("_empty" VARCHAR)`, tblName))
+		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (%s VARCHAR)`, tblName, qIdent(noColumns)))
 		return err
 	}
 	colDefs := make([]string, 0, len(cols))
@@ -1483,11 +1511,7 @@ func normalizeInsertValue(v any) any {
 		}
 		return x.String()
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
-			return fmt.Sprint(x)
-		}
-		return string(b)
+		return JSONText(x)
 	}
 }
 
@@ -1496,6 +1520,10 @@ func queryTableRows(ctx context.Context, db *sql.DB, tblName string, limit int) 
 	if limit > 0 {
 		q += fmt.Sprintf(` LIMIT %d`, limit)
 	}
+	return queryRows(ctx, db, q)
+}
+
+func queryRows(ctx context.Context, db *sql.DB, q string) ([]string, []map[string]any, error) {
 	rows, err := db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, nil, err
@@ -1505,19 +1533,19 @@ func queryTableRows(ctx context.Context, db *sql.DB, tblName string, limit int) 
 	if err != nil {
 		return nil, nil, err
 	}
-	out := []map[string]any{}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	read, err := rowReader(rows)
+	if err != nil {
+		return nil, nil, err
 	}
+	out := []map[string]any{}
 	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
+		vals, err := read()
+		if err != nil {
 			return nil, nil, err
 		}
 		m := make(map[string]any, len(cols))
 		for i, c := range cols {
-			m[c] = normalizeScanValue(vals[i])
+			m[c] = vals[i]
 		}
 		out = append(out, m)
 	}
@@ -1603,19 +1631,15 @@ func (e *Engine) QueryDataset(ctx context.Context, req DatasetQueryRequest) (*Da
 	if err != nil {
 		return nil, err
 	}
-	outRows := [][]any{}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	read, err := rowReader(rows)
+	if err != nil {
+		return nil, err
 	}
+	outRows := [][]any{}
 	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
+		row, err := read()
+		if err != nil {
 			return nil, err
-		}
-		row := make([]any, len(cols))
-		for i := range cols {
-			row[i] = normalizeScanValue(vals[i])
 		}
 		outRows = append(outRows, row)
 	}
@@ -1686,15 +1710,6 @@ func tableColumnNames(ctx context.Context, db *sql.DB, tblName string) []string 
 	defer rows.Close()
 	cols, _ := rows.Columns()
 	return cols
-}
-
-func maxColumnValue(ctx context.Context, db *sql.DB, tblName, col string) string {
-	var v sql.NullString
-	_ = db.QueryRowContext(ctx, fmt.Sprintf(`SELECT CAST(MAX(%s) AS VARCHAR) FROM %s`, qIdent(col), tblName)).Scan(&v)
-	if v.Valid {
-		return v.String
-	}
-	return ""
 }
 
 func decodeRESTRows(body []byte) ([]map[string]any, error) {
