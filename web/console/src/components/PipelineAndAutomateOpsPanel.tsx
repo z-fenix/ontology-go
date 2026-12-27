@@ -1061,7 +1061,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                           <div>{sa.actionType}</div>
                           <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
                             {sa.id}
-                            {sa.errorMessage ? ` · ${sa.errorMessage}` : ""}
+                            {sa.errorMessage ? ` · ${translateApiError({ errorCode: sa.errorCode, message: sa.errorMessage }, t)}` : ""}
                           </div>
                         </td>
                         <td className="font-mono-num text-[11.5px] whitespace-nowrap">

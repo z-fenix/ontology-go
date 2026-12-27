@@ -18,6 +18,7 @@ import (
 	"github.com/google/cel-go/common/operators"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -26,24 +27,60 @@ import (
 
 // FunctionInvoker executes a declared read-only FunctionType or AIP Logic function on behalf of an automation step.
 type FunctionInvoker interface {
-	InvokeFunction(ctx context.Context, ontology, functionName string, params map[string]any) (any, error)
+	InvokeFunction(ctx context.Context, ontology, automation, functionName string, params map[string]any) (any, error)
 }
 
 // StepNotifier delivers governed notifications emitted by `notify` steps or digest bucket flushes.
 type StepNotifier interface {
-	NotifyStep(ctx context.Context, ontology, automation string, step spec.AutomationNotifyStep, subject, body string) error
+	NotifyStep(ctx context.Context, ontology, automation string, step spec.AutomationNotifyStep, msg StepMessage) error
+}
+
+// StepMessage is the rendered text of a notification.
+type StepMessage struct {
+	Subject, Body string
+	// DedupeKey, if set, names the notification: a recipient who already got it does not get it again.
+	DedupeKey string
 }
 
 // HTTPFunctionInvoker invokes query-service's POST /api/v1/ontologies/{ont}/functions/{fn}/execute endpoint.
 // Any 503 LLM_PROVIDER_NOT_CONFIGURED response is preserved as *apperr.Error so the step fails closed into retry/DLQ.
 type HTTPFunctionInvoker struct {
 	BaseURL string
-	Token   string
+	Tokens  *auth.RequesterTokens
 	Client  *http.Client
+
+	mu      sync.Mutex
+	headers map[[3]string]string // Authorization headers by organization, ontology and automation
 }
 
-// InvokeFunction calls query-service to evaluate a declared FunctionType or AIP Logic function.
-func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, functionName string, params map[string]any) (any, error) {
+// authorization returns the Authorization header of an automation, which is empty in development mode.
+func (h *HTTPFunctionInvoker) authorization(ctx context.Context, ontology, automation string) (string, error) {
+	key := [3]string{tenant.OrgFrom(ctx), ontology, automation}
+	h.mu.Lock()
+	header := h.headers[key]
+	h.mu.Unlock()
+	if auth.Outlives(header, time.Minute) {
+		return header, nil
+	}
+	header, err := h.Tokens.AutomationHeader(ctx, ontology, automation)
+	if errors.Is(err, auth.ErrRequesterRefused) {
+		return "", apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "automation %s: %v", automation, err)
+	}
+	if err != nil {
+		return "", apperr.New(http.StatusServiceUnavailable, "FUNCTION_UNAVAILABLE", "automation %s: %v", automation, err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.headers == nil {
+		h.headers = map[[3]string]string{}
+	}
+	h.headers[key] = header
+	return header, nil
+}
+
+// InvokeFunction calls query-service to evaluate a declared FunctionType or AIP Logic function. The function runs as the
+// automation, like its action steps, and reads what the automation was granted.
+func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, automation, functionName string, params map[string]any) (any, error) {
 	base := strings.TrimRight(strings.TrimSpace(h.BaseURL), "/")
 	if base == "" {
 		return nil, apperr.New(http.StatusServiceUnavailable, "FUNCTION_UNAVAILABLE", "query-service URL (ONTO_QUERY_URL) is not configured for automation functionCall")
@@ -65,11 +102,15 @@ func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, func
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if h.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+h.Token)
+	header, err := h.authorization(ctx, ontology, automation)
+	if err != nil {
+		return nil, err
+	}
+	if header != "" {
+		req.Header.Set("Authorization", header)
 	} else {
-		req.Header.Set("X-Actor", "automate-service")
-		req.Header.Set("X-Actor-Kind", "SERVICE")
+		req.Header.Set("X-Actor", auth.AutomationIDPrefix+automation)
+		req.Header.Set("X-Actor-Kind", auth.KindService)
 	}
 	req.Header.Set(tenant.OrgHeader, tenant.OrgFrom(ctx))
 
@@ -122,9 +163,9 @@ type ServiceStepNotifier struct {
 }
 
 // NotifyStep persists in-app / configured channel notifications for recipients.
-func (s *ServiceStepNotifier) NotifyStep(ctx context.Context, ontology, automation string, step spec.AutomationNotifyStep, subject, body string) error {
+func (s *ServiceStepNotifier) NotifyStep(ctx context.Context, ontology, automation string, step spec.AutomationNotifyStep, msg StepMessage) error {
 	if s == nil || s.Service == nil {
-		slog.InfoContext(ctx, "automate: notify step (log-only)", "ontology", ontology, "automation", automation, "channel", step.Channel, "recipients", step.Recipients, "subject", subject)
+		slog.InfoContext(ctx, "automate: notify step (log-only)", "ontology", ontology, "automation", automation, "channel", step.Channel, "recipients", step.Recipients, "subject", msg.Subject)
 		return nil
 	}
 	recips := step.Recipients
@@ -135,8 +176,9 @@ func (s *ServiceStepNotifier) NotifyStep(ctx context.Context, ontology, automati
 		Ontology:       ontology,
 		Category:       notify.CategoryActionNotify,
 		Severity:       notify.SeverityInfo,
-		Title:          subject,
-		Body:           body,
+		Title:          msg.Subject,
+		Body:           msg.Body,
+		DedupeKey:      msg.DedupeKey,
 		ResourceKind:   "automation",
 		ResourceID:     automation,
 		RequesterID:    "automation:" + automation,
@@ -324,7 +366,7 @@ func (l launcher) executeEffectsPipeline(
 				stepErr = apperr.New(http.StatusServiceUnavailable, "FUNCTION_UNAVAILABLE", "function invoker is not configured")
 				break
 			}
-			fnOut, ferr := l.functions.InvokeFunction(ctx, ont.APIName, step.FunctionCall.Function, fnParams)
+			fnOut, ferr := l.functions.InvokeFunction(ctx, ont.APIName, at.APIName, step.FunctionCall.Function, fnParams)
 			if ferr != nil {
 				stepErr = ferr
 				break
@@ -404,7 +446,7 @@ func (l launcher) executeEffectsPipeline(
 			}
 			subj, body := fmt.Sprint(subjAny), fmt.Sprint(bodyAny)
 			if l.notifier != nil {
-				stepErr = l.notifier.NotifyStep(ctx, ont.APIName, at.APIName, *step.Notify, subj, body)
+				stepErr = l.notifier.NotifyStep(ctx, ont.APIName, at.APIName, *step.Notify, StepMessage{Subject: subj, Body: body})
 			}
 			if stepErr == nil {
 				steps[step.ID] = map[string]any{"output": map[string]any{"sent": true, "subject": subj}}

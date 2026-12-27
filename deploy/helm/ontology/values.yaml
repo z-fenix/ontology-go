@@ -594,6 +594,7 @@ components:
 
   # Everything that runs in the background without a request. Enable it if you use any of these; nothing else does them:
   #   automations, and the retries of their failed actions
+  #   scheduled actions; without it, action-api refuses to schedule an action (they also need the built-in IAM)
   #   delivery to write-back sinks
   #   pipelines and materializations on a schedule, and archiving objects whose retention ended
   #   notifications by e-mail, Feishu and DingTalk (the inbox of the console works without it)

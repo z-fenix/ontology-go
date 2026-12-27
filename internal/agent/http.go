@@ -179,6 +179,11 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 			}
 		}
 		ctx := tenant.WithOrg(r.Context(), caller.OrgID)
+		if br := strings.TrimSpace(r.Header.Get(tenant.BranchHeader)); br != "" {
+			ctx = tenant.WithBranch(ctx, br)
+		} else if br := strings.TrimSpace(r.URL.Query().Get("branch")); br != "" {
+			ctx = tenant.WithBranch(ctx, br)
+		}
 		fn(w, r.WithContext(ctx), caller)
 	}
 }
@@ -247,32 +252,36 @@ func (h *Handler) providerHealth(w http.ResponseWriter, r *http.Request, caller 
 
 func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	var body struct {
-		Ontology       string         `json:"ontology"`
-		AgentType      string         `json:"agentType"`
-		AgentVersion   int64          `json:"agentVersion"`
-		TaskID         string         `json:"taskId"`
-		Surface        Surface        `json:"surface"`
-		ToolDomain     ToolDomain     `json:"toolDomain"`
-		PermissionMode PermissionMode `json:"permissionMode"`
-		Provider       string         `json:"provider"`
-		Model          string         `json:"model"`
-		Title          string         `json:"title"`
+		Ontology         string                  `json:"ontology"`
+		AgentType        string                  `json:"agentType"`
+		AgentVersion     int64                   `json:"agentVersion"`
+		TaskID           string                  `json:"taskId"`
+		Surface          Surface                 `json:"surface"`
+		ToolDomain       ToolDomain              `json:"toolDomain"`
+		PermissionMode   PermissionMode          `json:"permissionMode"`
+		Provider         string                  `json:"provider"`
+		Model            string                  `json:"model"`
+		Title            string                  `json:"title"`
+		ActiveScenarioID string                  `json:"activeScenarioId"`
+		KPIMetrics       []ScenarioKPIMetricSpec `json:"kpiMetrics"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
 		return
 	}
 	sess, err := h.Runtime.CreateSession(r.Context(), caller, CreateSessionInput{
-		Ontology:       body.Ontology,
-		AgentType:      body.AgentType,
-		AgentVersion:   body.AgentVersion,
-		TaskID:         body.TaskID,
-		Surface:        body.Surface,
-		ToolDomain:     body.ToolDomain,
-		PermissionMode: body.PermissionMode,
-		Provider:       body.Provider,
-		Model:          body.Model,
-		Title:          body.Title,
+		Ontology:         body.Ontology,
+		AgentType:        body.AgentType,
+		AgentVersion:     body.AgentVersion,
+		TaskID:           body.TaskID,
+		Surface:          body.Surface,
+		ToolDomain:       body.ToolDomain,
+		PermissionMode:   body.PermissionMode,
+		Provider:         body.Provider,
+		Model:            body.Model,
+		Title:            body.Title,
+		ActiveScenarioID: body.ActiveScenarioID,
+		KPIMetrics:       body.KPIMetrics,
 	})
 	if writeDenied(w, err, "FORBIDDEN") {
 		return
@@ -320,6 +329,7 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 		return
 	}
 	msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
+	hydrateMessageProposals(msgs)
 	turns, _ := h.Runtime.Store.ListTurns(r.Context(), id)
 	calls, _ := h.Runtime.Store.ListToolCalls(r.Context(), id)
 	approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Limit: 50})
@@ -331,7 +341,7 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 	if feedback == nil {
 		feedback = []MessageFeedback{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"session":   sess,
 		"messages":  msgs,
 		"turns":     turns,
@@ -339,17 +349,23 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 		"approvals": approvals,
 		"subagents": children,
 		"feedback":  feedback,
-	})
+	}
+	if prop := latestScenarioProposal(msgs); prop != nil {
+		resp["scenarioProposal"] = prop
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
 	var body struct {
-		Text           string         `json:"text"`
-		PermissionMode PermissionMode `json:"permissionMode"`
-		Provider       string         `json:"provider"`
-		Model          string         `json:"model"`
-		Sync           bool           `json:"sync"`
+		Text             string                  `json:"text"`
+		PermissionMode   PermissionMode          `json:"permissionMode"`
+		Provider         string                  `json:"provider"`
+		Model            string                  `json:"model"`
+		Sync             bool                    `json:"sync"`
+		ActiveScenarioID string                  `json:"activeScenarioId"`
+		KPIMetrics       []ScenarioKPIMetricSpec `json:"kpiMetrics"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
@@ -358,6 +374,17 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 	if strings.TrimSpace(body.Text) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "EMPTY_MESSAGE", "message": "text is required"})
 		return
+	}
+	if strings.TrimSpace(body.ActiveScenarioID) != "" || len(body.KPIMetrics) > 0 {
+		if err := h.Runtime.SetSessionWorkshopContext(r.Context(), caller, id, body.ActiveScenarioID, body.KPIMetrics); err != nil {
+			if writeDenied(w, err, "FORBIDDEN") {
+				return
+			}
+			if errors.Is(err, ErrNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "NOT_FOUND", "message": err.Error()})
+				return
+			}
+		}
 	}
 	sess, err := h.Runtime.SendMessage(r.Context(), caller, id, body.Text, body.PermissionMode, body.Provider, body.Model, !body.Sync)
 	if err != nil {
@@ -386,13 +413,18 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 	}
 	if body.Sync {
 		msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
+		hydrateMessageProposals(msgs)
 		approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Status: ApprovalPending})
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"session":   sess,
 			"answer":    lastAssistantText(msgs),
 			"messages":  msgs,
 			"approvals": approvals,
-		})
+		}
+		if prop := latestScenarioProposal(msgs); prop != nil {
+			resp["scenarioProposal"] = prop
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"session": sess, "status": "RUNNING"})

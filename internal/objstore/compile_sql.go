@@ -314,7 +314,7 @@ func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(fun
 	}
 	for _, pname := range m.ot.PropertyOrder {
 		p := m.ot.Properties[pname]
-		if !p.IsDerived() {
+		if !p.IsDerived() || p.IsFunctionDerived() {
 			continue
 		}
 		dexpr, err := b.derivedExpr(m, alias, p, 0)
@@ -876,6 +876,9 @@ func (b *builder) propExprAtDepth(m *tableMeta, alias, field string, depth int) 
 	if c, ok := m.byProp[field]; ok {
 		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
 		return ident(alias, c.name), nil
+	}
+	if p := m.ot.Properties[field]; p != nil && p.IsFunctionDerived() {
+		return "", fmt.Errorf("%w: %s.%s", ErrFunctionDerivedNotQueryable, m.ot.APIName, field)
 	}
 	if p := m.ot.Properties[field]; p != nil && p.IsDerived() {
 		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})

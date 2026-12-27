@@ -67,6 +67,8 @@ type MemObjectSetStore struct {
 	reportSubs      map[string]LiveReportSubscription
 	reportSubTicks  map[string]time.Time
 	reportSnapshots map[string]LiveReportSnapshot
+	savedViews      map[string]WorkshopSavedView
+	savedViewShares map[string][]WorkshopSavedViewShare
 }
 
 // NewMemObjectSetStore creates an empty in-memory ObjectSetStore.

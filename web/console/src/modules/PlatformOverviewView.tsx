@@ -1,5 +1,5 @@
 import { ArrowRight, ExternalLink, GitBranch, Layers, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CORE_SERVICE_ORDER,
@@ -71,6 +71,8 @@ export function PlatformOverviewView({
   const [agentApprovals, setAgentApprovals] = useState<AgentApproval[]>([]);
   const [iamStats, setIamStats] = useState<{ users: number; orgs: number; tuples: number }>({ users: 0, orgs: 0, tuples: 0 });
   const [auditLogs, setAuditLogs] = useState<IamAuditItem[]>([]);
+  const onHealthUpdateRef = useRef(onHealthUpdate);
+  onHealthUpdateRef.current = onHealthUpdate;
 
   const portalLinks = [
     { name: isEn ? "Aviation MRO Cockpit" : "MRO 航材驾驶舱", port: ":5173", domain: "mro", url: "http://127.0.0.1:5173/" },
@@ -97,7 +99,7 @@ export function PlatformOverviewView({
       setHealth(hMap);
       const entries = Object.values(hMap);
       if (entries.length > 0) {
-        onHealthUpdate?.(entries.filter((x) => x.ok).length, entries.length);
+        onHealthUpdateRef.current?.(entries.filter((x) => x.ok).length, entries.length);
       }
 
       const rtList = rtRes.status === "fulfilled" ? rtRes.value : [];
@@ -161,7 +163,7 @@ export function PlatformOverviewView({
     } finally {
       setLoading(false);
     }
-  }, [session, ontologies, compiled, onHealthUpdate, locale]);
+  }, [session, ontologies, compiled, locale]);
 
   useEffect(() => {
     void loadAll();

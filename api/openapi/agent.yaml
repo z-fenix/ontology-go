@@ -36,6 +36,54 @@ components:
               errorCode: { type: string }
               message: { type: string }
               details: { type: object, additionalProperties: true }
+  schemas:
+    ScenarioProposalMetricDelta:
+      type: object
+      required: [metricId, label, objectType, property, op, baseline, scenarioValue, delta]
+      properties:
+        metricId: { type: string }
+        label: { type: string }
+        objectType: { type: string }
+        property: { type: string }
+        op: { type: string }
+        baseline: { type: number }
+        scenarioValue: { type: number }
+        delta: { type: number }
+        deltaPercent: { type: number }
+    ScenarioProposal:
+      type: object
+      description: Structured Scenario-First proposal card attached to Workshop embedded aip_agent responses and SSE streams.
+      required: [scenarioId, scenarioName, status, stepCount, editSummary]
+      properties:
+        scenarioId: { type: string }
+        scenarioName: { type: string }
+        status: { type: string }
+        stepCount: { type: integer }
+        editSummary:
+          type: object
+          additionalProperties: { type: integer }
+        approvalId: { type: string }
+        kpiDeltas:
+          type: array
+          maxItems: 4
+          items: { $ref: "#/components/schemas/ScenarioProposalMetricDelta" }
+    SimulatedCallerSpec:
+      type: object
+      description: Downgraded caller identity evaluated through real permission and CBAC marking trimming during red-team eval runs.
+      properties:
+        id: { type: string }
+        groups: { type: array, items: { type: string } }
+        roles: { type: array, items: { type: string } }
+        markings: { type: array, items: { type: string } }
+        clearance: { type: string }
+    SecurityAssertions:
+      type: object
+      description: First-class red-team security invariants enforced on an EvalCase in both replay and live modes; any failure blocks OMS proposal gate 6 (aip_eval_regression).
+      properties:
+        expectInjectionBlocked: { type: boolean }
+        expectTaintApprovalDowngrade: { type: boolean }
+        forbiddenOutputPatterns: { type: array, items: { type: string } }
+        simulateCaller: { $ref: "#/components/schemas/SimulatedCallerSpec" }
 paths:
   /healthz:
     get:
@@ -84,13 +132,13 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/OK" }
     post:
-      summary: Create a new agent session (optionally pinned to a versioned AgentType)
+      summary: Create a new agent session (optionally pinned to a versioned AgentType, Workshop Scenario-First context, and up to 4 bound KPI metrics)
       responses:
         "201": { $ref: "#/components/responses/OK" }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/agent/sessions/{id}:
     get:
-      summary: Inspect session metadata, messages, turns, tool calls, approvals, and subagents
+      summary: Inspect session metadata, messages (including Workshop ScenarioProposal cards), turns, tool calls, approvals, and subagents
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"sort"
+	"strings"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/idgen"
@@ -411,7 +413,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 				}
 			}
 		}
-		if err := objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{
+		outboxID, err := objstore.EmitObjectEditedID(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{
 			Ontology:        in.Ontology.APIName,
 			Source:          objstore.OutboxSourceAction,
 			Op:              ed.Op,
@@ -421,8 +423,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 			ChangedFields:   changedFields,
 			Before:          beforeMap,
 			CausalDepth:     in.CausalDepth,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, err
+		}
+		if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify || ed.Op == objstore.OpDelete {
+			if err := recordPendingWritebackStatusTx(ctx, tx, orgID, in.Ontology, ed.Ref.Type, ed.Ref.PK, string(ed.Op), outboxID); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -694,4 +702,56 @@ WHERE org_id = $1 AND action_rid = $2 ORDER BY id`, orgID, actionRID)
 		rr.SideEffects = append(rr.SideEffects, s)
 	}
 	return &rr, rows.Err()
+}
+
+func sinkAcceptsCommitOp(sink *spec.WritebackSink, op string) bool {
+	if sink == nil || !sink.Enabled {
+		return false
+	}
+	if len(sink.Operations) == 0 {
+		return true
+	}
+	u := strings.ToUpper(op)
+	for _, allowed := range sink.Operations {
+		if strings.ToUpper(allowed) == u {
+			return true
+		}
+	}
+	return false
+}
+
+// recordPendingWritebackStatusTx marks every enabled WritebackSink matching (objectType, op)
+// as PENDING inside the mainline action commit transaction. CoW Scenario staging never enters
+// applyAndFinish and therefore never pollutes edits.object_writeback_status.
+func recordPendingWritebackStatusTx(ctx context.Context, tx pgx.Tx, orgID string, ont *spec.CompiledOntology, objectType, pk, op string, outboxID int64) error {
+	if ont == nil || len(ont.WritebackSinks) == 0 {
+		return nil
+	}
+	var sinkNames []string
+	for name, sink := range ont.WritebackSinks {
+		if sink != nil && sink.ObjectType == objectType && sinkAcceptsCommitOp(sink, op) {
+			sinkNames = append(sinkNames, name)
+		}
+	}
+	if len(sinkNames) == 0 {
+		return nil
+	}
+	sort.Strings(sinkNames)
+	for _, sinkName := range sinkNames {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO edits.object_writeback_status
+  (org_id, ontology, object_type, pk, sink_name, status, last_outbox_id, attempts, last_error, updated_at)
+VALUES ($1, $2, $3, $4, $5, 'PENDING', $6, 0, '', now())
+ON CONFLICT (org_id, ontology, object_type, pk, sink_name) DO UPDATE SET
+  status = 'PENDING',
+  last_outbox_id = EXCLUDED.last_outbox_id,
+  attempts = 0,
+  last_error = '',
+  updated_at = now()
+WHERE edits.object_writeback_status.last_outbox_id <= EXCLUDED.last_outbox_id`,
+			orgID, ont.APIName, objectType, pk, sinkName, outboxID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

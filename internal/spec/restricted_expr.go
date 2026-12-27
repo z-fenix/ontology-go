@@ -394,11 +394,26 @@ func ValidActorPath(path string) bool {
 	return false
 }
 
+// restrictedComparisons lists the comparisons in node from left to right.
+func restrictedComparisons(node *RVNode) []*RVNode {
+	if node == nil {
+		return nil
+	}
+	switch node.Kind {
+	case RVNodeAnd, RVNodeOr:
+		return append(restrictedComparisons(node.Left), restrictedComparisons(node.Right)...)
+	case RVNodeNot:
+		return restrictedComparisons(node.Left)
+	case RVNodeCompare:
+		return []*RVNode{node}
+	}
+	return nil
+}
+
 // WalkRestrictedRefs collects deduplicated sorted property names and actor paths referenced by node.
 func WalkRestrictedRefs(node *RVNode) (props []string, actorPaths []string) {
 	pSeen := map[string]bool{}
 	aSeen := map[string]bool{}
-	var visit func(n *RVNode)
 	visitOp := func(op RVOperand) {
 		switch op.Kind {
 		case RVOperandProp:
@@ -413,22 +428,10 @@ func WalkRestrictedRefs(node *RVNode) (props []string, actorPaths []string) {
 			}
 		}
 	}
-	visit = func(n *RVNode) {
-		if n == nil {
-			return
-		}
-		switch n.Kind {
-		case RVNodeAnd, RVNodeOr:
-			visit(n.Left)
-			visit(n.Right)
-		case RVNodeNot:
-			visit(n.Left)
-		case RVNodeCompare:
-			visitOp(n.LHS)
-			visitOp(n.RHS)
-		}
+	for _, cmp := range restrictedComparisons(node) {
+		visitOp(cmp.LHS)
+		visitOp(cmp.RHS)
 	}
-	visit(node)
 	sort.Strings(props)
 	sort.Strings(actorPaths)
 	return props, actorPaths

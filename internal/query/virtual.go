@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -261,7 +262,7 @@ func toRVDialect(d sqlDialect) authz.RVSQLDialect {
 	case dialectDuckDB:
 		return authz.RVDialectDuckDB
 	default:
-		return authz.RVDialectPG
+		return authz.RVDialectPGSource
 	}
 }
 
@@ -614,10 +615,13 @@ func virtualRanges(dialect sqlDialect, q objstore.SearchQuery) []objstore.KeyRan
 	})
 }
 
+// weaveRestrictedView is the part of the Restricted View that the source can evaluate: all of it, or nothing. It only
+// saves reading rows for nothing, as the service checks each one with inRestrictedView.
 func (b *virtualSQLBuilder) weaveRestrictedView(actor *authz.ActorContext) (string, error) {
 	if actor == nil || b.ot == nil || b.ot.RestrictedView == nil || len(b.ot.RestrictedView.Rules) == 0 {
 		return "", nil
 	}
+	bound := len(b.args)
 	rvSQL, bypassed, _, err := authz.CompileRestrictedViewDialectSQL(
 		b.ot, *actor, toRVDialect(b.dialect), b.propCol,
 		func(val any, cast string) string {
@@ -629,10 +633,10 @@ func (b *virtualSQLBuilder) weaveRestrictedView(actor *authz.ActorContext) (stri
 		},
 	)
 	if err != nil {
-		// Fall back safely to post-query inRestrictedView evaluation if a non-PG dialect lacks an operator.
+		b.args = b.args[:bound] // the rules translated before the failure have bound theirs
 		return "", nil
 	}
-	if bypassed || rvSQL == "" || rvSQL == "TRUE" || rvSQL == "1 = 1" {
+	if bypassed {
 		return "", nil
 	}
 	return rvSQL, nil
@@ -1695,8 +1699,38 @@ func normalizeVirtualValue(p *spec.Property, v any) any {
 		if t, ok := v.(time.Time); ok {
 			return t.UTC().Format("2006-01-02")
 		}
+	case spec.TArray:
+		return arrayElements(v)
 	}
 	return v
+}
+
+// arrayElements reads an array as []any. MySQL and SQL Server have no arrays and keep them as JSON; the driver of
+// ClickHouse returns a slice of the element type.
+func arrayElements(v any) any {
+	if text, ok := v.(string); ok {
+		var items []any
+		if json.Unmarshal([]byte(text), &items) == nil && items != nil {
+			return items
+		}
+		return v
+	}
+	if _, ok := v.([]any); ok || reflect.TypeOf(v).Kind() != reflect.Slice {
+		return v
+	}
+	slice := reflect.ValueOf(v)
+	items := make([]any, slice.Len())
+	for i := range items {
+		e := slice.Index(i)
+		if e.Kind() == reflect.Pointer { // of a nullable type
+			if e.IsNil() {
+				continue
+			}
+			e = e.Elem()
+		}
+		items[i] = e.Interface()
+	}
+	return items
 }
 
 // wholeNumber reads v as an integer without going through floating point, which would confuse keys above 2^53.

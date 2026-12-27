@@ -9,22 +9,23 @@ import (
 )
 
 type rawSharedProperty struct {
-	APIName     string               `yaml:"apiName"`
-	DisplayName string               `yaml:"displayName"`
-	Description string               `yaml:"description"`
-	I18n        I18nMap              `yaml:"i18n"`
-	Type        string               `yaml:"type"`
-	ValueType   string               `yaml:"valueType"`
-	Constraints Constraints          `yaml:"constraints"`
-	Sensitivity string               `yaml:"sensitivity"`
-	Markings    []string             `yaml:"markings"`
-	RenderHints *PropertyRenderHints `yaml:"renderHints"`
+	APIName     string                `yaml:"apiName"`
+	DisplayName string                `yaml:"displayName"`
+	Description string                `yaml:"description"`
+	I18n        I18nMap               `yaml:"i18n"`
+	Type        string                `yaml:"type"`
+	ValueType   string                `yaml:"valueType"`
+	Constraints Constraints           `yaml:"constraints"`
+	Sensitivity string                `yaml:"sensitivity"`
+	Markings    []string              `yaml:"markings"`
+	RenderHints *PropertyRenderHints  `yaml:"renderHints"`
+	Cipher      *PropertyCipherConfig `yaml:"cipher"`
 }
 
 func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 	r, f, n := l.v, l.file, l.node
 	p := "sharedProperties." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "markings", "renderHints", "fields")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "markings", "renderHints", "cipher", "fields")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("SP001", fieldPos(f, n, "apiName"), p+".apiName", "shared property apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -45,6 +46,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		Sensitivity: Sensitivity(r.Sensitivity),
 		Markings:    c.compileMarkings(f, n, p+".markings", r.Markings),
 		RenderHints: r.RenderHints,
+		Cipher:      r.Cipher,
 		Pos:         posOf(f, n),
 	}
 	if sp.Sensitivity == "" {
@@ -120,6 +122,10 @@ func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string
 	if prop.RenderHints == nil && sp.RenderHints != nil {
 		prop.RenderHints = sp.RenderHints
 	}
+	if prop.Cipher == nil && sp.Cipher != nil {
+		cp := *sp.Cipher
+		prop.Cipher = &cp
+	}
 	if rp.Sensitivity == "" {
 		prop.Sensitivity = sp.Sensitivity
 	}
@@ -180,8 +186,20 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 	if d.Expr != nil {
 		kinds++
 	}
+	if d.Function != nil {
+		kinds++
+	}
 	if kinds != 1 {
-		c.errf("OT019", prop.Pos, pp, "derived must set exactly one of select, aggregate or expr")
+		if d.Function != nil {
+			c.errf("OT044", prop.Pos, pp, "derived.function cannot be combined with select, aggregate, or expr")
+		} else {
+			c.errf("OT019", prop.Pos, pp, "derived must set exactly one of select, aggregate, expr, or function")
+		}
+		return
+	}
+
+	if d.Function != nil {
+		c.checkOneFunctionDerived(ot, prop, pp, d.Function)
 		return
 	}
 
@@ -389,7 +407,68 @@ func (c *compiler) derivedDeps(n propNode) []propNode {
 			}
 		}
 	}
+	if d.Function != nil {
+		for _, inp := range d.Function.InputProperties {
+			if inp != "" {
+				out = append(out, propNode{n.typ, inp})
+			}
+		}
+	}
 	return out
+}
+
+func (c *compiler) checkOneFunctionDerived(ot *ObjectType, prop *Property, pp string, fn *DerivedFunction) {
+	fp := pp + ".function"
+	ref := strings.TrimSpace(fn.Ref)
+	if ref == "" {
+		c.errf("OT044", prop.Pos, fp+".ref", "derived.function.ref is required")
+	} else {
+		ft := c.out.FunctionTypes[ref]
+		switch {
+		case ft == nil:
+			if c.hasActionTypeNamed(ref) {
+				c.errf("OT044", prop.Pos, fp+".ref",
+					"derived.function cannot bind write actionType %q; only hosted read-only functionTypes are allowed", ref)
+			} else {
+				c.errf("OT044", prop.Pos, fp+".ref",
+					"derived.function references unknown functionType %q%s", ref, didYouMean(ref, keys(c.out.FunctionTypes)))
+			}
+		case ft.IsLLM():
+			c.errf("OT044", prop.Pos, fp+".ref",
+				"derived.function %q cannot be a kind=llm function; use a hosted read-only functionType", ref)
+		case ft.Function.Runtime == "" || ft.Function.Ref == "":
+			c.errf("OT044", prop.Pos, fp+".ref",
+				"derived.function %q must be a hosted runtime functionType (with function.runtime and function.ref)", ref)
+		}
+	}
+	if fn.TimeoutMs != 0 && (fn.TimeoutMs < MinDerivedFunctionTimeoutMs || fn.TimeoutMs > MaxDerivedFunctionTimeoutMs) {
+		c.errf("OT044", prop.Pos, fp+".timeoutMs",
+			"derived.function.timeoutMs must be between %d and %d (got %d)",
+			MinDerivedFunctionTimeoutMs, MaxDerivedFunctionTimeoutMs, fn.TimeoutMs)
+	}
+	if len(fn.InputProperties) == 0 {
+		c.errf("OT044", prop.Pos, fp+".inputProperties", "derived.function.inputProperties must list at least one persisted property on %s", ot.APIName)
+		return
+	}
+	seen := map[string]bool{}
+	for _, inp := range fn.InputProperties {
+		if seen[inp] {
+			c.errf("OT044", prop.Pos, fp+".inputProperties", "duplicate inputProperty %q in derived.function on %s.%s", inp, ot.APIName, prop.APIName)
+			continue
+		}
+		seen[inp] = true
+		src := ot.Properties[inp]
+		switch {
+		case src == nil:
+			c.errf("OT044", prop.Pos, fp+".inputProperties", "inputProperty %q does not exist on %s%s", inp, ot.APIName, didYouMean(inp, ot.PropertyOrder))
+		case src.IsDerived():
+			c.errf("OT044", prop.Pos, fp+".inputProperties", "inputProperty %s.%s cannot be a derived property", ot.APIName, inp)
+		case src.Cipher != nil:
+			c.errf("OT044", prop.Pos, fp+".inputProperties", "inputProperty %s.%s cannot be a Cipher-encrypted property", ot.APIName, inp)
+		case src.Type.Base == TVector:
+			c.errf("OT044", prop.Pos, fp+".inputProperties", "inputProperty %s.%s cannot be a vector property", ot.APIName, inp)
+		}
+	}
 }
 
 func (c *compiler) checkDerivedCycles() {
@@ -495,6 +574,13 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 			for _, arg := range d.Expr.Args {
 				if arg.Property != "" {
 					walk(propNode{u.typ, arg.Property})
+				}
+			}
+		}
+		if d.Function != nil {
+			for _, inp := range d.Function.InputProperties {
+				if inp != "" {
+					walk(propNode{u.typ, inp})
 				}
 			}
 		}

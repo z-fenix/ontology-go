@@ -55,6 +55,7 @@ action:
   syncWait: 10s                     # ONTO_ACTION_SYNC_WAIT
 
 automate:                           # automate-service (Spec 7.2)
+  enabled: true                     # ONTO_AUTOMATE_ENABLED: automate-service runs, so action-service accepts scheduled actions
   pollInterval: 2s                  # ONTO_AUTOMATE_POLL_INTERVAL: edits.outbox poll interval when caught up
   scheduleTick: 1m                  # ONTO_AUTOMATE_SCHEDULE_TICK
   syncWait: 5s                      # ONTO_AUTOMATE_SYNC_WAIT: wait for a write-back before recording PENDING

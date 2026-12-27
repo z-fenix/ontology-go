@@ -70,7 +70,7 @@ paths:
       summary: Validate an action without running it
       tags:
       - actions
-      description: Checks parameters, permissions and submission criteria; writes nothing.
+      description: Checks parameters, permissions, submission criteria and, when given, scheduledAt; writes nothing.
       requestBody:
         required: true
         content:
@@ -111,8 +111,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '501':
-          description: FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
-            engine.
+          description: 'FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
+            engine. For a request with scheduledAt: SCHEDULED_ACTIONS_DISABLED (automate-service is not enabled) or
+            SCHEDULED_ACTIONS_NEED_IAM (the deployment does not use the built-in IAM).'
           content:
             application/json:
               schema:
@@ -144,7 +145,11 @@ paths:
         in: header
         required: false
         description: 'Makes retries safe: the same key with the same parameters returns the first run''s result;
-          with different parameters it fails with IDEMPOTENCY_KEY_REUSED.'
+          with different parameters it fails with IDEMPOTENCY_KEY_REUSED. With scheduledAt, the same key, parameters
+          and time return the action that was scheduled first, also after its time: with status SCHEDULED or PENDING_APPROVAL,
+          and with status COMMITTED and its actionRid once an action that needed no approval ran. Another time, or none,
+          counts as different parameters. If an action that needed no approval was withdrawn or failed, the key fails
+          with ACTION_RUN_FAILED, whose details name the scheduledActionId; use a new key to schedule it again.'
         schema:
           type: string
           maxLength: 200
@@ -194,8 +199,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '501':
-          description: FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
-            engine.
+          description: 'FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
+            engine. For a request with scheduledAt: SCHEDULED_ACTIONS_DISABLED (automate-service is not enabled) or
+            SCHEDULED_ACTIONS_NEED_IAM (the deployment does not use the built-in IAM).'
           content:
             application/json:
               schema:
@@ -225,7 +231,7 @@ paths:
       summary: Run an action for several parameter sets
       tags:
       - actions
-      description: Runs the action across multiple parameter sets. By default each item commits or fails independently; set atomic=true to execute all items in one PostgreSQL transaction with intra-batch read-your-writes and full rollback on any error. The rate limit is charged per item.
+      description: Runs the action across multiple parameter sets. By default each item commits or fails independently; set atomic=true to execute all items in one PostgreSQL transaction with intra-batch read-your-writes and full rollback on any error. The rate limit is charged per item. A batch cannot schedule actions; if any item has scheduledAt, the whole batch is refused with 400 BATCH_SCHEDULING_UNSUPPORTED and nothing runs. Submit scheduled actions one by one to the apply endpoint.
       requestBody:
         required: true
         content:
@@ -1308,7 +1314,7 @@ paths:
     post:
       operationId: cancelScheduledAction
       summary: Cancel a pending or scheduled deferred action
-      description: Cancels a PENDING_APPROVAL or SCHEDULED action prior to due execution. Permitted only for the original initiator or a platform administrator.
+      description: Cancels a PENDING_APPROVAL or SCHEDULED action prior to due execution and closes its approval request. If either fails, the error is returned and the operation can be repeated. Permitted only for the original initiator or a platform administrator.
       tags:
       - actions
       parameters:
@@ -1349,7 +1355,7 @@ paths:
   /api/v1/ontologies/{ont}/approvals/{id}/execute:
     post:
       summary: Carry out an approved Action that waits for its requester
-      description: An approved action runs at once as its requester. When its remote function needs the requester's credentials and the identity provider issues none on their behalf, the request stays APPROVED until the requester calls this operation.
+      description: An approved action runs at once as its requester. When its remote function needs the requester's credentials and the identity provider issues none on their behalf, the request stays APPROVED until the requester calls this operation. The action of a scheduled request runs at its time only, so this operation fails with 409 ACTION_SCHEDULED.
       tags:
       - approvals
       parameters:
@@ -1918,7 +1924,7 @@ components:
         scheduledAt:
           type: string
           format: date-time
-          description: Optional future RFC3339 timestamp to defer execution; transitions to SCHEDULED only after any required approvals pass.
+          description: Optional future RFC3339 timestamp to defer execution. The action never runs earlier, also when it is approved before. When it is due it is checked again, with the rights its initiator has by then; if the initiator may not act any more, it ends as FAILED with REQUESTER_NOT_PERMITTED and the initiator is notified. A time that is not in the future is refused with 400 INVALID_SCHEDULED_AT. Inside a scenario (X-Onto-Scenario) an action cannot be scheduled; it is refused with 400 SCENARIO_SCHEDULING_UNSUPPORTED and not applied to the scenario.
     BatchRequest:
       type: object
       required:
@@ -1932,7 +1938,21 @@ components:
           minItems: 1
           maxItems: 100
           items:
-            $ref: '#/components/schemas/ApplyRequest'
+            $ref: '#/components/schemas/BatchRequestItem'
+    BatchRequestItem:
+      type: object
+      description: One invocation of the action. Unlike ApplyRequest it cannot have scheduledAt; a batch with such an item is refused with BATCH_SCHEDULING_UNSUPPORTED.
+      required:
+      - parameters
+      properties:
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Action parameters by apiName, as in ApplyRequest.
+        ontologyVersion:
+          type: integer
+          format: int64
+          description: 'Pin an ontology version (default: active).'
     CriterionResult:
       type: object
       required:
@@ -1945,6 +1965,11 @@ components:
           type: boolean
         message:
           type: string
+        parameterErrors:
+          type: object
+          description: Per-parameter validation messages returned by hosted validation functions (AT016).
+          additionalProperties:
+            type: string
     Validation:
       type: object
       required:
@@ -1960,6 +1985,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CriterionResult'
+        parameterErrors:
+          type: object
+          description: Merged per-parameter validation errors across failed submission criteria.
+          additionalProperties:
+            type: string
     LinkEdit:
       type: object
       required:
@@ -2085,6 +2115,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         targetVersions:
           type: object
           additionalProperties:
@@ -2092,6 +2123,15 @@ components:
             format: int64
         actorId:
           type: string
+        actorKind:
+          type: string
+          enum:
+          - USER
+          - AGENT
+          - SERVICE
+        actorOnBehalfOf:
+          type: string
+          description: The person an agent scheduled the action for.
         approvalId:
           type: string
         scheduledAt:
@@ -2687,6 +2727,7 @@ components:
         parameters:
           type: object
           additionalProperties: true
+          description: As submitted, except that values on their way into encrypted properties appear as masks.
         edits:
           $ref: '#/components/schemas/EditSummary'
         plannedEffects:

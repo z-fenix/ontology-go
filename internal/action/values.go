@@ -13,6 +13,7 @@ import (
 
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -281,6 +282,11 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 	}
 	if p.CodeRule != "" {
 		if s, ok := v.(string); ok && idgen.IsDraftPlaceholder(s) {
+			return nil
+		}
+	}
+	if p.Cipher != nil {
+		if s, ok := v.(string); ok && secrets.IsCipherEnvelopeForChannel(s, p.Cipher.Channel) {
 			return nil
 		}
 	}

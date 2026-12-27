@@ -6,7 +6,8 @@ import "fmt"
 // active version (Spec §3.6, MG001/MG002).
 type MigrationPlan struct {
 	// Apply lists the migrations whose change happens in this publish, in declaration order.
-	// dropAllEdits is always listed: OMS runs it once per key and records that it did.
+	// dropAllEdits and transformProperty are always listed: the versions do not tell whether they ran, so OMS runs
+	// them once per key and records that it did.
 	Apply []Migration `json:"apply"`
 	// Skipped lists migrations that have nothing to do, mostly because the active version already
 	// contains their change.
@@ -51,7 +52,17 @@ func PlanMigrations(active, next *CompiledOntology) MigrationPlan {
 const alreadyApplied = "already applied in the active version; this migration can be removed"
 
 func classifyMigration(active, next *CompiledOntology, m Migration) (migrationVerdict, string) {
-	if m.Type == MigDropAllEdits {
+	switch m.Type {
+	case MigDropAllEdits:
+		return verdictApply, ""
+	case MigTransformProperty:
+		var pn *Property
+		if ot := next.ObjectTypes[m.ObjectType]; ot != nil && m.Property != ot.PrimaryKey {
+			pn = ot.Properties[m.Property]
+		}
+		if pn == nil || pn.IsDerived() || pn.Cipher != nil || pn.Type.Base == TVector {
+			return verdictInvalid, fmt.Sprintf("transformProperty: %s has no eligible persisted property %q", m.ObjectType, m.Property)
+		}
 		return verdictApply, ""
 	}
 	if active == nil {

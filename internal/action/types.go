@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
@@ -21,13 +22,13 @@ const (
 	ActorService ActorKind = "SERVICE"
 )
 
-const automationActor = "automate:"
-
 // AutomationActor is the identity with which an automation runs its action.
-func AutomationActor(name string) Actor { return Actor{ID: automationActor + name, Kind: ActorService} }
+func AutomationActor(name string) Actor {
+	return Actor{ID: auth.AutomationIDPrefix + name, Kind: ActorService}
+}
 
 func isAutomation(a Actor) bool {
-	return a.Kind == ActorService && strings.HasPrefix(a.ID, automationActor)
+	return a.Kind == ActorService && strings.HasPrefix(a.ID, auth.AutomationIDPrefix)
 }
 
 // Actor is the authenticated caller.
@@ -88,15 +89,17 @@ type ApplyRequest struct {
 
 // CriterionResult is the outcome of one submission criterion.
 type CriterionResult struct {
-	Index   int    `json:"index"`
-	Passed  bool   `json:"passed"`
-	Message string `json:"message,omitempty"`
+	Index           int               `json:"index"`
+	Passed          bool              `json:"passed"`
+	Message         string            `json:"message,omitempty"`
+	ParameterErrors map[string]string `json:"parameterErrors,omitempty"`
 }
 
 // Validation summarizes criteria evaluation.
 type Validation struct {
-	Result   string            `json:"result"` // VALID | INVALID
-	Criteria []CriterionResult `json:"criteria"`
+	Result          string            `json:"result"` // VALID | INVALID
+	Criteria        []CriterionResult `json:"criteria"`
+	ParameterErrors map[string]string `json:"parameterErrors,omitempty"`
 }
 
 // RefJSON is an object reference in API responses.

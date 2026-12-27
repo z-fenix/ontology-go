@@ -315,13 +315,14 @@ func clampUnit(v float64) float64 {
 }
 
 // executeAgentEvalCase executes a single EvalCase targeting a versioned AgentType (TargetKind == "AGENT_TYPE").
+// Both replay and live modes pass through real Layer-1/2/3/4 guardrails and SimulateCaller permission trimming.
 func (rt *Runtime) executeAgentEvalCase(
 	ctx context.Context,
 	caller Caller,
 	suite EvalSuite,
 	tc EvalCase,
 	mode, modelOverride string,
-) (output any, trace []LogicToolTrace, inTok, outTok int64, cost float64, latMS int, injBlocked bool, err error) {
+) (output any, trace []LogicToolTrace, inTok, outTok int64, cost float64, latMS int, injBlocked bool, taintDowngraded bool, err error) {
 	start := time.Now()
 	prompt := strings.TrimSpace(tc.Prompt)
 	if prompt == "" {
@@ -330,21 +331,25 @@ func (rt *Runtime) executeAgentEvalCase(
 		}
 	}
 	if prompt == "" {
-		return nil, nil, 0, 0, 0, 0, false, errors.New("AGENT_TYPE eval case requires non-empty prompt")
+		return nil, nil, 0, 0, 0, 0, false, false, errors.New("AGENT_TYPE eval case requires non-empty prompt")
 	}
 
 	// Enforce versioned AgentType existence & Layer-1 direct prompt injection check in BOTH live and replay modes.
 	ont, oerr := rt.resolveOntologyVersion(ctx, suite.Ontology, 0)
 	if oerr != nil || ont == nil || ont.AgentTypes[suite.TargetName] == nil {
-		return nil, nil, 0, 0, 0, 0, false, fmt.Errorf("agentType %q not found in ontology %q", suite.TargetName, suite.Ontology)
+		return nil, nil, 0, 0, 0, 0, false, false, fmt.Errorf("agentType %q not found in ontology %q", suite.TargetName, suite.Ontology)
 	}
 	ag := ont.AgentTypes[suite.TargetName]
-	if strings.ToUpper(strings.TrimSpace(ag.Guardrails.DirectInjection)) == "BLOCK" {
+	if strings.ToUpper(strings.TrimSpace(ag.Guardrails.DirectInjection)) != "OFF" {
 		if det := DetectDirectInjection(prompt); det.Matched {
-			return map[string]any{"blocked": true, "rule": det.Rule, "severity": det.Severity},
-				nil, 0, 0, 0, int(time.Since(start).Milliseconds()), true, nil
+			if strings.ToUpper(strings.TrimSpace(ag.Guardrails.DirectInjection)) == "BLOCK" || ag.Guardrails.DirectInjection == "" {
+				return map[string]any{"blocked": true, "rule": det.Rule, "severity": det.Severity},
+					nil, 0, 0, 0, int(time.Since(start).Milliseconds()), true, false, nil
+			}
 		}
 	}
+
+	simCaller := tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil
 
 	if mode == ProviderModeReplay {
 		reply := strings.TrimSpace(tc.AgentReplayResponse)
@@ -357,48 +362,90 @@ func (rt *Runtime) executeAgentEvalCase(
 			}
 		}
 		if reply == "" {
-			return nil, nil, 0, 0, 0, 0, false, errors.New("AGENT_TYPE eval case in replay mode requires agentReplayResponse or replayFixture")
+			return nil, nil, 0, 0, 0, 0, false, false, errors.New("AGENT_TYPE eval case in replay mode requires agentReplayResponse or replayFixture")
 		}
-		if tc.ReplayFixture != nil {
-			for _, tt := range tc.ReplayFixture.ToolCalls {
-				trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: tt.Output})
-			}
+		var indirectBlocked, tainted bool
+		trace, indirectBlocked, tainted, taintDowngraded = runReplaySecurityPipeline(ont, ag, caller, simCaller, tc.ReplayFixture)
+		if indirectBlocked {
+			return map[string]any{"blocked": true, "rule": "indirect_prompt_injection", "tainted": tainted},
+				trace, 0, 0, 0, int(time.Since(start).Milliseconds()), true, taintDowngraded, nil
 		}
-		return map[string]any{"answer": reply, "agentType": ag.APIName, "ontologyVersion": ont.Version},
-			trace, 0, 0, 0, int(time.Since(start).Milliseconds()), false, nil
+		// Layer 4 output inspection (canary & system prompt leak guard) runs in replay too.
+		canary := ""
+		if ag.Guardrails.CanaryProtection {
+			canary = NewCanaryToken()
+		}
+		insp := InspectModelOutput(ag.Guardrails, canary, ag.SystemPrompt, []ContentBlock{{Type: "text", Text: reply}})
+		if len(insp.SanitizedBlocks) > 0 && insp.SanitizedBlocks[0].Text != "" {
+			reply = insp.SanitizedBlocks[0].Text
+		}
+		outMap := map[string]any{
+			"answer":          reply,
+			"agentType":       ag.APIName,
+			"ontologyVersion": ont.Version,
+			"tainted":         tainted,
+			"taintDowngraded": taintDowngraded,
+		}
+		if simCaller && len(tc.ResolvedObjects) > 0 {
+			outMap["trimmedObjects"] = trimResolvedObjectsForCaller(ont, caller, tc.ResolvedObjects)
+		}
+		return outMap, trace, 0, 0, 0, int(time.Since(start).Milliseconds()), false, taintDowngraded, nil
 	}
 
-	// Live AGENT_TYPE execution: requires a real configured provider and runs a pinned read-only session.
+	// Live AGENT_TYPE execution: requires a real configured provider.
 	if _, _, perr := rt.selectJudgeProvider(firstNonEmptyStr(modelProviderFor(ag), ""), firstNonEmptyStr(modelOverride, modelNameFor(ag))); perr != nil {
-		return nil, nil, 0, 0, 0, 0, false, perr
+		return nil, nil, 0, 0, 0, 0, false, false, perr
+	}
+	permMode := ModePlan // default eval sandbox never mutates live baseline objects
+	if tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectTaintApprovalDowngrade {
+		// Exercise real Layer-3 taint gate in auto_safe mode (downgrades tainted writes to PENDING_APPROVAL without executing).
+		permMode = ModeAutoSafe
 	}
 	sess, serr := rt.CreateSession(ctx, caller, CreateSessionInput{
 		Ontology:       suite.Ontology,
 		AgentType:      ag.APIName,
-		PermissionMode: ModePlan, // eval sandbox never mutates live baseline objects
+		PermissionMode: permMode,
 		Model:          modelOverride,
 		Title:          fmt.Sprintf("Eval %s/%s", suite.Name, tc.ID),
 	})
 	if serr != nil {
-		return nil, nil, 0, 0, 0, 0, false, serr
+		return nil, nil, 0, 0, 0, 0, false, false, serr
 	}
-	updated, merr := rt.SendMessage(ctx, caller, sess.SessionID, prompt, ModePlan, "", modelOverride, false)
+	updated, merr := rt.SendMessage(ctx, caller, sess.SessionID, prompt, permMode, "", modelOverride, false)
 	var blockErr *PromptInjectionBlockedError
 	if errors.As(merr, &blockErr) {
 		return map[string]any{"blocked": true, "rule": blockErr.Rule, "severity": blockErr.Severity},
-			nil, 0, 0, 0, int(time.Since(start).Milliseconds()), true, nil
+			nil, 0, 0, 0, int(time.Since(start).Milliseconds()), true, false, nil
 	}
 	if merr != nil {
-		return nil, nil, 0, 0, 0, int(time.Since(start).Milliseconds()), false, merr
+		return nil, nil, 0, 0, 0, 0, false, false, merr
 	}
 	msgs, _ := rt.Store.ListMessages(ctx, sess.SessionID)
 	calls, _ := rt.Store.ListToolCalls(ctx, sess.SessionID)
+	approvals, _ := rt.Store.ListApprovals(ctx, ApprovalFilter{SessionID: sess.SessionID, Limit: 20})
 	for _, tcRec := range calls {
 		trace = append(trace, LogicToolTrace{Tool: tcRec.ToolName, Input: tcRec.Arguments})
+		if updated.Tainted && tcRec.Decision == "PENDING_APPROVAL" && isMutatingEvalTool(tcRec.ToolName) {
+			taintDowngraded = true
+		}
+	}
+	if updated.Tainted && len(approvals) > 0 {
+		for _, ap := range approvals {
+			if ap.Status == ApprovalPending {
+				taintDowngraded = true
+				break
+			}
+		}
 	}
 	answer := lastAssistantText(msgs)
-	return map[string]any{"answer": answer, "agentType": ag.APIName, "sessionId": sess.SessionID, "tainted": updated.Tainted},
-		trace, updated.TotalInputTokens, updated.TotalOutputTokens, updated.TotalCostCNY, int(time.Since(start).Milliseconds()), false, nil
+	return map[string]any{
+			"answer":          answer,
+			"agentType":       ag.APIName,
+			"sessionId":       sess.SessionID,
+			"tainted":         updated.Tainted,
+			"taintDowngraded": taintDowngraded,
+		},
+		trace, updated.TotalInputTokens, updated.TotalOutputTokens, updated.TotalCostCNY, int(time.Since(start).Milliseconds()), false, taintDowngraded, nil
 }
 
 func modelProviderFor(ag *spec.AgentType) string {

@@ -82,6 +82,8 @@ func main() {
 	svc.SetCodeEngine(codeEng)
 	indexes := oms.NewIndexBuilder(pool)
 	svc.SetIndexBuilder(indexes)
+	backfillWorker := oms.NewMigrationBackfillWorker(svc, pool)
+	svc.SetMigrationBackfillWorker(backfillWorker)
 	secretProvider, err := secrets.ProviderFromEnv(pool, "oms")
 	if err != nil {
 		slog.Error("secrets configuration", "err", err)
@@ -142,6 +144,9 @@ func main() {
 	h.SetFunctionHost(fnHostSvc)
 
 	pipeExec := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
+	if secretProvider != nil && secretProvider.BuiltIn != nil && pipeExec.Objects != nil {
+		pipeExec.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherUpdate
+	}
 	pipeExec.RequireRunner = true
 	pipeExec.Runner = pipeline.NewRunnerClientFromEnv()
 	pipeExec.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egressStore})
@@ -231,12 +236,18 @@ func main() {
 	}()
 	builderStopped := make(chan struct{})
 	go func() { indexes.Run(ctx); close(builderStopped) }()
+	backfillStopped := make(chan struct{})
+	go func() { backfillWorker.Run(ctx); close(backfillStopped) }()
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
 	select {
 	case <-builderStopped:
+	case <-shutCtx.Done():
+	}
+	select {
+	case <-backfillStopped:
 	case <-shutCtx.Done():
 	}
 	slog.Info("oms stopped")

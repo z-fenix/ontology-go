@@ -85,7 +85,7 @@ const DEMO_PERSONAS = [
 
 type PortalStage =
   | { kind: "home" }
-  | { kind: "app"; ontology: string; appName: string; pageId?: string; varParams?: Record<string, string>; label?: string }
+  | { kind: "app"; ontology: string; appName: string; pageId?: string; savedViewId?: string; varParams?: Record<string, string>; label?: string }
   | { kind: "report"; ontology: string; reportId: string; label?: string }
   | { kind: "inbox" }
   | { kind: "approvals"; target?: ApprovalTarget };
@@ -1194,6 +1194,7 @@ export function PortalWorkspaceView({
                   session={{ ...session, ontology: stage.ontology, branch: "main" }}
                   appSpec={activeAppSpec}
                   initialPageId={stage.pageId}
+                  initialSavedViewId={stage.savedViewId}
                   initialVarParams={stage.varParams}
                   onNavigateApp={(req) => {
                     const targetInCompiled = activeAppCompiled.workshopApps?.[req.targetApp];

@@ -30,16 +30,17 @@ func newSDKCmd(stdout, stderr io.Writer) *cobra.Command {
 
 func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 	var (
-		lang, out, header, javaPackage, javaClass, goPackage string
-		appRef, omsURL, ontology, actor, orgID, sdkVersion   string
-		version                                              int64
-		timeout                                              time.Duration
+		lang, out, header, javaPackage, javaClass, goPackage       string
+		appRef, omsURL, ontology, branch, actor, orgID, sdkVersion string
+		version                                                    int64
+		timeout                                                    time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "generate [dir]",
-		Short: "Generate a typed client (TypeScript, React Hooks, React npm package, Python, Java or Go), optionally scoped to an application",
+		Short: "Generate a typed client (TypeScript, React Hooks, React npm package, Python, Java or Go), optionally scoped to an application or draft branch",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			branch = strings.TrimSpace(branch)
 			// Online mode: fetch application-scoped SDK directly from live OMS.
 			if strings.TrimSpace(omsURL) != "" {
 				if strings.TrimSpace(ontology) == "" {
@@ -50,6 +51,7 @@ func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 				}
 				payload := map[string]any{
 					"lang":        lang,
+					"branch":      branch,
 					"sdkVersion":  sdkVersion,
 					"javaPackage": javaPackage,
 					"javaClass":   javaClass,
@@ -70,6 +72,9 @@ func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 				req.Header.Set("Content-Type", "application/json")
 				if strings.TrimSpace(orgID) != "" {
 					req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+				}
+				if branch != "" && branch != "main" {
+					req.Header.Set(tenant.BranchHeader, branch)
 				}
 				if err := authorize(req, actor); err != nil {
 					return err
@@ -115,8 +120,24 @@ func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 				return errFailed
 			}
 			ont.Version = version
+			effectiveSDKVer := strings.TrimSpace(sdkVersion)
+			if branch != "" && branch != "main" && !strings.Contains(effectiveSDKVer, "-branch.") {
+				base := effectiveSDKVer
+				if base == "" {
+					base = "0.1.0"
+				}
+				if idx := strings.IndexAny(base, "-+"); idx > 0 {
+					base = base[:idx]
+				}
+				vNum := version
+				if vNum <= 0 {
+					vNum = 1
+				}
+				effectiveSDKVer = fmt.Sprintf("%s-branch.%s.v%d", base, sanitizeBranchSlugCLI(branch), vNum)
+			}
 			opts := codegen.Options{
 				Header:      header,
+				SDKVersion:  effectiveSDKVer,
 				JavaPackage: javaPackage,
 				JavaClass:   javaClass,
 				GoPackage:   goPackage,
@@ -130,8 +151,21 @@ func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("parse --app manifest %q: %w", appRef, err)
 				}
-				if strings.TrimSpace(sdkVersion) != "" {
-					subSpec.SDKVersion = strings.TrimSpace(sdkVersion)
+				if effectiveSDKVer != "" {
+					subSpec.SDKVersion = effectiveSDKVer
+				} else if branch != "" && branch != "main" && !strings.Contains(subSpec.SDKVersion, "-branch.") {
+					base := strings.TrimSpace(subSpec.SDKVersion)
+					if base == "" {
+						base = "0.1.0"
+					}
+					if idx := strings.IndexAny(base, "-+"); idx > 0 {
+						base = base[:idx]
+					}
+					vNum := version
+					if vNum <= 0 {
+						vNum = 1
+					}
+					subSpec.SDKVersion = fmt.Sprintf("%s-branch.%s.v%d", base, sanitizeBranchSlugCLI(branch), vNum)
 				}
 				_, report, err := codegen.Subset(ont, subSpec)
 				if err != nil {
@@ -159,6 +193,7 @@ func newSDKGenerateCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&sdkVersion, "sdk-version", "", "override SDK SemVer label recorded in generated headers")
 	cmd.Flags().StringVar(&omsURL, "oms", "", "optional OMS base URL to generate directly from a registered SDK application")
 	cmd.Flags().StringVar(&ontology, "ontology", "", "target ontology apiName when using --oms")
+	cmd.Flags().StringVar(&branch, "branch", "", "optional draft branch name (emits pre-release SemVer <ver>-branch.<slug>.v<head>)")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
@@ -193,13 +228,35 @@ func newSDKAppsCmd(stdout, stderr io.Writer) *cobra.Command {
 	return appsCmd
 }
 
+func sanitizeBranchSlugCLI(branch string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(branch)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	s := strings.TrimRight(b.String(), "-")
+	if s == "" {
+		return "draft"
+	}
+	if len(s) > 40 {
+		s = strings.TrimRight(s[:40], "-")
+	}
+	return s
+}
+
 func newSDKAppsListCmd(stdout io.Writer) *cobra.Command {
-	var omsURL, ontology, actor, orgID string
+	var omsURL, ontology, branch, actor, orgID string
 	var asJSON bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List registered SDK applications and drift status for an ontology",
+		Short: "List registered SDK applications and drift status for an ontology (main or draft branch)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(omsURL) == "" || strings.TrimSpace(ontology) == "" {
 				return fmt.Errorf("--oms and --ontology are required")
@@ -207,12 +264,18 @@ func newSDKAppsListCmd(stdout io.Writer) *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			url := fmt.Sprintf("%s/api/v1/ontologies/%s/sdkApps", strings.TrimRight(omsURL, "/"), ontology)
+			if br := strings.TrimSpace(branch); br != "" && br != "main" {
+				url += "?branch=" + br
+			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 			if err != nil {
 				return err
 			}
 			if strings.TrimSpace(orgID) != "" {
 				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if br := strings.TrimSpace(branch); br != "" && br != "main" {
+				req.Header.Set(tenant.BranchHeader, br)
 			}
 			if err := authorize(req, actor); err != nil {
 				return err
@@ -250,6 +313,7 @@ func newSDKAppsListCmd(stdout io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
 	cmd.Flags().StringVar(&ontology, "ontology", "", "target ontology apiName")
+	cmd.Flags().StringVar(&branch, "branch", "", "optional draft branch name to evaluate closure and drift against")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")

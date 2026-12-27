@@ -108,7 +108,7 @@ type ProposalComment struct {
 
 // ProposalCheck reports one automated pre-merge gate evaluation.
 type ProposalCheck struct {
-	Name    string         `json:"name"`   // compile_diagnostics | merge_conflicts | blast_radius | approvals
+	Name    string         `json:"name"`   // compile_diagnostics | merge_conflicts | blast_radius | sdk_consumer_compatibility | aip_eval_regression | approvals
 	Status  string         `json:"status"` // PASS | WARN | FAIL
 	Summary string         `json:"summary"`
 	Details map[string]any `json:"details,omitempty"`
@@ -592,7 +592,6 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		detail.Impact = &imp
 		hasBreaking = imp.RiskLevel == "CRITICAL" || imp.RiskLevel == "HIGH" || hasBreakingChange(cs)
 	}
-	detail.HasBreakingChanges = hasBreaking
 	if hasBreaking {
 		detail.Checks = append(detail.Checks, ProposalCheck{
 			Name:    "blast_radius",
@@ -609,7 +608,49 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		})
 	}
 
-	// 4. Reviewer quorum & unresolved REQUEST_CHANGES check
+	// 4. OSDK consumer compatibility check across all registered tenant SDK applications
+	sdkApps, _ := s.store.ListSDKApplications(ctx, ontology)
+	sdkImpacts := evaluateSDKConsumerCompatibility(mainOnt, branchOnt, sdkApps)
+	if len(sdkImpacts) > 0 {
+		hasBreaking = true
+		sdkStatus := CheckWarn
+		if prot.RequireSDKCompat {
+			sdkStatus = CheckFail
+		}
+		detail.Checks = append(detail.Checks, ProposalCheck{
+			Name:    "sdk_consumer_compatibility",
+			Status:  sdkStatus,
+			Summary: fmt.Sprintf("%d / %d registered OSDK application(s) impacted by breaking drift", len(sdkImpacts), len(sdkApps)),
+			Details: map[string]any{
+				"totalApps":        len(sdkApps),
+				"impactedCount":    len(sdkImpacts),
+				"impactedApps":     sdkImpacts,
+				"requireSdkCompat": prot.RequireSDKCompat,
+			},
+		})
+	} else {
+		detail.Checks = append(detail.Checks, ProposalCheck{
+			Name:    "sdk_consumer_compatibility",
+			Status:  CheckPass,
+			Summary: fmt.Sprintf("All %d registered OSDK application(s) remain compatible", len(sdkApps)),
+			Details: map[string]any{
+				"totalApps":        len(sdkApps),
+				"impactedCount":    0,
+				"impactedApps":     []SDKConsumerImpact{},
+				"requireSdkCompat": prot.RequireSDKCompat,
+			},
+		})
+	}
+	detail.HasBreakingChanges = hasBreaking
+
+	// 5. AIP EvalSuite regression gate (replay | live | off)
+	evalCheck, evalBlockReason := s.evaluateAIPEvalRegressionGate(ctx, ontology, prop.SourceBranch, prot, mainOnt, branchOnt)
+	detail.Checks = append(detail.Checks, evalCheck)
+	if evalBlockReason != "" {
+		detail.BlockingReasons = append(detail.BlockingReasons, evalBlockReason)
+	}
+
+	// 6. Reviewer quorum & unresolved REQUEST_CHANGES check
 	required := prot.MinApprovals
 	if hasBreaking && prot.MinApprovalsForBreaking > required {
 		required = prot.MinApprovalsForBreaking
@@ -1076,6 +1117,15 @@ func (s *Service) MergeProposal(
 	}
 	for _, r := range detail.BlockingReasons {
 		switch r {
+		case "aip_eval_provider_not_configured":
+			return nil, apperr.New(http.StatusServiceUnavailable, "LLM_PROVIDER_NOT_CONFIGURED",
+				"proposal #%d cannot merge: branch protection requires live AIP evaluation gate, but no live LLM provider is configured", prop.Number)
+		case "aip_eval_unavailable":
+			return nil, apperr.New(http.StatusServiceUnavailable, "AGENT_EVAL_UNAVAILABLE",
+				"proposal #%d cannot merge: AIP evaluation service is unavailable", prop.Number)
+		case "aip_eval_regression_failed":
+			return nil, apperr.Conflict("AIP_EVAL_REGRESSION_FAILED",
+				"proposal #%d failed AIP evaluation regression gate", prop.Number)
 		case "changes_requested":
 			return nil, apperr.Conflict("CHANGES_REQUESTED", "unresolved change requests block merge of proposal #%d", prop.Number)
 		case "approvals_required":
@@ -1093,15 +1143,23 @@ func (s *Service) MergeProposal(
 	}
 
 	justification := strings.TrimSpace(in.Justification)
-	if detail.HasBreakingChanges && detail.Protection.RequireBreakingAck {
+	if detail.HasBreakingChanges && (detail.Protection.RequireBreakingAck || detail.Protection.RequireSDKCompat) {
 		if !in.AcknowledgeBreaking || len(justification) < 8 {
-			return nil, apperr.New(http.StatusPreconditionRequired, "BREAKING_CHANGE_ACK_REQUIRED",
-				"proposal #%d introduces breaking or high-risk changes; acknowledgeBreaking=true and justification (min 8 chars) are required",
-				prop.Number).WithDetails(map[string]any{
+			ackDetails := map[string]any{
 				"riskLevel":          riskLevelOf(detail.Impact),
 				"hasBreakingChanges": true,
 				"minJustification":   8,
-			})
+			}
+			for _, ck := range detail.Checks {
+				if ck.Name == "sdk_consumer_compatibility" && ck.Details != nil {
+					if impacted, ok := ck.Details["impactedApps"]; ok {
+						ackDetails["impactedSdkApps"] = impacted
+					}
+				}
+			}
+			return nil, apperr.New(http.StatusPreconditionRequired, "BREAKING_CHANGE_ACK_REQUIRED",
+				"proposal #%d introduces breaking or high-risk changes; acknowledgeBreaking=true and justification (min 8 chars) are required",
+				prop.Number).WithDetails(ackDetails)
 		}
 	}
 
@@ -1398,7 +1456,7 @@ func (h *Handler) createProposal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getProposal(w http.ResponseWriter, r *http.Request) {
-	detail, err := h.svc.GetProposalDetail(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"))
+	detail, err := h.svc.GetProposalDetail(withEvalGateAuth(r.Context(), r), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -1407,7 +1465,7 @@ func (h *Handler) getProposal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) submitProposal(w http.ResponseWriter, r *http.Request) {
-	detail, err := h.svc.SubmitProposal(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), principalFrom(r).ID)
+	detail, err := h.svc.SubmitProposal(withEvalGateAuth(r.Context(), r), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -1421,7 +1479,7 @@ func (h *Handler) reviewProposal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	detail, err := h.svc.ReviewProposal(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), in, principalFrom(r).ID)
+	detail, err := h.svc.ReviewProposal(withEvalGateAuth(r.Context(), r), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), in, principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -1438,7 +1496,7 @@ func (h *Handler) dismissProposalReview(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	detail, err := h.svc.DismissProposalReview(
-		r.Context(),
+		withEvalGateAuth(r.Context(), r),
 		chi.URLParam(r, "ont"),
 		chi.URLParam(r, "proposalId"),
 		chi.URLParam(r, "reviewId"),
@@ -1492,7 +1550,7 @@ func (h *Handler) mergeProposal(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(in.Justification) == "" {
 		in.Justification = strings.TrimSpace(r.Header.Get(audit.HeaderJustification))
 	}
-	res, err := h.svc.MergeProposal(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), in, principalFrom(r))
+	res, err := h.svc.MergeProposal(withEvalGateAuth(r.Context(), r), chi.URLParam(r, "ont"), chi.URLParam(r, "proposalId"), in, principalFrom(r))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

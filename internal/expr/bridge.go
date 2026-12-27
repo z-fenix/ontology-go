@@ -22,4 +22,5 @@ func init() {
 			return ParseTemplate(template).Compile(env)
 		},
 	)
+	spec.SetTransformExprHook(ValidateTransformExpr)
 }

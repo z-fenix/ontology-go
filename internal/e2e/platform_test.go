@@ -121,15 +121,7 @@ func startPlatformOn(t *testing.T, on infrastructure) *platform {
 	maps.Copy(p.env, on.env)
 
 	// The permission model comes first: IAM writes its own grants into the store.
-	out := p.run(t, nil, "ontoctl", "fga", "init", "examples/ontology", "--fga-url", fga, "--store", "e2e",
-		"--model", "examples/enterprise-agent/openfga-model.json", "--seed", "examples/enterprise-agent/openfga-tuples.json")
-	for _, name := range []string{"ONTO_FGA_STORE_ID", "ONTO_FGA_MODEL_ID"} {
-		m := regexp.MustCompile(name + `=['"]?([^'"\s]+)`).FindStringSubmatch(out)
-		if m == nil {
-			t.Fatalf("ontoctl fga init printed no %s:\n%s", name, out)
-		}
-		p.env[name] = m[1]
-	}
+	p.createStore(t)
 
 	p.start(t, "iam-service", map[string]string{"ONTO_IAM_ADDR": p.host("iam-service"), "ONTO_IAM_ISSUER": p.url["iam-service"],
 		"ONTO_IAM_MASTER_KEY": masterKey, "ONTO_IAM_SEED_DEFAULTS": "true", "ONTO_IAM_DEMO_LOGIN": "true",
@@ -222,6 +214,35 @@ func (p *platform) createDatabase(t *testing.T, dsn string) {
 		sql = append(sql, string(must(os.ReadFile(file))))
 	}
 	create(t, dsn, "e2e_platform", sql...)
+}
+
+// createStore sets up the permissions in a store of OpenFGA that only this platform uses, and which is deleted after the
+// test. In a store that several platforms share, one takes back permissions that another still has on record, and those
+// that an earlier one left behind hide that some are missing.
+func (p *platform) createStore(t *testing.T) {
+	t.Helper()
+	fga := p.env["ONTO_FGA_URL"]
+	out := p.run(t, nil, "ontoctl", "fga", "init", "examples/ontology", "--fga-url", fga, "--store", "e2e-"+rand.Text(),
+		"--model", "examples/enterprise-agent/openfga-model.json", "--seed", "examples/enterprise-agent/openfga-tuples.json")
+	for _, name := range []string{"ONTO_FGA_STORE_ID", "ONTO_FGA_MODEL_ID"} {
+		m := regexp.MustCompile(name + `=['"]?([^'"\s]+)`).FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("ontoctl fga init printed no %s:\n%s", name, out)
+		}
+		p.env[name] = m[1]
+	}
+	store := fga + "/stores/" + p.env["ONTO_FGA_STORE_ID"]
+	t.Cleanup(func() {
+		res, err := http.DefaultClient.Do(must(http.NewRequest(http.MethodDelete, store, nil)))
+		if err != nil {
+			t.Logf("the store of the test is left in OpenFGA: %v", err)
+			return
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNoContent {
+			t.Errorf("DELETE %s = %s", store, res.Status)
+		}
+	})
 }
 
 // sourceTable is a statement of a seed that adds a table or a column, unless there is one.

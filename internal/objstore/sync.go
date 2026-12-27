@@ -231,6 +231,46 @@ func cloneMap(in map[string]any) map[string]any {
 	return out
 }
 
+const cipherEnvelopePrefix = "CIPHER::v1::"
+
+// sealSourceCipherProps encrypts the values of props that belong in encrypted properties. stored has the values that a
+// row of this source would replace; where nothing changed, their ciphertext stays, so that the row is no update.
+func (s *Store) sealSourceCipherProps(ctx context.Context, m *tableMeta, props, stored map[string]any) error {
+	if m == nil || len(props) == 0 {
+		return nil
+	}
+	for k, v := range props {
+		if v == nil {
+			continue
+		}
+		p := m.ot.Properties[k]
+		if p == nil || p.Cipher == nil {
+			continue
+		}
+		str, ok := v.(string)
+		if !ok {
+			str = fmt.Sprintf("%v", v)
+		}
+		if str == "" {
+			continue
+		}
+		if strings.HasPrefix(str, cipherEnvelopePrefix+p.Cipher.Channel+"::") {
+			continue
+		}
+		if s.CipherSealer == nil {
+			return fmt.Errorf("%w: cipher property %s.%s (channel %q) cannot be synced without a configured CipherSealer",
+				ErrInvalidEdit, m.ot.APIName, k, p.Cipher.Channel)
+		}
+		current, _ := stored[k].(string)
+		sealed, err := s.CipherSealer(ctx, p.Cipher.Channel, p.Cipher.EffectiveMaskPattern(), str, current)
+		if err != nil {
+			return fmt.Errorf("seal cipher property %s.%s: %w", m.ot.APIName, k, err)
+		}
+		props[k] = sealed
+	}
+	return nil
+}
+
 // UpsertFromSource merges datasource rows into the object table inside tx without emitting outbox
 // events (for direct store callers). Indexer uses UpsertFromSourceWith with EmitOutbox: true.
 func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, rows []SourceRow) (SyncStats, error) {
@@ -254,7 +294,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	for _, r := range rows {
 		pks = append(pks, r.PK)
 	}
-	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox || m.ot.StateMachine != nil)
+	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox || m.ot.StateMachine != nil || m.encrypted())
 	if err != nil {
 		return st, err
 	}
@@ -290,6 +330,13 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			}
 			props, err := storedProps(m, r)
 			if err != nil {
+				return st, err
+			}
+			var stored map[string]any
+			if state := cur[r.PK]; state != nil {
+				stored = state.props
+			}
+			if err := s.sealSourceCipherProps(ctx, m, props, stored); err != nil {
 				return st, err
 			}
 			next := pendingWrite{row: SourceRow{PK: r.PK, Props: props, TS: r.TS}, state: cur[r.PK]}

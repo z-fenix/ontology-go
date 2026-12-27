@@ -650,7 +650,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if e := typeOK(); e != nil {
 			return nil, e
 		}
-		return backendResult(backend.GetObject(ctx, h, str(args, "objectType"), str(args, "pk"))), nil
+		return backendResult(backend.GetObjectAt(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "asOf"))), nil
 	case ToolLinks:
 		if e := need("objectType", "pk", "link"); e != nil {
 			return nil, e
@@ -658,7 +658,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if e := typeOK(); e != nil {
 			return nil, e
 		}
-		return backendResult(backend.Links(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "link"), intArg(args, "pageSize"))), nil
+		return backendResult(backend.LinksAt(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "link"), intArg(args, "pageSize"), str(args, "asOf"))), nil
 	case ToolSearch, ToolAggregate:
 		if e := need("objectType"); e != nil {
 			return nil, e
@@ -669,6 +669,11 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		body := map[string]any{}
 		for k, v := range args {
 			if k != "objectType" {
+				if k == "where" {
+					if wm, ok := v.(map[string]any); ok {
+						v = normalizeWhereMap(wm)
+					}
+				}
 				body[k] = v
 			}
 		}
@@ -681,6 +686,33 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return backendResult(backend.Search(ctx, h, str(args, "objectType"), body)), nil
 		}
 		return backendResult(backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
+	case ToolTimeSeriesFormula:
+		series, ok := args["series"].([]any)
+		if !ok || len(series) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "series" must be a non-empty array`}
+		}
+		steps, ok := args["steps"].([]any)
+		if !ok || len(steps) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "steps" must be a non-empty array`}
+		}
+		return backendResult(backend.TimeSeriesFormula(ctx, h, args)), nil
+	case ToolMediaReferenceMeta:
+		if e := need("objectType", "pk", "property"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		return backendResult(backend.GetObjectMediaReferenceMeta(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "property"))), nil
+	case ToolWorkshopSavedViewsList:
+		return backendResult(backend.ListWorkshopSavedViews(ctx, h, str(args, "appName"), str(args, "pageId"))), nil
+	case ToolScheduledActionsList:
+		return backendResult(backend.ListScheduledActions(ctx, h, str(args, "status"), intArg(args, "limit"))), nil
+	case ToolScheduledActionsCancel:
+		if e := need("id"); e != nil {
+			return nil, e
+		}
+		return s.cancelScheduledAction(ctx, backend, h, p, name, args, inputs, state, caps)
 	case ToolContext:
 		seeds, ok := args["seeds"].([]any)
 		if !ok || len(seeds) == 0 {
@@ -753,6 +785,11 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		body := map[string]any{}
 		for k, v := range args {
 			if k != "interfaceType" {
+				if k == "where" {
+					if wm, ok := v.(map[string]any); ok {
+						v = normalizeWhereMap(wm)
+					}
+				}
 				body[k] = v
 			}
 		}
@@ -770,6 +807,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if !ok || len(osDef) == 0 {
 			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "objectSet" is required`}
 		}
+		osDef = normalizeObjectSetMap(osDef)
 		switch name {
 		case ToolObjectSetCreate:
 			return backendResult(backend.CreateObjectSet(ctx, h, map[string]any{"objectSet": osDef})), nil
@@ -778,6 +816,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			for k, v := range args {
 				body[k] = v
 			}
+			body["objectSet"] = osDef
 			if n := intArg(args, "pageSize"); n == 0 {
 				body["pageSize"] = 20
 			} else if n > 100 {
@@ -789,6 +828,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			for k, v := range args {
 				body[k] = v
 			}
+			body["objectSet"] = osDef
 			return backendResult(backend.ObjectSetAggregate(ctx, h, body)), nil
 		}
 	case ToolTextSearch, ToolSemanticSearch, ToolHybridSearch:
@@ -800,7 +840,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		}
 		body := map[string]any{"query": str(args, "query")}
 		if w, ok := args["where"].(map[string]any); ok && w != nil {
-			body["where"] = w
+			body["where"] = normalizeWhereMap(w)
 		}
 		switch name {
 		case ToolTextSearch:
@@ -1090,4 +1130,194 @@ func (s *Server) upgradeScenario(ctx context.Context, backend *Backend, ont *spe
 			map[string]any{"status": "DECLINED", "scenarioId": scenarioID}, false), nil
 	}
 	return backendResult(backend.UpgradeScenario(ctx, h, scenarioID)), nil
+}
+
+// normalizeWhereMap recursively rewrites `{contains: {field, shape}}` (GeoShape containment alias)
+// to `{geoContains: {field, shape}}` while preserving string substring `{contains: {field, value}}`.
+func normalizeWhereMap(w map[string]any) map[string]any {
+	if w == nil {
+		return nil
+	}
+	out := make(map[string]any, len(w))
+	for k, v := range w {
+		switch k {
+		case "contains":
+			if cm, ok := v.(map[string]any); ok {
+				if _, hasShape := cm["shape"]; hasShape {
+					if _, hasVal := cm["value"]; !hasVal {
+						out["geoContains"] = cm
+						continue
+					}
+				}
+			}
+			out[k] = v
+		case "and", "or":
+			if arr, ok := v.([]any); ok {
+				cp := make([]any, len(arr))
+				for i, item := range arr {
+					if sub, ok := item.(map[string]any); ok {
+						cp[i] = normalizeWhereMap(sub)
+					} else {
+						cp[i] = item
+					}
+				}
+				out[k] = cp
+			} else {
+				out[k] = v
+			}
+		case "not":
+			if sub, ok := v.(map[string]any); ok {
+				out[k] = normalizeWhereMap(sub)
+			} else {
+				out[k] = v
+			}
+		case "link":
+			if lm, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(lm))
+				for lk, lv := range lm {
+					if lk == "where" {
+						if sub, ok := lv.(map[string]any); ok {
+							cp[lk] = normalizeWhereMap(sub)
+							continue
+						}
+					}
+					cp[lk] = lv
+				}
+				out[k] = cp
+			} else {
+				out[k] = v
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func normalizeObjectSetMap(osDef map[string]any) map[string]any {
+	if osDef == nil {
+		return nil
+	}
+	out := make(map[string]any, len(osDef))
+	for k, v := range osDef {
+		switch k {
+		case "filter":
+			if fm, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(fm))
+				for fk, fv := range fm {
+					switch fk {
+					case "from":
+						if sub, ok := fv.(map[string]any); ok {
+							cp[fk] = normalizeObjectSetMap(sub)
+							continue
+						}
+					case "where":
+						if sub, ok := fv.(map[string]any); ok {
+							cp[fk] = normalizeWhereMap(sub)
+							continue
+						}
+					}
+					cp[fk] = fv
+				}
+				out[k] = cp
+				continue
+			}
+		case "searchAround", "narrowTo":
+			if fm, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(fm))
+				for fk, fv := range fm {
+					if fk == "from" {
+						if sub, ok := fv.(map[string]any); ok {
+							cp[fk] = normalizeObjectSetMap(sub)
+							continue
+						}
+					}
+					cp[fk] = fv
+				}
+				out[k] = cp
+				continue
+			}
+		case "union", "intersect":
+			if arr, ok := v.([]any); ok {
+				cp := make([]any, len(arr))
+				for i, item := range arr {
+					if sub, ok := item.(map[string]any); ok {
+						cp[i] = normalizeObjectSetMap(sub)
+					} else {
+						cp[i] = item
+					}
+				}
+				out[k] = cp
+				continue
+			}
+		case "subtract":
+			if sm, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(sm))
+				for sk, sv := range sm {
+					if sub, ok := sv.(map[string]any); ok {
+						cp[sk] = normalizeObjectSetMap(sub)
+					} else {
+						cp[sk] = sv
+					}
+				}
+				out[k] = cp
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) cancelScheduledAction(ctx context.Context, backend *Backend, h http.Header, p auth.Principal, tool string,
+	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
+
+	id := str(args, "id")
+	reason := str(args, "reason")
+	if _, ok := caps["elicitation"]; !ok && state == "" {
+		return nil, &protoErr{Code: CodeMissingClientCapability,
+			Message: "cancelling a scheduled action requires human confirmation; the client must declare the elicitation capability",
+			Data:    map[string]any{"requiredCapabilities": []string{"elicitation"}}}
+	}
+	if len(s.ConfirmSecret) < 16 {
+		return textResult("cancelling a scheduled action requires human confirmation, but the server has no confirmation secret configured", nil, true), nil
+	}
+	if state == "" {
+		msg := fmt.Sprintf("An AI agent wants to cancel scheduled action %q.", id)
+		if reason != "" {
+			msg += "\nReason: " + reason
+		}
+		token, _ := newState(s.ConfirmSecret, tool, args, p.ID, s.now())
+		return map[string]any{
+			"resultType": "input_required",
+			"inputRequests": map[string]any{confirmKey: map[string]any{
+				"method": "elicitation/create",
+				"params": map[string]any{
+					"mode":    "form",
+					"message": msg,
+					"requestedSchema": map[string]any{"type": "object",
+						"properties": map[string]any{"confirm": map[string]any{"type": "boolean", "title": "Cancel this scheduled action"}},
+						"required":   []string{"confirm"}},
+				},
+			}},
+			"requestState": token,
+		}, nil
+	}
+	if _, err := verifyState(s.ConfirmSecret, state, tool, args, p.ID, s.now()); err != nil {
+		return textResult(err.Error(), nil, true), nil
+	}
+	var answer struct {
+		Action  string `json:"action"`
+		Content struct {
+			Confirm bool `json:"confirm"`
+		} `json:"content"`
+	}
+	if raw, ok := inputs[confirmKey]; !ok || json.Unmarshal(raw, &answer) != nil {
+		return nil, &protoErr{Code: CodeInvalidParams, Message: "inputResponses.confirm is required with requestState"}
+	}
+	if answer.Action != "accept" || !answer.Content.Confirm {
+		return textResult("The user did not confirm cancelling the scheduled action; it remains active.",
+			map[string]any{"status": "DECLINED", "id": id}, false), nil
+	}
+	return backendResult(backend.CancelScheduledAction(ctx, h, id, reason)), nil
 }

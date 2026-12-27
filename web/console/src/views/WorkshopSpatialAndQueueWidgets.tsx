@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock, Eye, EyeOff, Layers, UserCheck, UserPlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { applyAction, type SessionConfig } from "../api";
+import type { SessionConfig } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale, type AppLocale } from "../i18n";
@@ -16,6 +16,7 @@ import type {
   WorkshopWidgetSpec,
 } from "../types";
 import { bindRowToAction } from "../utils/objectReferences";
+import { useRepeatableApply } from "../utils/repeatableApply";
 
 export interface SpatialObjectSetBucket {
   objectType: string;
@@ -405,6 +406,7 @@ export function WorkshopOperationalQueueWidget({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [focusedIdx, setFocusedIdx] = useState<number>(0);
   const [busyKey, setBusyKey] = useState<string>("");
+  const submitAction = useRepeatableApply();
   const [reassignRowPk, setReassignRowPk] = useState<string>("");
   const [reassignTarget, setReassignTarget] = useState<string>("");
 
@@ -494,7 +496,7 @@ export function WorkshopOperationalQueueWidget({
           const val = (assigneeOverride ?? session.actor ?? "").trim();
           if (val) params[act.assigneeParam] = val;
         }
-        await applyAction(session, act.actionType, params);
+        await submitAction(session, act.actionType, params, { objects: [row] });
         const actLabel =
           act.i18n?.[locale]?.displayName ||
           act.label ||
@@ -510,7 +512,7 @@ export function WorkshopOperationalQueueWidget({
         setBusyKey("");
       }
     },
-    [session, locale, ontology, toast, t, onRefresh, onExecuteEvents, widget.events?.onActionSuccess],
+    [session, submitAction, locale, ontology, toast, t, onRefresh, onExecuteEvents, widget.events?.onActionSuccess],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

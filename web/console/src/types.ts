@@ -124,6 +124,7 @@ export interface DerivedSpec {
   select?: { link: string; property: string };
   aggregate?: { link: string; op: string; property?: string; where?: { field: string; eq?: unknown; in?: unknown[] } };
   expr?: { op: string; args: unknown[] };
+  function?: { ref: string; inputProperties: string[]; timeoutMs?: number };
 }
 
 export type SemanticStatus = "EXPERIMENTAL" | "ACTIVE" | "DEPRECATED";
@@ -207,6 +208,115 @@ export interface MediaReferenceMetaResponse {
   contentUrl: string;
 }
 
+export interface CipherChannel {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  defaultMaskPattern?: "full" | "last4" | "email" | string;
+  requireJustification?: boolean;
+}
+
+export interface PropertyCipherConfig {
+  channel: string;
+  maskPattern?: "full" | "last4" | "email" | string;
+}
+
+export interface CipherFieldMeta {
+  channel: string;
+  masked: boolean;
+  canDecrypt: boolean;
+}
+
+export interface CipherLicense {
+  id: string;
+  orgId: string;
+  ontology: string;
+  channel: string;
+  principalKind: "USER" | "GROUP" | string;
+  principalId: string;
+  permissions: ("ENCRYPT" | "DECRYPT" | string)[];
+  expiresAt?: string | null;
+  grantedBy: string;
+  justification?: string;
+  createdAt: string;
+}
+
+export interface CipherDecryptResponse {
+  objectType: string;
+  pk: string;
+  property: string;
+  channel: string;
+  value: unknown;
+  maskedValue?: string;
+  auditEventId: string;
+}
+
+export interface SecurityExplainRequest {
+  userId?: string;
+  objectType: string;
+  pk: string;
+  actionType?: string;
+  ontologyVersion?: number;
+}
+
+export interface SecurityExplainLayer {
+  layer: string;
+  name: string;
+  status: "ALLOW" | "DENY" | "PARTIAL" | "NOT_APPLICABLE" | string;
+  summary: string;
+  remediation?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface SecurityExplainProperty {
+  property: string;
+  status: "READABLE" | "MASKED_CIPHER" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
+  sensitivity?: string;
+  requiredMarkings?: string[];
+  missingMarkings?: string[];
+  visibleToRelation?: string;
+  unlockedByRelation?: boolean;
+  cipherChannel?: string;
+  canEncrypt?: boolean;
+  canDecrypt?: boolean;
+  reason?: string;
+  remediation?: string;
+}
+
+export interface SecurityExplainAction {
+  actionType: string;
+  allowed: boolean;
+  permissionOk: boolean;
+  writePolicyOk: boolean;
+  stateMachineOk: boolean;
+  cipherEncryptOk: boolean;
+  requiredRelation?: string;
+  currentState?: string;
+  allowedTargets?: string[];
+  reasons?: string[];
+  remediation?: string;
+}
+
+export interface SecurityExplainResult {
+  mode: "ADMIN_TRACE" | "SELF_DIAGNOSIS" | string;
+  ontology: string;
+  ontologyVersion: number;
+  orgId: string;
+  subjectUserId: string;
+  subjectGroups?: string[];
+  subjectRoles?: string[];
+  subjectClearance?: string;
+  subjectMarkings?: string[];
+  objectType: string;
+  pk: string;
+  objectExists: boolean;
+  visible: boolean;
+  layers: SecurityExplainLayer[];
+  properties: SecurityExplainProperty[];
+  actions: SecurityExplainAction[];
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -220,6 +330,7 @@ export interface Property {
   sharedProperty?: string;
   constraints?: Constraints;
   mediaConstraint?: MediaConstraint;
+  cipher?: PropertyCipherConfig;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
@@ -494,7 +605,11 @@ export interface ActionType {
   sections?: ActionFormSection[];
   permission?: { on: string; relation: string };
   approval?: ActionApproval;
-  submissionCriteria?: Array<{ expr: string; message?: string }>;
+  submissionCriteria?: Array<{
+    expr?: string;
+    function?: { ref: string; params?: Record<string, string>; timeoutMs?: number };
+    message?: string;
+  }>;
   rules?: unknown[];
   function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string> };
   sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
@@ -735,6 +850,7 @@ export interface CompiledOntology {
   checksum?: string;
   actionLogs?: boolean;
   connectors?: Record<string, Connector>;
+  cipherChannels?: Record<string, CipherChannel>;
   codeRules?: Record<string, CodeRule>;
   valueTypes?: Record<string, ValueType>;
   sharedProperties?: Record<string, Property>;
@@ -806,6 +922,30 @@ export interface AppliedMigration {
   details?: Record<string, unknown>;
 }
 
+export interface MigrationBackfillJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  ontologyVersion: number;
+  migrationKey: string;
+  objectType: string;
+  property: string;
+  mode: "TRANSFORM_EXPR" | "DEFAULT_VALUE" | string;
+  expr?: string;
+  defaultValue?: unknown;
+  status: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | string;
+  totalEstimated: number;
+  processedRows: number;
+  skippedEditedRows: number;
+  lastPk?: string;
+  lastError?: string;
+  createdBy?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ObjectView {
   type: string;
   pk: string;
@@ -814,6 +954,8 @@ export interface ObjectView {
   markings?: string[];
   properties: Record<string, unknown>;
   __redacted?: string[];
+  __cipherFields?: Record<string, CipherFieldMeta>;
+  __computeErrors?: Record<string, string>;
   linkProperties?: Record<string, unknown>;
   __linkRedacted?: string[];
   mergedFromPk?: string;
@@ -924,7 +1066,16 @@ export interface ApplyResult {
   scheduledAt?: string;
   status: string;
   ontologyVersion: number;
-  validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
+  validation?: {
+    result: string;
+    criteria: Array<{
+      index: number;
+      passed: boolean;
+      message?: string;
+      parameterErrors?: Record<string, string>;
+    }>;
+    parameterErrors?: Record<string, string>;
+  };
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
@@ -2006,6 +2157,77 @@ export interface WorkshopOperationalQueueSpec {
   resolveAction?: WorkshopQueueActionSpec;
 }
 
+export interface WorkshopQuiverCardConfig {
+  boardId?: string;
+  cardId?: string;
+  cardKind?: "aggregate_chart" | "metric" | "timeseries_formula" | string;
+  objectType?: string;
+  interfaceType?: string;
+  chartType?: "bar" | "line" | "area" | "pie" | "donut" | string;
+  groupBy?: string;
+  metricOp?: AggregateMetricOp | string;
+  metricField?: string;
+  formula?: string;
+  unit?: string;
+  parameterBindings?: Record<string, string>;
+}
+
+export interface WorkshopSavedViewShare {
+  granteeKind: "USER" | "GROUP";
+  granteeId: string;
+  role: "VIEWER" | "EDITOR";
+  createdAt?: string;
+}
+
+export interface WorkshopSavedViewState {
+  filters?: Record<string, Record<string, string>>;
+  searchTexts?: Record<string, string>;
+  geofences?: Record<string, Record<string, unknown>>;
+  queueFilter?: Record<string, unknown>;
+  scalarVariables?: Record<string, unknown>;
+}
+
+export interface WorkshopSavedView {
+  viewId: string;
+  orgId?: string;
+  ontology: string;
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility: "PRIVATE" | "SHARED" | "ORG";
+  ownerId: string;
+  isDefault: boolean;
+  ontologyVersion: number;
+  currentOntologyVersion?: number;
+  state: WorkshopSavedViewState;
+  staleProperties?: string[];
+  schemaOutdated?: boolean;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER" | string;
+  shares?: WorkshopSavedViewShare[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkshopSavedViewRequest {
+  appName: string;
+  pageId?: string;
+  name: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state: WorkshopSavedViewState;
+  shares?: WorkshopSavedViewShare[];
+}
+
+export interface UpdateWorkshopSavedViewRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  isDefault?: boolean;
+  state?: WorkshopSavedViewState;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -2013,6 +2235,7 @@ export interface WorkshopWidgetSpec {
     | "filter_bar"
     | "metric_card"
     | "chart"
+    | "quiver_card"
     | "object_table"
     | "tree_table"
     | "object_list"
@@ -2074,6 +2297,7 @@ export interface WorkshopWidgetSpec {
   contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
   chart?: WorkshopChartConfigSpec;
+  quiverCard?: WorkshopQuiverCardConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
@@ -2165,6 +2389,7 @@ export interface BranchSyncResult {
 }
 
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
+export type EvalGateMode = "replay" | "live" | "off";
 
 export interface BranchProtection {
   orgId?: string;
@@ -2175,6 +2400,8 @@ export interface BranchProtection {
   requireBreakingAck: boolean;
   disallowSelfApproval: boolean;
   dismissStaleApprovals: boolean;
+  requireSdkCompat?: boolean;
+  evalGateMode?: EvalGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -2274,7 +2501,14 @@ export interface ProposalComment {
 }
 
 export interface ProposalCheck {
-  name: "compile_diagnostics" | "merge_conflicts" | "blast_radius" | "approvals" | string;
+  name:
+    | "compile_diagnostics"
+    | "merge_conflicts"
+    | "blast_radius"
+    | "sdk_consumer_compatibility"
+    | "aip_eval_regression"
+    | "approvals"
+    | string;
   status: "PASS" | "WARN" | "FAIL" | string;
   summary: string;
   details?: Record<string, unknown>;
@@ -4629,6 +4863,8 @@ export interface SDKApplication {
   updatedBy: string;
   createdAt: string;
   updatedAt: string;
+  branch?: string;
+  preReleaseVersion?: string;
   ontologyVersion: number;
   closure: SDKSubsetReport;
   drift: SDKDriftIssue[];
@@ -4667,6 +4903,8 @@ export interface SDKApplicationRelease {
 
 export interface GeneratedSDKPreview {
   lang: SDKLanguage;
+  branch?: string;
+  isPreRelease?: boolean;
   filename: string;
   contentType: string;
   checksumSha256: string;
@@ -4730,7 +4968,8 @@ export type SecurityChangeKind =
   | "EGRESS_POLICY"
   | "SCIM_TOKEN"
   | "AUDIT_RETENTION"
-  | "ROLE_BINDING";
+  | "ROLE_BINDING"
+  | "CIPHER_LICENSE";
 
 export interface SecurityChangeRequest {
   id: string;
@@ -5399,4 +5638,37 @@ export interface BranchCopilotResponse {
   diagnostics?: SpecDiagnostic[];
   changeset?: { changes?: SpecChange[] | null };
   blastRadius?: ImpactReport;
+}
+
+export type ObjectWritebackSyncState =
+  | "PENDING"
+  | "SYNCED"
+  | "RETRYING"
+  | "FAILED_DLQ"
+  | "DISCARDED"
+  | "STAGED_IN_SCENARIO";
+
+export interface ObjectWritebackSinkStatus {
+  sinkName: string;
+  status: ObjectWritebackSyncState | string;
+  lastOutboxId: number;
+  attempts: number;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  updatedAt?: string;
+}
+
+export interface ObjectWritebackStatus {
+  ontology: string;
+  objectType: string;
+  pk: string;
+  overallStatus?: ObjectWritebackSyncState | string;
+  stagedInScenario?: boolean;
+  sinks: ObjectWritebackSinkStatus[];
+}
+
+export interface BatchWritebackStatusResult {
+  ontology: string;
+  objectType: string;
+  results: Record<string, ObjectWritebackStatus>;
 }

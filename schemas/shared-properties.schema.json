@@ -54,6 +54,9 @@
             "RESTRICTED"
           ]
         },
+        "cipher": {
+          "$ref": "object-type.schema.json#/$defs/propertyCipher"
+        },
         "markings": {
           "type": "array",
           "items": {

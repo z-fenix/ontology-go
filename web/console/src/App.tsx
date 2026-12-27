@@ -47,12 +47,13 @@ export function App() {
   const locale = getCurrentLocale();
   const { toast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialApprovalId, initialLink }] = useState(() => {
+  const [{ initialAppParam, initialPageParam, initialSavedViewParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialApprovalId, initialLink }] = useState(() => {
     const search = initialSearch(OIDC_CLIENT_ID);
     const urlParams = new URLSearchParams(search);
     return {
       initialAppParam: urlParams.get("app") || "",
       initialPageParam: urlParams.get("page") || "",
+      initialSavedViewParam: urlParams.get("savedView") || "",
       initialModeParam: urlParams.get("mode") || "",
       initialOntologyParam: urlParams.get("ontology") || "",
       initialBranchParam: urlParams.get("branch") || "main",
@@ -534,7 +535,7 @@ export function App() {
             setVertexSeedHint(null);
             if (targetPage) setActivePage(targetPage);
           }}
-          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+          onHealthUpdate={(ok, total) => setHealthRatio((prev) => (prev && prev.ok === ok && prev.total === total ? prev : { ok, total }))}
         />
       )}
 
@@ -584,6 +585,7 @@ export function App() {
             session={session}
             initialAppName={initialAppParam}
             initialPageId={initialPageParam}
+            initialSavedViewId={initialSavedViewParam}
             onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
             onOpenStudio={() => setActivePage("model-studio")}
           />
@@ -680,7 +682,7 @@ export function App() {
         <PlatformMonitorView
           ontology={activeCompiled}
           session={session}
-          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+          onHealthUpdate={(ok, total) => setHealthRatio((prev) => (prev && prev.ok === ok && prev.total === total ? prev : { ok, total }))}
         />
       )}
     </ConsoleShell>

@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -68,6 +69,10 @@ type Engine struct {
 	Webhooks *webhook.Executor
 	// Clearances enforces property-level sensitivity redaction before passing objects into action functions.
 	Clearances authz.Clearances
+	// CipherStore and CipherLicenses enforce ENCRYPT licenses and seal Cipher-protected properties
+	// into CIPHER::v1 envelopes before persistence into obj.*, edits.*, history, or CoW Scenarios.
+	CipherStore    *secrets.Store
+	CipherLicenses CipherLicenseChecker
 	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion. Nil means the CodeGen of
 	// a PGCommitter.
 	CodeGen *idgen.Engine
@@ -77,6 +82,8 @@ type Engine struct {
 	Delegations ApprovalDelegationStore
 	// ScheduledActions stores deferred/cancellable actions (edits.scheduled_action).
 	ScheduledActions ScheduledActionStore
+	// SchedulingRefused, when set, is why actions cannot be scheduled in this deployment (SchedulingRefusal).
+	SchedulingRefused error
 	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
 	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
@@ -108,6 +115,9 @@ func (e *Engine) compiledAction(ont *spec.CompiledOntology, at *spec.ActionType)
 	}
 	criteria := make([]*expr.Program, len(at.SubmissionCriteria))
 	for i, c := range at.SubmissionCriteria {
+		if c.Function != nil {
+			continue
+		}
 		if criteria[i], err = env.Compile(c.Expr); err != nil {
 			return nil, nil, fmt.Errorf("criterion %d of %s does not compile: %w", i, at.APIName, err)
 		}
@@ -127,27 +137,32 @@ func (e *Engine) loader(ctx context.Context) ObjectLoader {
 
 func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 	return &Engine{
-		Ontologies:      e.Ontologies,
-		Objects:         loader,
-		Authz:           e.Authz,
-		Committer:       e.Committer,
-		Dispatcher:      e.Dispatcher,
-		SyncWait:        e.SyncWait,
-		StaleRetries:    e.StaleRetries,
-		Runtimes:        e.Runtimes,
-		RuntimeResolver: e.RuntimeResolver,
-		RuntimeSelector: e.RuntimeSelector,
-		Visible:         e.Visible,
-		Attachments:     e.Attachments,
-		MediaRefs:       e.MediaRefs,
-		Scenarios:       e.Scenarios,
-		ApproverGroups:  e.ApproverGroups,
-		Webhooks:        e.Webhooks,
-		Clearances:      e.Clearances,
-		CodeGen:         e.CodeGen,
-		Approvals:       e.Approvals,
-		RequesterToken:  e.RequesterToken,
-		Now:             e.Now,
+		Ontologies:       e.Ontologies,
+		Objects:          loader,
+		Authz:            e.Authz,
+		Committer:        e.Committer,
+		Dispatcher:       e.Dispatcher,
+		SyncWait:         e.SyncWait,
+		StaleRetries:     e.StaleRetries,
+		Runtimes:         e.Runtimes,
+		RuntimeResolver:  e.RuntimeResolver,
+		RuntimeSelector:  e.RuntimeSelector,
+		Visible:          e.Visible,
+		Attachments:      e.Attachments,
+		MediaRefs:        e.MediaRefs,
+		Scenarios:        e.Scenarios,
+		ApproverGroups:   e.ApproverGroups,
+		Webhooks:         e.Webhooks,
+		Clearances:       e.Clearances,
+		CipherStore:      e.CipherStore,
+		CipherLicenses:   e.CipherLicenses,
+		CodeGen:          e.CodeGen,
+		Approvals:        e.Approvals,
+		Delegations:      e.Delegations,
+		ScheduledActions: e.ScheduledActions,
+		Notify:           e.Notify,
+		RequesterToken:   e.RequesterToken,
+		Now:              e.Now,
 	}
 }
 
@@ -160,12 +175,18 @@ func newActionRID() string {
 }
 
 // requestHash fingerprints the request for idempotency-key reuse detection.
-// encoding/json sorts map keys, so the hash is stable for equal parameters.
-func requestHash(actionType string, params map[string]any) string {
+// encoding/json sorts map keys, so the hash is stable for equal parameters. scheduledAt is nil for an action that
+// runs at once.
+func requestHash(actionType string, params map[string]any, scheduledAt *time.Time) string {
+	if scheduledAt != nil {
+		utc := scheduledAt.UTC()
+		scheduledAt = &utc
+	}
 	b, _ := json.Marshal(struct {
 		A string         `json:"a"`
 		P map[string]any `json:"p"`
-	}{actionType, params})
+		S *time.Time     `json:"s,omitempty"`
+	}{actionType, params, scheduledAt})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -300,17 +321,12 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if req.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
 	}
-	hash := requestHash(req.ActionType, req.Parameters)
+	hash := requestHash(req.ActionType, req.Parameters, req.ScheduledAt)
 
 	// 2. idempotency (baseline commits only; scenario steps are isolated inside the sandbox)
 	if req.ScenarioID == "" && req.Mode == ModeApply && req.IdempotencyKey != "" {
-		if res, err := e.replay(ctx, req, hash); res != nil || err != nil {
+		if res, err := e.answeredBefore(ctx, ont, at, req, hash); res != nil || err != nil {
 			return res, err
-		}
-		if !req.BypassApproval {
-			if res, err := e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
-				return res, err
-			}
 		}
 	}
 
@@ -345,7 +361,7 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			continue // re-read objects (step 4) and try again
 		}
 		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
-			if r, rerr := e.replay(baseCtx, req, hash); r != nil || rerr != nil {
+			if r, rerr := e.answeredBefore(baseCtx, ont, at, req, hash); r != nil || rerr != nil {
 				return r, rerr
 			}
 		}
@@ -353,15 +369,32 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 }
 
-// replay returns the stored result for a reused idempotency key, or (nil, nil) when unused.
+// answeredBefore returns the answer to an earlier request with the same idempotency key, or (nil, nil) when the key is
+// unused. That request ran the action, asked for approval or scheduled the action.
+func (e *Engine) answeredBefore(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
+	res, err := e.replay(ctx, req, hash)
+	if res != nil || err != nil || req.BypassApproval {
+		return res, err
+	}
+	if res, err = e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
+		return res, err
+	}
+	return e.scheduledBefore(ctx, ont, at, req, hash)
+}
+
+func idempotencyKeyReused() error {
+	return apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
+		"idempotency key was already used with different parameters or another time")
+}
+
+// replay returns the stored result of the run that used the idempotency key, or (nil, nil) when none did.
 func (e *Engine) replay(ctx context.Context, req ApplyRequest, hash string) (*ApplyResult, error) {
 	prior, err := e.Committer.FindByIdempotency(ctx, req.Actor.ID, req.ActionType, req.IdempotencyKey)
 	if err != nil || prior == nil {
 		return nil, err
 	}
 	if prior.RequestHash != hash {
-		return nil, apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
-			"idempotency key was already used with different parameters")
+		return nil, idempotencyKeyReused()
 	}
 	switch prior.Status {
 	case StatusCommitted:
@@ -432,19 +465,20 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err := e.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 		return nil, err
 	}
-	val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-	for i, prg := range criteria {
-		passed, err := prg.EvalBool(vars)
-		cr := CriterionResult{Index: i, Passed: passed && err == nil}
-		if !cr.Passed {
-			cr.Message = at.SubmissionCriteria[i].Message
-			val.Result = "INVALID"
-		}
-		val.Criteria = append(val.Criteria, cr)
+	val, err := e.evalSubmissionCriteria(ctx, ont, at, criteria, vars, rp, objs, req.Actor)
+	if err != nil {
+		return nil, err
 	}
 	if val.Result != StatusValid {
+		details := map[string]any{"criteria": val.Criteria}
+		if len(val.ParameterErrors) > 0 {
+			details["parameterErrors"] = val.ParameterErrors
+		}
 		return nil, apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
-			WithDetails(map[string]any{"criteria": val.Criteria})
+			WithDetails(details)
+	}
+	if err := e.checkSchedule(req); err != nil {
+		return nil, err
 	}
 
 	// 7. validate-only stops here (nothing is written)
@@ -492,6 +526,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, err
 		}
 	}
+	sealedMasks, err := e.sealCipherEdits(ctx, ont, edits, objs, req.Actor)
+	if err != nil {
+		return nil, err
+	}
+	auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
@@ -504,39 +543,20 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		if aerr != nil {
 			return nil, aerr
 		}
-		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
+		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
-	if req.ScheduledAt != nil && !req.ScheduledAt.After(e.nowTime()) {
-		return nil, apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
-	}
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {
 			return nil, aerr
 		}
 		if need {
-			aprRes, err := e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
-			if err != nil {
-				return nil, err
-			}
-			if req.ScheduledAt != nil {
-				sa, _, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, aprRes.ApprovalID, ScheduledStatusPendingApproval)
-				if serr != nil {
-					return nil, serr
-				}
-				aprRes.ScheduledActionID = sa.ID
-				aprRes.ScheduledAt = &sa.ScheduledAt
-			}
-			return aprRes, nil
+			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs, sealedMasks)
 		}
 	}
 	if req.ScheduledAt != nil {
-		_, schedRes, serr := e.createScheduledAction(ctx, ont, at, req, val, edits, objs, "", ScheduledStatusScheduled)
-		if serr != nil {
-			return nil, serr
-		}
-		return schedRes, nil
+		return e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, sealedMasks, "", ScheduledStatusScheduled)
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
 	if len(req.ExpectedBaselineVersions) > 0 {
@@ -562,7 +582,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
 	in := &CommitInput{
 		Ontology: ont, ActionRID: newActionRID(), ActionType: at.APIName, Actor: req.Actor,
-		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: req.Parameters,
+		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: auditParams,
 		Edits: edits, Before: before, BeforeVersions: beforeVers, BeforeMarkings: beforeMarks,
 		Effects: effects, Result: res, CausalDepth: req.CausalDepth,
 	}

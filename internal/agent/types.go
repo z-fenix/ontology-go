@@ -23,6 +23,7 @@ type Surface string
 const (
 	SurfaceWebWorkbench Surface = "web_workbench"
 	SurfaceWebConsole   Surface = "web_console"
+	SurfaceWorkshop     Surface = "workshop"
 	SurfaceCLI          Surface = "cli"
 	SurfaceSubagent     Surface = "subagent"
 )
@@ -187,30 +188,66 @@ type Turn struct {
 	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
 }
 
-// ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result).
+// ScenarioKPIMetricSpec identifies one bound Workshop KPI metric to compare before/after a Scenario.
+type ScenarioKPIMetricSpec struct {
+	ID         string `json:"id"`
+	Label      string `json:"label,omitempty"`
+	ObjectType string `json:"objectType"`
+	Property   string `json:"property"`
+	Op         string `json:"op"` // count | sum | avg | min | max
+}
+
+// ScenarioProposalMetricDelta captures one baseline vs CoW Scenario KPI delta.
+type ScenarioProposalMetricDelta struct {
+	MetricID      string   `json:"metricId"`
+	Label         string   `json:"label"`
+	ObjectType    string   `json:"objectType"`
+	Property      string   `json:"property"`
+	Op            string   `json:"op"`
+	Baseline      float64  `json:"baseline"`
+	ScenarioValue float64  `json:"scenarioValue"`
+	Delta         float64  `json:"delta"`
+	DeltaPercent  *float64 `json:"deltaPercent,omitempty"`
+}
+
+// ScenarioProposal is attached to Workshop Agent messages & SSE streams when write actions are
+// staged into a Copy-on-Write Scenario sandbox instead of mutating production main.
+type ScenarioProposal struct {
+	ScenarioID   string                        `json:"scenarioId"`
+	ScenarioName string                        `json:"scenarioName"`
+	Status       string                        `json:"status"`
+	StepCount    int                           `json:"stepCount"`
+	EditSummary  map[string]int                `json:"editSummary"`
+	ApprovalID   string                        `json:"approvalId,omitempty"`
+	KPIDeltas    []ScenarioProposalMetricDelta `json:"kpiDeltas,omitempty"`
+}
+
+// ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result, scenario_proposal).
 type ContentBlock struct {
-	Type       string         `json:"type"` // text | thinking | tool_use | tool_result
-	Text       string         `json:"text,omitempty"`
-	Thinking   string         `json:"thinking,omitempty"`
-	Signature  string         `json:"signature,omitempty"`
-	ToolUseID  string         `json:"toolUseId,omitempty"`
-	ToolName   string         `json:"toolName,omitempty"`
-	ToolInput  map[string]any `json:"toolInput,omitempty"`
-	ToolOutput string         `json:"toolOutput,omitempty"`
-	IsError    bool           `json:"isError,omitempty"`
-	SpillRef   string         `json:"spillRef,omitempty"`
+	Type             string            `json:"type"` // text | thinking | tool_use | tool_result | scenario_proposal
+	Text             string            `json:"text,omitempty"`
+	Thinking         string            `json:"thinking,omitempty"`
+	Signature        string            `json:"signature,omitempty"`
+	ToolUseID        string            `json:"toolUseId,omitempty"`
+	ToolName         string            `json:"toolName,omitempty"`
+	ToolInput        map[string]any    `json:"toolInput,omitempty"`
+	ToolOutput       string            `json:"toolOutput,omitempty"`
+	IsError          bool              `json:"isError,omitempty"`
+	SpillRef         string            `json:"spillRef,omitempty"`
+	ScenarioProposal *ScenarioProposal `json:"scenarioProposal,omitempty"`
 }
 
 // Message is one persisted conversation item ordered by Seq.
 type Message struct {
-	MessageID            string         `json:"messageId"`
-	SessionID            string         `json:"sessionId"`
-	TurnID               string         `json:"turnId,omitempty"`
-	Seq                  int            `json:"seq"`
-	Role                 string         `json:"role"` // system | user | assistant | tool | compaction
-	Content              []ContentBlock `json:"content"`
-	IsCompactionBoundary bool           `json:"isCompactionBoundary,omitempty"`
-	CreatedAt            time.Time      `json:"createdAt"`
+	MessageID            string            `json:"messageId"`
+	SessionID            string            `json:"sessionId"`
+	TurnID               string            `json:"turnId,omitempty"`
+	Seq                  int               `json:"seq"`
+	Role                 string            `json:"role"` // system | user | assistant | tool | compaction
+	Content              []ContentBlock    `json:"content"`
+	ScenarioProposal     *ScenarioProposal `json:"scenarioProposal,omitempty"`
+	IsCompactionBoundary bool              `json:"isCompactionBoundary,omitempty"`
+	CreatedAt            time.Time         `json:"createdAt"`
 }
 
 // ToolCallRecord audits a single tool invocation inside a session.

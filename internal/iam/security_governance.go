@@ -29,6 +29,7 @@ const (
 	SecChangeSCIMToken      = "SCIM_TOKEN"
 	SecChangeAuditRetention = "AUDIT_RETENTION"
 	SecChangeRoleBinding    = "ROLE_BINDING"
+	SecChangeCipherLicense  = "CIPHER_LICENSE"
 
 	SecStatusPending   = "PENDING"
 	SecStatusApproved  = "APPROVED"
@@ -47,6 +48,7 @@ var validSecurityChangeKinds = map[string]bool{
 	SecChangeSCIMToken:      true,
 	SecChangeAuditRetention: true,
 	SecChangeRoleBinding:    true,
+	SecChangeCipherLicense:  true,
 }
 
 // SecurityGovernancePolicy controls organization-wide Four-Eyes approval for high-risk
@@ -800,6 +802,8 @@ func (s *Service) executeSecurityChange(ctx context.Context, approver *ResolvedI
 
 	case SecChangeRestrictedView:
 		return map[string]any{"status": "APPROVED", "targetId": req.TargetID, "policy": req.Payload}, nil
+	case SecChangeCipherLicense:
+		return s.executeCipherLicenseSecurityChange(ctx, approver, req)
 	default:
 		return nil, fmt.Errorf("unsupported change kind %q", req.ChangeKind)
 	}

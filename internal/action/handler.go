@@ -331,7 +331,8 @@ type batchItem struct {
 }
 
 // applyBatch runs each request in its own transaction by default (Spec §7.8), or in a single
-// all-or-nothing PostgreSQL transaction when atomic: true is set.
+// all-or-nothing PostgreSQL transaction when atomic: true is set. It cannot schedule actions: if any
+// request has a scheduledAt, the batch is refused before anything runs.
 func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.prepare(w, r)
 	if !ok {
@@ -352,6 +353,14 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 	if len(body.Requests) == 0 || len(body.Requests) > max {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_BATCH", "a batch must contain 1..%d requests", max))
 		return
+	}
+	for i, item := range body.Requests {
+		if strings.TrimSpace(item.ScheduledAt) != "" {
+			httpx.WriteError(w, r, apperr.BadRequest("BATCH_SCHEDULING_UNSUPPORTED",
+				"batch[%d]: a batch cannot schedule actions; submit each action with scheduledAt to the apply endpoint", i).
+				WithDetails(map[string]any{"batchIndex": i}))
+			return
+		}
 	}
 	if wait := h.Limiter.AllowContext(r.Context(), actor, chi.URLParam(r, "action"), len(body.Requests)); wait > 0 {
 		httpx.WriteError(w, r, RateLimited(w, wait))

@@ -4,6 +4,7 @@ import {
   Code2,
   Copy,
   Download,
+  GitBranch,
   History,
   KeyRound,
   Layers,
@@ -21,6 +22,7 @@ import {
   createSDKApp,
   deleteSDKApp,
   downloadGeneratedSDKBlob,
+  listBranches,
   listSDKAppReleases,
   listSDKApps,
   previewGeneratedSDK,
@@ -44,6 +46,7 @@ import {
   useToast,
 } from "../design-system";
 import type {
+  BranchRecord,
   CompiledOntology,
   GeneratedSDKPreview,
   SDKApplication,
@@ -124,6 +127,8 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
   const { toast } = useToast();
 
   const [tab, setTab] = useState<DevTab>("apps");
+  const [branches, setBranches] = useState<BranchRecord[]>([]);
+  const [sdkBranch, setSdkBranch] = useState<string>("main");
   const [apps, setApps] = useState<SDKApplication[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -162,11 +167,27 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
     };
   }, [ontology]);
 
+  const isDraftBranch = sdkBranch !== "" && sdkBranch !== "main";
+
+  const loadBranchesList = useCallback(async () => {
+    if (!session.ontology) return;
+    try {
+      const list = await listBranches(session);
+      setBranches(list.filter((b) => b.status === "OPEN"));
+    } catch {
+      setBranches([]);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    void loadBranchesList();
+  }, [loadBranchesList]);
+
   const loadApps = useCallback(async () => {
     if (!session.ontology) return;
     setLoadingApps(true);
     try {
-      const list = await listSDKApps(session);
+      const list = await listSDKApps(session, isDraftBranch ? sdkBranch : undefined);
       setApps(list);
       setSelectedId((prev) => {
         if (prev && list.some((a) => a.id === prev)) return prev;
@@ -177,7 +198,7 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
     } finally {
       setLoadingApps(false);
     }
-  }, [session]);
+  }, [session, sdkBranch, isDraftBranch]);
 
   useEffect(() => {
     void loadApps();
@@ -193,14 +214,17 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
     }
   }, [selectedApp, creating]);
 
-  const loadPreview = useCallback(async (appId: string, targetLang: SDKLanguage) => {
+  const loadPreview = useCallback(async (appId: string, targetLang: SDKLanguage, targetBranch: string) => {
     if (!appId) {
       setPreview(null);
       return;
     }
     setLoadingPreview(true);
     try {
-      const res = await previewGeneratedSDK(session, appId, { lang: targetLang });
+      const res = await previewGeneratedSDK(session, appId, {
+        lang: targetLang,
+        branch: targetBranch && targetBranch !== "main" ? targetBranch : undefined,
+      });
       setPreview(res);
     } catch (e) {
       setPreview(null);
@@ -212,9 +236,9 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
 
   useEffect(() => {
     if (tab === "code" && selectedId) {
-      void loadPreview(selectedId, lang);
+      void loadPreview(selectedId, lang, sdkBranch);
     }
-  }, [tab, selectedId, lang, loadPreview]);
+  }, [tab, selectedId, lang, sdkBranch, loadPreview]);
 
   const loadReleases = useCallback(async (appId: string) => {
     if (!appId) {
@@ -318,7 +342,10 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
     if (!selectedApp) return;
     setDownloading(true);
     try {
-      const res = await downloadGeneratedSDKBlob(session, selectedApp.id, { lang: targetLang });
+      const res = await downloadGeneratedSDKBlob(session, selectedApp.id, {
+        lang: targetLang,
+        branch: isDraftBranch ? sdkBranch : undefined,
+      });
       triggerDownload(res.blob, res.filename);
     } catch (e) {
       toast((e as Error).message, { tone: "danger" });
@@ -415,8 +442,30 @@ function Board() {
             {t("developer.pageSubtitle")}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" icon={<RefreshCw size={13} />} loading={loadingApps} onClick={() => void loadApps()}>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <GitBranch size={13} style={{ color: "var(--accent)" }} />
+            <Select
+              aria-label={t("developer.branchSelectorLabel")}
+              value={sdkBranch}
+              onChange={(e) => setSdkBranch(e.target.value)}
+              className="font-mono-num text-[12px] h-8"
+              data-testid="sdk-branch-select"
+            >
+              <option value="main">{t("developer.branchMainOption")}</option>
+              {branches.map((b) => (
+                <option key={b.name} value={b.name}>
+                  {t("developer.branchDraftOption", { name: b.name, version: b.headVersion })}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {isDraftBranch && selectedApp?.preReleaseVersion && (
+            <Badge tone="amber" mono data-testid="sdk-prerelease-badge">
+              {t("developer.preReleaseBadge", { version: selectedApp.preReleaseVersion })}
+            </Badge>
+          )}
+          <Button size="sm" icon={<RefreshCw size={13} />} loading={loadingApps} onClick={() => { void loadBranchesList(); void loadApps(); }}>
             {t("developer.refreshBtn")}
           </Button>
           <Button
@@ -433,6 +482,18 @@ function Board() {
           </Button>
         </div>
       </div>
+
+      {/* Draft Branch Co-Development Banner */}
+      {isDraftBranch && (
+        <Callout tone="warning" title={t("developer.preReleaseBannerTitle", { branch: sdkBranch })}>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span>{t("developer.preReleaseBannerDesc")}</span>
+            <Button size="xs" onClick={() => setSdkBranch("main")}>
+              {t("developer.switchToMainBtn")}
+            </Button>
+          </div>
+        </Callout>
+      )}
 
       {/* Tab strip */}
       <div className="flex flex-wrap items-center gap-2 border-b pb-2" style={{ borderColor: "var(--border-subtle)" }}>
@@ -759,7 +820,7 @@ function Board() {
                           actions: selectedApp.closure.explicitActionTypes?.length ?? 0,
                           functions: selectedApp.closure.explicitFunctionTypes?.length ?? 0,
                           agents: selectedApp.closure.explicitAgentTypes?.length ?? 0,
-                          media: selectedApp.closure.includeMediaSets ? t("developer.closureMediaEnabled") : t("developer.closureMediaDisabled"),
+                          media: selectedApp.closure.includeMediaSets ? t("developer.closureMediaEnabled") : "",
                         })}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -823,8 +884,8 @@ function Board() {
                     selectedApp ? (
                       <div className="flex flex-wrap items-center gap-2">
                         {preview && (
-                          <Badge tone="neutral" mono>
-                            v{preview.sdkVersion} · ont v{preview.ontologyVersion} · {preview.checksumSha256.slice(0, 10)}
+                          <Badge tone={preview.isPreRelease ? "amber" : "neutral"} mono data-testid="sdk-preview-version-badge">
+                            v{preview.sdkVersion} · {preview.branch || sdkBranch} · ont v{preview.ontologyVersion} · {preview.checksumSha256.slice(0, 10)}
                           </Badge>
                         )}
                         {preview?.code && (
@@ -945,13 +1006,13 @@ function Board() {
 {`# Generate zero-dependency React Hooks single file
 ontoctl sdk generate --oms http://127.0.0.1:8080 \\
   --ontology ${ontology.apiName} \\
-  --app ${selectedApp?.apiName || "my-app"} \\
+  --app ${selectedApp?.apiName || "my-app"}${isDraftBranch ? ` \\\n  --branch ${sdkBranch}` : ""} \\
   --lang react -o src/ontology-react.ts
 
 # Export ready-to-publish React npm tarball (.tar.gz)
 ontoctl sdk generate --oms http://127.0.0.1:8080 \\
   --ontology ${ontology.apiName} \\
-  --app ${selectedApp?.apiName || "my-app"} \\
+  --app ${selectedApp?.apiName || "my-app"}${isDraftBranch ? ` \\\n  --branch ${sdkBranch}` : ""} \\
   --lang react-package -o ${selectedApp?.apiName || "my-app"}-sdk.tar.gz`}
                     </pre>
                   </CardBody>
@@ -979,6 +1040,18 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                   }
                 />
                 <CardBody className="flex flex-col gap-3">
+                  {isDraftBranch && (
+                    <div data-testid="sdk-release-main-only-callout">
+                      <Callout tone="danger" title={t("developer.releaseMainOnlyTitle")}>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          <span>{t("developer.releaseMainOnlyDesc", { branch: sdkBranch })}</span>
+                          <Button size="xs" onClick={() => setSdkBranch("main")}>
+                            {t("developer.switchToMainBtn")}
+                          </Button>
+                        </div>
+                      </Callout>
+                    </div>
+                  )}
                   {selectedApp.driftCount > 0 && (
                     <Callout tone="danger" title={t("developer.driftBannerTitle", { version: selectedApp.ontologyVersion })}>
                       {t("developer.driftBannerDesc")}
@@ -991,6 +1064,7 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                         value={releaseVersion}
                         onChange={(e) => setReleaseVersion(e.target.value)}
                         className="w-full font-mono-num text-[12px]"
+                        disabled={isDraftBranch}
                         data-testid="sdk-release-version-input"
                       />
                     </div>
@@ -1001,6 +1075,7 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                         onChange={(e) => setReleaseNotes(e.target.value)}
                         placeholder={t("developer.releaseNotesPlaceholder")}
                         className="w-full"
+                        disabled={isDraftBranch}
                         data-testid="sdk-release-notes-input"
                       />
                     </div>
@@ -1009,7 +1084,7 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
                         variant="primary"
                         className="w-full"
                         loading={publishingRelease}
-                        disabled={selectedApp.driftCount > 0}
+                        disabled={isDraftBranch || selectedApp.driftCount > 0}
                         onClick={() => void handlePublishRelease()}
                         data-testid="sdk-publish-release-btn"
                       >

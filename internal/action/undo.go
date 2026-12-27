@@ -459,7 +459,7 @@ func (e *Engine) Undo(ctx context.Context, audit AuditStore, req UndoRequest) (*
 		ActionRID:        undoRID,
 		ActionType:       "undo:" + origRun.ActionType,
 		Actor:            req.Actor,
-		RequestHash:      requestHash("undo:"+origRun.ActionType, params),
+		RequestHash:      requestHash("undo:"+origRun.ActionType, params, nil),
 		Parameters:       params,
 		Edits:            revEdits,
 		Before:           beforeProps,

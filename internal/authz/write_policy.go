@@ -67,7 +67,7 @@ func MatchWritePolicy(ot *spec.ObjectType, op string, actor ActorContext, props 
 		if perr != nil {
 			return false, false, rule.Expr, fmt.Errorf("writePolicy %s parse: %w", ot.APIName, perr)
 		}
-		matched := evalRVNode(ast, actor, props)
+		matched := evalRVNode(ot, ast, actor, props, false)
 		if combineAny && matched {
 			return true, false, "", nil
 		}

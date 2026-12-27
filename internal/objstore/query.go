@@ -16,6 +16,9 @@ import (
 // ErrInvalidQuery is returned for malformed filters, unknown fields and unsupported operators.
 var ErrInvalidQuery = errors.New("invalid query")
 
+// ErrFunctionDerivedNotQueryable is returned when a query filters, sorts, or groups by a function-derived property (OT044).
+var ErrFunctionDerivedNotQueryable = errors.New("function derived property is not filterable, sortable, or groupable")
+
 // ErrInvalidInterfaceNarrowing is returned when a narrowTo target does not implement or extend the source interface.
 var ErrInvalidInterfaceNarrowing = errors.New("invalid interface narrowing")
 
@@ -103,10 +106,11 @@ func (w *Where) op() (string, error) {
 	return ops[0], nil
 }
 
-// QueryField is a property referenced by a query (used for field-level permission checks).
+// QueryField is a property referenced by a query (used for field-level permission and Cipher checks).
 type QueryField struct {
-	Type  string
-	Field string
+	Type          string
+	Field         string
+	NullCheckOnly bool
 }
 
 type builder struct {
@@ -152,6 +156,9 @@ func (b *builder) propExpr(m *tableMeta, alias, field string) (string, *spec.Pro
 		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
 		return ident(alias, c.name), c.prop, nil
 	}
+	if p := m.ot.Properties[field]; p != nil && p.IsFunctionDerived() {
+		return "", nil, fmt.Errorf("%w: %s.%s", ErrFunctionDerivedNotQueryable, m.ot.APIName, field)
+	}
 	if p := m.ot.Properties[field]; p != nil && p.IsDerived() {
 		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
 		refs, _ := b.ont.DerivedSources(m.ot.APIName, field)
@@ -173,7 +180,10 @@ func (b *builder) propExpr(m *tableMeta, alias, field string) (string, *spec.Pro
 func (b *builder) column(m *tableMeta, field string) (column, error) {
 	c, ok := m.byProp[field]
 	if !ok {
-		if _, exists := m.ot.Properties[field]; exists {
+		if p, exists := m.ot.Properties[field]; exists {
+			if p != nil && p.IsFunctionDerived() {
+				return column{}, fmt.Errorf("%w: %s.%s", ErrFunctionDerivedNotQueryable, m.ot.APIName, field)
+			}
 			return column{}, fmt.Errorf("%w: property %s.%s cannot be queried", ErrInvalidQuery, m.ot.APIName, field)
 		}
 		return column{}, fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, m.ot.APIName, field)
@@ -247,9 +257,13 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		}
 		return "NOT COALESCE((" + s + "), FALSE)", nil // NULL comparisons count as "not matching"
 	case "isNull":
+		startIdx := len(b.fields)
 		col, _, err := b.propExpr(m, alias, w.IsNull.Field)
 		if err != nil {
 			return "", err
+		}
+		for i := startIdx; i < len(b.fields); i++ {
+			b.fields[i].NullCheckOnly = true
 		}
 		return col + " IS NULL", nil
 	case "in":

@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  applyAction,
+  ApiError,
   executeFunction,
   executeLogicFunction,
   getObject,
@@ -13,8 +13,9 @@ import {
 import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, Select } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
-import type { ActionFormSection, ActionParam, ActionType, CompiledOntology, I18nMap, ObjectView } from "../types";
+import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectView } from "../types";
 import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { MissingMarkingCallout } from "./MissingMarkingJitModal";
 
 const RE_MUSTACHE = /\{\{([^}]+)\}\}/g;
@@ -237,7 +238,7 @@ export interface GovernedActionFormProps {
   compact?: boolean;
   showCardHeader?: boolean;
   title?: string;
-  onApplied?: (res: Awaited<ReturnType<typeof applyAction>>) => void;
+  onApplied?: (res: ApplyResult) => void;
 }
 
 export function GovernedActionForm({
@@ -254,6 +255,7 @@ export function GovernedActionForm({
 }: GovernedActionFormProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
+  const submitAction = useRepeatableApply();
 
   const paramNames = useMemo(
     () => action.paramOrder ?? Object.keys(action.parameters ?? {}),
@@ -285,6 +287,7 @@ export function GovernedActionForm({
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [showAllSections, setShowAllSections] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [paramErrors, setParamErrors] = useState<Record<string, string>>({});
   const [statusMsg, setStatusMsg] = useState<{
     tone: "success" | "warning" | "danger" | "info";
     text: string;
@@ -302,6 +305,7 @@ export function GovernedActionForm({
     setOptionStates({});
     setSuggestedDefaults({});
     setActiveStepIdx(0);
+    setParamErrors({});
     setStatusMsg(null);
   }, [action.apiName, initialKey, computeBaseValues]);
 
@@ -698,15 +702,49 @@ export function GovernedActionForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultFnDepsSignature, action.apiName, session.ontology, session.branch, session.scenarioId]);
 
+  const clearParamError = (pn: string) => {
+    setParamErrors((prev) => {
+      if (!(pn in prev)) return prev;
+      const next = { ...prev };
+      delete next[pn];
+      return next;
+    });
+  };
+
+  const extractParamErrors = (err: unknown): Record<string, string> => {
+    if (!(err instanceof ApiError) || !err.details) return {};
+    const out: Record<string, string> = {};
+    const direct = err.details.parameterErrors;
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) {
+      for (const [k, v] of Object.entries(direct as Record<string, unknown>)) {
+        if (typeof v === "string" && v.trim()) out[k] = v;
+      }
+    }
+    const criteria = err.details.criteria;
+    if (Array.isArray(criteria)) {
+      for (const c of criteria) {
+        const pe = (c as { parameterErrors?: Record<string, unknown> })?.parameterErrors;
+        if (pe && typeof pe === "object") {
+          for (const [k, v] of Object.entries(pe)) {
+            if (!out[k] && typeof v === "string" && v.trim()) out[k] = v;
+          }
+        }
+      }
+    }
+    return out;
+  };
+
   const handleUserChange = (pn: string, nextVal: string) => {
     touchedRef.current.add(pn);
     setTouchedVersion((v) => v + 1);
+    clearParamError(pn);
     setValues((prev) => ({ ...prev, [pn]: nextVal }));
   };
 
   const applySuggested = (pn: string, suggestedVal: string) => {
     touchedRef.current.delete(pn);
     setTouchedVersion((v) => v + 1);
+    clearParamError(pn);
     setValues((prev) => ({ ...prev, [pn]: suggestedVal }));
   };
 
@@ -780,12 +818,21 @@ export function GovernedActionForm({
   const handleValidate = async () => {
     setBusy(true);
     setStatusMsg(null);
+    setParamErrors({});
     try {
       const res = await validateAction(session, action.apiName, buildPayload());
       const passed = res.validation?.result === "VALID" || res.status === "VALID";
       if (passed) {
+        setParamErrors({});
         setStatusMsg({ tone: "info", text: t("actionForm.validatePassed") });
       } else {
+        const pe: Record<string, string> = { ...(res.validation?.parameterErrors ?? {}) };
+        for (const c of res.validation?.criteria ?? []) {
+          for (const [k, v] of Object.entries(c.parameterErrors ?? {})) {
+            if (!pe[k] && v) pe[k] = v;
+          }
+        }
+        setParamErrors(pe);
         const failedMsgs = (res.validation?.criteria ?? [])
           .filter((c) => !c.passed)
           .map((c) => c.message || `criteria[${c.index}]`);
@@ -795,7 +842,13 @@ export function GovernedActionForm({
         });
       }
     } catch (e) {
-      setStatusMsg({ tone: "danger", text: translateApiError(e, t), rawErr: e });
+      const pe = extractParamErrors(e);
+      if (Object.keys(pe).length > 0) setParamErrors(pe);
+      const text =
+        e instanceof ApiError && e.errorCode === "VALIDATION_FUNCTION_UNAVAILABLE"
+          ? t("actionForm.validationFunctionUnavailable")
+          : translateApiError(e, t);
+      setStatusMsg({ tone: "danger", text, rawErr: e });
     } finally {
       setBusy(false);
     }
@@ -804,6 +857,7 @@ export function GovernedActionForm({
   const handleApply = async () => {
     setBusy(true);
     setStatusMsg(null);
+    setParamErrors({});
     try {
       let scheduledAtISO: string | undefined;
       if (scheduleEnabled && !session.scenarioId) {
@@ -815,7 +869,8 @@ export function GovernedActionForm({
         }
         scheduledAtISO = parsed.toISOString();
       }
-      const res = await applyAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      const res = await submitAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      setParamErrors({});
       if (res.status === "PENDING_APPROVAL" && res.scheduledActionId) {
         setStatusMsg({
           tone: "warning",
@@ -847,7 +902,13 @@ export function GovernedActionForm({
       }
       onApplied?.(res);
     } catch (e) {
-      setStatusMsg({ tone: "danger", text: translateApiError(e, t), rawErr: e });
+      const pe = extractParamErrors(e);
+      if (Object.keys(pe).length > 0) setParamErrors(pe);
+      const text =
+        e instanceof ApiError && e.errorCode === "VALIDATION_FUNCTION_UNAVAILABLE"
+          ? t("actionForm.validationFunctionUnavailable")
+          : translateApiError(e, t);
+      setStatusMsg({ tone: "danger", text, rawErr: e });
     } finally {
       setBusy(false);
     }
@@ -862,6 +923,8 @@ export function GovernedActionForm({
     const suggested = suggestedDefaults[pn];
     const isTouched = touchedVersion >= 0 && touchedRef.current.has(pn);
     const hasOptionsFrom = Boolean(p.optionsFrom?.objectType);
+    const fieldErr = paramErrors[pn];
+    const errStyle = fieldErr ? { borderColor: "var(--danger)" } : undefined;
     const isNumeric =
       (p.type.kind === "primitive" || p.type.kind === "scalar") &&
       (p.type.base === "integer" || p.type.base === "long" || p.type.base === "double" || p.type.base === "decimal");
@@ -888,6 +951,8 @@ export function GovernedActionForm({
             value={values[pn] ?? ""}
             onChange={(e) => handleUserChange(pn, e.target.value)}
             className="w-full h-8 text-[12px] font-mono-num"
+            style={errStyle}
+            aria-invalid={Boolean(fieldErr)}
             data-testid={`action-param-${action.apiName}-${pn}`}
             placeholder='{"mediaSet":"maintenance_manuals","documentId":"doc_...","page":1}'
           />
@@ -896,6 +961,8 @@ export function GovernedActionForm({
             value={values[pn] ?? ""}
             onChange={(e) => handleUserChange(pn, e.target.value)}
             className="w-full h-8 text-[12px]"
+            style={errStyle}
+            aria-invalid={Boolean(fieldErr)}
             data-testid={`action-param-${action.apiName}-${pn}`}
           >
             <option value="">{t("actionForm.selectPlaceholder")}</option>
@@ -911,6 +978,8 @@ export function GovernedActionForm({
             disabled={optState?.status === "waiting" || optState?.status === "loading"}
             onChange={(e) => handleUserChange(pn, e.target.value)}
             className="w-full h-8 text-[12px]"
+            style={errStyle}
+            aria-invalid={Boolean(fieldErr)}
             data-testid={`action-param-${action.apiName}-${pn}`}
           >
             <option value="">
@@ -932,6 +1001,8 @@ export function GovernedActionForm({
             value={values[pn] ?? ""}
             onChange={(e) => handleUserChange(pn, e.target.value)}
             className="w-full h-8 text-[12px] font-mono-num"
+            style={errStyle}
+            aria-invalid={Boolean(fieldErr)}
             data-testid={`action-param-${action.apiName}-${pn}`}
             placeholder={
               hasOptionsFrom && optState?.status === "ready" && optState.options.length === 0
@@ -945,6 +1016,17 @@ export function GovernedActionForm({
                       : ""
             }
           />
+        )}
+
+        {fieldErr && (
+          <div
+            className="text-[11px] leading-snug break-words"
+            style={{ color: "var(--danger-text)" }}
+            role="alert"
+            data-testid={`param-error-${pn}`}
+          >
+            {fieldErr}
+          </div>
         )}
 
         {suggested?.loading && (

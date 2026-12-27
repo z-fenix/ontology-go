@@ -16,7 +16,7 @@ import {
   useToast,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
-import type { BranchProtection, BranchProtectionMode } from "../types";
+import type { BranchProtection, BranchProtectionMode, EvalGateMode } from "../types";
 
 export interface BranchProtectionPanelProps {
   session: SessionConfig;
@@ -45,6 +45,8 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
   const [requireBreakingAck, setRequireBreakingAck] = useState(true);
   const [disallowSelfApproval, setDisallowSelfApproval] = useState(true);
   const [dismissStaleApprovals, setDismissStaleApprovals] = useState(true);
+  const [requireSdkCompat, setRequireSdkCompat] = useState(true);
+  const [evalGateMode, setEvalGateMode] = useState<EvalGateMode>("replay");
   const [contributorGroups, setContributorGroups] = useState("");
   const [reviewerGroups, setReviewerGroups] = useState("");
   const [mergerGroups, setMergerGroups] = useState("");
@@ -58,6 +60,10 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
     setRequireBreakingAck(Boolean(p.requireBreakingAck));
     setDisallowSelfApproval(Boolean(p.disallowSelfApproval));
     setDismissStaleApprovals(Boolean(p.dismissStaleApprovals));
+    setRequireSdkCompat(p.requireSdkCompat !== false);
+    setEvalGateMode(
+      p.evalGateMode === "live" || p.evalGateMode === "off" ? p.evalGateMode : "replay",
+    );
     setContributorGroups((p.contributorGroups ?? []).join(", "));
     setReviewerGroups((p.reviewerGroups ?? []).join(", "));
     setMergerGroups((p.mergerGroups ?? []).join(", "));
@@ -91,6 +97,8 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         requireBreakingAck,
         disallowSelfApproval,
         dismissStaleApprovals,
+        requireSdkCompat,
+        evalGateMode,
         contributorGroups: parseGroupCSV(contributorGroups),
         reviewerGroups: parseGroupCSV(reviewerGroups),
         mergerGroups: parseGroupCSV(mergerGroups),
@@ -164,6 +172,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                   max={10}
                   value={minApprovals}
                   onChange={(e) => setMinApprovals(Number(e.target.value))}
+                  className="w-full"
                   disabled={readOnly}
                   data-testid="protection-min-approvals"
                 />
@@ -176,6 +185,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                   max={10}
                   value={minApprovalsForBreaking}
                   onChange={(e) => setMinApprovalsForBreaking(Number(e.target.value))}
+                  className="w-full"
                   disabled={readOnly}
                   data-testid="protection-min-approvals-breaking"
                 />
@@ -210,6 +220,29 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                 />
                 <span>{t("governance.protectionDismissStale")}</span>
               </label>
+              <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requireSdkCompat}
+                  onChange={(e) => setRequireSdkCompat(e.target.checked)}
+                  disabled={readOnly}
+                  data-testid="protection-require-sdk-compat"
+                />
+                <span>{t("governance.protectionRequireSdkCompat")}</span>
+              </label>
+            </div>
+
+            <div data-testid="protection-eval-gate-mode">
+              <FieldLabel>{t("governance.protectionEvalGateModeLabel")}</FieldLabel>
+              <SegmentedControl
+                value={evalGateMode}
+                onChange={(v) => setEvalGateMode(v as EvalGateMode)}
+                options={[
+                  { value: "replay", label: t("governance.protectionEvalModeReplay") },
+                  { value: "live", label: t("governance.protectionEvalModeLive") },
+                  { value: "off", label: t("governance.protectionEvalModeOff") },
+                ]}
+              />
             </div>
 
             <div className="flex flex-col gap-2.5">
@@ -223,7 +256,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                     value={contributorGroups}
                     onChange={(e) => setContributorGroups(e.target.value)}
                     placeholder="developers, modelers"
-                    className="font-mono-num text-[12px]"
+                    className="w-full font-mono-num text-[12px]"
                     disabled={readOnly}
                   />
                 </div>
@@ -233,7 +266,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                     value={reviewerGroups}
                     onChange={(e) => setReviewerGroups(e.target.value)}
                     placeholder="architects, approvers"
-                    className="font-mono-num text-[12px]"
+                    className="w-full font-mono-num text-[12px]"
                     disabled={readOnly}
                   />
                 </div>
@@ -243,7 +276,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                     value={mergerGroups}
                     onChange={(e) => setMergerGroups(e.target.value)}
                     placeholder="sys_admin, release_managers"
-                    className="font-mono-num text-[12px]"
+                    className="w-full font-mono-num text-[12px]"
                     disabled={readOnly}
                   />
                 </div>
@@ -253,7 +286,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                     value={bypassGroups}
                     onChange={(e) => setBypassGroups(e.target.value)}
                     placeholder="ci_bot"
-                    className="font-mono-num text-[12px]"
+                    className="w-full font-mono-num text-[12px]"
                     disabled={readOnly}
                   />
                 </div>

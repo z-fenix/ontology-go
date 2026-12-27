@@ -219,19 +219,17 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 			return nil, failAt(err)
 		}
-		val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-		for i, prg := range criteria {
-			passed, perr := prg.EvalBool(vars)
-			cr := CriterionResult{Index: i, Passed: passed && perr == nil}
-			if !cr.Passed {
-				cr.Message = at.SubmissionCriteria[i].Message
-				val.Result = "INVALID"
-			}
-			val.Criteria = append(val.Criteria, cr)
+		val, cerr := staged.evalSubmissionCriteria(ctx, ont, at, criteria, vars, rp, objs, req.Actor)
+		if cerr != nil {
+			return nil, failAt(cerr)
 		}
 		if val.Result != StatusValid {
+			details := map[string]any{"criteria": val.Criteria}
+			if len(val.ParameterErrors) > 0 {
+				details["parameterErrors"] = val.ParameterErrors
+			}
 			return nil, failAt(apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
-				WithDetails(map[string]any{"criteria": val.Criteria}))
+				WithDetails(details))
 		}
 
 		if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
@@ -267,6 +265,11 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 				return nil, failAt(err)
 			}
 		}
+		sealedMasks, err := staged.sealCipherEdits(ctx, ont, edits, objs, req.Actor)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
@@ -287,7 +290,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 
-		hash := requestHash(req.ActionType, req.Parameters)
+		hash := requestHash(req.ActionType, req.Parameters, nil)
 		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
 		inputs = append(inputs, &CommitInput{
 			Ontology:       ont,
@@ -295,7 +298,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			ActionType:     at.APIName,
 			Actor:          req.Actor,
 			RequestHash:    hash,
-			Parameters:     req.Parameters,
+			Parameters:     auditParams,
 			Edits:          edits,
 			Before:         before,
 			BeforeVersions: beforeVers,

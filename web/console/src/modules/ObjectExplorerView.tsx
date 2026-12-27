@@ -23,7 +23,6 @@ import { useTranslation } from "react-i18next";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
   aggregateObjects,
-  applyAction,
   assembleObjectsContext,
   downloadAttachmentUrl,
   getLinkedObjects,
@@ -35,12 +34,17 @@ import {
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import { ActionWhyDisabledPopover } from "../components/ActionWhyDisabledPopover";
+import { ObjectWritebackStatusHeaderBadge } from "../components/WritebackStatusBadge";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
+import { CipherFieldBadgeAndModal } from "../components/CipherFieldBadgeAndModal";
+import { ComputeErrorBadge } from "../components/ComputeErrorBadge";
 import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { MissingMarkingCallout } from "../components/MissingMarkingJitModal";
@@ -437,6 +441,7 @@ export function ObjectExplorerView({
   const [createActionName, setCreateActionName] = useState("");
   const [createParams, setCreateParams] = useState<Record<string, string>>({});
   const [createBusy, setCreateBusy] = useState(false);
+  const submitCreateAction = useRepeatableApply();
   const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string; rawErr?: unknown } | null>(null);
 
   // Inline Action execution inside 360° Drawer (includes polymorphic objectRef<@Interface> actions)
@@ -869,7 +874,7 @@ export function ObjectExplorerView({
     setCreateMsg(null);
     try {
       const payload = buildPayloadFromForm(act, createParams);
-      const res = await applyAction(session, createActionName, payload);
+      const res = await submitCreateAction(session, createActionName, payload);
       const createdPks = (res.edits?.created ?? []).map((c) => c.pk).join(", ");
       toast(t("explorer.actionSuccess"), {
         tone: "success",
@@ -1683,12 +1688,38 @@ export function ObjectExplorerView({
                               const prop = currentOT.properties[col];
                               const isRedacted = redactedSet.has(col);
                               const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
+                              const cipherMeta =
+                                obj.__cipherFields?.[col] ??
+                                (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
+                              const computeErr = obj.__computeErrors?.[col];
                               if (isRedacted) {
                                 return (
                                   <td key={col}>
                                     <Badge tone="neutral">
                                       <Lock size={10} /> {t("explorer.redactedBadge")}
                                     </Badge>
+                                  </td>
+                                );
+                              }
+                              if (cipherMeta) {
+                                return (
+                                  <td key={col}>
+                                    <CipherFieldBadgeAndModal
+                                      session={session}
+                                      objectType={obj.type}
+                                      pk={obj.pk}
+                                      property={col}
+                                      maskedValue={val}
+                                      meta={cipherMeta}
+                                      compact
+                                    />
+                                  </td>
+                                );
+                              }
+                              if (computeErr) {
+                                return (
+                                  <td key={col}>
+                                    <ComputeErrorBadge property={col} code={computeErr} compact />
                                   </td>
                                 );
                               }
@@ -2019,6 +2050,12 @@ export function ObjectExplorerView({
             <>
               <Badge tone="blue">{resolveLabel(ontology.objectTypes[selectedObj.type], locale, selectedObj.type)}</Badge>
               <span className="font-mono-num">{selectedObj.pk}</span>
+              <ObjectWritebackStatusHeaderBadge
+                session={session}
+                ontology={ontology}
+                objectType={selectedObj.type}
+                pk={selectedObj.pk}
+              />
             </>
           )
         }
@@ -2144,6 +2181,10 @@ export function ObjectExplorerView({
                       const prop = drawerTargetOT?.properties[k];
                       const isRedacted = (selectedObj.__redacted ?? []).includes(k);
                       const val = k === drawerTargetOT?.primaryKey ? selectedObj.pk : selectedObj.properties[k];
+                      const cipherMeta =
+                        selectedObj.__cipherFields?.[k] ??
+                        (prop?.cipher ? { channel: prop.cipher.channel, masked: true, canDecrypt: false } : undefined);
+                      const computeErr = selectedObj.__computeErrors?.[k];
                       const attObj =
                         prop?.type?.base === "attachment" && val && typeof val === "object"
                           ? (val as { attachmentId?: string; filename?: string })
@@ -2166,6 +2207,17 @@ export function ObjectExplorerView({
                               <Badge tone="amber">
                                 <Lock size={10} /> {t("explorer.redactedLabel")} · {resolveSensitivityLabel(prop?.sensitivity, locale)}
                               </Badge>
+                            ) : cipherMeta ? (
+                              <CipherFieldBadgeAndModal
+                                session={session}
+                                objectType={selectedObj.type}
+                                pk={selectedObj.pk}
+                                property={k}
+                                maskedValue={val}
+                                meta={cipherMeta}
+                              />
+                            ) : computeErr ? (
+                              <ComputeErrorBadge property={k} code={computeErr} />
                             ) : attObj?.attachmentId ? (
                               <Button
                                 size="xs"
@@ -2315,7 +2367,17 @@ export function ObjectExplorerView({
                 ) : (
                   <>
                     <div>
-                      <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
+                        {chosenAction && (
+                          <ActionWhyDisabledPopover
+                            session={session}
+                            objectType={selectedObj.type}
+                            pk={selectedObj.pk}
+                            actionType={chosenAction}
+                          />
+                        )}
+                      </div>
                       <Select
                         value={chosenAction}
                         onChange={(e) => {

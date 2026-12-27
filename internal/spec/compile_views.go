@@ -40,6 +40,7 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"semantic_search":   true,
 	"markdown_card":     true,
 	"object_diff":       true,
+	"quiver_card":       true,
 	"custom":            true,
 }
 
@@ -956,6 +957,131 @@ func (c *compiler) validateWorkshopWidget(
 	}
 	if w.Kind == "operational_queue" {
 		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, it, rowOT, rowIT, vars)
+	}
+
+	// VW015: parameterized quiver_card embed validation.
+	if w.QuiverCard != nil && w.Kind != "quiver_card" {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard",
+			"widget %q of kind %q does not support quiverCard config (only quiver_card)", w.ID, w.Kind)
+	}
+	if w.Kind == "quiver_card" {
+		c.validateWorkshopQuiverCard(f, n, field, wp, w, vars)
+	}
+}
+
+var validWorkshopQuiverCardKinds = map[string]bool{
+	"aggregate_chart":    true,
+	"metric":             true,
+	"timeseries_formula": true,
+}
+
+func (c *compiler) validateWorkshopQuiverCard(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+) {
+	if w.QuiverCard == nil {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard",
+			"quiver_card widget %q must declare a quiverCard configuration block", w.ID)
+		return
+	}
+	qc := w.QuiverCard
+	hasBoard := strings.TrimSpace(qc.BoardID) != ""
+	hasKind := strings.TrimSpace(qc.CardKind) != ""
+	if !hasBoard && !hasKind {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard",
+			"quiver_card widget %q must declare either quiverCard.boardId or inline quiverCard.cardKind", w.ID)
+	}
+	if hasKind && !validWorkshopQuiverCardKinds[qc.CardKind] {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.cardKind",
+			"quiver_card widget %q has invalid cardKind %q (expected aggregate_chart, metric, or timeseries_formula)", w.ID, qc.CardKind)
+	}
+	if qc.ChartType != "" && !validWorkshopChartTypes[qc.ChartType] {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.chartType",
+			"quiver_card widget %q has invalid chartType %q (expected bar, line, area, pie, or donut)", w.ID, qc.ChartType)
+	}
+	if !validWorkshopMetricOps[qc.MetricOp] {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.metricOp",
+			"quiver_card widget %q has invalid metricOp %q", w.ID, qc.MetricOp)
+	}
+
+	hasObj := strings.TrimSpace(qc.ObjectType) != ""
+	hasIf := strings.TrimSpace(qc.InterfaceType) != ""
+	if hasObj && hasIf {
+		c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.interfaceType",
+			"quiver_card widget %q cannot declare both objectType and interfaceType", w.ID)
+	}
+	var targetProps map[string]*Property
+	var targetOwner string
+	if hasObj {
+		ot := c.out.ObjectTypes[qc.ObjectType]
+		if ot == nil {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.objectType",
+				"quiver_card widget %q references unknown objectType %q%s", w.ID, qc.ObjectType, didYouMean(qc.ObjectType, keys(c.out.ObjectTypes)))
+		} else {
+			targetProps = ot.Properties
+			targetOwner = ot.APIName
+		}
+	} else if hasIf {
+		it := c.out.InterfaceTypes[qc.InterfaceType]
+		if it == nil {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.interfaceType",
+				"quiver_card widget %q references unknown interfaceType %q%s", w.ID, qc.InterfaceType, didYouMean(qc.InterfaceType, keys(c.out.InterfaceTypes)))
+		} else {
+			targetProps = it.Properties
+			targetOwner = "interface " + it.APIName
+		}
+	}
+	if targetProps != nil {
+		if qc.GroupBy != "" && targetProps[qc.GroupBy] == nil {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.groupBy",
+				"quiver_card widget %q groupBy %q not declared on %s", w.ID, qc.GroupBy, targetOwner)
+		}
+		if qc.MetricField != "" && targetProps[qc.MetricField] == nil {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.metricField",
+				"quiver_card widget %q metricField %q not declared on %s", w.ID, qc.MetricField, targetOwner)
+		}
+	}
+	for paramName, rawBinding := range qc.ParameterBindings {
+		if strings.TrimSpace(paramName) == "" {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.parameterBindings",
+				"quiver_card widget %q parameterBindings key must be non-empty", w.ID)
+			continue
+		}
+		ref := strings.TrimSpace(rawBinding)
+		if ref == "" {
+			continue
+		}
+		varName := ref
+		if strings.HasPrefix(ref, "{{") && strings.HasSuffix(ref, "}}") {
+			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(ref, "{{"), "}}"))
+			m := reWorkshopSafeExpr.FindStringSubmatch(inner)
+			if len(m) < 2 {
+				c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.parameterBindings."+paramName,
+					"quiver_card widget %q parameterBinding %q has invalid expression %q", w.ID, paramName, rawBinding)
+				continue
+			}
+			varName = m[1]
+		} else if idx := strings.IndexByte(ref, '.'); idx > 0 {
+			prefix := ref[:idx]
+			if prefix == "var" || prefix == "vars" {
+				rest := ref[idx+1:]
+				if dot := strings.IndexByte(rest, '.'); dot > 0 {
+					varName = rest[:dot]
+				} else {
+					varName = rest
+				}
+			} else {
+				varName = prefix
+			}
+		}
+		if _, ok := vars[varName]; !ok {
+			c.errf("VW015", fieldPos(f, n, field), wp+".quiverCard.parameterBindings."+paramName,
+				"quiver_card widget %q parameterBinding %q references undeclared variable %q", w.ID, paramName, varName)
+		}
 	}
 }
 

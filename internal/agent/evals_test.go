@@ -146,4 +146,27 @@ func TestAgentHTTPGovernanceEndpoints(t *testing.T) {
 	if errPayload["errorCode"] != "AI_QUOTA_EXCEEDED" {
 		t.Fatalf("unexpected error payload: %#v", errPayload)
 	}
+
+	// 4. POST /evals/run in live mode without any configured LLM key MUST return 503 LLM_PROVIDER_NOT_CONFIGURED.
+	rt2 := NewRuntime(NewMemoryStore(), staticOntSource{sampleLogicOntology()}, &ProviderRouter{Planner: &DeterministicPlannerProvider{}}, RuntimeConfig{})
+	h2 := &Handler{Runtime: rt2}
+	srv2 := httptest.NewServer(h2.Routes())
+	defer srv2.Close()
+
+	liveEvalBody := `{"providerMode":"live","suite":{"name":"live-gate-suite","ontology":"mro","targetKind":"AIP_LOGIC","targetName":"triageWorkOrder","cases":[{"id":"c1","parameters":{"workOrder":"WO-100"}}]}}`
+	req5, _ := http.NewRequest(http.MethodPost, srv2.URL+"/api/v1/agent/evals/run", bytes.NewBufferString(liveEvalBody))
+	req5.Header.Set("X-Actor", "alice")
+	resp5, err := http.DefaultClient.Do(req5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp5.Body.Close()
+	if resp5.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 LLM_PROVIDER_NOT_CONFIGURED on live eval run without key, got %d", resp5.StatusCode)
+	}
+	var evalErr map[string]any
+	_ = json.NewDecoder(resp5.Body).Decode(&evalErr)
+	if evalErr["errorCode"] != "LLM_PROVIDER_NOT_CONFIGURED" {
+		t.Fatalf("expected errorCode LLM_PROVIDER_NOT_CONFIGURED, got %#v", evalErr)
+	}
 }

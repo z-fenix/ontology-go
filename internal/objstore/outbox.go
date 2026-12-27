@@ -48,6 +48,24 @@ func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p Objec
 	return insertEvents(ctx, tx, insertOutbox, objectType, []objectEvent{{pk, p}})
 }
 
+// EmitObjectEditedID inserts one ObjectEdited row into edits.outbox, notifies listeners, and returns
+// the assigned outbox sequence ID so callers can correlate per-object writeback status rows in tx.
+func EmitObjectEditedID(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) (int64, error) {
+	org, raw, err := encodeObjectEdited(ctx, &p)
+	if err != nil {
+		return 0, err
+	}
+	var outboxID int64
+	err = tx.QueryRow(ctx, `WITH e AS (
+  INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+  VALUES ($1, $2, $3, $4, 'ObjectEdited', $5::jsonb)
+  RETURNING *
+)
+SELECT e.id FROM e, LATERAL pg_notify('`+OutboxNotifyChannel+`', jsonb_build_object('seq', e.id, 'orgId', e.org_id, 'ontology', e.ontology,
+  'objectType', e.aggregate, 'pk', e.aggregate_id, 'op', e.payload->>'op')::text)`, org, p.Ontology, objectType, pk, string(raw)).Scan(&outboxID)
+	return outboxID, err
+}
+
 // newEvents are the events that insertEvents passes, in their order.
 const newEvents = `unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(org_id, ontology, pk, payload, position)
   ORDER BY n.position`

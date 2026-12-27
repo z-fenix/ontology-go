@@ -19,6 +19,10 @@ import (
 const (
 	ProtectionOptional  = "OPTIONAL"
 	ProtectionProtected = "PROTECTED"
+
+	EvalGateModeReplay = "replay"
+	EvalGateModeLive   = "live"
+	EvalGateModeOff    = "off"
 )
 
 // BranchProtection defines per-ontology main branch protection and role-separation rules.
@@ -31,6 +35,8 @@ type BranchProtection struct {
 	RequireBreakingAck      bool      `json:"requireBreakingAck"`
 	DisallowSelfApproval    bool      `json:"disallowSelfApproval"`
 	DismissStaleApprovals   bool      `json:"dismissStaleApprovals"`
+	RequireSDKCompat        bool      `json:"requireSdkCompat"`
+	EvalGateMode            string    `json:"evalGateMode"` // replay | live | off
 	ContributorGroups       []string  `json:"contributorGroups"`
 	ReviewerGroups          []string  `json:"reviewerGroups"`
 	MergerGroups            []string  `json:"mergerGroups"`
@@ -53,6 +59,8 @@ func DefaultBranchProtection(orgID, ontology string) BranchProtection {
 		RequireBreakingAck:      true,
 		DisallowSelfApproval:    true,
 		DismissStaleApprovals:   true,
+		RequireSDKCompat:        true,
+		EvalGateMode:            EvalGateModeReplay,
 		ContributorGroups:       []string{},
 		ReviewerGroups:          []string{},
 		MergerGroups:            []string{},
@@ -73,12 +81,14 @@ func (s *Store) GetBranchProtection(ctx context.Context, ontology string) (*Bran
 	err := s.db.QueryRow(ctx, `
 SELECT mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
        disallow_self_approval, dismiss_stale_approvals,
+       require_sdk_compat, eval_gate_mode,
        contributor_groups, reviewer_groups, merger_groups, bypass_groups,
        updated_by, updated_at
 FROM oms.branch_protection
 WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 		&p.Mode, &p.MinApprovals, &p.MinApprovalsForBreaking, &p.RequireBreakingAck,
 		&p.DisallowSelfApproval, &p.DismissStaleApprovals,
+		&p.RequireSDKCompat, &p.EvalGateMode,
 		&p.ContributorGroups, &p.ReviewerGroups, &p.MergerGroups, &p.BypassGroups,
 		&p.UpdatedBy, &p.UpdatedAt,
 	)
@@ -87,6 +97,9 @@ WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(p.EvalGateMode) == "" {
+		p.EvalGateMode = EvalGateModeReplay
 	}
 	normalizeProtectionSlices(&p)
 	return &p, nil
@@ -106,6 +119,13 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	if p.MinApprovals < 0 || p.MinApprovalsForBreaking < 0 {
 		return nil, apperr.BadRequest("INVALID_MIN_APPROVALS", "minimum approvals must be non-negative")
 	}
+	p.EvalGateMode = strings.ToLower(strings.TrimSpace(p.EvalGateMode))
+	if p.EvalGateMode == "" {
+		p.EvalGateMode = EvalGateModeReplay
+	}
+	if p.EvalGateMode != EvalGateModeReplay && p.EvalGateMode != EvalGateModeLive && p.EvalGateMode != EvalGateModeOff {
+		return nil, apperr.BadRequest("INVALID_EVAL_GATE_MODE", "evalGateMode must be replay, live, or off")
+	}
 	normalizeProtectionSlices(&p)
 
 	tx, err := s.db.Begin(ctx)
@@ -122,9 +142,9 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	err = tx.QueryRow(ctx, `
 INSERT INTO oms.branch_protection (
   org_id, ontology, mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
-  disallow_self_approval, dismiss_stale_approvals,
+  disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, eval_gate_mode,
   contributor_groups, reviewer_groups, merger_groups, bypass_groups, updated_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
 ON CONFLICT (org_id, ontology) DO UPDATE SET
   mode = EXCLUDED.mode,
   min_approvals = EXCLUDED.min_approvals,
@@ -132,6 +152,8 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   require_breaking_ack = EXCLUDED.require_breaking_ack,
   disallow_self_approval = EXCLUDED.disallow_self_approval,
   dismiss_stale_approvals = EXCLUDED.dismiss_stale_approvals,
+  require_sdk_compat = EXCLUDED.require_sdk_compat,
+  eval_gate_mode = EXCLUDED.eval_gate_mode,
   contributor_groups = EXCLUDED.contributor_groups,
   reviewer_groups = EXCLUDED.reviewer_groups,
   merger_groups = EXCLUDED.merger_groups,
@@ -139,15 +161,15 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   updated_by = EXCLUDED.updated_by,
   updated_at = now()
 RETURNING mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
-          disallow_self_approval, dismiss_stale_approvals,
+          disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, eval_gate_mode,
           contributor_groups, reviewer_groups, merger_groups, bypass_groups,
           updated_by, updated_at`,
 		orgID, p.Ontology, p.Mode, p.MinApprovals, p.MinApprovalsForBreaking, p.RequireBreakingAck,
-		p.DisallowSelfApproval, p.DismissStaleApprovals,
+		p.DisallowSelfApproval, p.DismissStaleApprovals, p.RequireSDKCompat, p.EvalGateMode,
 		p.ContributorGroups, p.ReviewerGroups, p.MergerGroups, p.BypassGroups, p.UpdatedBy,
 	).Scan(
 		&out.Mode, &out.MinApprovals, &out.MinApprovalsForBreaking, &out.RequireBreakingAck,
-		&out.DisallowSelfApproval, &out.DismissStaleApprovals,
+		&out.DisallowSelfApproval, &out.DismissStaleApprovals, &out.RequireSDKCompat, &out.EvalGateMode,
 		&out.ContributorGroups, &out.ReviewerGroups, &out.MergerGroups, &out.BypassGroups,
 		&out.UpdatedBy, &out.UpdatedAt,
 	)
@@ -230,6 +252,8 @@ func (s *Service) UpdateBranchProtection(ctx context.Context, ontology string, p
 			"requireBreakingAck":      saved.RequireBreakingAck,
 			"disallowSelfApproval":    saved.DisallowSelfApproval,
 			"dismissStaleApprovals":   saved.DismissStaleApprovals,
+			"requireSdkCompat":        saved.RequireSDKCompat,
+			"evalGateMode":            saved.EvalGateMode,
 		})
 	return saved, nil
 }
@@ -252,12 +276,12 @@ func (h *Handler) getBranchProtection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) putBranchProtection(w http.ResponseWriter, r *http.Request) {
-	var in BranchProtection
+	ont := chi.URLParam(r, "ont")
+	in := DefaultBranchProtection(tenant.OrgFrom(r.Context()), ont)
 	if err := httpx.DecodeJSON(r, &in); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	ont := chi.URLParam(r, "ont")
 	saved, err := h.svc.UpdateBranchProtection(r.Context(), ont, in, principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)

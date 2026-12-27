@@ -280,6 +280,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/sdkApps/{appId}/releases", h.requireOwner(h.publishSDKAppRelease))
 		r.Post("/packages/preflight", h.requireOwner(h.preflightPackage))
 		r.Get("/migrations", h.listMigrations)
+		r.Get("/migrations/backfills", h.listMigrationBackfills)
+		r.Post("/migrations/backfills/{jobId}/resume", h.requireOwner(h.resumeMigrationBackfill))
 		r.Get("/indexes", h.listIndexes)
 		r.Post("/indexes/{index}/retry", h.requireOwner(h.retryIndex))
 		r.Get("/ops/status", h.getOpsStatus)

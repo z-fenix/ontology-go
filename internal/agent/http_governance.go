@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func (h *Handler) executeLogic(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -111,6 +113,7 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 		SuiteID       string     `json:"suiteId"`
 		SuiteName     string     `json:"suiteName"`
 		Ontology      string     `json:"ontology"`
+		Branch        string     `json:"branch"`
 		Suite         *EvalSuite `json:"suite"`
 		SuiteYAML     string     `json:"suiteYaml"`
 		ProviderMode  string     `json:"providerMode"`
@@ -182,7 +185,11 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 	if mode == "" {
 		mode = strings.TrimSpace(r.Header.Get(HeaderProviderMode))
 	}
-	run, err := h.Runtime.RunEvalSuite(r.Context(), caller, *suite, EvalRunOptions{
+	evalCtx := r.Context()
+	if br := strings.TrimSpace(body.Branch); br != "" {
+		evalCtx = tenant.WithBranch(evalCtx, br)
+	}
+	run, err := h.Runtime.RunEvalSuite(evalCtx, caller, *suite, EvalRunOptions{
 		ProviderMode:  mode,
 		JudgeMode:     body.JudgeMode,
 		Model:         body.Model,

@@ -28,6 +28,7 @@ import {
 } from "../api";
 import { CodeRuleInspector } from "../components/CodeRuleInspector";
 import { GovernanceLineageHealthPanel } from "../components/GovernanceLineageHealthPanel";
+import { MigrationBackfillJobsCard } from "../components/MigrationBackfillJobsCard";
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
 import { StateMachineContractCard } from "../components/StateMachineCard";
 import {
@@ -1668,7 +1669,8 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           )}
 
           {drawerTab === "migrations" && (
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-3">
+              <MigrationBackfillJobsCard session={session} />
               {migrations.length === 0 ? (
                 <div className="text-[12.5px] py-6 text-center" style={{ color: "var(--text-muted)" }}>
                   {t("ontology.noMigrations")}

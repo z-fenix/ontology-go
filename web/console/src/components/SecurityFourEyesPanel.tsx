@@ -1,8 +1,10 @@
 import {
   CheckCircle2,
   Download,
+  KeyRound,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -14,8 +16,11 @@ import {
   decideSecurityChangeRequest,
   downloadExportJobFile,
   getSecurityGovernancePolicy,
+  grantCipherLicense,
+  listCipherLicenses,
   listExportJobs,
   listSecurityChangeRequests,
+  revokeCipherLicense,
   updateSecurityGovernancePolicy,
   type SessionConfig,
 } from "../api";
@@ -38,6 +43,7 @@ import {
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
 import type {
+  CipherLicense,
   GovernedExportJob,
   SecurityChangeKind,
   SecurityChangeRequest,
@@ -90,20 +96,34 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
   const [exportJobs, setExportJobs] = useState<GovernedExportJob[]>([]);
   const [busyExportId, setBusyExportId] = useState("");
 
+  const [cipherLicenses, setCipherLicenses] = useState<CipherLicense[]>([]);
+  const [licOntology, setLicOntology] = useState(session.ontology || "mro");
+  const [licChannel, setLicChannel] = useState("");
+  const [licPrincipalKind, setLicPrincipalKind] = useState<"USER" | "GROUP">("USER");
+  const [licPrincipalId, setLicPrincipalId] = useState("");
+  const [licPermEncrypt, setLicPermEncrypt] = useState(true);
+  const [licPermDecrypt, setLicPermDecrypt] = useState(true);
+  const [licExpiresAt, setLicExpiresAt] = useState("");
+  const [licJustification, setLicJustification] = useState("");
+  const [grantingLic, setGrantingLic] = useState(false);
+  const [busyLicId, setBusyLicId] = useState("");
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [pol, reqs, jobs] = await Promise.all([
+      const [pol, reqs, jobs, lics] = await Promise.all([
         getSecurityGovernancePolicy(session),
         listSecurityChangeRequests(session, { status: statusFilter, changeKind: kindFilter }),
         listExportJobs(session).catch(() => [] as GovernedExportJob[]),
+        listCipherLicenses(session).catch(() => [] as CipherLicense[]),
       ]);
       setPolicy(pol);
       setSavedDual(pol.requireDualApprovalForSecurity);
       setSaved428(pol.exportRequire428OnSensitive);
       setRequests(reqs);
       setExportJobs(jobs);
+      setCipherLicenses(lics);
     } catch (e) {
       setError(translateApiError(e, t));
     } finally {
@@ -229,6 +249,64 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
     }
   };
 
+  const handleGrantCipherLicense = async () => {
+    const perms: ("ENCRYPT" | "DECRYPT")[] = [];
+    if (licPermEncrypt) perms.push("ENCRYPT");
+    if (licPermDecrypt) perms.push("DECRYPT");
+    if (!licOntology.trim() || !licChannel.trim() || !licPrincipalId.trim() || perms.length === 0) {
+      return;
+    }
+    setGrantingLic(true);
+    setError("");
+    try {
+      const res = await grantCipherLicense(session, {
+        ontology: licOntology.trim(),
+        channel: licChannel.trim(),
+        principalKind: licPrincipalKind,
+        principalId: licPrincipalId.trim(),
+        permissions: perms,
+        expiresAt: licExpiresAt.trim() || undefined,
+        justification: licJustification.trim() || undefined,
+      });
+      if (res.changeRequest || res.status === "PENDING_APPROVAL") {
+        toast(t("securityGovernance.cipherToastQueued"), { tone: "info" });
+      } else {
+        toast(t("securityGovernance.cipherToastGranted"), { tone: "success" });
+      }
+      setLicChannel("");
+      setLicPrincipalId("");
+      setLicExpiresAt("");
+      setLicJustification("");
+      await loadAll();
+    } catch (e) {
+      setError(translateApiError(e, t));
+    } finally {
+      setGrantingLic(false);
+    }
+  };
+
+  const handleRevokeCipherLicense = async (lic: CipherLicense) => {
+    setBusyLicId(lic.id);
+    setError("");
+    try {
+      const res = await revokeCipherLicense(
+        session,
+        lic.id,
+        licJustification.trim() || `Revoke Cipher license ${lic.channel} for ${lic.principalId}`,
+      );
+      if (res && (res.changeRequest || res.status === "PENDING_APPROVAL")) {
+        toast(t("securityGovernance.cipherToastRevokeQueued"), { tone: "info" });
+      } else {
+        toast(t("securityGovernance.cipherToastRevoked"), { tone: "warning" });
+      }
+      await loadAll();
+    } catch (e) {
+      setError(translateApiError(e, t));
+    } finally {
+      setBusyLicId("");
+    }
+  };
+
   const kindLabel = (k: string): string => {
     switch (k) {
       case "MARKING_POLICY":
@@ -243,6 +321,8 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
         return t("securityGovernance.kindRetention");
       case "ROLE_BINDING":
         return t("securityGovernance.kindRoleBinding");
+      case "CIPHER_LICENSE":
+        return t("securityGovernance.kindCipherLicense");
       default:
         return k;
     }
@@ -445,6 +525,7 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
                 <option value="SCIM_TOKEN">{t("securityGovernance.kindScim")}</option>
                 <option value="AUDIT_RETENTION">{t("securityGovernance.kindRetention")}</option>
                 <option value="ROLE_BINDING">{t("securityGovernance.kindRoleBinding")}</option>
+                <option value="CIPHER_LICENSE">{t("securityGovernance.kindCipherLicense")}</option>
               </Select>
             </div>
           }
@@ -635,6 +716,196 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
                 })}
               </tbody>
             </table>
+          )}
+        </CardBody>
+      </Card>
+      {/* 4. Cipher Column Encryption & Decryption Channel Licenses */}
+      <Card data-testid="cipher-licenses-panel">
+        <CardHeader
+          title={
+            <div className="flex items-center gap-2">
+              <KeyRound size={15} />
+              <span>{t("securityGovernance.cipherLicensesTitle", { count: cipherLicenses.length })}</span>
+            </div>
+          }
+          subtitle={t("securityGovernance.cipherLicensesSubtitle")}
+        />
+        <CardBody className="flex flex-col gap-4">
+          <div
+            className="rounded-xl border p-3.5 flex flex-col gap-3"
+            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div>
+                <FieldLabel required>{t("securityGovernance.cipherOntologyLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={licOntology}
+                  onChange={(e) => setLicOntology(e.target.value)}
+                  data-testid="input-cipher-lic-ontology"
+                />
+              </div>
+              <div>
+                <FieldLabel required>{t("securityGovernance.cipherChannelLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={licChannel}
+                  onChange={(e) => setLicChannel(e.target.value)}
+                  placeholder="pii_channel"
+                  data-testid="input-cipher-lic-channel"
+                />
+              </div>
+              <div>
+                <FieldLabel required>{t("securityGovernance.cipherPrincipalKindLabel")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={licPrincipalKind}
+                  onChange={(e) => setLicPrincipalKind(e.target.value as "USER" | "GROUP")}
+                  data-testid="select-cipher-lic-kind"
+                >
+                  <option value="USER">{t("securityGovernance.cipherPrincipalUser")}</option>
+                  <option value="GROUP">{t("securityGovernance.cipherPrincipalGroup")}</option>
+                </Select>
+              </div>
+              <div>
+                <FieldLabel required>{t("securityGovernance.cipherPrincipalIdLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={licPrincipalId}
+                  onChange={(e) => setLicPrincipalId(e.target.value)}
+                  placeholder="alice"
+                  data-testid="input-cipher-lic-principal"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div>
+                <FieldLabel required>{t("securityGovernance.cipherPermissionsLabel")}</FieldLabel>
+                <div className="flex items-center gap-4 pt-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
+                    <Switch
+                      checked={licPermEncrypt}
+                      onChange={setLicPermEncrypt}
+                      data-testid="toggle-cipher-perm-encrypt"
+                    />
+                    <span>{t("securityGovernance.cipherPermEncrypt")}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
+                    <Switch
+                      checked={licPermDecrypt}
+                      onChange={setLicPermDecrypt}
+                      data-testid="toggle-cipher-perm-decrypt"
+                    />
+                    <span>{t("securityGovernance.cipherPermDecrypt")}</span>
+                  </label>
+                </div>
+              </div>
+              <div>
+                <FieldLabel>{t("securityGovernance.cipherExpiresAtLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={licExpiresAt}
+                  onChange={(e) => setLicExpiresAt(e.target.value)}
+                  placeholder="2027-01-01T00:00:00Z"
+                  data-testid="input-cipher-lic-expires"
+                />
+              </div>
+              <div>
+                <FieldLabel>{t("securityGovernance.cipherJustificationLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={licJustification}
+                  onChange={(e) => setLicJustification(e.target.value)}
+                  placeholder={t("securityGovernance.cipherJustificationPlaceholder")}
+                  data-testid="input-cipher-lic-justification"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<KeyRound size={12} />}
+                loading={grantingLic}
+                disabled={
+                  !licOntology.trim() ||
+                  !licChannel.trim() ||
+                  !licPrincipalId.trim() ||
+                  (!licPermEncrypt && !licPermDecrypt)
+                }
+                onClick={() => void handleGrantCipherLicense()}
+                data-testid="btn-grant-cipher-license"
+              >
+                {t("securityGovernance.cipherBtnGrant")}
+              </Button>
+            </div>
+          </div>
+
+          {cipherLicenses.length === 0 ? (
+            <EmptyState title={t("securityGovernance.cipherLicensesEmpty")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead>
+                  <tr
+                    className="border-b"
+                    style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                  >
+                    <th className="py-2 px-3">{t("securityGovernance.cipherColChannel")}</th>
+                    <th className="py-2 px-3">{t("securityGovernance.cipherColPrincipal")}</th>
+                    <th className="py-2 px-3">{t("securityGovernance.cipherColPerms")}</th>
+                    <th className="py-2 px-3">{t("securityGovernance.cipherColExpires")}</th>
+                    <th className="py-2 px-3">{t("securityGovernance.cipherColGrantedBy")}</th>
+                    <th className="py-2 px-3 text-right">{t("securityGovernance.colActions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cipherLicenses.map((lic) => (
+                    <tr
+                      key={lic.id}
+                      className="border-b"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                      data-testid={`cipher-lic-row-${lic.id}`}
+                    >
+                      <td className="py-2.5 px-3 font-mono text-[11.5px]">
+                        {lic.ontology} / <strong>{lic.channel}</strong>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11.5px]">
+                        <Badge tone="neutral">{lic.principalKind}</Badge> {lic.principalId}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {(lic.permissions ?? []).map((p) => (
+                            <Badge key={p} tone={p === "DECRYPT" ? "amber" : "blue"}>
+                              {p === "DECRYPT"
+                                ? t("securityGovernance.cipherPermDecrypt")
+                                : t("securityGovernance.cipherPermEncrypt")}
+                            </Badge>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {lic.expiresAt ? lic.expiresAt.slice(0, 19).replace("T", " ") : t("securityGovernance.cipherNeverExpires")}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px]">{lic.grantedBy}</td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <Button
+                          size="xs"
+                          icon={<Trash2 size={11} />}
+                          loading={busyLicId === lic.id}
+                          onClick={() => void handleRevokeCipherLicense(lic)}
+                          data-testid={`btn-revoke-cipher-lic-${lic.id}`}
+                        >
+                          {t("securityGovernance.cipherBtnRevoke")}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </CardBody>
       </Card>

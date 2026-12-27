@@ -55,7 +55,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | G004 | 错误 | 保留的属性名：以 `_` 开头的名字留给系统列。 |
 | G005 | 错误 | 结构错误或未知字段：字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。 |
 | G006 | 错误 | 顶层 kind 不唯一：每个文件只能有一个顶层 kind 键。 |
-| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。 |
+| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。 |
 | VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
 | VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
 | VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
@@ -107,11 +107,13 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型、字段及级联 filter 中的 {{param}}/{{objParam.prop}} 必须存在。 |
 | AT014 | 错误 | 函数编辑权限声明非法：function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。 |
 | AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
+| AT016 | 错误 | 动作函数型提交校验器配置非法：submissionCriteria 每项必须精确声明 expr 或 function 之一；function.ref 仅允许绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 非确定性函数），params 模板引用的动作参数与函数参数必须匹配，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
 | WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
 | MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |
 | MG002 | 警告 | 迁移已经执行过：当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。 |
 | MG003 | 警告 | 重命名后源列变了：重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。 |
+| MG004 | 错误 | 表达式属性转换迁移（transformProperty）配置非法：transformProperty 必须指向已声明的非虚拟对象类型上存在的持久化非主键、非派生、非 Cipher、非向量目标属性，且 expr 必须通过沙箱 CEL 语法校验并仅允许读取同行 object.* 非派生非密文持久化属性。 |
 | SCH001 | 错误 | 不符合 JSON Schema：文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。 |
 | IF001 | 错误 | 接口类型重复或命名非法：interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。 |
 | IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、geoshape、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
@@ -153,7 +155,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW012 | 错误 | Workshop Markdown 插值或对象对比控件配置非法：markdown_card 必须声明非空 markdownTemplate，禁止原始危险 HTML/脚本标签，且模板中引用的 {{var}} 须在 WorkshopApp.variables 中声明；object_diff 的 diffMode 仅支持 objects/scenario，引用的变量与 diffProperties 必须合法存在。 |
 | VW013 | 错误 | Workshop 树形层级表控件配置非法：tree_table 必须绑定已声明对象类型上由自关联单值外键 LinkType 支撑的 parentProperty，且 maxDepth 须在 1..10 范围内。 |
 | VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet，图层可用 events.onRowClick 设置自己的点击事件；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
-| VW015 | 错误 | 多态接口视图或工作台绑定配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量。 |
+| VW015 | 错误 | 多态接口视图、工作台绑定或 Quiver 嵌入卡片配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量；quiver_card 须声明 quiverCard（引用 boardId 或合法内联 cardKind），其 parameterBindings 须引用已声明变量且内联字段须存在。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
@@ -167,6 +169,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
 | OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
+| OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields、向量 derivedFrom、stateMachine 或 authz 元组，也不能被 restrictedView 或 writePolicy 的规则，以及动作的 submissionCriteria、visibleWhen、approval.when 和 approverFromProperty 引用。 |
+| OT044 | 错误 | 函数派生属性（derived.function）配置非法：derived.function 不可与 select/aggregate/expr 共存，ref 必须绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 函数），inputProperties 必须非空、无重复且全部为同一对象类型上已声明的非派生非 Cipher 非向量持久化属性，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
@@ -182,6 +186,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | RV001 | 错误 | Restricted View 规则表达式非法：restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。 |
 | RV002 | 错误 | Restricted View 引用了不支持的属性：restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。 |
 | RV003 | 错误 | Restricted View 引用了未知主体属性：restrictedView 仅允许引用 actor.id、actor.orgId、actor.email、actor.department、actor.groups、actor.roles 或 actor.attributes.<key>。 |
+| RV004 | 错误 | Restricted View 规则无法在平台自有表上执行：数组属性只支持 `属性 CONTAINS 值`、`值 IN 属性`，以及用 == 或 != 与 null、列表或另一个数组属性比较；这里的值也可以是同一行的另一个属性，但类型须与数组元素相同，或同为数值，且不能是时间戳。此外 CONTAINS 和 STARTS_WITH 的右边不能是属性，IN 的两边不能都是属性；相互比较的两个属性必须类型相同，或同为数值，或同为日期与时间戳。VIRTUAL 数据源的类型和 writePolicy 不受此限制。 |
 
 规则说明：
 - 字段名写错（G005）会直接报错，不会被静默忽略。
@@ -329,7 +334,7 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 
 执行流程（`internal/action/engine.go`，对应 Spec §7.3）：
 1. 解析 ontology 版本和动作类型
-2. 幂等检查：同一个 key、相同参数时直接返回原结果；参数不同返回 409 `IDEMPOTENCY_KEY_REUSED`
+2. 幂等检查：同一个 key、相同参数时直接返回原结果，定时动作返回第一次预约的动作；参数或 `scheduledAt` 不同返回 409 `IDEMPOTENCY_KEY_REUSED`
 3. 参数解析：一次收集全部问题（未知参数、缺必填、类型或约束不符），填默认值
 4. 加载引用对象：不存在和无权查看都返回 `OBJECT_NOT_FOUND`，避免泄露对象是否存在
 5. 动作权限：按调用者检查；Agent 按它代表的用户检查（Agent 能否使用该本体由令牌决定，见“认证”一节）；授权服务不可用时返回 503，失败关闭
@@ -403,7 +408,7 @@ make publish-example              # 终端 2：发布 examples/ontology
    - 新版本：`published mro version 3 (ACTIVE)`，并列出变更；新声明的索引在后台创建，用 `ontoctl indexes` 查看
    - 内容没变：`unchanged: mro version 2 already has this content`
    - `--dry-run`：只列出会发生的变更
-   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`）：打印错误码和明细，退出码 1
+   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`、`MIGRATION_CHANGED`）：打印错误码和明细，退出码 1
 
 参数与环境变量：
 
@@ -1078,12 +1083,14 @@ migrations:
 | `renameProperty` | 列 `ALTER TABLE ... RENAME COLUMN`（已改过就跳过）；`_edited_props` 和 `edits.object_edit` 里的旧属性名同步改成新名；索引、查询、FGA 派生元组自动按新名工作。重命名不能同时改类型，也不能改主键 |
 | `castProperty` | `ALTER COLUMN ... TYPE ... USING`，只允许放宽：integer→long/double/decimal/string、精度更大的 decimal 等 |
 | `backfill` | 新增必填属性时，把 `default` 写进已有对象（值为空的行），这些对象的版本号 +1 |
+| `transformProperty` | 用 `expr` 从同一个对象的属性算出新值，写进已有对象，这些对象的版本号 +1；用户改过这个属性的对象跳过，例如 `{ type: transformProperty, objectType: WorkOrder, property: priorityBand, expr: 'object.priority <= 2 ? "URGENT" : "NORMAL"', id: band-2026-12 }` |
 | `dropProperty` / `dropObjectType` | 列和表保留（软删除），只是不再出现在本体里 |
 | `dropAllEdits` | 清除这个对象类型的全部用户编辑，回到源数据：只由动作创建的对象被删除（通过 outbox 通知 fga-sync），其他对象清掉编辑标记、版本号 +1，涉及它的多对多链接里动作写入的行被删除，并重置 indexer 状态让下一轮做全量同步。编辑历史 `edits.object_edit` 保留 |
 
 执行方式：
 - **同一事务**：DDL 和数据步骤在一个事务里执行，任何一步失败都整体回滚，版本标记为 FAILED（PUB003）。
-- **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 按 key 只执行一次，要再执行一次就换一个 `id`。
+- **对象较多时分批执行**：本组织里该类型的对象超过 10,000 个时，`backfill` 和 `transformProperty` 不在发布时执行，而是在新版本生效后由 `oms` 每批处理 5,000 个对象。用 `ontoctl migrations backfill-status --ontology <本体>` 查看进度。`oms` 停止或重启后，会从停下的位置继续；任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>` 继续。
+- **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 和 `transformProperty` 按 key 只执行一次，要再执行一次就换一个 `id`。执行过的 `transformProperty` 改了表达式时，发布返回 409 `MIGRATION_CHANGED`；分批执行失败的除外：改好表达式后重新发布，会从停下的位置继续，已经转换的对象不会再转换。
 - **显式确认**：`dropAllEdits` 不可逆，必须在发布时确认：`ontoctl publish --confirm-drop-all-edits WorkOrder`，否则返回 409 `MIGRATION_CONFIRMATION_REQUIRED`。设置 `ONTO_OMS_DROP_EDITS_GROUPS` 后，只有这些组的成员能确认。对象类型是本次新增的（还没有数据）时不需要确认，记为 SKIPPED。
 - **回滚限制**：跨过 `renameProperty` 或 `castProperty` 回滚到旧版本会被拒绝（ROLLBACK_INCOMPATIBLE），因为列名或类型已经变了。
 - `ontoctl diff --against-server` 和 `publish --dry-run` 会列出这次会执行哪些迁移。
@@ -1146,12 +1153,12 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 - **写入方式**：输出节点的 `writeMode` 为 `UPSERT`（默认）或 `APPEND_ONLY`。`APPEND_ONLY` 只新建对象，已有的对象（包括已删除的）保持不变。
 - **定时**：`scheduleCron` 是 5 段 cron（UTC），由 automate-service 执行，只对状态为 `ACTIVE` 的管道生效。多副本下每个时刻只执行一次；错过多次只补跑一次，最多补一小时。
-- **水位与隔离**：一次运行处理水位之后的全部行，没有行数上限；数据、隔离行与水位在同一事务提交。`FAIL` 规则拦截时不写入任何对象，水位不动。被隔离的行计入水位，修正后从隔离区重放。没有主键的行也会被隔离。
+- **水位与隔离**：一次运行处理水位之后的全部行，没有行数上限。水位在全部输出写完后才保存；中途失败时水位不动，下次运行会重读同样的行。`FAIL` 规则拦截时不写入任何对象，水位不动。被隔离的行计入水位，修正后从隔离区重放。没有主键的行也会被隔离。
 - **水位列**：可以是来源的任意列；“对象类型”来源还可以用 `_updated_at`，只读取上次运行之后变化过的对象。数字、日期和时间按各自的类型比较。
 - **水位相同的行**：后来写入、水位值与已保存的值相同的行，下次运行时会读到。
 - **迟到的行**：水位值比已保存的值更小的行默认不会被读到。`watermarkLookback` 设定回看窗口：水位列是时间或日期时填时长（`90m`、`24h`、`7d`），是数字时填差值（如 `1000`）。窗口内没处理过的行会读到，处理过的不重复写；同一对象的旧版本不会覆盖已写入的新版本。比窗口更早的行仍要手动把水位改小后重跑。
 - **结果里没有水位列**（例如只输出汇总数）：水位不会推进，每次运行都从同一处重新计算。用 `_updated_at` 作水位列时除外。
-- **多个来源**：一次运行读到的是同一时刻的数据。例外是经过 `pipeline-runner` 的管道（用到 SQL、Python、连接器或数据集等节点）把“对象类型”与 `staging`、`public` 的表混用，或用了连接器、数据集来源：读取有先后，期间写入的行可能低于新水位。水位列是时间时，请设置回看窗口，长度不短于一次运行的读取时间。
+- **多个来源**：“对象类型”来源都读同一时刻的数据，`staging` 和 `public` 的表也是。两类混用，或来源是连接器、数据集时，读取有先后，期间写入的行可能低于新水位。水位列是时间时，请设置回看窗口，长度不短于一次运行的读取时间。
 - **打开或加大回看窗口**：下一次运行会把整个窗口重读一遍。没有配数据源的对象类型，窗口内对象的用户编辑会被管道的值覆盖；窗口内不合格的行可能再次进入隔离区。
 - **配有数据源的对象类型**：数据源和管道可以共同提供一个对象。任一来源还提供，对象就保留；数据源映射的属性归数据源，其余归管道，互不覆盖。数据源里没有、而由管道提供的列，索引器不读取；没有任何来源提供的列仍会让同步报错。
 - **长时间运行**：变更事件在提交前才发出，运行期间不影响自动化与回写。
@@ -1162,6 +1169,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
+| `ONTO_AUTOMATE_ENABLED` | 不设 | 设在 action-service 上：`true` 表示已部署 automate-service，可以预约定时动作；否则预约被拒绝。Helm 按 `components.automate.enabled` 自动设置 |
+| `ONTO_QUERY_URL` | 不设 | query-service 的地址，函数步骤要用 |
 | `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
 | `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则与管道定时的检查间隔 |
 | `ONTO_AUTOMATE_WATCH_INTERVAL` | `1m` | 阈值与时序触发器的评估间隔；触发器自己的 `pollIntervalSeconds` 优先 |
@@ -1178,6 +1187,8 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **模拟触发**：`POST /api/v1/ontologies/{ont}/automations/{name}/dry-run` 不执行动作，返回每个对象类型检查和符合的数量，不按调用者的权限过滤；明细最多 25 条，只列调用者能查看的对象，每个有这类对象的类型至少一条，动作参数里受限字段的值置为 null，并列在 `redactedParams`。OMS 带着调用者的身份向 query-service 核对权限，地址是 `ONTO_QUERY_URL`（默认 `http://query-service:8082`）；核对不了时返回 `503 OBJECT_ACCESS_UNAVAILABLE`，不返回结果。
 - **故障与重试**：授权服务、本体服务或数据库不可用时，事件留在原位，恢复后继续，同一事件对同一规则只执行一次。动作本身失败则记为 `FAILED` 并进入死信队列。
 - **审批**：动作需要审批时，自动化提交审批申请，执行记为 `PENDING_APPROVAL`，通过后以该自动化的身份执行。同一事件重复投递只产生一份申请。
+- **函数步骤**：`effects` 里的 `functionCall` 以该自动化的身份 `automate:<名称>` 调用 query-service，和它的动作步骤一致。函数要读的对象需要在 OpenFGA 里授权给这个身份；它没有组、角色和标记，读不到带标记或高密级的数据。身份由内置 IAM 签发短期只读令牌，使用外部身份源的部署不能运行函数步骤（`FUNCTION_UNAVAILABLE`）。
+- **定时动作**：提交动作时带上 `scheduledAt`，由 automate-service 到时执行；需要审批的，通过后也要等到计划时间，到期前可以撤回。执行时按发起人当时的权限以及对象当时的状态和版本重新检查，账号停用或失去权限时不执行并通知发起人。iam-service 暂时连不上时稍后重试，超过计划时间 24 小时记为 `FAILED`。执行中断的动作和汇总通知在 5 分钟后由其他副本接手，不会重复执行。没有启用 automate-service（`SCHEDULED_ACTIONS_DISABLED`）或内置 IAM（`SCHEDULED_ACTIONS_NEED_IAM`）时，预约被拒绝。
 - **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。
 - **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
 

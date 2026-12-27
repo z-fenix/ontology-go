@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -24,7 +25,7 @@ type MigrationStep struct {
 
 // Migration step statuses: PENDING (dry run: would run), APPLIED (ran in this publish), SKIPPED
 // (nothing to do: already in the active version, or no stored data yet), ALREADY_APPLIED (a
-// dropAllEdits recorded by an earlier publish).
+// dropAllEdits or transformProperty recorded by an earlier publish).
 const (
 	StepPending        = "PENDING"
 	StepApplied        = "APPLIED"
@@ -32,18 +33,22 @@ const (
 	StepAlreadyApplied = "ALREADY_APPLIED"
 )
 
-// recordKey is the oms.applied_migration key. dropAllEdits is keyed by the migration alone so it
-// runs once however many versions keep it in their sources; the other kinds happen when the diff
-// says so, and are recorded per version.
+// runsOnce reports whether m runs once however many versions keep it in their sources. The other kinds
+// happen when the diff says so.
+func runsOnce(m spec.Migration) bool {
+	return m.Type == spec.MigDropAllEdits || m.Type == spec.MigTransformProperty
+}
+
+// recordKey is the oms.applied_migration key: the migration alone if it runs once, else with the version.
 func recordKey(m spec.Migration, version int64) string {
-	if m.Type == spec.MigDropAllEdits {
+	if runsOnce(m) {
 		return m.Key()
 	}
 	return fmt.Sprintf("%s@%d", m.Key(), version)
 }
 
-// needsData reports whether a dropAllEdits can find edits to drop: the object type existed in the
-// active version. Declared together with a new object type it is recorded as SKIPPED.
+// needsData reports whether a migration that runs once can find data to change: the object type existed in
+// the active version. Declared together with a new object type it is recorded as SKIPPED.
 func needsData(active *spec.CompiledOntology, m spec.Migration) bool {
 	return active != nil && active.ObjectTypes[m.ObjectType] != nil
 }
@@ -59,17 +64,16 @@ func planSteps(active *spec.CompiledOntology, plan spec.MigrationPlan, done map[
 	var unconfirmed []string
 	for _, m := range plan.Apply {
 		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepPending}
-		if m.Type == spec.MigDropAllEdits {
-			switch {
-			case done[m.Key()]:
-				st.Status = StepAlreadyApplied
-			case !needsData(active, m):
-				st.Status = StepSkipped
-			default:
-				st.RequiresConfirmation = true
-				if !ok[m.ObjectType] {
-					unconfirmed = append(unconfirmed, m.ObjectType)
-				}
+		switch {
+		case !runsOnce(m):
+		case done[m.Key()]:
+			st.Status = StepAlreadyApplied
+		case !needsData(active, m):
+			st.Status = StepSkipped
+		case m.Type == spec.MigDropAllEdits:
+			st.RequiresConfirmation = true
+			if !ok[m.ObjectType] {
+				unconfirmed = append(unconfirmed, m.ObjectType)
 			}
 		}
 		steps = append(steps, st)
@@ -79,6 +83,37 @@ func planSteps(active *spec.CompiledOntology, plan spec.MigrationPlan, done map[
 	}
 	sort.Strings(unconfirmed)
 	return steps, unconfirmed
+}
+
+// checkTransforms compares the transformProperty migrations of steps that ran before with what is declared now. One
+// with a corrected expression goes on if its backfill failed, and is PENDING again. Otherwise a change would never
+// take effect, so it is refused.
+func (s *Service) checkTransforms(ctx context.Context, tx DB, ontology string, plan spec.MigrationPlan, steps []MigrationStep) error {
+	for i, m := range plan.Apply {
+		if m.Type != spec.MigTransformProperty || steps[i].Status != StepAlreadyApplied {
+			continue
+		}
+		var same, failed bool
+		if err := tx.QueryRow(ctx, `
+SELECT COALESCE(a.object_type = $4 AND a.details->>'property' = $5 AND a.details->>'expr' = $6, false),
+  COALESCE(j.status = 'FAILED' AND j.object_type = $4 AND j.property = $5, false)
+FROM oms.applied_migration a
+LEFT JOIN oms.migration_backfill_job j ON j.org_id = a.org_id AND j.ontology = a.ontology AND j.migration_key = a.migration_key
+WHERE a.org_id = $1 AND a.ontology = $2 AND a.migration_key = $3`,
+			tenant.OrgFrom(ctx), ontology, m.Key(), m.ObjectType, m.Property, m.Expr).Scan(&same, &failed); err != nil {
+			return err
+		}
+		switch {
+		case same:
+		case failed:
+			steps[i].Status = StepPending
+		default:
+			return apperr.Conflict("MIGRATION_CHANGED",
+				"migration %s has already run and does not run again with its new content; give it another id to transform the data once more", m.Key()).
+				WithDetails(map[string]any{"migration": m.Key(), "objectType": m.ObjectType, "property": m.Property})
+		}
+	}
+	return nil
 }
 
 // applySchema runs the DDL and the data steps of the planned migrations in one transaction, and
@@ -103,12 +138,16 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		}
 	}
 	var steps []MigrationStep
+	enqueuedBackfill := false
 	for _, m := range plan.Apply {
 		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepApplied}
 		rec := AppliedMigration{Key: recordKey(m, next.Version), Type: string(m.Type), ObjectType: m.ObjectType,
 			Version: next.Version, Status: MigrationApplied, AppliedBy: actor}
-		if m.Type == spec.MigDropAllEdits && !needsData(active, m) {
+		if runsOnce(m) && !needsData(active, m) {
 			rec.Status, st.Status = MigrationSkipped, StepSkipped
+		}
+		if m.Type == spec.MigTransformProperty {
+			rec.Details = map[string]any{"property": m.Property, "expr": m.Expr}
 		}
 		fresh, err := s.store.RecordMigration(ctx, tx, next.APIName, rec)
 		if err != nil {
@@ -116,12 +155,24 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		}
 		if !fresh {
 			st.Status = StepAlreadyApplied
+			if m.Type == spec.MigTransformProperty {
+				if st.Details, err = s.correctFailedTransform(ctx, tx, next, m); err != nil {
+					return nil, err
+				}
+			}
+			if st.Details != nil {
+				st.Status, enqueuedBackfill = StepApplied, true
+			}
 			steps = append(steps, st)
 			continue
 		}
 		if st.Status == StepApplied {
-			if st.Details, err = s.dataStep(ctx, tx, next, m); err != nil {
+			var asyncQueued bool
+			if st.Details, asyncQueued, err = s.dataStep(ctx, tx, next, m, rec.Key, actor); err != nil {
 				return nil, fmt.Errorf("migration %s: %w", m.Key(), err)
+			}
+			if asyncQueued {
+				enqueuedBackfill = true
 			}
 			if err := s.store.UpdateMigrationDetails(ctx, tx, next.APIName, rec.Key, st.Details); err != nil {
 				return nil, err
@@ -132,35 +183,38 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 	for _, m := range plan.Skipped {
 		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
 	}
-	return steps, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	if enqueuedBackfill && s.backfillWorker != nil {
+		s.backfillWorker.Wake()
+	}
+	return steps, nil
 }
 
 // dataStep runs the data part of one migration inside tx and returns what it changed.
-func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration, migKey, actor string) (map[string]any, bool, error) {
 	switch m.Type {
 	case spec.MigRenameProperty:
 		markers, err := objstore.RenameEditedProperty(ctx, tx, next, m.ObjectType, m.From, m.To)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		history, err := renameEditHistory(ctx, tx, next.APIName, m.ObjectType, m.From, m.To)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"from": m.From, "to": m.To, "editMarkers": markers, "editHistory": history}, nil
-	case spec.MigBackfill:
-		n, err := objstore.BackfillProperty(ctx, tx, next, m.ObjectType, m.Property, m.Default)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"property": m.Property, "backfilled": n}, nil
+		return map[string]any{"from": m.From, "to": m.To, "editMarkers": markers, "editHistory": history}, false, nil
+	case spec.MigBackfill, spec.MigTransformProperty:
+		return s.runOrEnqueueBackfill(ctx, tx, next, m, migKey, actor)
 	case spec.MigDropAllEdits:
-		return dropAllEdits(ctx, tx, next, m)
+		details, err := dropAllEdits(ctx, tx, next, m)
+		return details, false, err
 	case spec.MigCastProperty:
-		return map[string]any{"property": m.Property}, nil
+		return map[string]any{"property": m.Property}, false, nil
 	}
 	// dropProperty and dropObjectType keep their columns and tables (soft delete).
-	return map[string]any{}, nil
+	return map[string]any{}, false, nil
 }
 
 // renameEditHistory renames the property in the stored edit records (changes and before) of typ,

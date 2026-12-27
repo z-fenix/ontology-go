@@ -13,19 +13,23 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 		if err != nil {
 			return Actor{}, err
 		}
-		return Actor{
-			ID:            p.ID,
-			OrgID:         p.OrgID,
-			Kind:          ActorKind(p.Kind),
-			OnBehalfOf:    p.OnBehalfOf,
-			Groups:        p.Groups,
-			Roles:         p.Roles,
-			Clearance:     p.Clearance,
-			Markings:      p.Markings,
-			Email:         p.Email,
-			Department:    p.Department,
-			Attributes:    p.Attributes,
-			RawAuthHeader: r.Header.Get("Authorization"),
-		}, nil
+		return actorOf(p, r.Header.Get("Authorization")), nil
+	}
+}
+
+func actorOf(p auth.Principal, authHeader string) Actor {
+	return Actor{
+		ID:            p.ID,
+		OrgID:         p.OrgID,
+		Kind:          ActorKind(p.Kind),
+		OnBehalfOf:    p.OnBehalfOf,
+		Groups:        p.Groups,
+		Roles:         p.Roles,
+		Clearance:     p.Clearance,
+		Markings:      p.Markings,
+		Email:         p.Email,
+		Department:    p.Department,
+		Attributes:    p.Attributes,
+		RawAuthHeader: authHeader,
 	}
 }

@@ -274,16 +274,17 @@ func decodeScatterToken(s string) (scatterToken, error) {
 func interfaceQueryFields(ont *spec.CompiledOntology, types []string, w *objstore.Where, extra []string) []objstore.QueryField {
 	seen := map[objstore.QueryField]bool{}
 	var out []objstore.QueryField
-	add := func(typ, field string) {
+	addMode := func(typ, field string, nullCheckOnly bool) {
 		if typ == "" || field == "" {
 			return
 		}
-		qf := objstore.QueryField{Type: typ, Field: field}
+		qf := objstore.QueryField{Type: typ, Field: field, NullCheckOnly: nullCheckOnly}
 		if !seen[qf] {
 			seen[qf] = true
 			out = append(out, qf)
 		}
 	}
+	add := func(typ, field string) { addMode(typ, field, false) }
 	var walk func(curType string, w *objstore.Where)
 	walk = func(curType string, w *objstore.Where) {
 		if w == nil {
@@ -321,7 +322,7 @@ func interfaceQueryFields(ont *spec.CompiledOntology, types []string, w *objstor
 			add(curType, w.In.Field)
 		}
 		if w.IsNull != nil && w.IsNull.Field != "" {
-			add(curType, w.IsNull.Field)
+			addMode(curType, w.IsNull.Field, true)
 		}
 		if w.WithinDistance != nil && w.WithinDistance.Field != "" {
 			add(curType, w.WithinDistance.Field)

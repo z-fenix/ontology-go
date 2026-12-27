@@ -4,6 +4,7 @@ import type {
   AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
+  MigrationBackfillJob,
   ApplyBatchResponse,
   ApplyResult,
   ApprovalDelegation,
@@ -118,6 +119,10 @@ import type {
   UndoActionRequest,
   UndoActionResult,
   UpdateSavedObjectSetRequest,
+  CreateWorkshopSavedViewRequest,
+  UpdateWorkshopSavedViewRequest,
+  WorkshopSavedView,
+  WorkshopSavedViewShare,
   VersionDiffResult,
   VersionRecord,
   WatchDeltaEvent,
@@ -282,6 +287,25 @@ export async function diffBranch(cfg: SessionConfig, branch: string): Promise<Sp
 export async function listMigrations(cfg: SessionConfig): Promise<AppliedMigration[]> {
   const res = await requestJson<{ migrations?: AppliedMigration[] }>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/migrations`, cfg);
   return res.migrations ?? [];
+}
+
+export async function listMigrationBackfills(cfg: SessionConfig): Promise<MigrationBackfillJob[]> {
+  const res = await requestJson<{ jobs?: MigrationBackfillJob[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/migrations/backfills`,
+    cfg,
+  );
+  return res.jobs ?? [];
+}
+
+export async function resumeMigrationBackfill(cfg: SessionConfig, jobId: string): Promise<MigrationBackfillJob> {
+  const res = await requestJson<{ job: MigrationBackfillJob }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/migrations/backfills/${enc(jobId)}/resume`,
+    cfg,
+    { method: "POST" },
+  );
+  return res.job;
 }
 
 export interface FunctionRuntimeRecord {
@@ -931,6 +955,36 @@ export interface AgentSession {
   updatedAt: string;
 }
 
+export interface ScenarioKPIMetricSpec {
+  id: string;
+  label?: string;
+  objectType: string;
+  property: string;
+  op: string;
+}
+
+export interface ScenarioProposalMetricDelta {
+  metricId: string;
+  label: string;
+  objectType: string;
+  property: string;
+  op: string;
+  baseline: number;
+  scenarioValue: number;
+  delta: number;
+  deltaPercent?: number;
+}
+
+export interface ScenarioProposal {
+  scenarioId: string;
+  scenarioName: string;
+  status: string;
+  stepCount: number;
+  editSummary: Record<string, number>;
+  approvalId?: string;
+  kpiDeltas?: ScenarioProposalMetricDelta[];
+}
+
 export interface AgentMessage {
   messageId: string;
   seq: number;
@@ -944,7 +998,9 @@ export interface AgentMessage {
     toolInput?: Record<string, unknown>;
     toolOutput?: string;
     isError?: boolean;
+    scenarioProposal?: ScenarioProposal;
   }>;
+  scenarioProposal?: ScenarioProposal;
   isCompactionBoundary?: boolean;
   createdAt: string;
 }
@@ -1020,6 +1076,9 @@ export function createAgentSession(
     provider?: string;
     model?: string;
     title?: string;
+    surface?: "web_console" | "web_workbench" | "workshop" | string;
+    activeScenarioId?: string;
+    kpiMetrics?: ScenarioKPIMetricSpec[];
   },
 ): Promise<AgentSession> {
   return requestJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions`, cfg, {
@@ -1028,12 +1087,14 @@ export function createAgentSession(
       ontology: cfg.ontology,
       agentType: opts.agentType || undefined,
       agentVersion: opts.agentVersion || undefined,
-      surface: "web_console",
+      surface: opts.surface || "web_console",
       toolDomain: "business",
       permissionMode: opts.permissionMode,
       provider: opts.provider ?? "",
       model: opts.model ?? "",
       title: opts.title ?? "",
+      activeScenarioId: opts.activeScenarioId || undefined,
+      kpiMetrics: opts.kpiMetrics && opts.kpiMetrics.length > 0 ? opts.kpiMetrics.slice(0, 4) : undefined,
     },
   });
 }
@@ -1077,6 +1138,7 @@ export function getAgentSession(cfg: SessionConfig, sessionId: string) {
     approvals: AgentApproval[];
     subagents: AgentSession[];
     feedback?: AgentMessageFeedback[];
+    scenarioProposal?: ScenarioProposal;
   }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}`, cfg);
 }
 
@@ -1150,12 +1212,24 @@ export function sendAgentMessage(
   permissionMode: "plan" | "default" | "auto_safe",
   provider = "",
   model = "",
+  extra?: { activeScenarioId?: string; kpiMetrics?: ScenarioKPIMetricSpec[]; sync?: boolean },
 ) {
   return requestJson<{ session: AgentSession; status: string }>(
     AGENT_URL,
     `/api/v1/agent/sessions/${enc(sessionId)}/messages`,
     cfg,
-    { method: "POST", body: { text, permissionMode, provider, model, sync: false } },
+    {
+      method: "POST",
+      body: {
+        text,
+        permissionMode,
+        provider,
+        model,
+        sync: Boolean(extra?.sync),
+        activeScenarioId: extra?.activeScenarioId || undefined,
+        kpiMetrics: extra?.kpiMetrics && extra.kpiMetrics.length > 0 ? extra.kpiMetrics.slice(0, 4) : undefined,
+      },
+    },
   );
 }
 
@@ -4902,19 +4976,21 @@ import type {
   SDKLanguage,
 } from "./types";
 
-export async function listSDKApps(cfg: SessionConfig): Promise<SDKApplication[]> {
+export async function listSDKApps(cfg: SessionConfig, branch?: string): Promise<SDKApplication[]> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   const res = await requestJson<{ applications?: SDKApplication[] }>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps${qs}`,
     cfg,
   );
   return res.applications ?? [];
 }
 
-export function getSDKApp(cfg: SessionConfig, appId: string): Promise<SDKApplication> {
+export function getSDKApp(cfg: SessionConfig, appId: string, branch?: string): Promise<SDKApplication> {
+  const qs = branch && branch !== "main" ? `?branch=${enc(branch)}` : "";
   return requestJson<SDKApplication>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}${qs}`,
     cfg,
   );
 }
@@ -4949,11 +5025,12 @@ export async function deleteSDKApp(cfg: SessionConfig, appId: string): Promise<v
 export function previewGeneratedSDK(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<GeneratedSDKPreview> {
+  const qs = input.branch && input.branch !== "main" ? `?format=json&branch=${enc(input.branch)}` : "?format=json";
   return requestJson<GeneratedSDKPreview>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate?format=json`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate${qs}`,
     cfg,
     { method: "POST", body: input },
   );
@@ -4962,9 +5039,12 @@ export function previewGeneratedSDK(
 export async function downloadGeneratedSDKBlob(
   cfg: SessionConfig,
   appId: string,
-  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+  input: { lang: SDKLanguage; branch?: string; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
 ): Promise<{ blob: Blob; filename: string; checksum: string }> {
   const headers = buildHeaders(cfg, true);
+  if (input.branch && input.branch !== "main") {
+    headers["X-Onto-Branch"] = input.branch;
+  }
   const resp = await authorizedFetch(
     `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate`,
     { method: "POST", headers, body: JSON.stringify(input) },
@@ -4993,7 +5073,7 @@ export async function listSDKAppReleases(cfg: SessionConfig, appId: string): Pro
 export function publishSDKAppRelease(
   cfg: SessionConfig,
   appId: string,
-  input: { sdkVersion: string; languages?: string[]; notes?: string },
+  input: { sdkVersion: string; branch?: string; languages?: string[]; notes?: string },
 ): Promise<SDKApplicationRelease> {
   return requestJson<SDKApplicationRelease>(
     OMS_URL,
@@ -5265,6 +5345,124 @@ export async function cancelSecurityChangeRequest(
     { method: "POST" },
   );
   return res.changeRequest;
+}
+
+export async function listCipherLicenses(
+  cfg: SessionConfig,
+  filters?: { ontology?: string; channel?: string },
+): Promise<import("./types").CipherLicense[]> {
+  const qs = new URLSearchParams();
+  if (filters?.ontology) qs.set("ontology", filters.ontology);
+  if (filters?.channel) qs.set("channel", filters.channel);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ licenses?: import("./types").CipherLicense[] }>(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses${suffix}`,
+    cfg,
+  );
+  return res.licenses ?? [];
+}
+
+export async function grantCipherLicense(
+  cfg: SessionConfig,
+  input: {
+    ontology: string;
+    channel: string;
+    principalKind: "USER" | "GROUP";
+    principalId: string;
+    permissions: ("ENCRYPT" | "DECRYPT")[];
+    expiresAt?: string;
+    justification?: string;
+  },
+): Promise<{
+  status?: string;
+  license?: import("./types").CipherLicense;
+  changeRequest?: SecurityChangeRequest;
+  id?: string;
+}> {
+  const extraHeaders: Record<string, string> = {};
+  if (input.justification?.trim()) {
+    extraHeaders["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification.trim());
+  }
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses`,
+    cfg,
+    { method: "POST", body: input, headers: extraHeaders },
+  );
+}
+
+export async function revokeCipherLicense(
+  cfg: SessionConfig,
+  licenseId: string,
+  justification?: string,
+): Promise<{ status?: string; changeRequest?: SecurityChangeRequest } | void> {
+  const qs = justification?.trim() ? `?justification=${enc(justification.trim())}` : "";
+  const extraHeaders: Record<string, string> = {};
+  if (justification?.trim()) {
+    extraHeaders["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(justification.trim());
+  }
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/cipher/licenses/${enc(licenseId)}${qs}`,
+    cfg,
+    { method: "DELETE", headers: extraHeaders },
+  );
+}
+
+export async function decryptObjectCipherField(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+  justification: string,
+): Promise<import("./types").CipherDecryptResponse> {
+  return requestJson<import("./types").CipherDecryptResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/cipher/${enc(property)}/decrypt`,
+    cfg,
+    { method: "POST", body: { justification } },
+  );
+}
+
+export async function explainObjectSecurity(
+  cfg: SessionConfig,
+  req: import("./types").SecurityExplainRequest,
+  ontologyOverride?: string,
+): Promise<import("./types").SecurityExplainResult> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson<import("./types").SecurityExplainResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/security/explain`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export async function getObjectWritebackStatus(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+): Promise<import("./types").ObjectWritebackStatus> {
+  return requestJson<import("./types").ObjectWritebackStatus>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/writeback-status`,
+    cfg,
+    { includeScenario: true },
+  );
+}
+
+export async function batchObjectWritebackStatus(
+  cfg: SessionConfig,
+  objectType: string,
+  pks: string[],
+): Promise<import("./types").BatchWritebackStatusResult> {
+  return requestJson<import("./types").BatchWritebackStatusResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback-status/batch`,
+    cfg,
+    { method: "POST", body: { objectType, pks }, includeScenario: true },
+  );
 }
 
 export function simulateAccessImpact(
@@ -6269,4 +6467,91 @@ export function proposeBranchCopilot(
     cfg,
     { method: "POST", body },
   );
+}
+
+// ---------- Workshop Zero-Cache Saved Views ----------
+
+export async function listWorkshopSavedViews(
+  cfg: SessionConfig,
+  opts: { appName?: string; pageId?: string } = {},
+): Promise<WorkshopSavedView[]> {
+  const qs = new URLSearchParams();
+  if (opts.appName) qs.set("appName", opts.appName);
+  if (opts.pageId) qs.set("pageId", opts.pageId);
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ data?: WorkshopSavedView[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews${q}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createWorkshopSavedView(
+  cfg: SessionConfig,
+  req: CreateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+  );
+}
+
+export function updateWorkshopSavedView(
+  cfg: SessionConfig,
+  viewId: string,
+  req: UpdateWorkshopSavedViewRequest,
+): Promise<WorkshopSavedView> {
+  return requestJson<WorkshopSavedView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "PUT", body: req },
+  );
+}
+
+export async function deleteWorkshopSavedView(cfg: SessionConfig, viewId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function replaceWorkshopSavedViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+  shares: WorkshopSavedViewShare[],
+  visibility?: "PRIVATE" | "SHARED" | "ORG",
+): Promise<WorkshopSavedViewShare[]> {
+  const res = await requestJson<{ data?: WorkshopSavedViewShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopSavedViews/${enc(viewId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, ...(visibility ? { visibility } : {}) } },
+  );
+  return res.data ?? [];
 }

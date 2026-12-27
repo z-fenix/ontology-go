@@ -290,6 +290,7 @@ func (e *Engine) processSink(ctx context.Context, ont *spec.CompiledOntology, si
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				_ = e.recordObjectStatus(ctx, ev, StatusRetrying, 0, err.Error())
 				hold(err)
 				return nil
 			}
@@ -299,10 +300,14 @@ func (e *Engine) processSink(ctx context.Context, ont *spec.CompiledOntology, si
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case delErr == nil:
+			if err := e.recordObjectStatus(ctx, ev, StatusSynced, attempts, ""); err != nil {
+				return err
+			}
 			res.Delivered++
 			cur.DeliveredCount++
 			cur.LastError = ""
 		case holdsSink(delErr):
+			_ = e.recordObjectStatus(ctx, ev, StatusRetrying, attempts, delErr.Error())
 			hold(delErr)
 			return nil
 		default:
@@ -331,6 +336,7 @@ func (e *Engine) deliver(ctx context.Context, target Target, ev DeliveryEvent) (
 		if err = target.Deliver(ctx, ev); err == nil || attempts >= max(e.MaxRetries, 1) || !retryable(err) {
 			return attempts, err
 		}
+		_ = e.recordObjectStatus(ctx, ev, StatusRetrying, attempts, err.Error())
 		select {
 		case <-ctx.Done():
 			return attempts, ctx.Err()
@@ -614,11 +620,17 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id))
 		d.ErrorMessage = delErr.Error()
 		_, err = tx.Exec(ctx, `UPDATE edits.writeback_dlq SET attempts = $1, error_message = $2, updated_at = now() WHERE org_id = $3 AND id = $4`,
 			d.Attempts, d.ErrorMessage, orgID, d.ID)
+		if err == nil {
+			err = upsertObjectStatusTx(ctx, tx, orgID, ev, StatusFailedDLQ, d.Attempts, d.ErrorMessage)
+		}
 	} else {
 		d.Status = "REPLAYED"
 		d.ErrorMessage = ""
 		_, err = tx.Exec(ctx, `UPDATE edits.writeback_dlq SET status = 'REPLAYED', attempts = $1, error_message = '', updated_at = now() WHERE org_id = $2 AND id = $3`,
 			d.Attempts, orgID, d.ID)
+		if err == nil {
+			err = upsertObjectStatusTx(ctx, tx, orgID, ev, StatusSynced, d.Attempts, "")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -643,13 +655,24 @@ func (e *Engine) DiscardDLQ(ctx context.Context, ontology, id string) error {
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE edits.writeback_dlq SET status = 'DISCARDED', updated_at = now() WHERE org_id = $1 AND ontology = $2 AND id = $3`,
-		orgID, ontology, id)
+	var sinkName, objectType, pk string
+	var outboxID int64
+	var attempts int
+	err = tx.QueryRow(ctx, `UPDATE edits.writeback_dlq SET status = 'DISCARDED', updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING sink_name, outbox_id, object_type, pk, attempts`,
+		orgID, ontology, id).Scan(&sinkName, &outboxID, &objectType, &pk, &attempts)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	if err := upsertObjectStatusTx(ctx, tx, orgID, DeliveryEvent{
+		Ontology:   ontology,
+		SinkName:   sinkName,
+		OutboxID:   outboxID,
+		ObjectType: objectType,
+		PK:         pk,
+	}, StatusDiscarded, attempts, ""); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -749,11 +772,65 @@ ON CONFLICT (org_id, ontology, sink_name, outbox_id) DO UPDATE SET
 	if err != nil {
 		return err
 	}
+	if err := upsertObjectStatusTx(ctx, tx, orgID, ev, StatusFailedDLQ, attempts, errMsg); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	metrics.CountWritebackDLQ(ev.SinkName)
 	return nil
+}
+
+// Object writeback synchronization statuses persisted in edits.object_writeback_status.
+const (
+	StatusPending   = "PENDING"
+	StatusSynced    = "SYNCED"
+	StatusRetrying  = "RETRYING"
+	StatusFailedDLQ = "FAILED_DLQ"
+	StatusDiscarded = "DISCARDED"
+)
+
+func (e *Engine) recordObjectStatus(ctx context.Context, ev DeliveryEvent, status string, attempts int, lastErr string) error {
+	if e.Pool == nil {
+		return nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	return tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		return upsertObjectStatusTx(ctx, tx, orgID, ev, status, attempts, lastErr)
+	})
+}
+
+func upsertObjectStatusTx(ctx context.Context, tx pgx.Tx, orgID string, ev DeliveryEvent, status string, attempts int, lastErr string) error {
+	if status == StatusSynced {
+		_, err := tx.Exec(ctx, `
+INSERT INTO edits.object_writeback_status
+  (org_id, ontology, object_type, pk, sink_name, status, last_outbox_id, attempts, last_error, last_delivered_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, 'SYNCED', $6, $7, '', now(), now())
+ON CONFLICT (org_id, ontology, object_type, pk, sink_name) DO UPDATE SET
+  status = 'SYNCED',
+  last_outbox_id = GREATEST(edits.object_writeback_status.last_outbox_id, EXCLUDED.last_outbox_id),
+  attempts = EXCLUDED.attempts,
+  last_error = '',
+  last_delivered_at = now(),
+  updated_at = now()
+WHERE edits.object_writeback_status.last_outbox_id <= EXCLUDED.last_outbox_id`,
+			orgID, ev.Ontology, ev.ObjectType, ev.PK, ev.SinkName, ev.OutboxID, attempts)
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+INSERT INTO edits.object_writeback_status
+  (org_id, ontology, object_type, pk, sink_name, status, last_outbox_id, attempts, last_error, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+ON CONFLICT (org_id, ontology, object_type, pk, sink_name) DO UPDATE SET
+  status = EXCLUDED.status,
+  last_outbox_id = GREATEST(edits.object_writeback_status.last_outbox_id, EXCLUDED.last_outbox_id),
+  attempts = EXCLUDED.attempts,
+  last_error = EXCLUDED.last_error,
+  updated_at = now()
+WHERE edits.object_writeback_status.last_outbox_id <= EXCLUDED.last_outbox_id`,
+		orgID, ev.Ontology, ev.ObjectType, ev.PK, ev.SinkName, status, ev.OutboxID, attempts, lastErr)
+	return err
 }
 
 func newDLQID() string {

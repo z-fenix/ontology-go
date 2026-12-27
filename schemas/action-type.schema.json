@@ -67,13 +67,50 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "expr"
+            "oneOf": [
+              {
+                "required": [
+                  "expr"
+                ]
+              },
+              {
+                "required": [
+                  "function"
+                ]
+              }
             ],
             "properties": {
               "expr": {
                 "type": "string",
+                "minLength": 1,
                 "description": "CEL expression returning bool (AT003)."
+              },
+              "function": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Hosted read-only FunctionType submission validator (AT016).",
+                "required": [
+                  "ref"
+                ],
+                "properties": {
+                  "ref": {
+                    "$ref": "common.schema.json#/$defs/memberName"
+                  },
+                  "params": {
+                    "type": "object",
+                    "propertyNames": {
+                      "$ref": "common.schema.json#/$defs/memberName"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 5000
+                  }
+                }
               },
               "message": {
                 "type": "string"

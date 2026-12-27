@@ -217,9 +217,9 @@ func (s *Service) countVisibleSampleRows(ctx context.Context, orgID string, ont 
 		return nil, bypassed
 	}
 	args := []any{orgID}
-	argFn := func(v any, _ string) string {
+	argFn := func(v any, cast string) string {
 		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
+		return fmt.Sprintf("$%d%s", len(args), cast)
 	}
 	rvSQL, rvBypassed, _, rvErr := authz.CompileRestrictedViewSQL(
 		ot,

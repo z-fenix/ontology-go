@@ -59,8 +59,11 @@ func (h *Handler) Routes() http.Handler {
 				r.Get("/{pk}/links/{link}", wrap(h.links))
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 				r.Get("/{pk}/media/{prop}", wrap(h.getObjectMediaReference))
+				r.Post("/{pk}/cipher/{prop}/decrypt", wrap(h.decryptObjectCipherProperty))
+				r.Get("/{pk}/writeback-status", wrap(h.getObjectWritebackStatus))
 			})
 		})
+		r.Post("/writeback-status/batch", wrap(h.batchObjectWritebackStatus))
 		r.Route("/interfaces/{iface}", func(r chi.Router) {
 			r.Post("/search", wrap(h.interfaceSearch))
 			r.Post("/aggregate", wrap(h.interfaceAggregate))
@@ -101,6 +104,15 @@ func (h *Handler) Routes() http.Handler {
 			r.Delete("/{boardId}", wrap(h.deleteQuiverBoard))
 			r.Get("/{boardId}/shares", wrap(h.listQuiverBoardShares))
 			r.Put("/{boardId}/shares", wrap(h.replaceQuiverBoardShares))
+		})
+		r.Route("/workshopSavedViews", func(r chi.Router) {
+			r.Get("/", wrap(h.listWorkshopSavedViews))
+			r.Post("/", wrap(h.createWorkshopSavedView))
+			r.Get("/{viewId}", wrap(h.getWorkshopSavedView))
+			r.Put("/{viewId}", wrap(h.updateWorkshopSavedView))
+			r.Delete("/{viewId}", wrap(h.deleteWorkshopSavedView))
+			r.Get("/{viewId}/shares", wrap(h.listWorkshopSavedViewShares))
+			r.Put("/{viewId}/shares", wrap(h.replaceWorkshopSavedViewShares))
 		})
 		r.Route("/graph", func(r chi.Router) {
 			r.Post("/shortestPath", wrap(h.graphShortestPath))
@@ -165,6 +177,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
 		r.Post("/restricted-views/simulate", wrap(h.simulateRestrictedView))
+		r.Post("/security/explain", wrap(h.explainObjectSecurity))
 	})
 	return r
 }

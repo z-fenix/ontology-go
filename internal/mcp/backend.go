@@ -318,6 +318,59 @@ func (b *Backend) TimeSeriesFormula(ctx context.Context, h http.Header, body map
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
 }
 
+// GetObjectMediaReferenceMeta fetches governed metadata and chunks for a mediaReference property on an object.
+func (b *Backend) GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error) {
+	p := b.objectsPath(typ, pk, "media", prop) + "?meta=true"
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
+}
+
+// ListWorkshopSavedViews lists zero-cache Workshop saved views visible to the caller.
+func (b *Backend) ListWorkshopSavedViews(ctx context.Context, h http.Header, appName, pageID string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/workshopSavedViews"
+	vals := url.Values{}
+	if strings.TrimSpace(appName) != "" {
+		vals.Set("appName", strings.TrimSpace(appName))
+	}
+	if strings.TrimSpace(pageID) != "" {
+		vals.Set("pageId", strings.TrimSpace(pageID))
+	}
+	if enc := vals.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
+}
+
+// ListScheduledActions lists deferred/cancellable actions visible to the caller.
+func (b *Backend) ListScheduledActions(ctx context.Context, h http.Header, status string, limit int) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/scheduled-actions"
+	vals := url.Values{}
+	if strings.TrimSpace(status) != "" {
+		vals.Set("status", strings.TrimSpace(status))
+	}
+	if limit > 0 {
+		vals.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	if enc := vals.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	return b.call(ctx, h, http.MethodGet, b.ActionURL, p, nil, nil)
+}
+
+// CancelScheduledAction cancels a pending scheduled action on action-service.
+func (b *Backend) CancelScheduledAction(ctx context.Context, h http.Header, id, reason string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/scheduled-actions/" + url.PathEscape(id) + "/cancel"
+	body := map[string]any{}
+	if strings.TrimSpace(reason) != "" {
+		body["reason"] = strings.TrimSpace(reason)
+	}
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, p, body, nil)
+}
+
+// CompareScenarios evaluates 1..6 CoW Scenarios side-by-side against current production baseline.
+func (b *Backend) CompareScenarios(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath("compare"), body, nil)
+}
+
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.
 func (b *Backend) ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("context"), body, nil)

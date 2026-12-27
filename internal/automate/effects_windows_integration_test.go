@@ -28,7 +28,7 @@ type fakeFnInvoker struct {
 	result  any
 }
 
-func (f *fakeFnInvoker) InvokeFunction(_ context.Context, _, _ string, _ map[string]any) (any, error) {
+func (f *fakeFnInvoker) InvokeFunction(_ context.Context, _, _, _ string, _ map[string]any) (any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -43,10 +43,10 @@ type fakeStepNotifier struct {
 	notices []string
 }
 
-func (n *fakeStepNotifier) NotifyStep(_ context.Context, _, automation string, _ spec.AutomationNotifyStep, subject, body string) error {
+func (n *fakeStepNotifier) NotifyStep(_ context.Context, _, automation string, _ spec.AutomationNotifyStep, msg StepMessage) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.notices = append(n.notices, fmt.Sprintf("%s|%s|%s", automation, subject, body))
+	n.notices = append(n.notices, fmt.Sprintf("%s|%s|%s", automation, msg.Subject, msg.Body))
 	return nil
 }
 

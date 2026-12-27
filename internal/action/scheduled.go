@@ -15,8 +15,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -41,38 +43,50 @@ type ScheduledAction struct {
 	OrgID          string           `json:"orgId"`
 	Ontology       string           `json:"ontology"`
 	ActionType     string           `json:"actionType"`
-	Parameters     map[string]any   `json:"parameters"`
+	Parameters     KeptParameters   `json:"parameters"`
 	TargetVersions map[string]int64 `json:"targetVersions,omitempty"`
 	ActorID        string           `json:"actorId"`
 	ActorKind      ActorKind        `json:"actorKind"`
-	ActorGroups    []string         `json:"actorGroups,omitempty"`
-	ActorRoles     []string         `json:"actorRoles,omitempty"`
-	ActorClearance string           `json:"actorClearance,omitempty"`
-	ActorMarkings  []string         `json:"actorMarkings,omitempty"`
-	ApprovalID     string           `json:"approvalId,omitempty"`
-	ScheduledAt    time.Time        `json:"scheduledAt"`
-	Status         string           `json:"status"`
-	CancelReason   string           `json:"cancelReason,omitempty"`
-	CancelledBy    string           `json:"cancelledBy,omitempty"`
-	CancelledAt    *time.Time       `json:"cancelledAt,omitempty"`
-	ActionRunID    string           `json:"actionRunId,omitempty"`
-	ErrorCode      string           `json:"errorCode,omitempty"`
-	ErrorMessage   string           `json:"errorMessage,omitempty"`
-	CreatedAt      time.Time        `json:"createdAt"`
-	UpdatedAt      time.Time        `json:"updatedAt"`
+	// ActorOnBehalfOf is the user an agent submitted the action for.
+	ActorOnBehalfOf string     `json:"actorOnBehalfOf,omitempty"`
+	ActorGroups     []string   `json:"actorGroups,omitempty"`
+	ActorRoles      []string   `json:"actorRoles,omitempty"`
+	ActorClearance  string     `json:"actorClearance,omitempty"`
+	ActorMarkings   []string   `json:"actorMarkings,omitempty"`
+	ApprovalID      string     `json:"approvalId,omitempty"`
+	ScheduledAt     time.Time  `json:"scheduledAt"`
+	Status          string     `json:"status"`
+	CancelReason    string     `json:"cancelReason,omitempty"`
+	CancelledBy     string     `json:"cancelledBy,omitempty"`
+	CancelledAt     *time.Time `json:"cancelledAt,omitempty"`
+	ActionRunID     string     `json:"actionRunId,omitempty"`
+	ErrorCode       string     `json:"errorCode,omitempty"`
+	ErrorMessage    string     `json:"errorMessage,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+	// RequestKey is the idempotency key of the call that scheduled the action, RequestHash what it asked for. Both
+	// are empty for an action that needs approval: its approval request has them.
+	RequestKey  string `json:"-"`
+	RequestHash string `json:"-"`
 }
 
 // ScheduledActionStore persists deferred/cancellable actions under PostgreSQL 19 strict RLS.
 type ScheduledActionStore interface {
+	// Create stores rec. It returns ErrIdempotencyRace if the actor already scheduled an action with its RequestKey.
 	Create(ctx context.Context, rec *ScheduledAction) error
+	// FindByKey returns the action an actor scheduled with an idempotency key, or nil.
+	FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ScheduledAction, error)
 	Get(ctx context.Context, ontology, id string) (*ScheduledAction, error)
 	FindByApprovalID(ctx context.Context, ontology, approvalID string) (*ScheduledAction, error)
 	List(ctx context.Context, ontology, actorID, status string, includeAll bool, limit int) ([]*ScheduledAction, error)
 	ActivateAfterApproval(ctx context.Context, ontology, approvalID string) (*ScheduledAction, error)
 	CancelByApproval(ctx context.Context, ontology, approvalID, cancelledBy, reason string) error
 	Cancel(ctx context.Context, ontology, id, cancelledBy, reason string) (*ScheduledAction, error)
+	// ClaimDue takes on up to limit actions: those that are due, and those claimed longer than scheduledClaimLease ago.
 	ClaimDue(ctx context.Context, ontology string, now time.Time, limit int) ([]*ScheduledAction, error)
-	Complete(ctx context.Context, ontology, id, status, actionRunID, errCode, errMsg string) error
+	// Complete records the result of an action that ClaimDue returned. It returns false if another worker has taken
+	// the action over since, whose result counts.
+	Complete(ctx context.Context, rec *ScheduledAction, status, actionRunID, errCode, errMsg string) (bool, error)
 }
 
 // PGScheduledActionStore implements ScheduledActionStore on PostgreSQL edits.scheduled_action.
@@ -87,11 +101,11 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 	if err := row.Scan(
 		&rec.ID, &rec.OrgID, &rec.Ontology, &rec.ActionType,
 		&rawParams, &rawVers,
-		&rec.ActorID, &kindStr, &rec.ActorGroups, &rec.ActorRoles, &rec.ActorClearance, &rec.ActorMarkings,
+		&rec.ActorID, &kindStr, &rec.ActorOnBehalfOf, &rec.ActorGroups, &rec.ActorRoles, &rec.ActorClearance, &rec.ActorMarkings,
 		&rec.ApprovalID, &rec.ScheduledAt, &rec.Status,
 		&rec.CancelReason, &rec.CancelledBy, &rec.CancelledAt,
 		&rec.ActionRunID, &rec.ErrorCode, &rec.ErrorMessage,
-		&rec.CreatedAt, &rec.UpdatedAt,
+		&rec.CreatedAt, &rec.UpdatedAt, &rec.RequestKey, &rec.RequestHash,
 	); err != nil {
 		return nil, err
 	}
@@ -99,7 +113,7 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 	if rec.ActorKind == "" {
 		rec.ActorKind = ActorUser
 	}
-	rec.Parameters = map[string]any{}
+	rec.Parameters = KeptParameters{}
 	if len(rawParams) > 0 {
 		_ = json.Unmarshal(rawParams, &rec.Parameters)
 	}
@@ -121,9 +135,9 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 
 const scheduledSelectCols = `
 id, org_id, ontology, action_type, parameters_json, target_versions_json,
-actor_id, actor_kind, actor_groups, actor_roles, actor_clearance, actor_markings,
+actor_id, actor_kind, actor_on_behalf_of, actor_groups, actor_roles, actor_clearance, actor_markings,
 approval_id, scheduled_at, status, cancel_reason, cancelled_by, cancelled_at,
-action_run_id, error_code, error_message, created_at, updated_at`
+action_run_id, error_code, error_message, created_at, updated_at, request_key, request_hash`
 
 func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledAction) error {
 	if s == nil || s.DB == nil {
@@ -139,7 +153,7 @@ func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledActio
 	if kind == "" {
 		kind = "user"
 	}
-	rawParams, err := json.Marshal(rec.Parameters)
+	rawParams, err := rec.Parameters.storageJSON()
 	if err != nil {
 		return err
 	}
@@ -164,18 +178,45 @@ func (s *PGScheduledActionStore) Create(ctx context.Context, rec *ScheduledActio
 		marks = []string{}
 	}
 	return tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 INSERT INTO edits.scheduled_action (
   id, org_id, ontology, action_type, parameters_json, target_versions_json,
   actor_id, actor_kind, actor_groups, actor_roles, actor_clearance, actor_markings,
-  approval_id, scheduled_at, status
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+  approval_id, scheduled_at, status, actor_on_behalf_of, request_key, request_hash
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 RETURNING created_at, updated_at`,
 			rec.ID, rec.OrgID, rec.Ontology, rec.ActionType, rawParams, rawVers,
 			rec.ActorID, kind, groups, roles, rec.ActorClearance, marks,
-			rec.ApprovalID, rec.ScheduledAt.UTC(), rec.Status,
+			rec.ApprovalID, rec.ScheduledAt.UTC(), rec.Status, rec.ActorOnBehalfOf, rec.RequestKey, rec.RequestHash,
 		).Scan(&rec.CreatedAt, &rec.UpdatedAt)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.ConstraintName == "ux_edits_scheduled_action_key" {
+			return ErrIdempotencyRace
+		}
+		return err
 	})
+}
+
+func (s *PGScheduledActionStore) FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ScheduledAction, error) {
+	if s == nil || s.DB == nil || key == "" {
+		return nil, nil
+	}
+	var out []*ScheduledAction
+	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+scheduledSelectCols+`
+FROM edits.scheduled_action
+WHERE org_id = $1 AND ontology = $2 AND action_type = $3 AND actor_id = $4 AND request_key = $5 AND request_key <> ''`,
+			tenant.OrgFrom(ctx), ontology, actionType, actorID, key)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, scanScheduledAction)
+		return err
+	})
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	return out[0], nil
 }
 
 func (s *PGScheduledActionStore) Get(ctx context.Context, ontology, id string) (*ScheduledAction, error) {
@@ -339,20 +380,21 @@ func (s *PGScheduledActionStore) ClaimDue(ctx context.Context, ontology string, 
 WITH due AS (
   SELECT id
   FROM edits.scheduled_action
-  WHERE org_id = $1 AND ontology = $2 AND status = 'SCHEDULED' AND scheduled_at <= $3
+  WHERE org_id = $1 AND ontology = $2 AND scheduled_at <= $3
+    AND (status = 'SCHEDULED' OR (status = 'EXECUTING' AND updated_at <= $5))
   ORDER BY scheduled_at ASC
   LIMIT $4
   FOR UPDATE SKIP LOCKED
 )
 UPDATE edits.scheduled_action s
-SET status = 'EXECUTING', updated_at = now()
+SET status = 'EXECUTING', updated_at = $3
 FROM due
 WHERE s.id = due.id
 RETURNING s.id, s.org_id, s.ontology, s.action_type, s.parameters_json, s.target_versions_json,
-          s.actor_id, s.actor_kind, s.actor_groups, s.actor_roles, s.actor_clearance, s.actor_markings,
+          s.actor_id, s.actor_kind, s.actor_on_behalf_of, s.actor_groups, s.actor_roles, s.actor_clearance, s.actor_markings,
           s.approval_id, s.scheduled_at, s.status, s.cancel_reason, s.cancelled_by, s.cancelled_at,
-          s.action_run_id, s.error_code, s.error_message, s.created_at, s.updated_at`,
-			tenant.OrgFrom(ctx), ontology, now.UTC(), limit)
+          s.action_run_id, s.error_code, s.error_message, s.created_at, s.updated_at, s.request_key, s.request_hash`,
+			tenant.OrgFrom(ctx), ontology, now.UTC(), limit, now.UTC().Add(-scheduledClaimLease))
 		if err != nil {
 			return err
 		}
@@ -362,18 +404,21 @@ RETURNING s.id, s.org_id, s.ontology, s.action_type, s.parameters_json, s.target
 	return out, err
 }
 
-func (s *PGScheduledActionStore) Complete(ctx context.Context, ontology, id, status, actionRunID, errCode, errMsg string) error {
+func (s *PGScheduledActionStore) Complete(ctx context.Context, rec *ScheduledAction, status, actionRunID, errCode, errMsg string) (recorded bool, err error) {
 	if s == nil || s.DB == nil {
-		return nil
+		return false, nil
 	}
-	return tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+	err = tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
+		// updated_at tells the claim of this worker from a later one.
+		tag, err := tx.Exec(ctx, `
 UPDATE edits.scheduled_action
 SET status = $4, action_run_id = $5, error_code = $6, error_message = $7, updated_at = now()
-WHERE org_id = $1 AND ontology = $2 AND id = $3`,
-			tenant.OrgFrom(ctx), ontology, id, status, actionRunID, errCode, errMsg)
+WHERE org_id = $1 AND ontology = $2 AND id = $3 AND status = 'EXECUTING' AND updated_at = $8`,
+			tenant.OrgFrom(ctx), rec.Ontology, rec.ID, status, actionRunID, errCode, errMsg, rec.UpdatedAt)
+		recorded = tag.RowsAffected() == 1
 		return err
 	})
+	return recorded && err == nil, err
 }
 
 func captureTargetVersions(objs map[objstore.ObjectRef]*objstore.Object, edits []objstore.Edit) map[string]int64 {
@@ -391,47 +436,84 @@ func captureTargetVersions(objs map[objstore.ObjectRef]*objstore.Object, edits [
 	return vers
 }
 
+// scheduledBefore returns the answer to a request whose idempotency key already scheduled an action, or nil.
+func (e *Engine) scheduledBefore(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
+	if e.ScheduledActions == nil {
+		return nil, nil
+	}
+	rec, err := e.ScheduledActions.FindByKey(ctx, ont.APIName, at.APIName, req.Actor.ID, req.IdempotencyKey)
+	if err != nil || rec == nil {
+		return nil, err
+	}
+	if rec.RequestHash != hash {
+		return nil, idempotencyKeyReused()
+	}
+	res := &ApplyResult{Status: StatusScheduled, ScheduledActionID: rec.ID, ScheduledAt: &rec.ScheduledAt, OntologyVersion: ont.Version,
+		Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}, Edits: summarize(nil)}
+	switch rec.Status {
+	case ScheduledStatusCommitted:
+		res.Status, res.ActionRID = StatusCommitted, rec.ActionRunID
+	case ScheduledStatusCancelled, ScheduledStatusFailed, ScheduledStatusFailedConflict:
+		return nil, apperr.New(http.StatusConflict, "ACTION_RUN_FAILED",
+			"the action scheduled with this idempotency key ended as %s; use a new key to schedule it again", rec.Status).
+			WithDetails(map[string]any{"scheduledActionId": rec.ID})
+	}
+	return res, nil
+}
+
 func (e *Engine) createScheduledAction(
 	ctx context.Context,
 	ont *spec.CompiledOntology,
 	at *spec.ActionType,
 	req ApplyRequest,
+	hash string,
 	val Validation,
 	edits []objstore.Edit,
 	objs map[objstore.ObjectRef]*objstore.Object,
+	sealedMasks map[string]string,
 	approvalID string,
 	status string,
-) (*ScheduledAction, *ApplyResult, error) {
+) (*ApplyResult, error) {
 	if e.ScheduledActions == nil {
-		return nil, nil, apperr.New(http.StatusNotImplemented, "SCHEDULED_ACTION_STORE_UNAVAILABLE",
+		return nil, apperr.New(http.StatusNotImplemented, "SCHEDULED_ACTION_STORE_UNAVAILABLE",
 			"scheduled actions store is not configured")
+	}
+	params, err := e.keepParams(ctx, ont, at, req.Parameters, sealedMasks)
+	if err != nil {
+		return nil, err
 	}
 	when := req.ScheduledAt.UTC()
 	rec := &ScheduledAction{
-		OrgID:          tenant.OrgFrom(ctx),
-		Ontology:       ont.APIName,
-		ActionType:     at.APIName,
-		Parameters:     req.Parameters,
-		TargetVersions: captureTargetVersions(objs, edits),
-		ActorID:        req.Actor.ID,
-		ActorKind:      req.Actor.Kind,
-		ActorGroups:    slices.Clone(req.Actor.Groups),
-		ActorRoles:     slices.Clone(req.Actor.Roles),
-		ActorClearance: req.Actor.Clearance,
-		ActorMarkings:  slices.Clone(req.Actor.Markings),
-		ApprovalID:     approvalID,
-		ScheduledAt:    when,
-		Status:         status,
+		OrgID:           tenant.OrgFrom(ctx),
+		Ontology:        ont.APIName,
+		ActionType:      at.APIName,
+		Parameters:      params,
+		TargetVersions:  captureTargetVersions(objs, edits),
+		ActorID:         req.Actor.ID,
+		ActorKind:       req.Actor.Kind,
+		ActorOnBehalfOf: req.Actor.OnBehalfOf,
+		ActorGroups:     slices.Clone(req.Actor.Groups),
+		ActorRoles:      slices.Clone(req.Actor.Roles),
+		ActorClearance:  req.Actor.Clearance,
+		ActorMarkings:   slices.Clone(req.Actor.Markings),
+		ApprovalID:      approvalID,
+		ScheduledAt:     when,
+		Status:          status,
 	}
-	if err := e.ScheduledActions.Create(ctx, rec); err != nil {
-		return nil, nil, apperr.New(http.StatusInternalServerError, "SCHEDULED_ACTION_CREATE_FAILED",
+	if approvalID == "" && req.IdempotencyKey != "" {
+		rec.RequestKey, rec.RequestHash = req.IdempotencyKey, hash
+	}
+	if err := e.ScheduledActions.Create(ctx, rec); errors.Is(err, ErrIdempotencyRace) {
+		return nil, err
+	} else if err != nil {
+		return nil, apperr.New(http.StatusInternalServerError, "SCHEDULED_ACTION_CREATE_FAILED",
 			"cannot persist scheduled action").Wrap(err)
 	}
 	resStatus := StatusScheduled
 	if status == ScheduledStatusPendingApproval {
 		resStatus = StatusPendingApproval
 	}
-	return rec, &ApplyResult{
+	return &ApplyResult{
 		Status:            resStatus,
 		ApprovalID:        approvalID,
 		ScheduledActionID: rec.ID,
@@ -484,6 +566,21 @@ func (e *Engine) CancelScheduledAction(ctx context.Context, ontology, id string,
 		return nil, apperr.Conflict("SCHEDULED_ACTION_NOT_CANCELLABLE",
 			"scheduled action %s is already %s and cannot be cancelled", id, existing.Status)
 	}
+	// Close the approval request first: if that fails, nothing has changed and the caller can cancel again.
+	if existing.ApprovalID != "" && e.Approvals != nil {
+		ar, err := e.Approvals.Get(ctx, ontology, existing.ApprovalID)
+		if err != nil {
+			return nil, err
+		}
+		if ar != nil && ar.Status == StatusPendingApproval {
+			ar.Status = ApprovalRejected
+			ar.ErrorMessage = "cancelled by " + actor.ID
+			ar.UpdatedAt = e.nowTime()
+			if err := e.Approvals.Update(ctx, ar); err != nil {
+				return nil, err
+			}
+		}
+	}
 	cancelled, err := e.ScheduledActions.Cancel(ctx, ontology, id, actor.ID, strings.TrimSpace(reason))
 	if err != nil {
 		return nil, err
@@ -491,15 +588,6 @@ func (e *Engine) CancelScheduledAction(ctx context.Context, ontology, id string,
 	if cancelled == nil {
 		return nil, apperr.Conflict("SCHEDULED_ACTION_NOT_CANCELLABLE",
 			"scheduled action %s is already executing or finalized", id)
-	}
-	// If linked to a pending approval request, close the approval request as REJECTED/cancelled.
-	if cancelled.ApprovalID != "" && e.Approvals != nil {
-		if ar, aerr := e.Approvals.Get(ctx, ontology, cancelled.ApprovalID); aerr == nil && ar != nil && ar.Status == StatusPendingApproval {
-			ar.Status = ApprovalRejected
-			ar.ErrorMessage = "cancelled by " + actor.ID
-			ar.UpdatedAt = e.nowTime()
-			_ = e.Approvals.Update(ctx, ar)
-		}
 	}
 	if e.Notify != nil {
 		_, _ = e.Notify.Emit(ctx, notify.Event{
@@ -517,14 +605,89 @@ func (e *Engine) CancelScheduledAction(ctx context.Context, ontology, id string,
 	return cancelled, nil
 }
 
-// ScheduledActionWorker polls due SCHEDULED rows of edits.scheduled_action using FOR UPDATE SKIP LOCKED
-// and re-executes them through Engine.Apply with live permission, stateMachine, criteria, and optimistic _version checks.
+// SchedulingRefusal returns why actions cannot be scheduled in a deployment, or nil if they can. automate-service
+// carries them out when they are due, and iam-service tells it which rights their initiators have by then.
+func SchedulingRefusal(automateEnabled bool, tokens *auth.RequesterTokens) error {
+	if !automateEnabled {
+		return apperr.New(http.StatusNotImplemented, "SCHEDULED_ACTIONS_DISABLED",
+			"actions cannot be scheduled here: automate-service, which carries them out, is not enabled (ONTO_AUTOMATE_ENABLED)")
+	}
+	if !tokens.Available() {
+		return apperr.New(http.StatusNotImplemented, "SCHEDULED_ACTIONS_NEED_IAM",
+			"actions cannot be scheduled here: without the built-in IAM nothing tells which rights you have when they are due")
+	}
+	return nil
+}
+
+// checkSchedule returns why the action of req cannot be scheduled for the time it asks for, or nil if it can or asks
+// for none.
+func (e *Engine) checkSchedule(req ApplyRequest) error {
+	switch {
+	case req.ScheduledAt == nil:
+		return nil
+	case req.ScenarioID != "":
+		return apperr.BadRequest("SCENARIO_SCHEDULING_UNSUPPORTED",
+			"an action cannot be scheduled inside a scenario; omit scheduledAt to simulate it, or leave out %s to schedule it", ScenarioHeader)
+	case e.SchedulingRefused != nil:
+		return e.SchedulingRefused
+	case !req.ScheduledAt.After(e.nowTime()):
+		return apperr.BadRequest("INVALID_SCHEDULED_AT", "scheduledAt must be a future RFC3339 timestamp")
+	}
+	return nil
+}
+
+const (
+	// scheduledClaimLease is how long a worker has for an action before another one takes it over.
+	scheduledClaimLease = 5 * time.Minute
+	// scheduledGiveUpAfter is how late an action may run whose execution keeps being impossible.
+	scheduledGiveUpAfter = 24 * time.Hour
+)
+
+// ScheduledActionWorker carries out the scheduled actions that are due, through Engine.Apply and so with every check
+// an action that takes effect at once undergoes. Several may run at the same time; what one of them leaves
+// unfinished, another takes over, and the idempotency key keeps it from being carried out twice.
 type ScheduledActionWorker struct {
-	Engine    *Engine
+	Engine *Engine
+	// Requester returns the initiator of an action with the rights they have now. It returns
+	// auth.ErrRequesterRefused if they may not act any more; after any other error the action is tried again.
+	Requester func(ctx context.Context, rec *ScheduledAction) (Actor, error)
 	Ontology  string
 	Interval  time.Duration
 	BatchSize int
 	Now       func() time.Time
+}
+
+// PresentRequester asks iam-service about the initiators of scheduled actions. In development mode, where nothing
+// knows the accounts, they keep the rights they had when they submitted the action.
+func PresentRequester(tokens *auth.RequesterTokens) func(context.Context, *ScheduledAction) (Actor, error) {
+	return func(ctx context.Context, rec *ScheduledAction) (Actor, error) {
+		if tokens.Unverified {
+			return rec.recordedActor(), nil
+		}
+		p, header, err := tokens.Requester(ctx, auth.ScheduledExecution, rec.ID)
+		if err != nil {
+			return Actor{}, err
+		}
+		actor := actorOf(p, header)
+		if actor.ID != rec.ActorID || actor.OnBehalfOf != rec.ActorOnBehalfOf || actor.OrgID != rec.OrgID {
+			return Actor{}, fmt.Errorf("%w: the account of %q has changed", auth.ErrRequesterRefused, rec.ActorID)
+		}
+		return actor, nil
+	}
+}
+
+// recordedActor returns the initiator as they were when they submitted the action.
+func (rec *ScheduledAction) recordedActor() Actor {
+	return Actor{
+		ID:         rec.ActorID,
+		OrgID:      rec.OrgID,
+		Kind:       rec.ActorKind,
+		OnBehalfOf: rec.ActorOnBehalfOf,
+		Groups:     rec.ActorGroups,
+		Roles:      rec.ActorRoles,
+		Clearance:  rec.ActorClearance,
+		Markings:   rec.ActorMarkings,
+	}
 }
 
 func (w *ScheduledActionWorker) now() time.Time {
@@ -554,7 +717,7 @@ func (w *ScheduledActionWorker) Run(ctx context.Context) {
 	}
 }
 
-// ProcessDueOnce claims due SCHEDULED actions and executes each with full live re-validation and optimistic locking.
+// ProcessDueOnce takes on the actions that are due, and those another worker left unfinished, and carries them out.
 func (w *ScheduledActionWorker) ProcessDueOnce(ctx context.Context) (int, error) {
 	if w.Engine == nil || w.Engine.ScheduledActions == nil || w.Ontology == "" {
 		return 0, nil
@@ -568,71 +731,108 @@ func (w *ScheduledActionWorker) ProcessDueOnce(ctx context.Context) (int, error)
 		if ctx.Err() != nil {
 			return processed, ctx.Err()
 		}
-		w.executeClaimed(ctx, rec)
+		w.executeClaimed(tenant.WithOrg(ctx, rec.OrgID), rec)
 		processed++
 	}
 	return processed, nil
 }
 
+// executeClaimed carries out rec and records the result. While the result is open, rec stays claimed, so that it is
+// taken on again after scheduledClaimLease.
 func (w *ScheduledActionWorker) executeClaimed(ctx context.Context, rec *ScheduledAction) {
-	actor := Actor{
-		ID:        rec.ActorID,
-		OrgID:     rec.OrgID,
-		Kind:      rec.ActorKind,
-		Groups:    rec.ActorGroups,
-		Roles:     rec.ActorRoles,
-		Clearance: rec.ActorClearance,
-		Markings:  rec.ActorMarkings,
+	res, err := w.execute(ctx, rec)
+	if err == nil && res.Status == StatusCommitted {
+		w.complete(ctx, rec, ScheduledStatusCommitted, res.ActionRID, "", "")
+		return
 	}
-	execCtx := tenant.WithOrg(ctx, rec.OrgID)
-	execCtx = objstore.WithCallerMarkings(execCtx, actor.Markings)
-	res, err := w.Engine.Apply(execCtx, ApplyRequest{
+	if err == nil { // its write-back is still in flight
+		slog.InfoContext(ctx, "scheduled action not finished yet", "scheduledActionId", rec.ID, "actionRid", res.ActionRID, "status", res.Status)
+		return
+	}
+	if ctx.Err() != nil || (undecided(err) && w.now().Before(rec.ScheduledAt.Add(scheduledGiveUpAfter))) {
+		slog.WarnContext(ctx, "scheduled action will be tried again", "scheduledActionId", rec.ID, "err", err)
+		return
+	}
+	ae := apperr.As(err)
+	status, title := ScheduledStatusFailed, "Scheduled action failed: "+rec.ActionType
+	switch ae.Code {
+	case "APPROVAL_VERSION_CONFLICT", "STALE_OBJECT", "INVALID_STATE_TRANSITION", "CONFLICT":
+		status, title = ScheduledStatusFailedConflict, "Scheduled action conflict: "+rec.ActionType
+	}
+	if !w.complete(ctx, rec, status, "", ae.Code, ae.Message) || w.Engine.Notify == nil {
+		return
+	}
+	if _, err := w.Engine.Notify.Emit(ctx, notify.Event{
+		Ontology:       rec.Ontology,
+		Category:       notify.CategoryActionNotify,
+		Severity:       notify.SeverityWarning,
+		Title:          title,
+		Body:           fmt.Sprintf("Scheduled action %s ended with %s (%s): %s", rec.ID, status, ae.Code, ae.Message),
+		ResourceKind:   "scheduled_action",
+		ResourceID:     rec.ID,
+		RequesterID:    "scheduled-action-worker",
+		RecipientUsers: []string{person(rec.recordedActor())},
+		DedupeKey:      "scheduled-action:" + rec.ID + ":" + status,
+	}); err != nil {
+		slog.WarnContext(ctx, "initiator of a failed scheduled action not notified", "scheduledActionId", rec.ID, "err", err)
+	}
+}
+
+// complete records the result of rec, and reports whether it did: not if another worker has taken rec over.
+func (w *ScheduledActionWorker) complete(ctx context.Context, rec *ScheduledAction, status, actionRID, code, message string) bool {
+	recorded, err := w.Engine.ScheduledActions.Complete(ctx, rec, status, actionRID, code, message)
+	if err != nil {
+		slog.WarnContext(ctx, "result of a scheduled action not recorded; it will be looked up again", "scheduledActionId", rec.ID, "status", status, "err", err)
+	}
+	return recorded && err == nil
+}
+
+// execute runs the action of rec with the present rights of its initiator, or returns what became of it if an earlier
+// attempt already ran it.
+func (w *ScheduledActionWorker) execute(ctx context.Context, rec *ScheduledAction) (*ApplyResult, error) {
+	key := "scheduled:" + rec.ID
+	prior, err := w.Engine.Committer.FindByIdempotency(ctx, rec.ActorID, rec.ActionType, key)
+	if err != nil {
+		return nil, err
+	}
+	actor := rec.recordedActor()
+	if prior == nil {
+		if w.Requester == nil {
+			return nil, errors.New("the worker cannot check the rights of initiators")
+		}
+		if actor, err = w.Requester(ctx, rec); errors.Is(err, auth.ErrRequesterRefused) {
+			return nil, apperr.New(http.StatusForbidden, "REQUESTER_NOT_PERMITTED", "%v", err)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	params, err := w.Engine.openParams(ctx, rec.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	return w.Engine.Apply(objstore.WithCallerMarkings(ctx, actor.Markings), ApplyRequest{
 		ActionType:               rec.ActionType,
-		Parameters:               rec.Parameters,
-		IdempotencyKey:           "scheduled:" + rec.ID,
+		Parameters:               params,
+		IdempotencyKey:           key,
 		Actor:                    actor,
 		Mode:                     ModeApply,
 		BypassApproval:           true,
 		ExpectedBaselineVersions: rec.TargetVersions,
 	})
-	if err == nil && res != nil {
-		_ = w.Engine.ScheduledActions.Complete(execCtx, rec.Ontology, rec.ID, ScheduledStatusCommitted, res.ActionRID, "", "")
-		return
+}
+
+// undecided reports whether err leaves open what becomes of an action: the platform did not answer, or it is unknown
+// whether the action was carried out. Any other error is an answer that another attempt would only repeat.
+func undecided(err error) bool {
+	var ae *apperr.Error
+	if !errors.As(err, &ae) {
+		return true
 	}
-	finalStatus := ScheduledStatusFailed
-	errCode := "SCHEDULED_ACTION_FAILED"
-	errMsg := "action returned empty result"
-	if err != nil {
-		errMsg = err.Error()
-		var ae *apperr.Error
-		if errors.As(err, &ae) {
-			errCode = ae.Code
-			errMsg = ae.Message
-			switch ae.Code {
-			case "APPROVAL_VERSION_CONFLICT", "STALE_OBJECT", "INVALID_STATE_TRANSITION", "CONFLICT":
-				finalStatus = ScheduledStatusFailedConflict
-			}
-		}
+	switch ae.Code {
+	case "AUTHZ_UNAVAILABLE", "ONTOLOGY_UNAVAILABLE", "CIPHER_KEY_UNAVAILABLE", "CIPHER_LICENSE_UNAVAILABLE":
+		return true
 	}
-	_ = w.Engine.ScheduledActions.Complete(execCtx, rec.Ontology, rec.ID, finalStatus, "", errCode, errMsg)
-	if w.Engine.Notify != nil {
-		severity := notify.SeverityWarning
-		title := fmt.Sprintf("Scheduled action failed: %s", rec.ActionType)
-		if finalStatus == ScheduledStatusFailedConflict {
-			title = fmt.Sprintf("Scheduled action conflict: %s", rec.ActionType)
-		}
-		_, _ = w.Engine.Notify.Emit(execCtx, notify.Event{
-			Ontology:       rec.Ontology,
-			Category:       notify.CategoryActionNotify,
-			Severity:       severity,
-			Title:          title,
-			Body:           fmt.Sprintf("Scheduled action %s ended with %s (%s): %s", rec.ID, finalStatus, errCode, errMsg),
-			ResourceKind:   "scheduled_action",
-			ResourceID:     rec.ID,
-			RequesterID:    "scheduled-action-worker",
-			RecipientUsers: []string{rec.ActorID},
-		})
-	}
+	return false
 }
 
 func (h *Handler) listScheduledActions(w http.ResponseWriter, r *http.Request) {

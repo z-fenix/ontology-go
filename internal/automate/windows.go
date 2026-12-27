@@ -46,6 +46,7 @@ type DigestBucketRecord struct {
 	Status         string             `json:"status"` // OPEN | FLUSHING | SENT
 	CreatedAt      time.Time          `json:"createdAt"`
 	FlushedAt      *time.Time         `json:"flushedAt,omitempty"`
+	claimedAt      time.Time          // when the flusher that has it took it
 }
 
 func automationScopeKey(at *spec.AutomationType, pk string) string {
@@ -164,8 +165,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'OPEN', $8)`,
 	return bucketID, err
 }
 
+// digestClaimLease is how long a flusher has for a bucket before another one takes it over.
+const digestClaimLease = 5 * time.Minute
+
 // DigestFlusher polls due OPEN rows of automate.digest_bucket using FOR UPDATE SKIP LOCKED
-// and emits a single consolidated redacted digest notification per closed window.
+// and emits a single consolidated redacted digest notification per closed window. A bucket whose flusher stopped is
+// taken over by another one; the notification carries the bucket's ID, so nobody gets it twice.
 type DigestFlusher struct {
 	Store      *Store
 	Ontologies OntologySource
@@ -202,7 +207,7 @@ func (f *DigestFlusher) Run(ctx context.Context) {
 	}
 }
 
-// FlushDueOnce claims due OPEN digest buckets via FOR UPDATE SKIP LOCKED, emits consolidated notifications, and marks them SENT.
+// FlushDueOnce claims due digest buckets, and those left in FLUSHING, via FOR UPDATE SKIP LOCKED, emits consolidated notifications, and marks them SENT.
 func (f *DigestFlusher) FlushDueOnce(ctx context.Context) (int, error) {
 	if f.Store == nil || f.Store.Pool == nil || f.Ontologies == nil {
 		return 0, nil
@@ -223,23 +228,24 @@ func (f *DigestFlusher) FlushDueOnce(ctx context.Context) (int, error) {
 WITH due AS (
   SELECT id
   FROM automate.digest_bucket
-  WHERE org_id = $1 AND ontology = $2 AND status = 'OPEN' AND window_end <= $3
+  WHERE org_id = $1 AND ontology = $2 AND window_end <= $3
+    AND (status = 'OPEN' OR (status = 'FLUSHING' AND coalesce(claimed_at, window_end) <= $5))
   ORDER BY window_end ASC
   LIMIT $4
   FOR UPDATE SKIP LOCKED
 )
 UPDATE automate.digest_bucket b
-SET status = 'FLUSHING'
+SET status = 'FLUSHING', claimed_at = $3
 FROM due
 WHERE b.id = due.id
-RETURNING b.id, b.ontology, b.automation_name, b.scope_key, b.window_end, b.items_json, b.status, b.created_at, b.flushed_at`,
-			orgID, ont.APIName, now, limit)
+RETURNING b.id, b.ontology, b.automation_name, b.scope_key, b.window_end, b.items_json, b.status, b.created_at, b.flushed_at, b.claimed_at`,
+			orgID, ont.APIName, now, limit, now.Add(-digestClaimLease))
 		if qerr != nil {
 			return qerr
 		}
 		claimed, qerr = pgx.CollectRows(rows, func(r pgx.CollectableRow) (rec DigestBucketRecord, err error) {
 			var raw []byte
-			if err := r.Scan(&rec.ID, &rec.Ontology, &rec.AutomationName, &rec.ScopeKey, &rec.WindowEnd, &raw, &rec.Status, &rec.CreatedAt, &rec.FlushedAt); err != nil {
+			if err := r.Scan(&rec.ID, &rec.Ontology, &rec.AutomationName, &rec.ScopeKey, &rec.WindowEnd, &raw, &rec.Status, &rec.CreatedAt, &rec.FlushedAt, &rec.claimedAt); err != nil {
 				return rec, err
 			}
 			_ = json.Unmarshal(raw, &rec.Items)
@@ -299,27 +305,38 @@ RETURNING b.id, b.ontology, b.automation_name, b.scope_key, b.window_end, b.item
 			body = fmt.Sprint(rendered)
 		}
 		if f.Notifier != nil {
-			if nerr := f.Notifier.NotifyStep(ctx, ont.APIName, b.AutomationName, step, subj, body); nerr != nil {
+			if nerr := f.Notifier.NotifyStep(ctx, ont.APIName, b.AutomationName, step, StepMessage{Subject: subj, Body: body, DedupeKey: "digest:" + b.ID}); nerr != nil {
 				// Roll back bucket to OPEN so next cycle retries delivery.
-				_ = tenant.WithTx(ctx, f.Store.Pool, func(tx pgx.Tx) error {
-					_, uerr := tx.Exec(ctx, `UPDATE automate.digest_bucket SET status = 'OPEN' WHERE id = $1`, b.ID)
+				slog.WarnContext(ctx, "automate: digest not sent; it will be tried again", "bucket", b.ID, "err", nerr)
+				if uerr := tenant.WithTx(ctx, f.Store.Pool, func(tx pgx.Tx) error {
+					_, uerr := tx.Exec(ctx, `UPDATE automate.digest_bucket SET status = 'OPEN' WHERE id = $1 AND status = 'FLUSHING' AND claimed_at = $2`, b.ID, b.claimedAt)
 					return uerr
-				})
+				}); uerr != nil {
+					slog.WarnContext(ctx, "automate: digest bucket stays claimed", "bucket", b.ID, "lease", digestClaimLease, "err", uerr)
+				}
 				continue
 			}
 		}
-		_ = tenant.WithTx(ctx, f.Store.Pool, func(tx pgx.Tx) error {
-			if _, uerr := tx.Exec(ctx, `UPDATE automate.digest_bucket SET status = 'SENT', flushed_at = $2 WHERE id = $1`, b.ID, f.now()); uerr != nil {
+		if uerr := tenant.WithTx(ctx, f.Store.Pool, func(tx pgx.Tx) error {
+			tag, uerr := tx.Exec(ctx, `UPDATE automate.digest_bucket SET status = 'SENT', flushed_at = $2 WHERE id = $1 AND status = 'FLUSHING'`, b.ID, f.now())
+			if uerr != nil || tag.RowsAffected() == 0 { // recorded by whoever took the bucket over
 				return uerr
+			}
+			if at == nil { // removed since; its history has no more use
+				return nil
 			}
 			return insertRunHistory(ctx, tx, RunHistoryEntry{
 				Ontology:       ont.APIName,
 				AutomationName: b.AutomationName,
-				TriggerKind:    "DIGEST",
+				TriggerKind:    TriggerKindOf(at),
+				ActionType:     "digest",
 				Status:         "SUCCEEDED",
 				Summary:        fmt.Sprintf("flushed digest bucket %s (%d events)", b.ID, len(b.Items)),
 			})
-		})
+		}); uerr != nil {
+			slog.WarnContext(ctx, "automate: sent digest not recorded; it will be looked at again", "bucket", b.ID, "err", uerr)
+			continue
+		}
 		flushed++
 	}
 	return flushed, nil

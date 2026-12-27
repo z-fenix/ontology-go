@@ -34,7 +34,11 @@ var organizationSeed = []string{
 	`INSERT INTO edits.scenario_object_overlay (org_id, scenario_id, object_type, object_pk, op) VALUES ($1, $1 || '-scn', 'Person', 'P-1', 'MODIFY')`,
 	`INSERT INTO edits.scenario_share (org_id, id, scenario_id, subject_type, subject_id, role, granted_by) VALUES ($1, $1 || '-share', $1 || '-scn', 'USER', 'bob', 'VIEWER', 'alice')`,
 	`INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload) VALUES ($1, 'probe', 'Person', 'P-1', 'ObjectEdited', '{"name":"Jane Doe"}')`,
+	`INSERT INTO edits.object_writeback_status (org_id, ontology, object_type, pk, sink_name, status, last_outbox_id, attempts) VALUES ($1, 'probe', 'Person', 'P-1', 'erpSync', 'PENDING', 1, 0)`,
 	`INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind, request_hash, parameters, status) VALUES ($1, $1 || '-act', 'probe', 1, 'rename', 'alice', 'USER', '', '{"name":"Jane Doe"}', 'COMMITTED')`,
+	`INSERT INTO edits.scheduled_action (id, org_id, ontology, action_type, actor_id, scheduled_at, status) VALUES ($1 || '-sched', $1, 'probe', 'rename', 'alice', now() + interval '1 hour', 'SCHEDULED')`,
+	`INSERT INTO automate.mute_window (org_id, ontology, automation_name, scope_key, muted_until) VALUES ($1, 'probe', 'triage', 'obj:P-1', now() + interval '5 minutes')`,
+	`INSERT INTO automate.digest_bucket (id, org_id, ontology, automation_name, scope_key, window_end, status) VALUES ($1 || '-dig', $1, 'probe', 'triage', 'auto:triage', now() + interval '5 minutes', 'OPEN')`,
 	`INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes) VALUES ($1, 'probe', $1 || '-act', 'Person', 'P-1', 'MODIFY', '{"name":"Jane Doe"}')`,
 	`INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, status) VALUES ($1, $1 || '-act', 'webhook', 'crm', 'WRITEBACK', 'SUCCEEDED')`,
 	`INSERT INTO edits.approval_request (org_id, id, rid, ontology, action_type, params) VALUES ($1, $1 || '-apr', $1 || '-apr', 'probe', 'rename', '{"name":"Jane Doe"}')`,
@@ -48,6 +52,7 @@ var organizationSeed = []string{
 	`INSERT INTO oms.ontology_version_file (org_id, ontology, branch, version, path, content) VALUES ($1, 'probe', 'main', 1, 'ontology.yaml', '')`,
 	`INSERT INTO oms.branch (org_id, ontology, name, base_version, head_version, created_by) VALUES ($1, 'probe', 'draft', 1, 1, 'alice')`,
 	`INSERT INTO oms.applied_migration (org_id, ontology, migration_key, kind, version, status, applied_by) VALUES ($1, 'probe', 'k', 'ddl', 1, 'APPLIED', 'alice')`,
+	`INSERT INTO oms.migration_backfill_job (id, org_id, ontology, ontology_version, migration_key, object_type, property, mode, expr, status, created_by) VALUES ($1 || '-bf', $1, 'probe', 1, 'transformProperty:Person:name@1', 'Person', 'name', 'TRANSFORM_EXPR', 'object.name', 'PENDING', 'alice')`,
 	`INSERT INTO oms.project (org_id, id, slug, display_name, parent_id) VALUES ($1, $1 || '-a', 'a', 'A', NULL), ($1, $1 || '-b', 'b', 'B', $1 || '-a'), ($1, $1 || '-c', 'c', 'C', $1 || '-b')`,
 	`INSERT INTO pipeline.definition (org_id, id, ontology, api_name) VALUES ($1, $1 || '-pipe', 'probe', 'people')`,
 	`INSERT INTO pipeline.run (org_id, id, pipeline_id, ontology, pipeline_name, mode, status) VALUES ($1, $1 || '-run', $1 || '-pipe', 'probe', 'people', 'RUN', 'SUCCEEDED')`,
@@ -62,8 +67,11 @@ var organizationSeed = []string{
 	`INSERT INTO query.live_report_subscription (org_id, id, report_id, ontology, name, cron_expr, created_by) VALUES ($1, $1 || '-sub', $1 || '-rep', 'probe', 'weekly', '0 8 * * 1', 'alice')`,
 	`INSERT INTO query.live_report_subscription_tick (org_id, subscription_id, tick_minute) VALUES ($1, $1 || '-sub', now())`,
 	`INSERT INTO query.live_report_snapshot (org_id, id, subscription_id, report_id, ontology, recipient_id, s3_key, watermark_text, sha256, expires_at) VALUES ($1, $1 || '-snap', $1 || '-sub', $1 || '-rep', 'probe', 'alice', $1 || '/snap.pdf', 'alice', 'x', now())`,
+	`INSERT INTO query.workshop_saved_view (id, org_id, ontology, app_name, page_id, name, visibility, owner_id, state_json) VALUES ($1 || '-wsview', $1, 'probe', 'ops_app', 'main', 'My View', 'SHARED', 'alice', '{}')`,
+	`INSERT INTO query.workshop_saved_view_share (view_id, org_id, grantee_kind, grantee_id, role) VALUES ($1 || '-wsview', $1, 'USER', 'bob', 'VIEWER')`,
 	`INSERT INTO iam.audit_siem_sink (org_id, id, name, kind, endpoint, tls_ca_pem) VALUES ($1, $1 || '-sink', 'splunk', 'WEBHOOK', 'https://siem.customer.example', '')`,
 	`INSERT INTO iam.audit_siem_cursor (org_id, sink_id, table_name) VALUES ($1, $1 || '-sink', 'iam.audit_log')`,
+	`INSERT INTO iam.cipher_license (id, org_id, ontology, channel, principal_kind, principal_id, permissions, granted_by) VALUES ($1 || '-clic', $1, 'probe', 'piiVault', 'USER', 'alice', ARRAY['ENCRYPT','DECRYPT'], 'alice')`,
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,
 	`INSERT INTO iam."group" (org_id, id, name, display_name, path) VALUES ($1, $1 || '-group', $1 || '-group', 'G', '/g')`,
 	`INSERT INTO iam."user" (org_id, id, username, display_name, primary_group_id) VALUES ($1, $1 || '-user', $1 || '-user', 'Jane Doe', $1 || '-group')`,
@@ -151,8 +159,8 @@ func (e erasureEnv) organization(name string) string {
 	e.t.Cleanup(func() { // the append-only ledgers stay, nobody can delete them
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
-			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "media.media_set", "oms.tenant_secret",
-			"oms.ontology_version", "oms.branch", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
+			"edits.object_merge_ledger", "edits.attachment", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.media_set", "oms.tenant_secret",
+			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
 			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger"} {
@@ -258,7 +266,7 @@ func TestIntegrationOffboardingErasesEveryTable(t *testing.T) {
 				t.Errorf("of the other organization:\n%v, want\n%v", got, others)
 			}
 			for category, want := range map[string]int64{"objects": 2, "objectHistory": 2, "entityMerges": 2, "auditSinks": 2,
-				"secrets": 1, "projects": 3, "actionRuns": 3, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
+				"secrets": 1, "projects": 3, "actionRuns": 4, "automations": 2, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
 				if got, ok := receipt.ErasedSummary[category]; !ok || got != want {
 					t.Errorf("receipt: %s = %d (%v), want %d", category, got, ok, want)
 				}

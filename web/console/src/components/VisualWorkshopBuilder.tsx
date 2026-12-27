@@ -50,7 +50,10 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "filter_bar", zh: "条件筛选栏 (filter_bar)", en: "Filter Bar (filter_bar)" },
   { value: "metric_card", zh: "KPI 指标卡 (metric_card)", en: "Metric Card (metric_card)" },
   { value: "chart", zh: "通用聚合图表 (chart)", en: "Aggregate Chart (chart)" },
+  { value: "quiver_card", zh: "Quiver 分析卡片 (quiver_card)", en: "Quiver Analytics Card (quiver_card)" },
   { value: "object_table", zh: "对象明细表 (object_table)", en: "Object Table (object_table)" },
+  { value: "object_list", zh: "对象卡片列表 (object_list)", en: "Object Card List (object_list)" },
+  { value: "pivot_table", zh: "多维交叉透视表 (pivot_table)", en: "Pivot Matrix Table (pivot_table)" },
   { value: "tree_table", zh: "自关联树形表 (tree_table)", en: "Self-Referential Tree Table (tree_table)" },
   { value: "button_group", zh: "事件按钮组 (button_group)", en: "Button Group (button_group)" },
   { value: "semantic_search", zh: "语义混合检索 (semantic_search)", en: "Semantic Search (semantic_search)" },
@@ -61,6 +64,7 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "object_view", zh: "360° 对象视图 (object_view)", en: "Object 360° View (object_view)" },
   { value: "timeseries_chart", zh: "联邦时序曲线 (timeseries_chart)", en: "TimeSeries Chart (timeseries_chart)" },
   { value: "action_panel", zh: "受控动作面板 (action_panel)", en: "Action Panel (action_panel)" },
+  { value: "aip_agent", zh: "嵌入式 AIP 智能体 (aip_agent)", en: "Embedded AIP Agent (aip_agent)" },
   { value: "scenario_bar", zh: "沙箱切换条 (scenario_bar)", en: "Scenario Bar (scenario_bar)" },
   { value: "map", zh: "空间态势地图 (map)", en: "Geo Map (map)" },
   { value: "spatial_map", zh: "多图层空间态势地图 (spatial_map)", en: "Multi-Layer Spatial Map (spatial_map)" },
@@ -119,6 +123,10 @@ export function VisualWorkshopBuilder({
   const objectViews = useMemo(
     () => Object.keys(ontology.objectViews ?? {}).sort(),
     [ontology.objectViews],
+  );
+  const agentTypes = useMemo(
+    () => Object.keys(ontology.agentTypes ?? {}).sort(),
+    [ontology.agentTypes],
   );
 
   if (!parsed) {
@@ -236,7 +244,7 @@ export function VisualWorkshopBuilder({
       inputVariable:
         kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview" || kind === "object_diff"
           ? firstSelVar || firstSetVar
-          : kind === "button_group" || kind === "markdown_card"
+          : kind === "button_group" || kind === "markdown_card" || kind === "aip_agent" || kind === "quiver_card"
             ? undefined
             : firstSetVar,
       markdownTemplate:
@@ -248,6 +256,7 @@ export function VisualWorkshopBuilder({
       diffMode: kind === "object_diff" ? "scenario" : undefined,
       outputVariable:
         kind === "object_table" ||
+        kind === "object_list" ||
         kind === "tree_table" ||
         kind === "kanban_board" ||
         kind === "gantt_timeline" ||
@@ -258,8 +267,36 @@ export function VisualWorkshopBuilder({
             ? firstSetVar
             : undefined,
       columns:
-        kind === "object_table" || kind === "tree_table" || kind === "editable_grid" || kind === "kanban_board" || kind === "semantic_search"
+        kind === "object_table" ||
+        kind === "object_list" ||
+        kind === "tree_table" ||
+        kind === "editable_grid" ||
+        kind === "kanban_board" ||
+        kind === "semantic_search"
           ? cols
+          : undefined,
+      quiverCard:
+        kind === "quiver_card"
+          ? {
+              cardKind: "aggregate_chart",
+              objectType: firstOT,
+              chartType: "bar",
+              groupBy: groupProp || cols[0] || "id",
+              metricOp: "count",
+            }
+          : undefined,
+      pivot:
+        kind === "pivot_table"
+          ? {
+              rowProperty: groupProp || cols[0] || "id",
+              columnProperty: cols[1] || cols[0] || "id",
+              metricOp: "count",
+            }
+          : undefined,
+      agentType: kind === "aip_agent" ? agentTypes[0] || undefined : undefined,
+      contextVariables:
+        kind === "aip_agent"
+          ? ([firstSetVar, firstSelVar].filter(Boolean) as string[])
           : undefined,
       parentProperty: kind === "tree_table" ? cols[1] || cols[0] : undefined,
       maxDepth: kind === "tree_table" ? 5 : undefined,
@@ -608,16 +645,20 @@ export function VisualWorkshopBuilder({
                       "filter_bar",
                       "metric_card",
                       "chart",
+                      "quiver_card",
                       "object_table",
+                      "object_list",
+                      "pivot_table",
                       "button_group",
                       "semantic_search",
                       "kanban_board",
                       "gantt_timeline",
                       "editable_grid",
                       "action_panel",
+                      "aip_agent",
                     ] as const
                   ).map((k) => (
-                    <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addWidget(k)}>
+                    <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addWidget(k)} data-testid={`builder-add-widget-${k}`}>
                       {k.replace("_", " ")}
                     </Button>
                   ))}
@@ -1356,6 +1397,517 @@ export function VisualWorkshopBuilder({
                         </option>
                       ))}
                     </Select>
+                  </div>
+                )}
+
+                {activeWidget.kind === "quiver_card" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-quiver-card">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderQuiverBoardId")}</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.quiverCard?.boardId || ""}
+                          disabled={readOnly}
+                          placeholder="qb_..."
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), boardId: e.target.value || undefined },
+                            })
+                          }
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderQuiverCardId")}</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.quiverCard?.cardId || ""}
+                          disabled={readOnly}
+                          placeholder="card_1"
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), cardId: e.target.value || undefined },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderQuiverCardKind")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.quiverCard?.cardKind || "aggregate_chart"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), cardKind: e.target.value },
+                            })
+                          }
+                        >
+                          <option value="aggregate_chart">aggregate_chart</option>
+                          <option value="metric">metric</option>
+                          <option value="timeseries_formula">timeseries_formula</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>objectType</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={
+                            activeWidget.quiverCard?.interfaceType
+                              ? `@${activeWidget.quiverCard.interfaceType}`
+                              : activeWidget.quiverCard?.objectType || ""
+                          }
+                          disabled={readOnly}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val.startsWith("@")) {
+                              updateWidget(safeIdx, {
+                                quiverCard: { ...(activeWidget.quiverCard ?? {}), objectType: undefined, interfaceType: val.slice(1) },
+                              });
+                            } else {
+                              updateWidget(safeIdx, {
+                                quiverCard: { ...(activeWidget.quiverCard ?? {}), objectType: val || undefined, interfaceType: undefined },
+                              });
+                            }
+                          }}
+                        >
+                          <option value="">--</option>
+                          {objectTypes.map((ot) => (
+                            <option key={ot.apiName} value={ot.apiName}>
+                              {ot.apiName}
+                            </option>
+                          ))}
+                          {interfaceTypes.map((it) => (
+                            <option key={`@${it.apiName}`} value={`@${it.apiName}`}>
+                              @{it.apiName}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>chartType</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.quiverCard?.chartType || "bar"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), chartType: e.target.value },
+                            })
+                          }
+                        >
+                          {["bar", "line", "area", "pie", "donut"].map((ct) => (
+                            <option key={ct} value={ct}>
+                              {ct}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <FieldLabel>groupBy</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.quiverCard?.groupBy || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), groupBy: e.target.value || undefined },
+                            })
+                          }
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>metricOp</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.quiverCard?.metricOp || "count"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), metricOp: e.target.value },
+                            })
+                          }
+                        >
+                          {["count", "countDistinct", "sum", "avg", "min", "max", "p50", "p90", "p95", "p99"].map((op) => (
+                            <option key={op} value={op}>
+                              {op}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>metricField</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.quiverCard?.metricField || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), metricField: e.target.value || undefined },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    {activeWidget.quiverCard?.cardKind === "timeseries_formula" && (
+                      <div>
+                        <FieldLabel>formula</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.quiverCard?.formula || ""}
+                          disabled={readOnly}
+                          placeholder="rollingMean(egt, 5)"
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              quiverCard: { ...(activeWidget.quiverCard ?? {}), formula: e.target.value || undefined },
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <FieldLabel>{t("appBuilder.builderQuiverParamBindings")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        data-testid="inspector-quiver-param-bindings"
+                        value={Object.entries(activeWidget.quiverCard?.parameterBindings ?? {})
+                          .map(([k, v]) => `${k}=${v}`)
+                          .join(", ")}
+                        disabled={readOnly}
+                        placeholder="status=selectedStatus"
+                        onChange={(e) => {
+                          const bindings: Record<string, string> = {};
+                          for (const seg of e.target.value.split(",")) {
+                            const idx = seg.indexOf("=");
+                            if (idx > 0) {
+                              const k = seg.slice(0, idx).trim();
+                              const v = seg.slice(idx + 1).trim();
+                              if (k && v) bindings[k] = v;
+                            }
+                          }
+                          updateWidget(safeIdx, {
+                            quiverCard: {
+                              ...(activeWidget.quiverCard ?? {}),
+                              parameterBindings: Object.keys(bindings).length > 0 ? bindings : undefined,
+                            },
+                          });
+                        }}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderQuiverClickVar")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-quiver-click-var"
+                          value={activeWidget.events?.onChartClick?.[0]?.targetVariable || ""}
+                          disabled={readOnly}
+                          onChange={(e) => {
+                            const tv = e.target.value;
+                            const nextEvents = { ...(activeWidget.events ?? {}) };
+                            if (!tv) {
+                              delete nextEvents.onChartClick;
+                            } else {
+                              const existing = activeWidget.events?.onChartClick?.[0];
+                              nextEvents.onChartClick = [
+                                {
+                                  kind: existing?.kind || "setVariable",
+                                  targetVariable: tv,
+                                  filterField: existing?.filterField || activeWidget.quiverCard?.groupBy || "status",
+                                  value: "{{clicked.group}}",
+                                },
+                              ];
+                            }
+                            updateWidget(safeIdx, {
+                              events: Object.keys(nextEvents).length > 0 ? nextEvents : undefined,
+                            });
+                          }}
+                        >
+                          <option value="">--</option>
+                          {variables.map((v) => (
+                            <option key={v.name} value={v.name}>
+                              {v.name} ({v.kind})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderQuiverClickField")}</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.events?.onChartClick?.[0]?.filterField || ""}
+                          disabled={readOnly || !activeWidget.events?.onChartClick?.[0]}
+                          placeholder="status"
+                          onChange={(e) => {
+                            const existing = activeWidget.events?.onChartClick?.[0];
+                            if (!existing) return;
+                            updateWidget(safeIdx, {
+                              events: {
+                                ...(activeWidget.events ?? {}),
+                                onChartClick: [{ ...existing, filterField: e.target.value || undefined }],
+                              },
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "pivot_table" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-pivot-table">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderPivotRow")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-pivot-row"
+                          value={activeWidget.pivot?.rowProperty || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              pivot: {
+                                rowProperty: e.target.value,
+                                columnProperty: activeWidget.pivot?.columnProperty || widgetOTProps[0] || "id",
+                                metricOp: activeWidget.pivot?.metricOp || "count",
+                                metricField: activeWidget.pivot?.metricField,
+                                unit: activeWidget.pivot?.unit,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderPivotCol")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-pivot-col"
+                          value={activeWidget.pivot?.columnProperty || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              pivot: {
+                                rowProperty: activeWidget.pivot?.rowProperty || widgetOTProps[0] || "id",
+                                columnProperty: e.target.value,
+                                metricOp: activeWidget.pivot?.metricOp || "count",
+                                metricField: activeWidget.pivot?.metricField,
+                                unit: activeWidget.pivot?.unit,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderPivotOp")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-pivot-op"
+                          value={activeWidget.pivot?.metricOp || "count"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              pivot: {
+                                rowProperty: activeWidget.pivot?.rowProperty || widgetOTProps[0] || "id",
+                                columnProperty: activeWidget.pivot?.columnProperty || widgetOTProps[0] || "id",
+                                metricOp: e.target.value,
+                                metricField: e.target.value === "count" ? undefined : activeWidget.pivot?.metricField,
+                                unit: activeWidget.pivot?.unit,
+                              },
+                            })
+                          }
+                        >
+                          {["count", "countDistinct", "sum", "avg", "min", "max", "p50", "p90", "p95", "p99"].map((op) => (
+                            <option key={op} value={op}>
+                              {op}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderPivotField")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.pivot?.metricField || ""}
+                          disabled={readOnly || (activeWidget.pivot?.metricOp || "count") === "count"}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              pivot: {
+                                rowProperty: activeWidget.pivot?.rowProperty || widgetOTProps[0] || "id",
+                                columnProperty: activeWidget.pivot?.columnProperty || widgetOTProps[0] || "id",
+                                metricOp: activeWidget.pivot?.metricOp || "count",
+                                metricField: e.target.value || undefined,
+                                unit: activeWidget.pivot?.unit,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderPivotUnit")}</FieldLabel>
+                        <Input
+                          className="w-full"
+                          value={activeWidget.pivot?.unit || ""}
+                          disabled={readOnly}
+                          placeholder="USD / h"
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              pivot: {
+                                rowProperty: activeWidget.pivot?.rowProperty || widgetOTProps[0] || "id",
+                                columnProperty: activeWidget.pivot?.columnProperty || widgetOTProps[0] || "id",
+                                metricOp: activeWidget.pivot?.metricOp || "count",
+                                metricField: activeWidget.pivot?.metricField,
+                                unit: e.target.value || undefined,
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "object_list" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-object-list">
+                    <div>
+                      <FieldLabel>{t("appBuilder.builderObjectListCols")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        data-testid="inspector-object-list-cols"
+                        value={(activeWidget.columns ?? []).join(", ")}
+                        disabled={readOnly}
+                        placeholder={widgetOTProps.slice(0, 3).join(", ")}
+                        onChange={(e) => updateWidget(safeIdx, { columns: parseCsvList(e.target.value) })}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("appBuilder.builderObjectListClickEvent")}</FieldLabel>
+                      <Select
+                        className="w-full"
+                        data-testid="inspector-object-list-click-event"
+                        value={activeWidget.events?.onRowClick?.[0]?.kind || ""}
+                        disabled={readOnly}
+                        onChange={(e) => {
+                          const kind = e.target.value;
+                          const nextEvents = { ...(activeWidget.events ?? {}) };
+                          if (!kind) {
+                            delete nextEvents.onRowClick;
+                          } else {
+                            nextEvents.onRowClick = [
+                              {
+                                kind,
+                                targetVariable:
+                                  kind === "setVariable"
+                                    ? activeWidget.outputVariable ||
+                                      variables.find((v) => v.kind === "selectedObject")?.name ||
+                                      variables[0]?.name
+                                    : undefined,
+                                objectView: kind === "openDrawer" ? objectViews[0] : undefined,
+                                actionType:
+                                  kind === "openActionDrawer" || (kind === "openDrawer" && !objectViews[0])
+                                    ? actionTypes[0]
+                                    : undefined,
+                                pageId: kind === "navigatePage" ? pages[0]?.id : undefined,
+                              },
+                            ];
+                          }
+                          updateWidget(safeIdx, {
+                            events: Object.keys(nextEvents).length > 0 ? nextEvents : undefined,
+                          });
+                        }}
+                      >
+                        <option value="">--</option>
+                        <option value="setVariable">setVariable</option>
+                        <option value="openDrawer">openDrawer</option>
+                        <option value="openActionDrawer">openActionDrawer</option>
+                        <option value="navigatePage">navigatePage</option>
+                      </Select>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "aip_agent" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-aip-agent">
+                    <div>
+                      <FieldLabel>{t("appBuilder.builderAgentType")}</FieldLabel>
+                      {agentTypes.length > 0 ? (
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-agent-type"
+                          value={activeWidget.agentType || ""}
+                          disabled={readOnly}
+                          onChange={(e) => updateWidget(safeIdx, { agentType: e.target.value || undefined })}
+                        >
+                          <option value="">--</option>
+                          {agentTypes.map((ag) => (
+                            <option key={ag} value={ag}>
+                              {ag}
+                            </option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <Input
+                          className="w-full"
+                          data-testid="inspector-agent-type"
+                          value={activeWidget.agentType || ""}
+                          disabled={readOnly}
+                          placeholder="mroCopilot"
+                          onChange={(e) => updateWidget(safeIdx, { agentType: e.target.value || undefined })}
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <FieldLabel>{t("appBuilder.builderAgentContextVars")}</FieldLabel>
+                      <div className="flex flex-wrap gap-1.5" data-testid="inspector-agent-context-vars">
+                        {variables.map((v) => {
+                          const selectedVars = activeWidget.contextVariables ?? [];
+                          const checked = selectedVars.includes(v.name);
+                          return (
+                            <Button
+                              key={v.name}
+                              size="xs"
+                              variant={checked ? "primary" : "default"}
+                              disabled={readOnly}
+                              onClick={() => {
+                                const next = checked
+                                  ? selectedVars.filter((x) => x !== v.name)
+                                  : [...selectedVars, v.name];
+                                updateWidget(safeIdx, { contextVariables: next.length > 0 ? next : undefined });
+                              }}
+                              data-testid={`inspector-agent-ctx-${v.name}`}
+                            >
+                              {v.name}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
 

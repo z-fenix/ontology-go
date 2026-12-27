@@ -149,3 +149,36 @@ func TestPackageExportWithDepsAndRemoteRegistryCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestOntoctlSDKGenerateWithBranchFlag(t *testing.T) {
+	var gotBranchHdr, gotBodyBranch string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBranchHdr = r.Header.Get("X-Onto-Branch")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotBodyBranch, _ = body["branch"].(string)
+		w.Header().Set("Content-Type", "text/typescript; charset=utf-8")
+		_, _ = w.Write([]byte(`export const SDK_VERSION = "1.2.0-branch.feat-osdk.v3";`))
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	c := newRootCmd(&stdout, &stderr)
+	c.SetArgs([]string{
+		"sdk", "generate",
+		"--oms", srv.URL,
+		"--ontology", "mro",
+		"--app", "dispatch-portal",
+		"--branch", "feat/osdk",
+		"--lang", "ts",
+	})
+	if err := c.Execute(); err != nil {
+		t.Fatalf("ontoctl sdk generate --branch failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if gotBranchHdr != "feat/osdk" || gotBodyBranch != "feat/osdk" {
+		t.Fatalf("expected branch feat/osdk in header & body, got hdr=%q body=%q", gotBranchHdr, gotBodyBranch)
+	}
+	if !strings.Contains(stdout.String(), "1.2.0-branch.feat-osdk.v3") {
+		t.Fatalf("unexpected stdout: %s", stdout.String())
+	}
+}
