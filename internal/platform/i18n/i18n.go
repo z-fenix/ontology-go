@@ -95,6 +95,7 @@ var errorCatalog = map[string]localizedErr{
 	"INVALID_CODE_RULE":               {zh: "业务编码规则配置不合法", en: "Invalid business code rule configuration"},
 	"PUB002":                          {zh: "检测到破坏性模型变更，需声明对应迁移规则", en: "Breaking schema changes require declared migrations"},
 	"MG001":                           {zh: "声明的迁移规则与当前激活版本差异不匹配", en: "Declared migrations do not match changes from the active version"},
+	"MIGRATION_CHANGED":               {zh: "这条迁移已经执行过，修改后不会再次执行；需要再转换一次时，请换一个 id", en: "This migration has already run; give it another id to run it with its new content"},
 	"MIGRATION_CONFIRMATION_REQUIRED": {zh: "dropAllEdits 将永久清除用户编辑，需显式确认", en: "Explicit confirmation is required for dropAllEdits migration"},
 	"ROLLBACK_INCOMPATIBLE":           {zh: "目标历史版本与当前物理表结构不兼容，无法回滚", en: "Target version is incompatible with the current physical schema"},
 	"INVALID_CREDENTIALS":             {zh: "用户名或密码不正确", en: "Invalid username or password"},

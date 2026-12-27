@@ -408,7 +408,7 @@ make publish-example              # 终端 2：发布 examples/ontology
    - 新版本：`published mro version 3 (ACTIVE)`，并列出变更；新声明的索引在后台创建，用 `ontoctl indexes` 查看
    - 内容没变：`unchanged: mro version 2 already has this content`
    - `--dry-run`：只列出会发生的变更
-   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`）：打印错误码和明细，退出码 1
+   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`、`MIGRATION_CHANGED`）：打印错误码和明细，退出码 1
 
 参数与环境变量：
 
@@ -1083,12 +1083,14 @@ migrations:
 | `renameProperty` | 列 `ALTER TABLE ... RENAME COLUMN`（已改过就跳过）；`_edited_props` 和 `edits.object_edit` 里的旧属性名同步改成新名；索引、查询、FGA 派生元组自动按新名工作。重命名不能同时改类型，也不能改主键 |
 | `castProperty` | `ALTER COLUMN ... TYPE ... USING`，只允许放宽：integer→long/double/decimal/string、精度更大的 decimal 等 |
 | `backfill` | 新增必填属性时，把 `default` 写进已有对象（值为空的行），这些对象的版本号 +1 |
+| `transformProperty` | 用 `expr` 从同一个对象的属性算出新值，写进已有对象，这些对象的版本号 +1；用户改过这个属性的对象跳过，例如 `{ type: transformProperty, objectType: WorkOrder, property: priorityBand, expr: 'object.priority <= 2 ? "URGENT" : "NORMAL"', id: band-2026-12 }` |
 | `dropProperty` / `dropObjectType` | 列和表保留（软删除），只是不再出现在本体里 |
 | `dropAllEdits` | 清除这个对象类型的全部用户编辑，回到源数据：只由动作创建的对象被删除（通过 outbox 通知 fga-sync），其他对象清掉编辑标记、版本号 +1，涉及它的多对多链接里动作写入的行被删除，并重置 indexer 状态让下一轮做全量同步。编辑历史 `edits.object_edit` 保留 |
 
 执行方式：
 - **同一事务**：DDL 和数据步骤在一个事务里执行，任何一步失败都整体回滚，版本标记为 FAILED（PUB003）。
-- **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 按 key 只执行一次，要再执行一次就换一个 `id`。
+- **对象较多时分批执行**：本组织里该类型的对象超过 10,000 个时，`backfill` 和 `transformProperty` 不在发布时执行，而是在新版本生效后由 `oms` 每批处理 5,000 个对象。用 `ontoctl migrations backfill-status --ontology <本体>` 查看进度。`oms` 停止或重启后，会从停下的位置继续；任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>` 继续。
+- **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 和 `transformProperty` 按 key 只执行一次，要再执行一次就换一个 `id`。执行过的 `transformProperty` 改了表达式时，发布返回 409 `MIGRATION_CHANGED`；分批执行失败的除外：改好表达式后重新发布，会从停下的位置继续，已经转换的对象不会再转换。
 - **显式确认**：`dropAllEdits` 不可逆，必须在发布时确认：`ontoctl publish --confirm-drop-all-edits WorkOrder`，否则返回 409 `MIGRATION_CONFIRMATION_REQUIRED`。设置 `ONTO_OMS_DROP_EDITS_GROUPS` 后，只有这些组的成员能确认。对象类型是本次新增的（还没有数据）时不需要确认，记为 SKIPPED。
 - **回滚限制**：跨过 `renameProperty` 或 `castProperty` 回滚到旧版本会被拒绝（ROLLBACK_INCOMPATIBLE），因为列名或类型已经变了。
 - `ontoctl diff --against-server` 和 `publish --dry-run` 会列出这次会执行哪些迁移。

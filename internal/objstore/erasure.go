@@ -144,6 +144,14 @@ WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND (source_pk = $4 OR 
 			return fmt.Errorf("scrub merge ledger: %w", err)
 		}
 
+		// 3c. Remove what is known of its write-back to external systems, whose error messages may quote the object
+		if _, err := tx.Exec(ctx, `
+DELETE FROM edits.object_writeback_status
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
+			orgID, ont.APIName, objectType, pk); err != nil {
+			return fmt.Errorf("delete writeback status: %w", err)
+		}
+
 		// 4. Hard-delete Copy-on-Write scenario overlays
 		tag, err = tx.Exec(ctx, `
 DELETE FROM edits.scenario_object_overlay

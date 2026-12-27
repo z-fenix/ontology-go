@@ -772,9 +772,16 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 			ae := apperr.As(err)
 			return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
 		}
-		val := evalCriteria(at, criteria, vars)
+		val, err := e.evalSubmissionCriteria(stepCtx, ont, at, criteria, vars, rp, stepObjs, stepActor)
+		if err != nil {
+			return nil, err
+		}
 		if val.Result != StatusValid {
-			return nil, criteriaViolation(step, "SUBMISSION_CRITERIA_FAILED", firstFailure(val), map[string]any{"criteria": val.Criteria})
+			extra := map[string]any{"criteria": val.Criteria}
+			if len(val.ParameterErrors) > 0 {
+				extra["parameterErrors"] = val.ParameterErrors
+			}
+			return nil, criteriaViolation(step, "SUBMISSION_CRITERIA_FAILED", firstFailure(val), extra)
 		}
 
 		// Re-compute/adjust step edits against rebased state.
