@@ -38,8 +38,16 @@ const (
 	BackfillStatusSucceeded = "SUCCEEDED"
 	BackfillStatusFailed    = "FAILED"
 
-	backfillPollInterval = 5 * time.Second
+	// backfillPollInterval is how often the worker looks for jobs that nobody told it about: those of another replica
+	// that has gone.
+	backfillPollInterval = 30 * time.Second
+	// backfillLease is how long a running job may stay without progress between two batches before another worker takes
+	// it over. A batch may take longer: it keeps the job locked.
+	backfillLease = time.Minute
 )
+
+// errBackfillTaken tells that another worker goes on with the job.
+var errBackfillTaken = errors.New("another worker has taken the backfill over")
 
 // MigrationBackfillJob mirrors one row of oms.migration_backfill_job.
 type MigrationBackfillJob struct {
@@ -126,14 +134,14 @@ func (s *Service) runOrEnqueueBackfill(ctx context.Context, tx DB, next *spec.Co
 				break
 			}
 		}
-		return map[string]any{
+		return withExpr(m, map[string]any{
 			"mode":              "SYNC",
 			"property":          m.Property,
 			"backfilled":        totalUpdated,
 			"processedRows":     totalUpdated,
 			"skippedEditedRows": totalSkipped,
 			"totalEstimated":    estTotal,
-		}, false, nil
+		}), false, nil
 	}
 
 	// Large table (> syncLimit rows): enqueue PENDING job for multi-replica-safe 5,000-row background worker.
@@ -161,14 +169,52 @@ RETURNING id`,
 	if err != nil {
 		return nil, false, err
 	}
-	return map[string]any{
+	return withExpr(m, map[string]any{
 		"mode":           "ASYNC_BATCHED",
 		"jobId":          finalID,
 		"property":       m.Property,
 		"status":         BackfillStatusPending,
 		"totalEstimated": estTotal,
 		"batchSize":      batchSize,
-	}, true, nil
+	}), true, nil
+}
+
+// withExpr adds the expression of a transformProperty to the details that are recorded of it: checkTransforms compares
+// it with that of later versions.
+func withExpr(m spec.Migration, details map[string]any) map[string]any {
+	if m.Type == spec.MigTransformProperty {
+		details["expr"] = m.Expr
+	}
+	return details
+}
+
+// correctFailedTransform lets the failed backfill of m go on with its new expression, from the object where it
+// stopped: those before it are transformed already. It returns nil if there is nothing to correct.
+func (s *Service) correctFailedTransform(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+	var jobID, lastPK string
+	err := tx.QueryRow(ctx, `
+UPDATE oms.migration_backfill_job
+SET expr = $4, ontology_version = $5, status = 'PENDING', last_error = '', updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND migration_key = $3 AND status = 'FAILED' AND expr <> $4
+  AND object_type = $6 AND property = $7
+RETURNING id, last_pk`,
+		tenant.OrgFrom(ctx), next.APIName, m.Key(), m.Expr, next.Version, m.ObjectType, m.Property).Scan(&jobID, &lastPK)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var same bool
+		err = tx.QueryRow(ctx, `
+SELECT COALESCE(details->>'expr' = $4, false) FROM oms.applied_migration WHERE org_id = $1 AND ontology = $2 AND migration_key = $3`,
+			tenant.OrgFrom(ctx), next.APIName, m.Key(), m.Expr).Scan(&same)
+		if err == nil && !same {
+			err = fmt.Errorf("the backfill of migration %s has gone on with its former expression meanwhile", m.Key())
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	details := withExpr(m, map[string]any{"mode": "ASYNC_BATCHED", "jobId": jobID, "property": m.Property,
+		"status": BackfillStatusPending, "resumedAfter": lastPK})
+	return details, s.store.UpdateMigrationDetails(ctx, tx, next.APIName, m.Key(), details)
 }
 
 // ListMigrationBackfillJobs returns all migration backfill jobs for the active tenant and ontology.
@@ -285,8 +331,9 @@ func scanBackfillJob(row pgx.Row) (MigrationBackfillJob, error) {
 	return j, nil
 }
 
-// MigrationBackfillWorker claims PENDING large-table migration backfill jobs across OMS replicas
-// using FOR UPDATE SKIP LOCKED and advances them in short 5,000-row transactions.
+// MigrationBackfillWorker claims large-table migration backfill jobs across OMS replicas using FOR UPDATE SKIP LOCKED
+// and advances them in short 5,000-row transactions. It works as each organization in turn: row-level security hides
+// the jobs of the others, unless the login of the service is a superuser.
 type MigrationBackfillWorker struct {
 	svc  *Service
 	pool *pgxpool.Pool
@@ -309,7 +356,7 @@ func (w *MigrationBackfillWorker) Wake() {
 	}
 }
 
-// Run polls and processes PENDING backfill jobs until ctx is canceled.
+// Run polls and processes backfill jobs until ctx is canceled.
 func (w *MigrationBackfillWorker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		worked, err := w.ProcessOne(ctx)
@@ -329,8 +376,8 @@ func (w *MigrationBackfillWorker) Run(ctx context.Context) {
 	}
 }
 
-// ProcessOne claims at most one PENDING job (FOR UPDATE SKIP LOCKED) and executes it in short
-// 5,000-row transactions until completion or failure.
+// ProcessOne claims at most one job that waits or that its worker has left, and executes it in short 5,000-row
+// transactions until completion or failure. When ctx ends, it gives the job back.
 func (w *MigrationBackfillWorker) ProcessOne(ctx context.Context) (bool, error) {
 	if w == nil || w.pool == nil || w.svc == nil {
 		return false, nil
@@ -339,53 +386,53 @@ func (w *MigrationBackfillWorker) ProcessOne(ctx context.Context) (bool, error) 
 	if err != nil || !claimed {
 		return false, err
 	}
-	if err := w.executeClaimedJob(ctx, job); err != nil {
-		_ = w.markJobFailed(context.WithoutCancel(ctx), job, err.Error())
-		return true, err
+	err = w.executeClaimedJob(ctx, job)
+	switch {
+	case err == nil, errors.Is(err, errBackfillTaken):
+		return true, nil
+	case ctx.Err() != nil:
+		return true, w.endClaim(ctx, job, BackfillStatusPending, "")
 	}
-	return true, nil
+	return true, errors.Join(err, w.endClaim(ctx, job, BackfillStatusFailed, err.Error()))
 }
 
 func (w *MigrationBackfillWorker) claimNextJob(ctx context.Context) (MigrationBackfillJob, bool, error) {
-	// Cross-tenant job discovery requires table-owner role on oms.migration_backfill_job before
-	// scoping subsequent work strictly to job.OrgID.
-	tx, err := w.pool.Begin(ctx)
+	orgs, err := tenant.Organizations(ctx, w.pool)
 	if err != nil {
 		return MigrationBackfillJob{}, false, err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := tenant.ApplyTx(tenant.WithStrictRLS(ctx, false), tx); err != nil {
-		return MigrationBackfillJob{}, false, err
+	var errs []error
+	for _, org := range orgs {
+		job, err := w.claimJobOf(ctx, org)
+		if err == nil {
+			return job, true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			errs = append(errs, fmt.Errorf("organization %s: %w", org, err))
+		}
 	}
-	var jobID, orgID string
-	err = tx.QueryRow(ctx, `
-SELECT id, org_id
-FROM oms.migration_backfill_job
-WHERE status = 'PENDING'
-ORDER BY created_at ASC
-FOR UPDATE SKIP LOCKED
-LIMIT 1`).Scan(&jobID, &orgID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return MigrationBackfillJob{}, false, nil
-	}
-	if err != nil {
-		return MigrationBackfillJob{}, false, err
-	}
-	row := tx.QueryRow(ctx, `
+	return MigrationBackfillJob{}, false, errors.Join(errs...)
+}
+
+// claimJobOf claims the oldest job of org that waits or that its worker has left, or returns pgx.ErrNoRows.
+func (w *MigrationBackfillWorker) claimJobOf(ctx context.Context, org string) (job MigrationBackfillJob, err error) {
+	orgCtx := tenant.WithOrg(ctx, org)
+	err = tenant.WithTx(orgCtx, w.pool, func(tx pgx.Tx) error {
+		job, err = scanBackfillJob(tx.QueryRow(orgCtx, `
 UPDATE oms.migration_backfill_job
-SET status = 'RUNNING', started_at = COALESCE(started_at, now()), last_error = '', updated_at = now()
-WHERE id = $1
+SET status = 'RUNNING', started_at = COALESCE(started_at, now()), last_error = '', updated_at = clock_timestamp()
+WHERE org_id = $1 AND id = (
+  SELECT id FROM oms.migration_backfill_job
+  WHERE org_id = $1 AND (status = 'PENDING' OR status = 'RUNNING' AND updated_at < now() - make_interval(secs => $2))
+  ORDER BY created_at, id
+  FOR UPDATE SKIP LOCKED
+  LIMIT 1)
 RETURNING id, org_id, ontology, ontology_version, migration_key, object_type, property, mode, expr,
   default_value, status, total_estimated, processed_rows, skipped_edited_rows, last_pk, last_error,
-  created_by, started_at, finished_at, created_at, updated_at`, jobID)
-	job, err := scanBackfillJob(row)
-	if err != nil {
-		return MigrationBackfillJob{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return MigrationBackfillJob{}, false, err
-	}
-	return job, true, nil
+  created_by, started_at, finished_at, created_at, updated_at`, org, backfillLease.Seconds()))
+		return err
+	})
+	return job, err
 }
 
 func (w *MigrationBackfillWorker) executeClaimedJob(ctx context.Context, job MigrationBackfillJob) error {
@@ -415,7 +462,17 @@ func (w *MigrationBackfillWorker) executeClaimedJob(ctx context.Context, job Mig
 		}
 		var bres objstore.BatchBackfillResult
 		err := tenant.WithTx(orgCtx, w.pool, func(tx pgx.Tx) error {
-			var berr error
+			// The lock and the position make sure that no object is transformed twice, whoever else works on the job.
+			var mine bool
+			berr := tx.QueryRow(orgCtx, `
+SELECT status = 'RUNNING' AND last_pk = $3 FROM oms.migration_backfill_job WHERE org_id = $1 AND id = $2 FOR UPDATE`,
+				job.OrgID, job.ID, afterPK).Scan(&mine)
+			if errors.Is(berr, pgx.ErrNoRows) || berr == nil && !mine {
+				return errBackfillTaken
+			}
+			if berr != nil {
+				return berr
+			}
 			if job.Mode == BackfillModeTransformExpr {
 				bres, berr = objstore.TransformPropertyBatch(orgCtx, tx, ont, job.ObjectType, job.Property, afterPK, batchSize, prg.Eval)
 			} else {
@@ -435,7 +492,7 @@ SET processed_rows = processed_rows + $2,
     last_pk = CASE WHEN $4 <> '' THEN $4 ELSE last_pk END,
     status = $5,
     finished_at = CASE WHEN $5 = 'SUCCEEDED' THEN now() ELSE finished_at END,
-    updated_at = now()
+    updated_at = clock_timestamp()
 WHERE org_id = $1 AND id = $6`,
 				job.OrgID, bres.Updated, bres.SkippedEdited, bres.LastPK, nextStatus, job.ID)
 			return uerr
@@ -452,13 +509,15 @@ WHERE org_id = $1 AND id = $6`,
 	}
 }
 
-func (w *MigrationBackfillWorker) markJobFailed(ctx context.Context, job MigrationBackfillJob, errMsg string) error {
-	orgCtx := tenant.WithOrg(ctx, job.OrgID)
+// endClaim records why the worker stops working on job, unless another one has taken it over or finished it.
+func (w *MigrationBackfillWorker) endClaim(ctx context.Context, job MigrationBackfillJob, status, errMsg string) error {
+	orgCtx, cancel := context.WithTimeout(tenant.WithOrg(context.WithoutCancel(ctx), job.OrgID), 5*time.Second)
+	defer cancel()
 	return tenant.WithTx(orgCtx, w.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(orgCtx, `
 UPDATE oms.migration_backfill_job
-SET status = 'FAILED', last_error = $3, updated_at = now()
-WHERE org_id = $1 AND id = $2`, job.OrgID, job.ID, errMsg)
+SET status = $3, last_error = $4, updated_at = clock_timestamp()
+WHERE org_id = $1 AND id = $2 AND status = 'RUNNING'`, job.OrgID, job.ID, status, errMsg)
 		return err
 	})
 }

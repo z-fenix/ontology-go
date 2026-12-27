@@ -3,10 +3,9 @@ package query
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +19,7 @@ import (
 const (
 	// MaxDerivedFunctionBatchSize caps rows sent per single batch invocation to a hosted runtime (OT044).
 	MaxDerivedFunctionBatchSize = 200
-	// DerivedFunctionCacheTTL bounds visibility-scoped in-process caching of function-derived values.
+	// DerivedFunctionCacheTTL bounds in-process caching of function-derived values for the same caller.
 	DerivedFunctionCacheTTL = 15 * time.Second
 	// DerivedFunctionCacheMaxEntries bounds memory usage of the in-process derived-value cache.
 	DerivedFunctionCacheMaxEntries = 8192
@@ -42,9 +41,6 @@ type derivedFnCache struct {
 func (c *derivedFnCache) get(key string, now time.Time) (any, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries == nil {
-		return nil, false
-	}
 	e, ok := c.entries[key]
 	if !ok {
 		return nil, false
@@ -57,6 +53,9 @@ func (c *derivedFnCache) get(key string, now time.Time) (any, bool) {
 }
 
 func (c *derivedFnCache) put(key string, val any, now time.Time) {
+	if key == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -96,27 +95,21 @@ func (s *Service) resolveDerivedRuntime(ctx context.Context, ont *spec.CompiledO
 	return rt
 }
 
-func computeVisibilityHash(c Caller, redacted []string) string {
-	groups := append([]string(nil), c.Groups...)
-	sort.Strings(groups)
-	markings := append([]string(nil), c.Markings...)
-	sort.Strings(markings)
-	reds := append([]string(nil), redacted...)
-	sort.Strings(reds)
-
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "clr=%s|grp=%s|mrk=%s|red=%s",
-		c.Clearance,
-		strings.Join(groups, ","),
-		strings.Join(markings, ","),
-		strings.Join(reds, ","),
-	)
-	return hex.EncodeToString(h.Sum(nil)[:12])
+// derivedFnCacheKey identifies a value by all that the function computes it from. That includes the caller: the
+// function learns who asks and may answer accordingly.
+func derivedFnCacheKey(ctx context.Context, ont *spec.CompiledOntology, c action.QueryActor, scenarioID, fnRef, objectType, property string, row map[string]any) string {
+	raw, err := json.Marshal([]any{ont.APIName, ont.Version, tenant.OrgFrom(ctx), tenant.BranchFrom(ctx), tenant.FunctionVersionFrom(ctx),
+		scenarioID, c, fnRef, objectType, property, row})
+	if err != nil {
+		return "" // not cached
+	}
+	sum := sha256.Sum256(raw)
+	return string(sum[:])
 }
 
 // evaluateFunctionDerivedViews computes all non-redacted derived.function properties across
 // the already visibility-filtered, redacted, and Cipher-masked page of ObjectViews.
-// Rows are evaluated in batches of <= 200 with a 15s visibility-scoped cache. On timeout or
+// Rows are evaluated in batches of <= 200, and a caller gets the same value for 15s while the row stays the same. On timeout or
 // runtime failure, the main object row stays intact with prop=nil and __computeErrors[prop]=FUNCTION_UNAVAILABLE.
 func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, ont *spec.CompiledOntology, views []ObjectView) {
 	if len(views) == 0 || ont == nil {
@@ -129,11 +122,20 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 	}
 	type rowTarget struct {
 		viewIdx  int
+		row      map[string]any // as the function gets it
 		cacheKey string
 	}
 
-	orgID := tenant.OrgFrom(ctx)
-	branch := tenant.BranchFrom(ctx)
+	actor := action.QueryActor{
+		ID:         c.ID,
+		OrgID:      c.OrgID,
+		Kind:       c.Kind,
+		OnBehalfOf: c.OnBehalfOf,
+		Groups:     c.Groups,
+		Roles:      c.Roles,
+		Clearance:  c.Clearance,
+		Markings:   c.Markings,
+	}
 	scenarioID := ""
 	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
 		scenarioID = ov.ScenarioID
@@ -149,7 +151,6 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 		if ot == nil {
 			continue
 		}
-		var visHash string
 		for _, pn := range ot.PropertyOrder {
 			p := ot.Properties[pn]
 			if !p.IsFunctionDerived() {
@@ -159,12 +160,17 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 			if slices.Contains(v.Redacted, pn) {
 				continue
 			}
-			if visHash == "" {
-				visHash = computeVisibilityHash(c, v.Redacted)
+			inputs := make(map[string]any, len(p.Derived.Function.InputProperties))
+			for _, inp := range p.Derived.Function.InputProperties {
+				if slices.Contains(v.Redacted, inp) {
+					continue
+				}
+				if val, ok := v.Properties[inp]; ok {
+					inputs[inp] = val
+				}
 			}
-			fnRef := p.Derived.Function.Ref
-			ck := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s|%s|%s|%d",
-				orgID, ont.APIName, ont.Version, branch, scenarioID, visHash, fnRef, pn, v.PK, v.Version)
+			row := map[string]any{"pk": v.PK, "version": v.Version, "properties": inputs}
+			ck := derivedFnCacheKey(ctx, ont, actor, scenarioID, p.Derived.Function.Ref, ot.APIName, pn, row)
 			if cached, hit := s.derivedFnCache.get(ck, now); hit {
 				if v.Properties == nil {
 					v.Properties = map[string]any{}
@@ -176,7 +182,7 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 			if _, exists := grouped[tk]; !exists {
 				orderedKeys = append(orderedKeys, tk)
 			}
-			grouped[tk] = append(grouped[tk], rowTarget{viewIdx: idx, cacheKey: ck})
+			grouped[tk] = append(grouped[tk], rowTarget{viewIdx: idx, row: row, cacheKey: ck})
 		}
 	}
 
@@ -220,37 +226,14 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 
 			batchRows := make([]map[string]any, 0, len(chunk))
 			for _, tgt := range chunk {
-				v := &views[tgt.viewIdx]
-				projected := make(map[string]any, len(df.InputProperties))
-				for _, inp := range df.InputProperties {
-					if slices.Contains(v.Redacted, inp) {
-						continue
-					}
-					if val, ok := v.Properties[inp]; ok {
-						projected[inp] = val
-					}
-				}
-				batchRows = append(batchRows, map[string]any{
-					"pk":         v.PK,
-					"version":    v.Version,
-					"properties": projected,
-				})
+				batchRows = append(batchRows, tgt.row)
 			}
 
 			fnCtx, cancel := context.WithTimeout(ctx, time.Duration(df.EffectiveTimeoutMs())*time.Millisecond)
 			rawOut, err := rt.CallQuery(fnCtx, ont, ft.Function.Ref, action.QueryInvokeInput{
 				Ontology:   ont.APIName,
 				ScenarioID: scenarioID,
-				Actor: action.QueryActor{
-					ID:         c.ID,
-					OrgID:      c.OrgID,
-					Kind:       c.Kind,
-					OnBehalfOf: c.OnBehalfOf,
-					Groups:     c.Groups,
-					Roles:      c.Roles,
-					Clearance:  c.Clearance,
-					Markings:   c.Markings,
-				},
+				Actor:      actor,
 				Params: map[string]any{
 					"objectType": tk.objectType,
 					"property":   tk.propName,

@@ -200,22 +200,6 @@ func mapLeaves(v any, change func(any) (any, error)) (any, error) {
 	return change(v)
 }
 
-// evalCriteria checks the submission criteria of at.
-func evalCriteria(at *spec.ActionType, criteria []*expr.Program, vars map[string]any) Validation {
-	vars = conditionVars(vars)
-	val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
-	for i, prg := range criteria {
-		passed, err := prg.EvalBool(vars)
-		cr := CriterionResult{Index: i, Passed: passed && err == nil}
-		if !cr.Passed {
-			cr.Message = at.SubmissionCriteria[i].Message
-			val.Result = "INVALID"
-		}
-		val.Criteria = append(val.Criteria, cr)
-	}
-	return val
-}
-
 // conditionVars returns vars as the conditions of an action see them: without the encrypted properties of objects. What
 // is stored of those is ciphertext, so that comparing it gives a wrong answer. Publishing refuses such conditions; one
 // that the check cannot tell, such as with a computed name, fails here instead.

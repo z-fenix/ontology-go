@@ -84,7 +84,9 @@ paths:
         migration, PUB002; declared migrations must match the change, MG001), applies the DDL and the migrations'
         data steps in one transaction and records the version. Idempotent by checksum. dryRun only compiles, diffs
         and lists the migrations. A dropAllEdits needs confirmDropAllEdits (409 MIGRATION_CONFIRMATION_REQUIRED
-        otherwise; 403 when ONTO_OMS_DROP_EDITS_GROUPS is set and the caller is not a member).
+        otherwise; 403 when ONTO_OMS_DROP_EDITS_GROUPS is set and the caller is not a member). A transformProperty
+        runs once per id; one that has run is refused with another expression (409 MIGRATION_CHANGED), unless its
+        backfill has FAILED, which then goes on with the new expression.
       requestBody:
         required: true
         content:
@@ -758,7 +760,7 @@ paths:
       summary: Resume a failed migration backfill job
       tags:
       - versions
-      description: Re-queues a FAILED large-table migration backfill job from its saved lastPk cursor without overwriting concurrently edited rows.
+      description: Re-queues a FAILED large-table migration backfill job from its saved lastPk cursor without overwriting concurrently edited rows. A job whose service has stopped goes on by itself.
       responses:
         '200':
           description: Resumed migration backfill job.

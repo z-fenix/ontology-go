@@ -418,3 +418,51 @@ func TestFunctionSubmissionCriterionFailClosedOnTimeoutErrorAndMissingRuntime(t 
 		}
 	})
 }
+
+func TestRebaseScenarioAsksFunctionSubmissionCriteriaAgain(t *testing.T) {
+	ont := compileValidatorActionOnt(t, 2000)
+	var full, broken atomic.Bool
+	eng, _, scenarios := newValidatorTestEngine(t, ont, func(w http.ResponseWriter, _ *http.Request) {
+		switch {
+		case broken.Load():
+			http.Error(w, "out of memory", http.StatusInternalServerError)
+		case full.Load():
+			_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"valid": false, "message": "no free slot",
+				"parameterErrors": map[string]string{"bay": "BAY-C is full"}}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"valid": true}})
+		}
+	})
+	ctx := tenant.WithOrg(context.Background(), "org-test")
+	alice := Actor{ID: "alice", OrgID: "org-test", Kind: ActorUser}
+	sc, err := scenarios.CreateScenario(ctx, objstore.ScenarioMeta{Ontology: "hangar", BaseOntologyVer: ont.Version, Name: "Plan", CreatedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Apply(ctx, ApplyRequest{ActionType: "rescheduleWorkOrder", ScenarioID: sc.ScenarioID, Actor: alice, Mode: ModeApply,
+		Parameters: map[string]any{"workOrder": "WO-1", "scheduledStart": "2026-12-27T11:00:00Z", "bay": "BAY-C"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rebase := func() error {
+		_, err := eng.RebaseScenario(ctx, "hangar", sc.ScenarioID, alice, RebaseScenarioRequest{})
+		return err
+	}
+	full.Store(true)
+	ae := apperr.As(rebase())
+	if ae == nil || ae.HTTPStatus != http.StatusConflict || ae.Code != "REBASE_CRITERIA_VIOLATED" {
+		t.Fatalf("rejected by the function: %+v", ae)
+	}
+	if pe, _ := ae.Details["parameterErrors"].(map[string]string); pe["bay"] != "BAY-C is full" {
+		t.Errorf("details: %+v", ae.Details)
+	}
+	broken.Store(true)
+	if ae = apperr.As(rebase()); ae == nil || ae.HTTPStatus != http.StatusServiceUnavailable || ae.Code != "VALIDATION_FUNCTION_UNAVAILABLE" {
+		t.Errorf("without an answer: %+v", ae)
+	}
+	broken.Store(false)
+	full.Store(false)
+	if err := rebase(); err != nil {
+		t.Errorf("accepted by the function: %v", err)
+	}
+}

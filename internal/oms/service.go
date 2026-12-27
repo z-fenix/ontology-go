@@ -189,6 +189,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 		return nil, err
 	}
 	steps, unconfirmed := planSteps(oldOnt, plan, done, in.ConfirmDropAllEdits)
+	if err := s.checkTransforms(ctx, tx, ont.APIName, plan, steps); err != nil {
+		return &PublishResult{Status: StatusFailed, ChangeSet: cs, Migrations: steps}, err
+	}
 
 	if in.DryRun {
 		_ = tx.Rollback(ctx)

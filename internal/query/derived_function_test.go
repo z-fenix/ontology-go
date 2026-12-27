@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -194,5 +195,68 @@ func TestFunctionDerivedBatchComputeVisibilityScopedCacheAndFaultMarker(t *testi
 	}
 	if pageBroken.Data[0].Properties["riskScore"] != nil || pageBroken.Data[0].ComputeErrors["riskScore"] != ComputeErrorFunctionUnavailable {
 		t.Fatalf("expected non-silent __computeErrors[riskScore]=FUNCTION_UNAVAILABLE, got %+v", pageBroken.Data[0])
+	}
+}
+
+// A function learns the caller and the object type, and may answer accordingly. What it answered to somebody else, or
+// for an object of another type with the same key, must not be shown.
+func TestFunctionDerivedValuesAreNotSharedAcrossCallersAndObjectTypes(t *testing.T) {
+	ont := buildFunctionDerivedOntology(1500)
+	inspection := *ont.ObjectTypes["WorkOrder"]
+	inspection.APIName = "Inspection"
+	ont.ObjectTypes["Inspection"] = &inspection
+
+	cbs := action.NewFunctionCallbacks()
+	cbSrv := httptest.NewServer(http.StripPrefix("/internal/function-reads", cbs.Handler()))
+	t.Cleanup(cbSrv.Close)
+	var calls atomic.Int32
+	rtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var req struct {
+			Actor  map[string]any `json:"actor"`
+			Params struct {
+				ObjectType string `json:"objectType"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		answer := fmt.Sprint(req.Params.ObjectType, " for ", req.Actor["id"], " ", req.Actor["kind"], " ", req.Actor["onBehalfOf"], " ", req.Actor["roles"])
+		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"values": map[string]any{"1": answer}}})
+	}))
+	t.Cleanup(rtSrv.Close)
+	runtimes := map[string]*action.RemoteRuntime{"python": {Name: "python", URL: rtSrv.URL, CallbackURL: cbSrv.URL, Callbacks: cbs, Timeout: 3 * time.Second}}
+	svc := &Service{Ontologies: wbStaticOnt{ont}, Authz: authz.AllowAll{}, Runtimes: runtimes}
+
+	ctx := tenant.WithOrg(context.Background(), "org-fn-derived")
+	ask := func(ctx context.Context, c Caller, objectType string) string {
+		t.Helper()
+		views := []ObjectView{{Type: objectType, PK: "1", Version: 1, Properties: map[string]any{"priority": 2, "estimatedHours": 5.5}}}
+		svc.evaluateFunctionDerivedViews(ctx, c, ont, views)
+		answer, _ := views[0].Properties["riskScore"].(string)
+		return answer
+	}
+	alice := Caller{ID: "alice", OrgID: "org-fn-derived", Kind: "USER", Clearance: string(spec.SensConfidential)}
+	bob, agent, delegate, manager := alice, alice, alice, alice
+	bob.ID, agent.Kind, delegate.OnBehalfOf, manager.Roles = "bob", "AGENT", "carol", []string{"manager"}
+
+	seen := map[string]string{}
+	for name, c := range map[string]Caller{"alice": alice, "bob": bob, "agent": agent, "delegate": delegate, "manager": manager} {
+		for _, objectType := range []string{"WorkOrder", "Inspection"} {
+			answer := ask(ctx, c, objectType)
+			if other, dup := seen[answer]; dup || answer == "" {
+				t.Errorf("%s got %q for %s, as did %s", name, answer, objectType, other)
+			}
+			seen[answer] = name + " for " + objectType
+		}
+	}
+	before := calls.Load()
+	ask(ctx, alice, "WorkOrder")
+	if n := calls.Load(); n != before {
+		t.Errorf("the same question was put to the function again")
+	}
+	ask(tenant.WithFunctionVersion(ctx, "2.0.0"), alice, "WorkOrder")
+	if n := calls.Load(); n != before+1 {
+		t.Errorf("another version of the function was not asked: %d calls", n-before)
 	}
 }
