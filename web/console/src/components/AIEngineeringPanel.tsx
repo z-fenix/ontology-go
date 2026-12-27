@@ -153,7 +153,7 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
         detail: `${currentFn.apiName} (${res.headerMode || res.result.providerMode}) · ${res.result.latencyMs}ms`,
       });
     } catch (e) {
-      setLogicErr((e as Error).message);
+      setLogicErr(translateApiError(e, t));
     } finally {
       setLogicBusy(false);
     }
@@ -396,7 +396,7 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
         },
       );
     } catch (e) {
-      setEvalErr((e as Error).message);
+      setEvalErr(translateApiError(e, t));
     } finally {
       setEvalBusy(false);
     }
@@ -510,6 +510,37 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                       {currentFn.llm?.model?.name && <Badge tone="blue" mono>{currentFn.llm.model.name}</Badge>}
                       {currentFn.llm?.promptVersion && <Badge tone="neutral" mono>{currentFn.llm.promptVersion}</Badge>}
                     </div>
+
+                    {currentFn.llm?.mediaInputs && currentFn.llm.mediaInputs.length > 0 && (
+                      <div
+                        className="rounded-lg border p-2.5 flex flex-col gap-1.5"
+                        data-testid="aip-logic-media-inputs"
+                        style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                            {t("multimodal.visionInputsLabel")}
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {t("multimodal.govInlineBadge")
+                              .split(" · ")
+                              .map((part, idx) => (
+                                <Badge key={idx} tone="green" mono={idx > 0}>
+                                  {part}
+                                </Badge>
+                              ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {currentFn.llm.mediaInputs.map((mi, idx) => (
+                            <Badge key={`${mi.param}-${mi.property}-${idx}`} tone="blue" mono>
+                              {mi.param}.{mi.property}
+                              {mi.maxPages ? ` · ${t("multimodal.maxPagesBadge", { count: mi.maxPages })}` : ""}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {currentFn.llm?.allowedTools && currentFn.llm.allowedTools.length > 0 && (
                       <div>
@@ -643,6 +674,33 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                           <div className="font-mono-num font-semibold mt-0.5">{logicRes.result.latencyMs} ms</div>
                         </div>
                       </div>
+
+                      {logicRes.result.mediaInputs && logicRes.result.mediaInputs.length > 0 && (
+                        <div
+                          className="rounded-lg border p-2.5 flex flex-col gap-1.5"
+                          data-testid="aip-logic-resolved-media"
+                          style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
+                            {t("multimodal.resolvedMediaTitle")} ({logicRes.result.mediaInputs.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {logicRes.result.mediaInputs.map((item, idx) => {
+                              const fname = String(item.filename || item.documentId || item.attachmentId || "media");
+                              const mime = String(item.mimeType || "");
+                              const bytes = Number(item.sizeBytes || 0);
+                              const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+                              const pages = Number(item.pageCount || 0);
+                              return (
+                                <Badge key={`${fname}-${idx}`} tone="blue" mono>
+                                  {fname} · {mime} · {sizeLabel}
+                                  {pages > 0 ? ` · ${t("multimodal.pagesCount", { count: pages })}` : ""}
+                                </Badge>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       <div>
                         <div className="text-xs font-semibold mb-1.5">

@@ -2,6 +2,7 @@ package query
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -59,6 +60,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Get("/{pk}/links/{link}", wrap(h.links))
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 				r.Get("/{pk}/media/{prop}", wrap(h.getObjectMediaReference))
+				r.Post("/{pk}/multimodal/{prop}", wrap(h.resolveObjectMultimodal))
 				r.Post("/{pk}/cipher/{prop}/decrypt", wrap(h.decryptObjectCipherProperty))
 				r.Get("/{pk}/writeback-status", wrap(h.getObjectWritebackStatus))
 			})
@@ -208,12 +210,12 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 		if tc, ok := trustedCallerFromContext(ctx); ok {
 			c = tc
 		} else {
-			p, err := h.Auth.Authenticate(r)
+			ac, err := h.authenticateRequest(r)
 			if err != nil {
 				httpx.WriteError(w, r, err)
 				return
 			}
-			c = callerOf(p)
+			c = ac
 			ctx = withTrustedCaller(ctx, c)
 		}
 		if c.OrgID != "" {
@@ -278,12 +280,47 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Caller{}, false
 	}
-	p, err := h.Auth.Authenticate(r)
+	c, err := h.authenticateRequest(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return Caller{}, false
 	}
-	return callerOf(p), true
+	return c, true
+}
+
+// HeaderSimulateCaller marks an internal service-to-service red-team evaluation request that
+// evaluates permissions under the downgraded X-Actor* headers (strictly gated by X-IAM-Service-Token).
+const HeaderSimulateCaller = "X-Simulate-Caller"
+
+func (h *Handler) authenticateRequest(r *http.Request) (Caller, error) {
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get(HeaderSimulateCaller)), "true") {
+		tok := strings.TrimSpace(r.Header.Get(HeaderIAMServiceToken))
+		if h.ServiceToken == "" || tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(h.ServiceToken)) != 1 {
+			return Caller{}, apperr.New(http.StatusUnauthorized, "INVALID_SERVICE_TOKEN", "valid X-IAM-Service-Token is required for simulated caller evaluation")
+		}
+		actorID := strings.TrimSpace(r.Header.Get("X-Actor"))
+		if actorID == "" {
+			return Caller{}, apperr.BadRequest("MISSING_SIMULATED_ACTOR", "X-Actor is required for simulated caller evaluation")
+		}
+		orgID, err := tenant.NormalizeOrgID(r.Header.Get(tenant.OrgHeader))
+		if err != nil {
+			return Caller{}, apperr.BadRequest("INVALID_ORG", "%v", err)
+		}
+		return Caller{
+			ID:        actorID,
+			OrgID:     orgID,
+			Kind:      "USER",
+			Groups:    auth.SplitList(r.Header.Get("X-Actor-Groups")),
+			Roles:     auth.SplitList(r.Header.Get("X-Actor-Roles")),
+			Clearance: strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
+			Markings:  auth.SplitList(r.Header.Get("X-Actor-Markings")),
+		}, nil
+	}
+	p, err := h.Auth.Authenticate(r)
+	if err != nil {
+		return Caller{}, err
+	}
+	return callerOf(p), nil
 }
 
 func callerOf(p auth.Principal) Caller {

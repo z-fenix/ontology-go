@@ -162,6 +162,24 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 		})
 	}
 
+	// 1c. Governed Multimodal Object Media Inspection (auto-injected when any in-scope ObjectType has mediaReference or attachment)
+	if allowRead {
+		if mmTypes := multimodalObjectTypesForSession(ont, sess); len(mmTypes) > 0 {
+			tools = append(tools, ToolDef{
+				Name:        "inspect_object_media",
+				Description: fmt.Sprintf("Load governed inline image (PNG/JPEG/WebP/GIF) or PDF visual blocks from a mediaReference, array<mediaReference>, or attachment property on authorized object types (%s) under caller OpenFGA, Restricted View, and CBAC Markings. Zero presigned URLs are sent externally; loaded visual content taints the session so subsequent writes require approval.", strings.Join(mmTypes, ", ")),
+				ReadOnly:    true,
+				Category:    "media",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("ObjectType apiName owning the mediaReference or attachment property."),
+					"pk":         propStr("Primary key of the target object."),
+					"property":   propStr("Property apiName of type mediaReference, array<mediaReference>, or attachment."),
+					"maxPages":   map[string]any{"type": "integer", "description": "Maximum PDF pages allowed (1..20, default 20)."},
+				}, "objectType", "pk", "property"),
+			})
+		}
+	}
+
 	// 2. Exposed Read-Only FunctionTypes
 	if ont != nil {
 		var fnNames []string
@@ -432,6 +450,35 @@ func objectTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, objectT
 		}
 	}
 	return fmt.Errorf("CAPABILITY_DENIED: agentType %q is not authorized to read objectType %q", sess.AgentType, objectType)
+}
+
+// multimodalObjectTypesForSession returns the sorted list of in-scope ObjectTypes that declare
+// at least one mediaReference, array<mediaReference>, or attachment property.
+func multimodalObjectTypesForSession(ont *spec.CompiledOntology, sess *Session) []string {
+	if ont == nil {
+		return nil
+	}
+	var out []string
+	for name, ot := range ont.ObjectTypes {
+		if ot == nil {
+			continue
+		}
+		if err := objectTypeAllowedByAgent(ont, sess, name); err != nil {
+			continue
+		}
+		hasMM := false
+		for _, pd := range ot.Properties {
+			if pd != nil && spec.IsMultimodalPropertyType(pd.Type) {
+				hasMM = true
+				break
+			}
+		}
+		if hasMM {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // executeReadOnlyTool runs any read-only tool and returns (outputText, isError).

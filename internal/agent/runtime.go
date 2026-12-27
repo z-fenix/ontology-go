@@ -36,6 +36,7 @@ type RuntimeConfig struct {
 	QueryURL          string
 	ActionURL         string
 	WorkbenchURL      string
+	ServiceToken      string
 	WorkspaceRoot     string
 	MaxTurns          int
 	MaxCostCNY        float64
@@ -666,6 +667,9 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		}, traceSpans)
 	}
 
+	ephemeralToolMedia := map[string][]MediaPayload{}
+	var taintMu sync.Mutex
+
 	for step := 0; step < maxTurns; step++ {
 		if ctx.Err() != nil {
 			sess.Status = SessionAborted
@@ -707,6 +711,25 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		msgs, err := rt.Store.ListMessages(ctx, sess.SessionID)
 		if err != nil {
 			return err
+		}
+		if len(ephemeralToolMedia) > 0 {
+			hydrated := make([]Message, len(msgs))
+			for i := range msgs {
+				cm := msgs[i]
+				if len(msgs[i].Content) > 0 {
+					cm.Content = make([]ContentBlock, len(msgs[i].Content))
+					copy(cm.Content, msgs[i].Content)
+					for j := range cm.Content {
+						if cm.Content[j].Type == "tool_result" {
+							if items, ok := ephemeralToolMedia[cm.Content[j].ToolUseID]; ok && len(items) > 0 {
+								cm.Content[j].ToolMedia = items
+							}
+						}
+					}
+				}
+				hydrated[i] = cm
+			}
+			msgs = hydrated
 		}
 		// Auto-compaction at 80% token window.
 		if EstimateTokens(msgs) > (rt.Config.CompactionBudget*80)/100 {
@@ -1079,13 +1102,84 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				go func(call ContentBlock) {
 					defer wg.Done()
 					td := toolMap[call.ToolName]
-					res := rt.runReadToolWithHooks(ctx, ont, sess, turn.TurnID, caller, td, call, guardCfg, untrustedNonce)
+					res := rt.runReadToolWithHooks(ctx, ont, sess, turn.TurnID, caller, td, call, guardCfg, untrustedNonce, &taintMu)
 					rmu.Lock()
 					resultsByID[call.ToolUseID] = res
 					rmu.Unlock()
 				}(tc)
 			}
 			wg.Wait()
+		}
+
+		// Record in-memory multimodal blocks, enforce vision model capability (fail-closed, never drop media!),
+		// and account multimodal vision tokens before executing any write tools or next LLM round.
+		var turnMediaTokens int64
+		var turnMediaHasPDF bool
+		var turnLoadedVisualMedia bool
+		for _, tc := range readBatch {
+			if res, ok := resultsByID[tc.ToolUseID]; ok && len(res.ToolMedia) > 0 {
+				turnLoadedVisualMedia = true
+				ephemeralToolMedia[tc.ToolUseID] = res.ToolMedia
+				for _, mp := range res.ToolMedia {
+					turnMediaTokens += mp.EstimatedTokens
+					if strings.EqualFold(mp.MimeType, "application/pdf") {
+						turnMediaHasPDF = true
+					}
+				}
+			}
+		}
+		if turnLoadedVisualMedia {
+			if turnMediaTokens > 0 {
+				turn.InputTokens += turnMediaTokens
+				mediaCost := estimateCostCNY(model, turnMediaTokens, 0, 0)
+				turn.CostCNY += mediaCost
+				sess.TotalInputTokens += turnMediaTokens
+				sess.TotalCostCNY += mediaCost
+				traceInTok += turnMediaTokens
+				traceCost += mediaCost
+				if rt.Quotas != nil {
+					_ = rt.Quotas.RecordUsage(ctx, UsageRecord{
+						OrgID:        tenant.OrgFrom(ctx),
+						ActorID:      caller.ID,
+						Ontology:     sess.Ontology,
+						SourceKind:   UsageSourceSession,
+						SessionID:    sess.SessionID,
+						Provider:     prov.Name(),
+						Model:        model,
+						ProviderMode: ProviderModeLive,
+						InputTokens:  turnMediaTokens,
+						CostCNY:      mediaCost,
+						LatencyMS:    1,
+					})
+				}
+			}
+			traceSpans = append(traceSpans, ExecutionSpan{
+				SpanKind: SpanKindGuardrail,
+				Name:     "multimodal_visual_taint_guard",
+				OutputJSON: map[string]any{
+					"tainted":                  sess.Tainted,
+					"taintReason":              sess.TaintReason,
+					"taintDowngradeToApproval": guardCfg.TaintDowngradeToApproval,
+					"sourceTool":               "inspect_object_media",
+				},
+				DurationMS: 1,
+				Status:     "SUCCEEDED",
+			})
+			if ok, reason := SupportsMultimodalVision(prov.Name(), model, turnMediaHasPDF); !ok {
+				verr := &ModelVisionUnsupportedError{Provider: prov.Name(), Model: model, Reason: reason}
+				flushAgentTrace("FAILED", "", verr.Error())
+				now := time.Now().UTC()
+				turn.Status = "FAILED"
+				turn.ErrorMessage = verr.Error()
+				turn.FinishedAt = &now
+				_ = rt.Store.UpdateTurn(ctx, turn)
+				sess.Status = SessionFailed
+				_ = rt.Store.UpdateSession(ctx, sess)
+				rt.emit(ctx, sess.SessionID, "session.error", map[string]any{
+					"turnId": turn.TurnID, "errorCode": "MODEL_VISION_UNSUPPORTED", "error": verr.Error(),
+				})
+				return verr
+			}
 		}
 
 		// Execute mutating tools SEQUENTIALLY with PermissionMode + CoW Scenario + Approval gates.
@@ -1127,27 +1221,39 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				if res.IsError {
 					spStatus = "FAILED"
 				}
+				spanOut := map[string]any{"result": truncateString(res.ToolOutput, 1000), "isError": res.IsError}
+				var spanMediaTokens int64
+				if len(res.ToolMedia) > 0 {
+					spanOut["media"] = SummarizeMediaPayloads(res.ToolMedia)
+					spanOut["mediaCount"] = len(res.ToolMedia)
+					for _, mp := range res.ToolMedia {
+						spanMediaTokens += mp.EstimatedTokens
+					}
+				}
 				traceSpans = append(traceSpans, ExecutionSpan{
-					SpanKind:   spanKind,
-					Name:       tc.ToolName,
-					InputJSON:  tc.ToolInput,
-					OutputJSON: map[string]any{"result": truncateString(res.ToolOutput, 1000), "isError": res.IsError},
-					DurationMS: 1,
-					Status:     spStatus,
+					SpanKind:    spanKind,
+					Name:        tc.ToolName,
+					InputJSON:   tc.ToolInput,
+					OutputJSON:  spanOut,
+					InputTokens: spanMediaTokens,
+					DurationMS:  1,
+					Status:      spStatus,
 				})
 				resultBlocks = append(resultBlocks, res)
 			}
 		}
 		if len(resultBlocks) > 0 {
-			_ = rt.Store.AppendMessage(ctx, &Message{
+			persisted := StripMessageMediaBytes(Message{
 				SessionID: sess.SessionID,
 				TurnID:    turn.TurnID,
 				Role:      "tool",
 				Content:   resultBlocks,
 			})
+			_ = rt.Store.AppendMessage(ctx, &persisted)
 		}
 
 		if pausedForApproval {
+			flushAgentTrace("SUCCEEDED", "WAITING_APPROVAL", "")
 			turn.Status = "WAITING_APPROVAL"
 			_ = rt.Store.UpdateTurn(ctx, turn)
 			sess.Status = SessionWaitingApproval
@@ -1171,7 +1277,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	return nil
 }
 
-func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock, guardCfg spec.AgentGuardrailConfig, untrustedNonce string) ContentBlock {
+func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock, guardCfg spec.AgentGuardrailConfig, untrustedNonce string, taintMu *sync.Mutex) ContentBlock {
 	start := time.Now()
 	rec := &ToolCallRecord{
 		CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turnID,
@@ -1193,12 +1299,87 @@ func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledO
 		}
 	}
 
-	out, isErr := rt.executeReadOnlyTool(ctx, ont, sess, caller, td, call.ToolInput)
+	var out string
+	var isErr bool
+	var toolMedia []MediaPayload
+	if td.Name == "inspect_object_media" {
+		otName := strings.TrimSpace(strArg(call.ToolInput, "objectType"))
+		pkVal := strings.TrimSpace(strArg(call.ToolInput, "pk"))
+		propVal := strings.TrimSpace(strArg(call.ToolInput, "property"))
+		maxPages := intArgVal(call.ToolInput, "maxPages")
+		if err := objectTypeAllowedByAgent(ont, sess, otName); err != nil {
+			out, isErr = err.Error(), true
+		} else {
+			items, rerr := rt.resolveMultimodalFromQueryService(ctx, caller, false, sess.Ontology, sess.ActiveScenarioID, otName, pkVal, propVal, maxPages, media.MaxMultimodalBlocksPerCall)
+			if rerr != nil {
+				var lerr *LogicError
+				if errors.As(rerr, &lerr) {
+					b, _ := json.Marshal(map[string]any{"errorCode": lerr.Code, "message": lerr.Message})
+					out, isErr = string(b), true
+				} else {
+					out, isErr = rerr.Error(), true
+				}
+			} else {
+				toolMedia = items
+				summary := SummarizeMediaPayloads(items)
+				var marks []string
+				for _, it := range items {
+					marks = authz.UnionMarkings(marks, it.Markings)
+				}
+				payload := map[string]any{
+					"objectType": otName,
+					"pk":         pkVal,
+					"property":   propVal,
+					"mediaCount": len(summary),
+					"media":      summary,
+					"markings":   marks,
+				}
+				b, _ := json.Marshal(payload)
+				out, isErr = string(b), false
+			}
+		}
+	} else {
+		out, isErr = rt.executeReadOnlyTool(ctx, ont, sess, caller, td, call.ToolInput)
+	}
 	if rt.Hooks != nil {
 		post := rt.Hooks.Run(ctx, HookInput{Phase: HookPostToolUse, Session: sess, Caller: caller, Tool: &td, ToolCallID: call.ToolUseID, OutputText: out})
 		if post.MutatedText != "" {
 			out = post.MutatedText
 		}
+	}
+
+	// Visual Prompt Injection Guardrail: any successfully loaded image or PDF byte block is
+	// untrusted external input, so unconditionally taint the session before any write tool runs!
+	if len(toolMedia) > 0 {
+		taintReason := fmt.Sprintf("multimodal_media_input via %s (%s/%s.%s)", td.Name, strArg(call.ToolInput, "objectType"), strArg(call.ToolInput, "pk"), strArg(call.ToolInput, "property"))
+		if taintMu != nil {
+			taintMu.Lock()
+		}
+		sess.Tainted = true
+		if sess.TaintReason == "" {
+			sess.TaintReason = taintReason
+		}
+		_ = rt.Store.UpdateSession(ctx, sess)
+		if taintMu != nil {
+			taintMu.Unlock()
+		}
+		rt.recordSecurityEvent(ctx, SecurityEvent{
+			OrgID:           tenant.OrgFrom(ctx),
+			Ontology:        sess.Ontology,
+			SessionID:       sess.SessionID,
+			AgentType:       sess.AgentType,
+			ActorID:         caller.ID,
+			Category:        SecCatIndirectInjection,
+			Severity:        SecSeverityMedium,
+			ActionTaken:     SecActionAudited,
+			DetectorRule:    "multimodal_visual_untrusted_input",
+			SourceTool:      td.Name,
+			ExcerptRedacted: truncateStr(taintReason, 240),
+			Details:         map[string]any{"mediaCount": len(toolMedia), "media": SummarizeMediaPayloads(toolMedia)},
+		})
+		rt.emit(ctx, sess.SessionID, "security.tainted", map[string]any{
+			"rule": "multimodal_visual_untrusted_input", "toolName": td.Name, "actionTaken": SecActionAudited, "mediaCount": len(toolMedia),
+		})
 	}
 
 	// Layer 2: Indirect Prompt Injection scan, sanitization/block, taint marking, and cryptographic nonce wrapping.
@@ -1220,9 +1401,15 @@ func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledO
 			Details:         map[string]any{"decodedBase64": det.Decoded},
 		})
 		if becameTainted {
+			if taintMu != nil {
+				taintMu.Lock()
+			}
 			sess.Tainted = true
 			sess.TaintReason = fmt.Sprintf("%s via %s", det.Rule, td.Name)
 			_ = rt.Store.UpdateSession(ctx, sess)
+			if taintMu != nil {
+				taintMu.Unlock()
+			}
 			rt.emit(ctx, sess.SessionID, "security.tainted", map[string]any{
 				"rule": det.Rule, "toolName": td.Name, "actionTaken": actionTaken,
 			})
@@ -1253,7 +1440,7 @@ func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledO
 		"callId": call.ToolUseID, "toolName": call.ToolName, "isError": isErr,
 		"durationMs": rec.DurationMs, "spillRef": spillRef, "summary": rec.ResultSummary,
 	})
-	return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: out, IsError: isErr, SpillRef: spillRef}
+	return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: out, IsError: isErr, SpillRef: spillRef, ToolMedia: toolMedia}
 }
 
 func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock, guardCfg spec.AgentGuardrailConfig) (ContentBlock, bool) {

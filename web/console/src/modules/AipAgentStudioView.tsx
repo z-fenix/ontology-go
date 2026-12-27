@@ -480,7 +480,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
               </Badge>
             )}
             {active?.tainted && (
-              <Badge tone="amber">
+              <Badge
+                tone="amber"
+                data-testid="agent-session-tainted-badge"
+                title={active.taintReason || t("multimodal.visualTaintHint")}
+              >
                 <ShieldAlert size={11} />
                 {t("agentPlatform.taintedSessionBadge")}
               </Badge>
@@ -527,6 +531,13 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-4">
           {err && <Callout tone="danger" title={t("agent.serviceAlert")}>{err}</Callout>}
+          {active?.tainted && String(active.taintReason ?? "").includes("multimodal_media_input") && (
+            <div data-testid="agent-visual-taint-callout">
+              <Callout tone="warning" title={t("multimodal.visualTaintGuardBadge")}>
+                {t("multimodal.visualTaintHint")}
+              </Callout>
+            </div>
+          )}
 
           {messages.length === 0 && !streaming && (
             <div className="my-auto">

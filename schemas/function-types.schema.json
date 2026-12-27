@@ -211,6 +211,21 @@
             "contextMaxTokens": { "type": "integer", "minimum": 128, "maximum": 32768 }
           }
         },
+        "mediaInputs": {
+          "type": "array",
+          "maxItems": 4,
+          "description": "Declarative multimodal vision bindings referencing mediaReference, array<mediaReference>, or attachment properties on objectRef<T> parameters (FT008).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["param", "property"],
+            "properties": {
+              "param": { "$ref": "common.schema.json#/$defs/memberName" },
+              "property": { "$ref": "common.schema.json#/$defs/memberName" },
+              "maxPages": { "type": "integer", "minimum": 1, "maximum": 20 }
+            }
+          }
+        },
         "allowedTools": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
@@ -245,6 +260,29 @@
                     "tool": { "type": "string" },
                     "input": { "type": "object" },
                     "output": {}
+                  }
+                }
+              },
+              "mediaStubs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["property", "mimeType"],
+                  "properties": {
+                    "param": { "type": "string" },
+                    "objectType": { "type": "string" },
+                    "pk": { "type": "string" },
+                    "property": { "type": "string" },
+                    "documentId": { "type": "string" },
+                    "attachmentId": { "type": "string" },
+                    "mediaSet": { "type": "string" },
+                    "filename": { "type": "string" },
+                    "mimeType": { "type": "string" },
+                    "sizeBytes": { "type": "integer", "minimum": 0 },
+                    "pageCount": { "type": "integer", "minimum": 0 },
+                    "dataBase64": { "type": "string" },
+                    "markings": { "type": "array", "items": { "type": "string" } }
                   }
                 }
               },

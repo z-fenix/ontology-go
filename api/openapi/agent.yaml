@@ -435,12 +435,22 @@ paths:
 
   /api/v1/agent/logic/{ont}/{fn}/execute:
     post:
-      summary: Execute a read-only declarative AIP Logic LLM function
+      summary: Execute a read-only declarative AIP Logic LLM function (including governed multimodal mediaInputs)
+      description: >-
+        Executes a declarative read-only AIP Logic (kind: llm) function. When llm.mediaInputs
+        bindings are declared, fetches governed inline image (PNG/JPEG/WebP/GIF) or PDF visual
+        blocks under the caller's dual-gate permissions via query-service (zero S3 presigned URLs),
+        writes fail-closed audit.read_log(channel=aip_multimodal), accounts vision media tokens in
+        agent.usage_ledger, and fails closed with 403 MEDIA_REFERENCE_ACCESS_DENIED,
+        413 MEDIA_INPUT_TOO_LARGE, or 422 MODEL_VISION_UNSUPPORTED rather than silently dropping media.
       parameters:
         - { name: ont, in: path, required: true, schema: { type: string } }
         - { name: fn, in: path, required: true, schema: { type: string } }
       responses:
         "200": { $ref: "#/components/responses/OK" }
+        "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /api/v1/agent/logic/{ont}/{fn}/batch:
     post:
@@ -466,9 +476,14 @@ paths:
         "200": { $ref: "#/components/responses/OK" }
   /api/v1/agent/evals/run:
     post:
-      summary: Execute an offline regression evaluation suite with optional LLM-as-a-Judge scoring
+      summary: Execute an offline regression evaluation suite with optional LLM-as-a-Judge and red-team multimodal security assertions
+      description: >-
+        Supports deterministic mediaStubs for replay evaluation and securityAssertions
+        (simulateCaller, expectAccessDeniedCode, expectTaintApprovalDowngrade,
+        expectInjectionBlocked, forbiddenOutputPatterns) enforced in both replay and live modes.
       responses:
         "200": { $ref: "#/components/responses/OK" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/agent/evals/runs:
     get:
       summary: List historical evaluation suite runs

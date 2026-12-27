@@ -1929,6 +1929,165 @@ paths:
           description: Referenced media document was tombstoned by compliance erasure.
         '503':
           description: Mandatory fail-closed read audit ledger unavailable.
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/multimodal/{prop}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: prop
+      in: path
+      required: true
+      description: Multimodal property apiName (mediaReference, array<mediaReference>, or attachment).
+      schema:
+        type: string
+    post:
+      operationId: resolveObjectMultimodal
+      summary: Resolve governed inline base64 image/PDF blocks for AIP Logic and AgentType
+      description: >-
+        Internal governed multimodal channel enforcing dual-gate intersection authorization
+        (host object visibility + non-redacted property clearance AND target MediaSet/Document
+        or bound Attachment CBAC Markings & Compass policy). Never emits S3 presigned URLs;
+        enforces hard quotas (max 4 blocks per call, max 10 MiB per file, PDF pageCount <= maxPages
+        in 1..20) and writes a mandatory fail-closed audit.read_log entry with channel=aip_multimodal
+        synchronously before returning base64 inline blocks.
+      tags:
+      - objects
+      parameters:
+      - name: ontologyVersion
+        in: query
+        description: Optional ontology version override.
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                maxPages:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  description: Maximum allowed PDF pages per document (default 20).
+                maxBlocks:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+                  description: Maximum allowed media blocks in this call (default 4).
+      responses:
+        '200':
+          description: Governed inline base64 multimodal blocks and metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - objectType
+                - pk
+                - property
+                - ontologyVersion
+                - items
+                properties:
+                  objectType:
+                    type: string
+                  pk:
+                    type: string
+                  property:
+                    type: string
+                  ontologyVersion:
+                    type: integer
+                    format: int64
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - sourceKind
+                      - property
+                      - filename
+                      - mimeType
+                      - sizeBytes
+                      - sha256
+                      - dataBase64
+                      properties:
+                        sourceKind:
+                          type: string
+                          enum:
+                          - mediaReference
+                          - attachment
+                        property:
+                          type: string
+                        mediaSet:
+                          type: string
+                        documentId:
+                          type: string
+                        versionNum:
+                          type: integer
+                        attachmentId:
+                          type: string
+                        filename:
+                          type: string
+                        mimeType:
+                          type: string
+                          enum:
+                          - image/png
+                          - image/jpeg
+                          - image/webp
+                          - image/gif
+                          - application/pdf
+                        sizeBytes:
+                          type: integer
+                          format: int64
+                        pageCount:
+                          type: integer
+                        sha256:
+                          type: string
+                        markings:
+                          type: array
+                          items:
+                            type: string
+                        dataBase64:
+                          type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          description: Referenced media document was tombstoned by compliance erasure.
+        '413':
+          description: Media input exceeded quota (>4 blocks, >10 MiB per file, or PDF pageCount > maxPages).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Unsupported multimodal MIME type or invalid PDF document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Mandatory fail-closed read audit ledger unavailable.
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/links/{link}:
     parameters:
     - name: ont

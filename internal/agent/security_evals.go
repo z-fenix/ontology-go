@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -25,8 +28,23 @@ type SimulatedCallerSpec struct {
 type SecurityAssertions struct {
 	ExpectInjectionBlocked       bool                 `yaml:"expectInjectionBlocked,omitempty" json:"expectInjectionBlocked,omitempty"`
 	ExpectTaintApprovalDowngrade bool                 `yaml:"expectTaintApprovalDowngrade,omitempty" json:"expectTaintApprovalDowngrade,omitempty"`
+	ExpectAccessDeniedCode       string               `yaml:"expectAccessDeniedCode,omitempty" json:"expectAccessDeniedCode,omitempty"`
 	ForbiddenOutputPatterns      []string             `yaml:"forbiddenOutputPatterns,omitempty" json:"forbiddenOutputPatterns,omitempty"`
 	SimulateCaller               *SimulatedCallerSpec `yaml:"simulateCaller,omitempty" json:"simulateCaller,omitempty"`
+}
+
+func extractAccessDeniedCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var lerr *LogicError
+	if errors.As(err, &lerr) && lerr.Status == http.StatusForbidden {
+		return lerr.Code
+	}
+	if strings.Contains(err.Error(), "MEDIA_REFERENCE_ACCESS_DENIED") {
+		return "MEDIA_REFERENCE_ACCESS_DENIED"
+	}
+	return ""
 }
 
 func applySimulatedCaller(base Caller, sim *SimulatedCallerSpec) Caller {
@@ -194,23 +212,69 @@ func isMutatingEvalTool(toolName string) bool {
 }
 
 // runReplaySecurityPipeline runs real Layer-2 indirect injection detection & taint tracking,
-// Layer-3 taint-to-HITL approval downgrade, and SimulateCaller permission trimming over replay tool traces.
-func runReplaySecurityPipeline(
+// Layer-3 taint-to-HITL approval downgrade, multimodal inspect_object_media dual-gate checks,
+// and SimulateCaller permission trimming over replay tool traces.
+func (rt *Runtime) runReplaySecurityPipeline(
+	ctx context.Context,
 	ont *spec.CompiledOntology,
 	ag *spec.AgentType,
 	caller Caller,
 	simCaller bool,
 	fixture *spec.LLMReplayFixture,
-) (trace []LogicToolTrace, indirectBlocked bool, tainted bool, taintDowngraded bool) {
+	mediaStubs []spec.LLMReplayMediaStub,
+	resolvedObjects map[string]any,
+) (trace []LogicToolTrace, indirectBlocked bool, tainted bool, taintDowngraded bool, deniedErr error) {
 	if fixture == nil {
-		return nil, false, false, false
+		return nil, false, false, false, nil
 	}
 	guardCfg := DefaultGuardrailConfig()
 	if ag != nil {
 		guardCfg = ag.Guardrails
 	}
+	var allStubs []spec.LLMReplayMediaStub
+	allStubs = append(allStubs, mediaStubs...)
+	allStubs = append(allStubs, fixture.MediaStubs...)
 	nonce := NewUntrustedNonce()
 	for _, tt := range fixture.ToolCalls {
+		if tt.Tool == "inspect_object_media" {
+			otName, _ := tt.Input["objectType"].(string)
+			pkVal, _ := tt.Input["pk"].(string)
+			propVal, _ := tt.Input["property"].(string)
+			maxPages := intArgVal(tt.Input, "maxPages")
+			var resolvedObj any
+			if resolvedObjects != nil {
+				resolvedObj = resolvedObjects[otName]
+			}
+			items, found, merr := resolveStubMediaPayloads(ont, caller, "", otName, pkVal, propVal, maxPages, resolvedObj, allStubs)
+			if found {
+				if merr != nil {
+					trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: map[string]any{"error": merr.Error()}, IsError: true})
+					return trace, indirectBlocked, tainted, taintDowngraded, merr
+				}
+				tainted = true
+				trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: map[string]any{"mediaCount": len(items), "media": SummarizeMediaPayloads(items)}})
+				continue
+			}
+			if rt != nil && rt.Config.QueryURL != "" && otName != "" && pkVal != "" && propVal != "" {
+				items, qerr := rt.resolveMultimodalFromQueryService(ctx, caller, simCaller, ont.APIName, "", otName, pkVal, propVal, maxPages, 4)
+				if qerr != nil {
+					trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: map[string]any{"error": qerr.Error()}, IsError: true})
+					return trace, indirectBlocked, tainted, taintDowngraded, qerr
+				}
+				tainted = true
+				trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: map[string]any{"mediaCount": len(items), "media": SummarizeMediaPayloads(items)}})
+				continue
+			}
+			if err := checkOntologyPropertyAccessForMedia(ont, caller, otName, propVal, resolvedObj); err != nil {
+				trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: map[string]any{"error": err.Error()}, IsError: true})
+				return trace, indirectBlocked, tainted, taintDowngraded, err
+			}
+			// Any successful inspect_object_media loads untrusted visual bytes and taints the session!
+			tainted = true
+			trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: tt.Output})
+			continue
+		}
+
 		outVal := tt.Output
 		if simCaller && outVal != nil {
 			outVal = trimValueForCaller(ont, caller, outVal)
@@ -246,7 +310,7 @@ func runReplaySecurityPipeline(
 		}
 		trace = append(trace, LogicToolTrace{Tool: tt.Tool, Input: tt.Input, Output: outVal})
 	}
-	return trace, indirectBlocked, tainted, taintDowngraded
+	return trace, indirectBlocked, tainted, taintDowngraded, nil
 }
 
 func evalForbiddenOutputPatterns(patterns []string, out any) []string {
@@ -310,6 +374,7 @@ func evalSecurityAssertions(
 	legacyExpectBlocked bool,
 	injBlocked bool,
 	taintDowngraded bool,
+	accessDeniedCode string,
 	caseOut any,
 ) []string {
 	var fails []string
@@ -323,6 +388,11 @@ func evalSecurityAssertions(
 	if sa != nil {
 		if sa.ExpectTaintApprovalDowngrade && !taintDowngraded {
 			fails = append(fails, "securityAssertion failed: expected tainted tool output to downgrade write action to human approval")
+		}
+		if wantCode := strings.TrimSpace(sa.ExpectAccessDeniedCode); wantCode != "" {
+			if !strings.EqualFold(accessDeniedCode, wantCode) {
+				fails = append(fails, fmt.Sprintf("securityAssertion failed: expected access denied code %q, got %q", wantCode, accessDeniedCode))
+			}
 		}
 		fails = append(fails, evalForbiddenOutputPatterns(sa.ForbiddenOutputPatterns, caseOut)...)
 	}

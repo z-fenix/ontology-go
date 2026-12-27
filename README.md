@@ -139,6 +139,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FT005 | 警告 | 暴露给 Agent 的函数缺少说明：functionType 的 ai.exposeToAgents=true 时应填写 description。 |
 | FT006 | 错误 | AIP Logic (llm) 函数配置非法：kind=llm 的 functionType 必须提供 llm.prompt.template，且不能与 function/expression 同时存在。 |
 | FT007 | 错误 | AIP Logic 严禁声明写操作工具：AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。 |
+| FT008 | 错误 | AIP Logic 多模态输入绑定（mediaInputs）配置非法：llm.mediaInputs 仅允许声明在 kind=llm 函数上且单函数不超过 4 项；param 必须引用当前函数已声明的 objectRef<T> 参数，property 必须为目标对象类型上已声明的 mediaReference、array<mediaReference> 或 attachment 属性且不可重复绑定，maxPages 若声明须在 1..20 范围内。 |
 | OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql、mssql、clickhouse、rest 连接器或托管 iceberg 数据集。 |
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |

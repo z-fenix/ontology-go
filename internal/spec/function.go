@@ -125,6 +125,37 @@ type LLMPromptSpec struct {
 	ContextMaxTokens int    `yaml:"contextMaxTokens,omitempty" json:"contextMaxTokens,omitempty"`
 }
 
+const (
+	MaxLLMMediaInputs   = 4
+	MinLLMMediaMaxPages = 1
+	MaxLLMMediaMaxPages = 20
+)
+
+// LLMMediaInputSpec binds a mediaReference, array<mediaReference>, or attachment property
+// on an objectRef<T> parameter into an AIP Logic multimodal prompt (FT008).
+type LLMMediaInputSpec struct {
+	Param    string `yaml:"param" json:"param"`
+	Property string `yaml:"property" json:"property"`
+	MaxPages int    `yaml:"maxPages,omitempty" json:"maxPages,omitempty"`
+}
+
+// LLMReplayMediaStub supplies deterministic multimodal metadata/bytes for explicit replay & eval modes.
+type LLMReplayMediaStub struct {
+	Param        string   `yaml:"param,omitempty" json:"param,omitempty"`
+	ObjectType   string   `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	PK           string   `yaml:"pk,omitempty" json:"pk,omitempty"`
+	Property     string   `yaml:"property" json:"property"`
+	DocumentID   string   `yaml:"documentId,omitempty" json:"documentId,omitempty"`
+	AttachmentID string   `yaml:"attachmentId,omitempty" json:"attachmentId,omitempty"`
+	MediaSet     string   `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
+	Filename     string   `yaml:"filename,omitempty" json:"filename,omitempty"`
+	MimeType     string   `yaml:"mimeType" json:"mimeType"`
+	SizeBytes    int64    `yaml:"sizeBytes,omitempty" json:"sizeBytes,omitempty"`
+	PageCount    int      `yaml:"pageCount,omitempty" json:"pageCount,omitempty"`
+	DataBase64   string   `yaml:"dataBase64,omitempty" json:"dataBase64,omitempty"`
+	Markings     []string `yaml:"markings,omitempty" json:"markings,omitempty"`
+}
+
 // LLMToolCallFixture records one deterministic read-only tool invocation for replay/eval mode.
 type LLMToolCallFixture struct {
 	Tool   string         `yaml:"tool" json:"tool"`
@@ -136,6 +167,7 @@ type LLMToolCallFixture struct {
 type LLMReplayFixture struct {
 	Match        map[string]any       `yaml:"match,omitempty" json:"match,omitempty"`
 	ToolCalls    []LLMToolCallFixture `yaml:"toolCalls,omitempty" json:"toolCalls,omitempty"`
+	MediaStubs   []LLMReplayMediaStub `yaml:"mediaStubs,omitempty" json:"mediaStubs,omitempty"`
 	Output       any                  `yaml:"output" json:"output"`
 	InputTokens  int64                `yaml:"inputTokens,omitempty" json:"inputTokens,omitempty"`
 	OutputTokens int64                `yaml:"outputTokens,omitempty" json:"outputTokens,omitempty"`
@@ -143,25 +175,41 @@ type LLMReplayFixture struct {
 
 // LLMFunctionSpec holds the declarative specification for a read-only AIP Logic (kind: llm) function.
 type LLMFunctionSpec struct {
-	Model          LLMModelSpec       `yaml:"model,omitempty" json:"model,omitempty"`
-	Prompt         LLMPromptSpec      `yaml:"prompt" json:"prompt"`
-	AllowedTools   []string           `yaml:"allowedTools,omitempty" json:"allowedTools,omitempty"`
-	OutputSchema   map[string]any     `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
-	MaxRetries     int                `yaml:"maxRetries,omitempty" json:"maxRetries,omitempty"`
-	PromptVersion  string             `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
-	ReplayFixtures []LLMReplayFixture `yaml:"replayFixtures,omitempty" json:"replayFixtures,omitempty"`
+	Model          LLMModelSpec        `yaml:"model,omitempty" json:"model,omitempty"`
+	Prompt         LLMPromptSpec       `yaml:"prompt" json:"prompt"`
+	MediaInputs    []LLMMediaInputSpec `yaml:"mediaInputs,omitempty" json:"mediaInputs,omitempty"`
+	AllowedTools   []string            `yaml:"allowedTools,omitempty" json:"allowedTools,omitempty"`
+	OutputSchema   map[string]any      `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
+	MaxRetries     int                 `yaml:"maxRetries,omitempty" json:"maxRetries,omitempty"`
+	PromptVersion  string              `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	ReplayFixtures []LLMReplayFixture  `yaml:"replayFixtures,omitempty" json:"replayFixtures,omitempty"`
+}
+
+// IsMultimodalPropertyType reports whether tr is mediaReference, array<mediaReference>, or attachment.
+func IsMultimodalPropertyType(tr TypeRef) bool {
+	if tr.Base == TMediaReference && tr.Elem == nil {
+		return true
+	}
+	if tr.Base == TAttachment && tr.Elem == nil {
+		return true
+	}
+	if tr.Base == TArray && tr.Elem != nil && tr.Elem.Base == TMediaReference && tr.Elem.Elem == nil {
+		return true
+	}
+	return false
 }
 
 // AllowedReadOnlyLogicTools enumerates the read-only Ontology tools permitted inside AIP Logic.
 var AllowedReadOnlyLogicTools = map[string]bool{
-	"ontology_describe":   true,
-	"objects_search":      true,
-	"objects_get":         true,
-	"objects_links":       true,
-	"objects_aggregate":   true,
-	"objects_context":     true,
-	"timeseries_points":   true,
-	"search_media_chunks": true,
+	"ontology_describe":    true,
+	"objects_search":       true,
+	"objects_get":          true,
+	"objects_links":        true,
+	"objects_aggregate":    true,
+	"objects_context":      true,
+	"timeseries_points":    true,
+	"search_media_chunks":  true,
+	"inspect_object_media": true,
 }
 
 // FunctionType is a governed read-only compute function over Ontology objects and declared webhooks.

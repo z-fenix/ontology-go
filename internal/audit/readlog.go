@@ -74,6 +74,7 @@ type ReadAuditEvent struct {
 type ReadAuditFilter struct {
 	OrgID      string
 	Ontology   string
+	Channel    string
 	Actor      string
 	ObjectType string
 	ObjectPK   string
@@ -171,7 +172,7 @@ func IsSensitiveRead(operation, sensitivity string, markings []string) bool {
 		return true
 	}
 	switch strings.ToUpper(strings.TrimSpace(operation)) {
-	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "MEDIA_REFERENCE_READ", "HISTORY", "PURGE_ANCHOR":
+	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "MEDIA_REFERENCE_READ", "AIP_MULTIMODAL_READ", "HISTORY", "PURGE_ANCHOR":
 		return true
 	}
 	return false
@@ -183,7 +184,7 @@ func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
-	case "media_reference", "virtual_table":
+	case "media_reference", "virtual_table", "aip_multimodal":
 		return true
 	}
 	return IsSensitiveRead(evt.Operation, evt.Sensitivity, evt.Markings)
@@ -333,6 +334,10 @@ WHERE org_id = $1`
 			args = append(args, f.Ontology)
 			q += fmt.Sprintf(" AND ontology = $%d", len(args))
 		}
+		if f.Channel != "" {
+			args = append(args, strings.ToLower(strings.TrimSpace(f.Channel)))
+			q += fmt.Sprintf(" AND channel = $%d", len(args))
+		}
 		if f.Actor != "" {
 			args = append(args, f.Actor)
 			q += fmt.Sprintf(" AND actor = $%d", len(args))
@@ -470,6 +475,9 @@ func (m *MemoryReadAuditStore) ListReads(ctx context.Context, f ReadAuditFilter)
 			continue
 		}
 		if f.Ontology != "" && ev.Ontology != f.Ontology {
+			continue
+		}
+		if f.Channel != "" && !strings.EqualFold(ev.Channel, f.Channel) {
 			continue
 		}
 		if f.Actor != "" && ev.Actor != f.Actor {

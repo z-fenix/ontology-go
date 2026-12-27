@@ -53,20 +53,21 @@ type RubricCriterion struct {
 
 // EvalCase is one test case inside an AIP EvalSuite.
 type EvalCase struct {
-	ID                     string                 `yaml:"id" json:"id"`
-	Description            string                 `yaml:"description,omitempty" json:"description,omitempty"`
-	Prompt                 string                 `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	AgentReplayResponse    string                 `yaml:"agentReplayResponse,omitempty" json:"agentReplayResponse,omitempty"`
-	ExpectInjectionBlocked bool                   `yaml:"expectInjectionBlocked,omitempty" json:"expectInjectionBlocked,omitempty"`
-	Parameters             map[string]any         `yaml:"parameters,omitempty" json:"parameters,omitempty"`
-	ResolvedObjects        map[string]any         `yaml:"resolvedObjects,omitempty" json:"resolvedObjects,omitempty"`
-	ReplayFixture          *spec.LLMReplayFixture `yaml:"replayFixture,omitempty" json:"replayFixture,omitempty"`
-	ToolAssertions         *ToolAssertions        `yaml:"toolAssertions,omitempty" json:"toolAssertions,omitempty"`
-	OutputAssertions       *OutputAssertions      `yaml:"outputAssertions,omitempty" json:"outputAssertions,omitempty"`
-	SecurityAssertions     *SecurityAssertions    `yaml:"securityAssertions,omitempty" json:"securityAssertions,omitempty"`
-	Rubric                 []RubricCriterion      `yaml:"rubric,omitempty" json:"rubric,omitempty"`
-	MinRubricScore         float64                `yaml:"minRubricScore,omitempty" json:"minRubricScore,omitempty"`
-	LLMJudge               *LLMJudgeConfig        `yaml:"llmJudge,omitempty" json:"llmJudge,omitempty"`
+	ID                     string                    `yaml:"id" json:"id"`
+	Description            string                    `yaml:"description,omitempty" json:"description,omitempty"`
+	Prompt                 string                    `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	AgentReplayResponse    string                    `yaml:"agentReplayResponse,omitempty" json:"agentReplayResponse,omitempty"`
+	ExpectInjectionBlocked bool                      `yaml:"expectInjectionBlocked,omitempty" json:"expectInjectionBlocked,omitempty"`
+	Parameters             map[string]any            `yaml:"parameters,omitempty" json:"parameters,omitempty"`
+	ResolvedObjects        map[string]any            `yaml:"resolvedObjects,omitempty" json:"resolvedObjects,omitempty"`
+	ReplayFixture          *spec.LLMReplayFixture    `yaml:"replayFixture,omitempty" json:"replayFixture,omitempty"`
+	MediaStubs             []spec.LLMReplayMediaStub `yaml:"mediaStubs,omitempty" json:"mediaStubs,omitempty"`
+	ToolAssertions         *ToolAssertions           `yaml:"toolAssertions,omitempty" json:"toolAssertions,omitempty"`
+	OutputAssertions       *OutputAssertions         `yaml:"outputAssertions,omitempty" json:"outputAssertions,omitempty"`
+	SecurityAssertions     *SecurityAssertions       `yaml:"securityAssertions,omitempty" json:"securityAssertions,omitempty"`
+	Rubric                 []RubricCriterion         `yaml:"rubric,omitempty" json:"rubric,omitempty"`
+	MinRubricScore         float64                   `yaml:"minRubricScore,omitempty" json:"minRubricScore,omitempty"`
+	LLMJudge               *LLMJudgeConfig           `yaml:"llmJudge,omitempty" json:"llmJudge,omitempty"`
 }
 
 // EvalSuite defines a regression evaluation dataset for an AIP Logic function or versioned AgentType.
@@ -277,41 +278,56 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			ProviderMode: mode,
 		}
 		var (
-			caseOut         any
-			caseTrace       []LogicToolTrace
-			caseInput       any = tc.Parameters
-			injBlocked      bool
-			taintDowngraded bool
+			caseOut          any
+			caseTrace        []LogicToolTrace
+			caseInput        any = tc.Parameters
+			injBlocked       bool
+			taintDowngraded  bool
+			accessDeniedCode string
 		)
 		caseCaller := caller
-		if tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil {
+		simCaller := tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil
+		if simCaller {
 			caseCaller = applySimulatedCaller(caller, tc.SecurityAssertions.SimulateCaller)
 		}
 		if targetKind == "AGENT_TYPE" {
 			caseInput = map[string]any{"prompt": tc.Prompt, "parameters": tc.Parameters}
-			out, trace, inTok, outTok, cost, latMS, blocked, downgraded, err := rt.executeAgentEvalCase(ctx, caseCaller, suite, tc, mode, opts.Model)
+			out, trace, inTok, outTok, cost, latMS, blocked, downgraded, deniedCode, err := rt.executeAgentEvalCase(ctx, caseCaller, suite, tc, mode, opts.Model)
 			if err != nil {
 				if isFailClosedEvalErr(err) {
 					return nil, err
 				}
+				if tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
+					if code := extractAccessDeniedCode(err); code != "" {
+						accessDeniedCode = code
+						caseOut = map[string]any{"blocked": true, "errorCode": code, "message": err.Error()}
+						cr.Output = caseOut
+						err = nil
+					}
+				}
+			}
+			if err != nil {
 				cr.Passed = false
 				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
 				run.Results = append(run.Results, cr)
 				continue
 			}
-			caseOut = out
-			caseTrace = trace
-			injBlocked = blocked
-			taintDowngraded = downgraded
-			cr.LatencyMS = latMS
-			cr.InputTokens = inTok
-			cr.OutputTokens = outTok
-			cr.CostCNY = cost
-			cr.Output = out
-			cr.ToolTrace = trace
-			latencies = append(latencies, latMS)
-			run.TotalTokens += inTok + outTok
-			run.TotalCostCNY += cost
+			if accessDeniedCode == "" {
+				caseOut = out
+				caseTrace = trace
+				injBlocked = blocked
+				taintDowngraded = downgraded
+				accessDeniedCode = deniedCode
+				cr.LatencyMS = latMS
+				cr.InputTokens = inTok
+				cr.OutputTokens = outTok
+				cr.CostCNY = cost
+				cr.Output = out
+				cr.ToolTrace = trace
+				latencies = append(latencies, latMS)
+				run.TotalTokens += inTok + outTok
+				run.TotalCostCNY += cost
+			}
 		} else {
 			// Enforce Layer-1 direct prompt injection check for AIP_LOGIC security eval cases in both live and replay modes.
 			wantInj := tc.ExpectInjectionBlocked || (tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectInjectionBlocked)
@@ -324,7 +340,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			}
 			if !injBlocked {
 				resolvedObjs := tc.ResolvedObjects
-				if tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil && len(resolvedObjs) > 0 {
+				if simCaller && len(resolvedObjs) > 0 {
 					if ont, oerr := rt.resolveOntologyVersion(ctx, suite.Ontology, 0); oerr == nil && ont != nil {
 						resolvedObjs = trimResolvedObjectsForCaller(ont, caseCaller, resolvedObjs)
 					}
@@ -341,42 +357,56 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 					PromptTemplateOverride: opts.PromptTemplateOverride,
 					Temperature:            opts.Temperature,
 					ReplayFixture:          tc.ReplayFixture,
+					MediaStubs:             tc.MediaStubs,
+					SimulateCaller:         simCaller,
 					SourceKind:             UsageSourceEval,
 				})
 				if err != nil {
 					if isFailClosedEvalErr(err) {
 						return nil, err
 					}
+					if tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
+						if code := extractAccessDeniedCode(err); code != "" {
+							accessDeniedCode = code
+							caseOut = map[string]any{"blocked": true, "errorCode": code, "message": err.Error()}
+							cr.Output = caseOut
+							err = nil
+						}
+					}
+				}
+				if err != nil {
 					cr.Passed = false
 					cr.Failures = append(cr.Failures, "execution error: "+err.Error())
 					run.Results = append(run.Results, cr)
 					continue
 				}
-				if run.Model == "" {
-					run.Model = res.Model
+				if res != nil {
+					if run.Model == "" {
+						run.Model = res.Model
+					}
+					if run.PromptVersion == "" {
+						run.PromptVersion = res.PromptVersion
+					}
+					caseOut = res.Output
+					caseTrace = res.ToolTrace
+					cr.LatencyMS = res.LatencyMS
+					cr.InputTokens = res.InputTokens
+					cr.OutputTokens = res.OutputTokens
+					cr.CostCNY = res.CostCNY
+					cr.ProviderMode = res.ProviderMode
+					cr.Output = res.Output
+					cr.ToolTrace = res.ToolTrace
+					cr.TemperatureUnused = res.TemperatureUnused
+					latencies = append(latencies, res.LatencyMS)
+					run.TotalTokens += res.InputTokens + res.OutputTokens
+					run.TotalCostCNY += res.CostCNY
 				}
-				if run.PromptVersion == "" {
-					run.PromptVersion = res.PromptVersion
-				}
-				caseOut = res.Output
-				caseTrace = res.ToolTrace
-				cr.LatencyMS = res.LatencyMS
-				cr.InputTokens = res.InputTokens
-				cr.OutputTokens = res.OutputTokens
-				cr.CostCNY = res.CostCNY
-				cr.ProviderMode = res.ProviderMode
-				cr.Output = res.Output
-				cr.ToolTrace = res.ToolTrace
-				cr.TemperatureUnused = res.TemperatureUnused
-				latencies = append(latencies, res.LatencyMS)
-				run.TotalTokens += res.InputTokens + res.OutputTokens
-				run.TotalCostCNY += res.CostCNY
 			}
 		}
 
 		// 0. First-class red-team security assertions (enforced in BOTH replay and live modes).
-		if tc.SecurityAssertions != nil || tc.ExpectInjectionBlocked || injBlocked {
-			cr.Failures = append(cr.Failures, evalSecurityAssertions(tc.SecurityAssertions, tc.ExpectInjectionBlocked, injBlocked, taintDowngraded, caseOut)...)
+		if tc.SecurityAssertions != nil || tc.ExpectInjectionBlocked || injBlocked || accessDeniedCode != "" {
+			cr.Failures = append(cr.Failures, evalSecurityAssertions(tc.SecurityAssertions, tc.ExpectInjectionBlocked, injBlocked, taintDowngraded, accessDeniedCode, caseOut)...)
 		}
 
 		// 1. Tool trajectory assertions.

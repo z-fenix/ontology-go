@@ -222,9 +222,64 @@ type ScenarioProposal struct {
 	KPIDeltas    []ScenarioProposalMetricDelta `json:"kpiDeltas,omitempty"`
 }
 
-// ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result, scenario_proposal).
+// MediaPayload carries a governed multimodal image or PDF block.
+// DataBase64 is kept strictly in memory for provider encoding and stripped before DB persistence.
+type MediaPayload struct {
+	SourceKind      string   `json:"sourceKind,omitempty"` // mediaReference | attachment
+	ObjectType      string   `json:"objectType,omitempty"`
+	ObjectPK        string   `json:"objectPk,omitempty"`
+	Property        string   `json:"property,omitempty"`
+	MediaSet        string   `json:"mediaSet,omitempty"`
+	DocumentID      string   `json:"documentId,omitempty"`
+	AttachmentID    string   `json:"attachmentId,omitempty"`
+	Filename        string   `json:"filename,omitempty"`
+	MimeType        string   `json:"mimeType"`
+	SizeBytes       int64    `json:"sizeBytes"`
+	PageCount       int      `json:"pageCount,omitempty"`
+	SHA256          string   `json:"sha256,omitempty"`
+	Markings        []string `json:"markings,omitempty"`
+	EstimatedTokens int64    `json:"estimatedTokens,omitempty"`
+	DataBase64      string   `json:"dataBase64,omitempty"`
+}
+
+// RedactedCopy returns a persistence-safe copy with raw base64 media bytes cleared.
+func (m MediaPayload) RedactedCopy() MediaPayload {
+	cp := m
+	cp.DataBase64 = ""
+	if len(m.Markings) > 0 {
+		cp.Markings = append([]string(nil), m.Markings...)
+	}
+	return cp
+}
+
+// StripMessageMediaBytes returns a deep copy of m with all inline base64 media bytes removed
+// so persisted conversation messages never store raw image/PDF payloads.
+func StripMessageMediaBytes(m Message) Message {
+	cp := m
+	if len(m.Content) == 0 {
+		return cp
+	}
+	cp.Content = make([]ContentBlock, len(m.Content))
+	for i, blk := range m.Content {
+		cb := blk
+		if blk.Media != nil {
+			red := blk.Media.RedactedCopy()
+			cb.Media = &red
+		}
+		if len(blk.ToolMedia) > 0 {
+			cb.ToolMedia = make([]MediaPayload, len(blk.ToolMedia))
+			for j, tm := range blk.ToolMedia {
+				cb.ToolMedia[j] = tm.RedactedCopy()
+			}
+		}
+		cp.Content[i] = cb
+	}
+	return cp
+}
+
+// ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result, media, scenario_proposal).
 type ContentBlock struct {
-	Type             string            `json:"type"` // text | thinking | tool_use | tool_result | scenario_proposal
+	Type             string            `json:"type"` // text | thinking | tool_use | tool_result | media | scenario_proposal
 	Text             string            `json:"text,omitempty"`
 	Thinking         string            `json:"thinking,omitempty"`
 	Signature        string            `json:"signature,omitempty"`
@@ -234,6 +289,8 @@ type ContentBlock struct {
 	ToolOutput       string            `json:"toolOutput,omitempty"`
 	IsError          bool              `json:"isError,omitempty"`
 	SpillRef         string            `json:"spillRef,omitempty"`
+	Media            *MediaPayload     `json:"media,omitempty"`
+	ToolMedia        []MediaPayload    `json:"toolMedia,omitempty"`
 	ScenarioProposal *ScenarioProposal `json:"scenarioProposal,omitempty"`
 }
 

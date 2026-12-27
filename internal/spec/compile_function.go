@@ -381,6 +381,81 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		}
 	}
 
+	// FT008: validate declarative multimodal mediaInputs bindings on kind: llm functions.
+	if hasLLM && len(r.LLM.MediaInputs) > 0 {
+		llmNode := fieldNode(n, "llm")
+		mediaNode := fieldNode(llmNode, "mediaInputs")
+		mediaPos := posOf(f, mediaNode)
+		if mediaNode == nil {
+			mediaPos = fieldPos(f, n, "llm")
+		}
+		if kind != FunctionKindLLM {
+			c.errf("FT008", mediaPos, p+".llm.mediaInputs", "llm.mediaInputs is only permitted on kind=llm functionTypes")
+		}
+		if len(r.LLM.MediaInputs) > MaxLLMMediaInputs {
+			c.errf("FT008", mediaPos, p+".llm.mediaInputs", "llm.mediaInputs cannot exceed %d bindings per function (got %d)", MaxLLMMediaInputs, len(r.LLM.MediaInputs))
+		}
+		seenBindings := map[string]bool{}
+		for i, mi := range r.LLM.MediaInputs {
+			mp := fmt.Sprintf("%s.llm.mediaInputs[%d]", p, i)
+			var itemNode *yaml.Node
+			if mediaNode != nil && mediaNode.Kind == yaml.SequenceNode && i < len(mediaNode.Content) {
+				itemNode = mediaNode.Content[i]
+				c.checkKeys(f, itemNode, mp, "param", "property", "maxPages")
+			}
+			itemPos := mediaPos
+			if itemNode != nil {
+				itemPos = posOf(f, itemNode)
+			}
+			paramName := strings.TrimSpace(mi.Param)
+			propName := strings.TrimSpace(mi.Property)
+			if paramName == "" {
+				c.errf("FT008", itemPos, mp+".param", "mediaInputs[%d].param is required", i)
+				continue
+			}
+			if propName == "" {
+				c.errf("FT008", itemPos, mp+".property", "mediaInputs[%d].property is required", i)
+				continue
+			}
+			// Check explicit maxPages <= 0 in YAML as well as out-of-range values.
+			hasMaxPagesField := itemNode != nil && fieldNode(itemNode, "maxPages") != nil
+			if hasMaxPagesField && (mi.MaxPages < MinLLMMediaMaxPages || mi.MaxPages > MaxLLMMediaMaxPages) {
+				c.errf("FT008", fieldPos(f, itemNode, "maxPages"), mp+".maxPages", "mediaInputs[%d].maxPages must be between %d and %d (got %d)", i, MinLLMMediaMaxPages, MaxLLMMediaMaxPages, mi.MaxPages)
+			} else if !hasMaxPagesField && mi.MaxPages != 0 && (mi.MaxPages < MinLLMMediaMaxPages || mi.MaxPages > MaxLLMMediaMaxPages) {
+				c.errf("FT008", itemPos, mp+".maxPages", "mediaInputs[%d].maxPages must be between %d and %d (got %d)", i, MinLLMMediaMaxPages, MaxLLMMediaMaxPages, mi.MaxPages)
+			}
+			fp := ft.Parameters[paramName]
+			if fp == nil {
+				c.errf("FT008", itemPos, mp+".param", "mediaInputs[%d].param %q does not reference a declared parameter", i, paramName)
+				continue
+			}
+			if fp.Type.Kind != FKindObjectRef || fp.Type.ObjectType == "" {
+				c.errf("FT008", itemPos, mp+".param", "mediaInputs[%d].param %q must have concrete objectRef<T> type (got %s)", i, paramName, fp.Type)
+				continue
+			}
+			ot := c.out.ObjectTypes[fp.Type.ObjectType]
+			if ot == nil {
+				c.errf("FT008", itemPos, mp+".param", "mediaInputs[%d].param %q references unknown objectType %q", i, paramName, fp.Type.ObjectType)
+				continue
+			}
+			pd := ot.Properties[propName]
+			if pd == nil {
+				c.errf("FT008", itemPos, mp+".property", "mediaInputs[%d].property %q does not exist on objectType %q%s", i, propName, ot.APIName, didYouMean(propName, keys(ot.Properties)))
+				continue
+			}
+			if !IsMultimodalPropertyType(pd.Type) {
+				c.errf("FT008", itemPos, mp+".property", "mediaInputs[%d].property %s.%s has type %s; must be mediaReference, array<mediaReference>, or attachment", i, ot.APIName, propName, pd.Type)
+				continue
+			}
+			bindKey := paramName + "." + propName
+			if seenBindings[bindKey] {
+				c.errf("FT008", itemPos, mp, "duplicate mediaInputs binding for %s", bindKey)
+				continue
+			}
+			seenBindings[bindKey] = true
+		}
+	}
+
 	// Output (required).
 	outNode := fieldNode(n, "output")
 	if outNode == nil {

@@ -401,6 +401,26 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 			})
 			return
 		}
+		var verr *ModelVisionUnsupportedError
+		if errors.As(err, &verr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"errorCode": "MODEL_VISION_UNSUPPORTED",
+				"message":   verr.Error(),
+			})
+			return
+		}
+		var lerr *LogicError
+		if errors.As(err, &lerr) {
+			status := lerr.Status
+			if status <= 0 {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]any{
+				"errorCode": lerr.Code,
+				"message":   lerr.Message,
+			})
+			return
+		}
 		if writeDenied(w, err, "FORBIDDEN") {
 			return
 		}

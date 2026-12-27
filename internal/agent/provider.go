@@ -20,8 +20,177 @@ import (
 	oparam "github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/shared"
 
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/spec"
 )
+
+// ModelVisionUnsupportedError is returned when multimodal image or PDF inputs target a text-only
+// or vision-incapable model (mapped to HTTP 422 MODEL_VISION_UNSUPPORTED; media is never silently dropped).
+type ModelVisionUnsupportedError struct {
+	Provider string
+	Model    string
+	Reason   string
+}
+
+func (e *ModelVisionUnsupportedError) Error() string {
+	if e == nil {
+		return "model does not support multimodal vision inputs"
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("model %q (%s) does not support multimodal vision inputs: %s", e.Model, e.Provider, e.Reason)
+	}
+	return fmt.Sprintf("model %q (%s) does not support multimodal vision inputs", e.Model, e.Provider)
+}
+
+// SupportsMultimodalVision reports whether the given provider/model natively supports image/PDF vision inputs.
+// Known text-only models and the deterministic planner are rejected rather than silently dropping media.
+func SupportsMultimodalVision(providerName, modelName string, hasPDF bool) (bool, string) {
+	prov := strings.ToLower(strings.TrimSpace(providerName))
+	model := strings.ToLower(strings.TrimSpace(modelName))
+	if prov == "deterministic" || prov == "deterministic_planner" || prov == "planner" {
+		return false, "built-in deterministic planner cannot process visual media blocks"
+	}
+	if model == "" {
+		return true, ""
+	}
+	for _, unsupported := range []string{
+		"ontology-planner",
+		"deepseek-chat",
+		"deepseek-reasoner",
+		"deepseek-coder",
+		"deepseek-r1",
+		"gpt-3.5",
+		"o1-mini",
+		"o3-mini",
+		"qwen-turbo",
+		"qwen2.5-coder",
+		"llama-3-8b",
+		"llama-3.1-8b",
+		"text-only",
+		"embed",
+		"rerank",
+		"instruct-text",
+	} {
+		if strings.Contains(model, unsupported) {
+			return false, fmt.Sprintf("model %q is text-only", modelName)
+		}
+	}
+	_ = hasPDF
+	return true, ""
+}
+
+func validateProviderMediaPayloads(providerName, modelName string, msgs []Message) error {
+	totalBlocks := 0
+	hasPDF := false
+	checkItem := func(mp MediaPayload) error {
+		totalBlocks++
+		if totalBlocks > media.MaxMultimodalBlocksPerCall {
+			return &LogicError{
+				Status:  http.StatusRequestEntityTooLarge,
+				Code:    "MEDIA_INPUT_TOO_LARGE",
+				Message: fmt.Sprintf("multimodal request contains more than %d media blocks", media.MaxMultimodalBlocksPerCall),
+			}
+		}
+		b64 := strings.TrimSpace(mp.DataBase64)
+		low := strings.ToLower(b64)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			return &LogicError{
+				Status:  http.StatusBadRequest,
+				Code:    "PRESIGNED_URL_FORBIDDEN",
+				Message: "external URLs and S3 presigned URLs are strictly forbidden in multimodal LLM payloads",
+			}
+		}
+		if b64 == "" {
+			return &LogicError{
+				Status:  http.StatusBadRequest,
+				Code:    "MISSING_MEDIA_PAYLOAD",
+				Message: "multimodal media block is missing inline base64 data",
+			}
+		}
+		if mp.SizeBytes > media.MaxMultimodalFileBytes || int64(len(b64)*3/4) > media.MaxMultimodalFileBytes+16 {
+			return &LogicError{
+				Status:  http.StatusRequestEntityTooLarge,
+				Code:    "MEDIA_INPUT_TOO_LARGE",
+				Message: fmt.Sprintf("media block %q exceeds 10 MiB limit", mp.Filename),
+			}
+		}
+		mt, ok := media.NormalizeMultimodalMIME(mp.MimeType, mp.Filename, nil)
+		if !ok {
+			return &LogicError{
+				Status:  http.StatusUnprocessableEntity,
+				Code:    "UNSUPPORTED_MULTIMODAL_MIME",
+				Message: fmt.Sprintf("unsupported multimodal MIME type %q", mp.MimeType),
+			}
+		}
+		if mt == "application/pdf" {
+			hasPDF = true
+		}
+		return nil
+	}
+
+	for _, m := range msgs {
+		turnBlocks := 0
+		for _, blk := range m.Content {
+			if blk.Type == "media" && blk.Media != nil {
+				turnBlocks++
+				if err := checkItem(*blk.Media); err != nil {
+					return err
+				}
+			}
+			for _, tm := range blk.ToolMedia {
+				if strings.TrimSpace(tm.DataBase64) == "" {
+					continue // Historical persisted message had bytes stripped
+				}
+				turnBlocks++
+				if err := checkItem(tm); err != nil {
+					return err
+				}
+			}
+		}
+		if turnBlocks > media.MaxMultimodalBlocksPerCall {
+			return &LogicError{
+				Status:  http.StatusRequestEntityTooLarge,
+				Code:    "MEDIA_INPUT_TOO_LARGE",
+				Message: fmt.Sprintf("message contains %d media blocks, exceeding limit %d", turnBlocks, media.MaxMultimodalBlocksPerCall),
+			}
+		}
+	}
+	if totalBlocks > 0 {
+		if ok, reason := SupportsMultimodalVision(providerName, modelName, hasPDF); !ok {
+			return &ModelVisionUnsupportedError{
+				Provider: providerName,
+				Model:    modelName,
+				Reason:   reason,
+			}
+		}
+	}
+	return nil
+}
+
+func encodeAnthropicMediaBlock(mp MediaPayload) anthropic.ContentBlockParamUnion {
+	mt, _ := media.NormalizeMultimodalMIME(mp.MimeType, mp.Filename, nil)
+	if mt == "application/pdf" {
+		return anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: mp.DataBase64})
+	}
+	return anthropic.NewImageBlockBase64(mt, mp.DataBase64)
+}
+
+func encodeOpenAIMediaPart(mp MediaPayload) openai.ChatCompletionContentPartUnionParam {
+	mt, _ := media.NormalizeMultimodalMIME(mp.MimeType, mp.Filename, nil)
+	if mt == "application/pdf" {
+		fn := strings.TrimSpace(mp.Filename)
+		if fn == "" {
+			fn = "document.pdf"
+		}
+		return openai.FileContentPart(openai.ChatCompletionContentPartFileFileParam{
+			Filename: openai.String(fn),
+			FileData: openai.String("data:application/pdf;base64," + mp.DataBase64),
+		})
+	}
+	return openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+		URL: "data:" + mt + ";base64," + mp.DataBase64,
+	})
+}
 
 // Provider abstracts LLM streaming completions across Anthropic, OpenAI-compatible,
 // and the built-in Deterministic Ontology Planner.
@@ -88,6 +257,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 	if model == "" {
 		model = p.DefaultModel()
 	}
+	if err := validateProviderMediaPayloads(p.Name(), model, req.Messages); err != nil {
+		return nil, err
+	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 4096
@@ -145,10 +317,19 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 				if blk.Text != "" {
 					blocks = append(blocks, anthropic.NewTextBlock(blk.Text))
 				}
+			case "media":
+				if blk.Media != nil && strings.TrimSpace(blk.Media.DataBase64) != "" {
+					blocks = append(blocks, encodeAnthropicMediaBlock(*blk.Media))
+				}
 			case "tool_use":
 				blocks = append(blocks, anthropic.NewToolUseBlock(blk.ToolUseID, blk.ToolInput, blk.ToolName))
 			case "tool_result":
 				blocks = append(blocks, anthropic.NewToolResultBlock(blk.ToolUseID, blk.ToolOutput, blk.IsError))
+				for _, tm := range blk.ToolMedia {
+					if strings.TrimSpace(tm.DataBase64) != "" {
+						blocks = append(blocks, encodeAnthropicMediaBlock(tm))
+					}
+				}
 			}
 		}
 		if len(blocks) == 0 {
@@ -396,6 +577,9 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelt
 	if model == "" {
 		model = p.DefaultModel()
 	}
+	if err := validateProviderMediaPayloads(p.Name(), model, req.Messages); err != nil {
+		return nil, err
+	}
 
 	var msgs []openai.ChatCompletionMessageParamUnion
 	var sysBuf strings.Builder
@@ -415,24 +599,60 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelt
 		switch m.Role {
 		case "user", "compaction":
 			var text strings.Builder
+			var mediaParts []openai.ChatCompletionContentPartUnionParam
+			var toolMediaParts []openai.ChatCompletionContentPartUnionParam
 			for _, b := range m.Content {
 				switch b.Type {
 				case "text":
 					if b.Text != "" {
 						text.WriteString(b.Text)
 					}
+				case "media":
+					if b.Media != nil && strings.TrimSpace(b.Media.DataBase64) != "" {
+						mediaParts = append(mediaParts, encodeOpenAIMediaPart(*b.Media))
+					}
 				case "tool_result":
 					msgs = append(msgs, openai.ToolMessage(b.ToolOutput, b.ToolUseID))
+					for _, tm := range b.ToolMedia {
+						if strings.TrimSpace(tm.DataBase64) != "" {
+							toolMediaParts = append(toolMediaParts, encodeOpenAIMediaPart(tm))
+						}
+					}
 				}
 			}
-			if text.Len() > 0 {
+			if len(mediaParts) > 0 {
+				parts := make([]openai.ChatCompletionContentPartUnionParam, 0, 1+len(mediaParts))
+				if text.Len() > 0 {
+					parts = append(parts, openai.TextContentPart(text.String()))
+				}
+				parts = append(parts, mediaParts...)
+				msgs = append(msgs, openai.UserMessage(parts))
+			} else if text.Len() > 0 {
 				msgs = append(msgs, openai.UserMessage(text.String()))
 			}
+			if len(toolMediaParts) > 0 {
+				parts := make([]openai.ChatCompletionContentPartUnionParam, 0, 1+len(toolMediaParts))
+				parts = append(parts, openai.TextContentPart("Governed visual media retrieved via tool call (inline data only):"))
+				parts = append(parts, toolMediaParts...)
+				msgs = append(msgs, openai.UserMessage(parts))
+			}
 		case "tool":
+			var toolMediaParts []openai.ChatCompletionContentPartUnionParam
 			for _, b := range m.Content {
 				if b.Type == "tool_result" {
 					msgs = append(msgs, openai.ToolMessage(b.ToolOutput, b.ToolUseID))
+					for _, tm := range b.ToolMedia {
+						if strings.TrimSpace(tm.DataBase64) != "" {
+							toolMediaParts = append(toolMediaParts, encodeOpenAIMediaPart(tm))
+						}
+					}
 				}
+			}
+			if len(toolMediaParts) > 0 {
+				parts := make([]openai.ChatCompletionContentPartUnionParam, 0, 1+len(toolMediaParts))
+				parts = append(parts, openai.TextContentPart("Governed visual media retrieved via tool call (inline data only):"))
+				parts = append(parts, toolMediaParts...)
+				msgs = append(msgs, openai.UserMessage(parts))
 			}
 		case "assistant":
 			var text strings.Builder
@@ -580,6 +800,9 @@ var taskIDRE = regexp.MustCompile(`TASK-[A-Z]+-[A-Z0-9]+`)
 var batchNoRE = regexp.MustCompile(`\b(P\d{3}|001)\b`)
 
 func (p *DeterministicPlannerProvider) Stream(_ context.Context, req ProviderRequest, onDelta func(ProviderDelta)) (*ProviderResponse, error) {
+	if err := validateProviderMediaPayloads(p.Name(), firstNonEmptyStr(req.Model, p.DefaultModel()), req.Messages); err != nil {
+		return nil, err
+	}
 	userPrompt, toolResults, alreadyCalled := inspectConversation(req.Messages)
 	lowPrompt := strings.ToLower(userPrompt)
 

@@ -416,6 +416,14 @@ func writeLogicErr(w http.ResponseWriter, err error) {
 		})
 		return
 	}
+	var verr *ModelVisionUnsupportedError
+	if errors.As(err, &verr) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"errorCode": "MODEL_VISION_UNSUPPORTED",
+			"message":   verr.Error(),
+		})
+		return
+	}
 	var lerr *LogicError
 	if errors.As(err, &lerr) {
 		status := lerr.Status

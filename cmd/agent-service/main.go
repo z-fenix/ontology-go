@@ -129,6 +129,7 @@ func main() {
 		QueryURL:          envOr("ONTO_QUERY_URL", "http://127.0.0.1:8082"),
 		ActionURL:         envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"),
 		WorkbenchURL:      envOr("ONTO_WORKBENCH_URL", "http://127.0.0.1:8085"),
+		ServiceToken:      strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")),
 		WorkspaceRoot:     workspaceRoot,
 		MaxTurns:          envInt("ONTO_AGENT_MAX_TURNS", 15),
 		MaxCostCNY:        envFloat("ONTO_AGENT_MAX_COST_CNY", 20.0),

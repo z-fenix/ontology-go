@@ -20,6 +20,7 @@ import (
 	aopt "github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/ledongthuc/pdf"
 
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -34,7 +35,93 @@ const (
 	VisionModeReplay = "replay"
 	// HeaderAIProviderMode selects live vs replay execution explicitly per request.
 	HeaderAIProviderMode = "X-AI-Provider-Mode"
+
+	// MaxMultimodalBlocksPerCall caps inline visual media blocks per governed LLM invocation.
+	MaxMultimodalBlocksPerCall = 4
+	// MaxMultimodalFileBytes caps each governed multimodal image or PDF file at 10 MiB.
+	MaxMultimodalFileBytes = 10 << 20
+	// MinMultimodalPDFMaxPages / MaxMultimodalPDFMaxPages bound PDF page limits for vision calls.
+	MinMultimodalPDFMaxPages     = 1
+	MaxMultimodalPDFMaxPages     = 20
+	DefaultMultimodalPDFMaxPages = 20
 )
+
+var rePDFPageObject = regexp.MustCompile(`/Type\s*/Page\b`)
+
+// NormalizeMultimodalMIME normalizes declared MIME, filename extension, or magic bytes into the
+// zero-CGO native multimodal allowlist: image/png, image/jpeg, image/webp, image/gif, application/pdf.
+func NormalizeMultimodalMIME(mimeType, filename string, data []byte) (string, bool) {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if idx := strings.Index(mt, ";"); idx >= 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	switch mt {
+	case "image/jpg":
+		mt = "image/jpeg"
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf":
+		return mt, true
+	}
+	if len(data) >= 4 {
+		if bytes.HasPrefix(data, []byte("%PDF-")) {
+			return "application/pdf", true
+		}
+		if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+			return "image/png", true
+		}
+		if data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+			return "image/jpeg", true
+		}
+		if bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")) {
+			return "image/gif", true
+		}
+		if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+			return "image/webp", true
+		}
+	}
+	ext := strings.ToLower(strings.TrimSpace(filename))
+	switch {
+	case strings.HasSuffix(ext, ".png"):
+		return "image/png", true
+	case strings.HasSuffix(ext, ".jpg"), strings.HasSuffix(ext, ".jpeg"):
+		return "image/jpeg", true
+	case strings.HasSuffix(ext, ".webp"):
+		return "image/webp", true
+	case strings.HasSuffix(ext, ".gif"):
+		return "image/gif", true
+	case strings.HasSuffix(ext, ".pdf"):
+		return "application/pdf", true
+	}
+	return "", false
+}
+
+// InspectPDFPages counts the number of pages in a PDF document using pure Go (CGO_ENABLED=0).
+func InspectPDFPages(data []byte) (pages int, err error) {
+	if len(data) < 5 || !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return 0, errors.New("data does not start with %PDF- header")
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			if n := len(rePDFPageObject.FindAll(data, -1)); n > 0 {
+				pages, err = n, nil
+				return
+			}
+			pages, err = 0, fmt.Errorf("invalid PDF structure: %v", rec)
+		}
+	}()
+	r, rerr := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	if rerr == nil && r != nil {
+		if n := r.NumPage(); n > 0 {
+			return n, nil
+		}
+	}
+	if n := len(rePDFPageObject.FindAll(data, -1)); n > 0 {
+		return n, nil
+	}
+	if rerr != nil {
+		return 0, rerr
+	}
+	return 0, errors.New("PDF contains 0 readable pages")
+}
 
 // FieldCitation records field-level provenance (page number, source locator, excerpt, confidence, optional visual bbox).
 type FieldCitation struct {

@@ -74,6 +74,30 @@ function formatDelta(n: number, unit = ""): string {
   return `${prefix}${n}${unit}`;
 }
 
+interface SpanMediaSummaryItem {
+  filename?: string;
+  documentId?: string;
+  attachmentId?: string;
+  mimeType: string;
+  sizeBytes?: number;
+  pageCount?: number;
+}
+
+function extractSpanMedia(span: ExecutionSpan): SpanMediaSummaryItem[] {
+  const raw = span.outputJson?.media;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is SpanMediaSummaryItem =>
+      Boolean(item && typeof item === "object" && typeof (item as Record<string, unknown>).mimeType === "string"),
+  );
+}
+
+function formatMediaKB(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "0 KB";
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
 export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -347,6 +371,11 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
                             <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>#{span.seq}</span>
                             <Badge tone={spanTone(span.spanKind)}>{spanLabel(span.spanKind)}</Badge>
                             <span className="text-[12px] font-medium truncate" style={{ color: "var(--text-primary)" }}>{span.name}</span>
+                            {span.name === "multimodal_visual_taint_guard" && (
+                              <Badge tone="amber" data-testid="trace-span-visual-taint-badge">
+                                {t("multimodal.visualTaintGuardBadge")}
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 text-[11px] font-mono-num" style={{ color: "var(--text-muted)" }}>
                             <span>{span.durationMs} ms</span>
@@ -356,6 +385,20 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
                             <Badge tone={statusTone(span.status)}>{statusLabel(span.status)}</Badge>
                           </div>
                         </div>
+                        {(() => {
+                          const mediaItems = extractSpanMedia(span);
+                          if (mediaItems.length === 0) return null;
+                          return (
+                            <div className="flex flex-wrap gap-1.5" data-testid="trace-span-media-summary">
+                              {mediaItems.map((m, idx) => (
+                                <Badge key={`${m.documentId || m.attachmentId || m.filename || idx}-${idx}`} tone="blue" mono>
+                                  {m.filename || m.documentId || m.attachmentId || "media"} · {m.mimeType} · {formatMediaKB(m.sizeBytes)}
+                                  {m.pageCount && m.pageCount > 0 ? ` · ${t("multimodal.pagesCount", { count: m.pageCount })}` : ""}
+                                </Badge>
+                              ))}
+                            </div>
+                          );
+                        })()}
                         <div
                           className="relative h-2 w-full rounded-full overflow-hidden"
                           style={{ background: "var(--border-subtle)" }}

@@ -638,9 +638,16 @@ export interface FunctionParam {
   fieldOrder?: string[];
 }
 
+export interface LLMMediaInputSpec {
+  param: string;
+  property: string;
+  maxPages?: number;
+}
+
 export interface LLMFunctionSpec {
   model?: { provider?: string; name?: string; temperature?: number; maxTokens?: number };
   prompt: { system?: string; template: string; contextMaxHops?: number; contextMaxTokens?: number };
+  mediaInputs?: LLMMediaInputSpec[];
   allowedTools?: string[];
   outputSchema?: Record<string, unknown>;
   maxRetries?: number;
@@ -1754,6 +1761,7 @@ export interface LogicExecuteResult {
   /** The model takes no temperature: the configured one had no effect. */
   temperatureUnused?: boolean;
   output: unknown;
+  mediaInputs?: Array<Record<string, unknown>>;
   toolTrace?: LogicToolTrace[];
   inputTokens: number;
   outputTokens: number;

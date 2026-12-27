@@ -47,20 +47,22 @@ type LogicToolTrace struct {
 
 // LogicExecuteRequest invokes a declarative read-only AIP Logic (kind: llm) function.
 type LogicExecuteRequest struct {
-	Ontology               string                 `json:"ontology,omitempty"`
-	FunctionName           string                 `json:"function,omitempty"`
-	Parameters             map[string]any         `json:"parameters,omitempty"`
-	ResolvedObjects        map[string]any         `json:"resolvedObjects,omitempty"`
-	ProviderMode           string                 `json:"providerMode,omitempty"` // live (default) | replay
-	Provider               string                 `json:"provider,omitempty"`
-	Model                  string                 `json:"model,omitempty"`
-	PromptVersion          string                 `json:"promptVersion,omitempty"`
-	SystemPromptOverride   string                 `json:"systemPromptOverride,omitempty"`
-	PromptTemplateOverride string                 `json:"promptTemplateOverride,omitempty"`
-	Temperature            *float64               `json:"temperature,omitempty"` // default: that of the prompt version, then the function
-	ScenarioID             string                 `json:"scenarioId,omitempty"`
-	ReplayFixture          *spec.LLMReplayFixture `json:"replayFixture,omitempty"`
-	SourceKind             UsageSourceKind        `json:"-"`
+	Ontology               string                    `json:"ontology,omitempty"`
+	FunctionName           string                    `json:"function,omitempty"`
+	Parameters             map[string]any            `json:"parameters,omitempty"`
+	ResolvedObjects        map[string]any            `json:"resolvedObjects,omitempty"`
+	ProviderMode           string                    `json:"providerMode,omitempty"` // live (default) | replay
+	Provider               string                    `json:"provider,omitempty"`
+	Model                  string                    `json:"model,omitempty"`
+	PromptVersion          string                    `json:"promptVersion,omitempty"`
+	SystemPromptOverride   string                    `json:"systemPromptOverride,omitempty"`
+	PromptTemplateOverride string                    `json:"promptTemplateOverride,omitempty"`
+	Temperature            *float64                  `json:"temperature,omitempty"` // default: that of the prompt version, then the function
+	ScenarioID             string                    `json:"scenarioId,omitempty"`
+	ReplayFixture          *spec.LLMReplayFixture    `json:"replayFixture,omitempty"`
+	MediaStubs             []spec.LLMReplayMediaStub `json:"mediaStubs,omitempty"`
+	SimulateCaller         bool                      `json:"-"`
+	SourceKind             UsageSourceKind           `json:"-"`
 	// SkipTrace suppresses trace persistence (used during read-only trace replay comparisons).
 	SkipTrace bool `json:"-"`
 	// LiveProviderOverride allows unit tests to inject a mock live Provider without touching env vars.
@@ -81,6 +83,7 @@ type LogicExecuteResult struct {
 	Temperature       *float64         `json:"temperature,omitempty"`
 	TemperatureUnused bool             `json:"temperatureUnused,omitempty"`
 	Output            any              `json:"output"`
+	MediaInputs       []map[string]any `json:"mediaInputs,omitempty"`
 	ToolTrace         []LogicToolTrace `json:"toolTrace,omitempty"`
 	InputTokens       int64            `json:"inputTokens"`
 	OutputTokens      int64            `json:"outputTokens"`
@@ -163,6 +166,11 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 				Message: fmt.Sprintf("no replay fixture matched function %q with the provided parameters", ft.APIName),
 			}
 		}
+		mediaPayloads, mediaTokens, merr := rt.resolveLogicMediaInputs(ctx, caller, ont, ft, req, fx, ProviderModeReplay)
+		if merr != nil {
+			return nil, merr
+		}
+		mediaSummary := SummarizeMediaPayloads(mediaPayloads)
 		normOut, err := normalizeAndValidateSchema(compiledSchema, fx.Output)
 		if err != nil {
 			return nil, &LogicError{
@@ -193,6 +201,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		if outTok == 0 {
 			outTok = 96
 		}
+		inTok += mediaTokens
 		modelName := firstNonEmptyStr(req.Model, ft.LLM.Model.Name, "replay-fixture")
 		cost := estimateCostCNY(modelName, inTok, outTok, 0)
 		latMS := int(time.Since(start).Milliseconds())
@@ -221,10 +230,21 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					SpanKind:   SpanKindPromptRender,
 					Name:       ft.APIName + "_prompt_render",
 					InputJSON:  map[string]any{"parameters": req.Parameters, "promptVersion": promptVersion},
-					OutputJSON: map[string]any{"mode": ProviderModeReplay},
+					OutputJSON: map[string]any{"mode": ProviderModeReplay, "mediaInputCount": len(mediaSummary)},
 					DurationMS: 1,
 					Status:     "SUCCEEDED",
 				},
+			}
+			if len(mediaSummary) > 0 {
+				spans = append(spans, ExecutionSpan{
+					SpanKind:    SpanKindRAGRetrieve,
+					Name:        "multimodal_media_inputs",
+					InputJSON:   map[string]any{"bindings": ft.LLM.MediaInputs},
+					OutputJSON:  map[string]any{"mediaCount": len(mediaSummary), "media": mediaSummary, "mediaTokens": mediaTokens},
+					DurationMS:  1,
+					InputTokens: mediaTokens,
+					Status:      "SUCCEEDED",
+				})
 			}
 			for _, tc := range traces {
 				sk := SpanKindToolCall
@@ -244,7 +264,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 				ExecutionSpan{
 					SpanKind:     SpanKindLLMCall,
 					Name:         "replay/" + modelName,
-					InputJSON:    map[string]any{"parameters": req.Parameters},
+					InputJSON:    map[string]any{"parameters": req.Parameters, "mediaCount": len(mediaSummary)},
 					OutputJSON:   map[string]any{"output": normOut},
 					DurationMS:   max64(1, int64(latMS)),
 					InputTokens:  inTok,
@@ -271,7 +291,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 				ActorID:         caller.ID,
 				Markings:        caller.Markings,
 				InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
-				OutputJSON:      map[string]any{"output": normOut},
+				OutputJSON:      map[string]any{"output": normOut, "mediaInputs": mediaSummary},
 				Status:          "SUCCEEDED",
 				TotalDurationMS: max64(1, int64(latMS)),
 				InputTokens:     inTok,
@@ -288,6 +308,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 			Model:           modelName,
 			PromptVersion:   promptVersion,
 			Output:          normOut,
+			MediaInputs:     mediaSummary,
 			ToolTrace:       traces,
 			InputTokens:     inTok,
 			OutputTokens:    outTok,
@@ -317,6 +338,28 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	if err != nil {
 		return nil, err
 	}
+
+	mediaPayloads, mediaTokens, merr := rt.resolveLogicMediaInputs(ctx, caller, ont, ft, req, nil, ProviderModeLive)
+	if merr != nil {
+		return nil, merr
+	}
+	if len(mediaPayloads) > 0 {
+		hasPDF := false
+		for _, mp := range mediaPayloads {
+			if strings.EqualFold(mp.MimeType, "application/pdf") {
+				hasPDF = true
+				break
+			}
+		}
+		if ok, reason := SupportsMultimodalVision(prov.Name(), modelName, hasPDF); !ok {
+			return nil, &LogicError{
+				Status:  http.StatusUnprocessableEntity,
+				Code:    "MODEL_VISION_UNSUPPORTED",
+				Message: fmt.Sprintf("model %q (%s) does not support multimodal vision inputs: %s", modelName, prov.Name(), reason),
+			}
+		}
+	}
+	mediaSummary := SummarizeMediaPayloads(mediaPayloads)
 
 	// Filter allowed read-only tools strictly against spec.AllowedReadOnlyLogicTools.
 	allowedSet := map[string]bool{}
@@ -357,8 +400,14 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		maxRetries = 1
 	}
 
+	initialBlocks := make([]ContentBlock, 0, 1+len(mediaPayloads))
+	initialBlocks = append(initialBlocks, ContentBlock{Type: "text", Text: renderedPrompt})
+	for i := range mediaPayloads {
+		mp := mediaPayloads[i]
+		initialBlocks = append(initialBlocks, ContentBlock{Type: "media", Media: &mp})
+	}
 	messages := []Message{
-		{Role: "user", Content: []ContentBlock{{Type: "text", Text: renderedPrompt}}},
+		{Role: "user", Content: initialBlocks},
 	}
 
 	var (
@@ -408,6 +457,18 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 			resp, serr := prov.Stream(ctx, sendReq, nil)
 			metrics.ObserveAgentLLM(prov.Name(), mode, serr, time.Since(llmStart))
 			if serr != nil {
+				var verr *ModelVisionUnsupportedError
+				if errors.As(serr, &verr) {
+					return nil, &LogicError{
+						Status:  http.StatusUnprocessableEntity,
+						Code:    "MODEL_VISION_UNSUPPORTED",
+						Message: verr.Error(),
+					}
+				}
+				var lerr *LogicError
+				if errors.As(serr, &lerr) {
+					return nil, lerr
+				}
 				return nil, &LogicError{
 					Status:  http.StatusBadGateway,
 					Code:    "LLM_PROVIDER_ERROR",
@@ -457,7 +518,44 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					})
 					continue
 				}
-				outVal, isErr := rt.executeReadOnlyLogicTool(ctx, caller, ont, req.ScenarioID, tu.ToolName, tu.ToolInput)
+				var toolMedia []MediaPayload
+				var outVal any
+				var isErr bool
+				if tu.ToolName == "inspect_object_media" {
+					otName, _ := tu.ToolInput["objectType"].(string)
+					pkVal, _ := tu.ToolInput["pk"].(string)
+					propVal, _ := tu.ToolInput["property"].(string)
+					mpVal := intArgVal(tu.ToolInput, "maxPages")
+					items, resolveErr := rt.resolveMultimodalFromQueryService(ctx, caller, req.SimulateCaller, ont.APIName, req.ScenarioID, otName, pkVal, propVal, mpVal, 4)
+					if resolveErr != nil {
+						var lerr *LogicError
+						if errors.As(resolveErr, &lerr) && (lerr.Status == http.StatusForbidden || lerr.Status == http.StatusRequestEntityTooLarge || lerr.Status == http.StatusServiceUnavailable) {
+							return nil, lerr
+						}
+						outVal, isErr = map[string]any{"error": resolveErr.Error()}, true
+					} else {
+						hasPDF := false
+						for _, it := range items {
+							mediaTokens += it.EstimatedTokens
+							if strings.EqualFold(it.MimeType, "application/pdf") {
+								hasPDF = true
+							}
+						}
+						if ok, reason := SupportsMultimodalVision(prov.Name(), modelName, hasPDF); !ok {
+							return nil, &LogicError{
+								Status:  http.StatusUnprocessableEntity,
+								Code:    "MODEL_VISION_UNSUPPORTED",
+								Message: fmt.Sprintf("model %q (%s) does not support multimodal vision inputs: %s", modelName, prov.Name(), reason),
+							}
+						}
+						toolMedia = items
+						summary := SummarizeMediaPayloads(items)
+						mediaSummary = append(mediaSummary, summary...)
+						outVal, isErr = map[string]any{"mediaCount": len(summary), "media": summary}, false
+					}
+				} else {
+					outVal, isErr = rt.executeReadOnlyLogicTool(ctx, caller, ont, req.ScenarioID, tu.ToolName, tu.ToolInput)
+				}
 				traces = append(traces, LogicToolTrace{Tool: tu.ToolName, Input: tu.ToolInput, Output: outVal, IsError: isErr})
 				outBytes, _ := json.Marshal(outVal)
 				resultBlocks = append(resultBlocks, ContentBlock{
@@ -466,6 +564,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					ToolName:   tu.ToolName,
 					ToolOutput: string(outBytes),
 					IsError:    isErr,
+					ToolMedia:  toolMedia,
 				})
 			}
 			messages = append(messages, Message{Role: "user", Content: resultBlocks})
@@ -475,6 +574,10 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		if perr == nil {
 			validated, verr := normalizeAndValidateSchema(compiledSchema, parsed)
 			if verr == nil {
+				if mediaTokens > 0 && totalIn < mediaTokens {
+					totalIn += mediaTokens
+					totalCost = estimateCostCNY(modelName, totalIn, totalOut, totalCache)
+				}
 				latMS := int(time.Since(start).Milliseconds())
 				if rt.Quotas != nil {
 					_ = rt.Quotas.RecordUsage(ctx, UsageRecord{
@@ -504,6 +607,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					Temperature:       temperature,
 					TemperatureUnused: temperatureUnused,
 					Output:            validated,
+					MediaInputs:       mediaSummary,
 					ToolTrace:         traces,
 					InputTokens:       totalIn,
 					OutputTokens:      totalOut,
@@ -529,10 +633,21 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 							SpanKind:   SpanKindPromptRender,
 							Name:       ft.APIName + "_prompt_render",
 							InputJSON:  map[string]any{"parameters": req.Parameters, "promptVersion": promptVersion},
-							OutputJSON: map[string]any{"renderedPrompt": truncateString(renderedPrompt, 800)},
+							OutputJSON: map[string]any{"renderedPrompt": truncateString(renderedPrompt, 800), "mediaInputCount": len(mediaSummary)},
 							DurationMS: 1,
 							Status:     "SUCCEEDED",
 						},
+					}
+					if len(mediaSummary) > 0 {
+						spans = append(spans, ExecutionSpan{
+							SpanKind:    SpanKindRAGRetrieve,
+							Name:        "multimodal_media_inputs",
+							InputJSON:   map[string]any{"bindings": ft.LLM.MediaInputs},
+							OutputJSON:  map[string]any{"mediaCount": len(mediaSummary), "media": mediaSummary, "mediaTokens": mediaTokens},
+							DurationMS:  1,
+							InputTokens: mediaTokens,
+							Status:      "SUCCEEDED",
+						})
 					}
 					for _, tc := range traces {
 						sk := SpanKindToolCall
@@ -583,7 +698,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 						ActorID:         caller.ID,
 						Markings:        caller.Markings,
 						InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
-						OutputJSON:      map[string]any{"output": validated},
+						OutputJSON:      map[string]any{"output": validated, "mediaInputs": mediaSummary},
 						Status:          "SUCCEEDED",
 						TotalDurationMS: max64(1, int64(latMS)),
 						InputTokens:     totalIn,
@@ -927,6 +1042,21 @@ func readOnlyLogicToolDef(name string) (ToolDef, bool) {
 					"topK":          map[string]any{"type": "integer"},
 				},
 				"required": []string{"query"},
+			},
+		}, true
+	case "inspect_object_media":
+		return ToolDef{
+			Name:        name,
+			Description: "Load governed inline image (PNG/JPEG/WebP/GIF) or PDF visual blocks from an object's mediaReference or attachment property (read-only).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"objectType": map[string]any{"type": "string"},
+					"pk":         map[string]any{"type": "string"},
+					"property":   map[string]any{"type": "string"},
+					"maxPages":   map[string]any{"type": "integer"},
+				},
+				"required": []string{"objectType", "pk", "property"},
 			},
 		}, true
 	}
