@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -208,20 +209,21 @@ func createBucket(t *testing.T, cfg catalog.Config) {
 	}
 }
 
-func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T) {
+// openCatalog opens an Iceberg catalog of its own for a live test.
+func openCatalog(t *testing.T) *catalog.Manager {
+	t.Helper()
 	if os.Getenv("ONTO_LIVE_ICEBERG_TEST") != "1" {
 		t.Skip("set ONTO_LIVE_ICEBERG_TEST=1 to run live PostgreSQL + RustFS Iceberg catalog integration test")
 	}
-	ctx := context.Background()
 	pgDSN := envOr("ONTO_DB_DSN", "postgres://onto:onto@127.0.0.1:15432/ontology?sslmode=disable")
 	schemaName := fmt.Sprintf("iceberg_it_%d", time.Now().UnixNano()%1_000_000)
 
-	defer func() {
+	t.Cleanup(func() {
 		if db, err := sql.Open("pgx", pgDSN); err == nil {
 			_, _ = db.ExecContext(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
 			_ = db.Close()
 		}
-	}()
+	})
 
 	cfg := catalog.Config{
 		PGDSN:       pgDSN,
@@ -235,12 +237,17 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		Prefix:      "iceberg-it-" + schemaName,
 	}
 	createBucket(t, cfg)
-	mgr, err := catalog.Open(ctx, cfg)
+	mgr, err := catalog.Open(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("catalog.Open: %v", err)
 	}
-	defer mgr.Close()
+	t.Cleanup(func() { mgr.Close() })
+	return mgr
+}
 
+func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T) {
+	mgr := openCatalog(t)
+	ctx := context.Background()
 	ns := "default__mro"
 	ds := "work_orders_curated"
 
@@ -336,4 +343,40 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// Incremental runs often find no rows, or only rows that lack a value. That says nothing about the type of a column.
+func TestDatasetsTakeRowsWithoutValuesLive(t *testing.T) {
+	mgr := openCatalog(t)
+	columns := []string{"id", "cost", "seq"}
+	write := func(mode string, rows ...map[string]any) error {
+		_, _, err := mgr.WriteRows(t.Context(), "default", "mro", "default__mro", "sparse", "main", mode, "STRICT", "run", columns, rows)
+		return err
+	}
+	want := func(when string, err error, ids ...string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		res, err := mgr.ScanDataset(t.Context(), "default__mro", "sparse", "main", 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, row := range res.Rows {
+			got = append(got, fmt.Sprint(row["id"]))
+		}
+		if slices.Sort(got); !slices.Equal(got, ids) {
+			t.Errorf("%s: rows = %q; want %q", when, got, ids)
+		}
+	}
+	want("first rows", write("APPEND", map[string]any{"id": "a", "cost": 1.5, "seq": int64(1)}), "a")
+	want("no rows", write("APPEND"), "a")
+	want("rows without a value", write("APPEND", map[string]any{"id": "b", "cost": nil, "seq": nil}), "a", "b")
+	want("rows with values again", write("APPEND", map[string]any{"id": "c", "cost": 2.5, "seq": int64(3)}), "a", "b", "c")
+	var apiErr *engine.APIError
+	if err := write("APPEND", map[string]any{"id": "d", "cost": "much", "seq": nil}); !errors.As(err, &apiErr) || apiErr.Code != "SCHEMA_INCOMPATIBLE" {
+		t.Errorf("text in a column of numbers: %v; want SCHEMA_INCOMPATIBLE", err)
+	}
+	want("overwritten with no rows", write("OVERWRITE"))
 }

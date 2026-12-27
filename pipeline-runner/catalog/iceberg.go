@@ -418,7 +418,7 @@ func (m *Manager) WriteRows(
 			fields = append(fields, iceberg.NestedField{
 				ID:       i + 1,
 				Name:     col,
-				Type:     inferredTypes[col],
+				Type:     typeOrText(inferredTypes[col]),
 				Required: false,
 			})
 		}
@@ -520,7 +520,7 @@ func (m *Manager) reconcileSchema(
 	for _, col := range inferredCols {
 		inType := inferredTypes[col]
 		if curField, ok := existing[col]; ok {
-			if !typesCompatible(curField.Type, inType) {
+			if inType != nil && !typesCompatible(curField.Type, inType) {
 				return nil, engine.NewAPIError(http.StatusUnprocessableEntity, "SCHEMA_INCOMPATIBLE",
 					"column %q has incompatible type %s (table expects %s)", col, inType.String(), curField.Type.String())
 			}
@@ -538,7 +538,7 @@ func (m *Manager) reconcileSchema(
 	tx := tbl.NewTransaction()
 	us := tx.UpdateSchema(true, false)
 	for _, col := range toAdd {
-		us.AddColumn([]string{col}, inferredTypes[col], "", false, nil)
+		us.AddColumn([]string{col}, typeOrText(inferredTypes[col]), "", false, nil)
 	}
 	if err := us.Commit(); err != nil {
 		return nil, fmt.Errorf("stage schema evolution: %w", err)
@@ -794,7 +794,7 @@ func typesCompatible(existing, incoming iceberg.Type) bool {
 	if existing.Equals(incoming) {
 		return true
 	}
-	// Allow widening int32 -> int64, int -> float64, float32 -> float64, or string fallback for null-only batches.
+	// Allow widening int32 -> int64, int -> float64, float32 -> float64, and any value in a string column.
 	if existing.Equals(iceberg.PrimitiveTypes.Int64) && incoming.Equals(iceberg.PrimitiveTypes.Int32) {
 		return true
 	}
@@ -807,6 +807,16 @@ func typesCompatible(existing, incoming iceberg.Type) bool {
 	return false
 }
 
+// typeOrText returns the type for a new column, which is text if there is no value to tell.
+func typeOrText(t iceberg.Type) iceberg.Type {
+	if t == nil {
+		return iceberg.PrimitiveTypes.String
+	}
+	return t
+}
+
+// inferColumnsAndTypes returns the columns of rows and their types. A column without any value has no type: an
+// incremental run may find no rows at all, or only some that lack the value.
 func inferColumnsAndTypes(columns []string, rows []map[string]any) ([]string, map[string]iceberg.Type) {
 	colOrder := make([]string, 0, len(columns))
 	seen := map[string]bool{}
@@ -846,10 +856,9 @@ func inferColumnsAndTypes(columns []string, rows []map[string]any) ([]string, ma
 				}
 			}
 		}
-		if inferred == nil {
-			inferred = iceberg.PrimitiveTypes.String
+		if inferred != nil {
+			types[col] = inferred
 		}
-		types[col] = inferred
 	}
 	return colOrder, types
 }
