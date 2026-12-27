@@ -574,7 +574,7 @@ func (s *Server) handleDatasetWrite(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		req.OrgID, req.Ontology, req.Namespace, req.Dataset,
 		req.Branch, req.Mode, req.SchemaEvolution, req.RunID,
-		req.Columns, req.Rows,
+		req.Columns, req.ColumnTypes, req.Rows,
 	)
 	if err != nil {
 		writeError(w, err)

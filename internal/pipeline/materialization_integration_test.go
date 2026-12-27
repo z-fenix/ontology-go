@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -72,6 +73,9 @@ objectType:
     taxId: { type: string, sensitivity: CONFIDENTIAL }
     marginSecret: { type: double, visibleToRelation: finance_viewer }
     territory: { type: geoshape }
+    employees: { type: integer }
+    active: { type: boolean }
+    creditLimit: { type: decimal }
 `)},
 		"order.yaml": {Data: []byte(`
 objectType:
@@ -242,6 +246,10 @@ VALUES ('scn-ttl-1', 'default', 'Customer', 'C-SCN', 'MODIFY')`); err != nil {
 	writtenCols := writer.calls[0].Columns
 	if slices.Contains(writtenCols, "taxId") || slices.Contains(writtenCols, "marginSecret") {
 		t.Fatalf("sensitive columns must be stripped when includeSensitive=false: %v", writtenCols)
+	}
+	// No customer has a value for them yet, so the rows do not tell the types. Those of omitted columns stay here.
+	if types := writer.calls[0].ColumnTypes; !maps.Equal(types, map[string]string{"employees": "double", "active": "boolean"}) {
+		t.Errorf("column types = %v", types)
 	}
 	if !slices.Contains(writtenCols, "territory") || !slices.Contains(writtenCols, "_version") {
 		t.Fatalf("expected geoshape & system cols in materialization: %v", writtenCols)

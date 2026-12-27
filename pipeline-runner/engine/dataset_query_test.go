@@ -12,7 +12,7 @@ type stubIcebergBackend struct {
 	branches map[string]*DatasetPreviewResult
 }
 
-func (s *stubIcebergBackend) WriteRows(context.Context, string, string, string, string, string, string, string, string, []string, []map[string]any) (int64, int64, error) {
+func (s *stubIcebergBackend) WriteRows(context.Context, string, string, string, string, string, string, string, string, []string, map[string]string, []map[string]any) (int64, int64, error) {
 	return 0, 0, nil
 }
 
@@ -23,7 +23,7 @@ func (s *stubIcebergBackend) ScanDataset(_ context.Context, _, dataset, branch s
 	return nil, NewAPIError(http.StatusNotFound, "BRANCH_NOT_FOUND", "branch %q not found in dataset %q", branch, dataset)
 }
 
-func (s *stubIcebergBackend) ScanDatasetIncremental(context.Context, string, string, string, int64) ([]map[string]any, []string, int64, bool, error) {
+func (s *stubIcebergBackend) ScanDatasetIncremental(context.Context, string, string, string, int64) ([]map[string]any, []DatasetSchemaField, int64, bool, error) {
 	return nil, nil, 0, false, nil
 }
 

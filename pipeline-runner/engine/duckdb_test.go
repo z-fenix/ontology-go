@@ -253,7 +253,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 
 	// 1. Initial write creates Iceberg v2 table (Snap 1, 2 rows).
 	snap1, n1, err := mgr.WriteRows(ctx, "default", "mro", ns, ds, "main", "APPEND", "STRICT", "run_1",
-		[]string{"id", "cost"},
+		[]string{"id", "cost"}, nil,
 		[]map[string]any{{"id": "WO-1", "cost": 100.0}, {"id": "WO-2", "cost": 200.0}})
 	if err != nil || n1 != 2 || snap1 == 0 {
 		t.Fatalf("Snap 1 write failed: snap=%d n=%d err=%v", snap1, n1, err)
@@ -261,7 +261,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 
 	// 2. STRICT schema evolution MUST reject new column with 422 SCHEMA_INCOMPATIBLE.
 	_, _, err = mgr.WriteRows(ctx, "default", "mro", ns, ds, "main", "APPEND", "STRICT", "run_2_strict",
-		[]string{"id", "cost", "priority"},
+		[]string{"id", "cost", "priority"}, nil,
 		[]map[string]any{{"id": "WO-3", "cost": 300.0, "priority": "HIGH"}})
 	var apiErr *engine.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity || apiErr.Code != "SCHEMA_INCOMPATIBLE" {
@@ -270,7 +270,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 
 	// 3. ADD_COLUMNS schema evolution succeeds and adds nullable priority column (Snap 2 -> 3 total rows).
 	snap2, _, err := mgr.WriteRows(ctx, "default", "mro", ns, ds, "main", "APPEND", "ADD_COLUMNS", "run_2_evo",
-		[]string{"id", "cost", "priority"},
+		[]string{"id", "cost", "priority"}, nil,
 		[]map[string]any{{"id": "WO-3", "cost": 300.0, "priority": "HIGH"}})
 	if err != nil || snap2 == 0 || snap2 == snap1 {
 		t.Fatalf("ADD_COLUMNS write failed: snap2=%d err=%v", snap2, err)
@@ -287,7 +287,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		t.Fatalf("CreateBranch feat_pricing: %v", err)
 	}
 	snapBranch, _, err := mgr.WriteRows(ctx, "default", "mro", ns, ds, "feat_pricing", "APPEND", "STRICT", "run_3_branch",
-		[]string{"id", "cost", "priority"},
+		[]string{"id", "cost", "priority"}, nil,
 		[]map[string]any{{"id": "WO-4", "cost": 400.0, "priority": "CRITICAL"}})
 	if err != nil {
 		t.Fatalf("branch write failed: %v", err)
@@ -310,11 +310,11 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		t.Fatalf("CreateBranch div_branch: %v", err)
 	}
 	if _, _, err := mgr.WriteRows(ctx, "default", "mro", ns, ds, "main", "APPEND", "STRICT", "run_4_main",
-		[]string{"id", "cost", "priority"}, []map[string]any{{"id": "WO-5", "cost": 500.0, "priority": "LOW"}}); err != nil {
+		[]string{"id", "cost", "priority"}, nil, []map[string]any{{"id": "WO-5", "cost": 500.0, "priority": "LOW"}}); err != nil {
 		t.Fatalf("main advance write failed: %v", err)
 	}
 	if _, _, err := mgr.WriteRows(ctx, "default", "mro", ns, ds, "div_branch", "APPEND", "STRICT", "run_4_div",
-		[]string{"id", "cost", "priority"}, []map[string]any{{"id": "WO-6", "cost": 600.0, "priority": "LOW"}}); err != nil {
+		[]string{"id", "cost", "priority"}, nil, []map[string]any{{"id": "WO-6", "cost": 600.0, "priority": "LOW"}}); err != nil {
 		t.Fatalf("div_branch write failed: %v", err)
 	}
 	_, err = mgr.MergeBranchFastForward(ctx, ns, ds, "div_branch", "main")
@@ -350,7 +350,7 @@ func TestDatasetsTakeRowsWithoutValuesLive(t *testing.T) {
 	mgr := openCatalog(t)
 	columns := []string{"id", "cost", "seq"}
 	write := func(mode string, rows ...map[string]any) error {
-		_, _, err := mgr.WriteRows(t.Context(), "default", "mro", "default__mro", "sparse", "main", mode, "STRICT", "run", columns, rows)
+		_, _, err := mgr.WriteRows(t.Context(), "default", "mro", "default__mro", "sparse", "main", mode, "STRICT", "run", columns, nil, rows)
 		return err
 	}
 	want := func(when string, err error, ids ...string) {

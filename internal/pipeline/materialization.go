@@ -224,6 +224,7 @@ func (e *MaterializationExecutor) RunJob(ctx context.Context, ont *spec.Compiled
 			SchemaEvolution: SchemaEvolutionAddColumns,
 			RunID:           run.ID,
 			Columns:         cols,
+			ColumnTypes:     datasetColumnTypes(ot, cols),
 			Rows:            rows,
 		})
 		if err != nil {
@@ -410,6 +411,7 @@ func (e *MaterializationExecutor) RunTTLArchive(ctx context.Context, ont *spec.C
 		SchemaEvolution: SchemaEvolutionAddColumns,
 		RunID:           run.ID,
 		Columns:         cols,
+		ColumnTypes:     datasetColumnTypes(ot, cols),
 		Rows:            safeRows,
 	})
 	if err != nil {
@@ -496,6 +498,25 @@ type readObjectOpts struct {
 	updatedAfter      *time.Time
 	updatedBefore     *time.Time
 	filter            *objstore.Where
+}
+
+// datasetColumnTypes returns the types that columns of an object type have in a dataset, where this is not text.
+// All numbers of a JSON request arrive as double at pipeline-runner, so columns of integers have that type as well.
+func datasetColumnTypes(ot *spec.ObjectType, cols []string) map[string]string {
+	types := map[string]string{}
+	for _, col := range cols {
+		p := ot.Properties[col]
+		if p == nil {
+			continue
+		}
+		switch p.Type.Base {
+		case spec.TInteger, spec.TLong, spec.TDouble:
+			types[col] = "double"
+		case spec.TBoolean:
+			types[col] = "boolean"
+		}
+	}
+	return types
 }
 
 func (e *MaterializationExecutor) readObjectRows(ctx context.Context, ot *spec.ObjectType, opts readObjectOpts) ([]string, []map[string]any, *time.Time, error) {

@@ -359,16 +359,18 @@ func (c *RunnerClient) PreviewDataset(ctx context.Context, req RunnerDatasetRequ
 
 // RunnerDatasetWriteRequest commits tabular rows directly into a managed Apache Iceberg v2 dataset.
 type RunnerDatasetWriteRequest struct {
-	OrgID           string           `json:"orgId"`
-	Ontology        string           `json:"ontology"`
-	Namespace       string           `json:"namespace"`
-	Dataset         string           `json:"dataset"`
-	Branch          string           `json:"branch,omitempty"`
-	Mode            string           `json:"mode,omitempty"`            // APPEND | OVERWRITE
-	SchemaEvolution string           `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
-	RunID           string           `json:"runId,omitempty"`
-	Columns         []string         `json:"columns,omitempty"`
-	Rows            []map[string]any `json:"rows"`
+	OrgID           string   `json:"orgId"`
+	Ontology        string   `json:"ontology"`
+	Namespace       string   `json:"namespace"`
+	Dataset         string   `json:"dataset"`
+	Branch          string   `json:"branch,omitempty"`
+	Mode            string   `json:"mode,omitempty"`            // APPEND | OVERWRITE
+	SchemaEvolution string   `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	RunID           string   `json:"runId,omitempty"`
+	Columns         []string `json:"columns,omitempty"`
+	// ColumnTypes has the types of new columns for which no row has a value: boolean, long or double, else text.
+	ColumnTypes map[string]string `json:"columnTypes,omitempty"`
+	Rows        []map[string]any  `json:"rows"`
 }
 
 // RunnerDatasetWriteResult returns the atomic Apache Iceberg snapshot ID and verified row count.

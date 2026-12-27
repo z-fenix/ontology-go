@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +30,7 @@ type IcebergBackend interface {
 		ctx context.Context,
 		orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
 		columns []string,
+		types map[string]string,
 		rows []map[string]any,
 	) (snapshotID int64, rowsWritten int64, err error)
 	ScanDataset(
@@ -40,7 +43,7 @@ type IcebergBackend interface {
 		ctx context.Context,
 		namespace, dataset, branch string,
 		lastSnapshotID int64,
-	) (rows []map[string]any, cols []string, currentSnapshotID int64, fallbackFull bool, err error)
+	) (rows []map[string]any, schema []DatasetSchemaField, currentSnapshotID int64, fallbackFull bool, err error)
 }
 
 // Config configures DuckDB resource limits and extension loading for each pipeline job.
@@ -338,7 +341,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				allQuarantine = append(allQuarantine, qRows...)
 				combinedQuality.QuarantinedRows += len(qRows)
 			}
-			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, validRows); err != nil {
+			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, validRows); err == nil {
+				err = keepTypes(ctx, db, nodeTables[ups[0]], tblName, slices.Collect(maps.Values(n.Config.OutputColumns))...)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("materialize AIP_LOGIC node %q result: %w", n.ID, err)
 			}
 			nodeTables[n.ID] = tblName
@@ -375,7 +381,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				combinedQuality.Blocked = true
 			}
 			combinedQuality.Rules = append(combinedQuality.Rules, qr.Rules...)
-			if err = insertRowsIntoTempTable(ctx, db, tblName, cols, validRows); err != nil {
+			if err = insertRowsIntoTempTable(ctx, db, tblName, cols, validRows); err == nil {
+				err = keepTypes(ctx, db, nodeTables[ups[0]], tblName)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("materialize expectations node %q: %w", n.ID, err)
 			}
 			nodeTables[n.ID] = tblName
@@ -519,6 +528,13 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			if qerr != nil {
 				return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
 			}
+			if len(rows) == 0 && slices.Equal(cols, []string{noColumns}) {
+				cols = nil
+			}
+			types, terr := valueTypes(ctx, db, upTbl)
+			if terr != nil {
+				return nil, fmt.Errorf("read types of output node %q: %w", outNode.ID, terr)
+			}
 			branch := strings.TrimSpace(outNode.Config.DatasetBranch)
 			if branch == "" {
 				branch = "main"
@@ -534,20 +550,22 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			snapID, written, werr := e.Iceberg.WriteRows(
 				ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
 				outNode.Config.DatasetName, branch, mode, evo, req.RunID,
-				cols, rows,
+				cols, types, rows,
 			)
 			if werr != nil {
 				return nil, fmt.Errorf("write iceberg dataset %q: %w", outNode.Config.DatasetName, werr)
 			}
 			run.OutputRows += int(written)
 			run.InsertedRows += int(written)
-			run.IcebergCommits = append(run.IcebergCommits, IcebergCommitRef{
-				Dataset:     outNode.Config.DatasetName,
-				Branch:      branch,
-				SnapshotID:  SnapshotID(snapID),
-				RowsWritten: written,
-				Mode:        mode,
-			})
+			if snapID != 0 {
+				run.IcebergCommits = append(run.IcebergCommits, IcebergCommitRef{
+					Dataset:     outNode.Config.DatasetName,
+					Branch:      branch,
+					SnapshotID:  SnapshotID(snapID),
+					RowsWritten: written,
+					Mode:        mode,
+				})
+			}
 			run.NodeMetrics = append(run.NodeMetrics, NodeMetric{
 				NodeID:     outNode.ID,
 				Kind:       outNode.Kind,
@@ -756,7 +774,7 @@ func (e *Engine) loadSourceNode(
 		incMode := strings.ToUpper(strings.TrimSpace(n.Config.IncrementalMode))
 		var (
 			rows      []map[string]any
-			cols      []string
+			schema    []DatasetSchemaField
 			snapID    int64
 			scanErr   error
 			descExtra string
@@ -764,7 +782,7 @@ func (e *Engine) loadSourceNode(
 		if incMode == "SNAPSHOT" && n.Config.DatasetSnapshotID == 0 {
 			lastSnap := req.Definition.SnapshotCursors[n.ID]
 			var fallback bool
-			rows, cols, snapID, fallback, scanErr = e.Iceberg.ScanDatasetIncremental(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, lastSnap)
+			rows, schema, snapID, fallback, scanErr = e.Iceberg.ScanDatasetIncremental(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, lastSnap)
 			if fallback {
 				descExtra = " (incremental fallback->full)"
 			}
@@ -773,13 +791,17 @@ func (e *Engine) loadSourceNode(
 			if serr != nil {
 				scanErr = serr
 			} else {
-				rows, cols, snapID = prev.Rows, prev.Columns, int64(prev.SnapshotID)
+				rows, schema, snapID = prev.Rows, prev.Schema, int64(prev.SnapshotID)
 			}
 		}
 		if scanErr != nil {
 			return 0, "", 0, scanErr
 		}
+		cols, types := datasetTypes(schema)
 		if err := loadJSONRowsIntoTempTable(ctx, db, jobDir, tblName, cols, rows); err != nil {
+			return 0, "", 0, err
+		}
+		if err := setTypes(ctx, db, tblName, types); err != nil {
 			return 0, "", 0, err
 		}
 		if incMode == "WATERMARK" {
@@ -1361,7 +1383,7 @@ func rhsNum(r, lit string) string {
 func loadJSONRowsIntoTempTable(ctx context.Context, db *sql.DB, jobDir, tblName string, cols []string, rows []map[string]any) error {
 	if len(rows) == 0 {
 		if len(cols) == 0 {
-			cols = []string{"_empty"}
+			cols = []string{noColumns}
 		}
 		defs := make([]string, 0, len(cols))
 		for _, c := range cols {
@@ -1370,7 +1392,7 @@ func loadJSONRowsIntoTempTable(ctx context.Context, db *sql.DB, jobDir, tblName 
 			}
 		}
 		if len(defs) == 0 {
-			defs = []string{`"_empty" VARCHAR`}
+			defs = []string{qIdent(noColumns) + ` VARCHAR`}
 		}
 		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (%s)`, tblName, strings.Join(defs, ", ")))
 		return err
@@ -1403,7 +1425,7 @@ func insertRowsIntoTempTable(ctx context.Context, db *sql.DB, tblName string, co
 		sort.Strings(cols)
 	}
 	if len(cols) == 0 {
-		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s ("_empty" VARCHAR)`, tblName))
+		_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (%s VARCHAR)`, tblName, qIdent(noColumns)))
 		return err
 	}
 	colDefs := make([]string, 0, len(cols))
