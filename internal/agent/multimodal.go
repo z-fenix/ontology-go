@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -88,7 +87,7 @@ func (rt *Runtime) serviceToken() string {
 	if rt != nil && strings.TrimSpace(rt.Config.ServiceToken) != "" {
 		return strings.TrimSpace(rt.Config.ServiceToken)
 	}
-	return strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
+	return ""
 }
 
 func extractObjectRefPK(paramVal any, resolvedVal any) string {
