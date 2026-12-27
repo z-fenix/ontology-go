@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -283,6 +284,31 @@ func TestWatermarkLookbackIsValidated(t *testing.T) {
 			Nodes: []PipelineNode{{ID: "src", Kind: NodeSource, Config: NodeConfig{SourceKind: "PG_TABLE", TableName: "staging.parts"}}}}, ont)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("column %q, look-back %q: %v, want %q", tc.column, tc.lookback, err, tc.want)
+		}
+	}
+}
+
+func TestArraysAndStructsAreReadFromTheirJSONText(t *testing.T) {
+	array := &spec.Property{APIName: "parts", Type: spec.TypeRef{Base: spec.TArray, Elem: &spec.TypeRef{Base: spec.TString}}}
+	structure := &spec.Property{APIName: "size", Type: spec.TypeRef{Base: spec.TStruct}}
+	text := &spec.Property{APIName: "note", Type: spec.TypeRef{Base: spec.TString}}
+	for _, tc := range []struct {
+		property *spec.Property
+		value    any
+		want     any
+	}{
+		{array, `["a","b c"]`, []any{"a", "b c"}},
+		{array, `[]`, []any{}},
+		{array, []any{"a"}, []any{"a"}},
+		{array, `a, b`, `a, b`},
+		{array, `null`, `null`},
+		{array, nil, nil},
+		{structure, `{"width":2}`, map[string]any{"width": 2.0}},
+		{structure, `wide`, `wide`},
+		{text, `["a","b c"]`, `["a","b c"]`},
+	} {
+		if got := coercePropValue(tc.property, tc.value); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s of %#v = %#v; want %#v", tc.property.APIName, tc.value, got, tc.want)
 		}
 	}
 }

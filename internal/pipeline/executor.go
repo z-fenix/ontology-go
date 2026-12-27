@@ -801,6 +801,18 @@ func coercePropValue(p *spec.Property, v any) any {
 		case "false", "0", "no":
 			return false
 		}
+	case spec.TArray, spec.TStruct:
+		// Some nodes and datasets keep arrays and structs as their JSON text.
+		if text, ok := v.(string); ok {
+			var decoded any
+			if json.Unmarshal([]byte(text), &decoded) != nil {
+				return v
+			}
+			switch decoded.(type) {
+			case []any, map[string]any:
+				return decoded
+			}
+		}
 	}
 	return v
 }

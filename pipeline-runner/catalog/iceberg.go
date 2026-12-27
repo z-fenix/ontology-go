@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -988,7 +989,12 @@ func appendArrowValue(b array.Builder, v any) {
 		case []byte:
 			tb.Append(string(x))
 		default:
-			tb.Append(fmt.Sprint(x))
+			switch reflect.ValueOf(x).Kind() {
+			case reflect.Slice, reflect.Map, reflect.Struct:
+				tb.Append(engine.JSONText(x))
+			default:
+				tb.Append(fmt.Sprint(x))
+			}
 		}
 	default:
 		b.AppendNull()

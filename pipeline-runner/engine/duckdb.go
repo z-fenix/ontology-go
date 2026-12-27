@@ -1511,11 +1511,7 @@ func normalizeInsertValue(v any) any {
 		}
 		return x.String()
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
-			return fmt.Sprint(x)
-		}
-		return string(b)
+		return JSONText(x)
 	}
 }
 
@@ -1537,19 +1533,19 @@ func queryRows(ctx context.Context, db *sql.DB, q string) ([]string, []map[strin
 	if err != nil {
 		return nil, nil, err
 	}
-	out := []map[string]any{}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	read, err := rowReader(rows)
+	if err != nil {
+		return nil, nil, err
 	}
+	out := []map[string]any{}
 	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
+		vals, err := read()
+		if err != nil {
 			return nil, nil, err
 		}
 		m := make(map[string]any, len(cols))
 		for i, c := range cols {
-			m[c] = normalizeScanValue(vals[i])
+			m[c] = vals[i]
 		}
 		out = append(out, m)
 	}
@@ -1635,19 +1631,15 @@ func (e *Engine) QueryDataset(ctx context.Context, req DatasetQueryRequest) (*Da
 	if err != nil {
 		return nil, err
 	}
-	outRows := [][]any{}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	read, err := rowReader(rows)
+	if err != nil {
+		return nil, err
 	}
+	outRows := [][]any{}
 	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
+		row, err := read()
+		if err != nil {
 			return nil, err
-		}
-		row := make([]any, len(cols))
-		for i := range cols {
-			row[i] = normalizeScanValue(vals[i])
 		}
 		outRows = append(outRows, row)
 	}
