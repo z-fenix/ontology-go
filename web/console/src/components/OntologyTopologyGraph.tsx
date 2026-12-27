@@ -304,40 +304,96 @@ function TopologyCanvasInner({
       ? selectedObjectType
       : allObjects.find((o) => !isLogObjectType(o))?.apiName ?? allObjects[0]?.apiName ?? "";
 
-  const { visibleObjects, visibleLinks, neighborIds } = useMemo(() => {
+  const { visibleObjects, federatedTargets, visibleLinks, neighborIds } = useMemo(() => {
     const baseObjects = hideLogs ? allObjects.filter((o) => !isLogObjectType(o) || o.apiName === activeFocusId) : allObjects;
     const baseSet = new Set(baseObjects.map((o) => o.apiName));
-    const baseLinks = allLinks.filter((l) => baseSet.has(l.from.objectType) && baseSet.has(l.to.objectType));
+    const baseLinks = allLinks.filter((l) =>
+      l.targetOntology
+        ? baseSet.has(l.from.objectType)
+        : baseSet.has(l.from.objectType) && baseSet.has(l.to.objectType),
+    );
 
+    const fedTargetId = (l: LinkType) => `${l.targetOntology}::${l.to.objectType}`;
     const neighbors = new Set<string>([activeFocusId]);
     for (const l of baseLinks) {
-      if (l.from.objectType === activeFocusId) neighbors.add(l.to.objectType);
-      if (l.to.objectType === activeFocusId) neighbors.add(l.from.objectType);
+      if (l.targetOntology) {
+        if (l.from.objectType === activeFocusId) neighbors.add(fedTargetId(l));
+      } else {
+        if (l.from.objectType === activeFocusId) neighbors.add(l.to.objectType);
+        if (l.to.objectType === activeFocusId) neighbors.add(l.from.objectType);
+      }
+    }
+
+    const activeLinks =
+      scope === "focus" && activeFocusId
+        ? baseLinks.filter((l) =>
+            l.targetOntology
+              ? l.from.objectType === activeFocusId
+              : l.from.objectType === activeFocusId || l.to.objectType === activeFocusId,
+          )
+        : baseLinks;
+
+    const fedMap = new Map<string, { id: string; targetOntology: string; apiName: string; displayName: string; primaryKey: string; propCount: number }>();
+    for (const l of activeLinks) {
+      if (!l.targetOntology) continue;
+      const fid = fedTargetId(l);
+      if (fedMap.has(fid)) continue;
+      const meta = ontology.importedObjectTypes?.[`${l.targetOntology}.${l.to.objectType}`];
+      fedMap.set(fid, {
+        id: fid,
+        targetOntology: l.targetOntology,
+        apiName: l.to.objectType,
+        displayName: meta ? resolveLabel(meta, locale, l.to.objectType) : l.to.objectType,
+        primaryKey: meta?.primaryKey || "id",
+        propCount: meta ? (meta.propertyOrder?.length ?? Object.keys(meta.properties ?? {}).length) : 0,
+      });
     }
 
     if (scope === "focus" && activeFocusId) {
       return {
         visibleObjects: baseObjects.filter((o) => neighbors.has(o.apiName)),
-        visibleLinks: baseLinks.filter((l) => l.from.objectType === activeFocusId || l.to.objectType === activeFocusId),
+        federatedTargets: [...fedMap.values()],
+        visibleLinks: activeLinks,
         neighborIds: neighbors,
       };
     }
 
-    return { visibleObjects: baseObjects, visibleLinks: baseLinks, neighborIds: neighbors };
-  }, [allObjects, allLinks, hideLogs, scope, activeFocusId]);
+    return {
+      visibleObjects: baseObjects,
+      federatedTargets: [...fedMap.values()],
+      visibleLinks: activeLinks,
+      neighborIds: neighbors,
+    };
+  }, [allObjects, allLinks, hideLogs, scope, activeFocusId, ontology.importedObjectTypes, locale]);
 
   const { nodes, edges } = useMemo(() => {
+    const layoutObjects: ObjectType[] = [
+      ...visibleObjects,
+      ...federatedTargets.map((f) => ({
+        apiName: f.id,
+        displayName: f.displayName,
+        primaryKey: f.primaryKey,
+        properties: {},
+        propertyOrder: [],
+      })),
+    ];
+    const layoutLinks: LinkType[] = visibleLinks.map((l) =>
+      l.targetOntology
+        ? { ...l, to: { ...l.to, objectType: `${l.targetOntology}::${l.to.objectType}` } }
+        : l,
+    );
+
     const positions =
       scope === "focus" && activeFocusId
-        ? computeFocusPositions(activeFocusId, visibleObjects, visibleLinks, direction)
-        : computeLayeredPositions(visibleObjects, visibleLinks, direction);
+        ? computeFocusPositions(activeFocusId, layoutObjects, layoutLinks, direction)
+        : computeLayeredPositions(layoutObjects, layoutLinks, direction);
 
     const sourcePos = direction === "LR" ? Position.Right : Position.Bottom;
     const targetPos = direction === "LR" ? Position.Left : Position.Top;
 
     // Count links per entity for card metadata
     const linkCountMap = new Map<string, number>();
-    for (const l of visibleLinks) {
+    for (const l of layoutLinks) {
       linkCountMap.set(l.from.objectType, (linkCountMap.get(l.from.objectType) ?? 0) + 1);
       if (l.to.objectType !== l.from.objectType) {
         linkCountMap.set(l.to.objectType, (linkCountMap.get(l.to.objectType) ?? 0) + 1);
@@ -418,31 +474,89 @@ function TopologyCanvasInner({
       };
     });
 
+    for (const fed of federatedTargets) {
+      const p = positions.get(fed.id) ?? { x: 320, y: 48 };
+      const isNeighbor = neighborIds.has(fed.id);
+      const deg = linkCountMap.get(fed.id) ?? 1;
+      rfNodes.push({
+        id: fed.id,
+        position: p,
+        sourcePosition: sourcePos,
+        targetPosition: targetPos,
+        data: {
+          label: (
+            <div
+              className="text-left select-none"
+              data-testid={`federated-node-${fed.targetOntology}-${fed.apiName}`}
+            >
+              <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                <strong className="text-[12.5px] truncate" style={{ color: "var(--text-primary)" }}>
+                  {fed.displayName}
+                </strong>
+                <span
+                  className="rounded-full px-1.5 py-0 text-[10px] font-mono-num font-semibold shrink-0"
+                  style={{
+                    background: "var(--bg-surface)",
+                    color: "var(--ai, var(--accent))",
+                  }}
+                >
+                  {isEn ? `RO · ${fed.targetOntology}` : `联邦 · ${fed.targetOntology}`}
+                </span>
+              </div>
+              <div className="font-mono-num text-[10.5px] truncate mb-1" style={{ color: "var(--text-muted)" }}>
+                {fed.targetOntology}.{fed.apiName}
+              </div>
+              <div className="font-mono-num text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                PK {fed.primaryKey} · {isEn ? `${fed.propCount}p·${deg}e` : `${fed.propCount}属性·${deg}边`}
+              </div>
+            </div>
+          ),
+        },
+        style: {
+          width: 228,
+          background: "var(--bg-surface-muted)",
+          color: "var(--text-primary)",
+          border: "1.5px dashed var(--ai, var(--accent))",
+          borderTop: "3px solid var(--ai, var(--accent))",
+          borderRadius: 10,
+          boxShadow: "var(--shadow-xs)",
+          padding: "8px 11px",
+          opacity: scope === "full" && activeFocusId && !isNeighbor ? 0.65 : 1,
+        },
+      });
+    }
+
     // Deduplicate parallel edge label offset / clean smoothstep routing
     const rfEdges: Edge[] = visibleLinks.map((lt) => {
+      const targetNodeId = lt.targetOntology ? `${lt.targetOntology}::${lt.to.objectType}` : lt.to.objectType;
       const isConnected =
-        Boolean(activeFocusId) && (lt.from.objectType === activeFocusId || lt.to.objectType === activeFocusId);
+        Boolean(activeFocusId) &&
+        (lt.from.objectType === activeFocusId || (!lt.targetOntology && lt.to.objectType === activeFocusId));
       const shouldShowLabel = scope === "focus" || showAllLabels || isConnected || visibleLinks.length <= 8;
       const edgeName = resolveLabel(lt, locale, lt.from.apiName || lt.apiName);
       const viaTag = lt.viaObjectType
         ? isEn
           ? ` · via ${lt.viaObjectType.objectType}`
           : ` · 经由 ${lt.viaObjectType.objectType}`
-        : "";
+        : lt.targetOntology
+          ? isEn
+            ? ` · ${lt.targetOntology} (RO)`
+            : ` · 联邦:${lt.targetOntology}`
+          : "";
       const shortLabel = `${edgeName} (${cardinalityTag(lt)})${viaTag}`;
 
       return {
-        id: `${lt.apiName}:${lt.from.objectType}->${lt.to.objectType}`,
+        id: `${lt.apiName}:${lt.from.objectType}->${targetNodeId}`,
         source: lt.from.objectType,
-        target: lt.to.objectType,
+        target: targetNodeId,
         type: "smoothstep",
         animated: isConnected,
         label: shouldShowLabel ? shortLabel : undefined,
         zIndex: isConnected ? 10 : 1,
         style: {
-          stroke: isConnected ? "var(--accent)" : lt.viaObjectType ? "var(--ai)" : "var(--border-strong)",
-          strokeWidth: isConnected ? 2.2 : lt.viaObjectType ? 1.6 : 1.25,
-          strokeDasharray: lt.viaObjectType ? "6 3" : undefined,
+          stroke: lt.targetOntology ? "var(--ai, var(--accent))" : isConnected ? "var(--accent)" : lt.viaObjectType ? "var(--ai)" : "var(--border-strong)",
+          strokeWidth: isConnected ? 2.2 : lt.targetOntology || lt.viaObjectType ? 1.6 : 1.25,
+          strokeDasharray: lt.targetOntology ? "5 3" : lt.viaObjectType ? "6 3" : undefined,
           opacity: scope === "full" && activeFocusId && !isConnected ? 0.35 : 0.92,
         },
         labelStyle: {
@@ -463,13 +577,13 @@ function TopologyCanvasInner({
           type: MarkerType.ArrowClosed,
           width: 15,
           height: 15,
-          color: isConnected ? "var(--accent)" : "var(--border-strong)",
+          color: lt.targetOntology ? "var(--ai, var(--accent))" : isConnected ? "var(--accent)" : "var(--border-strong)",
         },
       };
     });
 
     return { nodes: rfNodes, edges: rfEdges };
-  }, [visibleObjects, visibleLinks, scope, activeFocusId, direction, neighborIds, showAllLabels, onSelectObjectType, locale, isEn]);
+  }, [visibleObjects, federatedTargets, visibleLinks, scope, activeFocusId, direction, neighborIds, showAllLabels, onSelectObjectType, locale, isEn]);
 
   const fitTrigger = `${ontology.apiName}:${scope}:${direction}:${hideLogs}:${scope === "focus" ? activeFocusId : ""}`;
 

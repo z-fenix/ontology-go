@@ -402,7 +402,21 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		for _, nav := range ont.NavigationNames(name) {
 			n, ok := ont.Navigate(name, nav)
-			if !ok || typeOf[n.Target] == "" {
+			if !ok {
+				continue
+			}
+			if n.TargetOntology != "" {
+				mname := goFieldName("Links"+goExportedIdent(nav), taken)
+				fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mname)
+				fmt.Fprintf(&b, "\treturn s.%sAt(ctx, pk, pageSize, \"\")\n}\n", mname)
+				mnameAt := goFieldName(mname+"At", taken)
+				fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mnameAt)
+				b.WriteString("\tv := url.Values{}\n\tif pageSize > 0 {\n\t\tv.Set(\"pageSize\", strconv.Itoa(pageSize))\n\t}\n\tif asOf != \"\" {\n\t\tv.Set(\"asOf\", asOf)\n\t}\n\tq := \"\"\n\tif enc := v.Encode(); enc != \"\" {\n\t\tq = \"?\" + enc\n\t}\n")
+				b.WriteString("\tvar out Page[OntologyObject[map[string]any]]\n")
+				fmt.Fprintf(&b, "\tif err := s.t.doJSON(ctx, \"query\", http.MethodGet, s.path(pk, \"links\", %s)+q, nil, nil, &out); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &out, nil\n}\n", quote(nav))
+				continue
+			}
+			if typeOf[n.Target] == "" {
 				continue
 			}
 			target := typeOf[n.Target]

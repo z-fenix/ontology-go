@@ -390,7 +390,7 @@ services:
       ONTO_OMS_URL: http://oms:8080
       ONTO_SERVER_ADDR: :8082
       ONTO_ONTOLOGY: mro
-      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_ONTOLOGIES: "${ONTO_ONTOLOGIES:-*}"
       ONTO_FGA_URL: http://openfga:8080
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_ACTION_URL: http://action-service:8081
@@ -434,7 +434,7 @@ services:
       ONTO_QUERY_URL: http://query-service:8082
       ONTO_SERVER_ADDR: :8081
       ONTO_ONTOLOGY: mro
-      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_ONTOLOGIES: "${ONTO_ONTOLOGIES:-*}"
       ONTO_FGA_URL: http://openfga:8080
       ONTO_FUNCTION_CALLBACK_URL: http://action-service:8081
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
@@ -466,7 +466,7 @@ services:
       ONTO_ACTION_URL: http://action-service:8081
       ONTO_SERVER_ADDR: :8084
       ONTO_ONTOLOGY: mro
-      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_ONTOLOGIES: "${ONTO_ONTOLOGIES:-*}"
     ports: ["${ONTO_GRAPHQL_PORT:-8084}:8084"]
     volumes:
       - bootstrap:/bootstrap:ro
@@ -524,7 +524,7 @@ services:
       ONTO_TEMPORAL_NAMESPACE: default
       ONTO_AGENT_ADDR: :8086
       ONTO_ONTOLOGY: enterprise_agent
-      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_ONTOLOGIES: "${ONTO_ONTOLOGIES:-*}"
       ONTO_AGENT_DEV_ENABLED: "true"
       ONTO_ANTHROPIC_API_KEY: ${ONTO_ANTHROPIC_API_KEY:-}
       ONTO_ANTHROPIC_BASE_URL: ${ONTO_ANTHROPIC_BASE_URL:-}
@@ -563,7 +563,7 @@ services:
       ONTO_ACTION_URL: http://action-service:8081
       ONTO_SERVER_ADDR: :8083
       ONTO_ONTOLOGY: enterprise_agent
-      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_ONTOLOGIES: "${ONTO_ONTOLOGIES:-*}"
       ONTO_OIDC_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
       ONTO_OIDC_JWKS_URL: http://iam-service:8087/.well-known/jwks.json
       ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,http://127.0.0.1:${ONTO_MCP_PORT:-8083}

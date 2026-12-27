@@ -67,6 +67,75 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. enterprise_core).
+      schema:
+        type: string
+    delete:
+      operationId: deleteOntology
+      summary: Delete an ontology when no downstream ontologies depend on its exports
+      tags:
+      - metadata
+      description: Deletes an ontology within the caller's organization. Fails with 409 ONTOLOGY_HAS_DEPENDENTS if any downstream ontology in the same organization imports it.
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - ontology
+                - deleted
+                properties:
+                  ontology:
+                    type: string
+                  deleted:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'ONTOLOGY_HAS_DEPENDENTS: downstream ontologies import this ontology.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/federation:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. enterprise_core).
+      schema:
+        type: string
+    get:
+      operationId: getFederationDependencies
+      summary: Inspect cross-ontology exports, imports, upstream providers, and downstream consumers
+      tags:
+      - metadata
+      responses:
+        '200':
+          description: Cross-ontology federation contract and dependency graph.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FederationDependenciesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/versions:
     parameters:
     - name: ont
@@ -5608,6 +5677,61 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OntologySummary'
+    OntologyImportRef:
+      type: object
+      required:
+      - consumerOntology
+      - consumerVersion
+      - providerOntology
+      - alias
+      properties:
+        consumerOntology:
+          type: string
+        consumerVersion:
+          type: integer
+          format: int64
+        providerOntology:
+          type: string
+        alias:
+          type: string
+        minVersion:
+          type: integer
+          format: int64
+        referencedAssets:
+          type: object
+          additionalProperties: true
+        updatedAt:
+          type: string
+          format: date-time
+    FederationDependenciesResponse:
+      type: object
+      required:
+      - ontology
+      - version
+      - upstreamProviders
+      - downstreamConsumers
+      properties:
+        ontology:
+          type: string
+        version:
+          type: integer
+          format: int64
+        exports:
+          type: object
+          additionalProperties: true
+        imports:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        upstreamProviders:
+          type: array
+          items:
+            $ref: '#/components/schemas/OntologyImportRef'
+        downstreamConsumers:
+          type: array
+          items:
+            $ref: '#/components/schemas/OntologyImportRef'
     VersionDiffResult:
       type: object
       required:

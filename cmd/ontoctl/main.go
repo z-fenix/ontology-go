@@ -81,6 +81,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newCipherCmd(stdout, stderr),
 		newSecurityCmd(stdout, stderr),
 		newMigrationsCmd(stdout, stderr),
+		newFederationCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",
@@ -98,16 +99,37 @@ func dirArg(args []string) string {
 }
 
 func compileDir(dir string) (*spec.CompiledOntology, spec.Diagnostics) {
-	ont, diags, _ := loadAndCompile(dir, false)
+	ont, diags, _ := loadAndCompileWithImports(dir, nil, false)
 	return ont, diags
 }
 
 // loadAndCompile loads and compiles dir; with schema it also checks every file against the JSON
 // Schemas (SCH001). It returns the loaded files for callers that report locations.
 func loadAndCompile(dir string, schema bool) (*spec.CompiledOntology, spec.Diagnostics, []*spec.File) {
+	return loadAndCompileWithImports(dir, nil, schema)
+}
+
+// loadAndCompileWithImports compiles optional --import upstream directories first and passes
+// them to spec.CompileWithOptions for cross-ontology contract validation (FD001/FD002).
+func loadAndCompileWithImports(dir string, importDirs []string, schema bool) (*spec.CompiledOntology, spec.Diagnostics, []*spec.File) {
+	var all spec.Diagnostics
+	upstream := map[string]*spec.CompiledOntology{}
+	for _, impDir := range importDirs {
+		upFiles, upLoadDiags := spec.LoadFS(os.DirFS(impDir), filepath.ToSlash(filepath.Clean(impDir)))
+		upOnt, upCompDiags := spec.CompileWithOptions(upFiles, spec.CompileOptions{Upstream: upstream})
+		all = append(all, upLoadDiags...)
+		all = append(all, upCompDiags...)
+		if upOnt != nil && upOnt.APIName != "" {
+			if upOnt.Version <= 0 {
+				upOnt.Version = 1
+			}
+			upstream[upOnt.APIName] = upOnt
+		}
+	}
 	files, diags := spec.LoadFS(os.DirFS(dir), filepath.ToSlash(filepath.Clean(dir)))
-	ont, cdiags := spec.Compile(files)
-	all := append(diags, cdiags...)
+	ont, cdiags := spec.CompileWithOptions(files, spec.CompileOptions{Upstream: upstream})
+	all = append(all, diags...)
+	all = append(all, cdiags...)
 	if schema {
 		v, err := schemacheck.New()
 		if err != nil {
@@ -124,16 +146,18 @@ func loadAndCompile(dir string, schema bool) (*spec.CompiledOntology, spec.Diagn
 func newValidateCmd(out io.Writer) *cobra.Command {
 	var format string
 	var strict, schema bool
+	var importDirs []string
 	cmd := &cobra.Command{
 		Use:   "validate [dir]",
 		Short: "Compile and validate ontology YAML (exit 1 on errors)",
 		Long: "Compile and validate ontology YAML (exit 1 on errors).\n\n" +
 			"--schema also checks every file against the JSON Schemas in schemas/ (SCH001).\n" +
+			"--import <dir> loads upstream exported ontology directories for FD001/FD002 federation validation (repeatable).\n" +
 			"--format sarif writes SARIF 2.1.0 for GitHub code scanning.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			dir := dirArg(args)
-			_, diags, files := loadAndCompile(dir, schema)
+			_, diags, files := loadAndCompileWithImports(dir, importDirs, schema)
 			var err error
 			if format == "sarif" {
 				err = writeSARIF(out, diags, sarifFallback(dir, files))
@@ -152,16 +176,18 @@ func newValidateCmd(out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "text", "output format: text|json|sarif")
 	cmd.Flags().BoolVar(&strict, "strict", false, "treat warnings as errors")
 	cmd.Flags().BoolVar(&schema, "schema", false, "also validate every file against the JSON Schemas (schemas/*.schema.json)")
+	cmd.Flags().StringArrayVar(&importDirs, "import", nil, "upstream ontology directory to resolve cross-ontology imports (repeatable)")
 	return cmd
 }
 
 func newExportCmd(stdout, stderr io.Writer) *cobra.Command {
+	var importDirs []string
 	cmd := &cobra.Command{
 		Use:   "export [dir]",
 		Short: "Print the compiled ontology as JSON",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ont, diags := compileDir(dirArg(args))
+			ont, diags, _ := loadAndCompileWithImports(dirArg(args), importDirs, false)
 			if diags.HasErrors(false) {
 				if err := printDiagnostics(stderr, diags, "text"); err != nil {
 					return err
@@ -173,6 +199,7 @@ func newExportCmd(stdout, stderr io.Writer) *cobra.Command {
 			return enc.Encode(ont)
 		},
 	}
+	cmd.Flags().StringArrayVar(&importDirs, "import", nil, "upstream ontology directory to resolve cross-ontology imports (repeatable)")
 	return cmd
 }
 

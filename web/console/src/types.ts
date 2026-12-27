@@ -508,6 +508,7 @@ export interface LinkType {
   apiName: string;
   displayName?: string;
   i18n?: I18nMap;
+  targetOntology?: string;
   from: LinkSide;
   to: LinkSide;
   foreignKey?: { on: string; property: string };
@@ -840,6 +841,67 @@ export interface AgentType {
   tags?: string[];
 }
 
+export interface OntologyExports {
+  valueTypes?: string[];
+  sharedProperties?: string[];
+  interfaceTypes?: string[];
+  objectTypes?: string[];
+}
+
+export interface OntologyImport {
+  alias: string;
+  ontology: string;
+  minVersion?: number;
+  resolvedVersion?: number;
+}
+
+export interface ImportedObjectType {
+  ontology: string;
+  alias?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  primaryKey: string;
+  titleProperty?: string;
+  properties?: Record<string, Property>;
+  propertyOrder?: string[];
+}
+
+export interface ReferencedExportAssets {
+  valueTypes?: string[];
+  sharedProperties?: string[];
+  interfaceTypes?: string[];
+  objectTypes?: string[];
+}
+
+export interface OntologyImportRef {
+  consumerOntology: string;
+  consumerVersion: number;
+  providerOntology: string;
+  alias: string;
+  minVersion?: number;
+  referencedAssets?: ReferencedExportAssets;
+  updatedAt?: string;
+}
+
+export interface FederationDependenciesResponse {
+  ontology: string;
+  version: number;
+  exports?: OntologyExports | null;
+  imports?: OntologyImport[];
+  upstreamProviders: OntologyImportRef[];
+  downstreamConsumers: OntologyImportRef[];
+}
+
+export interface CrossOntologyConsumerImpact {
+  consumerOntology: string;
+  consumerVersion: number;
+  alias: string;
+  minVersion?: number;
+  reasons: string[];
+}
+
 export interface CompiledOntology {
   apiName: string;
   displayName?: string;
@@ -849,6 +911,9 @@ export interface CompiledOntology {
   gitCommit?: string;
   checksum?: string;
   actionLogs?: boolean;
+  exports?: OntologyExports;
+  imports?: OntologyImport[];
+  importedObjectTypes?: Record<string, ImportedObjectType>;
   connectors?: Record<string, Connector>;
   cipherChannels?: Record<string, CipherChannel>;
   codeRules?: Record<string, CodeRule>;
@@ -947,6 +1012,7 @@ export interface MigrationBackfillJob {
 }
 
 export interface ObjectView {
+  ontology?: string;
   type: string;
   pk: string;
   rid: string;

@@ -217,6 +217,7 @@ type Service struct {
 
 // ObjectView is an object as returned to a caller.
 type ObjectView struct {
+	Ontology       string                     `json:"ontology,omitempty"`
 	Type           string                     `json:"type"`
 	PK             string                     `json:"pk"`
 	RID            string                     `json:"rid"`
@@ -790,12 +791,16 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 		}
 		return s.temporalLinks(ctx, c, ont, typ, pk, nav, limit, *asOf)
 	}
-	if _, _, err := s.Get(ctx, c, version, typ, pk); err != nil {
+	srcView, _, err := s.Get(ctx, c, version, typ, pk)
+	if err != nil {
 		return nil, err // the source object must itself be visible
 	}
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
 		return nil, err
+	}
+	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil && n.Link.IsCrossOntology() {
+		return s.crossOntologyLinks(ctx, c, ont, srcView, n)
 	}
 	if limit <= 0 || limit > MaxPageSize {
 		limit = MaxPageSize

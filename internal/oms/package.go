@@ -302,7 +302,7 @@ func (s *Service) InspectPackage(ctx context.Context, archiveBytes []byte, targe
 				for _, rf := range rendered {
 					src = append(src, SourceFile{Path: rf.Path, Content: rf.Content})
 				}
-				if candidate, diags := compileFiles(src); candidate != nil && !diags.HasErrors(false) {
+				if candidate, diags := s.compileFilesForOrg(ctx, src); candidate != nil && !diags.HasErrors(false) {
 					cs := spec.Diff(existing, candidate)
 					res.ChangeSet = &cs
 				}

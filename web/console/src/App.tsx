@@ -79,7 +79,8 @@ export function App() {
     if (initialPageParam === "packages") return "packages";
     if (initialPageParam === "approvals") return "vertex";
     if (initialPageParam === "agent") return "agent-studio";
-    if (initialPageParam === "ontology") return "model-studio";
+    if (initialPageParam === "ontology" || initialPageParam === "model-studio") return "model-studio";
+    if (initialPageParam === "ontology-manager") return "ontology-manager";
     if (initialPageParam === "ops") return "platform-monitor";
     if (initialPageParam === "media-sets") return "media-sets";
     if (initialPageParam === "reports") return "reports";
@@ -646,6 +647,12 @@ export function App() {
           onOpenInVertex={(obj) => {
             setVertexSeedHint(obj);
             setActivePage("vertex");
+          }}
+          onJumpToFederatedObject={(targetOntology, objectType, pk) => {
+            setSession((prev) => ({ ...prev, ontology: targetOntology, branch: "main", scenarioId: "" }));
+            setExplorerTypeHint(objectType);
+            setExplorerFocusHint({ type: objectType, pk });
+            setActivePage("object-explorer");
           }}
         />
       )}

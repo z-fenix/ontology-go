@@ -66,7 +66,9 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 			vt, ok := c.out.ValueTypes[sp.ValueType]
 			switch {
 			case !ok:
-				c.errf("OT003", fieldPos(f, n, "valueType"), p+".valueType", "valueType %q not found%s", sp.ValueType, didYouMean(sp.ValueType, keys(c.out.ValueTypes)))
+				if !c.checkImportedAssetRef(fieldPos(f, n, "valueType"), p+".valueType", "valueType", sp.ValueType) {
+					c.errf("OT003", fieldPos(f, n, "valueType"), p+".valueType", "valueType %q not found%s", sp.ValueType, didYouMean(sp.ValueType, keys(c.out.ValueTypes)))
+				}
 			case vt.BaseType != tr.Base:
 				c.errf("OT003", fieldPos(f, n, "valueType"), p+".valueType", "valueType %q has baseType %s but shared property type is %s", sp.ValueType, vt.BaseType, tr)
 			}
@@ -90,8 +92,10 @@ func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string
 	}
 	sp, ok := c.out.SharedProperties[rp.SharedProperty]
 	if !ok {
-		c.errf("SP002", fieldPos(f, valNode, "sharedProperty"), pp+".sharedProperty",
-			"sharedProperty %q not found%s", rp.SharedProperty, didYouMean(rp.SharedProperty, keys(c.out.SharedProperties)))
+		if !c.checkImportedAssetRef(fieldPos(f, valNode, "sharedProperty"), pp+".sharedProperty", "sharedProperty", rp.SharedProperty) {
+			c.errf("SP002", fieldPos(f, valNode, "sharedProperty"), pp+".sharedProperty",
+				"sharedProperty %q not found%s", rp.SharedProperty, didYouMean(rp.SharedProperty, keys(c.out.SharedProperties)))
+		}
 		return false
 	}
 	prop.SharedProperty = sp.APIName
@@ -346,6 +350,10 @@ func (c *compiler) walkDerivedLink(ot *ObjectType, pos SourcePos, path, linkPath
 		nav, ok := c.out.Navigate(cur.APIName, hop)
 		if !ok {
 			c.errf("OT019", pos, path, "%s has no link %q%s", cur.APIName, hop, didYouMean(hop, c.out.NavigationNames(cur.APIName)))
+			return nil, false
+		}
+		if nav.TargetOntology != "" {
+			c.errf("FD002", pos, path, "derived property cannot traverse cross-ontology link %s.%s targeting external ontology %q", cur.APIName, hop, nav.TargetOntology)
 			return nil, false
 		}
 		if requireSingle && nav.Many {

@@ -1239,7 +1239,7 @@ func (s *Service) AnalyzeImpact(ctx context.Context, ontology string, baseVer in
 	var targetOnt *spec.CompiledOntology
 	switch {
 	case len(req.Files) > 0:
-		compiled, diags := compileFiles(req.Files)
+		compiled, diags := s.compileFilesForOrg(ctx, req.Files)
 		if diags.HasErrors(false) {
 			return nil, apperr.BadRequest("VALIDATION_FAILED", "candidate ontology failed validation").
 				WithDetails(map[string]any{"diagnostics": diags})

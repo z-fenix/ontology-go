@@ -33,6 +33,8 @@ type rawOntology struct {
 	ActionLogs     bool                 `yaml:"actionLogs"`
 	Connectors     map[string]Connector `yaml:"connectors"`
 	CipherChannels []CipherChannel      `yaml:"cipherChannels"`
+	Exports        *OntologyExports     `yaml:"exports"`
+	Imports        []OntologyImport     `yaml:"imports"`
 }
 
 type rawValueType struct {
@@ -140,18 +142,22 @@ type rawLinkSide struct {
 }
 
 type rawLinkType struct {
-	APIName       string         `yaml:"apiName"`
-	DisplayName   string         `yaml:"displayName"`
-	I18n          I18nMap        `yaml:"i18n"`
-	From          rawLinkSide    `yaml:"from"`
-	To            rawLinkSide    `yaml:"to"`
-	ForeignKey    *ForeignKey    `yaml:"foreignKey"`
-	JoinTable     *JoinTable     `yaml:"joinTable"`
-	ViaObjectType *ViaObjectType `yaml:"viaObjectType"`
+	APIName        string         `yaml:"apiName"`
+	DisplayName    string         `yaml:"displayName"`
+	I18n           I18nMap        `yaml:"i18n"`
+	TargetOntology string         `yaml:"targetOntology"`
+	From           rawLinkSide    `yaml:"from"`
+	To             rawLinkSide    `yaml:"to"`
+	ForeignKey     *ForeignKey    `yaml:"foreignKey"`
+	JoinTable      *JoinTable     `yaml:"joinTable"`
+	ViaObjectType  *ViaObjectType `yaml:"viaObjectType"`
 }
 
 type compiler struct {
 	diags            Diagnostics
+	upstream         map[string]*CompiledOntology
+	importByAlias    map[string]*CompiledOntology
+	importByName     map[string]OntologyImport
 	ontologies       []located[rawOntology]
 	cipherChannels   []located[CipherChannel]
 	codeRules        []located[CodeRule]
@@ -182,8 +188,21 @@ type compiler struct {
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
 // The returned ontology may be partial when diagnostics contain errors.
 func Compile(files []*File) (*CompiledOntology, Diagnostics) {
+	return CompileWithOptions(files, CompileOptions{})
+}
+
+// CompileWithOptions compiles loaded files with optional same-organization upstream ontologies
+// for cross-ontology federation (FD001/FD002).
+func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, Diagnostics) {
+	up := opts.Upstream
+	if up == nil {
+		up = map[string]*CompiledOntology{}
+	}
 	c := &compiler{
-		linkNames: map[string]map[string]string{},
+		upstream:      up,
+		importByAlias: map[string]*CompiledOntology{},
+		importByName:  map[string]OntologyImport{},
+		linkNames:     map[string]map[string]string{},
 		out: &CompiledOntology{
 			Connectors:       map[string]Connector{},
 			CipherChannels:   map[string]*CipherChannel{},
@@ -207,6 +226,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		c.collect(f)
 	}
 	c.compileOntology()
+	c.compileImports()
 	for _, l := range c.cipherChannels {
 		c.compileCipherChannel(l)
 	}
@@ -225,6 +245,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.objectTypes {
 		c.compileObjectType(l)
 	}
+	c.compileExports()
 	for _, l := range c.linkTypes {
 		c.compileLinkType(l)
 	}
@@ -489,7 +510,7 @@ func (c *compiler) compileOntology() {
 	for _, o := range c.ontologies[1:] {
 		c.errf("G001", posOf(o.file, o.node), "ontology", "duplicate `ontology` definition (first defined at %s)", posOf(first.file, first.node))
 	}
-	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "description", "i18n", "actionLogs", "connectors", "cipherChannels")
+	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "description", "i18n", "actionLogs", "connectors", "cipherChannels", "exports", "imports")
 	if len(first.v.CipherChannels) > 0 {
 		ccNode := fieldNode(first.node, "cipherChannels")
 		for i, ch := range first.v.CipherChannels {
@@ -847,7 +868,9 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 				vt, ok := c.out.ValueTypes[prop.ValueType]
 				switch {
 				case !ok:
-					c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q not found%s", prop.ValueType, didYouMean(prop.ValueType, keys(c.out.ValueTypes)))
+					if !c.checkImportedAssetRef(fieldPos(f, e.val, "valueType"), pp+".valueType", "valueType", prop.ValueType) {
+						c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q not found%s", prop.ValueType, didYouMean(prop.ValueType, keys(c.out.ValueTypes)))
+					}
 				case vt.BaseType != prop.Type.Base:
 					c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q has baseType %s but the property type is %s", prop.ValueType, vt.BaseType, prop.Type)
 				}
@@ -1422,7 +1445,7 @@ func (c *compiler) checkAuthz(f string, n *yaml.Node, p string, ot *ObjectType) 
 func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "linkTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable", "viaObjectType", "properties")
+	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "targetOntology", "from", "to", "foreignKey", "joinTable", "viaObjectType", "properties")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "link type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -1431,18 +1454,23 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		return
 	}
 	lt := &LinkType{
-		APIName:       r.APIName,
-		DisplayName:   r.DisplayName,
-		I18n:          r.I18n,
-		From:          LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
-		To:            LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
-		ForeignKey:    r.ForeignKey,
-		JoinTable:     r.JoinTable,
-		ViaObjectType: r.ViaObjectType,
-		TableName:     LinkTableName(c.out.APIName, r.APIName),
-		Pos:           posOf(f, n),
+		APIName:        r.APIName,
+		DisplayName:    r.DisplayName,
+		I18n:           r.I18n,
+		TargetOntology: strings.TrimSpace(r.TargetOntology),
+		From:           LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
+		To:             LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
+		ForeignKey:     r.ForeignKey,
+		JoinTable:      r.JoinTable,
+		ViaObjectType:  r.ViaObjectType,
+		TableName:      LinkTableName(c.out.APIName, r.APIName),
+		Pos:            posOf(f, n),
 	}
 	c.out.LinkTypes[r.APIName] = lt
+	if lt.TargetOntology != "" {
+		c.compileCrossOntologyLinkType(l, lt)
+		return
+	}
 
 	endsOK := true
 	sides := []struct {

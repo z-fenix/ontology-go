@@ -43,6 +43,51 @@
             "$ref": "ontology.schema.json#/$defs/cipherChannel"
           }
         },
+        "exports": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Explicit allow-list of domain assets exported for same-organization cross-ontology federation (FD001).",
+          "properties": {
+            "valueTypes": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/typeName" }
+            },
+            "sharedProperties": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/memberName" }
+            },
+            "interfaceTypes": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/typeName" }
+            },
+            "objectTypes": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/typeName" }
+            }
+          }
+        },
+        "imports": {
+          "type": "array",
+          "description": "Read-only federation imports from same-organization upstream ontologies (FD001).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["alias", "ontology"],
+            "properties": {
+              "alias": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "ontology": {
+                "$ref": "common.schema.json#/$defs/ontologyName"
+              },
+              "minVersion": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
         "connectors": {
           "type": "object",
           "description": "Datasource connectors by name.",

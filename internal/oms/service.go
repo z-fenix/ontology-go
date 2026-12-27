@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -98,8 +99,8 @@ type PublishResult struct {
 // Publish runs the full state machine. The server re-compiles and re-validates — it never trusts
 // the client's compiled output (Spec §5.5).
 func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult, error) {
-	// [1] compile + validate
-	ont, diags := compileFiles(in.Files)
+	// [1] compile + validate (with same-organization upstream imports for cross-ontology federation)
+	ont, diags := s.compileFilesForOrg(ctx, in.Files)
 	if diags.HasErrors(false) {
 		return &PublishResult{Status: StatusFailed, Diagnostics: diags},
 			apperr.BadRequest("VALIDATION_FAILED", "ontology failed validation").WithDetails(map[string]any{"diagnostics": diags})
@@ -267,6 +268,11 @@ func (s *Service) activate(ctx context.Context, apiName string, version int64) e
 	if err := s.store.Activate(ctx, tx, apiName, version); err != nil {
 		return err
 	}
+	if compiled, cerr := s.store.GetCompiled(ctx, apiName, version); cerr == nil && compiled != nil {
+		if err := s.store.SyncOntologyImportsTx(ctx, tx, apiName, version, compiled); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -318,7 +324,13 @@ func ridItems(o *spec.CompiledOntology) []RIDItem {
 	add("object-type", keysOf(o.ObjectTypes))
 	add("link-type", keysOf(o.LinkTypes))
 	add("action-type", keysOf(o.ActionTypes))
-	add("value-type", keysOf(o.ValueTypes))
+	var localVTs []string
+	for k := range o.ValueTypes {
+		if !strings.Contains(k, ".") {
+			localVTs = append(localVTs, k)
+		}
+	}
+	add("value-type", localVTs)
 	return items
 }
 

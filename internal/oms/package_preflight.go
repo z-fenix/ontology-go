@@ -160,7 +160,7 @@ func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, a
 			if merr != nil {
 				out.CompileErrors = append(out.CompileErrors, merr.Error())
 			} else {
-				candidate, diags := compileFiles(srcFiles)
+				candidate, diags := s.compileFilesForOrg(ctx, srcFiles)
 				for _, d := range diags {
 					if d.Severity == spec.SevError {
 						out.CompileErrors = append(out.CompileErrors, fmt.Sprintf("%s: %s", d.Code, d.Message))

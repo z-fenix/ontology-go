@@ -134,6 +134,14 @@ function formatCheckSummary(ck: ProposalCheck, t: TFunction): string {
         ? t("governance.checkSummary.sdkCompatPass", { total })
         : t("governance.checkSummary.sdkCompatFail", { impacted, total });
     }
+    case "cross_ontology_consumers": {
+      const total = Number(details.totalConsumers ?? 0);
+      const impacted = Number(details.impactedCount ?? 0);
+      if (total === 0) return t("governance.checkSummary.federationNone");
+      return impacted === 0
+        ? t("governance.checkSummary.federationPass", { total })
+        : t("governance.checkSummary.federationFail", { impacted, total });
+    }
     case "aip_eval_regression": {
       const mode = String(details.mode ?? "replay");
       if (details.skipped || mode === "off") return t("governance.checkSummary.evalGateOff");
@@ -766,7 +774,7 @@ export function ProposalWorkbench({
                   </Callout>
                 )}
 
-                {/* 6 Pre-Merge Gate Check Cards */}
+                {/* Pre-Merge Gate Check Cards */}
                 <div className="flex flex-col gap-1.5">
                   <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                     {t("governance.proposalChecksTitle")}
@@ -827,6 +835,55 @@ export function ProposalWorkbench({
                               {(app.issues ?? []).map((iss, idx) => (
                                 <li key={`${iss.assetKind}-${iss.assetName}-${iss.field ?? idx}`} className="font-mono-num">
                                   [{iss.assetKind}] {iss.assetName}{iss.field ? `.${iss.field}` : ""} — {iss.message}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Gate 7: Impacted Cross-Ontology Consumer Breakdown */}
+                {(() => {
+                  const fedCk = detail.checks.find((c) => c.name === "cross_ontology_consumers");
+                  const consumers = (fedCk?.details?.impactedConsumers as Array<{
+                    consumerOntology: string;
+                    consumerVersion: number;
+                    alias: string;
+                    minVersion?: number;
+                    reasons?: string[];
+                  }> | undefined) ?? [];
+                  if (consumers.length === 0) return null;
+                  return (
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--danger-border, var(--border-subtle))", background: "var(--bg-surface-muted)" }}
+                      data-testid="proposal-federation-impact-panel"
+                    >
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                        <AlertTriangle size={13} style={{ color: "var(--danger, var(--accent))" }} />
+                        {t("governance.federationImpactTitle", { count: consumers.length })}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {consumers.map((c) => (
+                          <div
+                            key={`${c.consumerOntology}-${c.alias}`}
+                            className="rounded-md border p-2 text-[11.5px]"
+                            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-mono-num font-semibold">{c.consumerOntology}</span>
+                              <div className="flex items-center gap-1.5">
+                                <Badge tone="ai" mono>{c.alias}</Badge>
+                                <Badge tone="blue" mono>v{c.consumerVersion}</Badge>
+                              </div>
+                            </div>
+                            <ul className="m-0 pl-4 list-disc text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {(c.reasons ?? []).map((reason, idx) => (
+                                <li key={`${c.consumerOntology}-${idx}`} className="font-mono-num">
+                                  {reason}
                                 </li>
                               ))}
                             </ul>

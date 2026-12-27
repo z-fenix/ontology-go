@@ -51,6 +51,7 @@ import type {
   CompiledOntology,
   ContextResult,
   CreateSavedObjectSetRequest,
+  FederationDependenciesResponse,
   DomainMemory,
   ErasedTombstone,
   ErasureReceipt,
@@ -260,6 +261,31 @@ export function getCompiledOntology(cfg: SessionConfig, version?: number): Promi
 export async function listVersions(cfg: SessionConfig): Promise<VersionRecord[]> {
   const res = await requestJson<{ versions?: VersionRecord[] }>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/versions`, cfg);
   return res.versions ?? [];
+}
+
+export function getFederationDependencies(
+  cfg: SessionConfig,
+  ontology?: string,
+): Promise<FederationDependenciesResponse> {
+  const target = ontology || cfg.ontology;
+  return requestJson<FederationDependenciesResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(target)}/federation`,
+    cfg,
+  );
+}
+
+export function deleteOntology(
+  cfg: SessionConfig,
+  ontology?: string,
+): Promise<{ ontology: string; deleted: boolean }> {
+  const target = ontology || cfg.ontology;
+  return requestJson<{ ontology: string; deleted: boolean }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(target)}`,
+    cfg,
+    { method: "DELETE" },
+  );
 }
 
 export function diffVersions(cfg: SessionConfig, targetVer: number, baseVer: number): Promise<VersionDiffResult> {

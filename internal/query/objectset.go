@@ -395,6 +395,9 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	if asOf != nil {
 		return s.temporalObjectSetSearch(ctx, c, ont, expanded, req, *asOf)
 	}
+	if fedPage, handled, ferr := s.tryCrossOntologySearchAround(ctx, c, ont, expanded, req); handled {
+		return fedPage, ferr
+	}
 	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
 		return s.Search(ctx, c, vType, SearchRequest{
 			Where:           vWhere,

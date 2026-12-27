@@ -105,7 +105,25 @@ func (r *Registry) Serves(ontology string) bool {
 	if r.allowAny {
 		return true
 	}
-	return r.allowed[ontology]
+	r.mu.RLock()
+	ok := r.allowed[ontology]
+	r.mu.RUnlock()
+	return ok
+}
+
+// Allow dynamically permits an additional compiler-validated upstream ontology (e.g. a
+// cross-ontology import target declared by an already-served ontology) to be loaded lazily.
+func (r *Registry) Allow(ontology string) {
+	ontology = strings.TrimSpace(ontology)
+	if ontology == "" || r.allowAny {
+		return
+	}
+	r.mu.Lock()
+	if r.allowed == nil {
+		r.allowed = map[string]bool{}
+	}
+	r.allowed[ontology] = true
+	r.mu.Unlock()
 }
 
 // DefaultOntology returns the fallback ontology name when none is attached to context.
@@ -116,6 +134,8 @@ func (r *Registry) AllowedMap() map[string]bool {
 	if r.allowAny {
 		return nil
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make(map[string]bool, len(r.allowed))
 	for k, v := range r.allowed {
 		out[k] = v

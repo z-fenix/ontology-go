@@ -199,7 +199,7 @@ func (s *Service) ValidateBranchFiles(ctx context.Context, ontology, branch stri
 	if v, verr := getStudioSchemaValidator(); verr == nil && len(loaded) > 0 {
 		all = append(all, v.Check(loaded)...)
 	}
-	compiled, cdiags := spec.Compile(loaded)
+	compiled, cdiags := s.compileLoadedForOrg(ctx, loaded)
 	all = append(all, cdiags...)
 	if compiled != nil && ontology != "" && compiled.APIName != "" && compiled.APIName != ontology {
 		all = append(all, spec.Diagnostic{

@@ -465,7 +465,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		for _, nav := range ont.NavigationNames(name) {
 			n, ok := ont.Navigate(name, nav)
-			if !ok || classOf[n.Target] == "" {
+			if !ok {
+				continue
+			}
+			if n.TargetOntology != "" {
+				up := strings.ToUpper(nav[:1]) + nav[1:]
+				mname := javaName("links"+up, taken)
+				taken[mname] = true
+				fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				fmt.Fprintf(&b, "        public Page<OntologyObject<Map<String, Object>>> %s(String pk) {\n", mname)
+				fmt.Fprintf(&b, "            return linksOf(pk, %s, m -> m, null, null);\n        }\n", javaString(nav))
+				continue
+			}
+			if classOf[n.Target] == "" {
 				continue
 			}
 			target := classOf[n.Target]

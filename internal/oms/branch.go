@@ -252,7 +252,7 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	if b.Status != "OPEN" {
 		return nil, apperr.Conflict("BRANCH_NOT_OPEN", "branch %q is %s, not OPEN", branch, b.Status)
 	}
-	ont, diags := compileFiles(files)
+	ont, diags := s.compileFilesForOrg(ctx, files)
 	if diags.HasErrors(false) {
 		return &PublishResult{Status: StatusFailed, Diagnostics: diags},
 			apperr.BadRequest("VALIDATION_FAILED", "ontology failed validation").WithDetails(map[string]any{"diagnostics": diags})

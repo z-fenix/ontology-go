@@ -486,7 +486,9 @@ func (c *compiler) checkImplements(f string, n *yaml.Node, p string, ot *ObjectT
 		seen[name] = true
 		it, ok := c.out.InterfaceTypes[name]
 		if !ok {
-			c.errf("IM001", pos, p+".implements", "object type %q implements unknown interface %q%s", ot.APIName, name, didYouMean(name, keys(c.out.InterfaceTypes)))
+			if !c.checkImportedAssetRef(pos, p+".implements", "interfaceType", name) {
+				c.errf("IM001", pos, p+".implements", "object type %q implements unknown interface %q%s", ot.APIName, name, didYouMean(name, keys(c.out.InterfaceTypes)))
+			}
 			continue
 		}
 		for _, pname := range it.PropertyOrder {

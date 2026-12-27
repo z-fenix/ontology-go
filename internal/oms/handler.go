@@ -235,6 +235,8 @@ func (h *Handler) Routes() http.Handler {
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
+		r.Delete("/", h.requireOwner(h.deleteOntology))
+		r.Get("/federation", h.getFederationDependencies)
 		r.Get("/runtimes", h.listOntologyRuntimes)
 		r.Put("/runtimes/{name}", h.requireOwner(h.upsertRuntime))
 		r.Delete("/runtimes/{name}", h.requireOwner(h.deleteRuntime))

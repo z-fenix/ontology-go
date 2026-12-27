@@ -19,9 +19,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "objectType",
-        "apiName",
-        "cardinality"
+        "objectType"
       ],
       "properties": {
         "objectType": {
@@ -57,6 +55,10 @@
         },
         "i18n": {
           "$ref": "common.schema.json#/$defs/i18nMap"
+        },
+        "targetOntology": {
+          "type": "string",
+          "description": "Imported upstream ontology apiName or alias for a read-only cross-ontology foreignKey link (FD002)."
         },
         "from": {
           "$ref": "link-types.schema.json#/$defs/linkSide"

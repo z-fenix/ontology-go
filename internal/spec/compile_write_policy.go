@@ -69,6 +69,12 @@ func (c *compiler) checkMarkingInheritanceAndWritePolicy(f string, n *yaml.Node,
 						linkRef, ot.APIName)
 					continue
 				}
+				if lt.IsCrossOntology() {
+					c.errf("FD002", miPos, lp,
+						"markingInheritance.inheritFromLinks cannot traverse cross-ontology link %q targeting %q",
+						linkRef, lt.TargetOntology)
+					continue
+				}
 				normLinks = append(normLinks, linkRef)
 			}
 			mi.InheritFromLinks = normLinks

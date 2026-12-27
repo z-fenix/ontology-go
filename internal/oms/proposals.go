@@ -528,7 +528,7 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 	var compileDiags spec.Diagnostics
 	if b != nil {
 		if branchFiles, ferr := s.store.LoadFiles(ctx, ontology, prop.SourceBranch, currentHead); ferr == nil && len(branchFiles) > 0 {
-			_, compileDiags = compileFiles(branchFiles)
+			_, compileDiags = s.compileFilesForOrg(ctx, branchFiles)
 		}
 	}
 	detail.Diagnostics = compileDiags
@@ -650,7 +650,14 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		detail.BlockingReasons = append(detail.BlockingReasons, evalBlockReason)
 	}
 
-	// 6. Reviewer quorum & unresolved REQUEST_CHANGES check
+	// 6. Cross-ontology downstream consumer compatibility gate (FD001/FD002)
+	fedCheck, fedBlockReason := s.evaluateCrossOntologyConsumersGate(ctx, ontology, mainOnt, branchOnt)
+	detail.Checks = append(detail.Checks, fedCheck)
+	if fedBlockReason != "" {
+		detail.BlockingReasons = append(detail.BlockingReasons, fedBlockReason)
+	}
+
+	// 7. Reviewer quorum & unresolved REQUEST_CHANGES check
 	required := prot.MinApprovals
 	if hasBreaking && prot.MinApprovalsForBreaking > required {
 		required = prot.MinApprovalsForBreaking
@@ -1126,6 +1133,9 @@ func (s *Service) MergeProposal(
 		case "aip_eval_regression_failed":
 			return nil, apperr.Conflict("AIP_EVAL_REGRESSION_FAILED",
 				"proposal #%d failed AIP evaluation regression gate", prop.Number)
+		case "cross_ontology_consumers_broken":
+			return nil, apperr.Conflict("CROSS_ONTOLOGY_CONSUMERS_BROKEN",
+				"proposal #%d breaks exported contracts referenced by downstream ontologies", prop.Number)
 		case "changes_requested":
 			return nil, apperr.Conflict("CHANGES_REQUESTED", "unresolved change requests block merge of proposal #%d", prop.Number)
 		case "approvals_required":

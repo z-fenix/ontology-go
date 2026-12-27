@@ -91,6 +91,7 @@ interface ObjectExplorerViewProps {
   initialFocusObject?: { type: string; pk: string; tab?: string } | null;
   onFocusConsumed?: () => void;
   onOpenInVertex?: (obj: ObjectView) => void;
+  onJumpToFederatedObject?: (targetOntology: string, objectType: string, pk: string) => void;
 }
 
 function coerceFilterVal(raw: string, baseType?: string): unknown {
@@ -223,6 +224,7 @@ export function ObjectExplorerView({
   initialFocusObject,
   onFocusConsumed,
   onOpenInVertex,
+  onJumpToFederatedObject,
 }: ObjectExplorerViewProps) {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
@@ -798,7 +800,7 @@ export function ObjectExplorerView({
     }
 
     const outLinks = Object.values(ontology.linkTypes ?? []).filter(
-      (l) => l.from.objectType === obj.type || l.to.objectType === obj.type,
+      (l) => l.from.objectType === obj.type || (!l.targetOntology && l.to.objectType === obj.type),
     );
     if (outLinks.length > 0) {
       setLinksLoading(true);
@@ -2304,53 +2306,87 @@ export function ObjectExplorerView({
                 ) : (
                   Object.entries(linkedMap).map(([linkName, items]) => {
                     const lt = Object.values(ontology.linkTypes ?? {}).find(
-                      (l) => l.apiName === linkName || l.from.apiName === linkName || l.to.apiName === linkName,
+                      (l) => l.apiName === linkName || l.from.apiName === linkName || (!l.targetOntology && l.to.apiName === linkName),
                     );
                     const linkLabel = lt ? resolveLabel(lt, locale, linkName) : linkName;
+                    const federatedOnt = lt?.targetOntology || items[0]?.ontology || "";
                     return (
                       <Card key={linkName}>
-                        <CardHeader title={<span title={linkName}>{linkLabel}</span>} action={<Badge mono>{items.length}</Badge>} />
+                        <CardHeader
+                          title={
+                            <span className="flex items-center gap-1.5 flex-wrap" title={linkName}>
+                              <span>{linkLabel}</span>
+                              {federatedOnt && (
+                                <Badge tone="ai" mono data-testid={`federated-link-badge-${linkName}`}>
+                                  {t("federation.readOnlyBadge", { ontology: federatedOnt })}
+                                </Badge>
+                              )}
+                            </span>
+                          }
+                          action={<Badge mono>{items.length}</Badge>}
+                        />
                         <CardBody className="py-2 flex flex-col gap-1.5">
                           {items.length === 0 ? (
                             <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>{t("explorer.noLinkedItems")}</span>
                           ) : (
-                            items.map((item) => (
-                              <div
-                                key={item.rid || item.pk}
-                                className="flex flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px]"
-                                style={{ borderColor: "var(--border-subtle)" }}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <Badge tone="blue">{resolveLabel(ontology.objectTypes[item.type], locale, item.type)}</Badge>
-                                    <strong className="font-mono-num truncate">{item.pk}</strong>
+                            items.map((item) => {
+                              const itemOnt = item.ontology || lt?.targetOntology || "";
+                              const importedMeta = itemOnt
+                                ? ontology.importedObjectTypes?.[`${itemOnt}.${item.type}`]
+                                : undefined;
+                              const typeLabel = importedMeta
+                                ? resolveLabel(importedMeta, locale, item.type)
+                                : resolveLabel(ontology.objectTypes[item.type], locale, item.type);
+                              return (
+                                <div
+                                  key={item.rid || item.pk}
+                                  className="flex flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px]"
+                                  style={{ borderColor: "var(--border-subtle)" }}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <Badge tone={itemOnt ? "ai" : "blue"}>{typeLabel}</Badge>
+                                      <strong className="font-mono-num truncate">{item.pk}</strong>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {itemOnt && onJumpToFederatedObject && (
+                                        <Button
+                                          size="xs"
+                                          icon={<ExternalLink size={11} />}
+                                          data-testid={`federated-open-${itemOnt}-${item.pk}`}
+                                          onClick={() => onJumpToFederatedObject(itemOnt, item.type, item.pk)}
+                                        >
+                                          {t("federation.jumpToOntology")}
+                                        </Button>
+                                      )}
+                                      {!itemOnt && onOpenInVertex && (
+                                        <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
+                                          {t("explorer.btnGraph")}
+                                        </Button>
+                                      )}
+                                    </div>
                                   </div>
-                                  {onOpenInVertex && (
-                                    <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
-                                      {t("explorer.btnGraph")}
-                                    </Button>
+                                  {item.linkProperties && Object.keys(item.linkProperties).length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                                      {Object.entries(item.linkProperties).map(([epKey, epVal]) => {
+                                        const epRedacted = (item.__linkRedacted ?? []).includes(epKey);
+                                        const epDef = lt?.properties?.[epKey];
+                                        const epLbl = resolveLabel(epDef, locale, epKey);
+                                        return epRedacted ? (
+                                          <Badge key={epKey} tone="amber">
+                                            <Lock size={9} /> {epLbl}
+                                          </Badge>
+                                        ) : (
+                                          <Badge key={epKey} tone="neutral" mono>
+                                            {epLbl}: {formatCellValue(epVal)}
+                                          </Badge>
+                                        );
+                                      })}
+                                    </div>
                                   )}
                                 </div>
-                                {item.linkProperties && Object.keys(item.linkProperties).length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
-                                    {Object.entries(item.linkProperties).map(([epKey, epVal]) => {
-                                      const epRedacted = (item.__linkRedacted ?? []).includes(epKey);
-                                      const epDef = lt?.properties?.[epKey];
-                                      const epLbl = resolveLabel(epDef, locale, epKey);
-                                      return epRedacted ? (
-                                        <Badge key={epKey} tone="amber">
-                                          <Lock size={9} /> {epLbl}
-                                        </Badge>
-                                      ) : (
-                                        <Badge key={epKey} tone="neutral" mono>
-                                          {epLbl}: {formatCellValue(epVal)}
-                                        </Badge>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            ))
+                              );
+                            })
                           )}
                         </CardBody>
                       </Card>

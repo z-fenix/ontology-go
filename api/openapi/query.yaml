@@ -394,6 +394,13 @@ paths:
       summary: Search a composable ObjectSet AST
       tags:
       - objectSets
+      parameters:
+      - name: X-Onto-Target-Branch
+        in: header
+        required: false
+        description: Optional cross-ontology target branch override for draft integration testing (e.g. enterprise_core=draft-v2). Defaults to active main.
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -1954,6 +1961,12 @@ paths:
       tags:
       - objects
       parameters:
+      - name: X-Onto-Target-Branch
+        in: header
+        required: false
+        description: Optional cross-ontology target branch override for draft integration testing (e.g. enterprise_core=draft-v2). Defaults to active main.
+        schema:
+          type: string
       - name: ontologyVersion
         in: query
         required: false
@@ -4117,6 +4130,9 @@ components:
       - version
       - properties
       properties:
+        ontology:
+          type: string
+          description: Owning ontology apiName when returned from a cross-ontology federated traversal.
         type:
           type: string
           description: Object type apiName.

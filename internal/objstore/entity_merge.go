@@ -553,7 +553,7 @@ func migrateEntityLinksTx(
 
 	for _, lname := range linkNames {
 		lt := ont.LinkTypes[lname]
-		if lt == nil {
+		if lt == nil || lt.IsCrossOntology() {
 			continue
 		}
 		if lt.ForeignKey != nil {

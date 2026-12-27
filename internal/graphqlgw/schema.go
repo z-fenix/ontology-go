@@ -128,6 +128,17 @@ func upperFirst(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
+func upperCamel(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == ' '
+	})
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(upperFirst(p))
+	}
+	return b.String()
+}
+
 func toInt64(v any) any {
 	switch x := v.(type) {
 	case int:
@@ -387,6 +398,46 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		typeName[name] = tn
 	}
 
+	// Build read-only GraphQL Object types for imported cross-ontology target ObjectTypes (FD002).
+	federatedObjects := map[string]*gql.Object{}
+	for _, impKey := range sortedKeys(ont.ImportedObjectTypes) {
+		imp := ont.ImportedObjectTypes[impKey]
+		if imp == nil {
+			continue
+		}
+		ftn := gqlName(upperCamel(imp.Ontology) + "_" + imp.APIName)
+		if err := names.take(ftn, "imported object type "+impKey); err != nil {
+			ftn = gqlName("Federated_" + upperCamel(imp.Ontology) + "_" + imp.APIName)
+			_ = names.take(ftn, "imported object type "+impKey)
+		}
+		impCopy := imp
+		federatedObjects[impKey] = gql.NewObject(gql.ObjectConfig{
+			Name:        ftn,
+			Description: fmt.Sprintf("Read-only federated %s.%s object (dual-side security trimmed).", impCopy.Ontology, impCopy.APIName),
+			Fields: gql.FieldsThunk(func() gql.Fields {
+				ff := gql.Fields{
+					"ontology": &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
+					"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+					"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
+					"version":  &gql.Field{Type: longScalar, Resolve: srcField("version")},
+					"redacted": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
+				}
+				for _, pn := range impCopy.PropertyOrder {
+					p := impCopy.Properties[pn]
+					if p == nil || p.Type.Base == spec.TVector {
+						continue
+					}
+					fname := gqlName(pn)
+					if _, clash := ff[fname]; clash {
+						fname = "prop_" + fname
+					}
+					ff[fname] = &gql.Field{Type: propType(ont, ftn, pn, p, names, geoPointObj, mediaReferenceObj), Resolve: propField(pn)}
+				}
+				return ff
+			}),
+		})
+	}
+
 	// Object types are created first with thunked fields, so links can refer to any of them.
 	for _, name := range types {
 		name := name
@@ -419,14 +470,22 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			}
 			for _, nav := range ont.NavigationNames(name) {
 				n, ok := ont.Navigate(name, nav)
-				if !ok || objects[n.Target] == nil {
+				if !ok {
+					continue
+				}
+				var target *gql.Object
+				if n.TargetOntology != "" {
+					target = federatedObjects[n.TargetOntology+"."+n.Target]
+				} else {
+					target = objects[n.Target]
+				}
+				if target == nil {
 					continue
 				}
 				fname := gqlName(nav)
 				if _, clash := fields[fname]; clash {
 					fname = "link_" + fname
 				}
-				target := objects[n.Target]
 				if n.Many {
 					res.listFields[fname] = true
 					fields[fname] = &gql.Field{
@@ -2029,7 +2088,7 @@ func linkedScalarFields(ont *spec.CompiledOntology, rootType string) []linkedFie
 			continue
 		}
 		nav, ok := ont.Navigate(rootType, navName)
-		if !ok || nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
+		if !ok || nav.Many || nav.TargetOntology != "" || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
 			continue
 		}
 		tgtOT := ont.ObjectTypes[nav.Target]

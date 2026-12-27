@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next";
 import {
   diffBranch,
   diffVersions,
+  getFederationDependencies,
   listBranches,
   listCodeRules,
   listMigrations,
@@ -59,6 +60,7 @@ import type {
   BranchRecord,
   CodeRuleView,
   CompiledOntology,
+  FederationDependenciesResponse,
   Property,
   SpecChange,
   VersionDiffResult,
@@ -130,7 +132,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     kind: "object",
     id: objectTypes[0]?.apiName ?? "",
   }));
-  const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health">("contract");
+  const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation">("contract");
+  const [federationDeps, setFederationDeps] = useState<FederationDependenciesResponse | null>(null);
+  const [federationLoading, setFederationLoading] = useState(false);
 
   const [codeRules, setCodeRules] = useState<CodeRuleView[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -177,21 +181,26 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
 
   useEffect(() => {
     let cancelled = false;
+    setFederationLoading(true);
     void (async () => {
       try {
-        const [v, b, m, cr] = await Promise.all([
+        const [v, b, m, cr, fed] = await Promise.all([
           listVersions(session).catch(() => []),
           listBranches(session).catch(() => []),
           listMigrations(session).catch(() => []),
           listCodeRules(session).catch(() => ({ codeRules: [], watermarks: [] })),
+          getFederationDependencies(session).catch(() => null),
         ]);
         if (cancelled) return;
         setVersions(v);
         setBranches(b);
         setMigrations(m);
         setCodeRules(cr.codeRules);
+        setFederationDeps(fed);
       } catch {
         // ignore optional metadata endpoints
+      } finally {
+        if (!cancelled) setFederationLoading(false);
       }
     })();
     return () => {
@@ -257,7 +266,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
 
   const relatedLinks = useMemo(() => {
     if (!currentOT) return [];
-    return linkTypes.filter((l) => l.from.objectType === currentOT.apiName || l.to.objectType === currentOT.apiName);
+    return linkTypes.filter(
+      (l) => l.from.objectType === currentOT.apiName || (!l.targetOntology && l.to.objectType === currentOT.apiName),
+    );
   }, [currentOT, linkTypes]);
 
   const relatedActions = useMemo(() => {
@@ -552,7 +563,8 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               onChange={setViewMode}
               options={[
                 { value: "contract", label: t("ontology.tabSchema") },
-                { value: "er", label: t("ontology.tabTopology") },
+                { value: "er", label: t("ontology.tabTopology"), testId: "ontology-view-er" },
+                { value: "federation", label: t("federation.tabTitle"), testId: "ontology-view-federation" },
                 { value: "lineage", label: isEn ? "Lineage & Impact" : "字段血缘" },
                 { value: "health", label: isEn ? "Data Health" : "健康质检" },
               ]}
@@ -568,13 +580,156 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           </div>
         </div>
 
-        {/* Mode 1: Layered ER Topology, Lineage DAG, or Data Health */}
+        {/* Mode 1: Layered ER Topology, Federation Contracts, Lineage DAG, or Data Health */}
         {viewMode === "er" ? (
           <OntologyTopologyGraph
             ontology={ontology}
             selectedObjectType={currentOT?.apiName ?? ""}
             onSelectObjectType={(apiName) => setSelected({ kind: "object", id: apiName })}
           />
+        ) : viewMode === "federation" ? (
+          <div className="flex flex-col gap-3" data-testid="ontology-federation-panel">
+            <Card>
+              <CardHeader
+                title={
+                  <>
+                    <Layers size={15} style={{ color: "var(--ai, var(--accent))" }} />
+                    {t("federation.panelTitle")}
+                  </>
+                }
+                action={<Badge tone="ai" mono>{ontology.apiName} · v{ontology.version}</Badge>}
+              />
+              <CardBody className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                {federationLoading ? t("federation.loading") : t("federation.panelDesc")}
+              </CardBody>
+            </Card>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Exports Whitelist */}
+              <Card>
+                <CardHeader title={t("federation.exportsTitle")} />
+                <CardBody className="flex flex-col gap-2 text-[12px]">
+                  {(() => {
+                    const exp = federationDeps?.exports ?? ontology.exports;
+                    const groups: Array<[string, string[]]> = [
+                      [t("federation.objectTypesLabel"), exp?.objectTypes ?? []],
+                      [t("federation.interfaceTypesLabel"), exp?.interfaceTypes ?? []],
+                      [t("federation.sharedPropertiesLabel"), exp?.sharedProperties ?? []],
+                      [t("federation.valueTypesLabel"), exp?.valueTypes ?? []],
+                    ].filter(([, arr]) => arr.length > 0) as Array<[string, string[]]>;
+                    if (groups.length === 0) {
+                      return <div style={{ color: "var(--text-muted)" }}>{t("federation.exportsEmpty")}</div>;
+                    }
+                    return groups.map(([label, items]) => (
+                      <div key={label} className="flex flex-col gap-1">
+                        <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>{label}</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {items.map((name) => (
+                            <Badge key={`${label}:${name}`} tone="blue" mono>{name}</Badge>
+                          ))}
+                        </div>
+                      </div>
+                    ));
+                  })()}
+                </CardBody>
+              </Card>
+
+              {/* Declared Read-Only Imports */}
+              <Card>
+                <CardHeader title={t("federation.importsTitle")} />
+                <CardBody className="flex flex-col gap-2 text-[12px]">
+                  {(() => {
+                    const imps = federationDeps?.imports ?? ontology.imports ?? [];
+                    if (imps.length === 0) {
+                      return <div style={{ color: "var(--text-muted)" }}>{t("federation.importsEmpty")}</div>;
+                    }
+                    return imps.map((imp) => (
+                      <div
+                        key={`${imp.alias}:${imp.ontology}`}
+                        className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Badge tone="ai" mono>{imp.alias}</Badge>
+                          <span className="font-mono-num font-semibold truncate">{imp.ontology}</span>
+                        </div>
+                        <Badge mono>
+                          {t("federation.minVersionLabel")}: v{imp.minVersion ?? 1}
+                        </Badge>
+                      </div>
+                    ));
+                  })()}
+                </CardBody>
+              </Card>
+
+              {/* Upstream Providers */}
+              <Card>
+                <CardHeader
+                  title={t("federation.upstreamTitle")}
+                  action={<Badge mono>{federationDeps?.upstreamProviders?.length ?? 0}</Badge>}
+                />
+                <CardBody className="flex flex-col gap-2 text-[12px]">
+                  {(federationDeps?.upstreamProviders ?? []).length === 0 ? (
+                    <div style={{ color: "var(--text-muted)" }}>{t("federation.upstreamEmpty")}</div>
+                  ) : (
+                    (federationDeps?.upstreamProviders ?? []).map((ref) => (
+                      <div
+                        key={`up:${ref.providerOntology}:${ref.alias}`}
+                        className="rounded-md border px-3 py-2 flex flex-col gap-1"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-num font-semibold">{ref.providerOntology}</span>
+                          <Badge tone="ai" mono>{t("federation.aliasLabel")}: {ref.alias}</Badge>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(ref.referencedAssets?.objectTypes ?? []).map((n) => <Badge key={`ot:${n}`} tone="blue" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.interfaceTypes ?? []).map((n) => <Badge key={`if:${n}`} tone="green" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.sharedProperties ?? []).map((n) => <Badge key={`sp:${n}`} tone="amber" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.valueTypes ?? []).map((n) => <Badge key={`vt:${n}`} mono>{n}</Badge>)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardBody>
+              </Card>
+
+              {/* Downstream Consumers */}
+              <Card>
+                <CardHeader
+                  title={t("federation.downstreamTitle")}
+                  action={<Badge mono>{federationDeps?.downstreamConsumers?.length ?? 0}</Badge>}
+                />
+                <CardBody className="flex flex-col gap-2 text-[12px]">
+                  {(federationDeps?.downstreamConsumers ?? []).length === 0 ? (
+                    <div style={{ color: "var(--text-muted)" }}>{t("federation.downstreamEmpty")}</div>
+                  ) : (
+                    (federationDeps?.downstreamConsumers ?? []).map((ref) => (
+                      <div
+                        key={`dn:${ref.consumerOntology}:${ref.alias}`}
+                        className="rounded-md border px-3 py-2 flex flex-col gap-1"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-num font-semibold">{ref.consumerOntology}</span>
+                          <div className="flex items-center gap-1.5">
+                            <Badge tone="ai" mono>{ref.alias}</Badge>
+                            <Badge tone="blue" mono>v{ref.consumerVersion}</Badge>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(ref.referencedAssets?.objectTypes ?? []).map((n) => <Badge key={`ot:${n}`} tone="blue" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.interfaceTypes ?? []).map((n) => <Badge key={`if:${n}`} tone="green" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.sharedProperties ?? []).map((n) => <Badge key={`sp:${n}`} tone="amber" mono>{n}</Badge>)}
+                          {(ref.referencedAssets?.valueTypes ?? []).map((n) => <Badge key={`vt:${n}`} mono>{n}</Badge>)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardBody>
+              </Card>
+            </div>
+          </div>
         ) : viewMode === "lineage" || viewMode === "health" ? (
           <GovernanceLineageHealthPanel mode={viewMode} ontology={ontology} session={session} />
         ) : currentCodeRule ? (
@@ -947,7 +1102,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                         ) : (
                           relatedLinks.map((l) => {
                             const targetType = l.from.objectType === currentOT.apiName ? l.to.objectType : l.from.objectType;
-                            const tgtLabel = resolveLabel(ontology.objectTypes[targetType], locale, targetType);
+                            const importedMeta = l.targetOntology
+                              ? ontology.importedObjectTypes?.[`${l.targetOntology}.${targetType}`]
+                              : undefined;
+                            const tgtLabel = importedMeta
+                              ? resolveLabel(importedMeta, locale, `${l.targetOntology}.${targetType}`)
+                              : resolveLabel(ontology.objectTypes[targetType], locale, l.targetOntology ? `${l.targetOntology}.${targetType}` : targetType);
                             return (
                               <div
                                 key={l.apiName}
@@ -958,7 +1118,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                 <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                   <span className="font-semibold truncate">{resolveLabel(l, locale, l.apiName)}</span>
                                   <span style={{ color: "var(--text-muted)" }}>→</span>
-                                  <Badge tone="blue">{tgtLabel}</Badge>
+                                  <Badge tone={l.targetOntology ? "ai" : "blue"}>{tgtLabel}</Badge>
+                                  {l.targetOntology && (
+                                    <Badge tone="ai" mono data-testid={`federated-link-badge-${l.apiName}`}>
+                                      {t("federation.readOnlyBadge", { ontology: l.targetOntology })}
+                                    </Badge>
+                                  )}
                                   {l.viaObjectType && <Badge tone="ai">{t("modelingExtra.objectifiedBadge")}</Badge>}
                                 </div>
                                 <Badge mono>
@@ -1022,6 +1187,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               title={<><Link2 size={15} /> {resolveLabel(currentLink, locale, currentLink.apiName)}</>}
               action={
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  {currentLink.targetOntology && (
+                    <Badge tone="ai" mono data-testid={`federated-link-badge-${currentLink.apiName}`}>
+                      {t("federation.readOnlyBadge", { ontology: currentLink.targetOntology })}
+                    </Badge>
+                  )}
                   {currentLink.viaObjectType && <Badge tone="ai">{t("modelingExtra.objectifiedBadge")}</Badge>}
                   <Badge tone="blue" mono>{currentLink.apiName}</Badge>
                 </div>
@@ -1041,12 +1211,22 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
                 <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Target (To)" : "目标端 (To)"}</div>
                 <div className="mt-1 font-semibold text-[14px]">
-                  {resolveLabel(ontology.objectTypes[currentLink.to.objectType], locale, currentLink.to.objectType)}
-                  <span className="font-mono-num text-[12px] ml-1.5" style={{ color: "var(--text-muted)" }}>
-                    .{currentLink.to.apiName}
-                  </span>
+                  {currentLink.targetOntology
+                    ? resolveLabel(
+                        ontology.importedObjectTypes?.[`${currentLink.targetOntology}.${currentLink.to.objectType}`],
+                        locale,
+                        `${currentLink.targetOntology}.${currentLink.to.objectType}`,
+                      )
+                    : resolveLabel(ontology.objectTypes[currentLink.to.objectType], locale, currentLink.to.objectType)}
+                  {currentLink.to.apiName && (
+                    <span className="font-mono-num text-[12px] ml-1.5" style={{ color: "var(--text-muted)" }}>
+                      .{currentLink.to.apiName}
+                    </span>
+                  )}
                 </div>
-                <Badge tone="green" mono className="mt-2">{currentLink.to.cardinality}</Badge>
+                <Badge tone={currentLink.targetOntology ? "ai" : "green"} mono className="mt-2">
+                  {currentLink.targetOntology ? `${currentLink.targetOntology} · RO` : currentLink.to.cardinality}
+                </Badge>
               </div>
               {currentLink.foreignKey && (
                 <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>

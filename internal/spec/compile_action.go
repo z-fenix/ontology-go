@@ -881,6 +881,10 @@ func (c *compiler) checkLinkRule(f string, n *yaml.Node, p string, at *ActionTyp
 		c.errf("AT004", posOf(f, n), p+".linkType", "unknown link type %q%s", linkType, didYouMean(linkType, keys(c.out.LinkTypes)))
 		return
 	}
+	if lt.IsCrossOntology() {
+		c.errf("FD002", posOf(f, n), p+".linkType", "action cannot mutate read-only cross-ontology link %q targeting %q", linkType, lt.TargetOntology)
+		return
+	}
 	if requireSet && len(set) == 0 {
 		c.errf("AT004", posOf(f, n), p+".set", "updateLink must set at least one edge property")
 	}
@@ -1058,6 +1062,10 @@ func (c *compiler) checkApproverFromProperty(f string, n *yaml.Node, sp string, 
 	nav, ok := c.out.Navigate(ot.APIName, navName)
 	if !ok {
 		c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown link navigation %q on %s", navName, ot.APIName)
+		return
+	}
+	if nav.TargetOntology != "" {
+		c.errf("FD002", posOf(f, n), sp, "approverFromProperty cannot traverse cross-ontology link %s.%s targeting %q", ot.APIName, navName, nav.TargetOntology)
 		return
 	}
 	if nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil {

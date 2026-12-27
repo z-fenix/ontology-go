@@ -478,7 +478,7 @@ func linkedFieldsOf(ont *spec.CompiledOntology, rootType string) []linkedFieldIn
 			continue
 		}
 		nav, ok := ont.Navigate(rootType, navName)
-		if !ok || nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
+		if !ok || nav.Many || nav.TargetOntology != "" || nav.Link == nil || nav.Link.ForeignKey == nil || nav.Link.IsVirtual() || nav.Link.ViaObjectType != nil {
 			continue
 		}
 		tgtOT := ont.ObjectTypes[nav.Target]

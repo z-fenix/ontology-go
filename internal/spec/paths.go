@@ -12,10 +12,11 @@ const MaxLinkHops = 3
 
 // Navigation is one side of a link as seen from an object type.
 type Navigation struct {
-	Link     *LinkType
-	FromSide bool   // the object type is the link's From side
-	Target   string // object type reached
-	Many     bool   // the navigation yields many objects
+	Link           *LinkType
+	FromSide       bool   // the object type is the link's From side
+	Target         string // object type reached
+	TargetOntology string // non-empty when the link crosses into an imported ontology (FD002)
+	Many           bool   // the navigation yields many objects
 }
 
 // Navigate resolves navigation name nav on object type typ.
@@ -28,9 +29,9 @@ func (o *CompiledOntology) Navigate(typ, nav string) (*Navigation, bool) {
 	for _, n := range names {
 		lt := o.LinkTypes[n]
 		if lt.From.ObjectType == typ && lt.From.APIName == nav {
-			return &Navigation{Link: lt, FromSide: true, Target: lt.To.ObjectType, Many: lt.From.Cardinality == CardMany}, true
+			return &Navigation{Link: lt, FromSide: true, Target: lt.To.ObjectType, TargetOntology: lt.TargetOntology, Many: lt.From.Cardinality == CardMany}, true
 		}
-		if lt.To.ObjectType == typ && lt.To.APIName == nav {
+		if !lt.IsCrossOntology() && lt.To.ObjectType == typ && lt.To.APIName == nav {
 			return &Navigation{Link: lt, FromSide: false, Target: lt.From.ObjectType, Many: lt.To.Cardinality == CardMany}, true
 		}
 	}
@@ -44,7 +45,7 @@ func (o *CompiledOntology) NavigationNames(typ string) []string {
 		if lt.From.ObjectType == typ {
 			out = append(out, lt.From.APIName)
 		}
-		if lt.To.ObjectType == typ {
+		if !lt.IsCrossOntology() && lt.To.ObjectType == typ {
 			out = append(out, lt.To.APIName)
 		}
 	}
@@ -117,6 +118,9 @@ func (o *CompiledOntology) ResolveLinkPaths(at *ActionType, src string) ([]LinkP
 			if !ok {
 				cands := append(append([]string{}, ot.PropertyOrder...), o.NavigationNames(typ)...)
 				return nil, fmt.Errorf("%s: %s has no property or link %q%s", strings.Join(chain, "."), typ, name, didYouMean(name, cands))
+			}
+			if nav.TargetOntology != "" {
+				return nil, fmt.Errorf("%s: link %s.%s crosses into external ontology %q; action expressions cannot traverse cross-ontology links (FD002)", strings.Join(chain, "."), typ, name, nav.TargetOntology)
 			}
 			if nav.Many {
 				return nil, fmt.Errorf("%s: link %s.%s yields many objects; expressions can only follow single-valued links", strings.Join(chain, "."), typ, name)

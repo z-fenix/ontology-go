@@ -1247,20 +1247,62 @@ type ViaObjectType struct {
 
 // LinkType is a relationship between two object types.
 type LinkType struct {
-	RID           string               `json:"rid,omitempty"`
+	RID            string               `json:"rid,omitempty"`
+	APIName        string               `json:"apiName"`
+	DisplayName    string               `json:"displayName,omitempty"`
+	I18n           I18nMap              `json:"i18n,omitempty"`
+	TargetOntology string               `yaml:"targetOntology,omitempty" json:"targetOntology,omitempty"`
+	From           LinkSide             `json:"from"`
+	To             LinkSide             `json:"to"`
+	ForeignKey     *ForeignKey          `json:"foreignKey,omitempty"`
+	JoinTable      *JoinTable           `json:"joinTable,omitempty"`
+	ViaObjectType  *ViaObjectType       `json:"viaObjectType,omitempty"`
+	Properties     map[string]*Property `json:"properties,omitempty"`
+	PropertyOrder  []string             `json:"propertyOrder,omitempty"`
+	TableName      string               `json:"tableName,omitempty"`
+	Virtual        *VirtualLink         `json:"virtual,omitempty"`
+	Pos            SourcePos            `json:"-"`
+}
+
+// IsCrossOntology reports whether lt points to an exported ObjectType in another ontology.
+func (lt *LinkType) IsCrossOntology() bool { return lt != nil && lt.TargetOntology != "" }
+
+// OntologyExports declares the explicit allow-list of domain assets this ontology exports
+// for read-only cross-ontology federation within the same organization (FD001).
+type OntologyExports struct {
+	ValueTypes       []string `yaml:"valueTypes,omitempty" json:"valueTypes,omitempty"`
+	SharedProperties []string `yaml:"sharedProperties,omitempty" json:"sharedProperties,omitempty"`
+	InterfaceTypes   []string `yaml:"interfaceTypes,omitempty" json:"interfaceTypes,omitempty"`
+	ObjectTypes      []string `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
+}
+
+// IsEmpty reports whether no domain assets are declared for cross-ontology export.
+func (e *OntologyExports) IsEmpty() bool {
+	return e == nil || (len(e.ValueTypes) == 0 && len(e.SharedProperties) == 0 && len(e.InterfaceTypes) == 0 && len(e.ObjectTypes) == 0)
+}
+
+// OntologyImport declares a read-only dependency on an exported contract from another ontology
+// in the same organization (FD001).
+type OntologyImport struct {
+	Alias           string `yaml:"alias" json:"alias"`
+	Ontology        string `yaml:"ontology" json:"ontology"`
+	MinVersion      int64  `yaml:"minVersion,omitempty" json:"minVersion,omitempty"`
+	ResolvedVersion int64  `yaml:"-" json:"resolvedVersion,omitempty"`
+}
+
+// ImportedObjectType captures the read-only schema snapshot of an exported upstream ObjectType
+// referenced by a cross-ontology LinkType, enabling GraphQL/MCP/OSDK/Console schema introspection.
+type ImportedObjectType struct {
+	Ontology      string               `json:"ontology"`
+	Alias         string               `json:"alias,omitempty"`
 	APIName       string               `json:"apiName"`
 	DisplayName   string               `json:"displayName,omitempty"`
+	Description   string               `json:"description,omitempty"`
 	I18n          I18nMap              `json:"i18n,omitempty"`
-	From          LinkSide             `json:"from"`
-	To            LinkSide             `json:"to"`
-	ForeignKey    *ForeignKey          `json:"foreignKey,omitempty"`
-	JoinTable     *JoinTable           `json:"joinTable,omitempty"`
-	ViaObjectType *ViaObjectType       `json:"viaObjectType,omitempty"`
+	PrimaryKey    string               `json:"primaryKey"`
+	TitleProperty string               `json:"titleProperty,omitempty"`
 	Properties    map[string]*Property `json:"properties,omitempty"`
 	PropertyOrder []string             `json:"propertyOrder,omitempty"`
-	TableName     string               `json:"tableName,omitempty"`
-	Virtual       *VirtualLink         `json:"virtual,omitempty"`
-	Pos           SourcePos            `json:"-"`
 }
 
 // IsObjectified reports whether lt is backed by a first-class intermediary ObjectType.
@@ -1300,6 +1342,12 @@ type CompiledOntology struct {
 	WritebackSinks map[string]*WritebackSink `json:"writebackSinks,omitempty"`
 	// AgentTypes holds versioned declarative AI Agent definitions published with this ontology version.
 	AgentTypes map[string]*AgentType `json:"agentTypes,omitempty"`
+	// Exports declares the explicit read-only federation allow-list published by this ontology (FD001).
+	Exports *OntologyExports `json:"exports,omitempty"`
+	// Imports declares read-only dependencies on same-organization upstream ontologies (FD001).
+	Imports []OntologyImport `json:"imports,omitempty"`
+	// ImportedObjectTypes holds read-only schema snapshots of cross-ontology link targets keyed by "<ontology>.<ObjectType>".
+	ImportedObjectTypes map[string]*ImportedObjectType `json:"importedObjectTypes,omitempty"`
 	// Lineage is the compiler-built static field-level dependency DAG.
 	Lineage *LineageGraph `json:"lineage,omitempty"`
 }

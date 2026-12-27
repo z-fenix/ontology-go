@@ -127,7 +127,7 @@ func (s *Service) commitSyncedBranchFiles(
 	files []SourceFile,
 	actor, auditAction, auditSummary string,
 ) (*BranchSyncResult, error) {
-	ont, diags := compileFiles(files)
+	ont, diags := s.compileFilesForOrg(ctx, files)
 	if diags.HasErrors(false) {
 		return &BranchSyncResult{
 			Ontology:    ontology,

@@ -457,6 +457,14 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if !ok {
 				continue
 			}
+			if n.TargetOntology != "" {
+				mname := pyName("links_"+nav, taken)
+				taken[mname] = true
+				fmt.Fprintf(&b, "\n    def %s(self, pk: str, page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[Dict[str, Any]]]:\n", mname)
+				fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				fmt.Fprintf(&b, "        return self._links(pk, %s, lambda raw: dict(raw) if isinstance(raw, dict) else {}, page_size, as_of=as_of)\n", quote(nav))
+				continue
+			}
 			target := classOf[n.Target]
 			if target == "" {
 				continue

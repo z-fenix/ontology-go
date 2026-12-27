@@ -479,12 +479,24 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			if !ok {
 				continue
 			}
+			respSchema := ref(component(n.Target) + "Page")
+			summary := fmt.Sprintf("%s linked to a %s (%s)", n.Target, name, nav)
+			if n.TargetOntology != "" {
+				respSchema = m{
+					"type": "object",
+					"properties": m{
+						"data":            m{"type": "array", "items": m{"type": "object"}},
+						"ontologyVersion": m{"type": "integer", "format": "int64"},
+					},
+				}
+				summary = fmt.Sprintf("Federated %s.%s linked to a %s (%s)", n.TargetOntology, n.Target, name, nav)
+			}
 			paths[objBase+"/{pk}/links/"+url.PathEscape(nav)] = m{"servers": querySrv, "parameters": []m{pkParam}, "get": m{
 				"operationId": component(strings.ToLower(tn[:1]) + tn[1:] + "Links" + upperFirst(nav)),
-				"summary":     fmt.Sprintf("%s linked to a %s (%s)", n.Target, name, nav),
+				"summary":     summary,
 				"tags":        []string{name},
 				"parameters":  []m{{"name": "pageSize", "in": "query", "required": false, "schema": m{"type": "integer", "minimum": 1, "maximum": 1000}}},
-				"responses":   mergeM(m{"200": okResponse("Linked objects visible to the caller.", ref(component(n.Target)+"Page"))}, stdErrors()),
+				"responses":   mergeM(m{"200": okResponse("Linked objects visible to the caller.", respSchema)}, stdErrors()),
 			}}
 		}
 		if ot.Search != nil && ot.Search.Enabled {

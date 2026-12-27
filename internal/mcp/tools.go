@@ -888,12 +888,20 @@ func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) 
 		links := []map[string]any{}
 		for _, nav := range ont.NavigationNames(name) {
 			n, _ := ont.Navigate(name, nav)
-			links = append(links, map[string]any{"name": nav, "target": n.Target, "many": n.Many})
+			le := map[string]any{"name": nav, "target": n.Target, "many": n.Many}
+			if n.TargetOntology != "" {
+				le["targetOntology"] = n.TargetOntology
+			}
+			links = append(links, le)
 			card := "one"
 			if n.Many {
 				card = "many"
 			}
-			fmt.Fprintf(&b, "  → %s: %s (%s)\n", nav, n.Target, card)
+			if n.TargetOntology != "" {
+				fmt.Fprintf(&b, "  → %s: %s.%s (%s, federated)\n", nav, n.TargetOntology, n.Target, card)
+			} else {
+				fmt.Fprintf(&b, "  → %s: %s (%s)\n", nav, n.Target, card)
+			}
 		}
 		tEntry := map[string]any{"name": name, "displayName": ot.DisplayName, "primaryKey": ot.PrimaryKey,
 			"properties": props, "links": links}
@@ -942,6 +950,12 @@ func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) 
 	}
 	if len(functions) > 0 {
 		res["functions"] = functions
+	}
+	if ont.Exports != nil && (!ont.Exports.IsEmpty()) {
+		res["exports"] = ont.Exports
+	}
+	if len(ont.Imports) > 0 {
+		res["imports"] = ont.Imports
 	}
 	return res, b.String()
 }

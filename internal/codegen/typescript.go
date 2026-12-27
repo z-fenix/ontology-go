@@ -341,7 +341,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		var linkBranches []string
 		for _, nav := range navs {
 			n, ok := ont.Navigate(name, nav)
-			if !ok || typeNameOf[n.Target] == "" {
+			if !ok || n.TargetOntology != "" || typeNameOf[n.Target] == "" {
 				continue
 			}
 			linkBranches = append(linkBranches, fmt.Sprintf("{ path: %s; where?: %sWhere }", quote(nav), typeNameOf[n.Target]))
