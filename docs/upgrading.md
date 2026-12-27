@@ -13,7 +13,7 @@
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000092`–`000095`，再更新服务。Helm 升级会按这个顺序自动执行。四项迁移只新增表、列和约束，不改动已有业务对象数据。没有执行迁移就更新服务时，带幂等键的动作和有回写目标的对象会提交失败。
+2. 执行数据库迁移 `000092`–`000095`，再更新服务。Helm 升级会按这个顺序自动执行。四项迁移只新增表、列、索引和约束，不改动已有业务对象数据。没有执行迁移就更新服务时，带幂等键的动作和有回写目标的对象会提交失败。
 3. 滚动更新全部平台服务与控制台：`oms`、`action-service`、`query-service`、`agent-service`、`automate-service`、`mcp-server`、`graphql-gateway`、`iam-service` 与 `web-console`（Helm 升级会自动滚动更新，自建部署请确保最后重启 `web-console` 以刷新上游服务地址）。
 4. 全部服务升级完成之前，请不要发布使用下文各项新功能的本体：旧版服务不认识这些设置。在使用 `derived.function`（`OT044`）、`submissionCriteria[].function`（`AT016`）或 `transformProperty`（`MG004`）发布新本体前，先用新版 `ontoctl validate` 做编译期静态检查；升级完成后运行 `recovery check` 验证集群健康。
 
@@ -25,10 +25,11 @@
 - **重复提交定时动作时不再产生两个计划（迁移 `000093`，解析返回结果的集成请核对）**：
   - 迁移给 `edits.scheduled_action` 增加两列和一个唯一索引。
   - 用同一个 `Idempotency-Key` 重复提交相同的动作、参数和 `scheduledAt` 时，返回第一次创建的定时动作，此前会再创建一个，两个都会执行。控制台没有收到结果时再次提交，也不再重复。
-  - 计划时间现在算作请求的一部分：同一个键换了时间，或去掉时间，返回 `409 IDEMPOTENCY_KEY_REUSED`。不带计划时间的请求不受影响，已经用过的键继续有效。
-  - 不需要审批的定时动作执行后，用同一个键再次提交会返回 `COMMITTED` 和 `actionRid`；撤回或失败后返回 `409 ACTION_RUN_FAILED`，要重新预约请换一个键。
+  - 计划时间现在算作请求的一部分：同一个键换了时间，或去掉时间，返回 `409 IDEMPOTENCY_KEY_REUSED`。此前，需要审批的动作会忽略新的时间，返回第一次的请求。不带计划时间的请求不受影响，已经用过的键继续有效。
+  - 不需要审批的定时动作执行后，用同一个键再次提交会返回 `COMMITTED` 和 `actionRid`；撤回或失败后返回 `409 ACTION_RUN_FAILED`，明细里有 `scheduledActionId`，要重新预约请换一个键。
+  - 需要审批的定时动作重复提交时，返回结果里现在也有 `scheduledActionId` 和 `scheduledAt`。
 - **沙箱和校验接口现在检查 `scheduledAt`（无需迁移，使用这两处的集成请核对）**：
-  - 在沙箱里提交带 `scheduledAt` 的动作，返回 `400 SCENARIO_SCHEDULING_UNSUPPORTED`，沙箱不变。此前会忽略计划时间，立即写进沙箱。
+  - 在沙箱里提交或校验带 `scheduledAt` 的动作，返回 `400 SCENARIO_SCHEDULING_UNSUPPORTED`，沙箱不变。此前会忽略计划时间，立即写进沙箱。
   - 校验动作（`validate`）时，计划时间不晚于当前时间返回 `400 INVALID_SCHEDULED_AT`；不能使用定时动作的部署返回 `501 SCHEDULED_ACTIONS_DISABLED` 或 `501 SCHEDULED_ACTIONS_NEED_IAM`。此前会忽略计划时间，返回校验通过。
 - **对象较多时，回填在发布之后分批执行（迁移 `000094`，使用 `backfill` 迁移的本体请核对）**：
   - 迁移新增表 `oms.migration_backfill_job`，按组织隔离，租户清退时在 `ontologies` 类别里删除。
