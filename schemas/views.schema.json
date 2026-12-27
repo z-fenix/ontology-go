@@ -262,6 +262,14 @@
           "type": "array",
           "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
         },
+        "onNodeClick": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
+        },
+        "onEdgeClick": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
+        },
         "onActionSuccess": {
           "type": "array",
           "items": { "$ref": "views.schema.json#/$defs/workshopEventAction" }
@@ -412,6 +420,7 @@
             "markdown_card",
             "object_diff",
             "quiver_card",
+            "process_flow",
             "custom"
           ]
         },
@@ -491,6 +500,7 @@
         },
         "chart": { "$ref": "views.schema.json#/$defs/workshopChartConfig" },
         "quiverCard": { "$ref": "views.schema.json#/$defs/workshopQuiverCardConfig" },
+        "processFlow": { "$ref": "views.schema.json#/$defs/workshopProcessFlowConfig" },
         "events": { "$ref": "views.schema.json#/$defs/workshopWidgetEvents" },
         "buttons": {
           "type": "array",
@@ -525,6 +535,18 @@
           "type": "object",
           "additionalProperties": { "type": "string" }
         }
+      }
+    },
+    "workshopProcessFlowConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slaThresholdSeconds"],
+      "properties": {
+        "stateProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "slaThresholdSeconds": { "type": "integer", "minimum": 1 },
+        "windowDays": { "type": "integer", "minimum": 1 },
+        "topVariantsLimit": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "targetVariable": { "$ref": "common.schema.json#/$defs/memberName" }
       }
     },
     "workshopPage": {

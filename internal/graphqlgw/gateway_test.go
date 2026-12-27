@@ -212,6 +212,83 @@ func (f *fakeBackend) TimeSeriesFormula(_ context.Context, h http.Header, body m
 	}, nil
 }
 
+func (f *fakeBackend) AnalyzeProcessFlow(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	sc := scenarioID
+	if sc == "" {
+		sc = h.Get("X-Onto-Scenario")
+	}
+	f.record(call{op: "processFlow", auth: h.Get("Authorization"), scenario: sc, body: body})
+	objType, _ := body["objectType"].(string)
+	if objType == "" {
+		objType = "WorkOrder"
+	}
+	stateProp, _ := body["stateProperty"].(string)
+	if stateProp == "" {
+		stateProp = "status"
+	}
+	return map[string]any{
+		"objectType":          objType,
+		"stateProperty":       stateProp,
+		"from":                "2026-01-01T00:00:00Z",
+		"to":                  "2026-03-31T00:00:00Z",
+		"slaThresholdSeconds": float64(3600),
+		"nodes": []any{
+			map[string]any{
+				"state":           "OPEN",
+				"enteredCount":    int64(4),
+				"currentWipCount": int64(1),
+				"avgDwellSeconds": float64(1800),
+				"p50DwellSeconds": float64(1500),
+				"p90DwellSeconds": float64(3200),
+				"p95DwellSeconds": float64(3400),
+				"slaBreachCount":  int64(0),
+				"slaBreachRate":   float64(0),
+				"isTerminal":      false,
+			},
+			map[string]any{
+				"state":           "CLOSED",
+				"enteredCount":    int64(3),
+				"currentWipCount": int64(0),
+				"avgDwellSeconds": float64(0),
+				"p50DwellSeconds": float64(0),
+				"p90DwellSeconds": float64(0),
+				"p95DwellSeconds": float64(0),
+				"slaBreachCount":  int64(0),
+				"slaBreachRate":   float64(0),
+				"isTerminal":      true,
+			},
+		},
+		"edges": []any{
+			map[string]any{
+				"fromState":               "OPEN",
+				"toState":                 "CLOSED",
+				"count":                   int64(3),
+				"ratio":                   float64(1),
+				"medianTransitionSeconds": float64(1500),
+				"isRework":                false,
+			},
+		},
+		"topVariants": []any{
+			map[string]any{
+				"path":                  []any{"OPEN", "CLOSED"},
+				"caseCount":             int64(3),
+				"share":                 float64(0.75),
+				"medianEndToEndSeconds": float64(1500),
+				"samplePks":             []any{"WO-1", "WO-2", "WO-3"},
+			},
+		},
+		"summary": map[string]any{
+			"totalCases":         int64(4),
+			"totalTransitions":   int64(3),
+			"reworkRate":         float64(0),
+			"medianCycleSeconds": float64(1500),
+			"scenarioId":         sc,
+		},
+		"ontologyVersion": float64(5),
+		"visibility":      "pushdown",
+	}, nil
+}
+
 func (f *fakeBackend) ObjectsContext(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	f.record(call{op: "objectsContext", auth: h.Get("Authorization"), scenario: h.Get("X-Onto-Scenario"), body: body})
 	return map[string]any{

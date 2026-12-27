@@ -69,6 +69,8 @@ import type {
   ObjectCommentMutationResult,
   ObjectRef,
   ObjectView,
+  ProcessAnalyzeRequest,
+  ProcessAnalyzeResponse,
   OntologyHealthReport,
   OntologySummary,
   OpsStatus,
@@ -6415,6 +6417,21 @@ export function evaluateTimeSeriesFormula(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/formula`,
     cfg,
+    { method: "POST", body },
+  );
+}
+
+export function analyzeProcessFlow(
+  cfg: SessionConfig,
+  body: ProcessAnalyzeRequest,
+  scenarioOverride?: string,
+): Promise<ProcessAnalyzeResponse> {
+  const effectiveCfg =
+    scenarioOverride !== undefined ? { ...cfg, scenarioId: scenarioOverride } : cfg;
+  return requestJson<ProcessAnalyzeResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(effectiveCfg.ontology)}/process/analyze`,
+    effectiveCfg,
     { method: "POST", body },
   );
 }

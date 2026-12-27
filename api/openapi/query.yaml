@@ -2467,6 +2467,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/process/analyze:
+    post:
+      operationId: analyzeProcessFlow
+      summary: Analyze state-machine transitions, dwell percentiles, SLA breaches, rework loops, and path variants over obj_history
+      tags:
+      - analytics
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        description: Optional Copy-on-Write Scenario ID whose simulated state edits are overlaid as terminal transitions.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessAnalyzeRequest'
+      responses:
+        '200':
+          description: Process mining node metrics, transition edges, top path variants, and summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessAnalyzeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Query exceeds process mining case/event guardrails (PROCESS_QUERY_WINDOW_TOO_LARGE) or targets a virtual object type (VIRTUAL_OBJECT_TYPE_UNSUPPORTED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/restricted-views/simulate:
     post:
       operationId: simulateRestrictedView
@@ -5376,6 +5421,196 @@ components:
         visibility:
           type: string
           enum: [PRIVATE, SHARED, ORG]
+    ProcessAnalyzeRequest:
+      type: object
+      properties:
+        objectType:
+          type: string
+        objectSet:
+          type: object
+          additionalProperties: true
+        where:
+          type: object
+          additionalProperties: true
+        stateProperty:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        slaThresholdSeconds:
+          type: number
+          minimum: 0
+        topVariants:
+          type: integer
+          minimum: 1
+          maximum: 50
+        maxCases:
+          type: integer
+          minimum: 1
+          maximum: 50000
+        maxEvents:
+          type: integer
+          minimum: 1
+          maximum: 500000
+        terminalStates:
+          type: array
+          items:
+            type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+    ProcessFlowNode:
+      type: object
+      required:
+      - state
+      - enteredCount
+      - currentWipCount
+      - avgDwellSeconds
+      - p50DwellSeconds
+      - p90DwellSeconds
+      - p95DwellSeconds
+      - slaBreachCount
+      - slaBreachRate
+      - isTerminal
+      properties:
+        state:
+          type: string
+        enteredCount:
+          type: integer
+          format: int64
+        currentWipCount:
+          type: integer
+          format: int64
+        avgDwellSeconds:
+          type: number
+        p50DwellSeconds:
+          type: number
+        p90DwellSeconds:
+          type: number
+        p95DwellSeconds:
+          type: number
+        slaBreachCount:
+          type: integer
+          format: int64
+        slaBreachRate:
+          type: number
+        isTerminal:
+          type: boolean
+    ProcessFlowEdge:
+      type: object
+      required:
+      - fromState
+      - toState
+      - count
+      - ratio
+      - medianTransitionSeconds
+      - isRework
+      properties:
+        fromState:
+          type: string
+        toState:
+          type: string
+        count:
+          type: integer
+          format: int64
+        ratio:
+          type: number
+        medianTransitionSeconds:
+          type: number
+        isRework:
+          type: boolean
+    ProcessFlowVariant:
+      type: object
+      required:
+      - path
+      - caseCount
+      - share
+      - medianEndToEndSeconds
+      - samplePks
+      properties:
+        path:
+          type: array
+          items:
+            type: string
+        caseCount:
+          type: integer
+          format: int64
+        share:
+          type: number
+        medianEndToEndSeconds:
+          type: number
+        samplePks:
+          type: array
+          items:
+            type: string
+    ProcessFlowSummary:
+      type: object
+      required:
+      - totalCases
+      - totalTransitions
+      - reworkRate
+      - medianCycleSeconds
+      properties:
+        totalCases:
+          type: integer
+          format: int64
+        totalTransitions:
+          type: integer
+          format: int64
+        reworkRate:
+          type: number
+        medianCycleSeconds:
+          type: number
+        scenarioId:
+          type: string
+    ProcessAnalyzeResponse:
+      type: object
+      required:
+      - objectType
+      - stateProperty
+      - from
+      - to
+      - nodes
+      - edges
+      - topVariants
+      - summary
+      - ontologyVersion
+      - visibility
+      properties:
+        objectType:
+          type: string
+        stateProperty:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        slaThresholdSeconds:
+          type: number
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessFlowNode'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessFlowEdge'
+        topVariants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessFlowVariant'
+        summary:
+          $ref: '#/components/schemas/ProcessFlowSummary'
+        ontologyVersion:
+          type: integer
+          format: int64
+        visibility:
+          type: string
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

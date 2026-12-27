@@ -696,6 +696,28 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "steps" must be a non-empty array`}
 		}
 		return backendResult(backend.TimeSeriesFormula(ctx, h, args)), nil
+	case ToolProcessFlowAnalyze:
+		objType := str(args, "objectType")
+		_, hasSet := args["objectSet"].(map[string]any)
+		if objType == "" && !hasSet {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `either "objectType" or "objectSet" is required`}
+		}
+		if objType != "" && ont.ObjectTypes[objType] == nil {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown objectType %q", objType)}
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			if k == "scenarioId" {
+				continue
+			}
+			if k == "where" {
+				if wm, ok := v.(map[string]any); ok {
+					v = normalizeWhereMap(wm)
+				}
+			}
+			body[k] = v
+		}
+		return backendResult(backend.AnalyzeProcessFlow(ctx, h, body, str(args, "scenarioId"))), nil
 	case ToolMediaReferenceMeta:
 		if e := need("objectType", "pk", "property"); e != nil {
 			return nil, e

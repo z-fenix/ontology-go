@@ -37,6 +37,7 @@ import {
 } from "recharts";
 import {
   aggregateObjectSet,
+  analyzeProcessFlow,
   createBranch,
   createQuiverBoard,
   deleteQuiverBoard,
@@ -56,6 +57,7 @@ import {
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { NL2QueryBar } from "../components/NL2QueryBar";
+import { ProcessFlowDiagram } from "../components/ProcessFlowDiagram";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import {
   Badge,
@@ -80,6 +82,7 @@ import type {
   CompiledOntology,
   ObjectType,
   ObjectView,
+  ProcessAnalyzeResponse,
   QuiverBoard,
   QuiverBoardShare,
   TimeSeriesFormulaResult,
@@ -97,7 +100,8 @@ export type QuiverCardKind =
   | "set_op"
   | "aggregate"
   | "timeseries"
-  | "timeseries_formula";
+  | "timeseries_formula"
+  | "process_flow";
 
 export interface QuiverCardConfig {
   id: string;
@@ -137,6 +141,10 @@ export interface QuiverCardConfig {
   formulaShift?: string;
   formulaBinaryOp?: "add" | "sub" | "mul" | "div";
   formulaSecondPk?: string;
+  // process_flow
+  processStateProperty?: string;
+  processSlaSeconds?: number;
+  processWindowDays?: number;
 }
 
 interface CardRuntimeState {
@@ -147,6 +155,7 @@ interface CardRuntimeState {
   aggregate?: AggregateResult;
   tsSeries?: Array<{ pk: string; label: string; result: TimeSeriesPointsResult }>;
   tsFormula?: TimeSeriesFormulaResult;
+  processFlow?: ProcessAnalyzeResponse;
 }
 
 interface QuiverAnalysisViewProps {
@@ -450,7 +459,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         astMap[id] = ast;
         return { ot: left.ot, ast };
       }
-      if (c.kind === "aggregate") {
+      if (c.kind === "aggregate" || c.kind === "process_flow") {
         const parent = c.sourceCardId ? resolveCard(c.sourceCardId, new Set(visited)) : { ot: "", ast: null };
         otMap[id] = parent.ot;
         astMap[id] = parent.ast;
@@ -626,6 +635,32 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             steps: [step],
           });
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsFormula: fRes } }));
+          return;
+        }
+        if (card.kind === "process_flow") {
+          const ast = resolved.astMap[card.id];
+          const otName = resolved.otMap[card.id] || card.objectType || "";
+          if (!ast && !otName) {
+            setRuntime((prev) => ({
+              ...prev,
+              [card.id]: { loading: false, error: t("processFlow.emptyTitle") },
+            }));
+            return;
+          }
+          const winDays = card.processWindowDays && card.processWindowDays > 0 ? card.processWindowDays : 90;
+          const to = new Date();
+          const from = new Date(to.getTime() - winDays * 24 * 3600 * 1000);
+          const pfRes = await analyzeProcessFlow(session, {
+            ...(ast ? { objectSet: ast } : { objectType: otName }),
+            ...(card.processStateProperty ? { stateProperty: card.processStateProperty } : {}),
+            from: from.toISOString(),
+            to: to.toISOString(),
+            ...(card.processSlaSeconds && card.processSlaSeconds > 0
+              ? { slaThresholdSeconds: card.processSlaSeconds }
+              : {}),
+            topVariants: 8,
+          });
+          setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, processFlow: pfRes } }));
         }
       } catch (e) {
         setRuntime((prev) => ({
@@ -722,6 +757,22 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         groupBy: firstField,
         metricOp: "count",
         chartType: "bar",
+      };
+    } else if (kind === "process_flow") {
+      const smOT =
+        (lastOT && ontology.objectTypes?.[lastOT]?.stateMachine ? lastOT : "") ||
+        objectTypes.find((o) => Boolean(o.stateMachine))?.apiName ||
+        lastOT;
+      const smSpec = smOT ? ontology.objectTypes?.[smOT] : undefined;
+      next = {
+        id,
+        kind: "process_flow",
+        title: t("appBuilder.quiverProcessFlowTitle"),
+        sourceCardId: lastSet?.id,
+        objectType: smOT,
+        processStateProperty: smSpec?.stateMachine?.property || "",
+        processSlaSeconds: 3600,
+        processWindowDays: 90,
       };
     } else if (kind === "timeseries_formula") {
       const ts = tsProps[0];
@@ -982,6 +1033,24 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
       });
     }
 
+    const pfCard = cards.find((c) => c.kind === "process_flow");
+    if (pfCard) {
+      widgets.push({
+        id: "quiverProcessFlow",
+        kind: "process_flow",
+        title: pfCard.title || t("appBuilder.quiverProcessFlowTitle"),
+        colSpan: 12,
+        inputVariable: "analysisSet",
+        processFlow: {
+          ...(pfCard.processStateProperty ? { stateProperty: pfCard.processStateProperty } : {}),
+          slaThresholdSeconds: pfCard.processSlaSeconds && pfCard.processSlaSeconds > 0 ? pfCard.processSlaSeconds : 3600,
+          windowDays: pfCard.processWindowDays && pfCard.processWindowDays > 0 ? pfCard.processWindowDays : 90,
+          topVariantsLimit: 8,
+          targetVariable: "analysisSet",
+        },
+      });
+    }
+
     const appSpec: WorkshopAppSpec = {
       apiName: safeApiName,
       displayName,
@@ -1067,6 +1136,10 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         return <BarChart3 size={14} />;
       case "timeseries":
         return <Activity size={14} />;
+      case "timeseries_formula":
+        return <Sparkles size={14} />;
+      case "process_flow":
+        return <GitBranch size={14} />;
     }
   };
 
@@ -1207,6 +1280,14 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               data-testid="quiver-add-ts-formula-btn"
             >
               {t("quiverFormula.addFormulaBtn")}
+            </Button>
+            <Button
+              size="xs"
+              icon={<GitBranch size={12} />}
+              onClick={() => addCard("process_flow")}
+              data-testid="quiver-add-process-flow"
+            >
+              {t("appBuilder.quiverAddProcessFlow")}
             </Button>
           </div>
 
@@ -1374,7 +1455,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             const tsObjList = card.tsObjectType ? tsCandidates[card.tsObjectType] ?? [] : [];
 
             return (
-              <Card key={card.id} className="flex flex-col">
+              <Card key={card.id} className={card.kind === "process_flow" ? "flex flex-col xl:col-span-2" : "flex flex-col"}>
                 <CardHeader
                   title={
                     <div className="flex items-center gap-2 flex-wrap">
@@ -1932,6 +2013,77 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                     </div>
                   )}
 
+                  {card.kind === "process_flow" && (() => {
+                    const pfOT = resolvedOT || card.objectType || "";
+                    const pfOTSpec = pfOT ? ontology.objectTypes?.[pfOT] : undefined;
+                    const pfEnumProps = Object.values(pfOTSpec?.properties ?? {}).filter((p) => {
+                      if (p.derived || p.type?.base !== "string" || p.type?.elem) return false;
+                      if (pfOTSpec?.stateMachine?.property === p.apiName) return true;
+                      if ((p.constraints?.enum?.length ?? 0) > 0) return true;
+                      const vt = p.valueType ? ontology.valueTypes?.[p.valueType] : undefined;
+                      return (vt?.constraints?.enum?.length ?? 0) > 0;
+                    });
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2" data-testid={`quiver-process-flow-config-${card.id}`}>
+                        <div>
+                          <FieldLabel>{t("processFlow.sourceObjectSetLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.sourceCardId || ""}
+                            onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value || undefined })}
+                          >
+                            <option value="">{card.objectType || "--"}</option>
+                            {upstreamOptions.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.title} ({resolved.otMap[u.id] || "?"})
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowStateProp")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.processStateProperty || ""}
+                            onChange={(e) => updateCard(card.id, { processStateProperty: e.target.value })}
+                          >
+                            <option value="">{t("appBuilder.builderProcessFlowStateAuto")}</option>
+                            {pfEnumProps.map((p) => (
+                              <option key={p.apiName} value={p.apiName}>
+                                {p.apiName}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowSla")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            className="w-full"
+                            value={String(card.processSlaSeconds ?? 3600)}
+                            onChange={(e) =>
+                              updateCard(card.id, { processSlaSeconds: Math.max(1, Number(e.target.value) || 3600) })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowWindowDays")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={365}
+                            className="w-full"
+                            value={String(card.processWindowDays ?? 90)}
+                            onChange={(e) =>
+                              updateCard(card.id, { processWindowDays: Math.max(1, Number(e.target.value) || 90) })
+                            }
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {st.error && <Callout tone="danger">{st.error}</Callout>}
 
                   {/* Live Results Renderer */}
@@ -2084,6 +2236,14 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         </div>
                       );
                     })()
+                  ) : card.kind === "process_flow" ? (
+                    <ProcessFlowDiagram
+                      ontology={ontology}
+                      data={st.processFlow ?? null}
+                      loading={st.loading}
+                      error={st.error ?? null}
+                      compact
+                    />
                   ) : (
                     <div className="h-[220px] w-full">
                       {tsOverlayData.length === 0 ? (

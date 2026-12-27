@@ -167,6 +167,8 @@ type WorkshopWidgetEvents struct {
 	OnRowClick      []WorkshopEventAction `yaml:"onRowClick,omitempty" json:"onRowClick,omitempty"`
 	OnChartClick    []WorkshopEventAction `yaml:"onChartClick,omitempty" json:"onChartClick,omitempty"`
 	OnCardClick     []WorkshopEventAction `yaml:"onCardClick,omitempty" json:"onCardClick,omitempty"`
+	OnNodeClick     []WorkshopEventAction `yaml:"onNodeClick,omitempty" json:"onNodeClick,omitempty"`
+	OnEdgeClick     []WorkshopEventAction `yaml:"onEdgeClick,omitempty" json:"onEdgeClick,omitempty"`
 	OnActionSuccess []WorkshopEventAction `yaml:"onActionSuccess,omitempty" json:"onActionSuccess,omitempty"`
 }
 
@@ -245,10 +247,19 @@ type WorkshopQuiverCardConfig struct {
 	ParameterBindings map[string]string `yaml:"parameterBindings,omitempty" json:"parameterBindings,omitempty"`
 }
 
+// WorkshopProcessFlowConfig configures a state-machine process mining bottleneck graph widget (VW016).
+type WorkshopProcessFlowConfig struct {
+	StateProperty       string `yaml:"stateProperty,omitempty" json:"stateProperty,omitempty"`
+	SLAThresholdSeconds int64  `yaml:"slaThresholdSeconds" json:"slaThresholdSeconds"`
+	WindowDays          int    `yaml:"windowDays,omitempty" json:"windowDays,omitempty"`
+	TopVariantsLimit    int    `yaml:"topVariantsLimit,omitempty" json:"topVariantsLimit,omitempty"`
+	TargetVariable      string `yaml:"targetVariable,omitempty" json:"targetVariable,omitempty"`
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                          `yaml:"id" json:"id"`
-	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
+	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | quiver_card | process_flow | custom
 	Title                  string                          `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n                   I18nMap                         `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan                int                             `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -291,6 +302,7 @@ type WorkshopWidget struct {
 	Metric                 *WorkshopMetricConfig           `yaml:"metric,omitempty" json:"metric,omitempty"`
 	Chart                  *WorkshopChartConfig            `yaml:"chart,omitempty" json:"chart,omitempty"`
 	QuiverCard             *WorkshopQuiverCardConfig       `yaml:"quiverCard,omitempty" json:"quiverCard,omitempty"`
+	ProcessFlow            *WorkshopProcessFlowConfig      `yaml:"processFlow,omitempty" json:"processFlow,omitempty"`
 	Events                 *WorkshopWidgetEvents           `yaml:"events,omitempty" json:"events,omitempty"`
 	Buttons                []WorkshopButtonSpec            `yaml:"buttons,omitempty" json:"buttons,omitempty"`
 	ActionType             string                          `yaml:"actionType,omitempty" json:"actionType,omitempty"`

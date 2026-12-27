@@ -41,6 +41,7 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"markdown_card":     true,
 	"object_diff":       true,
 	"quiver_card":       true,
+	"process_flow":      true,
 	"custom":            true,
 }
 
@@ -788,6 +789,16 @@ func (c *compiler) validateWorkshopWidget(
 		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rowSources, vars, pageIDs)
 		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rowSources, vars, pageIDs)
 		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rowSources, vars, pageIDs)
+		if w.Kind != "process_flow" {
+			if len(w.Events.OnNodeClick) > 0 {
+				c.errf("VW016", fieldPos(f, n, field), wp+".events.onNodeClick",
+					"widget %q of kind %q does not support events.onNodeClick (only process_flow)", w.ID, w.Kind)
+			}
+			if len(w.Events.OnEdgeClick) > 0 {
+				c.errf("VW016", fieldPos(f, n, field), wp+".events.onEdgeClick",
+					"widget %q of kind %q does not support events.onEdgeClick (only process_flow)", w.ID, w.Kind)
+			}
+		}
 		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rowSources, vars, pageIDs)
 	}
 	for li, layer := range w.Layers {
@@ -966,6 +977,120 @@ func (c *compiler) validateWorkshopWidget(
 	}
 	if w.Kind == "quiver_card" {
 		c.validateWorkshopQuiverCard(f, n, field, wp, w, vars)
+	}
+
+	// VW016: process_flow state-machine process mining widget validation.
+	if w.ProcessFlow != nil && w.Kind != "process_flow" {
+		c.errf("VW016", fieldPos(f, n, field), wp+".processFlow",
+			"widget %q of kind %q does not support processFlow config (only process_flow)", w.ID, w.Kind)
+	}
+	if w.Kind == "process_flow" {
+		c.validateWorkshopProcessFlow(f, n, field, wp, w, ot, rowSources, vars, pageIDs)
+	}
+}
+
+func (c *compiler) validateWorkshopProcessFlow(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	ot *ObjectType,
+	rowSources []workshopObjectSource,
+	vars map[string]WorkshopVariable,
+	pageIDs map[string]bool,
+) {
+	if strings.TrimSpace(w.InputVariable) == "" {
+		c.errf("VW016", fieldPos(f, n, field), wp+".inputVariable",
+			"process_flow widget %q requires an objectSet inputVariable bound to a materialized ObjectType", w.ID)
+	} else if inVar, ok := vars[w.InputVariable]; ok {
+		if inVar.Kind != "objectSet" {
+			c.errf("VW016", fieldPos(f, n, field), wp+".inputVariable",
+				"process_flow widget %q inputVariable %q must have kind objectSet (got %q)", w.ID, w.InputVariable, inVar.Kind)
+		} else if strings.TrimSpace(inVar.InterfaceType) != "" {
+			c.errf("VW016", fieldPos(f, n, field), wp+".inputVariable",
+				"process_flow widget %q inputVariable %q cannot bind interfaceType @%s; process mining requires a materialized ObjectType", w.ID, w.InputVariable, inVar.InterfaceType)
+		}
+	}
+	if ot != nil && !ot.HasMaterializedTable() {
+		c.errf("VW016", fieldPos(f, n, field), wp+".inputVariable",
+			"process_flow widget %q objectType %q is virtual; process mining requires a materialized ObjectType", w.ID, ot.APIName)
+	}
+	if w.ProcessFlow == nil {
+		c.errf("VW016", fieldPos(f, n, field), wp+".processFlow",
+			"process_flow widget %q requires a processFlow configuration block", w.ID)
+		return
+	}
+	pf := w.ProcessFlow
+	if pf.SLAThresholdSeconds <= 0 {
+		c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.slaThresholdSeconds",
+			"process_flow widget %q slaThresholdSeconds must be > 0; got %d", w.ID, pf.SLAThresholdSeconds)
+	}
+	if pf.WindowDays < 0 {
+		c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.windowDays",
+			"process_flow widget %q windowDays must be >= 0; got %d", w.ID, pf.WindowDays)
+	}
+	if pf.TopVariantsLimit < 0 || pf.TopVariantsLimit > 50 {
+		c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.topVariantsLimit",
+			"process_flow widget %q topVariantsLimit must be between 0 and 50; got %d", w.ID, pf.TopVariantsLimit)
+	}
+	if ot != nil {
+		stateProp := strings.TrimSpace(pf.StateProperty)
+		if stateProp == "" {
+			if ot.StateMachine == nil || strings.TrimSpace(ot.StateMachine.Property) == "" {
+				c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.stateProperty",
+					"process_flow widget %q requires objectType %q to declare stateMachine or specify an enum processFlow.stateProperty", w.ID, ot.APIName)
+			}
+		} else {
+			pr := ot.Properties[stateProp]
+			if pr == nil {
+				c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.stateProperty",
+					"process_flow widget %q stateProperty %q not found on %s", w.ID, stateProp, ot.APIName)
+			} else if pr.IsDerived() || pr.Cipher != nil || pr.Type.Base != TString {
+				c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.stateProperty",
+					"process_flow widget %q stateProperty %s.%s must be a stored non-cipher string property", w.ID, ot.APIName, stateProp)
+			} else {
+				isSM := ot.StateMachine != nil && strings.TrimSpace(ot.StateMachine.Property) == stateProp
+				hasEnum := len(pr.Constraints.Enum) > 0
+				if !hasEnum && pr.ValueType != "" {
+					if vt := c.out.ValueTypes[pr.ValueType]; vt != nil && len(vt.Constraints.Enum) > 0 {
+						hasEnum = true
+					}
+				}
+				if !isSM && !hasEnum {
+					c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.stateProperty",
+						"process_flow widget %q stateProperty %s.%s must be backed by stateMachine or string enum constraints", w.ID, ot.APIName, stateProp)
+				}
+			}
+		}
+		if tgt := strings.TrimSpace(pf.TargetVariable); tgt != "" {
+			tv, ok := vars[tgt]
+			if !ok {
+				c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.targetVariable",
+					"process_flow widget %q targetVariable %q is not declared in workshopApp.variables", w.ID, tgt)
+			} else if tv.Kind != "objectSet" || tv.ObjectType != ot.APIName {
+				c.errf("VW016", fieldPos(f, n, field), wp+".processFlow.targetVariable",
+					"process_flow widget %q targetVariable %q must be an objectSet variable of type %q", w.ID, tgt, ot.APIName)
+			}
+		}
+	}
+	if w.Events != nil {
+		owner := fmt.Sprintf("widget %q", w.ID)
+		validateProcessEvents := func(slot string, actions []WorkshopEventAction) {
+			ep := wp + ".events." + slot
+			var validOnly []WorkshopEventAction
+			for i, ev := range actions {
+				if !validWorkshopEventKinds[ev.Kind] {
+					c.errf("VW016", fieldPos(f, n, field), fmt.Sprintf("%s[%d].kind", ep, i),
+						"process_flow widget %q %s event has invalid declarative kind %q", w.ID, slot, ev.Kind)
+					continue
+				}
+				validOnly = append(validOnly, ev)
+			}
+			c.validateWorkshopEvents(f, n, field, ep, w.ID, owner, validOnly, rowSources, vars, pageIDs)
+		}
+		validateProcessEvents("onNodeClick", w.Events.OnNodeClick)
+		validateProcessEvents("onEdgeClick", w.Events.OnEdgeClick)
 	}
 }
 
@@ -1684,6 +1809,8 @@ func (c *compiler) checkWorkshopCrossAppNavigation() {
 			checkActions(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rows, vars)
 			checkActions(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rows, vars)
 			checkActions(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rows, vars)
+			checkActions(f, n, field, wp+".events.onNodeClick", w.ID, owner, w.Events.OnNodeClick, rows, vars)
+			checkActions(f, n, field, wp+".events.onEdgeClick", w.ID, owner, w.Events.OnEdgeClick, rows, vars)
 			checkActions(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rows, vars)
 		}
 		for li, layer := range w.Layers {

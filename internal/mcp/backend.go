@@ -382,6 +382,16 @@ func (b *Backend) SearchMediaChunks(ctx context.Context, h http.Header, body map
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
 }
 
+// AnalyzeProcessFlow runs state-machine process mining over obj_history.object_snapshot on query-service.
+func (b *Backend) AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/process/analyze"
+	var extra map[string]string
+	if sid := strings.TrimSpace(scenarioID); sid != "" {
+		extra = map[string]string{"X-Onto-Scenario": sid}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, extra)
+}
+
 // Validate checks an action's parameters and submission criteria without writing anything.
 func (b *Backend) Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "validate"), map[string]any{"parameters": params}, nil)

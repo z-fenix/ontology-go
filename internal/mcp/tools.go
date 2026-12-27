@@ -33,6 +33,7 @@ const (
 	ToolScenarioUpgrade        = "scenario_upgrade"
 	ToolScenarioDiscard        = "scenario_discard"
 	ToolTimeSeriesFormula      = "timeseries_formula"
+	ToolProcessFlowAnalyze     = "process_flow_analyze"
 	ToolMediaReferenceMeta     = "media_reference_meta"
 	ToolWorkshopSavedViewsList = "workshop_saved_views_list"
 	ToolScheduledActionsList   = "scheduled_actions_list"
@@ -314,6 +315,20 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
 			}, "series", "steps"),
 			Annotations: readOnly("Evaluate timeseries formula")},
+		{Name: ToolProcessFlowAnalyze, Title: "Analyze state-machine process flow and bottlenecks",
+			Description: "Run SQL-pushed process mining over an object type's state transition history (obj_history.object_snapshot) to compute node WIP, P50/P90/P95 dwell times, SLA breaches, rework loopback edges, and top path variants. Pass scenarioId to overlay Copy-on-Write Scenario state changes.",
+			InputSchema: schema(map[string]any{
+				"objectType":          objType,
+				"objectSet":           objectSetSchema(),
+				"where":               whereSchema(),
+				"stateProperty":       map[string]any{"type": "string", "description": "Optional stored enum state property (defaults to objectType's stateMachine.property)"},
+				"from":                map[string]any{"type": "string", "description": "Inclusive RFC3339 start timestamp (defaults to 90 days ago)"},
+				"to":                  map[string]any{"type": "string", "description": "Inclusive RFC3339 end timestamp (defaults to now)"},
+				"slaThresholdSeconds": map[string]any{"type": "number", "minimum": 0, "description": "Optional per-state dwell SLA threshold in seconds"},
+				"topVariants":         map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+				"scenarioId":          map[string]any{"type": "string", "description": "Optional Copy-on-Write Scenario ID to overlay simulated state transitions"},
+			}),
+			Annotations: readOnly("Analyze process flow")},
 		{Name: ToolMediaReferenceMeta, Title: "Inspect a governed mediaReference property",
 			Description: "Read governed Media Set document metadata and authorized text chunks referenced by an object's mediaReference property under dual object + mediaSet authorization.",
 			InputSchema: schema(map[string]any{

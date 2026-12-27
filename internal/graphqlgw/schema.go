@@ -45,6 +45,7 @@ type Backend interface {
 	SavedObjectSetSearch(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
 	GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error)
 	ListWorkshopSavedViews(ctx context.Context, h http.Header, appName, pageID string) (map[string]any, error)
 	ListScheduledActions(ctx context.Context, h http.Header, status string, limit int) (map[string]any, error)
@@ -231,6 +232,7 @@ var reservedTypes = map[string]bool{
 	"SavedObjectSet":            true,
 	"TimeSeriesFormulaRefInput": true, "TimeSeriesFormulaStepInput": true,
 	"TimeSeriesFormulaPoint": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
+	"ProcessFlowNode": true, "ProcessFlowEdge": true, "ProcessFlowVariant": true, "ProcessFlowSummary": true, "ProcessFlowResult": true,
 	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
 }
 
@@ -1383,6 +1385,85 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					}
 				}
 				out, err := be.ObjectsContext(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	processFlowNodeObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowNode", Description: "Process mining state metrics (WIP, dwell percentiles, SLA breaches).", Fields: gql.Fields{
+		"state":           &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("state")},
+		"enteredCount":    &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("enteredCount")},
+		"currentWipCount": &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("currentWipCount")},
+		"avgDwellSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("avgDwellSeconds")},
+		"p50DwellSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("p50DwellSeconds")},
+		"p90DwellSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("p90DwellSeconds")},
+		"p95DwellSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("p95DwellSeconds")},
+		"slaBreachCount":  &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("slaBreachCount")},
+		"slaBreachRate":   &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("slaBreachRate")},
+		"isTerminal":      &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("isTerminal")},
+	}})
+	processFlowEdgeObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowEdge", Description: "Directed state transition edge with dynamic rework detection.", Fields: gql.Fields{
+		"fromState":               &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("fromState")},
+		"toState":                 &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("toState")},
+		"count":                   &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("count")},
+		"ratio":                   &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("ratio")},
+		"medianTransitionSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianTransitionSeconds")},
+		"isRework":                &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("isRework")},
+	}})
+	processFlowVariantObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowVariant", Description: "Frequent end-to-end state path variant with sample visible primary keys.", Fields: gql.Fields{
+		"path":                  &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("path")},
+		"caseCount":             &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("caseCount")},
+		"share":                 &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("share")},
+		"medianEndToEndSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianEndToEndSeconds")},
+		"samplePks":             &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("samplePks")},
+	}})
+	processFlowSummaryObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowSummary", Description: "Top-level process throughput, cycle time, and rework rate summary.", Fields: gql.Fields{
+		"totalCases":         &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("totalCases")},
+		"totalTransitions":   &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("totalTransitions")},
+		"reworkRate":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("reworkRate")},
+		"medianCycleSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianCycleSeconds")},
+		"scenarioId":         &gql.Field{Type: gql.String, Resolve: srcField("scenarioId")},
+	}})
+	processFlowResultObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowResult", Description: "State-machine process mining analysis result.", Fields: gql.Fields{
+		"objectType":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"stateProperty":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("stateProperty")},
+		"from":                &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("from")},
+		"to":                  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("to")},
+		"slaThresholdSeconds": &gql.Field{Type: gql.Float, Resolve: srcField("slaThresholdSeconds")},
+		"nodes":               &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowNodeObj))), Resolve: srcField("nodes")},
+		"edges":               &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowEdgeObj))), Resolve: srcField("edges")},
+		"topVariants":         &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowVariantObj))), Resolve: srcField("topVariants")},
+		"summary":             &gql.Field{Type: gql.NewNonNull(processFlowSummaryObj), Resolve: srcField("summary")},
+		"ontologyVersion":     &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"visibility":          &gql.Field{Type: gql.String, Resolve: srcField("visibility")},
+	}})
+	if _, dup := query["processFlow"]; !dup {
+		query["processFlow"] = &gql.Field{
+			Type:        gql.NewNonNull(processFlowResultObj),
+			Description: "Analyze state-machine transitions, WIP, dwell percentiles, SLA breaches, rework loops, and top variants over obj_history.",
+			Args: gql.FieldConfigArgument{
+				"objectType":          &gql.ArgumentConfig{Type: gql.String},
+				"objectSet":           &gql.ArgumentConfig{Type: jsonScalar},
+				"where":               &gql.ArgumentConfig{Type: jsonScalar},
+				"stateProperty":       &gql.ArgumentConfig{Type: gql.String},
+				"from":                &gql.ArgumentConfig{Type: gql.String},
+				"to":                  &gql.ArgumentConfig{Type: gql.String},
+				"slaThresholdSeconds": &gql.ArgumentConfig{Type: gql.Float},
+				"topVariants":         &gql.ArgumentConfig{Type: gql.Int},
+				"scenarioId":          &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{}
+				for _, k := range []string{"objectType", "objectSet", "where", "stateProperty", "from", "to", "slaThresholdSeconds", "topVariants"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				scenarioID, _ := p.Args["scenarioId"].(string)
+				out, err := be.AnalyzeProcessFlow(p.Context, headersFrom(p.Context), body, scenarioID)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

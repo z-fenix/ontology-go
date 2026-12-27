@@ -51,6 +51,7 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "metric_card", zh: "KPI 指标卡 (metric_card)", en: "Metric Card (metric_card)" },
   { value: "chart", zh: "通用聚合图表 (chart)", en: "Aggregate Chart (chart)" },
   { value: "quiver_card", zh: "Quiver 分析卡片 (quiver_card)", en: "Quiver Analytics Card (quiver_card)" },
+  { value: "process_flow", zh: "状态机流程挖掘图 (process_flow)", en: "Process Mining Flow (process_flow)" },
   { value: "object_table", zh: "对象明细表 (object_table)", en: "Object Table (object_table)" },
   { value: "object_list", zh: "对象卡片列表 (object_list)", en: "Object Card List (object_list)" },
   { value: "pivot_table", zh: "多维交叉透视表 (pivot_table)", en: "Pivot Matrix Table (pivot_table)" },
@@ -237,7 +238,8 @@ export function VisualWorkshopBuilder({
         kind === "scenario_bar" ||
         kind === "kanban_board" ||
         kind === "gantt_timeline" ||
-        kind === "button_group"
+        kind === "button_group" ||
+        kind === "process_flow"
           ? 12
           : 6,
       objectType: kind === "semantic_search" ? firstOT : undefined,
@@ -283,6 +285,16 @@ export function VisualWorkshopBuilder({
               chartType: "bar",
               groupBy: groupProp || cols[0] || "id",
               metricOp: "count",
+            }
+          : undefined,
+      processFlow:
+        kind === "process_flow"
+          ? {
+              stateProperty: otSpec?.stateMachine?.property || undefined,
+              slaThresholdSeconds: 3600,
+              windowDays: 90,
+              topVariantsLimit: 8,
+              targetVariable: firstSetVar,
             }
           : undefined,
       pivot:
@@ -1657,6 +1669,139 @@ export function VisualWorkshopBuilder({
                     </div>
                   </div>
                 )}
+
+                {activeWidget.kind === "process_flow" && (() => {
+                  const boundVar = variables.find((v) => v.name === activeWidget.inputVariable);
+                  const boundOT = boundVar?.objectType ? ontology.objectTypes?.[boundVar.objectType] : undefined;
+                  const enumStateProps = Object.values(boundOT?.properties ?? {}).filter((p) => {
+                    if (p.derived || p.type?.base !== "string" || p.type?.elem) return false;
+                    if (boundOT?.stateMachine?.property === p.apiName) return true;
+                    if ((p.constraints?.enum?.length ?? 0) > 0) return true;
+                    const vt = p.valueType ? ontology.valueTypes?.[p.valueType] : undefined;
+                    return (vt?.constraints?.enum?.length ?? 0) > 0;
+                  });
+                  return (
+                    <div className="flex flex-col gap-2" data-testid="inspector-process-flow">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowStateProp")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            data-testid="inspector-process-flow-state"
+                            value={activeWidget.processFlow?.stateProperty || ""}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                processFlow: {
+                                  slaThresholdSeconds: activeWidget.processFlow?.slaThresholdSeconds ?? 3600,
+                                  ...(activeWidget.processFlow ?? {}),
+                                  stateProperty: e.target.value || undefined,
+                                },
+                              })
+                            }
+                          >
+                            <option value="">{t("appBuilder.builderProcessFlowStateAuto")}</option>
+                            {enumStateProps.map((p) => (
+                              <option key={p.apiName} value={p.apiName}>
+                                {p.apiName}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowTargetVar")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            data-testid="inspector-process-flow-target-var"
+                            value={activeWidget.processFlow?.targetVariable || ""}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                processFlow: {
+                                  slaThresholdSeconds: activeWidget.processFlow?.slaThresholdSeconds ?? 3600,
+                                  ...(activeWidget.processFlow ?? {}),
+                                  targetVariable: e.target.value || undefined,
+                                },
+                              })
+                            }
+                          >
+                            <option value="">--</option>
+                            {variables
+                              .filter((v) => v.kind === "objectSet")
+                              .map((v) => (
+                                <option key={v.name} value={v.name}>
+                                  {v.name} ({v.objectType || "objectSet"})
+                                </option>
+                              ))}
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowSla")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            className="w-full"
+                            data-testid="inspector-process-flow-sla"
+                            value={String(activeWidget.processFlow?.slaThresholdSeconds ?? 3600)}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                processFlow: {
+                                  ...(activeWidget.processFlow ?? {}),
+                                  slaThresholdSeconds: Math.max(1, Number(e.target.value) || 3600),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowWindowDays")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={365}
+                            className="w-full"
+                            data-testid="inspector-process-flow-window"
+                            value={String(activeWidget.processFlow?.windowDays ?? 90)}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                processFlow: {
+                                  slaThresholdSeconds: activeWidget.processFlow?.slaThresholdSeconds ?? 3600,
+                                  ...(activeWidget.processFlow ?? {}),
+                                  windowDays: Math.max(1, Number(e.target.value) || 90),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>{t("appBuilder.builderProcessFlowTopVariants")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={50}
+                            className="w-full"
+                            data-testid="inspector-process-flow-variants"
+                            value={String(activeWidget.processFlow?.topVariantsLimit ?? 8)}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                processFlow: {
+                                  slaThresholdSeconds: activeWidget.processFlow?.slaThresholdSeconds ?? 3600,
+                                  ...(activeWidget.processFlow ?? {}),
+                                  topVariantsLimit: Math.max(1, Math.min(50, Number(e.target.value) || 8)),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {activeWidget.kind === "pivot_table" && (
                   <div className="flex flex-col gap-2" data-testid="inspector-pivot-table">

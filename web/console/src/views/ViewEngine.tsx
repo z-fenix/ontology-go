@@ -33,6 +33,7 @@ import {
 import {
   aggregateObjects,
   aggregateObjectSet,
+  analyzeProcessFlow,
   executeFunction,
   executeLogicFunction,
   getLinkedObjects,
@@ -69,6 +70,7 @@ import { WorkshopQuiverCardWidget, WorkshopSavedViewsBar } from "./WorkshopSaved
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
+import { ProcessFlowDiagram, type ProcessFlowCohortSelection } from "../components/ProcessFlowDiagram";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import {
   WorkshopAipAgentWidget,
@@ -96,13 +98,14 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import { resolveEnumLabel, resolveLabel, resolveSensitivityLabel } from "../i18n/ontology";
+import { resolveEnumLabel, resolveLabel, resolveSensitivityLabel, translateApiError } from "../i18n/ontology";
 import type {
   ActionParam,
   CompiledOntology,
   I18nMap,
   ObjectView,
   ObjectViewSpec,
+  ProcessAnalyzeResponse,
   ScenarioMeta,
   WorkshopAppSpec,
   WorkshopEventActionSpec,
@@ -2114,6 +2117,54 @@ export function WorkshopAppRenderer({
           );
         }
 
+        if (w.kind === "process_flow") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = setState?.objectType || w.objectType || "";
+          const targetVar = w.processFlow?.targetVariable || w.outputVariable || w.inputVariable || "";
+          const excludeOwnExtra = Boolean(targetVar && targetVar === w.inputVariable);
+          const baseWhere =
+            setState && otName
+              ? objectSetWhere(
+                  ontology,
+                  otName,
+                  setState.filters,
+                  setState.spatial,
+                  setState.spatialField,
+                  excludeOwnExtra ? null : setState.extraWhere,
+                )
+              : undefined;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopProcessFlowWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                objectType={otName}
+                baseWhere={baseWhere}
+                refreshTick={refreshTick}
+                onApplyCohort={(extraWhere, summaryLabel) => {
+                  if (targetVar) {
+                    updateExtraWhere(targetVar, extraWhere, summaryLabel);
+                  }
+                }}
+                onNodeEvents={(node) => {
+                  void executeEvents(w.events?.onNodeClick, {
+                    clickedGroup: node.state,
+                    clickedValue: node.enteredCount,
+                  });
+                }}
+                onEdgeEvents={(edge) => {
+                  void executeEvents(w.events?.onEdgeClick, {
+                    clickedGroup: `${edge.fromState}->${edge.toState}`,
+                    clickedValue: edge.count,
+                  });
+                }}
+              />
+            </div>
+          );
+        }
+
         if (w.kind === "button_group") {
           return (
             <div key={w.id} className={spanCls}>
@@ -3394,5 +3445,182 @@ function WorkshopActionPanelWidget({
       title={title}
       onApplied={() => onApplied()}
     />
+  );
+}
+
+// ============================================================================
+// 5. Reactive Process Mining & Bottleneck Flow Widget (process_flow)
+// ============================================================================
+
+function WorkshopProcessFlowWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  objectType,
+  baseWhere,
+  refreshTick,
+  onApplyCohort,
+  onNodeEvents,
+  onEdgeEvents,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  objectType: string;
+  baseWhere?: Record<string, unknown>;
+  refreshTick: number;
+  onApplyCohort: (extraWhere: Record<string, unknown> | null, summaryLabel?: string) => void;
+  onNodeEvents: (node: { state: string; enteredCount: number }) => void;
+  onEdgeEvents: (edge: { fromState: string; toState: string; count: number }) => void;
+}) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const [data, setData] = useState<ProcessAnalyzeResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [localTick, setLocalTick] = useState<number>(0);
+  const [activeCohort, setActiveCohort] = useState<ProcessFlowCohortSelection | null>(null);
+
+  const cfg = widget.processFlow;
+  const whereKey = JSON.stringify(baseWhere ?? null);
+  const stateProp = cfg?.stateProperty || "";
+  const slaSec = cfg?.slaThresholdSeconds ?? 0;
+  const windowDays = cfg?.windowDays && cfg.windowDays > 0 ? cfg.windowDays : 90;
+  const topVariants = cfg?.topVariantsLimit && cfg.topVariantsLimit > 0 ? cfg.topVariantsLimit : 10;
+
+  useEffect(() => {
+    if (!objectType) {
+      setData(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const to = new Date();
+    const from = new Date(to.getTime() - windowDays * 24 * 3600 * 1000);
+    const parsedWhere = whereKey !== "null" ? (JSON.parse(whereKey) as Record<string, unknown>) : undefined;
+    analyzeProcessFlow(session, {
+      objectType,
+      ...(parsedWhere ? { where: parsedWhere } : {}),
+      ...(stateProp ? { stateProperty: stateProp } : {}),
+      from: from.toISOString(),
+      to: to.toISOString(),
+      ...(slaSec > 0 ? { slaThresholdSeconds: slaSec } : {}),
+      topVariants,
+    })
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(translateApiError(e, t));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    objectType,
+    whereKey,
+    stateProp,
+    slaSec,
+    windowDays,
+    topVariants,
+    refreshTick,
+    localTick,
+    session.ontology,
+    session.scenarioId,
+    session.branch,
+    session.actor,
+    session.groups,
+    session.token,
+    t,
+  ]);
+
+  const otSpec = objectType ? ontology.objectTypes?.[objectType] : undefined;
+  const pkProp = otSpec?.primaryKey || "id";
+
+  return (
+    <Card data-testid={`workshop-process-flow-${widget.id}`}>
+      <CardHeader
+        title={title || t("processFlow.title")}
+        action={
+          <div className="flex items-center gap-2">
+            {objectType && (
+              <Badge tone="blue" mono>
+                {objectType}
+              </Badge>
+            )}
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<RefreshCw size={12} />}
+              loading={loading}
+              onClick={() => setLocalTick((v) => v + 1)}
+              data-testid={`workshop-process-flow-refresh-${widget.id}`}
+            >
+              {t("processFlow.refreshBtn")}
+            </Button>
+          </div>
+        }
+      />
+      <CardBody>
+        <ProcessFlowDiagram
+          ontology={ontology}
+          data={data}
+          loading={loading}
+          error={error}
+          activeCohort={activeCohort}
+          onNodeClick={(node) => {
+            const propName = data?.stateProperty || stateProp || otSpec?.stateMachine?.property || "status";
+            const stateLabel = resolveEnumLabel(node.state, otSpec?.properties?.[propName], ontology, locale).label || node.state;
+            const label = t("processFlow.cohortNodeLabel", { state: stateLabel });
+            setActiveCohort({ kind: "node", key: node.state, label });
+            onApplyCohort({ eq: { field: propName, value: node.state } }, label);
+            onNodeEvents(node);
+          }}
+          onEdgeClick={(edge) => {
+            const propName = data?.stateProperty || stateProp || otSpec?.stateMachine?.property || "status";
+            const fromLbl = resolveEnumLabel(edge.fromState, otSpec?.properties?.[propName], ontology, locale).label || edge.fromState;
+            const toLbl = resolveEnumLabel(edge.toState, otSpec?.properties?.[propName], ontology, locale).label || edge.toState;
+            const label = t("processFlow.cohortEdgeLabel", { from: fromLbl, to: toLbl });
+            const matchingPks = Array.from(
+              new Set(
+                (data?.topVariants ?? [])
+                  .filter((v) =>
+                    v.path.some((st, i) => i < v.path.length - 1 && st === edge.fromState && v.path[i + 1] === edge.toState),
+                  )
+                  .flatMap((v) => v.samplePks ?? []),
+              ),
+            );
+            setActiveCohort({ kind: "edge", key: `${edge.fromState}->${edge.toState}`, label });
+            if (matchingPks.length > 0) {
+              onApplyCohort({ in: { field: pkProp, values: matchingPks } }, label);
+            } else {
+              onApplyCohort({ eq: { field: propName, value: edge.toState } }, label);
+            }
+            onEdgeEvents(edge);
+          }}
+          onVariantClick={(variant) => {
+            const vKey = variant.path.join("->");
+            const label = t("processFlow.cohortVariantLabel", { count: variant.samplePks?.length || variant.caseCount });
+            setActiveCohort({ kind: "variant", key: vKey, label });
+            if (variant.samplePks && variant.samplePks.length > 0) {
+              onApplyCohort({ in: { field: pkProp, values: variant.samplePks } }, label);
+            } else if (variant.path.length > 0) {
+              const propName = data?.stateProperty || stateProp || otSpec?.stateMachine?.property || "status";
+              onApplyCohort({ eq: { field: propName, value: variant.path[variant.path.length - 1] } }, label);
+            }
+          }}
+          onClearCohort={() => {
+            setActiveCohort(null);
+            onApplyCohort(null);
+          }}
+        />
+      </CardBody>
+    </Card>
   );
 }

@@ -2177,6 +2177,8 @@ export interface WorkshopWidgetEventsSpec {
   onRowClick?: WorkshopEventActionSpec[];
   onChartClick?: WorkshopEventActionSpec[];
   onCardClick?: WorkshopEventActionSpec[];
+  onNodeClick?: WorkshopEventActionSpec[];
+  onEdgeClick?: WorkshopEventActionSpec[];
   onActionSuccess?: WorkshopEventActionSpec[];
 }
 
@@ -2236,6 +2238,81 @@ export interface WorkshopQuiverCardConfig {
   formula?: string;
   unit?: string;
   parameterBindings?: Record<string, string>;
+}
+
+export interface WorkshopProcessFlowConfig {
+  stateProperty?: string;
+  slaThresholdSeconds?: number;
+  windowDays?: number;
+  topVariantsLimit?: number;
+  targetVariable?: string;
+}
+
+export interface ProcessFlowNode {
+  state: string;
+  enteredCount: number;
+  currentWipCount: number;
+  avgDwellSeconds: number;
+  p50DwellSeconds: number;
+  p90DwellSeconds: number;
+  p95DwellSeconds: number;
+  slaBreachCount: number;
+  slaBreachRate: number;
+  isTerminal: boolean;
+}
+
+export interface ProcessFlowEdge {
+  fromState: string;
+  toState: string;
+  count: number;
+  ratio: number;
+  medianTransitionSeconds: number;
+  isRework: boolean;
+}
+
+export interface ProcessFlowVariant {
+  path: string[];
+  caseCount: number;
+  share: number;
+  medianEndToEndSeconds: number;
+  samplePks: string[];
+}
+
+export interface ProcessFlowSummary {
+  totalCases: number;
+  totalTransitions: number;
+  reworkRate: number;
+  medianCycleSeconds: number;
+  scenarioId?: string;
+}
+
+export interface ProcessAnalyzeRequest {
+  objectType?: string;
+  objectSet?: Record<string, unknown>;
+  where?: Record<string, unknown>;
+  stateProperty?: string;
+  from?: string;
+  to?: string;
+  slaThresholdSeconds?: number;
+  topVariants?: number;
+  maxCases?: number;
+  maxEvents?: number;
+  terminalStates?: string[];
+  ontologyVersion?: number;
+}
+
+export interface ProcessAnalyzeResponse {
+  objectType: string;
+  stateProperty: string;
+  from: string;
+  to: string;
+  slaThresholdSeconds?: number;
+  nodes: ProcessFlowNode[];
+  edges: ProcessFlowEdge[];
+  topVariants: ProcessFlowVariant[];
+  summary: ProcessFlowSummary;
+  ontologyVersion: number;
+  visibility: string;
 }
 
 export interface WorkshopSavedViewShare {
@@ -2302,6 +2379,7 @@ export interface WorkshopWidgetSpec {
     | "metric_card"
     | "chart"
     | "quiver_card"
+    | "process_flow"
     | "object_table"
     | "tree_table"
     | "object_list"
@@ -2364,6 +2442,7 @@ export interface WorkshopWidgetSpec {
   metric?: WorkshopMetricConfigSpec;
   chart?: WorkshopChartConfigSpec;
   quiverCard?: WorkshopQuiverCardConfig;
+  processFlow?: WorkshopProcessFlowConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
