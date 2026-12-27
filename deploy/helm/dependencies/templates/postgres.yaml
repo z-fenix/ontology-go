@@ -48,6 +48,7 @@ spec:
         - name: postgres
           image: {{ include "dependencies.imageOf" (list . .Values.postgres.image) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["-c", "max_connections={{ .Values.postgres.maxConnections | default 300 }}"]
           env:
             - { name: POSTGRES_USER, value: onto }
             - { name: POSTGRES_DB, value: ontology }

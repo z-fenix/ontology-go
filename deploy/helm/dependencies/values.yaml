@@ -17,6 +17,7 @@ postgres:
   image:
     repository: ghcr.io/z-fenix/ontology-postgres
     tag: "" # the chart's appVersion
+  maxConnections: 300
   storage: 20Gi
   resources:
     requests: { cpu: 250m, memory: 512Mi }
