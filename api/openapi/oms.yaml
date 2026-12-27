@@ -1263,6 +1263,70 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/connectors/{conn}/discover:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: conn
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discoverConnectorMetadata
+      summary: Run zero-row read-only HyperAuto catalog discovery across postgres, mysql, mssql, clickhouse, or s3_parquet connectors
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Discovered tables, columns, primary-key readiness statuses, and suggested foreign-key links.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Connector kind does not support metadata discovery (UNSUPPORTED_CONNECTOR_KIND).
+        '502':
+          description: Upstream source metadata probe failed (CONNECTOR_DISCOVERY_FAILED).
+  /api/v1/ontologies/{ont}/branches/{branch}/hyperauto/bootstrap:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: bootstrapBranchHyperAuto
+      summary: Losslessly merge HyperAuto discovered tables and foreign keys into an OPEN draft branch (forbids main with 403)
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Dry-run unified diff preview or saved draft-branch version with compiler validation diagnostics.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Composite or missing primary key requires explicit key selection (COMPOSITE_PK_REQUIRES_KEY_SELECTION), invalid key column, or compiler validation failure.
+        '503':
+          description: Label polishing requested without a configured LLM provider (LLM_PROVIDER_NOT_CONFIGURED).
   /api/v1/ontologies/{ont}/branches/{branch}/copilot/propose:
     parameters:
     - name: ont

@@ -6495,6 +6495,36 @@ export function proposeBranchCopilot(
   );
 }
 
+export function discoverConnectorMetadata(
+  cfg: SessionConfig,
+  connector: string,
+  body: import("./types").HyperAutoDiscoverRequest = {},
+): Promise<import("./types").HyperAutoDiscoveryReport> {
+  return requestJson<import("./types").HyperAutoDiscoveryReport>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/connectors/${enc(connector)}/discover`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function bootstrapBranchHyperAuto(
+  cfg: SessionConfig,
+  branch: string,
+  body: import("./types").HyperAutoBootstrapRequest,
+): Promise<import("./types").HyperAutoBootstrapResponse> {
+  const escapedBranch = branch
+    .split("/")
+    .map((seg) => enc(seg))
+    .join("/");
+  return requestJson<import("./types").HyperAutoBootstrapResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${escapedBranch}/hyperauto/bootstrap`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
 // ---------- Workshop Zero-Cache Saved Views ----------
 
 export async function listWorkshopSavedViews(

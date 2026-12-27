@@ -5706,6 +5706,120 @@ export interface BranchCopilotResponse {
   blastRadius?: ImpactReport;
 }
 
+export interface HyperAutoDiscoveredColumn {
+  name: string;
+  sourceType: string;
+  ontologyType: string;
+  nullable: boolean;
+  isPrimaryKey?: boolean;
+  pkOrdinal?: number;
+  validKeyCandidate: boolean;
+  suggestedProperty: string;
+  comment?: string;
+}
+
+export interface HyperAutoDiscoveredForeignKey {
+  constraintName?: string;
+  column: string;
+  referencedSchema?: string;
+  referencedTable: string;
+  referencedColumn: string;
+}
+
+export interface HyperAutoSuggestedLink {
+  apiName: string;
+  fromObjectType: string;
+  fromApiName: string;
+  toObjectType: string;
+  toApiName: string;
+  foreignKeyColumn: string;
+  foreignKeyProperty: string;
+  referencedTable: string;
+  referencedColumn: string;
+}
+
+export interface HyperAutoDiscoveredTable {
+  table: string;
+  schema?: string;
+  name: string;
+  comment?: string;
+  status: "READY" | "COMPOSITE_PK_REQUIRES_KEY_SELECTION" | string;
+  existingObjectType?: string;
+  primaryKeyColumns?: string[];
+  suggestedObjectType: string;
+  suggestedPrimaryKeyColumn?: string;
+  suggestedPrimaryKeyProperty?: string;
+  suggestedTitleProperty?: string;
+  suggestedTimestampColumn?: string;
+  columns: HyperAutoDiscoveredColumn[];
+  foreignKeys?: HyperAutoDiscoveredForeignKey[];
+}
+
+export interface HyperAutoDiscoveryReport {
+  connector: string;
+  connectorKind: string;
+  truncated: boolean;
+  maxTables: number;
+  tables: HyperAutoDiscoveredTable[];
+  suggestedLinks: HyperAutoSuggestedLink[];
+}
+
+export interface HyperAutoDiscoverRequest {
+  branch?: string;
+  schema?: string;
+  prefix?: string;
+  maxTables?: number;
+}
+
+export interface HyperAutoTableSelection {
+  table: string;
+  skip?: boolean;
+  objectType?: string;
+  selectedPrimaryKey?: string;
+  titleProperty?: string;
+  timestampColumn?: string;
+}
+
+export interface HyperAutoBootstrapRequest {
+  connector: string;
+  schema?: string;
+  prefix?: string;
+  maxTables?: number;
+  tables?: HyperAutoTableSelection[];
+  includeLinks?: boolean;
+  dryRun?: boolean;
+  polishLabels?: boolean;
+  providerMode?: "live" | "replay";
+}
+
+export interface HyperAutoAddedProperty {
+  objectType: string;
+  property: string;
+  column: string;
+  type: string;
+}
+
+export interface HyperAutoBootstrapResponse {
+  ontology: string;
+  branch: string;
+  connector: string;
+  connectorKind: string;
+  dryRun: boolean;
+  savedVersion?: number;
+  valid: boolean;
+  addedObjectTypes: string[];
+  updatedObjectTypes: string[];
+  addedProperties: HyperAutoAddedProperty[];
+  addedLinkTypes: string[];
+  skippedTables: string[];
+  changedFiles: string[];
+  proposedFiles: SourceFile[];
+  unifiedDiff: string;
+  diagnostics?: SpecDiagnostic[];
+  changeset?: { changes?: SpecChange[] | null };
+  impact?: ImpactReport;
+}
+
 export type ObjectWritebackSyncState =
   | "PENDING"
   | "SYNCED"

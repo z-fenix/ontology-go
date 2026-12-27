@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Database,
   Download,
   FileCode2,
   FileDiff,
@@ -35,6 +36,7 @@ import {
   validateBranchFiles,
   type SessionConfig,
 } from "../api";
+import { BranchHyperAutoModal } from "../components/BranchHyperAutoModal";
 import { BranchModelingCopilotModal } from "../components/BranchModelingCopilotModal";
 import { BranchProtectionPanel } from "../components/BranchProtectionPanel";
 import { ConflictResolverModal } from "../components/ConflictResolverModal";
@@ -110,10 +112,13 @@ function auditActionTone(action: string): BadgeTone {
     case "PROPOSAL_CLOSE":
       return "amber";
     case "BRANCH_SAVE":
+    case "HYPERAUTO_BOOTSTRAP":
     case "PROPOSAL_CREATE":
     case "PROPOSAL_SUBMIT":
     case "PROPOSAL_REVIEW":
       return "blue";
+    case "HYPERAUTO_DISCOVER":
+      return "ai";
     default:
       return "neutral";
   }
@@ -137,6 +142,7 @@ export function ModelStudioView({
   const [studioTab, setStudioTab] = useState<"workspace" | "proposals" | "protection">("workspace");
   const [proposalCreateSignal, setProposalCreateSignal] = useState(0);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [hyperAutoOpen, setHyperAutoOpen] = useState(false);
 
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [auditEntries, setAuditEntries] = useState<StudioAuditEntry[]>([]);
@@ -579,6 +585,16 @@ export function ModelStudioView({
                   : t("governance.activateGlobalBranch")}
               </Button>
             )}
+            <Button
+              size="xs"
+              icon={<Database size={12} />}
+              data-testid="studio-open-hyperauto-btn"
+              disabled={!selectedBranch || selectedBranch === "main" || isReadOnly}
+              title={t("hyperAuto.branchOnlyHint")}
+              onClick={() => setHyperAutoOpen(true)}
+            >
+              {t("hyperAuto.toolbarBtn")}
+            </Button>
             <Button
               size="xs"
               icon={<Sparkles size={12} />}
@@ -1319,6 +1335,30 @@ export function ModelStudioView({
           {patchModal?.text || t("governance.patchEmpty")}
         </pre>
       </Modal>
+
+      {/* Draft-Branch-Only HyperAuto Discovery & Bootstrap Modal */}
+      {selectedBranch && selectedBranch !== "main" && (
+        <BranchHyperAutoModal
+          open={hyperAutoOpen}
+          onClose={() => setHyperAutoOpen(false)}
+          session={session}
+          ontology={ontology}
+          branch={selectedBranch}
+          branchFiles={files}
+          onBootstrapped={(resp) => {
+            toast(
+              t("hyperAuto.appliedToast", { branch: selectedBranch, version: resp.savedVersion ?? 0 }),
+              { tone: "success" },
+            );
+            void loadWorkspaceMeta();
+            void loadFilesForBranch(selectedBranch);
+            void loadGlobalDiffForBranch(selectedBranch);
+            if (activeGlobalBranch === selectedBranch) {
+              onOntologyUpdated?.();
+            }
+          }}
+        />
+      )}
 
       {/* Draft-Branch-Only YAML Modeling Copilot Modal */}
       {selectedBranch && selectedBranch !== "main" && (

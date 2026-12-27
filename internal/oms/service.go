@@ -8,7 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/pipeline"
@@ -31,7 +33,14 @@ type Service struct {
 	pkgVerifyPolicy      pkgbundle.VerifyPolicy
 	copilotGen           CopilotGenerator
 	evalGate             EvalGateRunner
+	discoverFn           ConnectorDiscoverer
 }
+
+// ConnectorDiscoverer inspects source metadata for one connector without scanning business rows.
+type ConnectorDiscoverer func(ctx context.Context, addr connector.Addresses, name string, conn spec.Connector, opts indexer.DiscoverOptions) (*indexer.DiscoveryReport, error)
+
+// SetConnectorDiscoverer overrides the HyperAuto metadata discovery engine (used in tests).
+func (s *Service) SetConnectorDiscoverer(fn ConnectorDiscoverer) { s.discoverFn = fn }
 
 // SetMigrationBackfillWorker attaches the background worker woken when large tables enqueue backfill jobs.
 func (s *Service) SetMigrationBackfillWorker(w *MigrationBackfillWorker) { s.backfillWorker = w }

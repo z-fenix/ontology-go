@@ -82,6 +82,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newSecurityCmd(stdout, stderr),
 		newMigrationsCmd(stdout, stderr),
 		newFederationCmd(stdout, stderr),
+		newHyperAutoCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

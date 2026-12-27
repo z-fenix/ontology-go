@@ -76,7 +76,7 @@ var DefaultOwnerGroups = []string{"sys_admin", "platform_admin"}
 type principalKey struct{}
 type branchNameKey struct{}
 
-var branchSubRoutes = []string{"/versions", "/diff", "/global-diff", "/impact", "/files", "/validate", "/export", "/merge", "/sync-main", "/resolve-conflicts", "/copilot/propose"}
+var branchSubRoutes = []string{"/versions", "/diff", "/global-diff", "/impact", "/files", "/validate", "/export", "/merge", "/sync-main", "/resolve-conflicts", "/copilot/propose", "/hyperauto/bootstrap"}
 
 // branchSlashMiddleware allows Git-style branch names containing "/" (e.g. "feat/studio-e2e")
 // to route cleanly through single-segment /branches/{branch}/... chi routes even after Nginx
@@ -355,9 +355,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/branches/{branch}/diff", h.diffBranch)
 		r.Get("/branches/{branch}/global-diff", h.globalDiffBranch)
 		r.Get("/branches/{branch}/impact", h.branchImpact)
+		r.Post("/connectors/{conn}/discover", h.requireContributor(h.discoverConnector))
 		r.Get("/branches/{branch}/files", h.getBranchFiles)
 		r.Post("/branches/{branch}/validate", h.validateBranch)
 		r.Post("/branches/{branch}/copilot/propose", h.requireContributor(h.proposeBranchCopilot))
+		r.Post("/branches/{branch}/hyperauto/bootstrap", h.requireContributor(h.bootstrapBranchHyperAuto))
 		r.Get("/branches/{branch}/export", h.exportBranch)
 		r.Post("/branches/{branch}/sync-main", h.requireContributor(h.syncBranchFromMain))
 		r.Post("/branches/{branch}/resolve-conflicts", h.requireContributor(h.resolveBranchConflicts))
