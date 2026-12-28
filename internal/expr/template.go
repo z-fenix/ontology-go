@@ -59,7 +59,7 @@ func (t *Template) Render(env *Env, vars map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return v.Value(), nil
+		return plainValue(v.Value()), nil
 	}
 	out := t.raw
 	for _, ex := range t.exprs {

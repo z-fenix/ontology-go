@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -225,7 +226,7 @@ func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
 		d.MaxAttempts = 1
 	}
 	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &d.RenderedParams)
+		_ = exactjson.Unmarshal(raw, &d.RenderedParams)
 	}
 	if len(rawSteps) > 0 {
 		_ = json.Unmarshal(rawSteps, &d.StepOutputs)

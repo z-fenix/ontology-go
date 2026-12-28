@@ -14,6 +14,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -198,7 +199,7 @@ func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecor
 	for _, a := range rec.Actions {
 		var efs []PlannedEffect
 		if len(a.PlannedEffects) > 0 {
-			_ = json.Unmarshal(a.PlannedEffects, &efs)
+			_ = exactjson.Unmarshal(a.PlannedEffects, &efs)
 		}
 		pending = append(pending, efs...)
 		steps = append(steps, ScenarioStepView{
@@ -625,7 +626,7 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 			continue
 		}
 		var stepEffects []PlannedEffect
-		if err := json.Unmarshal(step.PlannedEffects, &stepEffects); err != nil {
+		if err := exactjson.Unmarshal(step.PlannedEffects, &stepEffects); err != nil {
 			return nil, fmt.Errorf("decode scenario step %d effects: %w", step.Seq, err)
 		}
 		for _, ef := range stepEffects {

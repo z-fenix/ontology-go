@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -264,10 +265,10 @@ func scanObjectSnapshot(sc snapshotScanner) (ObjectSnapshot, error) {
 		return ObjectSnapshot{}, err
 	}
 	if len(rawBefore) > 0 {
-		_ = json.Unmarshal(rawBefore, &sn.BeforeProps)
+		_ = exactjson.Unmarshal(rawBefore, &sn.BeforeProps)
 	}
 	if len(rawAfter) > 0 {
-		_ = json.Unmarshal(rawAfter, &sn.AfterProps)
+		_ = exactjson.Unmarshal(rawAfter, &sn.AfterProps)
 	}
 	if sn.ChangedFields == nil {
 		sn.ChangedFields = []string{}

@@ -24,6 +24,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -490,7 +491,7 @@ func scanApprovalRequest(row pgx.Row) (*ApprovalRequest, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(stagesB, &r.Stages)
-	_ = json.Unmarshal(paramsB, &r.Parameters)
+	_ = exactjson.Unmarshal(paramsB, &r.Parameters)
 	_ = json.Unmarshal(actorB, &r.Actor)
 	_ = json.Unmarshal(baseB, &r.BaselineVersions)
 	if r.Decisions == nil {
@@ -630,7 +631,7 @@ func (m *MemApprovalStore) Update(ctx context.Context, req *ApprovalRequest) err
 func cloneApprovalRequest(r *ApprovalRequest) *ApprovalRequest {
 	b, _ := json.Marshal(r)
 	var cp ApprovalRequest
-	_ = json.Unmarshal(b, &cp)
+	_ = exactjson.Unmarshal(b, &cp)
 	if cp.Decisions == nil {
 		cp.Decisions = []ApprovalDecision{}
 	}

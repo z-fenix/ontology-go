@@ -25,6 +25,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/outbox"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
@@ -545,7 +546,7 @@ func scanDLQ(row pgx.Row) (*DLQEntry, error) {
 		return nil, err
 	}
 	if len(payload) > 0 {
-		_ = json.Unmarshal(payload, &d.Payload)
+		_ = exactjson.Unmarshal(payload, &d.Payload)
 	}
 	return &d, nil
 }

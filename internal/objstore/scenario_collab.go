@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -513,10 +514,10 @@ func loadScenarioOverlayTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID str
 		}
 		item.Op = EditOp(opStr)
 		if rawBase != "" && rawBase != "{}" {
-			_ = json.Unmarshal([]byte(rawBase), &item.BaseProps)
+			_ = exactjson.Unmarshal([]byte(rawBase), &item.BaseProps)
 		}
-		_ = json.Unmarshal([]byte(rawDelta), &item.PropsDelta)
-		_ = json.Unmarshal([]byte(rawFull), &item.FullProps)
+		_ = exactjson.Unmarshal([]byte(rawDelta), &item.PropsDelta)
+		_ = exactjson.Unmarshal([]byte(rawFull), &item.FullProps)
 		if ov.Objects[item.ObjectType] == nil {
 			ov.Objects[item.ObjectType] = map[string]ScenarioObjectOverlay{}
 		}
@@ -545,7 +546,7 @@ func loadScenarioOverlayTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID str
 		}
 		item.Op = EditOp(opStr)
 		if len(propsRaw) > 0 && string(propsRaw) != "{}" && string(propsRaw) != "null" {
-			_ = json.Unmarshal(propsRaw, &item.Props)
+			_ = exactjson.Unmarshal(propsRaw, &item.Props)
 		}
 		ov.Links[item.LinkType] = append(ov.Links[item.LinkType], item)
 	}

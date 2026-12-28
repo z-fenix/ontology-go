@@ -18,6 +18,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/decimal"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -427,7 +428,13 @@ func coerceImportCell(p *spec.ActionParam, raw string) (any, error) {
 			return int64(f), nil
 		}
 		return nil, fmt.Errorf("expected integer, got %q", s)
-	case spec.TDouble, spec.TDecimal:
+	case spec.TDecimal:
+		n, err := decimal.Number(strings.ReplaceAll(s, ",", ""))
+		if err != nil {
+			return nil, err
+		}
+		return n, nil
+	case spec.TDouble:
 		clean := strings.ReplaceAll(s, ",", "")
 		f, err := strconv.ParseFloat(clean, 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {

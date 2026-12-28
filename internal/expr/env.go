@@ -52,7 +52,7 @@ func celType(t spec.ParamType) *cel.Type {
 	switch t.Base {
 	case spec.TInteger, spec.TLong:
 		return cel.IntType
-	case spec.TDouble, spec.TDecimal:
+	case spec.TDouble, spec.TDecimal: // decimals are checked as doubles, but evaluated exactly: see decimal.go
 		return cel.DoubleType
 	case spec.TBoolean:
 		return cel.BoolType
@@ -98,7 +98,7 @@ func (e *Env) Compile(expr string) (*Program, error) {
 	if iss != nil && iss.Err() != nil {
 		return nil, fmt.Errorf("%s", iss.Err().Error())
 	}
-	prg, err := e.cel.Program(ast, cel.CostLimit(MaxCostLimit))
+	prg, err := e.cel.Program(ast, cel.CostLimit(MaxCostLimit), exactDecimals())
 	if err != nil {
 		return nil, err
 	}
