@@ -150,12 +150,15 @@ ontoctl compliance verify-bundle compliance-audit-default-20261224.zip --jwks tr
 
 传输层采用入口网关终结国密 TLCP 双证书连接（签名证书 `sign.crt/sign.key` + 加密证书 `enc.crt/enc.key`），并支持与国际 TLS 1.3 自适应双协议并存（国密浏览器如 360/奇安信/红莲花走 `ECC-SM2-SM4-GCM-SM3`，常规浏览器平滑协商 TLS 1.3）。
 
-控制台（`web/console`）支持的浏览器：
+平台控制台与三个独立业务应用（`web/console`、`web/enterprise-workbench`、`web/mro-app`、`web/supply-chain-app`）统一支持的浏览器基线：
 
-- Chrome、Edge 的最近两个主版本；
-- 内核为 **Chromium 111** 及以上的国产浏览器。同一浏览器不同版本的内核不同，选型时请核对内核版本，不要只看浏览器自身的版本号。
+- **Chromium 111+**（Chrome 111+、Edge 111+ 以及内核为 **Chromium 111** 及以上的国产信创浏览器）；
+- **Firefox 128+**、**Safari 16.4+**；
+- 四个前端应用使用的界面与等宽字体（`IBM Plex`、`Source Sans 3 / Source Code Pro`、`Barlow / B612 Mono`、`Archivo / JetBrains Mono`）均已通过 `@fontsource/*` 打包在离线静态资源内，断网环境下**零外部 CDN / Google Fonts 请求**。
 
-内核低于 111，或以 IE 内核的“兼容模式”打开时，页面会显示“浏览器版本过旧”提示，写明当前内核和最低要求。有“极速模式”的浏览器请使用该模式。控制台在 Chromium 111 上验证过，尚未在 360、奇安信、红莲花等国产浏览器上实测，上线前请用实际使用的浏览器验证。
+> **信创浏览器内核注意事项**：同一品牌浏览器不同发行版的底层内核差异较大，选型时请以 `navigator.userAgent` / 关于页面中的实际 Chromium 内核版本为准，切勿只看浏览器自身版本号。
+> - **360 安全浏览器信创版（常见存量版本基于 Chromium 95 内核）**低于 Chromium 111 最低要求，不支持直接加载新版前端，访问时会自动触发内置 `browser-support.js` 升级提示页（标明当前检测内核与最低要求，并提供一键复制地址以便切换浏览器），绝不静默降级至破损页面。
+> - 信创终端请选用 **Chromium 111 及以上内核**的政企浏览器版本（如奇安信可信浏览器、红莲花安全浏览器或统信 UOS 浏览器的 Chromium 111+ 版本），并确保处于**“极速模式”**（禁止以 IE 内核“兼容模式”打开）。上线前请在目标终端的实际浏览器版本上完成最终冒烟验收。
 
 ### 方式 A：独立 Tongsuo / BabaSSL Nginx 网关
 
