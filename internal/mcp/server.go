@@ -696,6 +696,23 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "steps" must be a non-empty array`}
 		}
 		return backendResult(backend.TimeSeriesFormula(ctx, h, args)), nil
+	case ToolTimeSeriesRollup:
+		osMap, ok := args["objectSet"].(map[string]any)
+		if !ok || len(osMap) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "objectSet" must be a non-empty object`}
+		}
+		if str(args, "property") == "" {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "property" is required`}
+		}
+		if str(args, "interval") == "" {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "interval" is required`}
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			body[k] = v
+		}
+		body["objectSet"] = normalizeObjectSetMap(osMap)
+		return backendResult(backend.TimeSeriesRollup(ctx, h, body)), nil
 	case ToolProcessFlowAnalyze:
 		objType := str(args, "objectType")
 		_, hasSet := args["objectSet"].(map[string]any)

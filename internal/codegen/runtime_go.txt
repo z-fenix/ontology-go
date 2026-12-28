@@ -383,15 +383,19 @@ type TimeSeriesFormulaRef struct {
 
 // TimeSeriesFormulaStep declares one operator step in a timeseries formula pipeline.
 type TimeSeriesFormulaStep struct {
-	Output   string  `json:"output"`
-	Op       string  `json:"op"`
-	Input    string  `json:"input,omitempty"`
-	Left     string  `json:"left,omitempty"`
-	Right    string  `json:"right,omitempty"`
-	BinaryOp string  `json:"binaryOp,omitempty"`
-	Window   int     `json:"window,omitempty"`
-	Shift    string  `json:"shift,omitempty"`
-	Sigma    float64 `json:"sigma,omitempty"`
+	Output         string   `json:"output"`
+	Op             string   `json:"op"`
+	Input          string   `json:"input,omitempty"`
+	Left           string   `json:"left,omitempty"`
+	Right          string   `json:"right,omitempty"`
+	BinaryOp       string   `json:"binaryOp,omitempty"`
+	Window         int      `json:"window,omitempty"`
+	Shift          string   `json:"shift,omitempty"`
+	Sigma          float64  `json:"sigma,omitempty"`
+	ThresholdOp    string   `json:"thresholdOp,omitempty"`
+	ThresholdValue *float64 `json:"thresholdValue,omitempty"`
+	MinDuration    string   `json:"minDuration,omitempty"`
+	MaxGap         string   `json:"maxGap,omitempty"`
 }
 
 // TimeSeriesFormulaRequest evaluates a deterministic multi-step timeseries formula pipeline.
@@ -415,19 +419,85 @@ type TimeSeriesFormulaPoint struct {
 	Anomaly   bool     `json:"anomaly,omitempty"`
 }
 
+// TimeWindow is one contiguous anomaly interval emitted by detectWindows.
+type TimeWindow struct {
+	Start           string  `json:"start"`
+	End             string  `json:"end"`
+	DurationSeconds float64 `json:"durationSeconds"`
+	PointCount      int     `json:"pointCount"`
+	PeakValue       float64 `json:"peakValue"`
+	MeanValue       float64 `json:"meanValue"`
+	Ongoing         bool    `json:"ongoing"`
+	ObjectType      string  `json:"objectType,omitempty"`
+	PK              string  `json:"pk,omitempty"`
+}
+
 // TimeSeriesFormulaSeries is one named input or derived series returned by POST /timeseries/formula.
 type TimeSeriesFormulaSeries struct {
-	Alias        string                   `json:"alias"`
-	Op           string                   `json:"op,omitempty"`
-	Unit         string                   `json:"unit,omitempty"`
-	AnomalyCount int                      `json:"anomalyCount,omitempty"`
-	Points       []TimeSeriesFormulaPoint `json:"points"`
+	Alias            string                   `json:"alias"`
+	Op               string                   `json:"op,omitempty"`
+	Unit             string                   `json:"unit,omitempty"`
+	AnomalyCount     int                      `json:"anomalyCount,omitempty"`
+	Points           []TimeSeriesFormulaPoint `json:"points"`
+	Windows          []TimeWindow             `json:"windows,omitempty"`
+	WindowsTruncated bool                     `json:"windowsTruncated,omitempty"`
 }
 
 // TimeSeriesFormulaResult is returned by TimeSeriesClient.Formula.
 type TimeSeriesFormulaResult struct {
 	OntologyVersion int64                     `json:"ontologyVersion"`
 	Series          []TimeSeriesFormulaSeries `json:"series"`
+}
+
+// TimeSeriesRollupRequest evaluates a zero-persistence fleet timeseries rollup over an ObjectSet.
+type TimeSeriesRollupRequest struct {
+	ObjectSet       map[string]any `json:"objectSet"`
+	Property        string         `json:"property"`
+	From            string         `json:"from,omitempty"`
+	To              string         `json:"to,omitempty"`
+	Interval        string         `json:"interval"`
+	PerObjectAgg    string         `json:"perObjectAgg,omitempty"`
+	FleetMetrics    []string       `json:"fleetMetrics,omitempty"`
+	GroupBy         string         `json:"groupBy,omitempty"`
+	Limit           int            `json:"limit,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
+}
+
+// TimeSeriesRollupBucket holds fleet timeseries percentiles for one aligned bucket.
+type TimeSeriesRollupBucket struct {
+	TS      string             `json:"ts"`
+	Count   int                `json:"count"`
+	Metrics map[string]float64 `json:"metrics"`
+}
+
+// TimeSeriesRollupGroup holds fleet timeseries rollup buckets for one groupBy cohort.
+type TimeSeriesRollupGroup struct {
+	GroupKey         string                   `json:"groupKey"`
+	GroupValue       any                      `json:"groupValue,omitempty"`
+	ObjectCount      int                      `json:"objectCount"`
+	SeriesWithData   int                      `json:"seriesWithData"`
+	EmptySeriesCount int                      `json:"emptySeriesCount"`
+	Buckets          []TimeSeriesRollupBucket `json:"buckets"`
+	Truncated        bool                     `json:"truncated,omitempty"`
+}
+
+// TimeSeriesRollupResult is returned by TimeSeriesClient.Rollup.
+type TimeSeriesRollupResult struct {
+	ObjectType       string                   `json:"objectType"`
+	Property         string                   `json:"property"`
+	Source           string                   `json:"source"`
+	Unit             string                   `json:"unit,omitempty"`
+	Interval         string                   `json:"interval"`
+	PerObjectAgg     string                   `json:"perObjectAgg"`
+	FleetMetrics     []string                 `json:"fleetMetrics"`
+	GroupBy          string                   `json:"groupBy,omitempty"`
+	EvaluatedObjects int                      `json:"evaluatedObjects"`
+	SeriesWithData   int                      `json:"seriesWithData"`
+	EmptySeriesCount int                      `json:"emptySeriesCount"`
+	OntologyVersion  int64                    `json:"ontologyVersion"`
+	Buckets          []TimeSeriesRollupBucket `json:"buckets"`
+	Groups           []TimeSeriesRollupGroup  `json:"groups,omitempty"`
+	Truncated        bool                     `json:"truncated,omitempty"`
 }
 
 // SavedObjectSet represents a permanent, shareable ObjectSet definition.
@@ -1940,12 +2010,20 @@ func (c *ActionRunsClient) Undo(ctx context.Context, actionRID string, opts ...U
 	return &out, nil
 }
 
-// TimeSeriesClient evaluates multi-step timeseries formula pipelines (/timeseries/formula).
+// TimeSeriesClient evaluates multi-step timeseries formula pipelines (/timeseries/formula) and fleet rollups (/timeseries/rollup).
 type TimeSeriesClient struct{ t *Transport }
 
 func (c *TimeSeriesClient) Formula(ctx context.Context, req TimeSeriesFormulaRequest) (*TimeSeriesFormulaResult, error) {
 	var out TimeSeriesFormulaResult
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/formula", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *TimeSeriesClient) Rollup(ctx context.Context, req TimeSeriesRollupRequest) (*TimeSeriesRollupResult, error) {
+	var out TimeSeriesRollupResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/rollup", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

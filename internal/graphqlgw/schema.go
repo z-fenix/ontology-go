@@ -45,6 +45,7 @@ type Backend interface {
 	SavedObjectSetSearch(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	TimeSeriesRollup(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
 	ScanDuplicates(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	ListDuplicateCandidates(ctx context.Context, h http.Header, typ, status string, minScore float64, limit, offset int) (map[string]any, error)
@@ -235,7 +236,8 @@ var reservedTypes = map[string]bool{
 	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true, "GeoBoundingBox": true,
 	"SavedObjectSet":            true,
 	"TimeSeriesFormulaRefInput": true, "TimeSeriesFormulaStepInput": true,
-	"TimeSeriesFormulaPoint": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
+	"TimeSeriesFormulaPoint": true, "TimeWindow": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
+	"TimeSeriesRollupBucket": true, "TimeSeriesRollupGroup": true, "TimeSeriesRollupResult": true,
 	"ProcessFlowNode": true, "ProcessFlowEdge": true, "ProcessFlowVariant": true, "ProcessFlowSummary": true, "ProcessFlowResult": true,
 	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
 }
@@ -1298,15 +1300,19 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"agg":        &gql.InputObjectFieldConfig{Type: gql.String},
 	}})
 	tsStepInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesFormulaStepInput", Fields: gql.InputObjectConfigFieldMap{
-		"output":   &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
-		"op":       &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, or zscoreAnomaly."},
-		"input":    &gql.InputObjectFieldConfig{Type: gql.String},
-		"left":     &gql.InputObjectFieldConfig{Type: gql.String},
-		"right":    &gql.InputObjectFieldConfig{Type: gql.String},
-		"binaryOp": &gql.InputObjectFieldConfig{Type: gql.String, Description: "add, sub, mul, or div."},
-		"window":   &gql.InputObjectFieldConfig{Type: gql.Int},
-		"shift":    &gql.InputObjectFieldConfig{Type: gql.String},
-		"sigma":    &gql.InputObjectFieldConfig{Type: gql.Float},
+		"output":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"op":             &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, or detectWindows."},
+		"input":          &gql.InputObjectFieldConfig{Type: gql.String},
+		"left":           &gql.InputObjectFieldConfig{Type: gql.String},
+		"right":          &gql.InputObjectFieldConfig{Type: gql.String},
+		"binaryOp":       &gql.InputObjectFieldConfig{Type: gql.String, Description: "add, sub, mul, or div."},
+		"window":         &gql.InputObjectFieldConfig{Type: gql.Int},
+		"shift":          &gql.InputObjectFieldConfig{Type: gql.String},
+		"sigma":          &gql.InputObjectFieldConfig{Type: gql.Float},
+		"thresholdOp":    &gql.InputObjectFieldConfig{Type: gql.String, Description: "detectWindows: gt, gte, lt, or lte."},
+		"thresholdValue": &gql.InputObjectFieldConfig{Type: gql.Float},
+		"minDuration":    &gql.InputObjectFieldConfig{Type: gql.String},
+		"maxGap":         &gql.InputObjectFieldConfig{Type: gql.String},
 	}})
 	tsFormulaPoint := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaPoint", Fields: gql.Fields{
 		"ts":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
@@ -1317,16 +1323,60 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"zscore":    &gql.Field{Type: gql.Float, Resolve: srcField("zscore")},
 		"anomaly":   &gql.Field{Type: gql.Boolean, Resolve: srcField("anomaly")},
 	}})
+	tsWindow := gql.NewObject(gql.ObjectConfig{Name: "TimeWindow", Fields: gql.Fields{
+		"start":           &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("start")},
+		"end":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("end")},
+		"durationSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("durationSeconds")},
+		"pointCount":      &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("pointCount")},
+		"peakValue":       &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("peakValue")},
+		"meanValue":       &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("meanValue")},
+		"ongoing":         &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("ongoing")},
+		"objectType":      &gql.Field{Type: gql.String, Resolve: srcField("objectType")},
+		"pk":              &gql.Field{Type: gql.ID, Resolve: srcField("pk")},
+	}})
 	tsFormulaSeries := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaSeries", Fields: gql.Fields{
-		"alias":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("alias")},
-		"op":           &gql.Field{Type: gql.String, Resolve: srcField("op")},
-		"unit":         &gql.Field{Type: gql.String, Resolve: srcField("unit")},
-		"anomalyCount": &gql.Field{Type: gql.Int, Resolve: srcField("anomalyCount")},
-		"points":       &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsFormulaPoint))), Resolve: srcField("points")},
+		"alias":            &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("alias")},
+		"op":               &gql.Field{Type: gql.String, Resolve: srcField("op")},
+		"unit":             &gql.Field{Type: gql.String, Resolve: srcField("unit")},
+		"anomalyCount":     &gql.Field{Type: gql.Int, Resolve: srcField("anomalyCount")},
+		"points":           &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsFormulaPoint))), Resolve: srcField("points")},
+		"windows":          &gql.Field{Type: gql.NewList(gql.NewNonNull(tsWindow)), Resolve: srcField("windows")},
+		"windowsTruncated": &gql.Field{Type: gql.Boolean, Resolve: srcField("windowsTruncated")},
 	}})
 	tsFormulaResult := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaResult", Fields: gql.Fields{
 		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
 		"series":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsFormulaSeries))), Resolve: srcField("series")},
+	}})
+	tsRollupBucket := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesRollupBucket", Fields: gql.Fields{
+		"ts":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
+		"count":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("count")},
+		"metrics": &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("metrics")},
+	}})
+	tsRollupGroup := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesRollupGroup", Fields: gql.Fields{
+		"groupKey":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("groupKey")},
+		"groupValue":       &gql.Field{Type: jsonScalar, Resolve: srcField("groupValue")},
+		"objectCount":      &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("objectCount")},
+		"seriesWithData":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("seriesWithData")},
+		"emptySeriesCount": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("emptySeriesCount")},
+		"buckets":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsRollupBucket))), Resolve: srcField("buckets")},
+		"truncated":        &gql.Field{Type: gql.Boolean, Resolve: srcField("truncated")},
+	}})
+	tsRollupResult := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesRollupResult", Fields: gql.Fields{
+		"objectType":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"property":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("property")},
+		"source":           &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("source")},
+		"unit":             &gql.Field{Type: gql.String, Resolve: srcField("unit")},
+		"interval":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("interval")},
+		"perObjectAgg":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("perObjectAgg")},
+		"fleetMetrics":     &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("fleetMetrics")},
+		"groupBy":          &gql.Field{Type: gql.String, Resolve: srcField("groupBy")},
+		"evaluatedObjects": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("evaluatedObjects")},
+		"seriesWithData":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("seriesWithData")},
+		"emptySeriesCount": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("emptySeriesCount")},
+		"ontologyVersion":  &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"buckets":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsRollupBucket))), Resolve: srcField("buckets")},
+		"groups":           &gql.Field{Type: gql.NewList(gql.NewNonNull(tsRollupGroup)), Resolve: srcField("groups")},
+		"truncated":        &gql.Field{Type: gql.Boolean, Resolve: srcField("truncated")},
 	}})
 	if _, dup := query["timeseriesFormula"]; !dup {
 		query["timeseriesFormula"] = &gql.Field{
@@ -1354,6 +1404,53 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["limit"] = lim
 				}
 				out, err := be.TimeSeriesFormula(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["timeSeriesRollup"]; !dup {
+		query["timeSeriesRollup"] = &gql.Field{
+			Type:        gql.NewNonNull(tsRollupResult),
+			Description: "Compute zero-persistence federated fleet timeseries percentiles and optional groupBy cohort curves over an authorized ObjectSet (<= 200 visible objects).",
+			Args: gql.FieldConfigArgument{
+				"objectSet":    &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"property":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"from":         &gql.ArgumentConfig{Type: gql.String},
+				"to":           &gql.ArgumentConfig{Type: gql.String},
+				"interval":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"perObjectAgg": &gql.ArgumentConfig{Type: gql.String},
+				"fleetMetrics": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"groupBy":      &gql.ArgumentConfig{Type: gql.String},
+				"limit":        &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{
+					"objectSet": p.Args["objectSet"],
+					"property":  p.Args["property"],
+					"interval":  p.Args["interval"],
+				}
+				if from, ok := p.Args["from"].(string); ok && from != "" {
+					body["from"] = from
+				}
+				if to, ok := p.Args["to"].(string); ok && to != "" {
+					body["to"] = to
+				}
+				if agg, ok := p.Args["perObjectAgg"].(string); ok && agg != "" {
+					body["perObjectAgg"] = agg
+				}
+				if fm, ok := p.Args["fleetMetrics"].([]any); ok && len(fm) > 0 {
+					body["fleetMetrics"] = fm
+				}
+				if gb, ok := p.Args["groupBy"].(string); ok && gb != "" {
+					body["groupBy"] = gb
+				}
+				if lim, ok := p.Args["limit"].(int); ok && lim > 0 {
+					body["limit"] = lim
+				}
+				out, err := be.TimeSeriesRollup(p.Context, headersFrom(p.Context), body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

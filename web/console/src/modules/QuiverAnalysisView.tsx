@@ -49,12 +49,17 @@ import {
   listQuiverBoardShares,
   publishBranchFiles,
   replaceQuiverBoardShares,
+  rollupTimeSeries,
   searchObjects,
   searchObjectSet,
   updateQuiverBoard,
   type SessionConfig,
 } from "../api";
 import { GovernedExportModal } from "../components/GovernedExportModal";
+import {
+  QuiverDetectedWindowsTable,
+  QuiverFleetRollupCardView,
+} from "../components/QuiverFleetRollupAndWindowsPanel";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ProcessFlowDiagram } from "../components/ProcessFlowDiagram";
@@ -88,6 +93,7 @@ import type {
   TimeSeriesFormulaResult,
   TimeSeriesFormulaStep,
   TimeSeriesPointsResult,
+  TimeSeriesRollupResult,
   WorkshopAppSpec,
   WorkshopWidgetSpec,
 } from "../types";
@@ -101,6 +107,7 @@ export type QuiverCardKind =
   | "aggregate"
   | "timeseries"
   | "timeseries_formula"
+  | "timeseries_rollup"
   | "process_flow";
 
 export interface QuiverCardConfig {
@@ -141,6 +148,14 @@ export interface QuiverCardConfig {
   formulaShift?: string;
   formulaBinaryOp?: "add" | "sub" | "mul" | "div";
   formulaSecondPk?: string;
+  formulaDetectMode?: "threshold" | "zscore";
+  formulaThresholdOp?: "gt" | "gte" | "lt" | "lte";
+  formulaThresholdValue?: number;
+  formulaMinDuration?: string;
+  formulaMaxGap?: string;
+  // fleet timeseries rollup
+  rollupPerObjectAgg?: "avg" | "min" | "max" | "sum" | "last";
+  rollupGroupBy?: string;
   // process_flow
   processStateProperty?: string;
   processSlaSeconds?: number;
@@ -155,6 +170,7 @@ interface CardRuntimeState {
   aggregate?: AggregateResult;
   tsSeries?: Array<{ pk: string; label: string; result: TimeSeriesPointsResult }>;
   tsFormula?: TimeSeriesFormulaResult;
+  tsRollup?: TimeSeriesRollupResult;
   processFlow?: ProcessAnalyzeResponse;
 }
 
@@ -459,11 +475,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         astMap[id] = ast;
         return { ot: left.ot, ast };
       }
-      if (c.kind === "aggregate" || c.kind === "process_flow") {
+      if (c.kind === "aggregate" || c.kind === "process_flow" || c.kind === "timeseries_rollup") {
         const parent = c.sourceCardId ? resolveCard(c.sourceCardId, new Set(visited)) : { ot: "", ast: null };
-        otMap[id] = parent.ot;
-        astMap[id] = parent.ast;
-        return parent;
+        otMap[id] = parent.ot || c.tsObjectType || "";
+        astMap[id] = parent.ast || (otMap[id] ? { base: { objectType: otMap[id] } } : null);
+        return { ot: otMap[id], ast: astMap[id] };
       }
       otMap[id] = c.tsObjectType || "";
       astMap[id] = null;
@@ -602,39 +618,97 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               agg: card.tsAgg || "avg",
             },
           ];
-          const step: TimeSeriesFormulaStep = {
-            output: "derived",
-            op,
-            input: "primary",
-          };
-          if (op === "rollingMean" || op === "rollingStd" || op === "rollingMin" || op === "rollingMax") {
-            step.window = Math.max(2, Number(card.formulaWindow) || 4);
-          } else if (op === "zscoreAnomaly") {
-            step.window = Math.max(2, Number(card.formulaWindow) || 5);
-            step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0;
-          } else if (op === "shift") {
-            step.shift = card.formulaShift || "1h";
-          } else if (op === "binaryOp") {
-            const pk2 = card.formulaSecondPk || candidates[1]?.pk || pk1;
-            seriesRefs.push({
-              alias: "secondary",
-              objectType: ot,
-              pk: pk2,
-              property: prop,
-              interval: card.tsInterval || "1h",
-              agg: card.tsAgg || "avg",
-            });
-            delete step.input;
-            step.left = "primary";
-            step.right = "secondary";
-            step.binaryOp = card.formulaBinaryOp || "sub";
+          const steps: TimeSeriesFormulaStep[] = [];
+          if (op === "detectWindows") {
+            const mode = card.formulaDetectMode || "threshold";
+            if (mode === "zscore") {
+              steps.push({
+                output: "zscore_stage",
+                op: "zscoreAnomaly",
+                input: "primary",
+                window: Math.max(2, Number(card.formulaWindow) || 5),
+                sigma: Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0,
+              });
+              steps.push({
+                output: "derived",
+                op: "detectWindows",
+                input: "zscore_stage",
+                ...(card.formulaMinDuration ? { minDuration: card.formulaMinDuration } : {}),
+                ...(card.formulaMaxGap ? { maxGap: card.formulaMaxGap } : {}),
+              });
+            } else {
+              steps.push({
+                output: "derived",
+                op: "detectWindows",
+                input: "primary",
+                thresholdOp: card.formulaThresholdOp || "gt",
+                thresholdValue: Number.isFinite(Number(card.formulaThresholdValue))
+                  ? Number(card.formulaThresholdValue)
+                  : 650,
+                ...(card.formulaMinDuration ? { minDuration: card.formulaMinDuration } : {}),
+                ...(card.formulaMaxGap ? { maxGap: card.formulaMaxGap } : {}),
+              });
+            }
+          } else {
+            const step: TimeSeriesFormulaStep = {
+              output: "derived",
+              op,
+              input: "primary",
+            };
+            if (op === "rollingMean" || op === "rollingStd" || op === "rollingMin" || op === "rollingMax") {
+              step.window = Math.max(2, Number(card.formulaWindow) || 4);
+            } else if (op === "zscoreAnomaly") {
+              step.window = Math.max(2, Number(card.formulaWindow) || 5);
+              step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0;
+            } else if (op === "shift") {
+              step.shift = card.formulaShift || "1h";
+            } else if (op === "binaryOp") {
+              const pk2 = card.formulaSecondPk || candidates[1]?.pk || pk1;
+              seriesRefs.push({
+                alias: "secondary",
+                objectType: ot,
+                pk: pk2,
+                property: prop,
+                interval: card.tsInterval || "1h",
+                agg: card.tsAgg || "avg",
+              });
+              delete step.input;
+              step.left = "primary";
+              step.right = "secondary";
+              step.binaryOp = card.formulaBinaryOp || "sub";
+            }
+            steps.push(step);
           }
           const fRes = await evaluateTimeSeriesFormula(session, {
             series: seriesRefs,
             limit: 120,
-            steps: [step],
+            steps,
           });
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsFormula: fRes } }));
+          return;
+        }
+        if (card.kind === "timeseries_rollup") {
+          const ot = resolved.otMap[card.id] || card.tsObjectType || tsProps[0]?.objectType || "";
+          const prop =
+            card.tsProperty ||
+            tsProps.find((tp) => tp.objectType === ot)?.property ||
+            tsProps[0]?.property ||
+            "";
+          const ast = resolved.astMap[card.id] || (ot ? { base: { objectType: ot } } : null);
+          if (!ast || !prop) {
+            setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsRollup: undefined } }));
+            return;
+          }
+          const rRes = await rollupTimeSeries(session, {
+            objectSet: ast,
+            property: prop,
+            interval: card.tsInterval || "1h",
+            perObjectAgg: card.rollupPerObjectAgg || "avg",
+            fleetMetrics: ["mean", "min", "max", "p50", "p95", "count"],
+            ...(card.rollupGroupBy ? { groupBy: card.rollupGroupBy } : {}),
+            limit: 200,
+          });
+          setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsRollup: rRes } }));
           return;
         }
         if (card.kind === "process_flow") {
@@ -774,6 +848,19 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         processSlaSeconds: 3600,
         processWindowDays: 90,
       };
+    } else if (kind === "timeseries_rollup") {
+      const ts = tsProps.find((tp) => tp.objectType === lastOT) || tsProps[0];
+      next = {
+        id,
+        kind: "timeseries_rollup",
+        title: t("quiverRollup.cardTitle"),
+        sourceCardId: lastSet?.id,
+        tsObjectType: ts?.objectType || lastOT,
+        tsProperty: ts?.property || "",
+        tsInterval: "1h",
+        rollupPerObjectAgg: "avg",
+        rollupGroupBy: "",
+      };
     } else if (kind === "timeseries_formula") {
       const ts = tsProps[0];
       next = {
@@ -790,6 +877,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         formulaSigma: 2.0,
         formulaShift: "1h",
         formulaBinaryOp: "sub",
+        formulaDetectMode: "threshold",
+        formulaThresholdOp: "gt",
+        formulaThresholdValue: 650,
+        formulaMinDuration: "0s",
+        formulaMaxGap: "0s",
       };
     } else {
       const ts = tsProps[0];
@@ -1280,6 +1372,14 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               data-testid="quiver-add-ts-formula-btn"
             >
               {t("quiverFormula.addFormulaBtn")}
+            </Button>
+            <Button
+              size="xs"
+              icon={<Activity size={12} />}
+              onClick={() => addCard("timeseries_rollup")}
+              data-testid="quiver-add-timeseries-rollup"
+            >
+              {t("quiverRollup.addRollupBtn")}
             </Button>
             <Button
               size="xs"
@@ -1861,6 +1961,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             }
                           >
                             <option value="zscoreAnomaly">{t("quiverFormula.opZscoreAnomaly")}</option>
+                            <option value="detectWindows">{t("quiverFormula.opDetectWindows")}</option>
                             <option value="rollingMean">{t("quiverFormula.opRollingMean")}</option>
                             <option value="rollingStd">{t("quiverFormula.opRollingStd")}</option>
                             <option value="rollingMin">{t("quiverFormula.opRollingMin")}</option>
@@ -1888,7 +1989,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             />
                           </div>
                         )}
-                        {(!card.formulaOp || card.formulaOp === "zscoreAnomaly") && (
+                        {(!card.formulaOp || card.formulaOp === "zscoreAnomaly" || (card.formulaOp === "detectWindows" && card.formulaDetectMode === "zscore")) && (
                           <div>
                             <FieldLabel>{t("quiverFormula.sigmaLabel")}</FieldLabel>
                             <Input
@@ -1900,6 +2001,73 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               onChange={(e) => updateCard(card.id, { formulaSigma: Number(e.target.value) || 2.0 })}
                             />
                           </div>
+                        )}
+                        {card.formulaOp === "detectWindows" && (
+                          <>
+                            <div>
+                              <FieldLabel>{t("quiverFormula.detectSourceLabel")}</FieldLabel>
+                              <Select
+                                value={card.formulaDetectMode || "threshold"}
+                                onChange={(e) =>
+                                  updateCard(card.id, { formulaDetectMode: e.target.value as "threshold" | "zscore" })
+                                }
+                                data-testid="quiver-detect-mode-select"
+                              >
+                                <option value="threshold">{t("quiverFormula.detectSourceThreshold")}</option>
+                                <option value="zscore">{t("quiverFormula.detectSourceZscore")}</option>
+                              </Select>
+                            </div>
+                            {(card.formulaDetectMode || "threshold") === "threshold" && (
+                              <>
+                                <div>
+                                  <FieldLabel>{t("quiverFormula.thresholdOpLabel")}</FieldLabel>
+                                  <Select
+                                    value={card.formulaThresholdOp || "gt"}
+                                    onChange={(e) =>
+                                      updateCard(card.id, {
+                                        formulaThresholdOp: e.target.value as "gt" | "gte" | "lt" | "lte",
+                                      })
+                                    }
+                                    data-testid="quiver-detect-threshold-op"
+                                  >
+                                    <option value="gt">&gt;</option>
+                                    <option value="gte">&gt;=</option>
+                                    <option value="lt">&lt;</option>
+                                    <option value="lte">&lt;=</option>
+                                  </Select>
+                                </div>
+                                <div>
+                                  <FieldLabel>{t("quiverFormula.thresholdValueLabel")}</FieldLabel>
+                                  <Input
+                                    type="number"
+                                    value={String(card.formulaThresholdValue ?? 650)}
+                                    onChange={(e) =>
+                                      updateCard(card.id, { formulaThresholdValue: Number(e.target.value) })
+                                    }
+                                    data-testid="quiver-detect-threshold-val"
+                                  />
+                                </div>
+                              </>
+                            )}
+                            <div>
+                              <FieldLabel>{t("quiverFormula.minDurationLabel")}</FieldLabel>
+                              <Input
+                                value={card.formulaMinDuration ?? "0s"}
+                                onChange={(e) => updateCard(card.id, { formulaMinDuration: e.target.value })}
+                                placeholder="5m / 1h"
+                                data-testid="quiver-detect-min-duration"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("quiverFormula.maxGapLabel")}</FieldLabel>
+                              <Input
+                                value={card.formulaMaxGap ?? "0s"}
+                                onChange={(e) => updateCard(card.id, { formulaMaxGap: e.target.value })}
+                                placeholder="15m / 1h"
+                                data-testid="quiver-detect-max-gap"
+                              />
+                            </div>
+                          </>
                         )}
                         {card.formulaOp === "shift" && (
                           <div>
@@ -1932,6 +2100,112 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                       </div>
                     </div>
                   )}
+
+                  {card.kind === "timeseries_rollup" && (() => {
+                    const rollupOT = resolvedOT || card.tsObjectType || "";
+                    const rollupOTSpec = rollupOT ? ontology.objectTypes?.[rollupOT] : undefined;
+                    const rollupTsProps = Object.values(rollupOTSpec?.properties ?? {}).filter(
+                      (p) => p.type?.base === "timeseries",
+                    );
+                    const rollupScalarProps = Object.values(rollupOTSpec?.properties ?? {}).filter(
+                      (p) =>
+                        !p.derived &&
+                        !p.cipher &&
+                        !p.type?.elem &&
+                        ["string", "integer", "long", "boolean", "date"].includes(p.type?.base ?? ""),
+                    );
+                    return (
+                      <div
+                        className="grid grid-cols-1 sm:grid-cols-5 items-end gap-2"
+                        data-testid={`quiver-ts-rollup-config-${card.id}`}
+                      >
+                        <div>
+                          <FieldLabel>{t("quiverRollup.sourceObjectSetLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.sourceCardId || ""}
+                            onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value || undefined })}
+                          >
+                            <option value="">{rollupOT || "--"}</option>
+                            {upstreamOptions.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.title} ({resolved.otMap[u.id] || "?"})
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("quiverRollup.propertyLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.tsProperty || rollupTsProps[0]?.apiName || ""}
+                            onChange={(e) => updateCard(card.id, { tsProperty: e.target.value })}
+                            data-testid="quiver-rollup-prop-select"
+                          >
+                            {rollupTsProps.length === 0 && (
+                              <option value="">{t("quiverFormula.noSeriesHint")}</option>
+                            )}
+                            {rollupTsProps.map((p) => (
+                              <option key={p.apiName} value={p.apiName}>
+                                {p.apiName}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("quiverRollup.intervalLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.tsInterval || "1h"}
+                            onChange={(e) => updateCard(card.id, { tsInterval: e.target.value })}
+                            data-testid="quiver-rollup-interval-select"
+                          >
+                            <option value="1m">1m</option>
+                            <option value="5m">5m</option>
+                            <option value="15m">15m</option>
+                            <option value="1h">1h</option>
+                            <option value="6h">6h</option>
+                            <option value="1d">1d</option>
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("quiverRollup.perObjectAggLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.rollupPerObjectAgg || "avg"}
+                            onChange={(e) =>
+                              updateCard(card.id, {
+                                rollupPerObjectAgg: e.target.value as QuiverCardConfig["rollupPerObjectAgg"],
+                              })
+                            }
+                            data-testid="quiver-rollup-agg-select"
+                          >
+                            <option value="avg">avg</option>
+                            <option value="min">min</option>
+                            <option value="max">max</option>
+                            <option value="sum">sum</option>
+                            <option value="last">last</option>
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("quiverRollup.groupByLabel")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={card.rollupGroupBy || ""}
+                            onChange={(e) => updateCard(card.id, { rollupGroupBy: e.target.value })}
+                            data-testid="quiver-rollup-groupby-select"
+                          >
+                            <option value="">{t("quiverRollup.groupByNone")}</option>
+                            {rollupScalarProps.map((p) => (
+                              <option key={p.apiName} value={p.apiName}>
+                                {p.apiName}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {card.kind === "timeseries" && (
                     <div className="flex flex-col gap-2">
@@ -2222,10 +2496,14 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                                     <Line type="monotone" dataKey="primary" stroke="#94a3b8" strokeDasharray="4 4" strokeWidth={1.5} dot={false} />
                                   )}
                                   <Line type="monotone" dataKey="derived" stroke="#2563eb" strokeWidth={2} dot={false} />
-                                  {card.formulaOp === "zscoreAnomaly" && (
+                                  {(card.formulaOp === "zscoreAnomaly" || card.formulaOp === "detectWindows") && (
                                     <>
-                                      <Line type="monotone" dataKey="upperBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
-                                      <Line type="monotone" dataKey="lowerBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
+                                      {card.formulaOp === "zscoreAnomaly" && (
+                                        <>
+                                          <Line type="monotone" dataKey="upperBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
+                                          <Line type="monotone" dataKey="lowerBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
+                                        </>
+                                      )}
                                       <Line type="monotone" dataKey="anomalyValue" stroke="#dc2626" strokeWidth={0} dot={{ r: 5, fill: "#dc2626" }} />
                                     </>
                                   )}
@@ -2233,9 +2511,19 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               </ResponsiveContainer>
                             )}
                           </div>
+                          {derived && (derived.op === "detectWindows" || (derived.windows && derived.windows.length > 0)) && (
+                            <QuiverDetectedWindowsTable
+                              session={session}
+                              windows={derived.windows ?? []}
+                              truncated={derived.windowsTruncated}
+                              unit={derived.unit}
+                            />
+                          )}
                         </div>
                       );
                     })()
+                  ) : card.kind === "timeseries_rollup" ? (
+                    <QuiverFleetRollupCardView result={st.tsRollup} cardId={card.id} />
                   ) : card.kind === "process_flow" ? (
                     <ProcessFlowDiagram
                       ontology={ontology}

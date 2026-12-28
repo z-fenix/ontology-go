@@ -23,6 +23,7 @@ func TestProtocolParityToolsSchemasAndExecution(t *testing.T) {
 	// 1. Verify schema additions: GeoShape predicates, countDistinct/percentile/groupByBuckets, asOf, and 5 new tools.
 	for _, want := range []string{
 		ToolTimeSeriesFormula,
+		ToolTimeSeriesRollup,
 		ToolMediaReferenceMeta,
 		ToolWorkshopSavedViewsList,
 		ToolScheduledActionsList,
@@ -68,6 +69,8 @@ func TestProtocolParityToolsSchemasAndExecution(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/timeseries/formula"):
 			_, _ = w.Write([]byte(`{"ontologyVersion":3,"series":[{"alias":"s1","points":[{"ts":"2026-12-26T00:00:00Z","value":42.5}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/timeseries/rollup"):
+			_, _ = w.Write([]byte(`{"objectType":"Aircraft","property":"egtSeries","source":"telemetry","interval":"15m","perObjectAgg":"avg","fleetMetrics":["mean","p95"],"evaluatedObjects":2,"seriesWithData":2,"emptySeriesCount":0,"ontologyVersion":3,"buckets":[{"ts":"2026-12-26T00:00:00Z","count":2,"metrics":{"mean":620,"p95":640}}]}`))
 		case strings.Contains(r.URL.Path, "/media/"):
 			_, _ = w.Write([]byte(`{"objectType":"WorkOrder","pk":"WO-1","property":"manualRef","contentUrl":"/media/WO-1","chunks":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/workshopSavedViews"):
@@ -135,6 +138,16 @@ func TestProtocolParityToolsSchemasAndExecution(t *testing.T) {
 	}, nil, "", nil)
 	if perr != nil || res["isError"] == true {
 		t.Fatalf("timeseries_formula failed: %+v %+v", res, perr)
+	}
+
+	// timeseries_rollup
+	res, perr = srv.callTool(mkReq(), ont, p, ToolTimeSeriesRollup, map[string]any{
+		"objectSet": map[string]any{"base": map[string]any{"objectType": "Aircraft"}},
+		"property":  "egtSeries",
+		"interval":  "15m",
+	}, nil, "", nil)
+	if perr != nil || res["isError"] == true || !strings.HasSuffix(lastPath, "/timeseries/rollup") {
+		t.Fatalf("timeseries_rollup failed: path=%q res=%+v err=%+v", lastPath, res, perr)
 	}
 
 	// media_reference_meta

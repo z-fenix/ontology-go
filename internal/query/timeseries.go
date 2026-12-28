@@ -175,6 +175,21 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		case "postgres":
 			pts, truncated, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesID, from, to, bucket, agg, limit)
 			fetched = true
+		case "clickhouse":
+			if bucket > 0 && agg != "raw" && agg != "count" {
+				var bySID map[string][]TimeSeriesPoint
+				bySID, err = s.fetchTimeSeriesBatchViaClickHouse(ctx, tsCfg.Connector, conn, tsCfg.Table, []string{seriesID}, from, to.Add(time.Nanosecond), bucket, agg)
+				if err == nil {
+					pts = bySID[seriesID]
+					if truncated = len(pts) > limit; truncated {
+						pts = pts[len(pts)-limit:]
+					}
+					fetched = true
+				}
+			} else {
+				return nil, apperr.New(http.StatusBadRequest, "INVALID_QUERY",
+					"clickhouse timeseries requires a positive interval and agg in avg|min|max|sum|last")
+			}
 		default:
 			return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_CONNECTOR_UNSUPPORTED",
 				"timeseries connector kind %q is not supported", conn.Kind)

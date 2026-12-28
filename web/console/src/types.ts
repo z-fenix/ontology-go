@@ -5702,7 +5702,8 @@ export interface TimeSeriesFormulaStep {
     | "cumsum"
     | "shift"
     | "binaryOp"
-    | "zscoreAnomaly";
+    | "zscoreAnomaly"
+    | "detectWindows";
   input?: string;
   left?: string;
   right?: string;
@@ -5710,6 +5711,10 @@ export interface TimeSeriesFormulaStep {
   window?: number;
   shift?: string;
   sigma?: number;
+  thresholdOp?: "gt" | "gte" | "lt" | "lte";
+  thresholdValue?: number;
+  minDuration?: string;
+  maxGap?: string;
 }
 
 export interface TimeSeriesFormulaPoint {
@@ -5722,17 +5727,77 @@ export interface TimeSeriesFormulaPoint {
   anomaly?: boolean;
 }
 
+export interface TimeWindow {
+  start: string;
+  end: string;
+  durationSeconds: number;
+  pointCount: number;
+  peakValue: number;
+  meanValue: number;
+  ongoing: boolean;
+  objectType?: string;
+  pk?: string;
+}
+
 export interface TimeSeriesFormulaSeries {
   alias: string;
   op?: string;
   unit?: string;
   anomalyCount?: number;
   points: TimeSeriesFormulaPoint[];
+  windows?: TimeWindow[];
+  windowsTruncated?: boolean;
 }
 
 export interface TimeSeriesFormulaResult {
   ontologyVersion: number;
   series: TimeSeriesFormulaSeries[];
+}
+
+export interface TimeSeriesRollupRequest {
+  objectSet: Record<string, unknown>;
+  property: string;
+  from?: string;
+  to?: string;
+  interval: string;
+  perObjectAgg?: "avg" | "min" | "max" | "sum" | "last";
+  fleetMetrics?: Array<"mean" | "min" | "max" | "p50" | "p95" | "count">;
+  groupBy?: string;
+  limit?: number;
+}
+
+export interface TimeSeriesRollupBucket {
+  ts: string;
+  count: number;
+  metrics: Record<string, number>;
+}
+
+export interface TimeSeriesRollupGroup {
+  groupKey: string;
+  groupValue?: unknown;
+  objectCount: number;
+  seriesWithData: number;
+  emptySeriesCount: number;
+  buckets: TimeSeriesRollupBucket[];
+  truncated?: boolean;
+}
+
+export interface TimeSeriesRollupResult {
+  objectType: string;
+  property: string;
+  source: string;
+  unit?: string;
+  interval: string;
+  perObjectAgg: string;
+  fleetMetrics: string[];
+  groupBy?: string;
+  evaluatedObjects: number;
+  seriesWithData: number;
+  emptySeriesCount: number;
+  ontologyVersion: number;
+  buckets: TimeSeriesRollupBucket[];
+  groups?: TimeSeriesRollupGroup[];
+  truncated?: boolean;
 }
 
 export interface PropagationSeedOverride {

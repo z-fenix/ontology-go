@@ -732,6 +732,10 @@ class TimeSeriesFormulaStep:
     window: Optional[int] = None
     shift: Optional[str] = None
     sigma: Optional[float] = None
+    threshold_op: Optional[str] = None
+    threshold_value: Optional[float] = None
+    min_duration: Optional[str] = None
+    max_gap: Optional[str] = None
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {"output": self.output, "op": self.op}
@@ -749,6 +753,14 @@ class TimeSeriesFormulaStep:
             out["shift"] = self.shift
         if self.sigma is not None:
             out["sigma"] = self.sigma
+        if self.threshold_op is not None:
+            out["thresholdOp"] = self.threshold_op
+        if self.threshold_value is not None:
+            out["thresholdValue"] = self.threshold_value
+        if self.min_duration is not None:
+            out["minDuration"] = self.min_duration
+        if self.max_gap is not None:
+            out["maxGap"] = self.max_gap
         return out
 
 
@@ -764,18 +776,70 @@ class TimeSeriesFormulaPoint:
 
 
 @dataclass(frozen=True)
+class TimeWindow:
+    start: str
+    end: str
+    duration_seconds: float
+    point_count: int
+    peak_value: float
+    mean_value: float
+    ongoing: bool = False
+    object_type: Optional[str] = None
+    pk: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class TimeSeriesFormulaSeries:
     alias: str
     points: List[TimeSeriesFormulaPoint]
     op: Optional[str] = None
     unit: Optional[str] = None
     anomaly_count: int = 0
+    windows: Tuple[TimeWindow, ...] = ()
+    windows_truncated: bool = False
 
 
 @dataclass(frozen=True)
 class TimeSeriesFormulaResult:
     ontology_version: int
     series: List[TimeSeriesFormulaSeries]
+
+
+@dataclass(frozen=True)
+class TimeSeriesRollupBucket:
+    ts: str
+    count: int
+    metrics: Dict[str, float]
+
+
+@dataclass(frozen=True)
+class TimeSeriesRollupGroup:
+    group_key: str
+    object_count: int
+    series_with_data: int
+    empty_series_count: int
+    buckets: List[TimeSeriesRollupBucket]
+    group_value: Any = None
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class TimeSeriesRollupResult:
+    object_type: str
+    property: str
+    source: str
+    interval: str
+    per_object_agg: str
+    fleet_metrics: Tuple[str, ...]
+    evaluated_objects: int
+    series_with_data: int
+    empty_series_count: int
+    ontology_version: int
+    buckets: List[TimeSeriesRollupBucket]
+    unit: Optional[str] = None
+    group_by: Optional[str] = None
+    groups: Tuple[TimeSeriesRollupGroup, ...] = ()
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -2261,16 +2325,100 @@ class TimeSeriesAPI:
                     zscore=_float(zs_raw) if isinstance(zs_raw, (int, float)) and not isinstance(zs_raw, bool) else None,
                     anomaly=bool(p.get("anomaly", False)),
                 ))
+            wins: List[TimeWindow] = []
+            for w in (_dict(z) for z in _list(s.get("windows"))):
+                wins.append(TimeWindow(
+                    start=str(w.get("start", "")),
+                    end=str(w.get("end", "")),
+                    duration_seconds=_float(w.get("durationSeconds")),
+                    point_count=_int(w.get("pointCount")),
+                    peak_value=_float(w.get("peakValue")),
+                    mean_value=_float(w.get("meanValue")),
+                    ongoing=bool(w.get("ongoing", False)),
+                    object_type=_str(w.get("objectType")),
+                    pk=_str(w.get("pk")),
+                ))
             out_series.append(TimeSeriesFormulaSeries(
                 alias=str(s.get("alias", "")),
                 points=pts,
                 op=_str(s.get("op")),
                 unit=_str(s.get("unit")),
                 anomaly_count=_int(s.get("anomalyCount")),
+                windows=tuple(wins),
+                windows_truncated=bool(s.get("windowsTruncated", False)),
             ))
         return TimeSeriesFormulaResult(
             ontology_version=_int(d.get("ontologyVersion")),
             series=out_series,
+        )
+
+    def rollup(self, object_set: JSONObject, property: str, interval: str, *,
+               from_ts: Optional[str] = None, to_ts: Optional[str] = None,
+               per_object_agg: Optional[str] = None,
+               fleet_metrics: Optional[Sequence[str]] = None,
+               group_by: Optional[str] = None,
+               limit: Optional[int] = None,
+               ontology_version: Optional[int] = None) -> TimeSeriesRollupResult:
+        body: JSONObject = {
+            "objectSet": dict(object_set),
+            "property": property,
+            "interval": interval,
+        }
+        if from_ts:
+            body["from"] = from_ts
+        if to_ts:
+            body["to"] = to_ts
+        if per_object_agg:
+            body["perObjectAgg"] = per_object_agg
+        if fleet_metrics is not None:
+            body["fleetMetrics"] = list(fleet_metrics)
+        if group_by:
+            body["groupBy"] = group_by
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/timeseries/rollup", body)
+
+        def parse_buckets(raw_list: Any) -> List[TimeSeriesRollupBucket]:
+            out_b: List[TimeSeriesRollupBucket] = []
+            for item in (_dict(x) for x in _list(raw_list)):
+                m_raw = _dict(item.get("metrics"))
+                metrics: Dict[str, float] = {str(k): _float(v) for k, v in m_raw.items()}
+                out_b.append(TimeSeriesRollupBucket(
+                    ts=str(item.get("ts", "")),
+                    count=_int(item.get("count")),
+                    metrics=metrics,
+                ))
+            return out_b
+
+        groups: List[TimeSeriesRollupGroup] = []
+        for g in (_dict(x) for x in _list(d.get("groups"))):
+            groups.append(TimeSeriesRollupGroup(
+                group_key=str(g.get("groupKey", "")),
+                group_value=g.get("groupValue"),
+                object_count=_int(g.get("objectCount")),
+                series_with_data=_int(g.get("seriesWithData")),
+                empty_series_count=_int(g.get("emptySeriesCount")),
+                buckets=parse_buckets(g.get("buckets")),
+                truncated=bool(g.get("truncated", False)),
+            ))
+        return TimeSeriesRollupResult(
+            object_type=str(d.get("objectType", "")),
+            property=str(d.get("property", "")),
+            source=str(d.get("source", "")),
+            unit=_str(d.get("unit")),
+            interval=str(d.get("interval", "")),
+            per_object_agg=str(d.get("perObjectAgg", "")),
+            fleet_metrics=tuple(str(x) for x in _list(d.get("fleetMetrics"))),
+            group_by=_str(d.get("groupBy")),
+            evaluated_objects=_int(d.get("evaluatedObjects")),
+            series_with_data=_int(d.get("seriesWithData")),
+            empty_series_count=_int(d.get("emptySeriesCount")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            buckets=parse_buckets(d.get("buckets")),
+            groups=tuple(groups),
+            truncated=bool(d.get("truncated", False)),
         )
 
 

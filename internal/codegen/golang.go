@@ -30,7 +30,8 @@ var goRuntimeNames = func() map[string]bool {
 			"FacetBucket RangeBucket FacetRequest GroupBucket " +
 			"SearchRequest TextSearchRequest SemanticSearchRequest HybridSearchRequest AggregateRequest AggregateGroup AggregateResult " +
 			"ObjectSnapshot ObjectHistoryResult TimeSeriesPoint TimeSeriesPointsOptions TimeSeriesPointsResult " +
-			"TimeSeriesFormulaRef TimeSeriesFormulaStep TimeSeriesFormulaRequest TimeSeriesFormulaPoint TimeSeriesFormulaSeries TimeSeriesFormulaResult TimeSeriesClient " +
+			"TimeSeriesFormulaRef TimeSeriesFormulaStep TimeSeriesFormulaRequest TimeSeriesFormulaPoint TimeWindow TimeSeriesFormulaSeries TimeSeriesFormulaResult " +
+			"TimeSeriesRollupRequest TimeSeriesRollupBucket TimeSeriesRollupGroup TimeSeriesRollupResult TimeSeriesClient " +
 			"ObjectSetDef ObjectSetHandle SavedObjectSet SavedObjectSetListOptions SavedObjectSetsClient WatchEvent WatchOptions " +
 			"CriterionResult LinkEdit EditSummary ActionValidation ActionResult ApplyOptions ScheduleOptions BatchOptions BatchItem " +
 			"UndoActionOptions UndoActionResult ActionRunsClient " +

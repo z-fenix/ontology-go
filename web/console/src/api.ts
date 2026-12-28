@@ -1779,6 +1779,8 @@ import type {
   TimeSeriesFormulaResult,
   TimeSeriesFormulaStep,
   TimeSeriesPointsResult,
+  TimeSeriesRollupRequest,
+  TimeSeriesRollupResult,
   UsageSummary,
 } from "./types";
 
@@ -6539,6 +6541,18 @@ export function evaluateTimeSeriesFormula(
   return requestJson<TimeSeriesFormulaResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/formula`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function rollupTimeSeries(
+  cfg: SessionConfig,
+  body: TimeSeriesRollupRequest,
+): Promise<TimeSeriesRollupResult> {
+  return requestJson<TimeSeriesRollupResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/rollup`,
     cfg,
     { method: "POST", body },
   );

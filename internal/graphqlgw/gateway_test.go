@@ -212,6 +212,30 @@ func (f *fakeBackend) TimeSeriesFormula(_ context.Context, h http.Header, body m
 	}, nil
 }
 
+func (f *fakeBackend) TimeSeriesRollup(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "timeSeriesRollup", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"objectType":       "Aircraft",
+		"property":         "engineEgtSeries",
+		"source":           "telemetry_api",
+		"unit":             "°C",
+		"interval":         "15m",
+		"perObjectAgg":     "avg",
+		"fleetMetrics":     []any{"mean", "min", "max", "p50", "p95", "count"},
+		"evaluatedObjects": float64(3),
+		"seriesWithData":   float64(2),
+		"emptySeriesCount": float64(1),
+		"ontologyVersion":  float64(5),
+		"buckets": []any{
+			map[string]any{
+				"ts":      "2026-01-01T00:00:00Z",
+				"count":   float64(2),
+				"metrics": map[string]any{"mean": 635.0, "min": 610.0, "max": 660.0, "p50": 635.0, "p95": 657.5, "count": 2.0},
+			},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) ScanDuplicates(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	f.record(call{op: "scanDuplicates", typ: typ, auth: h.Get("Authorization"), body: body})
 	return map[string]any{

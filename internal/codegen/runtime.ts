@@ -839,6 +839,7 @@ export interface TimeSeriesFormulaStep {
     | "shift"
     | "binaryOp"
     | "zscoreAnomaly"
+    | "detectWindows"
     | string;
   input?: string;
   left?: string;
@@ -847,6 +848,10 @@ export interface TimeSeriesFormulaStep {
   window?: number;
   shift?: string;
   sigma?: number;
+  thresholdOp?: "gt" | "gte" | "lt" | "lte" | string;
+  thresholdValue?: number;
+  minDuration?: string;
+  maxGap?: string;
 }
 
 export interface TimeSeriesFormulaRequest {
@@ -868,17 +873,78 @@ export interface TimeSeriesFormulaPoint {
   anomaly?: boolean;
 }
 
+export interface TimeWindow {
+  start: string;
+  end: string;
+  durationSeconds: number;
+  pointCount: number;
+  peakValue: number;
+  meanValue: number;
+  ongoing: boolean;
+  objectType?: string;
+  pk?: PK;
+}
+
 export interface TimeSeriesFormulaSeries {
   alias: string;
   op?: string;
   unit?: string;
   anomalyCount?: number;
   points: TimeSeriesFormulaPoint[];
+  windows?: TimeWindow[];
+  windowsTruncated?: boolean;
 }
 
 export interface TimeSeriesFormulaResult {
   ontologyVersion: number;
   series: TimeSeriesFormulaSeries[];
+}
+
+export interface TimeSeriesRollupRequest {
+  objectSet: ObjectSetDef;
+  property: string;
+  from?: string;
+  to?: string;
+  interval: string;
+  perObjectAgg?: "avg" | "min" | "max" | "sum" | "last" | string;
+  fleetMetrics?: Array<"mean" | "min" | "max" | "p50" | "p95" | "count" | string>;
+  groupBy?: string;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesRollupBucket {
+  ts: string;
+  count: number;
+  metrics: Record<string, number>;
+}
+
+export interface TimeSeriesRollupGroup {
+  groupKey: string;
+  groupValue?: unknown;
+  objectCount: number;
+  seriesWithData: number;
+  emptySeriesCount: number;
+  buckets: TimeSeriesRollupBucket[];
+  truncated?: boolean;
+}
+
+export interface TimeSeriesRollupResult {
+  objectType: string;
+  property: string;
+  source: string;
+  unit?: string;
+  interval: string;
+  perObjectAgg: string;
+  fleetMetrics: string[];
+  groupBy?: string;
+  evaluatedObjects: number;
+  seriesWithData: number;
+  emptySeriesCount: number;
+  ontologyVersion: number;
+  buckets: TimeSeriesRollupBucket[];
+  groups?: TimeSeriesRollupGroup[];
+  truncated?: boolean;
 }
 
 export interface WatchEvent<T extends string = string, P = Record<string, unknown>> {
@@ -1655,6 +1721,11 @@ export class TimeSeriesClient {
   /** Evaluates a deterministic timeseries formula pipeline over authorized timeseries inputs. */
   formula(req: TimeSeriesFormulaRequest): Promise<TimeSeriesFormulaResult> {
     return this.t.request("query", "POST", "/timeseries/formula", req);
+  }
+
+  /** Evaluates a zero-persistence federated fleet timeseries rollup over an authorized ObjectSet (<= 200 visible objects). */
+  rollup(req: TimeSeriesRollupRequest): Promise<TimeSeriesRollupResult> {
+    return this.t.request("query", "POST", "/timeseries/rollup", req);
   }
 }
 

@@ -356,6 +356,12 @@ func (b *Backend) TimeSeriesFormula(ctx context.Context, h http.Header, body map
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
 }
 
+// TimeSeriesRollup evaluates a zero-persistence fleet timeseries rollup over an ObjectSet on query-service.
+func (b *Backend) TimeSeriesRollup(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/rollup"
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
 // GetObjectMediaReferenceMeta fetches governed metadata and chunks for a mediaReference property on an object.
 func (b *Backend) GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error) {
 	p := b.objectsPath(typ, pk, "media", prop) + "?meta=true"

@@ -33,6 +33,7 @@ const (
 	ToolScenarioUpgrade           = "scenario_upgrade"
 	ToolScenarioDiscard           = "scenario_discard"
 	ToolTimeSeriesFormula         = "timeseries_formula"
+	ToolTimeSeriesRollup          = "timeseries_rollup"
 	ToolProcessFlowAnalyze        = "process_flow_analyze"
 	ToolEntityDuplicatesScan      = "entity_duplicates_scan"
 	ToolEntityDuplicateCandidates = "entity_duplicate_candidates"
@@ -289,7 +290,7 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"asOf":           asOfSchema()}, "objectSet"),
 			Annotations: readOnly("Aggregate an ObjectSet")},
 		{Name: ToolTimeSeriesFormula, Title: "Evaluate a timeseries formula pipeline",
-			Description: "Run a deterministic multi-step timeseries formula pipeline (rollingMean, rollingStd, derivative, cumsum, shift, binaryOp, zscoreAnomaly) over authorized timeseries properties.",
+			Description: "Run a deterministic multi-step timeseries formula pipeline (rollingMean, rollingStd, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows) over authorized timeseries properties.",
 			InputSchema: schema(map[string]any{
 				"series": map[string]any{
 					"type": "array", "minItems": 1,
@@ -311,15 +312,19 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"output":   map[string]any{"type": "string"},
-							"op":       map[string]any{"type": "string"},
-							"input":    map[string]any{"type": "string"},
-							"left":     map[string]any{"type": "string"},
-							"right":    map[string]any{"type": "string"},
-							"binaryOp": map[string]any{"type": "string"},
-							"window":   map[string]any{"type": "integer"},
-							"shift":    map[string]any{"type": "string"},
-							"sigma":    map[string]any{"type": "number"},
+							"output":         map[string]any{"type": "string"},
+							"op":             map[string]any{"type": "string"},
+							"input":          map[string]any{"type": "string"},
+							"left":           map[string]any{"type": "string"},
+							"right":          map[string]any{"type": "string"},
+							"binaryOp":       map[string]any{"type": "string"},
+							"window":         map[string]any{"type": "integer"},
+							"shift":          map[string]any{"type": "string"},
+							"sigma":          map[string]any{"type": "number"},
+							"thresholdOp":    map[string]any{"type": "string", "enum": []string{"gt", "gte", "lt", "lte"}},
+							"thresholdValue": map[string]any{"type": "number"},
+							"minDuration":    map[string]any{"type": "string"},
+							"maxGap":         map[string]any{"type": "string"},
 						},
 						"required": []string{"output", "op"},
 					},
@@ -329,6 +334,20 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
 			}, "series", "steps"),
 			Annotations: readOnly("Evaluate timeseries formula")},
+		{Name: ToolTimeSeriesRollup, Title: "Roll up fleet timeseries over an ObjectSet",
+			Description: "Compute zero-persistence federated fleet timeseries percentiles (mean, min, max, p50, p95, count) and optional groupBy cohort comparisons across an authorized ObjectSet (<= 200 visible objects).",
+			InputSchema: schema(map[string]any{
+				"objectSet":    objectSetSchema(),
+				"property":     map[string]any{"type": "string", "description": "Target timeseries property apiName"},
+				"from":         map[string]any{"type": "string", "description": "RFC3339 inclusive start timestamp"},
+				"to":           map[string]any{"type": "string", "description": "RFC3339 exclusive end timestamp"},
+				"interval":     map[string]any{"type": "string", "description": "Bucket interval between 1m and 1d (e.g. 5m, 15m, 1h, 1d)"},
+				"perObjectAgg": map[string]any{"type": "string", "enum": []string{"avg", "min", "max", "sum", "last"}},
+				"fleetMetrics": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"mean", "min", "max", "p50", "p95", "count"}}},
+				"groupBy":      map[string]any{"type": "string", "description": "Optional scalar property apiName for cohort comparison"},
+				"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+			}, "objectSet", "property", "interval"),
+			Annotations: readOnly("Roll up fleet timeseries")},
 		{Name: ToolProcessFlowAnalyze, Title: "Analyze state-machine process flow and bottlenecks",
 			Description: "Run SQL-pushed process mining over an object type's state transition history (obj_history.object_snapshot) to compute node WIP, P50/P90/P95 dwell times, SLA breaches, rework loopback edges, and top path variants. Pass scenarioId to overlay Copy-on-Write Scenario state changes.",
 			InputSchema: schema(map[string]any{

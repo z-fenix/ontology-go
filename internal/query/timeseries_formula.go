@@ -21,6 +21,8 @@ const (
 	MaxFormulaSteps = 20
 	// MaxFormulaWindow caps trailing rolling window sizes.
 	MaxFormulaWindow = 500
+	// MaxDetectedTimeWindows caps how many contiguous anomaly windows one detectWindows step returns.
+	MaxDetectedTimeWindows = 500
 )
 
 // TimeSeriesFormulaRef references one object timeseries property to load as a named input series.
@@ -35,15 +37,19 @@ type TimeSeriesFormulaRef struct {
 
 // TimeSeriesFormulaStep declares one stateless pure-Go transformation step in a Quiver formula pipeline.
 type TimeSeriesFormulaStep struct {
-	Output   string  `json:"output"`
-	Op       string  `json:"op"`                 // rollingMean | rollingStd | rollingMin | rollingMax | derivative | cumsum | shift | binaryOp | zscoreAnomaly
-	Input    string  `json:"input,omitempty"`    // source series alias for unary operators
-	Left     string  `json:"left,omitempty"`     // left series alias for binaryOp
-	Right    string  `json:"right,omitempty"`    // right series alias for binaryOp
-	BinaryOp string  `json:"binaryOp,omitempty"` // add | sub | mul | div
-	Window   int     `json:"window,omitempty"`   // rolling / zscore window (>= 2)
-	Shift    string  `json:"shift,omitempty"`    // signed duration e.g. "1h", "-15m", "1d"
-	Sigma    float64 `json:"sigma,omitempty"`    // zscoreAnomaly sigma threshold (default 2.5)
+	Output         string   `json:"output"`
+	Op             string   `json:"op"`                       // rollingMean | rollingStd | rollingMin | rollingMax | derivative | cumsum | shift | binaryOp | zscoreAnomaly | detectWindows
+	Input          string   `json:"input,omitempty"`          // source series alias for unary operators
+	Left           string   `json:"left,omitempty"`           // left series alias for binaryOp
+	Right          string   `json:"right,omitempty"`          // right series alias for binaryOp
+	BinaryOp       string   `json:"binaryOp,omitempty"`       // add | sub | mul | div
+	Window         int      `json:"window,omitempty"`         // rolling / zscore window (>= 2)
+	Shift          string   `json:"shift,omitempty"`          // signed duration e.g. "1h", "-15m", "1d"
+	Sigma          float64  `json:"sigma,omitempty"`          // zscoreAnomaly sigma threshold (default 2.5)
+	ThresholdOp    string   `json:"thresholdOp,omitempty"`    // detectWindows: gt | gte | lt | lte (omit to consume upstream Anomaly flags)
+	ThresholdValue *float64 `json:"thresholdValue,omitempty"` // detectWindows: finite threshold value when thresholdOp is set
+	MinDuration    string   `json:"minDuration,omitempty"`    // detectWindows: minimum contiguous window duration (e.g. "5m")
+	MaxGap         string   `json:"maxGap,omitempty"`         // detectWindows: merge adjacent runs separated by <= maxGap (e.g. "10m")
 }
 
 // TimeSeriesFormulaRequest evaluates a deterministic multi-step formula over authorized timeseries inputs.
@@ -67,13 +73,28 @@ type TimeSeriesFormulaPoint struct {
 	Anomaly   bool      `json:"anomaly,omitempty"`
 }
 
+// TimeWindow is one contiguous anomaly or threshold-breach interval emitted by detectWindows.
+type TimeWindow struct {
+	Start           time.Time `json:"start"`
+	End             time.Time `json:"end"`
+	DurationSeconds float64   `json:"durationSeconds"`
+	PointCount      int       `json:"pointCount"`
+	PeakValue       float64   `json:"peakValue"`
+	MeanValue       float64   `json:"meanValue"`
+	Ongoing         bool      `json:"ongoing"`
+	ObjectType      string    `json:"objectType,omitempty"`
+	PK              string    `json:"pk,omitempty"`
+}
+
 // TimeSeriesFormulaSeries is one named input or derived series returned in TimeSeriesFormulaResult.
 type TimeSeriesFormulaSeries struct {
-	Alias        string                   `json:"alias"`
-	Op           string                   `json:"op,omitempty"`
-	Unit         string                   `json:"unit,omitempty"`
-	AnomalyCount int                      `json:"anomalyCount,omitempty"`
-	Points       []TimeSeriesFormulaPoint `json:"points"`
+	Alias            string                   `json:"alias"`
+	Op               string                   `json:"op,omitempty"`
+	Unit             string                   `json:"unit,omitempty"`
+	AnomalyCount     int                      `json:"anomalyCount,omitempty"`
+	Points           []TimeSeriesFormulaPoint `json:"points"`
+	Windows          []TimeWindow             `json:"windows,omitempty"`
+	WindowsTruncated bool                     `json:"windowsTruncated,omitempty"`
 }
 
 // TimeSeriesFormulaResult is returned by POST /api/v1/ontologies/{ont}/timeseries/formula.
@@ -108,8 +129,34 @@ func parseSignedTimeSeriesDuration(raw string) (time.Duration, error) {
 	return sign * d, nil
 }
 
+func parseNonNegativeWindowDuration(raw, field string) (time.Duration, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" || s == "0" || s == "0s" || s == "0m" || s == "0h" || s == "0d" {
+		return 0, nil
+	}
+	if strings.HasPrefix(s, "-") {
+		return 0, apperr.BadRequest("INVALID_FORMULA", "%s must be a non-negative duration, got %q", field, raw)
+	}
+	d, err := parseTimeSeriesInterval(s)
+	if err != nil || d < 0 {
+		return 0, apperr.BadRequest("INVALID_FORMULA", "invalid %s duration %q", field, raw)
+	}
+	return d, nil
+}
+
 // RunTimeSeriesFormulaPipeline executes a stateless pure-Go formula pipeline over named input series.
 func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map[string]string, steps []TimeSeriesFormulaStep) ([]TimeSeriesFormulaSeries, error) {
+	return RunTimeSeriesFormulaPipelineWithOrigins(inputs, units, nil, steps)
+}
+
+// RunTimeSeriesFormulaPipelineWithOrigins executes a stateless pure-Go formula pipeline while preserving
+// (objectType, pk) lineage from input series through derived steps so detectWindows can attach drill-down targets.
+func RunTimeSeriesFormulaPipelineWithOrigins(
+	inputs map[string][]TimeSeriesPoint,
+	units map[string]string,
+	origins map[string][2]string,
+	steps []TimeSeriesFormulaStep,
+) ([]TimeSeriesFormulaSeries, error) {
 	if len(steps) == 0 {
 		return nil, apperr.BadRequest("INVALID_FORMULA", "steps must declare at least one operator")
 	}
@@ -117,6 +164,10 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 		return nil, apperr.BadRequest("INVALID_FORMULA", "steps exceeds maximum %d", MaxFormulaSteps)
 	}
 	state := make(map[string][]TimeSeriesFormulaPoint, len(inputs)+len(steps))
+	stepOrigins := make(map[string][2]string, len(inputs)+len(steps))
+	for alias, org := range origins {
+		stepOrigins[alias] = org
+	}
 	order := make([]string, 0, len(inputs)+len(steps))
 	inputKeys := make([]string, 0, len(inputs))
 	for alias := range inputs {
@@ -150,6 +201,9 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 		var outPts []TimeSeriesFormulaPoint
 		var anomalyCount int
 		var outUnit string
+		var outWindows []TimeWindow
+		var outWindowsTruncated bool
+		var outOrigin [2]string
 
 		switch op {
 		case "rollingMean", "rollingStd", "rollingMin", "rollingMax":
@@ -161,6 +215,7 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			if w < 2 || w > MaxFormulaWindow {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: %s window must be between 2 and %d", idx, op, MaxFormulaWindow)
 			}
+			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
 			outUnit = units[strings.TrimSpace(step.Input)]
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i := range src {
@@ -212,6 +267,7 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
+			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
 			outPts = make([]TimeSeriesFormulaPoint, 0, max(0, len(src)-1))
 			for i := 1; i < len(src); i++ {
 				dt := src[i].Timestamp.Sub(src[i-1].Timestamp).Seconds()
@@ -229,6 +285,7 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
+			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
 			outUnit = units[strings.TrimSpace(step.Input)]
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			running := 0.0
@@ -242,6 +299,7 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
+			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
 			delta, derr := parseSignedTimeSeriesDuration(step.Shift)
 			if derr != nil {
 				return nil, derr
@@ -253,13 +311,18 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			}
 
 		case "binaryOp":
-			left, okL := state[strings.TrimSpace(step.Left)]
-			right, okR := state[strings.TrimSpace(step.Right)]
+			leftAlias := strings.TrimSpace(step.Left)
+			rightAlias := strings.TrimSpace(step.Right)
+			left, okL := state[leftAlias]
+			right, okR := state[rightAlias]
 			if !okL {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown left series %q", idx, step.Left)
 			}
 			if !okR {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown right series %q", idx, step.Right)
+			}
+			if stepOrigins[leftAlias] == stepOrigins[rightAlias] {
+				outOrigin = stepOrigins[leftAlias]
 			}
 			bop := strings.ToLower(strings.TrimSpace(step.BinaryOp))
 			switch bop {
@@ -316,6 +379,7 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 			if sigma <= 0 || math.IsNaN(sigma) || math.IsInf(sigma, 0) {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: zscoreAnomaly sigma must be > 0", idx)
 			}
+			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
 			outUnit = units[strings.TrimSpace(step.Input)]
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i := range src {
@@ -357,25 +421,182 @@ func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map
 				}
 			}
 
+		case "detectWindows":
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
+			if !ok {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
+			}
+			outOrigin = stepOrigins[inAlias]
+			outUnit = units[inAlias]
+			top := strings.ToLower(strings.TrimSpace(step.ThresholdOp))
+			var tVal float64
+			if top != "" {
+				switch top {
+				case "gt", "gte", "lt", "lte":
+				default:
+					return nil, apperr.BadRequest("INVALID_FORMULA",
+						"steps[%d]: unsupported thresholdOp %q (expected gt, gte, lt, or lte)", idx, step.ThresholdOp)
+				}
+				if step.ThresholdValue == nil || math.IsNaN(*step.ThresholdValue) || math.IsInf(*step.ThresholdValue, 0) {
+					return nil, apperr.BadRequest("INVALID_FORMULA",
+						"steps[%d]: detectWindows with thresholdOp %q requires a finite thresholdValue", idx, top)
+				}
+				tVal = *step.ThresholdValue
+			} else if step.ThresholdValue != nil {
+				return nil, apperr.BadRequest("INVALID_FORMULA",
+					"steps[%d]: detectWindows thresholdValue requires thresholdOp (gt, gte, lt, or lte)", idx)
+			}
+			minDur, derr := parseNonNegativeWindowDuration(step.MinDuration, "minDuration")
+			if derr != nil {
+				return nil, derr
+			}
+			maxGap, gerr := parseNonNegativeWindowDuration(step.MaxGap, "maxGap")
+			if gerr != nil {
+				return nil, gerr
+			}
+			outPts, outWindows, outWindowsTruncated, anomalyCount = evalDetectWindows(src, top, tVal, minDur, maxGap, outOrigin)
+
 		default:
 			return nil, apperr.BadRequest("INVALID_FORMULA",
-				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, or zscoreAnomaly)",
+				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, or detectWindows)",
 				idx, op)
 		}
 
 		state[outAlias] = outPts
 		units[outAlias] = outUnit
+		stepOrigins[outAlias] = outOrigin
 		order = append(order, outAlias)
 		results = append(results, TimeSeriesFormulaSeries{
-			Alias:        outAlias,
-			Op:           op,
-			Unit:         outUnit,
-			AnomalyCount: anomalyCount,
-			Points:       outPts,
+			Alias:            outAlias,
+			Op:               op,
+			Unit:             outUnit,
+			AnomalyCount:     anomalyCount,
+			Points:           outPts,
+			Windows:          outWindows,
+			WindowsTruncated: outWindowsTruncated,
 		})
 	}
 	_ = order
 	return results, nil
+}
+
+func evalDetectWindows(
+	src []TimeSeriesFormulaPoint,
+	thresholdOp string,
+	thresholdVal float64,
+	minDur, maxGap time.Duration,
+	origin [2]string,
+) ([]TimeSeriesFormulaPoint, []TimeWindow, bool, int) {
+	isHit := func(p TimeSeriesFormulaPoint) bool {
+		switch thresholdOp {
+		case "gt":
+			return p.Value > thresholdVal
+		case "gte":
+			return p.Value >= thresholdVal
+		case "lt":
+			return p.Value < thresholdVal
+		case "lte":
+			return p.Value <= thresholdVal
+		default:
+			return p.Anomaly
+		}
+	}
+
+	type rawRun struct {
+		indices []int
+	}
+	var runs []rawRun
+	for i, p := range src {
+		if !isHit(p) {
+			continue
+		}
+		if len(runs) == 0 {
+			runs = append(runs, rawRun{indices: []int{i}})
+			continue
+		}
+		last := &runs[len(runs)-1]
+		prevIdx := last.indices[len(last.indices)-1]
+		if i == prevIdx+1 {
+			last.indices = append(last.indices, i)
+			continue
+		}
+		// Bridge gaps <= maxGap between consecutive triggered runs.
+		if maxGap > 0 && src[i].Timestamp.Sub(src[prevIdx].Timestamp) <= maxGap {
+			last.indices = append(last.indices, i)
+			continue
+		}
+		runs = append(runs, rawRun{indices: []int{i}})
+	}
+
+	survivingIdx := make(map[int]bool, len(src))
+	windows := make([]TimeWindow, 0, len(runs))
+	for _, r := range runs {
+		firstIdx := r.indices[0]
+		lastIdx := r.indices[len(r.indices)-1]
+		startTS := src[firstIdx].Timestamp.UTC()
+		endTS := src[lastIdx].Timestamp.UTC()
+		dur := endTS.Sub(startTS)
+		if minDur > 0 && dur < minDur {
+			continue
+		}
+		sum := 0.0
+		peak := src[firstIdx].Value
+		peakScore := -1.0
+		for _, idx := range r.indices {
+			pt := src[idx]
+			survivingIdx[idx] = true
+			sum += pt.Value
+			switch thresholdOp {
+			case "lt", "lte":
+				if pt.Value < peak {
+					peak = pt.Value
+				}
+			case "gt", "gte":
+				if pt.Value > peak {
+					peak = pt.Value
+				}
+			default:
+				score := math.Abs(pt.Value)
+				if pt.ZScore != nil {
+					score = math.Abs(*pt.ZScore)
+				}
+				if score > peakScore {
+					peakScore = score
+					peak = pt.Value
+				}
+			}
+		}
+		windows = append(windows, TimeWindow{
+			Start:           startTS,
+			End:             endTS,
+			DurationSeconds: roundPoint(dur.Seconds()),
+			PointCount:      len(r.indices),
+			PeakValue:       roundPoint(peak),
+			MeanValue:       roundPoint(sum / float64(len(r.indices))),
+			Ongoing:         lastIdx == len(src)-1,
+			ObjectType:      origin[0],
+			PK:              origin[1],
+		})
+	}
+
+	truncated := false
+	if len(windows) > MaxDetectedTimeWindows {
+		truncated = true
+		windows = windows[len(windows)-MaxDetectedTimeWindows:]
+	}
+
+	outPts := make([]TimeSeriesFormulaPoint, len(src))
+	anomalyPts := 0
+	for i, p := range src {
+		cp := p
+		cp.Anomaly = survivingIdx[i]
+		if cp.Anomaly {
+			anomalyPts++
+		}
+		outPts[i] = cp
+	}
+	return outPts, windows, truncated, anomalyPts
 }
 
 // EvaluateTimeSeriesFormula loads every requested input series through GetTimeSeriesPoints (enforcing full
@@ -405,6 +626,7 @@ func (s *Service) EvaluateTimeSeriesFormula(ctx context.Context, c Caller, req T
 
 	inputs := make(map[string][]TimeSeriesPoint, len(req.Series))
 	units := make(map[string]string, len(req.Series))
+	origins := make(map[string][2]string, len(req.Series))
 	var ontVer int64
 	for i, ref := range req.Series {
 		alias := strings.TrimSpace(ref.Alias)
@@ -428,9 +650,10 @@ func (s *Service) EvaluateTimeSeriesFormula(ctx context.Context, c Caller, req T
 		ontVer = ptsRes.OntologyVersion
 		inputs[alias] = ptsRes.Points
 		units[alias] = ptsRes.Unit
+		origins[alias] = [2]string{ref.ObjectType, ref.PK}
 	}
 
-	outSeries, err := RunTimeSeriesFormulaPipeline(inputs, units, req.Steps)
+	outSeries, err := RunTimeSeriesFormulaPipelineWithOrigins(inputs, units, origins, req.Steps)
 	if err != nil {
 		return nil, err
 	}

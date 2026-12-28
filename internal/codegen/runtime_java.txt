@@ -1362,7 +1362,19 @@
 
     /** One operator step in a timeseries formula pipeline. */
     public record TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
-            String binaryOp, Integer window, String shift, Double sigma) implements Params {
+            String binaryOp, Integer window, String shift, Double sigma,
+            String thresholdOp, Double thresholdValue, String minDuration, String maxGap) implements Params {
+        public TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
+                String binaryOp, Integer window, String shift, Double sigma) {
+            this(output, op, input, left, right, binaryOp, window, shift, sigma, null, null, null, null);
+        }
+
+        public static TimeSeriesFormulaStep detectWindows(String output, String input, String thresholdOp,
+                Double thresholdValue, String minDuration, String maxGap) {
+            return new TimeSeriesFormulaStep(output, "detectWindows", input, null, null, null, null, null, null,
+                    thresholdOp, thresholdValue, minDuration, maxGap);
+        }
+
         @Override
         public Map<String, Object> toJson() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -1389,6 +1401,18 @@
             if (sigma != null) {
                 m.put("sigma", sigma);
             }
+            if (thresholdOp != null && !thresholdOp.isEmpty()) {
+                m.put("thresholdOp", thresholdOp);
+            }
+            if (thresholdValue != null) {
+                m.put("thresholdValue", thresholdValue);
+            }
+            if (minDuration != null && !minDuration.isEmpty()) {
+                m.put("minDuration", minDuration);
+            }
+            if (maxGap != null && !maxGap.isEmpty()) {
+                m.put("maxGap", maxGap);
+            }
             return m;
         }
     }
@@ -1398,13 +1422,70 @@
             Double zscore, boolean anomaly) {
     }
 
+    /** One contiguous anomaly interval emitted by detectWindows. */
+    public record TimeWindow(String start, String end, double durationSeconds, int pointCount,
+            double peakValue, double meanValue, boolean ongoing, String objectType, String pk) {
+    }
+
     /** One named series returned by POST /timeseries/formula. */
     public record TimeSeriesFormulaSeries(String alias, String op, String unit, int anomalyCount,
-            List<TimeSeriesFormulaPoint> points) {
+            List<TimeSeriesFormulaPoint> points, List<TimeWindow> windows, boolean windowsTruncated) {
+        public TimeSeriesFormulaSeries(String alias, String op, String unit, int anomalyCount,
+                List<TimeSeriesFormulaPoint> points) {
+            this(alias, op, unit, anomalyCount, points, List.of(), false);
+        }
     }
 
     /** Result of POST /timeseries/formula. */
     public record TimeSeriesFormulaResult(long ontologyVersion, List<TimeSeriesFormulaSeries> series) {
+    }
+
+    /** Request payload for POST /timeseries/rollup. */
+    public record TimeSeriesRollupRequest(Map<String, Object> objectSet, String property, String interval,
+            String from, String to, String perObjectAgg, List<String> fleetMetrics, String groupBy,
+            Integer limit) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("objectSet", java.util.Objects.requireNonNull(objectSet, "objectSet is required"));
+            m.put("property", java.util.Objects.requireNonNull(property, "property is required"));
+            m.put("interval", java.util.Objects.requireNonNull(interval, "interval is required"));
+            if (from != null && !from.isEmpty()) {
+                m.put("from", from);
+            }
+            if (to != null && !to.isEmpty()) {
+                m.put("to", to);
+            }
+            if (perObjectAgg != null && !perObjectAgg.isEmpty()) {
+                m.put("perObjectAgg", perObjectAgg);
+            }
+            if (fleetMetrics != null && !fleetMetrics.isEmpty()) {
+                m.put("fleetMetrics", fleetMetrics);
+            }
+            if (groupBy != null && !groupBy.isEmpty()) {
+                m.put("groupBy", groupBy);
+            }
+            if (limit != null) {
+                m.put("limit", limit);
+            }
+            return m;
+        }
+    }
+
+    /** One fleet percentile bucket returned by POST /timeseries/rollup. */
+    public record TimeSeriesRollupBucket(String ts, int count, Map<String, Double> metrics) {
+    }
+
+    /** One groupBy cohort returned by POST /timeseries/rollup. */
+    public record TimeSeriesRollupGroup(String groupKey, Object groupValue, int objectCount,
+            int seriesWithData, int emptySeriesCount, List<TimeSeriesRollupBucket> buckets, boolean truncated) {
+    }
+
+    /** Result of POST /timeseries/rollup. */
+    public record TimeSeriesRollupResult(String objectType, String property, String source, String unit,
+            String interval, String perObjectAgg, List<String> fleetMetrics, String groupBy,
+            int evaluatedObjects, int seriesWithData, int emptySeriesCount, long ontologyVersion,
+            List<TimeSeriesRollupBucket> buckets, List<TimeSeriesRollupGroup> groups, boolean truncated) {
     }
 
     /** Permanent shareable SavedObjectSet metadata. */
@@ -2813,11 +2894,67 @@
                             Json.dbl(p.get("zscore")), Boolean.TRUE.equals(p.get("anomaly"))));
                 }
                 Long ac = Json.lng(s.get("anomalyCount"));
+                List<TimeWindow> wins = new ArrayList<>();
+                for (Object z : Json.list(s.get("windows"))) {
+                    Map<String, Object> w = Json.obj(z);
+                    Double dur = Json.dbl(w.get("durationSeconds"));
+                    Long pc = Json.lng(w.get("pointCount"));
+                    Double pv = Json.dbl(w.get("peakValue"));
+                    Double mv = Json.dbl(w.get("meanValue"));
+                    wins.add(new TimeWindow(Json.str(w.get("start")), Json.str(w.get("end")),
+                            dur == null ? 0.0 : dur.doubleValue(), pc == null ? 0 : pc.intValue(),
+                            pv == null ? 0.0 : pv.doubleValue(), mv == null ? 0.0 : mv.doubleValue(),
+                            Boolean.TRUE.equals(w.get("ongoing")), Json.str(w.get("objectType")), Json.str(w.get("pk"))));
+                }
                 out.add(new TimeSeriesFormulaSeries(Json.str(s.get("alias")), Json.str(s.get("op")),
-                        Json.str(s.get("unit")), ac == null ? 0 : ac.intValue(), pts));
+                        Json.str(s.get("unit")), ac == null ? 0 : ac.intValue(), pts, wins,
+                        Boolean.TRUE.equals(s.get("windowsTruncated"))));
             }
             Long ver = Json.lng(d.get("ontologyVersion"));
             return new TimeSeriesFormulaResult(ver == null ? 0L : ver.longValue(), out);
+        }
+
+        private static List<TimeSeriesRollupBucket> parseRollupBuckets(Object raw) {
+            List<TimeSeriesRollupBucket> out = new ArrayList<>();
+            for (Object x : Json.list(raw)) {
+                Map<String, Object> b = Json.obj(x);
+                Long cnt = Json.lng(b.get("count"));
+                Map<String, Double> metrics = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : Json.obj(b.get("metrics")).entrySet()) {
+                    Double mv = Json.dbl(e.getValue());
+                    if (mv != null) {
+                        metrics.put(e.getKey(), mv);
+                    }
+                }
+                out.add(new TimeSeriesRollupBucket(Json.str(b.get("ts")), cnt == null ? 0 : cnt.intValue(), metrics));
+            }
+            return out;
+        }
+
+        public TimeSeriesRollupResult rollup(TimeSeriesRollupRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/timeseries/rollup",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<TimeSeriesRollupGroup> groups = new ArrayList<>();
+            for (Object x : Json.list(d.get("groups"))) {
+                Map<String, Object> g = Json.obj(x);
+                Long oc = Json.lng(g.get("objectCount"));
+                Long sw = Json.lng(g.get("seriesWithData"));
+                Long es = Json.lng(g.get("emptySeriesCount"));
+                groups.add(new TimeSeriesRollupGroup(Json.str(g.get("groupKey")), g.get("groupValue"),
+                        oc == null ? 0 : oc.intValue(), sw == null ? 0 : sw.intValue(),
+                        es == null ? 0 : es.intValue(), parseRollupBuckets(g.get("buckets")),
+                        Boolean.TRUE.equals(g.get("truncated"))));
+            }
+            Long eo = Json.lng(d.get("evaluatedObjects"));
+            Long sw = Json.lng(d.get("seriesWithData"));
+            Long es = Json.lng(d.get("emptySeriesCount"));
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new TimeSeriesRollupResult(Json.str(d.get("objectType")), Json.str(d.get("property")),
+                    Json.str(d.get("source")), Json.str(d.get("unit")), Json.str(d.get("interval")),
+                    Json.str(d.get("perObjectAgg")), Json.strList(d.get("fleetMetrics")), Json.str(d.get("groupBy")),
+                    eo == null ? 0 : eo.intValue(), sw == null ? 0 : sw.intValue(), es == null ? 0 : es.intValue(),
+                    ver == null ? 0L : ver.longValue(), parseRollupBuckets(d.get("buckets")), groups,
+                    Boolean.TRUE.equals(d.get("truncated")));
         }
     }
 

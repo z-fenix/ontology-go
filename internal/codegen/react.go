@@ -966,6 +966,63 @@ export function useTimeSeriesFormula(
   return { data, loading, error, refetch: load };
 }
 
+/** Evaluates a zero-persistence fleet timeseries rollup over an authorized ObjectSet. */
+export function useTimeSeriesRollup(
+  req: TimeSeriesRollupRequest | null | undefined,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<TimeSeriesRollupResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req);
+  const reqKey = stableKey(req);
+  const [data, setData] = useState<TimeSeriesRollupResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.timeseries.rollup(reqRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.timeseries
+      .rollup(reqRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
 `)
 
 	if withMedia {
@@ -1135,6 +1192,11 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"SearchRequest",
 		"TimeSeriesFormulaRequest",
 		"TimeSeriesFormulaResult",
+		"TimeSeriesRollupBucket",
+		"TimeSeriesRollupGroup",
+		"TimeSeriesRollupRequest",
+		"TimeSeriesRollupResult",
+		"TimeWindow",
 		"UndoActionOptions",
 		"UndoActionResult",
 		"WatchEvent",

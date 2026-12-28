@@ -3896,16 +3896,43 @@ paths:
         type: string
     post:
       operationId: timeseriesFormula
-      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly)
+      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows)
       tags:
       - objects
       responses:
         '200':
-          description: Evaluated input and derived timeseries curves with optional anomaly bands.
+          description: Evaluated input and derived timeseries curves with optional anomaly bands and detected contiguous TimeWindows.
         '400':
           description: Invalid formula pipeline step or parameter.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/timeseries/rollup:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: timeseriesRollup
+      summary: Compute zero-persistence federated fleet timeseries percentiles (mean/min/max/p50/p95/count) and optional groupBy cohort comparisons over an authorized ObjectSet (<= 200 visible objects)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Fleet timeseries rollup buckets, optional groupBy cohort curves, and evaluated/with-data/empty series counts.
+        '400':
+          description: Invalid ObjectSet, interval outside 1m..1d, or unsupported perObjectAgg/fleetMetrics/groupBy property.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Visible ObjectSet exceeds 200 objects (TIMESERIES_OBJECTSET_TOO_LARGE).
+        '502':
+          description: External timeseries source query failed (TIMESERIES_SOURCE_UNAVAILABLE).
+        '503':
+          description: External timeseries source unreachable, timed out, or blocked by egress policy (TIMESERIES_SOURCE_UNAVAILABLE).
   /api/v1/ontologies/{ont}/graphViews:
     parameters:
     - name: ont
