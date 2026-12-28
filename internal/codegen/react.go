@@ -1023,6 +1023,93 @@ export function useTimeSeriesRollup(
   return { data, loading, error, refetch: load };
 }
 
+/** Runs an ephemeral or persisted What-If parameter grid sweep over an ActionType (<= 12 variants). */
+export function useScenarioSweep(
+  req: ScenarioSweepRequest | null | undefined,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<ScenarioSweepResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req);
+  const reqKey = stableKey(req);
+  const [data, setData] = useState<ScenarioSweepResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.scenarios.sweep(reqRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.scenarios
+      .sweep(reqRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
+/** Composes 2..6 same-branch Scenarios (whole or cherry-picked steps) via deterministic replay. */
+export function useScenarioCompose(opts: { branch?: string } = {}): {
+  compose: (req: ComposeScenariosRequest) => Promise<ComposeScenariosResult>;
+  loading: boolean;
+  error: Error | null;
+} {
+  const client = useOntologyClient(undefined, opts.branch);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const compose = useCallback(
+    async (req: ComposeScenariosRequest) => {
+      setLoading(true);
+      setError(null);
+      try {
+        return await client.scenarios.compose(req);
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client],
+  );
+
+  return { compose, loading, error };
+}
+
 `)
 
 	if withMedia {
@@ -1179,8 +1266,11 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"ApplyOptions",
 		"BatchApplyOptions",
 		"CipherDecryptResult",
+		"ComposeScenariosRequest",
+		"ComposeScenariosResult",
 		"DuplicateCandidateListOptions",
 		"DuplicateCandidateListResult",
+		"MaterializeScenarioSweepRequest",
 		"OntologyClient",
 		"OntologyObject",
 		"PK",
@@ -1188,6 +1278,8 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"QueryFunction",
 		"SavedObjectSetAggregateRequest",
 		"SavedObjectSetSearchRequest",
+		"ScenarioSweepRequest",
+		"ScenarioSweepResult",
 		"ScheduleOptions",
 		"SearchRequest",
 		"TimeSeriesFormulaRequest",

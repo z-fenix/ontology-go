@@ -55,6 +55,9 @@ type Backend interface {
 	ListWorkshopSavedViews(ctx context.Context, h http.Header, appName, pageID string) (map[string]any, error)
 	ListScheduledActions(ctx context.Context, h http.Header, status string, limit int) (map[string]any, error)
 	CancelScheduledAction(ctx context.Context, h http.Header, id, reason string) (map[string]any, error)
+	ComposeScenarios(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	SweepScenarios(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	MaterializeScenarioSweep(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
@@ -2130,6 +2133,156 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["reason"] = r
 				}
 				out, err := be.DismissDuplicateCandidate(p.Context, headersFrom(p.Context), typ, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	// Dynamic What-If: Cross-Scenario Composition & Parameter Grid Sensitivity Sweep.
+	composeResultObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "ComposeScenariosResult",
+		Description: "Result of composing 2..6 same-branch Scenarios via deterministic replay.",
+		Fields: gql.Fields{
+			"scenario":          &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("scenario")},
+			"sourceScenarioIds": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("sourceScenarioIds")},
+			"replayedSteps":     &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("replayedSteps")},
+			"resolvedConflicts": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("resolvedConflicts")},
+		},
+	})
+	sweepVariantObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "ScenarioSweepVariant",
+		Description: "One evaluated parameter combination in a What-If parameter grid sweep.",
+		Fields: gql.Fields{
+			"variantIndex":       &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("variantIndex")},
+			"name":               &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("name")},
+			"gridValues":         &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("gridValues")},
+			"parameters":         &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("parameters")},
+			"valid":              &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("valid")},
+			"validation":         &gql.Field{Type: jsonScalar, Resolve: srcField("validation")},
+			"violatedCode":       &gql.Field{Type: gql.String, Resolve: srcField("violatedCode")},
+			"errorMessage":       &gql.Field{Type: gql.String, Resolve: srcField("errorMessage")},
+			"scenarioId":         &gql.Field{Type: gql.String, Resolve: srcField("scenarioId")},
+			"status":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+			"stepCount":          &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("stepCount")},
+			"summary":            &gql.Field{Type: jsonScalar, Resolve: srcField("summary")},
+			"impactedByType":     &gql.Field{Type: jsonScalar, Resolve: srcField("impactedByType")},
+			"pendingEffectCount": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("pendingEffectCount")},
+			"metrics":            &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("metrics")},
+			"isParetoOptimal":    &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("isParetoOptimal")},
+		},
+	})
+	sweepResultObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "ScenarioSweepResult",
+		Description: "Pareto-ranked KPI matrix and object diff result of a What-If parameter grid sweep.",
+		Fields: gql.Fields{
+			"ontology":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ontology")},
+			"ontologyVersion": &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("ontologyVersion")},
+			"baseScenarioId":  &gql.Field{Type: gql.String, Resolve: srcField("baseScenarioId")},
+			"actionType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("actionType")},
+			"ephemeral":       &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("ephemeral")},
+			"totalVariants":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("totalVariants")},
+			"validVariants":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("validVariants")},
+			"metrics":         &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("metrics")},
+			"variants":        &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(sweepVariantObj))), Resolve: srcField("variants")},
+			"scenarios":       &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("scenarios")},
+			"objectDiffs":     &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("objectDiffs")},
+		},
+	})
+	sweepArgs := gql.FieldConfigArgument{
+		"namePrefix":      &gql.ArgumentConfig{Type: gql.String},
+		"baseScenarioId":  &gql.ArgumentConfig{Type: gql.String},
+		"actionType":      &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+		"fixedParameters": &gql.ArgumentConfig{Type: jsonScalar},
+		"gridParameters":  &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+		"metrics":         &gql.ArgumentConfig{Type: jsonScalar},
+		"objectives":      &gql.ArgumentConfig{Type: jsonScalar},
+		"ephemeral":       &gql.ArgumentConfig{Type: gql.Boolean},
+		"persistTopK":     &gql.ArgumentConfig{Type: gql.Int},
+	}
+	resolveSweep := func(p gql.ResolveParams) (any, error) {
+		body := map[string]any{
+			"actionType":     p.Args["actionType"],
+			"gridParameters": p.Args["gridParameters"],
+		}
+		for _, k := range []string{"namePrefix", "baseScenarioId", "fixedParameters", "metrics", "objectives", "ephemeral", "persistTopK"} {
+			if v, ok := p.Args[k]; ok && v != nil {
+				body[k] = v
+			}
+		}
+		out, err := be.SweepScenarios(p.Context, headersFrom(p.Context), body)
+		if err != nil {
+			return nil, toGraphQLError(err)
+		}
+		return out, nil
+	}
+	if _, dup := query["scenarioSweep"]; !dup {
+		query["scenarioSweep"] = &gql.Field{
+			Type:        gql.NewNonNull(sweepResultObj),
+			Description: "Run an ephemeral in-memory What-If parameter grid sweep (<= 12 variants) with Pareto KPI comparison.",
+			Args:        sweepArgs,
+			Resolve:     resolveSweep,
+		}
+	}
+	if _, dup := mutation["composeScenarios"]; !dup {
+		mutation["composeScenarios"] = &gql.Field{
+			Type:        gql.NewNonNull(composeResultObj),
+			Description: "Compose 2..6 same-branch Scenarios (whole or step-level cherry-pick) via deterministic replay.",
+			Args: gql.FieldConfigArgument{
+				"name":                &gql.ArgumentConfig{Type: gql.String},
+				"description":         &gql.ArgumentConfig{Type: gql.String},
+				"visibility":          &gql.ArgumentConfig{Type: gql.String},
+				"sources":             &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"conflictResolutions": &gql.ArgumentConfig{Type: jsonScalar},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"sources": p.Args["sources"]}
+				for _, k := range []string{"name", "description", "visibility", "conflictResolutions"} {
+					if v, ok := p.Args[k]; ok && v != nil {
+						body[k] = v
+					}
+				}
+				out, err := be.ComposeScenarios(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["sweepScenarios"]; !dup {
+		mutation["sweepScenarios"] = &gql.Field{
+			Type:        gql.NewNonNull(sweepResultObj),
+			Description: "Run a What-If parameter grid sweep with optional persistence of top Pareto variants.",
+			Args:        sweepArgs,
+			Resolve:     resolveSweep,
+		}
+	}
+	if _, dup := mutation["materializeScenarioSweep"]; !dup {
+		mutation["materializeScenarioSweep"] = &gql.Field{
+			Type:        gql.NewNonNull(jsonScalar),
+			Description: "Promote one ephemeral sweep parameter combination into a persisted OPEN Scenario.",
+			Args: gql.FieldConfigArgument{
+				"name":           &gql.ArgumentConfig{Type: gql.String},
+				"description":    &gql.ArgumentConfig{Type: gql.String},
+				"visibility":     &gql.ArgumentConfig{Type: gql.String},
+				"baseScenarioId": &gql.ArgumentConfig{Type: gql.String},
+				"actionType":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"parameters":     &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{
+					"actionType": p.Args["actionType"],
+					"parameters": p.Args["parameters"],
+				}
+				for _, k := range []string{"name", "description", "visibility", "baseScenarioId"} {
+					if v, ok := p.Args[k]; ok && v != nil {
+						body[k] = v
+					}
+				}
+				out, err := be.MaterializeScenarioSweep(p.Context, headersFrom(p.Context), body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

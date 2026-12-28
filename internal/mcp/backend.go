@@ -415,6 +415,21 @@ func (b *Backend) CompareScenarios(ctx context.Context, h http.Header, body map[
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath("compare"), body, nil)
 }
 
+// ComposeScenarios merges 2..6 same-branch CoW Scenarios (whole or step-level cherry-pick) via deterministic replay.
+func (b *Backend) ComposeScenarios(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath("compose"), body, nil)
+}
+
+// SweepScenarios evaluates a bounded What-If parameter grid (1..3 axes, <= 12 variants) in memory by default.
+func (b *Backend) SweepScenarios(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath("sweep"), body, nil)
+}
+
+// MaterializeScenarioSweep promotes one ephemeral sweep parameter combination into a persisted OPEN Scenario.
+func (b *Backend) MaterializeScenarioSweep(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath("sweep", "materialize"), body, nil)
+}
+
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.
 func (b *Backend) ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("context"), body, nil)

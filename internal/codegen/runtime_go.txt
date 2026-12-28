@@ -1113,6 +1113,107 @@ type CompareScenariosResult struct {
 	ObjectDiffs     []ScenarioObjectDiffRow     `json:"objectDiffs"`
 }
 
+// ComposeScenarioSource selects one source scenario and optional cherry-picked actionRids.
+type ComposeScenarioSource struct {
+	ScenarioID string   `json:"scenarioId"`
+	ActionRIDs []string `json:"actionRids,omitempty"`
+}
+
+// ComposeConflictResolution picks the winning source scenario for a conflicting object/property.
+type ComposeConflictResolution struct {
+	ObjectType       string `json:"objectType"`
+	PK               string `json:"pk"`
+	Property         string `json:"property,omitempty"`
+	WinnerScenarioID string `json:"winnerScenarioId"`
+}
+
+// ComposeScenariosRequest composes 2..6 same-branch Scenarios via deterministic replay.
+type ComposeScenariosRequest struct {
+	Name                string                      `json:"name,omitempty"`
+	Description         string                      `json:"description,omitempty"`
+	Visibility          string                      `json:"visibility,omitempty"`
+	Sources             []ComposeScenarioSource     `json:"sources"`
+	ConflictResolutions []ComposeConflictResolution `json:"conflictResolutions,omitempty"`
+}
+
+// ComposeScenariosResult is returned by ScenarioClient.Compose.
+type ComposeScenariosResult struct {
+	Scenario          ScenarioDetail `json:"scenario"`
+	SourceScenarioIDs []string       `json:"sourceScenarioIds"`
+	ReplayedSteps     int            `json:"replayedSteps"`
+	ResolvedConflicts int            `json:"resolvedConflicts"`
+}
+
+// ScenarioSweepAxis defines one swept parameter axis and its values.
+type ScenarioSweepAxis struct {
+	Parameter string `json:"parameter"`
+	Values    []any  `json:"values"`
+}
+
+// ScenarioSweepObjective sets maximize or minimize direction for Pareto frontier evaluation.
+type ScenarioSweepObjective struct {
+	MetricID  string `json:"metricId"`
+	Direction string `json:"direction"`
+}
+
+// ScenarioSweepRequest evaluates a bounded What-If parameter grid (1..3 axes, <= 12 variants).
+type ScenarioSweepRequest struct {
+	NamePrefix      string                      `json:"namePrefix,omitempty"`
+	BaseScenarioID  string                      `json:"baseScenarioId,omitempty"`
+	ActionType      string                      `json:"actionType"`
+	FixedParameters map[string]any              `json:"fixedParameters,omitempty"`
+	GridParameters  []ScenarioSweepAxis         `json:"gridParameters"`
+	Metrics         []ScenarioCompareMetricSpec `json:"metrics,omitempty"`
+	Objectives      []ScenarioSweepObjective    `json:"objectives,omitempty"`
+	Ephemeral       *bool                       `json:"ephemeral,omitempty"`
+	PersistTopK     int                         `json:"persistTopK,omitempty"`
+}
+
+// ScenarioSweepVariant summarizes one evaluated parameter combination in a sweep.
+type ScenarioSweepVariant struct {
+	VariantIndex       int                   `json:"variantIndex"`
+	Name               string                `json:"name"`
+	GridValues         map[string]any        `json:"gridValues"`
+	Parameters         map[string]any        `json:"parameters"`
+	Valid              bool                  `json:"valid"`
+	Validation         ActionValidation      `json:"validation"`
+	ViolatedCode       string                `json:"violatedCode,omitempty"`
+	ErrorMessage       string                `json:"errorMessage,omitempty"`
+	ScenarioID         string                `json:"scenarioId,omitempty"`
+	Status             string                `json:"status"`
+	StepCount          int                   `json:"stepCount"`
+	Summary            EditSummary           `json:"summary"`
+	ImpactedByType     map[string]int        `json:"impactedByType"`
+	PendingEffectCount int                   `json:"pendingEffectCount"`
+	Metrics            []ScenarioMetricValue `json:"metrics"`
+	IsParetoOptimal    bool                  `json:"isParetoOptimal"`
+}
+
+// ScenarioSweepResult is returned by ScenarioClient.Sweep.
+type ScenarioSweepResult struct {
+	Ontology        string                      `json:"ontology"`
+	OntologyVersion int64                       `json:"ontologyVersion"`
+	BaseScenarioID  string                      `json:"baseScenarioId,omitempty"`
+	ActionType      string                      `json:"actionType"`
+	Ephemeral       bool                        `json:"ephemeral"`
+	TotalVariants   int                         `json:"totalVariants"`
+	ValidVariants   int                         `json:"validVariants"`
+	Metrics         []ScenarioCompareMetricSpec `json:"metrics"`
+	Variants        []ScenarioSweepVariant      `json:"variants"`
+	Scenarios       []ScenarioCompareColumn     `json:"scenarios"`
+	ObjectDiffs     []ScenarioObjectDiffRow     `json:"objectDiffs"`
+}
+
+// MaterializeScenarioSweepRequest promotes one ephemeral sweep variant into a persisted OPEN Scenario.
+type MaterializeScenarioSweepRequest struct {
+	Name           string         `json:"name,omitempty"`
+	Description    string         `json:"description,omitempty"`
+	Visibility     string         `json:"visibility,omitempty"`
+	BaseScenarioID string         `json:"baseScenarioId,omitempty"`
+	ActionType     string         `json:"actionType"`
+	Parameters     map[string]any `json:"parameters"`
+}
+
 // Attachment represents two-phase S3 attachment metadata.
 type Attachment struct {
 	AttachmentID string `json:"attachmentId"`
@@ -2221,6 +2322,33 @@ func (c *ScenarioClient) Compare(ctx context.Context, scenarioIDs []string, metr
 	}
 	var out CompareScenariosResult
 	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/compare", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Compose merges 2..6 same-branch Scenarios (whole or cherry-picked steps) via deterministic replay.
+func (c *ScenarioClient) Compose(ctx context.Context, req ComposeScenariosRequest) (*ComposeScenariosResult, error) {
+	var out ComposeScenariosResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/compose", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Sweep evaluates a bounded What-If parameter grid (1..3 axes, <= 12 variants) in memory by default.
+func (c *ScenarioClient) Sweep(ctx context.Context, req ScenarioSweepRequest) (*ScenarioSweepResult, error) {
+	var out ScenarioSweepResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/sweep", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MaterializeSweep promotes one ephemeral sweep variant into a persisted OPEN Scenario.
+func (c *ScenarioClient) MaterializeSweep(ctx context.Context, req MaterializeScenarioSweepRequest) (*ScenarioDetail, error) {
+	var out ScenarioDetail
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/sweep/materialize", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

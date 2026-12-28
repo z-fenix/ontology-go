@@ -56,11 +56,13 @@ func callActionAPI(ctx context.Context, timeout time.Duration, method, endpoint 
 func newScenarioCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scenario",
-		Short: "Fork, share, and 3-way rebase Copy-on-Write Scenarios",
+		Short: "Fork, share, rebase, compose, and parameter-sweep Copy-on-Write Scenarios",
 	}
 	cmd.AddCommand(
 		newScenarioForkCmd(stdout, stderr),
 		newScenarioRebaseCmd(stdout, stderr),
+		newScenarioComposeCmd(stdout, stderr),
+		newScenarioSweepCmd(stdout, stderr),
 	)
 	return cmd
 }
