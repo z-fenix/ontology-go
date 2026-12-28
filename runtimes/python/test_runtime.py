@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 import example_functions  # noqa: E402,F401  (registers groundAircraft)
-from ontology_runtime import _Handler, Rejected, function, invoke, invoke_transform, query_function, transform  # noqa: E402
+from ontology_runtime import _Handler, Obj, Rejected, edit, function, invoke, invoke_transform, query_function, transform  # noqa: E402
 
 
 @query_function("estimateTurnaround")
@@ -80,6 +80,16 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(edits[2]["op"], "CREATE")
         self.assertEqual(edits[2]["changes"]["tailNumber"], "B-1234")
         json.dumps(body)  # the response must be serialisable
+
+    def test_links_carry_both_versions(self):
+        aircraft = Obj({"type": "Aircraft", "pk": "B-1234", "version": 2})
+        work_order = Obj({"type": "WorkOrder", "pk": "WO-1", "version": 4})
+        want = {"op": "LINK", "type": "Aircraft", "pk": "B-1234", "linkType": "aircraftWorkOrders", "expectedVersion": 2,
+                "target": {"type": "WorkOrder", "pk": "WO-1", "expectedVersion": 4}}
+        self.assertEqual(edit.link(aircraft, "aircraftWorkOrders", work_order), want)
+        self.assertEqual(edit.unlink(aircraft, "aircraftWorkOrders", work_order), dict(want, op="UNLINK"))
+        new = edit.link(aircraft, "aircraftWorkOrders", ("WorkOrder", "WO-NEW"))
+        self.assertEqual(new["target"], {"type": "WorkOrder", "pk": "WO-NEW"})
 
     def test_rejection(self):
         status, body = invoke(self.request(status="GROUNDED"))

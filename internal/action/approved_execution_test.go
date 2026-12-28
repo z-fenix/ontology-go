@@ -30,7 +30,8 @@ func TestApprovedFunctionsReadWithTheRequestersCredentials(t *testing.T) {
 			if req.OSDK != nil {
 				_, _ = req.OSDK.Get(ctx, "WorkOrder", "WO-1")
 			}
-			return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: wo.Type, PK: wo.PK, Changes: map[string]any{"estimatedCost": req.Params["cost"]}}}, nil
+			return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: wo.Type, PK: wo.PK, ExpectedVersion: &req.Objects["wo"].Version,
+				Changes: map[string]any{"estimatedCost": req.Params["cost"]}}}, nil
 		}, func(cbs *FunctionCallbacks) {
 			cbs.OSDKHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")

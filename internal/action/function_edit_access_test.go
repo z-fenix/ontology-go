@@ -12,7 +12,8 @@ import (
 )
 
 // groundWith makes groundAircraft return edits and declares the relations its function needs to edit objects that
-// are not parameters (nil: none declared). The aircraft B-1234 is the only parameter object.
+// are not parameters (nil: none declared). The aircraft B-1234 is the only parameter object. The edits are sent with
+// version 1, which all existing objects have.
 func groundWith(t *testing.T, declared map[string]string, deny map[string]bool, edits ...objstore.Edit) (*Engine, *fakeCommitter, func() error) {
 	t.Helper()
 	e, c, objs := fixture(t)
@@ -30,12 +31,11 @@ func groundWith(t *testing.T, declared map[string]string, deny map[string]bool, 
 			Changes:  ed.Changes,
 			LinkType: ed.LinkType,
 		}
-		if ed.ExpectedVersion != 0 {
-			v := ed.ExpectedVersion
-			se.ExpectedVersion = &v
+		if ed.Op != objstore.OpCreate {
+			se.ExpectedVersion = functionsdk.Ptr[int64](1)
 		}
 		if ed.Target.Type != "" || ed.Target.PK != "" {
-			se.Target = &functionsdk.TargetRef{Type: ed.Target.Type, PK: ed.Target.PK}
+			se.Target = &functionsdk.TargetRef{Type: ed.Target.Type, PK: ed.Target.PK, ExpectedVersion: functionsdk.Ptr[int64](1)}
 		}
 		sdkEdits = append(sdkEdits, se)
 	}

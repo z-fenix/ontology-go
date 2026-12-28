@@ -326,7 +326,11 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					return nil, fail(i, err)
 				}
 			}
-			edits = append(edits, objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, Changes: edgeChanges, ExpectedVersion: from.Version})
+			ed := objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, Changes: edgeChanges, ExpectedVersion: from.Version}
+			if objstore.EditedObject(ont, ed) == to.Ref {
+				ed.ExpectedVersion = to.Version
+			}
+			edits = append(edits, ed)
 		default:
 			return nil, fail(i, fmt.Errorf("unsupported rule kind %q", r.Kind))
 		}

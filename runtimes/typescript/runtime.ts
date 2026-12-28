@@ -27,7 +27,7 @@ export interface Edit {
   changes?: Record<string, unknown>;
   expectedVersion?: number;
   linkType?: string;
-  target?: { type: string; pk: string };
+  target?: { type: string; pk: string; expectedVersion?: number };
 }
 
 export interface WebhookCallOptions {
@@ -144,6 +144,9 @@ function versioned(o: Ref): { expectedVersion?: number } {
   return o.version ? { expectedVersion: o.version } : {};
 }
 
+// The platform refuses to change an object without the version that the function read, so that a concurrent change is
+// never overwritten. Pass the objects that the function received or read. A plain { type, pk } will do only for an
+// object that an earlier edit of the same call created or changed.
 export const edit = {
   create(type: string, pk: string, changes: Record<string, unknown>): Edit {
     return { op: "CREATE", type, pk, changes };
@@ -155,10 +158,10 @@ export const edit = {
     return { op: "DELETE", type: o.type, pk: o.pk, ...versioned(o) };
   },
   link(o: Ref, linkType: string, target: Ref): Edit {
-    return { op: "LINK", type: o.type, pk: o.pk, linkType, target: { type: target.type, pk: target.pk } };
+    return { op: "LINK", type: o.type, pk: o.pk, linkType, target: { type: target.type, pk: target.pk, ...versioned(target) }, ...versioned(o) };
   },
   unlink(o: Ref, linkType: string, target: Ref): Edit {
-    return { op: "UNLINK", type: o.type, pk: o.pk, linkType, target: { type: target.type, pk: target.pk } };
+    return { op: "UNLINK", type: o.type, pk: o.pk, linkType, target: { type: target.type, pk: target.pk, ...versioned(target) }, ...versioned(o) };
   },
 };
 

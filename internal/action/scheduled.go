@@ -421,7 +421,7 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3 AND status = 'EXECUTING' AND upd
 	return recorded && err == nil, err
 }
 
-func captureTargetVersions(objs map[objstore.ObjectRef]*objstore.Object, edits []objstore.Edit) map[string]int64 {
+func captureTargetVersions(ont *spec.CompiledOntology, objs map[objstore.ObjectRef]*objstore.Object, edits []objstore.Edit) map[string]int64 {
 	vers := map[string]int64{}
 	for ref, o := range objs {
 		if o != nil {
@@ -430,7 +430,8 @@ func captureTargetVersions(objs map[objstore.ObjectRef]*objstore.Object, edits [
 	}
 	for _, ed := range edits {
 		if ed.ExpectedVersion > 0 {
-			vers[ed.Ref.Type+":"+ed.Ref.PK] = ed.ExpectedVersion
+			ref := objstore.EditedObject(ont, ed)
+			vers[ref.Type+":"+ref.PK] = ed.ExpectedVersion
 		}
 	}
 	return vers
@@ -488,7 +489,7 @@ func (e *Engine) createScheduledAction(
 		Ontology:        ont.APIName,
 		ActionType:      at.APIName,
 		Parameters:      params,
-		TargetVersions:  captureTargetVersions(objs, edits),
+		TargetVersions:  captureTargetVersions(ont, objs, edits),
 		ActorID:         req.Actor.ID,
 		ActorKind:       req.Actor.Kind,
 		ActorOnBehalfOf: req.Actor.OnBehalfOf,

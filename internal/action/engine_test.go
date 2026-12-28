@@ -489,12 +489,12 @@ func TestEditValidation(t *testing.T) {
 	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
 	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(_ context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
 		ac := req.Objects["aircraft"]
-		return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: ac.Type, PK: ac.PK, Changes: map[string]any{"status": "FLYING"}}}, nil
+		return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: ac.Type, PK: ac.PK, ExpectedVersion: &ac.Version, Changes: map[string]any{"status": "FLYING"}}}, nil
 	})
 	_, err := e.Apply(context.Background(), ApplyRequest{ActionType: "groundAircraft", Actor: user, Mode: ModeApply,
 		Parameters: map[string]any{"aircraft": "B-1234", "reason": "x"}})
-	if code(t, err) != "EDIT_VALIDATION_FAILED" { // status enum is ACTIVE|GROUNDED
-		t.Fatalf("code = %s", code(t, err))
+	if code(t, err) != "EDIT_VALIDATION_FAILED" || !strings.Contains(err.Error(), "FLYING") { // status enum is ACTIVE|GROUNDED
+		t.Fatalf("err = %v", err)
 	}
 }
 

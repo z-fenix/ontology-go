@@ -707,17 +707,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 	id := "apr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	rid := "ri.approval-request." + uuid.NewString()
 
-	baseline := map[string]int64{}
-	for ref, o := range objs {
-		if o != nil {
-			baseline[ref.Type+":"+ref.PK] = o.Version
-		}
-	}
-	for _, ed := range edits {
-		if ed.ExpectedVersion > 0 {
-			baseline[ed.Ref.Type+":"+ed.Ref.PK] = ed.ExpectedVersion
-		}
-	}
+	baseline := captureTargetVersions(ont, objs, edits)
 
 	stages, serr := e.resolveRequestStages(ctx, ont, at, req.Parameters, objs)
 	if serr != nil {
