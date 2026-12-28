@@ -201,7 +201,7 @@ func (e *Engine) simulateActionInMemory(
 		}
 	}
 
-	vars := celVars(at, rp, objs, actor)
+	vars := celVars(ont, at, rp, objs, actor)
 	if err := e.attachLinks(simCtx, ont, at, actor, rp, objs, vars); err != nil {
 		return nil, err
 	}

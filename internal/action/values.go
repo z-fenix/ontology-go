@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/decimal"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -79,14 +81,13 @@ func coerce(base spec.BaseType, v any) (any, error) {
 			return nil, fmt.Errorf("integer %d out of 32-bit range", n)
 		}
 		return n, nil
-	case spec.TDouble, spec.TDecimal:
-		if s, ok := v.(string); ok && base == spec.TDecimal {
-			f, err := strconv.ParseFloat(s, 64)
-			if err != nil {
-				return nil, fmt.Errorf("expected decimal, got %q", s)
-			}
-			return f, nil
+	case spec.TDecimal:
+		r, err := decimal.Of(v)
+		if err != nil {
+			return nil, err
 		}
+		return json.Number(decimal.Format(r)), nil
+	case spec.TDouble:
 		f, ok := toFloat(v)
 		if !ok {
 			return nil, fmt.Errorf("expected number, got %v", v)
@@ -215,26 +216,34 @@ func checkConstraints(c spec.Constraints, v any) error {
 	}
 	if len(c.Enum) > 0 {
 		key := enumKey(v)
-		found := false
-		for _, e := range c.Enum {
-			if e == key {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(c.Enum, key) {
 			return fmt.Errorf("value %q is not one of %v", key, c.Enum)
 		}
 	}
-	if f, ok := toFloat(v); ok {
-		if c.Min != nil && f < *c.Min {
-			return fmt.Errorf("value %v is below min %v", f, *c.Min)
-		}
-		if c.Max != nil && f > *c.Max {
-			return fmt.Errorf("value %v exceeds max %v", f, *c.Max)
-		}
+	if c.Min != nil && compareLimit(v, *c.Min) < 0 {
+		return fmt.Errorf("value %v is below min %v", v, *c.Min)
+	}
+	if c.Max != nil && compareLimit(v, *c.Max) > 0 {
+		return fmt.Errorf("value %v exceeds max %v", v, *c.Max)
 	}
 	return nil
+}
+
+// compareLimit compares a number with a limit exactly. A value that is not a number equals every limit.
+func compareLimit(v any, limit float64) int {
+	got, ok := decimal.FromNumber(v)
+	want, finite := decimal.FromFloat(limit)
+	if ok && finite {
+		return got.Cmp(want)
+	}
+	f, isNumber := toFloat(v)
+	switch {
+	case isNumber && f < limit:
+		return -1
+	case isNumber && f > limit:
+		return 1
+	}
+	return 0
 }
 
 // checkProperty validates v against a property's own, struct/geopoint, and value-type constraints.

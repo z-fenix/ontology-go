@@ -299,7 +299,7 @@ func planEffects(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 // stored as JSON, so the data must survive a round trip unchanged.
 func jsonSafe(v any) any {
 	switch x := v.(type) {
-	case nil, string, bool, float64, float32, int, int32, int64, uint, uint32, uint64:
+	case nil, string, bool, json.Number, float64, float32, int, int32, int64, uint, uint32, uint64:
 		return x
 	case time.Time:
 		return x.UTC().Format(time.RFC3339Nano)

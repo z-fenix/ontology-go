@@ -9,6 +9,7 @@ import (
 
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -127,7 +128,7 @@ func (e *Engine) openParams(ctx context.Context, kept KeptParameters) (map[strin
 			return nil, apperr.New(http.StatusServiceUnavailable, "CIPHER_KEY_UNAVAILABLE", "failed to decrypt the parameters of the action").Wrap(err)
 		}
 		var out any
-		err = json.Unmarshal([]byte(raw), &out)
+		err = exactjson.Unmarshal([]byte(raw), &out)
 		return out, err
 	})
 	if err != nil {

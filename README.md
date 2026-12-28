@@ -266,7 +266,7 @@ make test                 # 包含 spec 与 expr 的单元测试
 组成：
 - **`internal/spec/action.go`**：Action 类型、参数、规则、副作用、webhook、迁移的模型定义。`CompiledOntology` 带 `ActionTypes` / `Webhooks` / `Migrations`。
 - **`internal/spec/compile_action.go`**：AT 和 WH 开头的规则。参数支持 `objectRef<T>`、`objectRefList<T>` 和标量；规则支持 createObject / modifyObject / deleteObject / addLink / updateLink / removeLink；副作用限制至多一个 WRITEBACK webhook。
-- **`internal/expr`**：基于 cel-go 的表达式环境。`submissionCriteria` 必须编译为 bool，模板里的每个 `{{...}}` 都会校验。objectRef 参数作为动态 map，支持 `now()`、`uuid()` 和成员运算符 `in`。通过 `bridge.go` 的 init 注入到 spec，避免循环依赖——`spec` 不反向依赖 `expr`。
+- **`internal/expr`**：基于 cel-go 的表达式环境。`submissionCriteria` 必须编译为 bool，模板里的每个 `{{...}}` 都会校验。objectRef 参数作为动态 map，支持 `now()`、`uuid()` 和成员运算符 `in`。通过 `bridge.go` 的 init 注入到 spec，避免循环依赖——`spec` 不反向依赖 `expr`。`decimal` 参数和属性按十进制精确比较与计算（`decimal.go`），只有表达式里直接写的数字受 15 位有效数字限制。
 - **`internal/spec/diff.go`**：`Diff(old, new)` 列出增删改，并标记破坏性变更；`MigrationCoverage` 找出缺少迁移声明的破坏性变更（对应 PUB002）。收紧 enum、删属性、改主键、改类型都算破坏性；加可选属性、加类型、加 Action 不算。
 - **`ontoctl diff --against <json> | --against-server <OMS 地址> [--format text|json|markdown] [--allow-constraint-tightening]`**：有 PUB002（破坏性变更缺迁移）或 MG001（迁移有误）时退出码为 1，可直接用于 CI。
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/indexer"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/webhook"
@@ -389,7 +390,7 @@ func (t *webhookTarget) Deliver(ctx context.Context, ev DeliveryEvent) error {
 		return rejected(err)
 	}
 	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
+	if err := exactjson.Unmarshal(raw, &body); err != nil {
 		return rejected(err)
 	}
 	_, err = t.exec.Do(ctx, webhook.Request{Name: t.hook.Name, Method: t.hook.Method, URL: t.hook.URL, Body: body,

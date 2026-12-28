@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -881,8 +882,8 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 			arows.Close()
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(rawParams), &e.Parameters)
-		_ = json.Unmarshal([]byte(rawEdits), &e.Edits)
+		_ = exactjson.Unmarshal([]byte(rawParams), &e.Parameters)
+		_ = exactjson.Unmarshal([]byte(rawEdits), &e.Edits)
 		if rawEffects != "" && rawEffects != "[]" {
 			e.PlannedEffects = json.RawMessage(rawEffects)
 		}
@@ -914,10 +915,10 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 		}
 		item.Op = EditOp(opStr)
 		if rawBase != "" && rawBase != "{}" {
-			_ = json.Unmarshal([]byte(rawBase), &item.BaseProps)
+			_ = exactjson.Unmarshal([]byte(rawBase), &item.BaseProps)
 		}
-		_ = json.Unmarshal([]byte(rawDelta), &item.PropsDelta)
-		_ = json.Unmarshal([]byte(rawFull), &item.FullProps)
+		_ = exactjson.Unmarshal([]byte(rawDelta), &item.PropsDelta)
+		_ = exactjson.Unmarshal([]byte(rawFull), &item.FullProps)
 		if ov.Objects[item.ObjectType] == nil {
 			ov.Objects[item.ObjectType] = map[string]ScenarioObjectOverlay{}
 		}
@@ -946,7 +947,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 		}
 		item.Op = EditOp(opStr)
 		if len(propsRaw) > 0 && string(propsRaw) != "{}" && string(propsRaw) != "null" {
-			_ = json.Unmarshal(propsRaw, &item.Props)
+			_ = exactjson.Unmarshal(propsRaw, &item.Props)
 		}
 		ov.Links[item.LinkType] = append(ov.Links[item.LinkType], item)
 	}

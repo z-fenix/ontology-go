@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -469,7 +470,7 @@ LIMIT $5`, orgID, ontology, apiNames, afterID, limit)
 			if err := rows.Scan(&r.id, &r.aggregate, &r.pk, &raw, &r.createdAt); err != nil {
 				return err
 			}
-			_ = json.Unmarshal(raw, &r.payload)
+			_ = exactjson.Unmarshal(raw, &r.payload)
 			out = append(out, r)
 		}
 		return rows.Err()
@@ -564,7 +565,7 @@ func (e *Engine) executeReplay(ctx context.Context, ont *spec.CompiledOntology, 
 			"subscription removed or disabled at replay time", true)
 	}
 	var tr RawObjectTransition
-	if err := json.Unmarshal(rawEvent, &tr); err != nil {
+	if err := exactjson.Unmarshal(rawEvent, &tr); err != nil {
 		return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusPending,
 			fmt.Sprintf("invalid stored raw_event: %v", err), false)
 	}

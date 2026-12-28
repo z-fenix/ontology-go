@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -581,7 +582,7 @@ func (c *PGCommitter) LoadPlan(ctx context.Context, actionRID string) (*Plan, er
 		return nil, fmt.Errorf("run %s has no plan", actionRID)
 	}
 	var p Plan
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := exactjson.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
 	if p.Actor.OrgID == "" && orgID != "" {
@@ -606,12 +607,12 @@ WHERE action_rid = $1 AND mode = 'SIDE_EFFECT' ORDER BY id`, actionRID)
 			return nil, err
 		}
 		if ef.Kind == EffectWebhook && len(req) > 0 {
-			if err := json.Unmarshal(req, &ef.Request); err != nil {
+			if err := exactjson.Unmarshal(req, &ef.Request); err != nil {
 				return nil, err
 			}
 		} else if len(req) > 0 {
 			var n notifyRequest
-			_ = json.Unmarshal(req, &n)
+			_ = exactjson.Unmarshal(req, &n)
 			ef.NotifyTo, ef.Template, ef.ActionType, ef.NotifyData = n.NotifyTo, n.Template, n.ActionType, n.Data
 		}
 		out = append(out, ef)

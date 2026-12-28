@@ -234,7 +234,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			}
 		}
 
-		vars := celVars(at, rp, objs, req.Actor)
+		vars := celVars(ont, at, rp, objs, req.Actor)
 		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 			return nil, failAt(err)
 		}

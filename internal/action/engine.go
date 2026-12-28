@@ -479,7 +479,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	}
 
 	// 6. submission criteria
-	vars := celVars(at, rp, objs, req.Actor)
+	vars := celVars(ont, at, rp, objs, req.Actor)
 	if err := e.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
 		return nil, err
 	}

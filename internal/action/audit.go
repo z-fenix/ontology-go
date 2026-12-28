@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -176,16 +177,16 @@ FROM edits.object_edit WHERE org_id = $1 AND action_rid = $2 ORDER BY edit_id`, 
 			&e.BeforeVersion, &e.AfterVersion, &e.BeforeMarkings, &e.AfterMarkings, &beforeLink, &e.EditedAt); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(changes, &e.Changes); err != nil {
+		if err := exactjson.Unmarshal(changes, &e.Changes); err != nil {
 			return nil, err
 		}
 		if len(before) > 0 {
-			if err := json.Unmarshal(before, &e.Before); err != nil {
+			if err := exactjson.Unmarshal(before, &e.Before); err != nil {
 				return nil, err
 			}
 		}
 		if len(beforeLink) > 0 {
-			if err := json.Unmarshal(beforeLink, &e.BeforeLinkProps); err != nil {
+			if err := exactjson.Unmarshal(beforeLink, &e.BeforeLinkProps); err != nil {
 				return nil, err
 			}
 		}
