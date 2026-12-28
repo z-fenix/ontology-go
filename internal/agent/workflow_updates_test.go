@@ -190,7 +190,7 @@ func TestOnlyTheFirstDecisionOfACheckpointCounts(t *testing.T) {
 		}
 	})
 	bob := Caller{ID: "bob", OrgID: "default", Roles: []string{"approvers"}}
-	if _, err := rt.ResumeWorkflowRun(ctx, bob, run.ID, "REJECT", "", nil); err == nil || !strings.Contains(err.Error(), "not WAITING_APPROVAL") {
+	if _, err := rt.ResumeWorkflowRun(ctx, bob, run.ID, "REJECT", "rejected after race", nil); err == nil || !strings.Contains(err.Error(), "not WAITING_APPROVAL") {
 		t.Errorf("the second decision = %v", err)
 	}
 	got, err := crossed.GetWorkflowRun(ctx, run.ID)

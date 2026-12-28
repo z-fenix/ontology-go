@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	ontocrypto "github.com/acme/ontology/internal/crypto"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -1156,7 +1157,33 @@ func (h *Handler) handleListJITElevations(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, "JIT_LIST_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"elevations": list})
+	type jitElevationView struct {
+		JITElevation
+		CanDecide             bool     `json:"canDecide"`
+		CannotDecideReasons   []string `json:"cannotDecideReasons,omitempty"`
+		CurrentStageAssignees []string `json:"currentStageAssignees,omitempty"`
+	}
+	callerIsAdmin := h.isAdmin(ctx)
+	views := make([]jitElevationView, 0, len(list))
+	for _, item := range list {
+		v := jitElevationView{
+			JITElevation:          item,
+			CurrentStageAssignees: []string{"platform_admin", "org_admin"},
+		}
+		if strings.EqualFold(item.Status, "PENDING") {
+			var reasons []string
+			if item.RequesterID == cc.Identity.User.ID || strings.EqualFold(item.RequesterName, cc.Identity.User.Username) {
+				reasons = append(reasons, "SELF_APPROVAL_FORBIDDEN")
+			}
+			if !callerIsAdmin {
+				reasons = append(reasons, "STAGE_NOT_ASSIGNED")
+			}
+			v.CannotDecideReasons = reasons
+			v.CanDecide = len(reasons) == 0
+		}
+		views = append(views, v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"elevations": views, "total": len(views)})
 }
 
 func (h *Handler) handleListActiveJIT(w http.ResponseWriter, r *http.Request) {
@@ -1236,6 +1263,21 @@ func (h *Handler) handleCreateJITElevation(w http.ResponseWriter, r *http.Reques
 		"targetClearance": created.TargetClearance,
 		"durationMinutes": created.DurationMinutes,
 	})
+	if h.Svc.Notify != nil {
+		_, _ = h.Svc.Notify.Emit(ctx, notify.Event{
+			Category:        notify.CategoryActionApproval,
+			Severity:        notify.SeverityWarning,
+			Title:           fmt.Sprintf("临时提权待审批：%s", created.RequesterName),
+			Body:            fmt.Sprintf("%s 申请临时提权（%d 分钟）。理由：%s", created.RequesterName, created.DurationMinutes, created.Justification),
+			DeepLink:        fmt.Sprintf("?page=approvals&id=%s", created.ID),
+			ResourceKind:    "JITElevation",
+			ResourceID:      created.ID,
+			RequesterID:     created.RequesterName,
+			ExcludeActorID:  created.RequesterName,
+			RecipientGroups: []string{"sys_admin", "platform_admin", "org_admin"},
+			DedupeKey:       fmt.Sprintf("jit-requested:%s", created.ID),
+		})
+	}
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -1264,7 +1306,13 @@ func (h *Handler) handleDecideJITElevation(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "another administrator must decide your own elevation request")
 		return
 	}
-	updated, err := h.Svc.Compliance.DecideJITElevation(ctx, cc.Identity.User.OrgID, id, cc.Identity.User.Username, in.Decision, in.Note)
+	isApprove := strings.EqualFold(strings.TrimSpace(in.Decision), "APPROVE")
+	trimmedNote, noteCode, noteErr := validateApprovalComment(isApprove, false, in.Note)
+	if noteErr != nil {
+		writeErr(w, http.StatusBadRequest, noteCode, noteErr.Error())
+		return
+	}
+	updated, err := h.Svc.Compliance.DecideJITElevation(ctx, cc.Identity.User.OrgID, id, cc.Identity.User.Username, in.Decision, trimmedNote)
 	if err != nil {
 		if errors.Is(err, ErrComplianceNotFound) {
 			writeErr(w, http.StatusNotFound, "NOT_FOUND", "JIT elevation not found")
@@ -1276,8 +1324,33 @@ func (h *Handler) handleDecideJITElevation(w http.ResponseWriter, r *http.Reques
 	h.Svc.audit(ctx, cc.Identity.User.OrgID, cc.Identity.User.ID, "jit."+strings.ToLower(updated.Status), "jit_elevation", updated.ID, "SUCCESS", "", "", map[string]any{
 		"requester": updated.RequesterName,
 		"expiresAt": updated.ExpiresAt,
-		"note":      in.Note,
+		"note":      trimmedNote,
 	})
+	if h.Svc.Notify != nil && strings.TrimSpace(updated.RequesterName) != "" {
+		title := fmt.Sprintf("临时提权已驳回：%s", updated.ID)
+		sev := notify.SeverityWarning
+		if isApprove {
+			title = fmt.Sprintf("临时提权已批准：%s", updated.ID)
+			sev = notify.SeverityInfo
+		}
+		body := fmt.Sprintf("管理员 %s 已处理您的临时提权申请（状态：%s）。", cc.Identity.User.Username, updated.Status)
+		if trimmedNote != "" {
+			body += " 意见：" + trimmedNote
+		}
+		_, _ = h.Svc.Notify.Emit(ctx, notify.Event{
+			Category:       notify.CategoryActionApproval,
+			Severity:       sev,
+			Title:          title,
+			Body:           body,
+			DeepLink:       fmt.Sprintf("?page=approvals&id=%s", updated.ID),
+			ResourceKind:   "JITElevation",
+			ResourceID:     updated.ID,
+			RequesterID:    cc.Identity.User.Username,
+			ExcludeActorID: cc.Identity.User.Username,
+			RecipientUsers: []string{updated.RequesterName},
+			DedupeKey:      fmt.Sprintf("jit-decided:%s:%s", updated.ID, updated.Status),
+		})
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

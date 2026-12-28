@@ -94,6 +94,24 @@ type Engine struct {
 
 	celMu    sync.RWMutex
 	celCache map[string]*compiledActionExpr
+
+	approvalLocksMu sync.Mutex
+	approvalLocks   map[string]*sync.Mutex
+}
+
+func (e *Engine) lockApproval(key string) func() {
+	e.approvalLocksMu.Lock()
+	if e.approvalLocks == nil {
+		e.approvalLocks = map[string]*sync.Mutex{}
+	}
+	mu := e.approvalLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		e.approvalLocks[key] = mu
+	}
+	e.approvalLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 type compiledActionExpr struct {

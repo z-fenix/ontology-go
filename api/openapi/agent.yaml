@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Platform — Agent Service API
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     Governed AIP Agent Runtime (:8086) providing version-pinned AgentType sessions,
     four-layer prompt injection defense and security audit ledger, Temporal-backed
@@ -145,13 +145,14 @@ paths:
         "200": { $ref: "#/components/responses/OK" }
   /api/v1/agent/sessions/{id}/messages:
     post:
-      summary: Send a user message into an agent session (enforces four-layer prompt injection defense)
+      summary: Send a user message into an agent session (enforces four-layer prompt injection defense and grounded citation verification)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { $ref: "#/components/responses/OK" }
         "202": { $ref: "#/components/responses/OK" }
         "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/v1/agent/sessions/{id}/messages/{messageId}/feedback:
     post:
       summary: Submit session-owner thumbs-up/down feedback and optional golden correction with automatic PII redaction
@@ -442,8 +443,10 @@ paths:
         bindings are declared, fetches governed inline image (PNG/JPEG/WebP/GIF) or PDF visual
         blocks under the caller's dual-gate permissions via query-service (zero S3 presigned URLs),
         writes fail-closed audit.read_log(channel=aip_multimodal), accounts vision media tokens in
-        agent.usage_ledger, and fails closed with 403 MEDIA_REFERENCE_ACCESS_DENIED,
-        413 MEDIA_INPUT_TOO_LARGE, or 422 MODEL_VISION_UNSUPPORTED rather than silently dropping media.
+        agent.usage_ledger, verifies output citations strictly against turn-authorized tool outputs
+        (returning citationVerification metadata and enforcing AUDIT_ONLY, STRIP_UNVERIFIED, or
+        422 UNVERIFIED_CITATIONS_BLOCKED under BLOCK_ON_UNVERIFIED), and fails closed with
+        403 MEDIA_REFERENCE_ACCESS_DENIED, 413 MEDIA_INPUT_TOO_LARGE, or 422 MODEL_VISION_UNSUPPORTED.
       parameters:
         - { name: ont, in: path, required: true, schema: { type: string } }
         - { name: fn, in: path, required: true, schema: { type: string } }

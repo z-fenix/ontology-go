@@ -46,6 +46,8 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
   const [disallowSelfApproval, setDisallowSelfApproval] = useState(true);
   const [dismissStaleApprovals, setDismissStaleApprovals] = useState(true);
   const [requireSdkCompat, setRequireSdkCompat] = useState(true);
+  const [requireCleanSunset, setRequireCleanSunset] = useState(false);
+  const [usageLookbackDays, setUsageLookbackDays] = useState(14);
   const [evalGateMode, setEvalGateMode] = useState<EvalGateMode>("replay");
   const [contributorGroups, setContributorGroups] = useState("");
   const [reviewerGroups, setReviewerGroups] = useState("");
@@ -61,6 +63,8 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
     setDisallowSelfApproval(Boolean(p.disallowSelfApproval));
     setDismissStaleApprovals(Boolean(p.dismissStaleApprovals));
     setRequireSdkCompat(p.requireSdkCompat !== false);
+    setRequireCleanSunset(Boolean(p.requireCleanSunset));
+    setUsageLookbackDays(p.usageLookbackDays && p.usageLookbackDays > 0 ? p.usageLookbackDays : 14);
     setEvalGateMode(
       p.evalGateMode === "live" || p.evalGateMode === "off" ? p.evalGateMode : "replay",
     );
@@ -98,6 +102,8 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         disallowSelfApproval,
         dismissStaleApprovals,
         requireSdkCompat,
+        requireCleanSunset,
+        usageLookbackDays: Math.min(365, Math.max(1, Number(usageLookbackDays) || 14)),
         evalGateMode,
         contributorGroups: parseGroupCSV(contributorGroups),
         reviewerGroups: parseGroupCSV(reviewerGroups),
@@ -230,6 +236,29 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                 />
                 <span>{t("governance.protectionRequireSdkCompat")}</span>
               </label>
+              <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requireCleanSunset}
+                  onChange={(e) => setRequireCleanSunset(e.target.checked)}
+                  disabled={readOnly}
+                  data-testid="protection-require-clean-sunset"
+                />
+                <span>{t("governance.protectionRequireCleanSunset")}</span>
+              </label>
+              <div className="pt-1 max-w-[260px]">
+                <FieldLabel>{t("governance.protectionUsageLookbackDays")}</FieldLabel>
+                <Input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={usageLookbackDays}
+                  onChange={(e) => setUsageLookbackDays(Number(e.target.value))}
+                  className="w-full"
+                  disabled={readOnly}
+                  data-testid="protection-usage-lookback-days"
+                />
+              </div>
             </div>
 
             <div data-testid="protection-eval-gate-mode">

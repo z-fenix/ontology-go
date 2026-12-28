@@ -279,32 +279,34 @@ func StripMessageMediaBytes(m Message) Message {
 
 // ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result, media, scenario_proposal).
 type ContentBlock struct {
-	Type             string            `json:"type"` // text | thinking | tool_use | tool_result | media | scenario_proposal
-	Text             string            `json:"text,omitempty"`
-	Thinking         string            `json:"thinking,omitempty"`
-	Signature        string            `json:"signature,omitempty"`
-	ToolUseID        string            `json:"toolUseId,omitempty"`
-	ToolName         string            `json:"toolName,omitempty"`
-	ToolInput        map[string]any    `json:"toolInput,omitempty"`
-	ToolOutput       string            `json:"toolOutput,omitempty"`
-	IsError          bool              `json:"isError,omitempty"`
-	SpillRef         string            `json:"spillRef,omitempty"`
-	Media            *MediaPayload     `json:"media,omitempty"`
-	ToolMedia        []MediaPayload    `json:"toolMedia,omitempty"`
-	ScenarioProposal *ScenarioProposal `json:"scenarioProposal,omitempty"`
+	Type                 string                `json:"type"` // text | thinking | tool_use | tool_result | media | scenario_proposal
+	Text                 string                `json:"text,omitempty"`
+	Thinking             string                `json:"thinking,omitempty"`
+	Signature            string                `json:"signature,omitempty"`
+	ToolUseID            string                `json:"toolUseId,omitempty"`
+	ToolName             string                `json:"toolName,omitempty"`
+	ToolInput            map[string]any        `json:"toolInput,omitempty"`
+	ToolOutput           string                `json:"toolOutput,omitempty"`
+	IsError              bool                  `json:"isError,omitempty"`
+	SpillRef             string                `json:"spillRef,omitempty"`
+	Media                *MediaPayload         `json:"media,omitempty"`
+	ToolMedia            []MediaPayload        `json:"toolMedia,omitempty"`
+	ScenarioProposal     *ScenarioProposal     `json:"scenarioProposal,omitempty"`
+	CitationVerification *CitationVerification `json:"citationVerification,omitempty"`
 }
 
 // Message is one persisted conversation item ordered by Seq.
 type Message struct {
-	MessageID            string            `json:"messageId"`
-	SessionID            string            `json:"sessionId"`
-	TurnID               string            `json:"turnId,omitempty"`
-	Seq                  int               `json:"seq"`
-	Role                 string            `json:"role"` // system | user | assistant | tool | compaction
-	Content              []ContentBlock    `json:"content"`
-	ScenarioProposal     *ScenarioProposal `json:"scenarioProposal,omitempty"`
-	IsCompactionBoundary bool              `json:"isCompactionBoundary,omitempty"`
-	CreatedAt            time.Time         `json:"createdAt"`
+	MessageID            string                `json:"messageId"`
+	SessionID            string                `json:"sessionId"`
+	TurnID               string                `json:"turnId,omitempty"`
+	Seq                  int                   `json:"seq"`
+	Role                 string                `json:"role"` // system | user | assistant | tool | compaction
+	Content              []ContentBlock        `json:"content"`
+	ScenarioProposal     *ScenarioProposal     `json:"scenarioProposal,omitempty"`
+	CitationVerification *CitationVerification `json:"citationVerification,omitempty"`
+	IsCompactionBoundary bool                  `json:"isCompactionBoundary,omitempty"`
+	CreatedAt            time.Time             `json:"createdAt"`
 }
 
 // ToolCallRecord audits a single tool invocation inside a session.

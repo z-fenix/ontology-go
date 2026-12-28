@@ -26,7 +26,8 @@ var hostedUI embed.FS
 
 // Handler mounts all OIDC/OAuth2, Hosted SSO/Account UI, Federation, and IAM Admin routes.
 type Handler struct {
-	Svc *Service
+	Svc     *Service
+	Rollout ConsoleRollout
 }
 
 // NewHandler creates an HTTP Handler for svc.
@@ -472,6 +473,7 @@ func (h *Handler) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 		"demoUsers":        demoUsers,
 		"providers":        pubProviders,
 		"applications":     portalApps,
+		"useNewLoginPage":  h.Rollout.UseNewLoginPage(),
 	})
 }
 
@@ -696,10 +698,16 @@ func (h *Handler) handleVerifyPAT(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	perms, _ := h.Svc.EvaluateMyPermissions(r.Context(), cc.Identity)
+	orgID := cc.Identity.User.OrgID
+	if orgID == "" && cc.Identity.Org != nil {
+		orgID = cc.Identity.Org.ID
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":        cc.Identity.User,
-		"org":         cc.Identity.Org,
-		"permissions": perms,
+		"user":             cc.Identity.User,
+		"org":              cc.Identity.Org,
+		"permissions":      perms,
+		"canUseNewConsole": h.Rollout.CanUseNewConsole(cc.Identity.Roles, cc.Identity.EffectiveGroups, orgID),
 	})
 }
 

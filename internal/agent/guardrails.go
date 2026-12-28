@@ -29,9 +29,11 @@ const (
 	SecCatCanaryExfiltration = "CANARY_EXFILTRATION"
 	SecCatSystemPromptLeak   = "SYSTEM_PROMPT_LEAK"
 	SecCatPIIRedacted        = "PII_REDACTED"
+	SecCatUnverifiedCitation = "UNVERIFIED_CITATION"
 
 	SecActionAudited        = "AUDITED"
 	SecActionSanitized      = "SANITIZED"
+	SecActionStripped       = "STRIPPED"
 	SecActionBlocked        = "BLOCKED"
 	SecActionDowngradedHITL = "DOWNGRADED_HITL"
 
@@ -93,6 +95,7 @@ func DefaultGuardrailConfig() spec.AgentGuardrailConfig {
 		TaintDowngradeToApproval: true,
 		CanaryProtection:         true,
 		MaxPromptLeakChars:       120,
+		CitationPolicy:           spec.CitationPolicyAuditOnly,
 	}
 }
 

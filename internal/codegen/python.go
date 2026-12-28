@@ -301,7 +301,8 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("\n\n# ---------------------------------------------------------------------------\n")
 	b.WriteString("# Ontology types\n")
 	b.WriteString("# ---------------------------------------------------------------------------\n\n")
-	fmt.Fprintf(&b, "ONTOLOGY = %s\nONTOLOGY_VERSION = %d\nONTOLOGY_CHECKSUM = %s\n", quote(ont.APIName), ont.Version, quote(ont.Checksum))
+	fmt.Fprintf(&b, "ONTOLOGY = %s\nONTOLOGY_VERSION = %d\nONTOLOGY_CHECKSUM = %s\nDEFAULT_CLIENT_ID = %s\n",
+		quote(ont.APIName), ont.Version, quote(ont.Checksum), quote(sdkClientID("python", ont, opts)))
 	if opts.SDKVersion != "" {
 		fmt.Fprintf(&b, "SDK_VERSION = %s\n", quote(opts.SDKVersion))
 	}
@@ -357,7 +358,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		b.WriteString("@dataclass(frozen=True)\n")
 		fmt.Fprintf(&b, "class %sProperties:\n", cn)
 		otDocParts := []string{ot.DisplayName, "Primary key: " + ot.PrimaryKey + "."}
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			otDocParts = append(otDocParts, "Deprecated: "+dep)
 		}
 		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(otDocParts...))
@@ -384,7 +385,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if p.Type.Base == spec.TTimestamp {
 				notes = append(notes, "RFC 3339 timestamp.")
 			}
-			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt); dep != "" {
 				notes = append(notes, "Deprecated: "+dep)
 			}
 			if fname != pn {
@@ -470,8 +471,17 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if n.TargetOntology != "" {
 				mname := pyName("links_"+nav, taken)
 				taken[mname] = true
+				ldep := ""
+				if n.Link != nil {
+					ldep = deprecationNote(n.Link.Status, n.Link.DeprecatedReason, n.Link.ReplacedBy, n.Link.SunsetAt)
+				}
 				fmt.Fprintf(&b, "\n    def %s(self, pk: str, page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[Dict[str, Any]]]:\n", mname)
-				fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				if ldep != "" {
+					fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+".", "Deprecated: "+ldep))
+					fmt.Fprintf(&b, "        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n", quote(nav+" is deprecated: "+ldep))
+				} else {
+					fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				}
 				fmt.Fprintf(&b, "        return self._links(pk, %s, lambda raw: dict(raw) if isinstance(raw, dict) else {}, page_size, as_of=as_of)\n", quote(nav))
 				continue
 			}
@@ -482,8 +492,17 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			validLinks = append(validLinks, linkPair{nav: nav, target: target})
 			mname := pyName("links_"+nav, taken)
 			taken[mname] = true
+			ldep := ""
+			if n.Link != nil {
+				ldep = deprecationNote(n.Link.Status, n.Link.DeprecatedReason, n.Link.ReplacedBy, n.Link.SunsetAt)
+			}
 			fmt.Fprintf(&b, "\n    def %s(self, pk: str, page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[%s]:\n", mname, target)
-			fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc(n.Target+" objects linked through "+nav+"."))
+			if ldep != "" {
+				fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc(n.Target+" objects linked through "+nav+".", "Deprecated: "+ldep))
+				fmt.Fprintf(&b, "        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n", quote(nav+" is deprecated: "+ldep))
+			} else {
+				fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc(n.Target+" objects linked through "+nav+"."))
+			}
 			fmt.Fprintf(&b, "        return self._links(pk, %s, %sProperties.from_json, page_size, as_of=as_of)\n", quote(nav), target)
 		}
 		switch len(validLinks) {
@@ -542,7 +561,11 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "\n\n%sField = %s\n\n\n", icn, fieldLit)
 		b.WriteString("@dataclass(frozen=True)\n")
 		fmt.Fprintf(&b, "class %sProperties:\n", icn)
-		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(it.DisplayName, "Interface "+iname+"."))
+		itDocParts := []string{it.DisplayName, "Interface " + iname + "."}
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			itDocParts = append(itDocParts, "Deprecated: "+dep)
+		}
+		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(itDocParts...))
 		taken := map[string]bool{}
 		type pyField struct{ api, name, typ string }
 		var pf []pyField
@@ -607,7 +630,11 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		sigParts = append(sigParts, "ontology_version: Optional[int] = None", "provider_mode: Optional[str] = None")
 
-		fdoc := pyDoc(ft.DisplayName+".", ft.Description)
+		fdocParts := []string{ft.DisplayName + ".", ft.Description}
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fdocParts = append(fdocParts, "Deprecated: "+dep)
+		}
+		fdoc := pyDoc(fdocParts...)
 		if fdoc == "" {
 			fdoc = "Read-only FunctionType " + fname + "."
 		}
@@ -670,6 +697,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if c.Message != "" {
 				lines = append(lines, "Precondition: "+c.Message+".")
 			}
+		}
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			lines = append(lines, "Deprecated: "+dep)
 		}
 		doc := pyDoc(lines...)
 		if doc == "" {
@@ -749,7 +779,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		ot := ont.ObjectTypes[name]
 		attr := pyName(name, taken)
 		taken[attr] = true
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			fmt.Fprintf(&b, "        self._%s = %sSet(t, %s, %sProperties.from_json)\n", attr, cn, quote(name), cn)
 			depObjs = append(depObjs, depPyObj{attr: attr, cn: cn, name: name, msg: dep})
 		} else {
@@ -765,37 +795,71 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("\n\nclass Interfaces:\n    \"\"\"Interface sets by interface type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken = map[string]bool{}
+	var depIfaces []depPyObj
 	for _, iname := range ifaces {
 		icn := ifaceClassOf[iname]
+		it := ont.InterfaceTypes[iname]
 		attr := pyName(iname, taken)
 		taken[attr] = true
-		fmt.Fprintf(&b, "        self.%s: InterfaceSet[%sProperties, %sField] = InterfaceSet(t, %s, %sProperties.from_json)\n",
-			attr, icn, icn, quote(iname), icn)
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "        self._%s: InterfaceSet[%sProperties, %sField] = InterfaceSet(t, %s, %sProperties.from_json)\n",
+				attr, icn, icn, quote(iname), icn)
+			depIfaces = append(depIfaces, depPyObj{attr: attr, cn: fmt.Sprintf("InterfaceSet[%sProperties, %sField]", icn, icn), name: iname, msg: dep})
+		} else {
+			fmt.Fprintf(&b, "        self.%s: InterfaceSet[%sProperties, %sField] = InterfaceSet(t, %s, %sProperties.from_json)\n",
+				attr, icn, icn, quote(iname), icn)
+		}
 	}
 	if len(ifaces) == 0 {
 		b.WriteString("        pass\n")
 	}
+	for _, d := range depIfaces {
+		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> %s:\n        \"\"\"Deprecated: %s\"\"\"\n        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n        return self._%s\n",
+			d.attr, d.cn, pyDoc(d.msg), quote(d.name+" is deprecated: "+d.msg), d.attr)
+	}
 
 	b.WriteString("\n\nclass Functions:\n    \"\"\"Read-only FunctionTypes by apiName.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken = map[string]bool{}
+	var depFns []depPyObj
 	for _, fname := range functions {
+		ft := ont.FunctionTypes[fname]
 		attr := pyName(fname, taken)
 		taken[attr] = true
-		fmt.Fprintf(&b, "        self.%s = %sFunction(t, %s)\n", attr, fnClassOf[fname], quote(fname))
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "        self._%s = %sFunction(t, %s)\n", attr, fnClassOf[fname], quote(fname))
+			depFns = append(depFns, depPyObj{attr: attr, cn: fnClassOf[fname] + "Function", name: fname, msg: dep})
+		} else {
+			fmt.Fprintf(&b, "        self.%s = %sFunction(t, %s)\n", attr, fnClassOf[fname], quote(fname))
+		}
 	}
 	if len(functions) == 0 {
 		b.WriteString("        pass\n")
 	}
+	for _, d := range depFns {
+		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> %s:\n        \"\"\"Deprecated: %s\"\"\"\n        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n        return self._%s\n",
+			d.attr, d.cn, pyDoc(d.msg), quote(d.name+" is deprecated: "+d.msg), d.attr)
+	}
 
 	b.WriteString("\n\nclass Actions:\n    \"\"\"Actions by action type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken = map[string]bool{}
+	var depActs []depPyObj
 	for _, name := range actions {
+		at := ont.ActionTypes[name]
 		attr := pyName(name, taken)
 		taken[attr] = true
-		fmt.Fprintf(&b, "        self.%s = %sAction(t, %s)\n", attr, actionClass[name], quote(name))
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "        self._%s = %sAction(t, %s)\n", attr, actionClass[name], quote(name))
+			depActs = append(depActs, depPyObj{attr: attr, cn: actionClass[name] + "Action", name: name, msg: dep})
+		} else {
+			fmt.Fprintf(&b, "        self.%s = %sAction(t, %s)\n", attr, actionClass[name], quote(name))
+		}
 	}
 	if len(actions) == 0 {
 		b.WriteString("        pass\n")
+	}
+	for _, d := range depActs {
+		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> %s:\n        \"\"\"Deprecated: %s\"\"\"\n        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n        return self._%s\n",
+			d.attr, d.cn, pyDoc(d.msg), quote(d.name+" is deprecated: "+d.msg), d.attr)
 	}
 	if len(agents) > 0 {
 		b.WriteString("\n\nclass Agents:\n    \"\"\"Governed AI AgentTypes by apiName.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
@@ -874,10 +938,10 @@ class OntologyClient:
 def create_client(query_url: str, action_url: Optional[str] = None, token: Optional[Callable[[], str]] = None,
                   headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
                   scenario_id: Optional[str] = None, branch: Optional[str] = None,
-                  agent_url: Optional[str] = None) -> OntologyClient:
+                  agent_url: Optional[str] = None, client_id: Optional[str] = None) -> OntologyClient:
     """Creates a client. token returns a bearer token per request; headers are added to every request
-    (e.g. {"X-Actor": "alice"} for a development backend)."""
-    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url))
+    (e.g. {"X-Actor": "alice"} for a development backend); client_id overrides X-Onto-Client."""
+    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url, client_id or DEFAULT_CLIENT_ID))
 `)
 	return b.Bytes(), nil
 }

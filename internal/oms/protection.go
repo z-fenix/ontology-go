@@ -36,6 +36,8 @@ type BranchProtection struct {
 	DisallowSelfApproval    bool      `json:"disallowSelfApproval"`
 	DismissStaleApprovals   bool      `json:"dismissStaleApprovals"`
 	RequireSDKCompat        bool      `json:"requireSdkCompat"`
+	RequireCleanSunset      bool      `json:"requireCleanSunset"`
+	UsageLookbackDays       int       `json:"usageLookbackDays"`
 	EvalGateMode            string    `json:"evalGateMode"` // replay | live | off
 	ContributorGroups       []string  `json:"contributorGroups"`
 	ReviewerGroups          []string  `json:"reviewerGroups"`
@@ -60,6 +62,8 @@ func DefaultBranchProtection(orgID, ontology string) BranchProtection {
 		DisallowSelfApproval:    true,
 		DismissStaleApprovals:   true,
 		RequireSDKCompat:        true,
+		RequireCleanSunset:      false,
+		UsageLookbackDays:       14,
 		EvalGateMode:            EvalGateModeReplay,
 		ContributorGroups:       []string{},
 		ReviewerGroups:          []string{},
@@ -81,14 +85,14 @@ func (s *Store) GetBranchProtection(ctx context.Context, ontology string) (*Bran
 	err := s.db.QueryRow(ctx, `
 SELECT mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
        disallow_self_approval, dismiss_stale_approvals,
-       require_sdk_compat, eval_gate_mode,
+       require_sdk_compat, require_clean_sunset, usage_lookback_days, eval_gate_mode,
        contributor_groups, reviewer_groups, merger_groups, bypass_groups,
        updated_by, updated_at
 FROM oms.branch_protection
 WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 		&p.Mode, &p.MinApprovals, &p.MinApprovalsForBreaking, &p.RequireBreakingAck,
 		&p.DisallowSelfApproval, &p.DismissStaleApprovals,
-		&p.RequireSDKCompat, &p.EvalGateMode,
+		&p.RequireSDKCompat, &p.RequireCleanSunset, &p.UsageLookbackDays, &p.EvalGateMode,
 		&p.ContributorGroups, &p.ReviewerGroups, &p.MergerGroups, &p.BypassGroups,
 		&p.UpdatedBy, &p.UpdatedAt,
 	)
@@ -97,6 +101,9 @@ WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p.UsageLookbackDays <= 0 {
+		p.UsageLookbackDays = 14
 	}
 	if strings.TrimSpace(p.EvalGateMode) == "" {
 		p.EvalGateMode = EvalGateModeReplay
@@ -118,6 +125,12 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	}
 	if p.MinApprovals < 0 || p.MinApprovalsForBreaking < 0 {
 		return nil, apperr.BadRequest("INVALID_MIN_APPROVALS", "minimum approvals must be non-negative")
+	}
+	if p.UsageLookbackDays == 0 {
+		p.UsageLookbackDays = 14
+	}
+	if p.UsageLookbackDays < 1 || p.UsageLookbackDays > 365 {
+		return nil, apperr.BadRequest("INVALID_USAGE_LOOKBACK_DAYS", "usageLookbackDays must be between 1 and 365")
 	}
 	p.EvalGateMode = strings.ToLower(strings.TrimSpace(p.EvalGateMode))
 	if p.EvalGateMode == "" {
@@ -142,9 +155,10 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	err = tx.QueryRow(ctx, `
 INSERT INTO oms.branch_protection (
   org_id, ontology, mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
-  disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, eval_gate_mode,
+  disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, require_clean_sunset,
+  usage_lookback_days, eval_gate_mode,
   contributor_groups, reviewer_groups, merger_groups, bypass_groups, updated_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
 ON CONFLICT (org_id, ontology) DO UPDATE SET
   mode = EXCLUDED.mode,
   min_approvals = EXCLUDED.min_approvals,
@@ -153,6 +167,8 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   disallow_self_approval = EXCLUDED.disallow_self_approval,
   dismiss_stale_approvals = EXCLUDED.dismiss_stale_approvals,
   require_sdk_compat = EXCLUDED.require_sdk_compat,
+  require_clean_sunset = EXCLUDED.require_clean_sunset,
+  usage_lookback_days = EXCLUDED.usage_lookback_days,
   eval_gate_mode = EXCLUDED.eval_gate_mode,
   contributor_groups = EXCLUDED.contributor_groups,
   reviewer_groups = EXCLUDED.reviewer_groups,
@@ -161,15 +177,18 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   updated_by = EXCLUDED.updated_by,
   updated_at = now()
 RETURNING mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
-          disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, eval_gate_mode,
+          disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, require_clean_sunset,
+          usage_lookback_days, eval_gate_mode,
           contributor_groups, reviewer_groups, merger_groups, bypass_groups,
           updated_by, updated_at`,
 		orgID, p.Ontology, p.Mode, p.MinApprovals, p.MinApprovalsForBreaking, p.RequireBreakingAck,
-		p.DisallowSelfApproval, p.DismissStaleApprovals, p.RequireSDKCompat, p.EvalGateMode,
+		p.DisallowSelfApproval, p.DismissStaleApprovals, p.RequireSDKCompat, p.RequireCleanSunset,
+		p.UsageLookbackDays, p.EvalGateMode,
 		p.ContributorGroups, p.ReviewerGroups, p.MergerGroups, p.BypassGroups, p.UpdatedBy,
 	).Scan(
 		&out.Mode, &out.MinApprovals, &out.MinApprovalsForBreaking, &out.RequireBreakingAck,
-		&out.DisallowSelfApproval, &out.DismissStaleApprovals, &out.RequireSDKCompat, &out.EvalGateMode,
+		&out.DisallowSelfApproval, &out.DismissStaleApprovals, &out.RequireSDKCompat, &out.RequireCleanSunset,
+		&out.UsageLookbackDays, &out.EvalGateMode,
 		&out.ContributorGroups, &out.ReviewerGroups, &out.MergerGroups, &out.BypassGroups,
 		&out.UpdatedBy, &out.UpdatedAt,
 	)
@@ -253,6 +272,8 @@ func (s *Service) UpdateBranchProtection(ctx context.Context, ontology string, p
 			"disallowSelfApproval":    saved.DisallowSelfApproval,
 			"dismissStaleApprovals":   saved.DismissStaleApprovals,
 			"requireSdkCompat":        saved.RequireSDKCompat,
+			"requireCleanSunset":      saved.RequireCleanSunset,
+			"usageLookbackDays":       saved.UsageLookbackDays,
 			"evalGateMode":            saved.EvalGateMode,
 		})
 	return saved, nil

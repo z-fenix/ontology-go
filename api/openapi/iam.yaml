@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Identity, Access & Compliance Service (IAM)
-  version: 1.1.0
+  version: 1.2.0
   description: Unified enterprise identity provider, OIDC/OAuth 2.0 authorization server, SAML 2.0 Service Provider, RFC 7643/7644 SCIM 2.0 directory sync, multi-tenant lifecycle and quota control plane, CBAC markings, cryptographic baseline & KMS envelope status, immutable audit compliance ledgers, real-time SIEM streaming, four-eyes security governance, and OpenFGA tuple management.
   license:
     name: Proprietary
@@ -866,7 +866,8 @@ paths:
   /api/v1/iam/public/config:
     get:
       operationId: getPublicIAMConfig
-      summary: Public authentication & demo login configuration
+      summary: Public authentication, demo login, and login page edition configuration
+      description: Returns public identity provider settings, demo login flag, portal applications, and `useNewLoginPage` boolean (without exposing rollout tiers or organization lists).
       tags:
         - auth
       responses:
@@ -1168,7 +1169,8 @@ paths:
   /api/v1/iam/me:
     get:
       operationId: getCurrentIdentity
-      summary: Return the authenticated caller profile, org, roles, and markings
+      summary: Return the authenticated caller profile, org, roles, markings, and console edition eligibility
+      description: "Returns caller identity, organization, evaluated permissions, and `canUseNewConsole` boolean with `Cache-Control: no-store`."
       tags:
         - account
       responses:

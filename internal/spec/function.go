@@ -182,6 +182,7 @@ type LLMFunctionSpec struct {
 	OutputSchema   map[string]any      `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
 	MaxRetries     int                 `yaml:"maxRetries,omitempty" json:"maxRetries,omitempty"`
 	PromptVersion  string              `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	CitationPolicy string              `yaml:"citationPolicy,omitempty" json:"citationPolicy,omitempty"`
 	ReplayFixtures []LLMReplayFixture  `yaml:"replayFixtures,omitempty" json:"replayFixtures,omitempty"`
 }
 
@@ -214,21 +215,25 @@ var AllowedReadOnlyLogicTools = map[string]bool{
 
 // FunctionType is a governed read-only compute function over Ontology objects and declared webhooks.
 type FunctionType struct {
-	RID         string                    `json:"rid,omitempty"`
-	APIName     string                    `json:"apiName"`
-	Kind        FunctionKind              `json:"kind,omitempty"`
-	DisplayName string                    `json:"displayName"`
-	Description string                    `json:"description,omitempty"`
-	I18n        I18nMap                   `json:"i18n,omitempty"`
-	Parameters  map[string]*FunctionParam `json:"parameters"`
-	ParamOrder  []string                  `json:"paramOrder"`
-	Output      FunctionOutput            `json:"output"`
-	Function    ActionFunction            `json:"function,omitempty"`
-	Expression  string                    `json:"expression,omitempty"` // optional declarative CEL expression
-	LLM         *LLMFunctionSpec          `json:"llm,omitempty"`        // optional read-only AIP Logic specification
-	Webhooks    []string                  `json:"webhooks,omitempty"`
-	AI          FunctionAI                `json:"ai"`
-	Pos         SourcePos                 `json:"-"`
+	RID              string                    `json:"rid,omitempty"`
+	APIName          string                    `json:"apiName"`
+	Kind             FunctionKind              `json:"kind,omitempty"`
+	DisplayName      string                    `json:"displayName"`
+	Description      string                    `json:"description,omitempty"`
+	I18n             I18nMap                   `json:"i18n,omitempty"`
+	Status           SemanticStatus            `json:"status,omitempty"`
+	DeprecatedReason string                    `json:"deprecatedReason,omitempty"`
+	ReplacedBy       string                    `json:"replacedBy,omitempty"`
+	SunsetAt         string                    `json:"sunsetAt,omitempty"`
+	Parameters       map[string]*FunctionParam `json:"parameters"`
+	ParamOrder       []string                  `json:"paramOrder"`
+	Output           FunctionOutput            `json:"output"`
+	Function         ActionFunction            `json:"function,omitempty"`
+	Expression       string                    `json:"expression,omitempty"` // optional declarative CEL expression
+	LLM              *LLMFunctionSpec          `json:"llm,omitempty"`        // optional read-only AIP Logic specification
+	Webhooks         []string                  `json:"webhooks,omitempty"`
+	AI               FunctionAI                `json:"ai"`
+	Pos              SourcePos                 `json:"-"`
 }
 
 // EffectiveKind returns FunctionKindLLM when kind is llm or llm spec is set, else FunctionKindRuntime.

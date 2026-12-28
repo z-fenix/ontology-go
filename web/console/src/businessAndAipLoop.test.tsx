@@ -310,7 +310,7 @@ describe("Business & AIP Closed Loop UI (Pure Bilingual)", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("media-extraction-pipelines-panel")).toBeTruthy());
-    expect(screen.getByText("auto-intake")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("auto-intake")).toBeTruthy());
     expect(screen.getByText("最低置信度 95%")).toBeTruthy();
     expect(screen.getByText(/溯源附件 att-12345678/)).toBeTruthy();
   });

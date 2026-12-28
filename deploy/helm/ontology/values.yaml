@@ -286,7 +286,11 @@ components:
       - VAULT_ROLE_ID
       - VAULT_SECRET_ID
     extraSecretKeys: []
-    env: []
+    env:
+      - name: ONTO_CONSOLE_ROLLOUT_SCOPE
+        value: "off"
+      - name: ONTO_CONSOLE_ROLLOUT_ORGS
+        value: ""
 
   oms:
     enabled: true

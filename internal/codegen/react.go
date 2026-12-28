@@ -748,6 +748,9 @@ function useTypedFunction<A, R>(
 // ---------------------------------------------------------------------------
 `)
 
+	fmt.Fprintf(&b, "\n/** Default X-Onto-Client consumer header for React OSDK clients. */\nexport const REACT_CLIENT_ID = %s;\n\n/** Creates a typed OntologyClient tagged with X-Onto-Client: %s by default. */\nexport function createReactClient(options: ClientOptions): OntologyClient {\n  return createClient({ clientId: REACT_CLIENT_ID, ...options });\n}\n",
+		quote(sdkClientID("react", ont, opts)), sdkClientID("react", ont, opts))
+
 	if opts.OAuthClientID != "" {
 		fmt.Fprintf(&b, "\n/** Public OIDC PKCE application client configuration (contains no secrets). */\nexport const OIDC_APP_CONFIG = {\n  clientId: %s,\n  ontology: %s,\n} as const;\n",
 			quote(opts.OAuthClientID), quote(ont.APIName))
@@ -757,7 +760,7 @@ function useTypedFunction<A, R>(
 	for _, name := range types {
 		tn := typeName(name)
 		ot := ont.ObjectTypes[name]
-		dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
+		dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt)
 		depLine := ""
 		if dep != "" {
 			depLine = "@deprecated " + dep
@@ -820,6 +823,7 @@ function useTypedFunction<A, R>(
 
 	ifaces := sortedKeys(ont.InterfaceTypes)
 	for _, iname := range ifaces {
+		it := ont.InterfaceTypes[iname]
 		itn := typeName(iname)
 		if ont.ObjectTypes[iname] != nil {
 			itn = typeName("Interface_" + iname)
@@ -831,7 +835,11 @@ function useTypedFunction<A, R>(
 			}
 		}
 		implList := strings.Join(impls, ", ")
-		doc(&b, "", fmt.Sprintf("Searches all objects implementing interface %s.", iname))
+		itDepLine := ""
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			itDepLine = "@deprecated " + dep
+		}
+		doc(&b, "", fmt.Sprintf("Searches all objects implementing interface %s.", iname), itDepLine)
 		fmt.Fprintf(&b, `export function use%sSearch(
   req: SearchRequest<keyof %sProperties & string, %sWhere> = {},
   opts?: OntologyHookOptions,
@@ -852,7 +860,11 @@ function useTypedFunction<A, R>(
 		hookName := typeName(strings.ToUpper(fname[:1]) + fname[1:])
 		fnType := typeName("Fn_" + strings.ToUpper(fname[:1]) + fname[1:])
 		ft := ont.FunctionTypes[fname]
-		doc(&b, "", fmt.Sprintf("Executes read-only FunctionType %s (%s).", fname, ft.DisplayName))
+		fnDepLine := ""
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fnDepLine = "@deprecated " + dep
+		}
+		doc(&b, "", fmt.Sprintf("Executes read-only FunctionType %s (%s).", fname, ft.DisplayName), fnDepLine)
 		fmt.Fprintf(&b, `export function use%s(
   params: %sParams | null | undefined,
   opts?: OntologyHookOptions & { providerMode?: "live" | "replay"; ontologyVersion?: number },
@@ -872,7 +884,11 @@ function useTypedFunction<A, R>(
 		for i, t := range touched {
 			quotedTouched[i] = quote(t)
 		}
-		doc(&b, "", fmt.Sprintf("Executes governed ActionType %s (%s) and invalidates affected object caches.", aname, at.DisplayName))
+		actDepLine := ""
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			actDepLine = "@deprecated " + dep
+		}
+		doc(&b, "", fmt.Sprintf("Executes governed ActionType %s (%s) and invalidates affected object caches.", aname, at.DisplayName), actDepLine)
 		fmt.Fprintf(&b, `export function use%s(opts?: { scenarioId?: string; branch?: string }): OntologyActionState<%sParams> {
   return useTypedAction<%sParams>([%s], (c) => c.actions.%s, opts);
 }
@@ -1266,6 +1282,7 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"ApplyOptions",
 		"BatchApplyOptions",
 		"CipherDecryptResult",
+		"ClientOptions",
 		"ComposeScenariosRequest",
 		"ComposeScenariosResult",
 		"DuplicateCandidateListOptions",
@@ -1319,6 +1336,7 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		an := typeName(strings.ToUpper(aname[:1]) + aname[1:])
 		typeImports = append(typeImports, an+"Params")
 	}
+	fmt.Fprintf(b, "import { createClient } from %s;\n", quote(importPath))
 	fmt.Fprintf(b, "import type {\n")
 	for _, ti := range typeImports {
 		fmt.Fprintf(b, "  %s,\n", ti)

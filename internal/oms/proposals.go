@@ -672,7 +672,15 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		detail.BlockingReasons = append(detail.BlockingReasons, fedBlockReason)
 	}
 
-	// 7. Reviewer quorum & unresolved REQUEST_CHANGES check
+	// 7. Active runtime usage & sunset contract gate (active_usage_sunset)
+	sunsetCheck := s.evaluateActiveUsageSunsetGate(ctx, ontology, prot, mainOnt, branchOnt, detail.ChangeSet)
+	detail.Checks = append(detail.Checks, sunsetCheck)
+	if sunsetCheck.Status == CheckWarn || sunsetCheck.Status == CheckFail {
+		hasBreaking = true
+		detail.HasBreakingChanges = true
+	}
+
+	// 8. Reviewer quorum & unresolved REQUEST_CHANGES check
 	required := prot.MinApprovals
 	if hasBreaking && prot.MinApprovalsForBreaking > required {
 		required = prot.MinApprovalsForBreaking
@@ -1175,7 +1183,7 @@ func (s *Service) MergeProposal(
 		}
 	}
 	justification := strings.TrimSpace(in.Justification)
-	if (detail.HasBreakingChanges && (detail.Protection.RequireBreakingAck || detail.Protection.RequireSDKCompat)) || hasRenameObjectType {
+	if (detail.HasBreakingChanges && (detail.Protection.RequireBreakingAck || detail.Protection.RequireSDKCompat || detail.Protection.RequireCleanSunset)) || hasRenameObjectType {
 		if !in.AcknowledgeBreaking || len(justification) < 8 {
 			ackDetails := map[string]any{
 				"riskLevel":           riskLevelOf(detail.Impact),
@@ -1190,6 +1198,11 @@ func (s *Service) MergeProposal(
 					}
 					if renames, ok := ck.Details["renamedObjectTypes"]; ok {
 						ackDetails["renamedObjectTypes"] = renames
+					}
+				}
+				if ck.Name == "active_usage_sunset" && ck.Details != nil {
+					if violations, ok := ck.Details["violations"]; ok {
+						ackDetails["activeUsageSunsetViolations"] = violations
 					}
 				}
 			}

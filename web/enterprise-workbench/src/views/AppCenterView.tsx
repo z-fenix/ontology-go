@@ -10,7 +10,7 @@ import {
   InputGroup,
   Intent,
   Tag,
-} from "@blueprintjs/core";
+} from "../components/LedgerPrimitives";
 import {
   applyAction,
   computeRecon,
@@ -18,13 +18,13 @@ import {
   parseReconExcel,
 } from "../api";
 import { DataLevelTag } from "../components/StatusTags";
-import type { ObjectView, Persona, WorkbenchAppProps } from "../types";
+import type { KnowledgeBaseProps, ObjectView, Persona, WorkbenchAppProps } from "../types";
 
 interface Props {
   persona: Persona;
   apps: ObjectView<WorkbenchAppProps>[];
   rules: ObjectView<Record<string, unknown>>[];
-  kbs: ObjectView<Record<string, unknown>>[];
+  kbs: ObjectView<KnowledgeBaseProps>[];
   initialWizardAppId?: string | null;
   onClearInitialWizard: () => void;
   onRefresh: () => Promise<void>;
@@ -64,6 +64,7 @@ export function AppCenterView({
   const [finTitle, setFinTitle] = useState("2026年12月 车间入库与耗用实测核对");
   const [finPeriod, setFinPeriod] = useState("2026-12");
   const [finRuleId, setFinRuleId] = useState("RULE-FIN-STD-V1");
+  const [finReviewerId, setFinReviewerId] = useState(persona.userId === "reviewer_chen" ? "kb_admin_zhao" : "reviewer_chen");
   const [finDataLevel, setFinDataLevel] = useState("L3_SENSITIVE");
   const [finUseSample, setFinUseSample] = useState(true);
   const [inboundSheets, setInboundSheets] = useState<ParsedSheet[]>([]);
@@ -80,6 +81,7 @@ export function AppCenterView({
   const [qTitle, setQTitle] = useState("2026 国际客户质量与合规双语问卷实测");
   const [qEntity, setQEntity] = useState("MEIJIA_MED");
   const [qLang, setQLang] = useState("en");
+  const [qReviewerId, setQReviewerId] = useState(persona.userId === "reviewer_chen" ? "kb_admin_zhao" : "reviewer_chen");
   const [qDataLevel, setQDataLevel] = useState("L3_SENSITIVE");
   const [qUseSample, setQUseSample] = useState(true);
   const [qFile, setQFile] = useState<File | null>(null);
@@ -116,6 +118,10 @@ export function AppCenterView({
   }
 
   async function submitFinanceTask() {
+    if (finReviewerId === persona.userId) {
+      setWizardErr("职责分离：任务审核人不能与发起人为同一人，请指定其他业务审核人。");
+      return;
+    }
     setSubmitting(true);
     setWizardErr(null);
     try {
@@ -144,7 +150,7 @@ export function AppCenterView({
           targetLang: "zh",
           dataClassification: finDataLevel,
           department: persona.department,
-          reviewerId: "reviewer_chen",
+          reviewerId: finReviewerId,
           ruleId: finRuleId,
           templateId: "TPL-FIN-STD-V1",
           l4Approved: false,
@@ -201,6 +207,10 @@ export function AppCenterView({
   }
 
   async function submitQuestionnaireTask() {
+    if (qReviewerId === persona.userId) {
+      setWizardErr("职责分离：任务审核人不能与发起人为同一人，请指定其他业务审核人。");
+      return;
+    }
     setSubmitting(true);
     setWizardErr(null);
     try {
@@ -215,7 +225,7 @@ export function AppCenterView({
           targetLang: qLang,
           dataClassification: qDataLevel,
           department: persona.department,
-          reviewerId: "reviewer_chen",
+          reviewerId: qReviewerId,
           templateId: "TPL-QST-BILINGUAL-V1",
           kbIds: kbs.map((k) => k.pk).join(","),
           l4Approved: false,
@@ -255,13 +265,13 @@ export function AppCenterView({
           </div>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
-          <a className="bp6-button bp6-small" href="/wb/api/workbench/samples/inbound.xlsx" download>
+          <a className="wb-btn small" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/inbound.xlsx" download>
             样例：入库明细.xlsx
           </a>
-          <a className="bp6-button bp6-small" href="/wb/api/workbench/samples/consumption.xlsx" download>
+          <a className="wb-btn small" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/consumption.xlsx" download>
             样例：耗用产出.xlsx
           </a>
-          <a className="bp6-button bp6-small" href="/wb/api/workbench/samples/questionnaire.xlsx" download>
+          <a className="wb-btn small" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/questionnaire.xlsx" download>
             样例：双语客户问卷.xlsx
           </a>
         </div>
@@ -421,7 +431,14 @@ export function AppCenterView({
                 label="三车间：耗用表已交（不勾选则按 T03 标为「无法核对」，严禁误判漏填）"
                 onChange={(e) => setWs3Done(e.currentTarget.checked)}
               />
-              <FormGroup label="数据密级（选择 L4 可实测 D01 硬阻断）" style={{ marginTop: 8, marginBottom: 0 }}>
+            <FormGroup label="指定业务审核人（不可与发起人相同）" labelInfo="必填" style={{ marginTop: 8 }}>
+              <HTMLSelect fill value={finReviewerId} onChange={(e) => setFinReviewerId(e.target.value)}>
+                <option value="reviewer_chen">陈静 (reviewer_chen · 业务审核人)</option>
+                <option value="kb_admin_zhao">赵明 (kb_admin_zhao · 质量中心)</option>
+                <option value={persona.userId}>{persona.displayName}（本人 · 禁止自审）</option>
+              </HTMLSelect>
+            </FormGroup>
+            <FormGroup label="数据密级（选择 L4 可实测未审批硬阻断）" style={{ marginTop: 8, marginBottom: 0 }}>
                 <HTMLSelect fill value={finDataLevel} onChange={(e) => setFinDataLevel(e.target.value)}>
                   <option value="L3_SENSITIVE">L3 敏感财务数据（企业内网隔离处理）</option>
                   <option value="L2_INTERNAL">L2 内部一般数据</option>
@@ -469,7 +486,14 @@ export function AppCenterView({
                 <option value="zh">中文 (zh)</option>
               </HTMLSelect>
             </FormGroup>
-            <FormGroup label="数据密级 (D01)">
+            <FormGroup label="指定业务审核人（不可与发起人相同）" labelInfo="必填">
+              <HTMLSelect fill value={qReviewerId} onChange={(e) => setQReviewerId(e.target.value)}>
+                <option value="reviewer_chen">陈静 (reviewer_chen · 业务审核人)</option>
+                <option value="kb_admin_zhao">赵明 (kb_admin_zhao · 质量中心)</option>
+                <option value={persona.userId}>{persona.displayName}（本人 · 禁止自审）</option>
+              </HTMLSelect>
+            </FormGroup>
+            <FormGroup label="数据密级">
               <HTMLSelect fill value={qDataLevel} onChange={(e) => setQDataLevel(e.target.value)}>
                 <option value="L3_SENSITIVE">L3 敏感客户资料</option>
                 <option value="L2_INTERNAL">L2 内部一般</option>

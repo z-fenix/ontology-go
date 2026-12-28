@@ -11,6 +11,7 @@
 | 集群 | Kubernetes 1.30 以上，**linux/amd64** 或 **linux/arm64** 节点，有默认存储类。试用至少 4 核、8 GB 内存、60 GB 磁盘 |
 | 安装机器 | 能访问集群的 Linux，已装 `kubectl`、`helm`、`curl` |
 | 域名与证书 | 登录服务和控制台各一个内网域名，以及浏览器信任的证书 |
+| 客户端浏览器 | 控制台与三个独立业务应用（`web/console`、`web/enterprise-workbench`、`web/mro-app`、`web/supply-chain-app`）统一要求 **Chromium 111+**（Chrome 111+、Edge 111+ 及 Chromium 111+ 内核的信创浏览器）、Firefox 128+ 或 Safari 16.4+；所有字体已本地自托管在前端离线包内（零外部 CDN / Google Fonts 请求），内核低于要求时自动显示内置浏览器升级提示页（`browser-support.js`） |
 
 PostgreSQL（含 PostGIS、pgvector）、OpenFGA、Temporal 和对象存储可以用包里的 `ontology-dependencies` chart 安装。它们**各只有一个副本，也不备份**，适合试用和可以停机的小规模部署；正式环境请使用自己的高可用服务，并按[备份与恢复](https://github.com/z-fenix/ontology-go/blob/main/docs/backup-and-restore.md)设置备份。
 

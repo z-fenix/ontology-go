@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Callout, Drawer, HTMLTable, InputGroup, Intent, Tag } from "@blueprintjs/core";
+import { Button, Callout, Drawer, HTMLTable, InputGroup, Intent, Tag } from "../components/LedgerPrimitives";
 import { downloadAuthorizedAttachment } from "../api";
 import type { KnowledgeBaseProps, KnowledgeEntryProps, ObjectView, Persona } from "../types";
 

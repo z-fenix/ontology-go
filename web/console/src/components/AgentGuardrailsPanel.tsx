@@ -44,6 +44,7 @@ function actionTone(act: string): BadgeTone {
       return "red";
     case "DOWNGRADED_HITL":
     case "SANITIZED":
+    case "STRIPPED":
       return "amber";
     default:
       return "blue";
@@ -227,6 +228,23 @@ export function AgentGuardrailsPanel({ ontology, session }: Props) {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" data-testid="guardrail-citation-policy-pill">
+              <span style={{ color: "var(--text-muted)" }}>{t("citationGuard.policyLabel")}:</span>
+              {(() => {
+                const selectedAg = agentTypes.find((a) => a.apiName === probeAgentType);
+                const cp = (selectedAg?.guardrails?.citationPolicy || "AUDIT_ONLY").toUpperCase();
+                return (
+                  <Badge tone={cp === "BLOCK_ON_UNVERIFIED" ? "red" : cp === "STRIP_UNVERIFIED" ? "amber" : "blue"} mono>
+                    {cp === "BLOCK_ON_UNVERIFIED"
+                      ? t("citationGuard.policyBlockOnUnverified")
+                      : cp === "STRIP_UNVERIFIED"
+                        ? t("citationGuard.policyStripUnverified")
+                        : t("citationGuard.policyAuditOnly")}
+                  </Badge>
+                );
+              })()}
+            </div>
+
             <div className="flex flex-wrap gap-1.5">
               <Button
                 size="xs"
@@ -372,6 +390,7 @@ export function AgentGuardrailsPanel({ ontology, session }: Props) {
                   <option value="CANARY_EXFILTRATION">{resolveEnumLabel("CANARY_EXFILTRATION", undefined, ontology, locale).label}</option>
                   <option value="SYSTEM_PROMPT_LEAK">{resolveEnumLabel("SYSTEM_PROMPT_LEAK", undefined, ontology, locale).label}</option>
                   <option value="PII_REDACTED">{resolveEnumLabel("PII_REDACTED", undefined, ontology, locale).label}</option>
+                  <option value="UNVERIFIED_CITATION">{resolveEnumLabel("UNVERIFIED_CITATION", undefined, ontology, locale).label}</option>
                 </Select>
               </div>
               <div className="flex items-center gap-1.5 text-[12px]">

@@ -3,26 +3,32 @@ package action
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/tenant"
 )
 
 const (
-	DelegationStatusActive  = "ACTIVE"
-	DelegationStatusRevoked = "REVOKED"
+	DelegationStatusUpcoming = "UPCOMING"
+	DelegationStatusActive   = "ACTIVE"
+	DelegationStatusExpired  = "EXPIRED"
+	DelegationStatusRevoked  = "REVOKED"
+	MaxDelegationDuration    = 90 * 24 * time.Hour
 )
 
 // ApprovalDelegation grants temporary single-hop approval authority from DelegatorID to DelegateID.
@@ -37,9 +43,40 @@ type ApprovalDelegation struct {
 	StartsAt        time.Time  `json:"startsAt"`
 	EndsAt          time.Time  `json:"endsAt"`
 	Reason          string     `json:"reason,omitempty"`
-	Status          string     `json:"status"` // ACTIVE | REVOKED
+	Status          string     `json:"status"`                    // ACTIVE | REVOKED (stored)
+	EffectiveStatus string     `json:"effectiveStatus,omitempty"` // UPCOMING | ACTIVE | EXPIRED | REVOKED
 	CreatedAt       time.Time  `json:"createdAt"`
 	RevokedAt       *time.Time `json:"revokedAt,omitempty"`
+}
+
+func computeDelegationEffectiveStatus(d *ApprovalDelegation, now time.Time) string {
+	if d == nil {
+		return ""
+	}
+	if d.Status == DelegationStatusRevoked {
+		return DelegationStatusRevoked
+	}
+	if now.Before(d.StartsAt) {
+		return DelegationStatusUpcoming
+	}
+	if !now.Before(d.EndsAt) {
+		return DelegationStatusExpired
+	}
+	return DelegationStatusActive
+}
+
+func stripPlatformAdminGroups(groups []string) []string {
+	out := make([]string, 0, len(groups))
+	for _, g := range groups {
+		gn := strings.TrimSpace(g)
+		if gn == "" || strings.EqualFold(gn, "platform_admin") || strings.EqualFold(gn, "sys_admin") {
+			continue
+		}
+		if !slices.Contains(out, gn) {
+			out = append(out, gn)
+		}
+	}
+	return out
 }
 
 // CreateApprovalDelegationRequest opens a new single-hop approval vacation delegation.
@@ -486,9 +523,10 @@ func (e *Engine) CreateApprovalDelegation(ctx context.Context, actor Actor, req 
 	if delegatorID == "" {
 		delegatorID = caller
 	}
-	if delegatorID != caller && !isAdminActor(actor) {
+	// Users may only delegate their own approvals; platform administrators cannot create delegations on behalf of others.
+	if delegatorID != caller {
 		return nil, apperr.New(http.StatusForbidden, "DELEGATION_FORBIDDEN",
-			"only administrators may create approval delegations on behalf of another user")
+			"you can only create approval delegations for yourself")
 	}
 	delegateID := strings.TrimSpace(req.DelegateID)
 	if delegateID == "" {
@@ -496,6 +534,11 @@ func (e *Engine) CreateApprovalDelegation(ctx context.Context, actor Actor, req 
 	}
 	if delegateID == delegatorID {
 		return nil, apperr.BadRequest("INVALID_DELEGATION", "cannot delegate approvals to yourself")
+	}
+	if _, active, rerr := st.ResolveUserGroups(ctx, delegateID, nil); rerr != nil {
+		return nil, rerr
+	} else if !active {
+		return nil, apperr.BadRequest("DELEGATE_INACTIVE", "delegate user %q is not active", delegateID)
 	}
 	now := e.nowTime()
 	startsAt := req.StartsAt.UTC()
@@ -508,6 +551,13 @@ func (e *Engine) CreateApprovalDelegation(ctx context.Context, actor Actor, req 
 	}
 	if !endsAt.After(now) {
 		return nil, apperr.BadRequest("INVALID_DELEGATION", "endsAt must be in the future")
+	}
+	if endsAt.Sub(startsAt) > MaxDelegationDuration {
+		return nil, apperr.BadRequest("DELEGATION_DURATION_EXCEEDED", "approval delegation duration must not exceed 90 days")
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if utf8.RuneCountInString(reason) > 500 {
+		return nil, apperr.BadRequest("INVALID_DELEGATION", "delegation reason must not exceed 500 characters")
 	}
 
 	// Enforce strict single-hop non-transitive & anti-cycle invariant across overlapping active windows.
@@ -530,14 +580,7 @@ func (e *Engine) CreateApprovalDelegation(ctx context.Context, actor Actor, req 
 		}
 	}
 
-	var delegatorGroups []string
-	if delegatorID == caller {
-		delegatorGroups = nonNilStringSlice(actor.Groups)
-	} else {
-		if resolved, _, rerr := st.ResolveUserGroups(ctx, delegatorID, nil); rerr == nil {
-			delegatorGroups = nonNilStringSlice(resolved)
-		}
-	}
+	delegatorGroups := stripPlatformAdminGroups(actor.Groups)
 
 	rec := &ApprovalDelegation{
 		ID:              "del_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
@@ -549,13 +592,15 @@ func (e *Engine) CreateApprovalDelegation(ctx context.Context, actor Actor, req 
 		ActionTypes:     nonNilStringSlice(req.ActionTypes),
 		StartsAt:        startsAt,
 		EndsAt:          endsAt,
-		Reason:          strings.TrimSpace(req.Reason),
+		Reason:          reason,
 		Status:          DelegationStatusActive,
 		CreatedAt:       now,
 	}
+	rec.EffectiveStatus = computeDelegationEffectiveStatus(rec, now)
 	if err := st.Create(ctx, rec); err != nil {
 		return nil, apperr.New(http.StatusInternalServerError, "DELEGATION_CREATE_FAILED", "cannot create approval delegation").Wrap(err)
 	}
+	e.notifyDelegationChange(ctx, rec, caller, false)
 	return rec, nil
 }
 
@@ -566,7 +611,15 @@ func (e *Engine) ListApprovalDelegations(ctx context.Context, actor Actor) ([]*A
 	if err != nil {
 		return nil, err
 	}
-	return st.List(ctx, person(actor), isAdminActor(actor))
+	list, err := st.List(ctx, person(actor), isAdminActor(actor))
+	if err != nil {
+		return nil, err
+	}
+	now := e.nowTime()
+	for _, d := range list {
+		d.EffectiveStatus = computeDelegationEffectiveStatus(d, now)
+	}
+	return list, nil
 }
 
 // RevokeApprovalDelegation revokes an active delegation (permitted for delegator, delegate, or admin).
@@ -587,14 +640,55 @@ func (e *Engine) RevokeApprovalDelegation(ctx context.Context, actor Actor, id s
 	if cur.DelegatorID != caller && cur.DelegateID != caller && !isAdminActor(actor) {
 		return nil, apperr.New(http.StatusForbidden, "DELEGATION_FORBIDDEN", "not allowed to revoke delegation %q", id)
 	}
-	updated, err := st.Revoke(ctx, id, e.nowTime())
+	now := e.nowTime()
+	updated, err := st.Revoke(ctx, id, now)
 	if err != nil {
 		return nil, err
 	}
 	if updated == nil {
 		return nil, apperr.NotFound("approval delegation %q not found", id)
 	}
+	updated.EffectiveStatus = computeDelegationEffectiveStatus(updated, now)
+	e.notifyDelegationChange(ctx, updated, caller, true)
 	return updated, nil
+}
+
+func (e *Engine) notifyDelegationChange(ctx context.Context, d *ApprovalDelegation, actorID string, revoked bool) {
+	if e == nil || e.Notify == nil || d == nil {
+		return
+	}
+	var recipients []string
+	var title, body string
+	if !revoked {
+		recipients = []string{d.DelegateID}
+		title = fmt.Sprintf("新的审批委托：%s 委托您代办审批", d.DelegatorID)
+		body = fmt.Sprintf("%s 将 %s 至 %s 的审批委托给您代办。", d.DelegatorID, d.StartsAt.Format("2006-01-02 15:04"), d.EndsAt.Format("2006-01-02 15:04"))
+	} else {
+		title = fmt.Sprintf("审批委托已撤销：%s → %s", d.DelegatorID, d.DelegateID)
+		body = fmt.Sprintf("%s 撤销了 %s 至 %s 的审批委托。", actorID, d.DelegatorID, d.DelegateID)
+		if actorID != d.DelegateID {
+			recipients = append(recipients, d.DelegateID)
+		}
+		if actorID != d.DelegatorID {
+			recipients = append(recipients, d.DelegatorID)
+		}
+	}
+	if len(recipients) == 0 {
+		return
+	}
+	e.emitNotification(ctx, notify.Event{
+		Category:       notify.CategoryActionApproval,
+		Severity:       notify.SeverityInfo,
+		Title:          title,
+		Body:           body,
+		DeepLink:       "?page=approvals&tab=delegations",
+		ResourceKind:   "ApprovalDelegation",
+		ResourceID:     d.ID,
+		RequesterID:    actorID,
+		ExcludeActorID: actorID,
+		RecipientUsers: recipients,
+		DedupeKey:      fmt.Sprintf("delegation:%s:%v", d.ID, revoked),
+	})
 }
 
 // ---------- HTTP Handlers for Approval Delegations ----------

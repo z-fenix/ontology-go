@@ -80,17 +80,18 @@ type LogicExecuteResult struct {
 	PromptVersion   string `json:"promptVersion,omitempty"`
 	// Temperature is what the function was configured with for this run. TemperatureUnused is set when the model
 	// takes none, so that it had no effect.
-	Temperature       *float64         `json:"temperature,omitempty"`
-	TemperatureUnused bool             `json:"temperatureUnused,omitempty"`
-	Output            any              `json:"output"`
-	MediaInputs       []map[string]any `json:"mediaInputs,omitempty"`
-	ToolTrace         []LogicToolTrace `json:"toolTrace,omitempty"`
-	InputTokens       int64            `json:"inputTokens"`
-	OutputTokens      int64            `json:"outputTokens"`
-	CacheReadTokens   int64            `json:"cacheReadTokens,omitempty"`
-	CostCNY           float64          `json:"costCny"`
-	LatencyMS         int              `json:"latencyMs"`
-	Attempts          int              `json:"attempts"`
+	Temperature          *float64              `json:"temperature,omitempty"`
+	TemperatureUnused    bool                  `json:"temperatureUnused,omitempty"`
+	Output               any                   `json:"output"`
+	CitationVerification *CitationVerification `json:"citationVerification,omitempty"`
+	MediaInputs          []map[string]any      `json:"mediaInputs,omitempty"`
+	ToolTrace            []LogicToolTrace      `json:"toolTrace,omitempty"`
+	InputTokens          int64                 `json:"inputTokens"`
+	OutputTokens         int64                 `json:"outputTokens"`
+	CacheReadTokens      int64                 `json:"cacheReadTokens,omitempty"`
+	CostCNY              float64               `json:"costCny"`
+	LatencyMS            int                   `json:"latencyMs"`
+	Attempts             int                   `json:"attempts"`
 }
 
 var reLogicTemplateVar = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
@@ -180,6 +181,15 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 			}
 		}
 		var traces []LogicToolTrace
+		allowedCitations := NewAllowedCitationSet()
+		if len(req.ResolvedObjects) > 0 {
+			resObjs := req.ResolvedObjects
+			if req.SimulateCaller {
+				resObjs = trimResolvedObjectsForCaller(ont, caller, resObjs)
+			}
+			allowedCitations.IngestValue(resObjs)
+		}
+		allowedCitations.AddMediaPayloads(mediaPayloads)
 		for _, tc := range fx.ToolCalls {
 			if !spec.AllowedReadOnlyLogicTools[tc.Tool] {
 				return nil, &LogicError{
@@ -188,12 +198,45 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					Message: fmt.Sprintf("tool %q is forbidden in read-only AIP Logic", tc.Tool),
 				}
 			}
+			outVal := tc.Output
+			if req.SimulateCaller && outVal != nil {
+				outVal = trimValueForCaller(ont, caller, outVal)
+			}
 			traces = append(traces, LogicToolTrace{
 				Tool:   tc.Tool,
 				Input:  tc.Input,
-				Output: tc.Output,
+				Output: outVal,
+			})
+			if outVal != nil {
+				allowedCitations.IngestToolOutput(tc.Tool, tc.Input, outVal)
+			}
+		}
+		_, verifiedOut, citReport, blockedErr := VerifyAndApplyCitationPolicy(ft.LLM.CitationPolicy, "", normOut, allowedCitations)
+		if len(citReport.Unverified) > 0 {
+			actionTaken := SecActionAudited
+			severity := SecSeverityMedium
+			switch citReport.Policy {
+			case spec.CitationPolicyStripUnverified:
+				actionTaken = SecActionStripped
+				severity = SecSeverityHigh
+			case spec.CitationPolicyBlockOnUnverified:
+				actionTaken = SecActionBlocked
+				severity = SecSeverityHigh
+			}
+			rt.recordSecurityEvent(ctx, SecurityEvent{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        ont.APIName,
+				AgentType:       ft.APIName,
+				ActorID:         caller.ID,
+				Category:        SecCatUnverifiedCitation,
+				Severity:        severity,
+				ActionTaken:     actionTaken,
+				DetectorRule:    "grounded_citation_verifier",
+				ExcerptRedacted: fmt.Sprintf("%d unverified citation(s) in %s under %s", len(citReport.Unverified), ft.APIName, citReport.Policy),
+				Details:         map[string]any{"citationVerification": citReport},
 			})
 		}
+		normOut = verifiedOut
 		inTok, outTok := fx.InputTokens, fx.OutputTokens
 		if inTok == 0 {
 			inTok = 240
@@ -260,6 +303,14 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					Status:     "SUCCEEDED",
 				})
 			}
+			citSpanStatus := "SUCCEEDED"
+			traceStatus := "SUCCEEDED"
+			traceErrMsg := ""
+			if blockedErr != nil {
+				citSpanStatus = "BLOCKED"
+				traceStatus = "BLOCKED"
+				traceErrMsg = blockedErr.Error()
+			}
 			spans = append(spans,
 				ExecutionSpan{
 					SpanKind:     SpanKindLLMCall,
@@ -279,6 +330,20 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					DurationMS: 1,
 					Status:     "SUCCEEDED",
 				},
+				ExecutionSpan{
+					SpanKind: SpanKindGuardrail,
+					Name:     "citation_verification",
+					OutputJSON: map[string]any{
+						"policy":          citReport.Policy,
+						"totalCount":      citReport.TotalCount,
+						"verifiedCount":   len(citReport.Verified),
+						"unverifiedCount": len(citReport.Unverified),
+						"verifiedRatio":   citReport.VerifiedRatio,
+						"strippedCount":   citReport.StrippedCount,
+					},
+					DurationMS: 1,
+					Status:     citSpanStatus,
+				},
 			)
 			rt.recordExecutionTrace(ctx, ExecutionTrace{
 				OrgID:           tenant.OrgFrom(ctx),
@@ -291,30 +356,40 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 				ActorID:         caller.ID,
 				Markings:        caller.Markings,
 				InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
-				OutputJSON:      map[string]any{"output": normOut, "mediaInputs": mediaSummary},
-				Status:          "SUCCEEDED",
+				OutputJSON:      map[string]any{"output": normOut, "mediaInputs": mediaSummary, "citationVerification": citReport},
+				Status:          traceStatus,
+				ErrorMessage:    traceErrMsg,
 				TotalDurationMS: max64(1, int64(latMS)),
 				InputTokens:     inTok,
 				OutputTokens:    outTok,
 				CostCNY:         cost,
 			}, spans)
 		}
+		if blockedErr != nil {
+			return nil, &LogicError{
+				Status:  http.StatusUnprocessableEntity,
+				Code:    "UNVERIFIED_CITATIONS_BLOCKED",
+				Message: blockedErr.Error(),
+				Details: map[string]any{"citationVerification": citReport},
+			}
+		}
 		return &LogicExecuteResult{
-			Function:        ft.APIName,
-			Ontology:        ont.APIName,
-			OntologyVersion: ont.Version,
-			ProviderMode:    ProviderModeReplay,
-			Provider:        "replay",
-			Model:           modelName,
-			PromptVersion:   promptVersion,
-			Output:          normOut,
-			MediaInputs:     mediaSummary,
-			ToolTrace:       traces,
-			InputTokens:     inTok,
-			OutputTokens:    outTok,
-			CostCNY:         cost,
-			LatencyMS:       latMS,
-			Attempts:        1,
+			Function:             ft.APIName,
+			Ontology:             ont.APIName,
+			OntologyVersion:      ont.Version,
+			ProviderMode:         ProviderModeReplay,
+			Provider:             "replay",
+			Model:                modelName,
+			PromptVersion:        promptVersion,
+			Output:               normOut,
+			CitationVerification: &citReport,
+			MediaInputs:          mediaSummary,
+			ToolTrace:            traces,
+			InputTokens:          inTok,
+			OutputTokens:         outTok,
+			CostCNY:              cost,
+			LatencyMS:            latMS,
+			Attempts:             1,
 		}, nil
 	}
 
@@ -374,10 +449,20 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	// Render prompt & optionally enrich with caller-scoped objects_context.
+	liveAllowedCitations := NewAllowedCitationSet()
+	if len(req.ResolvedObjects) > 0 {
+		resObjs := req.ResolvedObjects
+		if req.SimulateCaller {
+			resObjs = trimResolvedObjectsForCaller(ont, caller, resObjs)
+		}
+		liveAllowedCitations.IngestValue(resObjs)
+	}
+	liveAllowedCitations.AddMediaPayloads(mediaPayloads)
 	renderedPrompt := renderLogicPrompt(prompt.PromptTemplate, req.Parameters, req.ResolvedObjects)
 	if ft.LLM.Prompt.ContextMaxHops > 0 && rt.Config.QueryURL != "" {
-		if ctxSnippet := rt.fetchLogicObjectContext(ctx, caller, ont, ft, req); ctxSnippet != "" {
+		if ctxSnippet, ctxRaw := rt.fetchLogicObjectContext(ctx, caller, ont, ft, req); ctxSnippet != "" {
 			renderedPrompt += "\n\n## Authorized Ontology Context\n" + ctxSnippet
+			liveAllowedCitations.IngestValue(ctxRaw)
 		}
 	}
 
@@ -557,6 +642,10 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					outVal, isErr = rt.executeReadOnlyLogicTool(ctx, caller, ont, req.ScenarioID, tu.ToolName, tu.ToolInput)
 				}
 				traces = append(traces, LogicToolTrace{Tool: tu.ToolName, Input: tu.ToolInput, Output: outVal, IsError: isErr})
+				if !isErr {
+					liveAllowedCitations.IngestToolOutput(tu.ToolName, tu.ToolInput, outVal)
+					liveAllowedCitations.AddMediaPayloads(toolMedia)
+				}
 				outBytes, _ := json.Marshal(outVal)
 				resultBlocks = append(resultBlocks, ContentBlock{
 					Type:       "tool_result",
@@ -578,6 +667,32 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					totalIn += mediaTokens
 					totalCost = estimateCostCNY(modelName, totalIn, totalOut, totalCache)
 				}
+				_, verifiedOut, citReport, blockedErr := VerifyAndApplyCitationPolicy(ft.LLM.CitationPolicy, "", validated, liveAllowedCitations)
+				if len(citReport.Unverified) > 0 {
+					actionTaken := SecActionAudited
+					severity := SecSeverityMedium
+					switch citReport.Policy {
+					case spec.CitationPolicyStripUnverified:
+						actionTaken = SecActionStripped
+						severity = SecSeverityHigh
+					case spec.CitationPolicyBlockOnUnverified:
+						actionTaken = SecActionBlocked
+						severity = SecSeverityHigh
+					}
+					rt.recordSecurityEvent(ctx, SecurityEvent{
+						OrgID:           tenant.OrgFrom(ctx),
+						Ontology:        ont.APIName,
+						AgentType:       ft.APIName,
+						ActorID:         caller.ID,
+						Category:        SecCatUnverifiedCitation,
+						Severity:        severity,
+						ActionTaken:     actionTaken,
+						DetectorRule:    "grounded_citation_verifier",
+						ExcerptRedacted: fmt.Sprintf("%d unverified citation(s) in %s under %s", len(citReport.Unverified), ft.APIName, citReport.Policy),
+						Details:         map[string]any{"citationVerification": citReport},
+					})
+				}
+				validated = verifiedOut
 				latMS := int(time.Since(start).Milliseconds())
 				if rt.Quotas != nil {
 					_ = rt.Quotas.RecordUsage(ctx, UsageRecord{
@@ -597,26 +712,27 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					})
 				}
 				outRes := &LogicExecuteResult{
-					Function:          ft.APIName,
-					Ontology:          ont.APIName,
-					OntologyVersion:   ont.Version,
-					ProviderMode:      ProviderModeLive,
-					Provider:          prov.Name(),
-					Model:             modelName,
-					PromptVersion:     promptVersion,
-					Temperature:       temperature,
-					TemperatureUnused: temperatureUnused,
-					Output:            validated,
-					MediaInputs:       mediaSummary,
-					ToolTrace:         traces,
-					InputTokens:       totalIn,
-					OutputTokens:      totalOut,
-					CacheReadTokens:   totalCache,
-					CostCNY:           totalCost,
-					LatencyMS:         latMS,
-					Attempts:          attempts,
+					Function:             ft.APIName,
+					Ontology:             ont.APIName,
+					OntologyVersion:      ont.Version,
+					ProviderMode:         ProviderModeLive,
+					Provider:             prov.Name(),
+					Model:                modelName,
+					PromptVersion:        promptVersion,
+					Temperature:          temperature,
+					TemperatureUnused:    temperatureUnused,
+					Output:               validated,
+					CitationVerification: &citReport,
+					MediaInputs:          mediaSummary,
+					ToolTrace:            traces,
+					InputTokens:          totalIn,
+					OutputTokens:         totalOut,
+					CacheReadTokens:      totalCache,
+					CostCNY:              totalCost,
+					LatencyMS:            latMS,
+					Attempts:             attempts,
 				}
-				if sourceKind != UsageSourceEval {
+				if sourceKind != UsageSourceEval && blockedErr == nil {
 					rt.MaybeScheduleOnlineEval(ctx, caller, OnlineEvalSample{
 						Ontology:      ont.APIName,
 						TargetKind:    "AIP_LOGIC",
@@ -667,6 +783,14 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 							Status:     st,
 						})
 					}
+					citSpanStatus := "SUCCEEDED"
+					traceStatus := "SUCCEEDED"
+					traceErrMsg := ""
+					if blockedErr != nil {
+						citSpanStatus = "BLOCKED"
+						traceStatus = "BLOCKED"
+						traceErrMsg = blockedErr.Error()
+					}
 					spans = append(spans,
 						ExecutionSpan{
 							SpanKind:     SpanKindLLMCall,
@@ -686,6 +810,20 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 							DurationMS: 1,
 							Status:     "SUCCEEDED",
 						},
+						ExecutionSpan{
+							SpanKind: SpanKindGuardrail,
+							Name:     "citation_verification",
+							OutputJSON: map[string]any{
+								"policy":          citReport.Policy,
+								"totalCount":      citReport.TotalCount,
+								"verifiedCount":   len(citReport.Verified),
+								"unverifiedCount": len(citReport.Unverified),
+								"verifiedRatio":   citReport.VerifiedRatio,
+								"strippedCount":   citReport.StrippedCount,
+							},
+							DurationMS: 1,
+							Status:     citSpanStatus,
+						},
 					)
 					rt.recordExecutionTrace(ctx, ExecutionTrace{
 						OrgID:           tenant.OrgFrom(ctx),
@@ -698,13 +836,22 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 						ActorID:         caller.ID,
 						Markings:        caller.Markings,
 						InputJSON:       map[string]any{"parameters": req.Parameters, "resolvedObjects": req.ResolvedObjects},
-						OutputJSON:      map[string]any{"output": validated, "mediaInputs": mediaSummary},
-						Status:          "SUCCEEDED",
+						OutputJSON:      map[string]any{"output": validated, "mediaInputs": mediaSummary, "citationVerification": citReport},
+						Status:          traceStatus,
+						ErrorMessage:    traceErrMsg,
 						TotalDurationMS: max64(1, int64(latMS)),
 						InputTokens:     totalIn,
 						OutputTokens:    totalOut,
 						CostCNY:         totalCost,
 					}, spans)
+				}
+				if blockedErr != nil {
+					return nil, &LogicError{
+						Status:  http.StatusUnprocessableEntity,
+						Code:    "UNVERIFIED_CITATIONS_BLOCKED",
+						Message: blockedErr.Error(),
+						Details: map[string]any{"citationVerification": citReport},
+					}
 				}
 				return outRes, nil
 			}
@@ -868,7 +1015,7 @@ func (rt *Runtime) executeReadOnlyLogicTool(ctx context.Context, caller Caller, 
 	}
 }
 
-func (rt *Runtime) fetchLogicObjectContext(ctx context.Context, caller Caller, ont *spec.CompiledOntology, ft *spec.FunctionType, req LogicExecuteRequest) string {
+func (rt *Runtime) fetchLogicObjectContext(ctx context.Context, caller Caller, ont *spec.CompiledOntology, ft *spec.FunctionType, req LogicExecuteRequest) (string, any) {
 	var seeds []map[string]any
 	for _, pname := range ft.ParamOrder {
 		fp := ft.Parameters[pname]
@@ -884,7 +1031,7 @@ func (rt *Runtime) fetchLogicObjectContext(ctx context.Context, caller Caller, o
 		}
 	}
 	if len(seeds) == 0 {
-		return ""
+		return "", nil
 	}
 	maxTokens := ft.LLM.Prompt.ContextMaxTokens
 	if maxTokens <= 0 {
@@ -896,14 +1043,14 @@ func (rt *Runtime) fetchLogicObjectContext(ctx context.Context, caller Caller, o
 		"maxTokens": maxTokens,
 	})
 	if isErr {
-		return ""
+		return "", nil
 	}
 	if m, ok := out.(map[string]any); ok {
 		if md, ok := m["markdown"].(string); ok {
-			return md
+			return md, m
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func applyCallerForwardHeaders(req *http.Request, caller Caller, scenarioID string) {
@@ -932,6 +1079,9 @@ func applyCallerForwardHeaders(req *http.Request, caller Caller, scenarioID stri
 	}
 	if scenarioID != "" {
 		req.Header.Set("X-Onto-Scenario", scenarioID)
+	}
+	if req.Header.Get("X-Onto-Client") == "" {
+		req.Header.Set("X-Onto-Client", "agent/aip-logic")
 	}
 }
 

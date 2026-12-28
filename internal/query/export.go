@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -239,7 +240,7 @@ SELECT id, org_id, ontology, object_type, format, row_count, redacted_columns, m
        watermark_digest, justification, status, requested_by, approved_by, decision_note,
        request_payload, created_at, updated_at, completed_at
 FROM query.export_job
-WHERE org_id = $1 AND ontology = $2
+WHERE org_id = $1 AND ($2 = '' OR ontology = $2)
 ORDER BY created_at DESC LIMIT $3`, orgID, ontology, limit)
 		} else {
 			rows, err = tx.Query(ctx, `
@@ -247,7 +248,7 @@ SELECT id, org_id, ontology, object_type, format, row_count, redacted_columns, m
        watermark_digest, justification, status, requested_by, approved_by, decision_note,
        request_payload, created_at, updated_at, completed_at
 FROM query.export_job
-WHERE org_id = $1 AND ontology = $2 AND requested_by = $3
+WHERE org_id = $1 AND ($2 = '' OR ontology = $2) AND requested_by = $3
 ORDER BY created_at DESC LIMIT $4`, orgID, ontology, actor, limit)
 		}
 		if err != nil {
@@ -390,7 +391,7 @@ func (m *MemExportStore) ListExportJobs(ctx context.Context, ontology, actor str
 	orgID := tenant.OrgFrom(ctx)
 	out := []ExportJob{}
 	for _, j := range m.jobs {
-		if j.OrgID != orgID || j.Ontology != ontology {
+		if j.OrgID != orgID || (ontology != "" && j.Ontology != ontology) {
 			continue
 		}
 		if !isAdmin && j.RequestedBy != actor {
@@ -1008,6 +1009,36 @@ func (h *Handler) executeExportHTTP(w http.ResponseWriter, r *http.Request, c Ca
 	_, _ = w.Write(out.Data)
 }
 
+type exportJobView struct {
+	ExportJob
+	CanDecide             bool     `json:"canDecide"`
+	CannotDecideReasons   []string `json:"cannotDecideReasons,omitempty"`
+	CurrentStageAssignees []string `json:"currentStageAssignees,omitempty"`
+}
+
+func decorateExportJobs(jobs []ExportJob, callerID string, isAdmin bool) []exportJobView {
+	views := make([]exportJobView, 0, len(jobs))
+	for _, j := range jobs {
+		v := exportJobView{
+			ExportJob:             j,
+			CurrentStageAssignees: []string{"platform_admin"},
+		}
+		if j.Status == "PENDING_APPROVAL" {
+			var reasons []string
+			if strings.EqualFold(j.RequestedBy, callerID) {
+				reasons = append(reasons, "SELF_APPROVAL_FORBIDDEN")
+			}
+			if !isAdmin {
+				reasons = append(reasons, "STAGE_NOT_ASSIGNED")
+			}
+			v.CannotDecideReasons = reasons
+			v.CanDecide = len(reasons) == 0
+		}
+		views = append(views, v)
+	}
+	return views
+}
+
 func (h *Handler) listExportJobs(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(w, r)
 	if !ok {
@@ -1020,7 +1051,24 @@ func (h *Handler) listExportJobs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+	views := decorateExportJobs(jobs, c.ID, isAdmin)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"jobs": views, "total": len(views)})
+}
+
+func (h *Handler) listAllExportJobs(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	isAdmin := auth.IsPlatformAdmin(auth.Principal{ID: c.ID, Groups: c.Groups, Roles: c.Roles})
+	jobs, err := h.Service.exportStore().ListExportJobs(callerCtx(r.Context(), c), ont, c.ID, isAdmin, 100)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	views := decorateExportJobs(jobs, c.ID, isAdmin)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"jobs": views, "total": len(views)})
 }
 
 func (h *Handler) decideExportJob(w http.ResponseWriter, r *http.Request) {
@@ -1040,6 +1088,16 @@ func (h *Handler) decideExportJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	trimmedNote := strings.TrimSpace(body.Note)
+	noteRunes := utf8.RuneCountInString(trimmedNote)
+	if noteRunes > 500 {
+		httpx.WriteError(w, r, apperr.BadRequest("COMMENT_TOO_LONG", "approval comment must not exceed 500 characters (got %d)", noteRunes))
+		return
+	}
+	if !body.Approve && noteRunes == 0 {
+		httpx.WriteError(w, r, apperr.BadRequest("REJECTION_COMMENT_REQUIRED", "rejection comment is required"))
+		return
+	}
 	ctx := callerCtx(r.Context(), c)
 	ont := chi.URLParam(r, "ont")
 	jobID := chi.URLParam(r, "jobId")
@@ -1056,7 +1114,7 @@ func (h *Handler) decideExportJob(w http.ResponseWriter, r *http.Request) {
 	if body.Approve {
 		nextStatus = "APPROVED"
 	}
-	updated, err := h.Service.exportStore().DecideExportJob(ctx, ont, jobID, c.ID, nextStatus, strings.TrimSpace(body.Note))
+	updated, err := h.Service.exportStore().DecideExportJob(ctx, ont, jobID, c.ID, nextStatus, trimmedNote)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

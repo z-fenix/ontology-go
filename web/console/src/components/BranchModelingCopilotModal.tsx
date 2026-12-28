@@ -135,7 +135,6 @@ export function BranchModelingCopilotModal({ open, onClose, session, branch, onA
               data-testid="studio-copilot-mode-select"
             >
               <option value="live">{t("modelingCopilot.modeLive")}</option>
-              <option value="replay">{t("modelingCopilot.modeReplay")}</option>
             </Select>
           </div>
           <div>
