@@ -232,7 +232,7 @@ var reservedTypes = map[string]bool{
 	"GeoPoint": true, "GeoPointInput": true, "MediaReference": true, "MediaReferenceMetadata": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
 	"WorkshopSavedView": true, "ScheduledAction": true,
 	"ContextCitation": true, "ContextResult": true,
-	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true,
+	"RangeBucketInput": true, "DateHistogramInterval": true, "GroupBucketKind": true, "GroupBucketInput": true, "GeoBoundingBox": true,
 	"SavedObjectSet":            true,
 	"TimeSeriesFormulaRefInput": true, "TimeSeriesFormulaStepInput": true,
 	"TimeSeriesFormulaPoint": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
@@ -309,6 +309,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"EXACT":          &gql.EnumValueConfig{Value: "exact"},
 		"DATE_HISTOGRAM": &gql.EnumValueConfig{Value: "dateHistogram"},
 		"RANGE":          &gql.EnumValueConfig{Value: "range"},
+		"GEOHASH":        &gql.EnumValueConfig{Value: "geohash"},
 	}})
 	dateHistogramInterval := gql.NewEnum(gql.EnumConfig{Name: "DateHistogramInterval", Values: gql.EnumValueConfigMap{
 		"HOUR":    &gql.EnumValueConfig{Value: "hour"},
@@ -319,16 +320,29 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"YEAR":    &gql.EnumValueConfig{Value: "year"},
 	}})
 	groupBucketInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GroupBucketInput", Fields: gql.InputObjectConfigFieldMap{
-		"field":    &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "Property apiName or 1-hop linked property (<link>.<property>)."},
-		"kind":     &gql.InputObjectFieldConfig{Type: groupBucketKind, Description: "EXACT (default), DATE_HISTOGRAM, or RANGE."},
-		"name":     &gql.InputObjectFieldConfig{Type: gql.String, Description: "Output group key (defaults to field)."},
-		"interval": &gql.InputObjectFieldConfig{Type: dateHistogramInterval, Description: "Time bucket interval for DATE_HISTOGRAM."},
-		"timeZone": &gql.InputObjectFieldConfig{Type: gql.String, Description: "IANA timezone for DATE_HISTOGRAM (default UTC)."},
-		"ranges":   &gql.InputObjectFieldConfig{Type: gql.NewList(gql.NewNonNull(rangeBucketInput)), Description: "Half-open numeric intervals [from, to) for RANGE."},
+		"field":     &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "Property apiName or 1-hop linked property (<link>.<property>)."},
+		"kind":      &gql.InputObjectFieldConfig{Type: groupBucketKind, Description: "EXACT (default), DATE_HISTOGRAM, RANGE, or GEOHASH."},
+		"name":      &gql.InputObjectFieldConfig{Type: gql.String, Description: "Output group key (defaults to field)."},
+		"interval":  &gql.InputObjectFieldConfig{Type: dateHistogramInterval, Description: "Time bucket interval for DATE_HISTOGRAM."},
+		"timeZone":  &gql.InputObjectFieldConfig{Type: gql.String, Description: "IANA timezone for DATE_HISTOGRAM (default UTC)."},
+		"ranges":    &gql.InputObjectFieldConfig{Type: gql.NewList(gql.NewNonNull(rangeBucketInput)), Description: "Half-open numeric intervals [from, to) for RANGE."},
+		"precision": &gql.InputObjectFieldConfig{Type: gql.Int, Description: "WGS84 geohash grid precision 1..8 when kind is GEOHASH."},
+	}})
+	geoPointObj := gql.NewObject(gql.ObjectConfig{Name: "GeoPoint", Description: "WGS84 geographic coordinate.", Fields: gql.Fields{
+		"lat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lat")},
+		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
+	}})
+	geoBBoxObj := gql.NewObject(gql.ObjectConfig{Name: "GeoBoundingBox", Description: "WGS84 axis-aligned bounding box for a spatial geohash bucket.", Fields: gql.Fields{
+		"minLat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("minLat")},
+		"minLon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("minLon")},
+		"maxLat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("maxLat")},
+		"maxLon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("maxLon")},
 	}})
 	aggGroup := gql.NewObject(gql.ObjectConfig{Name: "AggregateGroup", Fields: gql.Fields{
-		"group":   &gql.Field{Type: jsonScalar},
-		"metrics": &gql.Field{Type: jsonScalar},
+		"group":    &gql.Field{Type: jsonScalar},
+		"metrics":  &gql.Field{Type: jsonScalar},
+		"centroid": &gql.Field{Type: geoPointObj, Resolve: srcField("centroid")},
+		"bbox":     &gql.Field{Type: geoBBoxObj, Resolve: srcField("bbox")},
 	}})
 	aggResult := gql.NewObject(gql.ObjectConfig{Name: "AggregateResult", Fields: gql.Fields{
 		"groups":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(aggGroup)))},
@@ -357,10 +371,6 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"apiName":  &gql.Field{Type: gql.String},
 		"version":  &gql.Field{Type: longScalar},
 		"checksum": &gql.Field{Type: gql.String},
-	}})
-	geoPointObj := gql.NewObject(gql.ObjectConfig{Name: "GeoPoint", Description: "WGS84 geographic coordinate.", Fields: gql.Fields{
-		"lat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lat")},
-		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
 	}})
 	mediaReferenceObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReference", Description: "Governed Media Set document reference envelope.", Fields: gql.Fields{
 		"mediaSet":    &gql.Field{Type: gql.String, Resolve: srcField("mediaSet")},

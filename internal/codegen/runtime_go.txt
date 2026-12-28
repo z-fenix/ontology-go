@@ -113,14 +113,32 @@ type FacetRequest struct {
 	Ranges []RangeBucket `json:"ranges,omitempty"`
 }
 
-// GroupBucket specifies an exact, dateHistogram, or range grouping bucket.
+// GeoBoundingBox is an axis-aligned WGS84 envelope returned on geohash cluster buckets.
+type GeoBoundingBox struct {
+	MinLat float64 `json:"minLat"`
+	MinLon float64 `json:"minLon"`
+	MaxLat float64 `json:"maxLat"`
+	MaxLon float64 `json:"maxLon"`
+}
+
+// SpatialSearchAroundOptions parameterizes a cross-object zero-foreign-key spatial join.
+type SpatialSearchAroundOptions struct {
+	SourceField    string
+	TargetType     string
+	TargetField    string
+	Predicate      string // intersects | within | contains | withinDistance
+	DistanceMeters *float64
+}
+
+// GroupBucket specifies an exact, dateHistogram, range, or geohash grouping bucket.
 type GroupBucket struct {
-	Field    string        `json:"field"`
-	Kind     string        `json:"kind,omitempty"`
-	Name     string        `json:"name,omitempty"`
-	Interval string        `json:"interval,omitempty"`
-	TimeZone string        `json:"timeZone,omitempty"`
-	Ranges   []RangeBucket `json:"ranges,omitempty"`
+	Field     string        `json:"field"`
+	Kind      string        `json:"kind,omitempty"`
+	Name      string        `json:"name,omitempty"`
+	Interval  string        `json:"interval,omitempty"`
+	TimeZone  string        `json:"timeZone,omitempty"`
+	Ranges    []RangeBucket `json:"ranges,omitempty"`
+	Precision int           `json:"precision,omitempty"`
 }
 
 // SearchResultPage wraps ranked search hits.
@@ -218,6 +236,9 @@ func DateHistogramBucket(field, interval, timeZone, name string) GroupBucket {
 func RangeGroupBucket(field, name string, ranges ...RangeBucket) GroupBucket {
 	return GroupBucket{Field: field, Kind: "range", Name: name, Ranges: ranges}
 }
+func GeohashGroupBucket(field string, precision int, name string) GroupBucket {
+	return GroupBucket{Field: field, Kind: "geohash", Precision: precision, Name: name}
+}
 
 // SearchRequest parameterizes an object or interface search.
 type SearchRequest struct {
@@ -282,8 +303,10 @@ type AggregateRequest struct {
 
 // AggregateGroup is one grouped aggregation bucket.
 type AggregateGroup struct {
-	Group   map[string]any `json:"group,omitempty"`
-	Metrics map[string]any `json:"metrics"`
+	Group    map[string]any  `json:"group,omitempty"`
+	Metrics  map[string]any  `json:"metrics"`
+	Centroid *GeoPoint       `json:"centroid,omitempty"`
+	BBox     *GeoBoundingBox `json:"bbox,omitempty"`
 }
 
 // AggregateResult wraps grouped metrics.
@@ -1657,6 +1680,20 @@ func (e *ObjectSetExpr) Filter(where Where) *ObjectSetExpr {
 
 func (e *ObjectSetExpr) SearchAround(link string) *ObjectSetExpr {
 	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"searchAround": map[string]any{"from": e.AST, "link": link}}}
+}
+
+func (e *ObjectSetExpr) SpatialSearchAround(opts SpatialSearchAroundOptions) *ObjectSetExpr {
+	node := map[string]any{
+		"source":      e.AST,
+		"sourceField": opts.SourceField,
+		"targetType":  opts.TargetType,
+		"targetField": opts.TargetField,
+		"predicate":   opts.Predicate,
+	}
+	if opts.DistanceMeters != nil {
+		node["distanceMeters"] = *opts.DistanceMeters
+	}
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"spatialSearchAround": node}}
 }
 
 func (e *ObjectSetExpr) NarrowTo(objectType string) *ObjectSetExpr {

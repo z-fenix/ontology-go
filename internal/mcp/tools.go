@@ -118,6 +118,7 @@ func objectSetSchema() map[string]any {
 		"type": "object",
 		"description": "Composable ObjectSet AST. Exactly one operator: base ({objectType} or {interfaceType}), " +
 			"ref ({objectSetId}), filter ({from, where}), searchAround ({from, link}), " +
+			"spatialSearchAround ({source, sourceField, targetType, targetField, predicate, distanceMeters?}), " +
 			"narrowTo ({from, objectType} or {from, interfaceType}), " +
 			"union ([set, ...]), intersect ([set, ...]), or subtract ({left, right}).",
 		"properties": map[string]any{
@@ -136,6 +137,14 @@ func objectSetSchema() map[string]any {
 				"from": map[string]any{"type": "object"},
 				"link": map[string]any{"type": "string"},
 			}, "required": []string{"from", "link"}},
+			"spatialSearchAround": map[string]any{"type": "object", "properties": map[string]any{
+				"source":         map[string]any{"type": "object"},
+				"sourceField":    map[string]any{"type": "string"},
+				"targetType":     map[string]any{"type": "string"},
+				"targetField":    map[string]any{"type": "string"},
+				"predicate":      map[string]any{"type": "string", "enum": []string{"intersects", "within", "contains", "withinDistance"}},
+				"distanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": 500000},
+			}, "required": []string{"source", "sourceField", "targetType", "targetField", "predicate"}},
 			"narrowTo": map[string]any{"type": "object", "properties": map[string]any{
 				"from":          map[string]any{"type": "object"},
 				"objectType":    map[string]any{"type": "string"},
@@ -163,15 +172,16 @@ func metricArraySchema() map[string]any {
 func groupByBucketsSchema() map[string]any {
 	return map[string]any{
 		"type":        "array",
-		"description": "Bucketed grouping dimensions supporting exact, dateHistogram (with IANA timeZone), and numeric range buckets.",
+		"description": "Bucketed grouping dimensions supporting exact, dateHistogram (with IANA timeZone), numeric range, and geohash (precision 1..8) spatial grid buckets.",
 		"items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"field":    map[string]any{"type": "string"},
-				"kind":     map[string]any{"type": "string", "enum": []string{"exact", "dateHistogram", "range"}},
-				"name":     map[string]any{"type": "string"},
-				"interval": map[string]any{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
-				"timeZone": map[string]any{"type": "string", "description": "IANA timezone for dateHistogram (default UTC)"},
+				"field":     map[string]any{"type": "string"},
+				"kind":      map[string]any{"type": "string", "enum": []string{"exact", "dateHistogram", "range", "geohash"}},
+				"name":      map[string]any{"type": "string"},
+				"interval":  map[string]any{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
+				"timeZone":  map[string]any{"type": "string", "description": "IANA timezone for dateHistogram (default UTC)"},
+				"precision": map[string]any{"type": "integer", "minimum": 1, "maximum": 8, "description": "Geohash grid precision 1..8 when kind is geohash"},
 				"ranges": map[string]any{
 					"type": "array",
 					"items": map[string]any{

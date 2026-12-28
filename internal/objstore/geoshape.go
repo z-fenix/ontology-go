@@ -464,7 +464,8 @@ func GeoShapeIntersects(a, b *GeoShape) bool {
 	return false
 }
 
-// GeoShapeMinDistanceMeters returns 0 if center lies inside g, else the minimum Haversine distance to any vertex.
+// GeoShapeMinDistanceMeters returns 0 if center lies inside g, else the minimum spherical Haversine distance
+// to any boundary segment or vertex of g.
 func GeoShapeMinDistanceMeters(g *GeoShape, center GeoPoint) float64 {
 	if g == nil {
 		return math.Inf(1)
@@ -473,6 +474,11 @@ func GeoShapeMinDistanceMeters(g *GeoShape, center GeoPoint) float64 {
 		return 0
 	}
 	best := math.Inf(1)
+	for _, seg := range g.allSegments() {
+		if d := PointToSegmentDistanceMeters(center, seg[0], seg[1]); d < best {
+			best = d
+		}
+	}
 	for _, v := range g.allVertices() {
 		if d := HaversineMeters(GeoPoint{Lat: v[1], Lon: v[0]}, center); d < best {
 			best = d

@@ -460,6 +460,7 @@ func (te *temporalEvaluator) aggregateSlice(ctx context.Context, typ string, obj
 			return nil, false, perr
 		}
 	}
+	hasGeohash := false
 	for _, gb := range q.GroupByBuckets {
 		kind := strings.ToLower(strings.TrimSpace(gb.Kind))
 		if kind == "datehistogram" || kind == "date_histogram" {
@@ -469,19 +470,44 @@ func (te *temporalEvaluator) aggregateSlice(ctx context.Context, typ string, obj
 			if _, _, zerr := objstore.ValidateTimeZone(gb.TimeZone); zerr != nil {
 				return nil, false, zerr
 			}
+		} else if kind == "geohash" {
+			if verr := objstore.ValidateGeohashPrecision(gb.Precision); verr != nil {
+				return nil, false, verr
+			}
+			hasGeohash = true
+		}
+	}
+	if hasGeohash {
+		hasCount := false
+		for _, mt := range reqMetrics {
+			if objstore.MetricName(mt) == "count" {
+				hasCount = true
+				break
+			}
+		}
+		if !hasCount {
+			reqMetrics = append([]objstore.Metric{{Op: "count", Name: "count"}}, reqMetrics...)
 		}
 	}
 	hasGrouping := len(q.GroupBy) > 0 || len(q.GroupByBuckets) > 0
 	type bucket struct {
-		key   string
-		group map[string]any
-		objs  []*objstore.Object
+		key      string
+		group    map[string]any
+		objs     []*objstore.Object
+		geohash  string
+		sumLat   float64
+		sumLon   float64
+		geoCount int
 	}
 	buckets := map[string]*bucket{}
 	var order []string
 	for _, o := range matched {
 		var grp map[string]any
 		key := ""
+		var rowGeohash string
+		var rowPt objstore.GeoPoint
+		hasRowPt := false
+		skipRow := false
 		if hasGrouping {
 			grp = make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets))
 			parts := make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets))
@@ -511,22 +537,61 @@ func (te *temporalEvaluator) aggregateSlice(ctx context.Context, typ string, obj
 					}
 				case "range", "rangebuckets", "range_buckets":
 					bv = objstore.EvalRangeBucket(raw, gb.Ranges)
+				case "geohash":
+					var prop *spec.Property
+					if lf, isLinked, _ := objstore.ResolveLinkedField(te.ont, o.Ref.Type, gb.Field); isLinked && lf != nil {
+						prop = lf.TargetProp
+					} else if curOT := te.ont.ObjectTypes[o.Ref.Type]; curOT != nil {
+						prop = curOT.Properties[gb.Field]
+					}
+					if prop == nil {
+						return nil, false, fmt.Errorf("%w: unknown property %s", objstore.ErrInvalidQuery, gb.Field)
+					}
+					pt, okPt, gerr := objstore.ExtractObjectGeoPoint(prop.Type.Base, raw)
+					if gerr != nil {
+						return nil, false, gerr
+					}
+					if !okPt {
+						skipRow = true
+						break
+					}
+					gh, herr := objstore.EncodeGeohash(pt.Lat, pt.Lon, gb.Precision)
+					if herr != nil {
+						return nil, false, herr
+					}
+					bv = gh
+					if !hasRowPt {
+						rowGeohash = gh
+						rowPt = pt
+						hasRowPt = true
+					}
 				default:
 					return nil, false, fmt.Errorf("%w: unsupported groupByBuckets kind %q", objstore.ErrInvalidQuery, gb.Kind)
+				}
+				if skipRow {
+					break
 				}
 				k := objstore.GroupBucketKey(gb)
 				grp[k] = bv
 				parts = append(parts, fmt.Sprintf("%v", bv))
 			}
+			if skipRow {
+				continue
+			}
 			key = strings.Join(parts, "\x00")
 		}
 		b := buckets[key]
 		if b == nil {
-			b = &bucket{key: key, group: grp}
+			b = &bucket{key: key, group: grp, geohash: rowGeohash}
 			buckets[key] = b
 			order = append(order, key)
 		}
 		b.objs = append(b.objs, o)
+		if hasRowPt {
+			b.sumLat += rowPt.Lat
+			b.sumLon += rowPt.Lon
+			b.geoCount++
+		}
 	}
 	if !hasGrouping && len(order) == 0 {
 		buckets[""] = &bucket{}
@@ -535,7 +600,14 @@ func (te *temporalEvaluator) aggregateSlice(ctx context.Context, typ string, obj
 	sort.Strings(order)
 	limit := q.Limit
 	if limit <= 0 {
-		limit = objstore.DefaultAggLimit
+		if hasGeohash {
+			limit = objstore.MaxGeohashBuckets
+		} else {
+			limit = objstore.DefaultAggLimit
+		}
+	}
+	if limit > objstore.MaxAggLimit {
+		limit = objstore.MaxAggLimit
 	}
 	more := len(order) > limit
 	if more {
@@ -610,7 +682,22 @@ func (te *temporalEvaluator) aggregateSlice(ctx context.Context, typ string, obj
 				metricsMap[name] = best
 			}
 		}
-		rows = append(rows, objstore.AggRow{Group: b.group, Metrics: metricsMap})
+		row := objstore.AggRow{Group: b.group, Metrics: metricsMap}
+		if b.geohash != "" {
+			if b.geoCount > 0 {
+				row.Centroid = &objstore.GeoPoint{
+					Lat: b.sumLat / float64(b.geoCount),
+					Lon: b.sumLon / float64(b.geoCount),
+				}
+			}
+			if bbox, center, err := objstore.DecodeGeohashBounds(b.geohash); err == nil {
+				row.BBox = &bbox
+				if row.Centroid == nil {
+					row.Centroid = &center
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
 	return rows, more, nil
 }
@@ -709,6 +796,74 @@ func (te *temporalEvaluator) evalObjectSet(ctx context.Context, def *objstore.Ob
 			cur = next
 		}
 		return cur, targetTyp, nil
+	case def.SpatialSearchAround != nil:
+		sa := def.SpatialSearchAround
+		pred, dist, err := objstore.ValidateSpatialJoinPredicate(sa.Predicate, sa.DistanceMeters)
+		if err != nil {
+			return nil, "", err
+		}
+		tgtOT := te.ont.ObjectTypes[strings.TrimSpace(sa.TargetType)]
+		if tgtOT == nil {
+			return nil, "", fmt.Errorf("%w: object type %q", objstore.ErrUnknownType, sa.TargetType)
+		}
+		if tgtOT.IsVirtualTable() || tgtOT.IsVirtual() {
+			return nil, "", fmt.Errorf("%w: targetType %q is virtual", objstore.ErrVirtualSpatialJoinUnsupported, sa.TargetType)
+		}
+		src, _, err := te.evalObjectSet(ctx, sa.EffectiveSource())
+		if err != nil {
+			return nil, "", err
+		}
+		if len(src) > objstore.MaxSpatialJoinSourceObjects {
+			return nil, "", fmt.Errorf("%w: source objectSet has %d visible objects (max %d)",
+				objstore.ErrSpatialJoinSourceTooLarge, len(src), objstore.MaxSpatialJoinSourceObjects)
+		}
+		srcShapes := make([]*objstore.GeoShape, 0, len(src))
+		for _, so := range src {
+			sot := te.ont.ObjectTypes[so.Ref.Type]
+			if sot == nil {
+				continue
+			}
+			sp := sot.Properties[strings.Split(sa.SourceField, ".")[0]]
+			if sp == nil {
+				continue
+			}
+			raw := nestedFieldVal(so.Props, sa.SourceField)
+			if raw == nil {
+				continue
+			}
+			if sh, serr := objstore.ShapeFromPropertyValue(sp.Type.Base, raw); serr == nil && sh != nil {
+				srcShapes = append(srcShapes, sh)
+			}
+		}
+		if len(srcShapes) == 0 {
+			return nil, tgtOT.APIName, nil
+		}
+		targets, _, err := te.visibleObjects(ctx, tgtOT.APIName)
+		if err != nil {
+			return nil, "", err
+		}
+		tp := tgtOT.Properties[strings.Split(sa.TargetField, ".")[0]]
+		if tp == nil {
+			return nil, "", fmt.Errorf("%w: unknown property %s.%s", objstore.ErrInvalidQuery, tgtOT.APIName, sa.TargetField)
+		}
+		var out []*objstore.Object
+		for _, to := range targets {
+			raw := nestedFieldVal(to.Props, sa.TargetField)
+			if raw == nil {
+				continue
+			}
+			tShape, serr := objstore.ShapeFromPropertyValue(tp.Type.Base, raw)
+			if serr != nil || tShape == nil {
+				continue
+			}
+			for _, sShape := range srcShapes {
+				if hit, herr := objstore.EvalSpatialJoinPredicate(pred, dist, sShape, tShape); herr == nil && hit {
+					out = append(out, to)
+					break
+				}
+			}
+		}
+		return out, tgtOT.APIName, nil
 	case def.NarrowTo != nil:
 		src, _, err := te.evalObjectSet(ctx, &def.NarrowTo.From)
 		if err != nil {

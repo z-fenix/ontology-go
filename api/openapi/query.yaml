@@ -678,6 +678,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/PageTokenExpired'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objectSets/aggregate:
@@ -797,6 +799,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/PageTokenExpired'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objectSets/{objectSetId}/aggregate:
@@ -4751,6 +4755,7 @@ components:
           - exact
           - dateHistogram
           - range
+          - geohash
           description: Grouping bucket mode (default exact).
         name:
           type: string
@@ -4773,6 +4778,31 @@ components:
           items:
             $ref: '#/components/schemas/RangeBucket'
           description: Required when kind is range.
+        precision:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: Required when kind is geohash (WGS84 geohash precision 1..8).
+    GeoBoundingBox:
+      type: object
+      required:
+      - minLat
+      - minLon
+      - maxLat
+      - maxLon
+      properties:
+        minLat:
+          type: number
+          format: double
+        minLon:
+          type: number
+          format: double
+        maxLat:
+          type: number
+          format: double
+        maxLon:
+          type: number
+          format: double
     TextSearchRequest:
       type: object
       required:
@@ -4989,6 +5019,37 @@ components:
               $ref: '#/components/schemas/ObjectSetDef'
             link:
               type: string
+        spatialSearchAround:
+          type: object
+          required:
+          - source
+          - sourceField
+          - targetType
+          - targetField
+          - predicate
+          additionalProperties: false
+          description: Cross-object zero-foreign-key spatial join (enforces dual-side authorization, <= 5,000 visible source objects, and distanceMeters <= 500,000).
+          properties:
+            source:
+              $ref: '#/components/schemas/ObjectSetDef'
+            sourceField:
+              type: string
+            targetType:
+              type: string
+            targetField:
+              type: string
+            predicate:
+              type: string
+              enum:
+              - intersects
+              - within
+              - contains
+              - withinDistance
+            distanceMeters:
+              type: number
+              format: double
+              minimum: 0
+              maximum: 500000
         narrowTo:
           type: object
           required:
@@ -5336,6 +5397,10 @@ components:
               metrics:
                 type: object
                 additionalProperties: true
+              centroid:
+                $ref: '#/components/schemas/GeoPoint'
+              bbox:
+                $ref: '#/components/schemas/GeoBoundingBox'
         truncated:
           type: boolean
           description: More groups exist than limit.
@@ -6058,6 +6123,12 @@ components:
             $ref: '#/components/schemas/Error'
     Conflict:
       description: Operation conflict (for example, MDM_REQUIRES_MAIN when invoked inside a Scenario or non-main branch).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: Request exceeded a runtime guardrail (for example, SPATIAL_JOIN_SOURCE_TOO_LARGE or ASOF_SCAN_LIMIT_EXCEEDED).
       content:
         application/json:
           schema:

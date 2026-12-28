@@ -819,6 +819,17 @@ export interface AutomationType {
       threshold: number;
       cooldownMinutes?: number;
     };
+    geofence?: {
+      objectType: string;
+      geometryProperty: string;
+      transition: "ENTER" | "EXIT" | "BOTH" | string;
+      zoneObjectType: string;
+      zoneGeometryProperty: string;
+      zoneWhere?: Record<string, unknown>;
+      condition?: string;
+      bufferMeters?: number;
+      includeInitialSync?: boolean;
+    };
   };
   action?: { type?: string; parameters?: Record<string, string> };
   effect?: { agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string } };
@@ -1143,13 +1154,21 @@ export interface FacetRequest {
   ranges?: RangeBucket[];
 }
 
+export interface GeoBoundingBox {
+  minLat: number;
+  minLon: number;
+  maxLat: number;
+  maxLon: number;
+}
+
 export interface GroupBucket {
   field: string;
-  kind?: "exact" | "dateHistogram" | "range";
+  kind?: "exact" | "dateHistogram" | "range" | "geohash";
   name?: string;
   interval?: "hour" | "day" | "week" | "month" | "quarter" | "year";
   timeZone?: string;
   ranges?: RangeBucket[];
+  precision?: number;
 }
 
 export type AggregateMetricOp =
@@ -1178,7 +1197,12 @@ export interface Page<T = ObjectView> {
 }
 
 export interface AggregateResult {
-  groups: Array<{ group?: Record<string, unknown>; metrics: Record<string, unknown> }>;
+  groups: Array<{
+    group?: Record<string, unknown>;
+    metrics: Record<string, unknown>;
+    centroid?: { lat: number; lon: number };
+    bbox?: GeoBoundingBox;
+  }>;
   truncated: boolean;
   ontologyVersion: number;
   visibility?: string;
@@ -2299,6 +2323,8 @@ export interface WorkshopMapLayerSpec {
   colorProperty?: string;
   color?: string;
   opacity?: number;
+  clusterMode?: "none" | "geohash";
+  geohashPrecision?: number;
   /** A click on an object of this layer runs these events instead of those of the widget. */
   events?: { onRowClick?: WorkshopEventActionSpec[] };
 }

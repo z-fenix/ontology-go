@@ -180,12 +180,12 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 	}
 }
 
-// eventObjectTypes lists the object types any enabled event- or objectSet-triggered automation watches.
+// eventObjectTypes lists the object types any enabled event-, objectSet-, or geofence-triggered automation watches.
 func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, at := range ont.Automations {
-		if !at.Enabled || (at.Trigger.Event == nil && at.Trigger.ObjectSet == nil) {
+		if !at.Enabled || (at.Trigger.Event == nil && at.Trigger.ObjectSet == nil && at.Trigger.Geofence == nil) {
 			continue
 		}
 		for _, typ := range TriggerObjectTypesOf(ont, at).Participating {
@@ -242,6 +242,11 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 			matched, condErr = p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
 		case at.Trigger.ObjectSet != nil:
 			matched, condErr = EvaluateObjectSetTransitionInOntology(ont, p.cond, at, ev)
+		case at.Trigger.Geofence != nil:
+			if err := p.handleGeofenceAutomation(ctx, ont, at, row, ev, run, maxDepth); err != nil {
+				return err
+			}
+			continue
 		default:
 			continue
 		}

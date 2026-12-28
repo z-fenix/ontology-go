@@ -642,6 +642,18 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"searchAround": m{"type": "object", "required": []string{"from", "link"}, "additionalProperties": false, "properties": m{
 				"from": ref("ObjectSetDef"), "link": m{"type": "string"},
 			}},
+			"spatialSearchAround": m{"type": "object",
+				"required":             []string{"source", "sourceField", "targetType", "targetField", "predicate"},
+				"additionalProperties": false,
+				"description":          "Cross-object zero-foreign-key spatial join (enforces dual-side authorization, <= 5,000 visible source objects, and distanceMeters <= 500,000).",
+				"properties": m{
+					"source":         ref("ObjectSetDef"),
+					"sourceField":    m{"type": "string"},
+					"targetType":     m{"type": "string"},
+					"targetField":    m{"type": "string"},
+					"predicate":      m{"type": "string", "enum": []string{"intersects", "within", "contains", "withinDistance"}},
+					"distanceMeters": m{"type": "number", "format": "double", "minimum": 0, "maximum": 500000},
+				}},
 			"narrowTo": m{"type": "object", "required": []string{"from"}, "additionalProperties": false,
 				"description": "Narrow an interface ObjectSet to an implementing ObjectType or sub-InterfaceType (400 INVALID_INTERFACE_NARROWING on invalid target).",
 				"properties": m{
@@ -672,10 +684,17 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 	schemas["RangeBucket"] = m{"type": "object", "properties": m{
 		"label": m{"type": "string"}, "from": m{"type": "number", "format": "double"}, "to": m{"type": "number", "format": "double"},
 	}}
+	schemas["GeoBoundingBox"] = m{"type": "object", "required": []string{"minLat", "minLon", "maxLat", "maxLon"}, "properties": m{
+		"minLat": m{"type": "number", "format": "double"},
+		"minLon": m{"type": "number", "format": "double"},
+		"maxLat": m{"type": "number", "format": "double"},
+		"maxLon": m{"type": "number", "format": "double"},
+	}}
 	schemas["GroupBucket"] = m{"type": "object", "required": []string{"field"}, "properties": m{
-		"field": m{"type": "string"}, "kind": m{"type": "string", "enum": []string{"exact", "dateHistogram", "range"}},
+		"field": m{"type": "string"}, "kind": m{"type": "string", "enum": []string{"exact", "dateHistogram", "range", "geohash"}},
 		"name": m{"type": "string"}, "interval": m{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
 		"timeZone": m{"type": "string"}, "ranges": m{"type": "array", "items": ref("RangeBucket")},
+		"precision": m{"type": "integer", "minimum": 1, "maximum": 8},
 	}}
 	schemas["FacetRequest"] = m{"type": "object", "required": []string{"field"}, "properties": m{
 		"field": m{"type": "string"}, "size": m{"type": "integer", "minimum": 1, "maximum": 100},

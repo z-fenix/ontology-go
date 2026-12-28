@@ -53,7 +53,7 @@ func javaClassName(apiName string) string {
 		n = "T_" + n
 	}
 	switch n {
-	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "RangeBucket", "GroupBucket", "OntologyObject", "Page", "SearchHit",
+	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "RangeBucket", "GroupBucket", "GeoBoundingBox", "OntologyObject", "Page", "SearchHit",
 		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
 		"SavedObjectSet", "SavedObjectSetApi",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult",

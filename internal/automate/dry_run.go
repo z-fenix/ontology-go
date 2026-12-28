@@ -92,10 +92,12 @@ type DryRunResult struct {
 
 // dryRun collects what a simulation finds.
 type dryRun struct {
-	ont    *spec.CompiledOntology
-	at     *spec.AutomationType
-	viewer ObjectViewer
-	res    *DryRunResult
+	ont       *spec.CompiledOntology
+	at        *spec.AutomationType
+	objects   *objstore.Store
+	viewer    ObjectViewer
+	res       *DryRunResult
+	zoneViews map[string]ObjectView
 	// visible holds, for each of res.ObjectTypes, the matches that the caller may view.
 	visible [][]DryRunMatch
 }
@@ -109,14 +111,18 @@ type dryRunBatch struct {
 
 // dryRunMember is an object that meets the condition of the trigger.
 type dryRunMember struct {
-	object *objstore.Object
-	metric float64 // of a time series trigger
+	object     *objstore.Object
+	metric     float64 // of a time series trigger
+	zoneKey    string
+	zoneObj    *objstore.Object
+	transition string
 }
 
 // DryRun simulates at without side effects. It evaluates the objects as the automation does, whoever asks, and lists
 // what viewer allows. The size of an object set is counted in the database if its condition can be translated.
 func DryRun(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, objects *objstore.Store, series SeriesReader, viewer ObjectViewer) (*DryRunResult, error) {
 	d := newDryRun(ont, at, viewer)
+	d.objects = objects
 	if at.Trigger.Schedule != nil {
 		return d.schedule()
 	}
@@ -244,6 +250,24 @@ func (d *dryRun) scan(ctx context.Context, batches []dryRunBatch, series SeriesR
 	if err != nil {
 		return nil, err
 	}
+	var zones []geofenceZone
+	if gf := d.at.Trigger.Geofence; gf != nil {
+		zones, err = loadActiveGeofenceZones(ctx, d.objects, d.ont, gf)
+		if err != nil {
+			return nil, dryRunFailed(err)
+		}
+		if len(zones) > 0 && d.viewer != nil {
+			zpks := make([]string, len(zones))
+			for i, z := range zones {
+				zpks[i] = z.obj.Ref.PK
+			}
+			zv, zerr := d.viewer.ViewObjects(ctx, gf.ZoneObjectType, zpks)
+			if zerr != nil {
+				return nil, zerr
+			}
+			d.zoneViews = zv
+		}
+	}
 	var set setEvaluation
 	unread, unreadErr := 0, error(nil)
 	matches := func(typ string, obj *objstore.Object) (m dryRunMember, ok bool, err error) {
@@ -265,6 +289,42 @@ func (d *dryRun) scan(ctx context.Context, batches []dryRunBatch, series SeriesR
 			}
 			ok = readErr == nil && has && CompareThreshold(value, tr.TimeSeries.Op, tr.TimeSeries.Threshold)
 			m.metric = value
+		case tr.Geofence != nil:
+			gf := tr.Geofence
+			if strings.TrimSpace(gf.Condition) != "" {
+				condOK, cerr := cc.evalEvent(d.at.APIName, gf.Condition,
+					Event{ObjectType: typ, PK: obj.Ref.PK, Op: "MODIFY", Source: objstore.OutboxSourceAction, Object: obj.Props})
+				if cerr != nil {
+					return m, false, dryRunFailed(cerr)
+				}
+				if !condOK {
+					return m, false, nil
+				}
+			}
+			sh := parseTrackedGeoShape(d.ont, typ, gf.GeometryProperty, obj.Props)
+			if sh == nil {
+				return m, false, nil
+			}
+			var insideZone *geofenceZone
+			for i := range zones {
+				if EvalGeofenceHysteresis(zones[i].shape, sh, false, gf.BufferMeters) {
+					insideZone = &zones[i]
+					break
+				}
+			}
+			if gf.Transition == "EXIT" {
+				if insideZone == nil && len(zones) > 0 {
+					ok = true
+					m.transition = "EXIT"
+					m.zoneKey = zones[0].obj.Ref.PK
+					m.zoneObj = zones[0].obj
+				}
+			} else if insideZone != nil {
+				ok = true
+				m.transition = "ENTER"
+				m.zoneKey = insideZone.obj.Ref.PK
+				m.zoneObj = insideZone.obj
+			}
 		default:
 			err = errors.New("unsupported trigger kind")
 		}
@@ -317,6 +377,11 @@ func (d *dryRun) scan(ctx context.Context, batches []dryRunBatch, series SeriesR
 			}
 			res.Summary += fmt.Sprintf("; %d could not be read: %v", unread, unreadErr)
 		}
+	case tr.Geofence != nil:
+		res.EvaluationMode = "SPATIAL_GEOFENCE"
+		res.Summary = fmt.Sprintf("Evaluated %d %s objects against %d %s geofence zones (%s, buffer=%.0fm); %d matched",
+			res.EvaluatedCount, tr.Geofence.ObjectType, len(zones), tr.Geofence.ZoneObjectType,
+			tr.Geofence.Transition, tr.Geofence.BufferMeters, res.MatchedCount)
 	}
 	return res, nil
 }
@@ -410,6 +475,8 @@ func (d *dryRun) describe(typ string, m dryRunMember, v ObjectView) DryRunMatch 
 	}
 	vars := eventVars(Event{ObjectType: typ, PK: out.PK, Op: on, Object: props})
 	metricRedacted := false
+	zoneRedacted := false
+	zoneRedactedProps := map[string]bool{}
 	if tr := d.at.Trigger.TimeSeries; tr != nil {
 		if metricRedacted = redacted[tr.Property]; metricRedacted {
 			out.Note = fmt.Sprintf("%s(%s) %s %.2f", tr.Agg, tr.Property, tr.Op, tr.Threshold)
@@ -420,10 +487,39 @@ func (d *dryRun) describe(typ string, m dryRunMember, v ObjectView) DryRunMatch 
 			out.Note = fmt.Sprintf("%s(%s)=%.2f %s %.2f", tr.Agg, tr.Property, shown, tr.Op, tr.Threshold)
 		}
 	}
+	if gf := d.at.Trigger.Geofence; gf != nil {
+		vars["transition"] = m.transition
+		vars["zoneObjectType"] = gf.ZoneObjectType
+		geoRedacted := redacted[gf.GeometryProperty]
+		zv, zoneVisible := d.zoneViews[m.zoneKey]
+		if geoRedacted || !zoneVisible {
+			zoneRedacted = true
+			out.Note = fmt.Sprintf("Geofence %s (%s)", m.transition, gf.ZoneObjectType)
+		} else {
+			vars["zoneKey"] = m.zoneKey
+			vars["zonePk"] = m.zoneKey
+			zProps := map[string]any{}
+			for _, rp := range zv.Redacted {
+				zoneRedactedProps[rp] = true
+			}
+			if m.zoneObj != nil {
+				for k := range m.zoneObj.Props {
+					if seen, has := zv.Properties[k]; has && !zoneRedactedProps[k] {
+						zProps[k] = seen
+					} else {
+						zoneRedactedProps[k] = true
+						zProps[k] = nil
+					}
+				}
+			}
+			vars["zone"] = zProps
+			out.Note = fmt.Sprintf("Geofence %s %s/%s", m.transition, gf.ZoneObjectType, m.zoneKey)
+		}
+	}
 
 	templates := map[string]string{}
 	for name, tmpl := range d.at.Action.Parameters {
-		if usesRedacted(tmpl, redacted, metricRedacted) {
+		if usesRedactedWithZone(tmpl, redacted, metricRedacted, zoneRedacted, zoneRedactedProps) {
 			out.RedactedParams = append(out.RedactedParams, name)
 		} else {
 			templates[name] = tmpl
@@ -443,6 +539,10 @@ func (d *dryRun) describe(typ string, m dryRunMember, v ObjectView) DryRunMatch 
 
 // usesRedacted reports whether tmpl reads one of the redacted properties, or the metric when that is redacted.
 func usesRedacted(tmpl string, redacted map[string]bool, metricRedacted bool) bool {
+	return usesRedactedWithZone(tmpl, redacted, metricRedacted, false, nil)
+}
+
+func usesRedactedWithZone(tmpl string, redacted map[string]bool, metricRedacted, zoneRedacted bool, zoneRedactedProps map[string]bool) bool {
 	for _, m := range templateRe.FindAllStringSubmatch(tmpl, -1) {
 		switch path := strings.Split(m[1], "."); path[0] {
 		case "object":
@@ -451,6 +551,17 @@ func usesRedacted(tmpl string, redacted map[string]bool, metricRedacted bool) bo
 			}
 		case "metricValue":
 			if metricRedacted {
+				return true
+			}
+		case "zoneKey", "zonePk":
+			if zoneRedacted {
+				return true
+			}
+		case "zone":
+			if zoneRedacted {
+				return true
+			}
+			if len(path) == 1 && len(zoneRedactedProps) > 0 || len(path) > 1 && zoneRedactedProps[path[1]] {
 				return true
 			}
 		}

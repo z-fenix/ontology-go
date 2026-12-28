@@ -18,20 +18,52 @@ type RangeBucket struct {
 	To    *float64 `json:"to,omitempty"`   // exclusive upper bound (nil = +inf)
 }
 
-// GroupBucket declares one structured grouping dimension (exact value, dateHistogram, or numeric range).
+// GroupBucket declares one structured grouping dimension (exact value, dateHistogram, numeric range, or geohash).
 type GroupBucket struct {
-	Field    string        `json:"field"`
-	Kind     string        `json:"kind,omitempty"`     // exact (default) | dateHistogram | range
-	Name     string        `json:"name,omitempty"`     // key in AggRow.Group (defaults to Field)
-	Interval string        `json:"interval,omitempty"` // hour | day | week | month | quarter | year (for dateHistogram)
-	TimeZone string        `json:"timeZone,omitempty"` // IANA timezone, default "UTC" (for dateHistogram)
-	Ranges   []RangeBucket `json:"ranges,omitempty"`   // numeric intervals (for range)
+	Field     string        `json:"field"`
+	Kind      string        `json:"kind,omitempty"`      // exact (default) | dateHistogram | range | geohash
+	Name      string        `json:"name,omitempty"`      // key in AggRow.Group (defaults to Field)
+	Interval  string        `json:"interval,omitempty"`  // hour | day | week | month | quarter | year (for dateHistogram)
+	TimeZone  string        `json:"timeZone,omitempty"`  // IANA timezone, default "UTC" (for dateHistogram)
+	Ranges    []RangeBucket `json:"ranges,omitempty"`    // numeric intervals (for range)
+	Precision int           `json:"precision,omitempty"` // 1..8 (for geohash)
 }
 
 // GroupCol identifies one SELECT group expression and how scanAggRows decodes it.
 type groupCol struct {
-	key  string
-	prop *spec.Property // nil for computed bucket strings (dateHistogram / range)
+	key        string
+	prop       *spec.Property // nil for computed bucket strings (dateHistogram / range / geohash)
+	isGeohash  bool
+	ptGeomSQL  string
+	nonNullSQL string
+}
+
+func geohashGroupIndex(groups []groupCol) int {
+	for i, g := range groups {
+		if g.isGeohash {
+			return i
+		}
+	}
+	return -1
+}
+
+func geohashNonNullConds(groups []groupCol) []string {
+	var conds []string
+	for _, g := range groups {
+		if g.isGeohash && g.nonNullSQL != "" {
+			conds = append(conds, g.nonNullSQL)
+		}
+	}
+	return conds
+}
+
+func hasGeohashBucket(buckets []GroupBucket) bool {
+	for _, gb := range buckets {
+		if strings.EqualFold(strings.TrimSpace(gb.Kind), "geohash") {
+			return true
+		}
+	}
+	return false
 }
 
 // GroupBucketKey returns the output map key in AggRow.Group for gb.
@@ -319,7 +351,27 @@ func compileGroupBucketSQL(b *builder, resolveProp func(field string) (string, *
 		expr := fmt.Sprintf("CASE WHEN %s IS NULL THEN NULL %s ELSE NULL END", colSQL, strings.Join(cases, " "))
 		return expr, groupCol{key: key}, nil
 
+	case "geohash":
+		base := prop.Type.Base
+		if base != spec.TGeoPoint && base != spec.TGeoShape {
+			return "", groupCol{}, fmt.Errorf("%w: geohash bucket requires a geopoint or geoshape field, %s is %s", ErrInvalidQuery, field, prop.Type)
+		}
+		if err := ValidateGeohashPrecision(gb.Precision); err != nil {
+			return "", groupCol{}, err
+		}
+		ptGeom := "(" + colSQL + ")::geometry"
+		if base == spec.TGeoShape {
+			ptGeom = "ST_Centroid(" + colSQL + ")"
+		}
+		expr := fmt.Sprintf("ST_GeoHash(%s, %s)", ptGeom, b.raw(gb.Precision, "::integer"))
+		return expr, groupCol{
+			key:        key,
+			isGeohash:  true,
+			ptGeomSQL:  ptGeom,
+			nonNullSQL: fmt.Sprintf("(%s IS NOT NULL)", colSQL),
+		}, nil
+
 	default:
-		return "", groupCol{}, fmt.Errorf("%w: unsupported groupByBuckets kind %q (expected exact, dateHistogram, range)", ErrInvalidQuery, gb.Kind)
+		return "", groupCol{}, fmt.Errorf("%w: unsupported groupByBuckets kind %q (expected exact, dateHistogram, range, geohash)", ErrInvalidQuery, gb.Kind)
 	}
 }

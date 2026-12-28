@@ -1498,12 +1498,27 @@ type AgentType struct {
 }
 
 // AutomationTrigger fires an AutomationType on an object event, cron schedule, ObjectSet change,
-// or federated timeseries threshold; exactly one trigger block must be set (AU001).
+// federated timeseries threshold, or spatial geofence transition; exactly one trigger block must be set (AU001).
 type AutomationTrigger struct {
 	Event      *AutomationEvent             `json:"event,omitempty"`
 	Schedule   *AutomationSchedule          `json:"schedule,omitempty"`
 	ObjectSet  *AutomationObjectSetTrigger  `json:"objectSet,omitempty"`
 	TimeSeries *AutomationTimeSeriesTrigger `json:"timeseries,omitempty"`
+	Geofence   *AutomationGeofenceTrigger   `json:"geofence,omitempty"`
+}
+
+// AutomationGeofenceTrigger fires when tracked objects enter or exit dynamic geospatial zones
+// stored as another ObjectType's geoshape property, with optional anti-jitter hysteresis bufferMeters.
+type AutomationGeofenceTrigger struct {
+	ObjectType           string         `json:"objectType" yaml:"objectType"`
+	GeometryProperty     string         `json:"geometryProperty" yaml:"geometryProperty"`
+	Transition           string         `json:"transition" yaml:"transition"` // ENTER | EXIT | BOTH
+	ZoneObjectType       string         `json:"zoneObjectType" yaml:"zoneObjectType"`
+	ZoneGeometryProperty string         `json:"zoneGeometryProperty" yaml:"zoneGeometryProperty"`
+	ZoneWhere            map[string]any `json:"zoneWhere,omitempty" yaml:"zoneWhere,omitempty"`
+	Condition            string         `json:"condition,omitempty" yaml:"condition,omitempty"`
+	BufferMeters         float64        `json:"bufferMeters,omitempty" yaml:"bufferMeters,omitempty"`
+	IncludeInitialSync   bool           `json:"includeInitialSync,omitempty" yaml:"includeInitialSync,omitempty"`
 }
 
 // AutomationObjectSetTrigger fires when objects enter/leave a filtered ObjectSet or its cardinality

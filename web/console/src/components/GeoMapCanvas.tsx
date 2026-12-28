@@ -68,6 +68,16 @@ type TileMode = "offline-grid" | "intranet";
 type DrawMode = "none" | "radius" | "rect" | "polygon";
 
 function makeMarkerIcon(m: GeoMapMarker, isSelected: boolean): L.DivIcon {
+  if (m.badge) {
+    const size = isSelected ? 32 : 28;
+    const ring = isSelected ? `0 0 0 4px ${m.color}55, 0 2px 8px rgba(15,23,42,.55)` : `0 2px 6px rgba(15,23,42,.45)`;
+    return L.divIcon({
+      className: "leaflet-div-icon",
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2],
+      html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${m.color};color:#f8fafc;border:2px solid #e2e8f0;box-shadow:${ring};display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;font-family:ui-monospace,SFMono-Regular,monospace;">${m.badge}</div>`,
+    });
+  }
   const size = isSelected ? 18 : 13;
   const ring = isSelected ? `0 0 0 4px ${m.color}44, 0 2px 6px rgba(15,23,42,.35)` : `0 1px 4px rgba(15,23,42,.28)`;
   return L.divIcon({

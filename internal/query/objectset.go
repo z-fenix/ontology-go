@@ -169,7 +169,7 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller,
 		return nil, apperr.BadRequest("INVALID_QUERY", "objectSet exceeds maximum nesting depth %d", objstore.MaxObjectSetDepth)
 	}
 	if def.Ref != nil {
-		if def.Base != nil || def.Filter != nil || def.SearchAround != nil || def.NarrowTo != nil || def.Union != nil || def.Intersect != nil || def.Subtract != nil {
+		if def.Base != nil || def.Filter != nil || def.SearchAround != nil || def.SpatialSearchAround != nil || def.NarrowTo != nil || def.Union != nil || def.Intersect != nil || def.Subtract != nil {
 			return nil, apperr.BadRequest("INVALID_QUERY", "ref cannot be combined with other objectSet operators in the same node")
 		}
 		id := def.Ref.ObjectSetID
@@ -224,6 +224,16 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller,
 			return nil, err
 		}
 		out.SearchAround = &objstore.SearchAroundObjectSet{From: *from, Link: def.SearchAround.Link}
+	}
+	if def.SpatialSearchAround != nil {
+		src, err := s.expandObjectSet(ctx, ontName, c, def.SpatialSearchAround.EffectiveSource(), depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		saCopy := *def.SpatialSearchAround
+		saCopy.Source = *src
+		saCopy.From = nil
+		out.SpatialSearchAround = &saCopy
 	}
 	if def.NarrowTo != nil {
 		from, err := s.expandObjectSet(ctx, ontName, c, &def.NarrowTo.From, depth+1, seen)
@@ -281,6 +291,9 @@ func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjec
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
 		return nil, err
 	}
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
@@ -388,6 +401,9 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+		return nil, err
+	}
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
@@ -468,6 +484,9 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
 		return nil, err
 	}
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)

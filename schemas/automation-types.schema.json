@@ -45,7 +45,7 @@
     },
     "enabled": {
      "type": "boolean",
-     "description": "Default true (AU001-AU010 run either way)."
+     "description": "Default true (AU001-AU011 run either way)."
     },
     "trigger": {
      "$ref": "automation-types.schema.json#/$defs/trigger"
@@ -62,6 +62,10 @@
      "items": {
       "$ref": "automation-types.schema.json#/$defs/effectStep"
      }
+    },
+    "muteWindow": {
+     "type": "string",
+     "description": "Optional Go duration shorthand (e.g. 10m) equivalent to muteWindowSeconds."
     },
     "muteWindowSeconds": {
      "type": "integer",
@@ -261,6 +265,55 @@
       "cooldownMinutes": {
        "type": "integer",
        "minimum": 0
+      }
+     }
+    },
+    "geofence": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "objectType",
+      "geometryProperty",
+      "transition",
+      "zoneObjectType",
+      "zoneGeometryProperty"
+     ],
+     "properties": {
+      "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "geometryProperty": {
+       "$ref": "common.schema.json#/$defs/memberName"
+      },
+      "transition": {
+       "type": "string",
+       "enum": [
+        "ENTER",
+        "EXIT",
+        "BOTH"
+       ]
+      },
+      "zoneObjectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "zoneGeometryProperty": {
+       "$ref": "common.schema.json#/$defs/memberName"
+      },
+      "zoneWhere": {
+       "type": "object",
+       "description": "Optional declarative filter selecting active zone objects."
+      },
+      "condition": {
+       "type": "string",
+       "description": "Optional CEL predicate evaluated on the tracked object."
+      },
+      "bufferMeters": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100000
+      },
+      "includeInitialSync": {
+       "type": "boolean"
       }
      }
     }

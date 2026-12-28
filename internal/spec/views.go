@@ -184,14 +184,16 @@ type WorkshopButtonSpec struct {
 
 // WorkshopMapLayer declares one geopoint or geoshape layer overlaid inside a spatial_map widget.
 type WorkshopMapLayer struct {
-	ID            string  `yaml:"id" json:"id"`
-	Label         string  `yaml:"label,omitempty" json:"label,omitempty"`
-	I18n          I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	InputVariable string  `yaml:"inputVariable" json:"inputVariable"`
-	GeoProperty   string  `yaml:"geoProperty,omitempty" json:"geoProperty,omitempty"`
-	ColorProperty string  `yaml:"colorProperty,omitempty" json:"colorProperty,omitempty"`
-	Color         string  `yaml:"color,omitempty" json:"color,omitempty"`
-	Opacity       float64 `yaml:"opacity,omitempty" json:"opacity,omitempty"`
+	ID               string  `yaml:"id" json:"id"`
+	Label            string  `yaml:"label,omitempty" json:"label,omitempty"`
+	I18n             I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	InputVariable    string  `yaml:"inputVariable" json:"inputVariable"`
+	GeoProperty      string  `yaml:"geoProperty,omitempty" json:"geoProperty,omitempty"`
+	ColorProperty    string  `yaml:"colorProperty,omitempty" json:"colorProperty,omitempty"`
+	Color            string  `yaml:"color,omitempty" json:"color,omitempty"`
+	Opacity          float64 `yaml:"opacity,omitempty" json:"opacity,omitempty"`
+	ClusterMode      string  `yaml:"clusterMode,omitempty" json:"clusterMode,omitempty"`           // "" | none | geohash
+	GeohashPrecision int     `yaml:"geohashPrecision,omitempty" json:"geohashPrecision,omitempty"` // 1..8 when clusterMode is geohash
 	// Events run on a click in this layer, instead of the events of the widget.
 	Events *WorkshopMapLayerEvents `yaml:"events,omitempty" json:"events,omitempty"`
 }

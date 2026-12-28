@@ -61,11 +61,13 @@ export interface FacetRequest<F extends string = string> {
 
 export interface GroupBucket<F extends string = string> {
   field: F;
-  kind?: "exact" | "dateHistogram" | "range";
+  kind?: "exact" | "dateHistogram" | "range" | "geohash";
   name?: string;
   interval?: "hour" | "day" | "week" | "month" | "quarter" | "year";
   timeZone?: string;
   ranges?: RangeBucket[];
+  /** WGS84 geohash precision (1..8) when kind is "geohash". */
+  precision?: number;
 }
 
 export interface SearchResultPage<T extends string, P> {
@@ -85,6 +87,23 @@ export type Scalar = string | number | boolean | null;
 export interface GeoPoint {
   lat: number;
   lon: number;
+}
+
+export interface GeoBoundingBox {
+  minLat: number;
+  minLon: number;
+  maxLat: number;
+  maxLon: number;
+}
+
+export type SpatialJoinPredicate = "intersects" | "within" | "contains" | "withinDistance";
+
+export interface SpatialSearchAroundOptions<TT extends string = string> {
+  sourceField: string;
+  targetType: TT;
+  targetField: string;
+  predicate: SpatialJoinPredicate;
+  distanceMeters?: number;
 }
 
 export interface GeoShape {
@@ -150,6 +169,9 @@ export const geo = {
   },
   geoContains<F extends string>(field: F, shape: GeoShape): ScalarWhere<F> {
     return { geoContains: { field, shape } };
+  },
+  geohashBucket<F extends string>(field: F, precision: number, name?: string): GroupBucket<F> {
+    return { field, kind: "geohash", precision, ...(name ? { name } : {}) };
   },
 };
 
@@ -242,12 +264,22 @@ export interface InterfaceAggregateRequest<F extends string = string, W = Where<
   asOf?: string;
 }
 
-/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, narrowTo, union, intersect, subtract). */
+/** Composable ObjectSet algebra AST (base, ref, filter, searchAround, spatialSearchAround, narrowTo, union, intersect, subtract). */
 export type ObjectSetDef =
   | { base: { objectType?: string; interfaceType?: string } }
   | { ref: { objectSetId: string } }
   | { filter: { from: ObjectSetDef; where?: Where<string> } }
   | { searchAround: { from: ObjectSetDef; link: string } }
+  | {
+      spatialSearchAround: {
+        source: ObjectSetDef;
+        sourceField: string;
+        targetType: string;
+        targetField: string;
+        predicate: SpatialJoinPredicate;
+        distanceMeters?: number;
+      };
+    }
   | { narrowTo: { from: ObjectSetDef; objectType?: string; interfaceType?: string } }
   | { union: ObjectSetDef[] }
   | { intersect: ObjectSetDef[] }
@@ -331,7 +363,12 @@ export interface SavedObjectSetAggregateRequest<F extends string = string> {
 }
 
 export interface AggregateResult {
-  groups: Array<{ group?: Record<string, unknown>; metrics: Record<string, unknown> }>;
+  groups: Array<{
+    group?: Record<string, unknown>;
+    metrics: Record<string, unknown>;
+    centroid?: GeoPoint;
+    bbox?: GeoBoundingBox;
+  }>;
   truncated: boolean;
   ontologyVersion: number;
   visibility?: Visibility;
@@ -1410,6 +1447,22 @@ export class ObjectSetExpr<T extends string = string, P = Record<string, unknown
 
   narrowToInterface<NI extends string = string, NP = Record<string, unknown>>(interfaceType: NI): ObjectSetExpr<NI, NP> {
     return new ObjectSetExpr<NI, NP>(this.t, { narrowTo: { from: this.ast, interfaceType } });
+  }
+
+  /** Cross-object zero-foreign-key spatial join (intersects | within | contains | withinDistance <= 500,000m). */
+  spatialSearchAround<TT extends string = string, TP = Record<string, unknown>>(
+    opts: SpatialSearchAroundOptions<TT>,
+  ): ObjectSetExpr<TT, TP> {
+    return new ObjectSetExpr<TT, TP>(this.t, {
+      spatialSearchAround: {
+        source: this.ast,
+        sourceField: opts.sourceField,
+        targetType: opts.targetType,
+        targetField: opts.targetField,
+        predicate: opts.predicate,
+        ...(opts.distanceMeters !== undefined ? { distanceMeters: opts.distanceMeters } : {}),
+      },
+    });
   }
 
   union(...others: Array<ObjectSetExpr<T, P> | ObjectSetDef>): ObjectSetExpr<T, P> {

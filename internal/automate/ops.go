@@ -70,6 +70,8 @@ func TriggerKindOf(at *spec.AutomationType) string {
 		return "OBJECT_SET"
 	case at.Trigger.TimeSeries != nil:
 		return "TIMESERIES"
+	case at.Trigger.Geofence != nil:
+		return "GEOFENCE"
 	default:
 		return "EVENT"
 	}

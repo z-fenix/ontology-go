@@ -1,9 +1,9 @@
-import { CheckCircle2, Clock, Eye, EyeOff, Layers, UserCheck, UserPlus, X } from "lucide-react";
+import { CheckCircle2, Clock, Eye, EyeOff, Grid3X3, Layers, UserCheck, UserPlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SessionConfig } from "../api";
+import { aggregateInterface, aggregateObjects, type SessionConfig } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
-import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input, useToast, type BadgeTone } from "../design-system";
+import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input, Select, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale, type AppLocale } from "../i18n";
 import { resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
@@ -102,6 +102,7 @@ function evalCondFormatColor(propSpec: Property | undefined, rawVal: unknown, fa
 
 interface WorkshopSpatialMapWidgetProps {
   ontology: CompiledOntology;
+  session?: SessionConfig;
   widget: WorkshopWidgetSpec;
   title: string;
   objectSets: Record<string, SpatialObjectSetBucket>;
@@ -110,8 +111,34 @@ interface WorkshopSpatialMapWidgetProps {
   onSpatialFilter?: (varName: string, q: GeoSpatialQuery | null, spatialField?: string) => void;
 }
 
+interface GeohashClusterCell {
+  layerId: string;
+  objectType: string;
+  geohash: string;
+  count: number;
+  centroid: { lat: number; lon: number };
+  bbox?: { minLat: number; minLon: number; maxLat: number; maxLon: number };
+  color: string;
+  layerLabel: string;
+}
+
+function spatialQueryToWhere(q: GeoSpatialQuery | null | undefined, field: string | undefined): Record<string, unknown> | undefined {
+  if (!q || !field) return undefined;
+  if (q.kind === "radius" && q.center && q.radiusKm) {
+    return { withinDistance: { field, center: q.center, distanceMeters: q.radiusKm * 1000 } };
+  }
+  if (q.kind === "bbox" && q.topLeft && q.bottomRight) {
+    return { withinBoundingBox: { field, topLeft: q.topLeft, bottomRight: q.bottomRight } };
+  }
+  if (q.kind === "polygon" && q.polygon) {
+    return { withinPolygon: { field, shape: q.polygon } };
+  }
+  return undefined;
+}
+
 export function WorkshopSpatialMapWidget({
   ontology,
+  session,
   widget,
   title,
   objectSets,
@@ -123,10 +150,94 @@ export function WorkshopSpatialMapWidget({
   const locale = (i18n.language || getCurrentLocale()) as AppLocale;
   const layers = widget.layers ?? [];
   const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
+  const defaultClusterLayer = layers.find((l) => l.clusterMode === "geohash" || (l.geohashPrecision ?? 0) > 0);
+  const [clusterEnabled, setClusterEnabled] = useState<boolean>(() => Boolean(defaultClusterLayer));
+  const [clusterPrecision, setClusterPrecision] = useState<number>(() => {
+    const p = defaultClusterLayer?.geohashPrecision;
+    return p && p >= 1 && p <= 8 ? p : 5;
+  });
+  const [clusterCells, setClusterCells] = useState<GeohashClusterCell[]>([]);
+  const [clusterLoading, setClusterLoading] = useState(false);
+  const [clusterTruncated, setClusterTruncated] = useState(false);
 
   const toggleLayer = (id: string) => {
     setHiddenLayers((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  useEffect(() => {
+    if (!clusterEnabled || !session) {
+      setClusterCells([]);
+      setClusterTruncated(false);
+      return;
+    }
+    let cancelled = false;
+    setClusterLoading(true);
+    const loadClusters = async () => {
+      const cells: GeohashClusterCell[] = [];
+      let truncated = false;
+      await Promise.all(
+        layers.map(async (layer, idx) => {
+          if (hiddenLayers[layer.id]) return;
+          const setState = objectSets[layer.inputVariable];
+          if (!setState || (!setState.objectType && !setState.interfaceType)) return;
+          const ot = setState.objectType ? ontology.objectTypes[setState.objectType] : undefined;
+          const it = setState.interfaceType ? ontology.interfaceTypes?.[setState.interfaceType] : undefined;
+          const propsMap = ot?.properties ?? it?.properties ?? {};
+          const propOrder = ot?.propertyOrder ?? it?.propertyOrder ?? Object.keys(propsMap);
+          const geoField =
+            layer.geoProperty ||
+            propOrder.find(
+              (p) => propsMap[p]?.type?.base === "geopoint" || propsMap[p]?.type?.base === "geoshape",
+            );
+          if (!geoField) return;
+          const baseColor = layer.color || LAYER_PALETTE[idx % LAYER_PALETTE.length];
+          const layerLabel =
+            layer.i18n?.[locale]?.displayName ||
+            layer.label ||
+            (ot ? resolveLabel(ot, locale, ot.apiName) : it ? resolveLabel(it, locale, it.apiName) : layer.id);
+          const body: Record<string, unknown> = {
+            groupByBuckets: [{ field: geoField, kind: "geohash", name: "geohash", precision: clusterPrecision }],
+            metrics: [{ op: "count", name: "count" }],
+            limit: 10000,
+          };
+          const where = spatialQueryToWhere(setState.spatial, setState.spatialField || geoField);
+          if (where) body.where = where;
+          try {
+            const res = setState.interfaceType
+              ? await aggregateInterface(session, setState.interfaceType, body)
+              : await aggregateObjects(session, setState.objectType, body);
+            if (res.truncated) truncated = true;
+            for (const g of res.groups ?? []) {
+              const hash = String(g.group?.geohash ?? "");
+              const count = Number(g.metrics?.count ?? 0);
+              if (!hash || !g.centroid || count <= 0) continue;
+              cells.push({
+                layerId: layer.id,
+                objectType: setState.objectType || `@${setState.interfaceType ?? ""}`,
+                geohash: hash,
+                count,
+                centroid: g.centroid,
+                bbox: g.bbox,
+                color: baseColor,
+                layerLabel,
+              });
+            }
+          } catch {
+            // Keep individual layer failure isolated so remaining layers still render.
+          }
+        }),
+      );
+      if (!cancelled) {
+        setClusterCells(cells);
+        setClusterTruncated(truncated);
+        setClusterLoading(false);
+      }
+    };
+    void loadClusters();
+    return () => {
+      cancelled = true;
+    };
+  }, [clusterEnabled, clusterPrecision, session, layers, hiddenLayers, objectSets, ontology.objectTypes, ontology.interfaceTypes, locale]);
 
   const { markers, shapes, rowByKey, layerStats } = useMemo(() => {
     const outMarkers: GeoMapMarker[] = [];
@@ -239,13 +350,92 @@ export function WorkshopSpatialMapWidget({
     void onExecuteEvents?.(events?.length ? events : widget.events?.onRowClick, { row });
   };
 
+  const { displayMarkers, displayShapes, clusterTotalCount } = useMemo(() => {
+    if (!clusterEnabled || !session) {
+      return { displayMarkers: markers, displayShapes: shapes, clusterTotalCount: 0 };
+    }
+    const cMarkers: GeoMapMarker[] = [];
+    const cShapes: GeoMapShape[] = [];
+    let total = 0;
+    for (const c of clusterCells) {
+      total += c.count;
+      const cid = `cluster:${c.layerId}:${c.geohash}`;
+      cMarkers.push({
+        id: cid,
+        objectType: c.objectType,
+        label: `${c.layerLabel} · ${c.geohash}`,
+        sublabel: `${c.count} · (${c.centroid.lat.toFixed(3)}, ${c.centroid.lon.toFixed(3)})`,
+        lat: c.centroid.lat,
+        lon: c.centroid.lon,
+        color: c.color,
+        badge: c.count > 999 ? `${Math.round(c.count / 100) / 10}k` : String(c.count),
+      });
+      if (c.bbox) {
+        cShapes.push({
+          id: `${cid}:cell`,
+          objectType: c.objectType,
+          label: `${c.geohash} (${c.count})`,
+          sublabel: c.layerLabel,
+          color: c.color,
+          geometry: {
+            type: "Polygon",
+            coordinates: [[
+              [c.bbox.minLon, c.bbox.minLat],
+              [c.bbox.maxLon, c.bbox.minLat],
+              [c.bbox.maxLon, c.bbox.maxLat],
+              [c.bbox.minLon, c.bbox.maxLat],
+              [c.bbox.minLon, c.bbox.minLat],
+            ]],
+          },
+        });
+      }
+    }
+    return { displayMarkers: cMarkers, displayShapes: cShapes, clusterTotalCount: total };
+  }, [clusterEnabled, session, markers, shapes, clusterCells]);
+
   return (
     <Card data-testid={`workshop-spatial-map-${widget.id}`}>
       <CardHeader
         title={title}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge mono>{t("workshopSpatial.featuresCount", { count: markers.length + shapes.length })}</Badge>
+            {clusterEnabled && session ? (
+              <Badge tone="blue" mono data-testid={`spatial-map-cluster-summary-${widget.id}`}>
+                {clusterLoading
+                  ? t("workshopSpatial.clusterLoading")
+                  : `${t("workshopSpatial.clusterSummary", { cells: clusterCells.length, total: clusterTotalCount })}${clusterTruncated ? ` ${t("workshopSpatial.clusterTruncated")}` : ""}`}
+              </Badge>
+            ) : (
+              <Badge mono>{t("workshopSpatial.featuresCount", { count: markers.length + shapes.length })}</Badge>
+            )}
+            {session && (
+              <>
+                <Button
+                  size="xs"
+                  variant={clusterEnabled ? "primary" : "default"}
+                  icon={<Grid3X3 size={11} />}
+                  onClick={() => setClusterEnabled((v) => !v)}
+                  data-testid={`spatial-map-cluster-toggle-${widget.id}`}
+                >
+                  {clusterEnabled ? t("workshopSpatial.clusterModeActive") : t("workshopSpatial.clusterToggle")}
+                </Button>
+                {clusterEnabled && (
+                  <Select
+                    aria-label={t("workshopSpatial.clusterPrecision")}
+                    value={String(clusterPrecision)}
+                    onChange={(e) => setClusterPrecision(Number(e.target.value))}
+                    className="!h-6 !py-0 !text-[11px] font-mono-num"
+                    data-testid={`spatial-map-cluster-precision-${widget.id}`}
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((p) => (
+                      <option key={p} value={p}>
+                        {t("workshopSpatial.clusterPrecision")} P{p}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </>
+            )}
             {fenceTargetVar && (
               <Badge tone="ai" mono>
                 {t("workshopSpatial.lassoTarget", { target: fenceTargetVar })}
@@ -302,8 +492,8 @@ export function WorkshopSpatialMapWidget({
         )}
 
         <GeoMapCanvas
-          markers={markers}
-          shapes={shapes}
+          markers={displayMarkers}
+          shapes={displayShapes}
           onSelectMarker={(m) => handleFeatureSelect(m.id)}
           onSelectShape={(s) => handleFeatureSelect(s.id)}
           onSpatialFilter={

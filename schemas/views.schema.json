@@ -339,6 +339,8 @@
         "colorProperty": { "$ref": "common.schema.json#/$defs/memberName" },
         "color": { "type": "string" },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "clusterMode": { "type": "string", "enum": ["none", "geohash"] },
+        "geohashPrecision": { "type": "integer", "minimum": 1, "maximum": 8 },
         "events": {
           "type": "object",
           "additionalProperties": false,

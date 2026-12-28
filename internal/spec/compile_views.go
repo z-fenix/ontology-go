@@ -1255,6 +1255,15 @@ func (c *compiler) validateWorkshopSpatialMap(
 			c.errf("VW014", fieldPos(f, n, field), lp+".opacity",
 				"spatial_map layer %q opacity must be between 0 and 1; got %v", lid, layer.Opacity)
 		}
+		cm := strings.ToLower(strings.TrimSpace(layer.ClusterMode))
+		if cm != "" && cm != "none" && cm != "geohash" {
+			c.errf("VW014", fieldPos(f, n, field), lp+".clusterMode",
+				"spatial_map layer %q clusterMode must be none or geohash; got %q", lid, layer.ClusterMode)
+		}
+		if layer.GeohashPrecision < 0 || layer.GeohashPrecision > 8 {
+			c.errf("VW014", fieldPos(f, n, field), lp+".geohashPrecision",
+				"spatial_map layer %q geohashPrecision must be between 1 and 8; got %d", lid, layer.GeohashPrecision)
+		}
 		vName := strings.TrimSpace(layer.InputVariable)
 		v, ok := vars[vName]
 		if vName == "" || !ok {

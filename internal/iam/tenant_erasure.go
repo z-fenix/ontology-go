@@ -78,7 +78,7 @@ var erasureCategories = []erasureCategory{
 		"pipeline.backfill_job", "pipeline.orchestration_event", "pipeline.dataset", "pipeline.definition"}},
 	{name: "dataSync", tables: []string{"indexer.sync_epoch_pk", "indexer.sync_state", "indexer.search_state", "indexer.kafka_offset",
 		"indexer.push_ingest_receipt", "indexer.sync_quarantine", "oms.sync_run"}},
-	{name: "automations", tables: []string{"automate.mute_window", "automate.digest_bucket", "automate.dead_letter", "automate.partition_cursor", "automate.run", "automate.run_history",
+	{name: "automations", tables: []string{"automate.geofence_membership", "automate.mute_window", "automate.digest_bucket", "automate.dead_letter", "automate.partition_cursor", "automate.run", "automate.run_history",
 		"automate.schedule_tick", "automate.trigger_state", "automate.trigger_watch"}},
 	{name: "healthChecks", tables: []string{"ops.health_alert", "ops.health_check_result", "ops.health_circuit_override"}},
 	{name: "agentSessions", tables: []string{"agent.approval", "agent.event", "agent.message_feedback", "agent.message", "agent.tool_call",

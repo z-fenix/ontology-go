@@ -203,12 +203,22 @@ func overlayJSONBColumnExpr(ovAlias string, c column) (string, error) {
 		return fmt.Sprintf("CASE WHEN %s ? %s AND %s -> %s <> 'null'::jsonb THEN %s -> %s ELSE NULL::jsonb END", fp, keyLit, fp, keyLit, fp, keyLit), nil
 	case spec.TGeoPoint:
 		return fmt.Sprintf(
-			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN ST_SetSRID(ST_MakePoint((%[1]s -> %[2]s ->> 'lon')::double precision, (%[1]s -> %[2]s ->> 'lat')::double precision), 4326)::geography ELSE NULL::GEOGRAPHY(Point, 4326) END",
+			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN "+
+				"CASE jsonb_typeof(%[1]s -> %[2]s) "+
+				"WHEN 'object' THEN CASE WHEN (%[1]s -> %[2]s) ? 'lat' AND (%[1]s -> %[2]s) ? 'lon' THEN ST_SetSRID(ST_MakePoint((%[1]s -> %[2]s ->> 'lon')::double precision, (%[1]s -> %[2]s ->> 'lat')::double precision), 4326)::geography ELSE ST_SetSRID(ST_GeomFromGeoJSON((%[1]s -> %[2]s)::text), 4326)::geography END "+
+				"WHEN 'string' THEN CASE WHEN left(btrim(%[1]s ->> %[2]s), 1) = '{' THEN CASE WHEN ((%[1]s ->> %[2]s)::jsonb) ? 'lat' AND ((%[1]s ->> %[2]s)::jsonb) ? 'lon' THEN ST_SetSRID(ST_MakePoint(((%[1]s ->> %[2]s)::jsonb ->> 'lon')::double precision, ((%[1]s ->> %[2]s)::jsonb ->> 'lat')::double precision), 4326)::geography ELSE ST_SetSRID(ST_GeomFromGeoJSON(%[1]s ->> %[2]s), 4326)::geography END ELSE ST_GeogFromText(%[1]s ->> %[2]s) END "+
+				"ELSE NULL::GEOGRAPHY(Point, 4326) END "+
+				"ELSE NULL::GEOGRAPHY(Point, 4326) END",
 			fp, keyLit,
 		), nil
 	case spec.TGeoShape:
 		return fmt.Sprintf(
-			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN ST_SetSRID(ST_GeomFromGeoJSON((%[1]s -> %[2]s)::text), 4326) ELSE NULL::GEOMETRY(Geometry, 4326) END",
+			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN "+
+				"CASE jsonb_typeof(%[1]s -> %[2]s) "+
+				"WHEN 'object' THEN ST_SetSRID(ST_GeomFromGeoJSON((%[1]s -> %[2]s)::text), 4326) "+
+				"WHEN 'string' THEN ST_SetSRID(ST_GeomFromGeoJSON(%[1]s ->> %[2]s), 4326) "+
+				"ELSE NULL::GEOMETRY(Geometry, 4326) END "+
+				"ELSE NULL::GEOMETRY(Geometry, 4326) END",
 			fp, keyLit,
 		), nil
 	default:
@@ -1059,6 +1069,18 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 	if len(reqMetrics) == 0 {
 		reqMetrics = []Metric{{Op: "count"}}
 	}
+	if hasGeohashBucket(groupBuckets) {
+		hasCount := false
+		for _, mt := range reqMetrics {
+			if MetricName(mt) == "count" {
+				hasCount = true
+				break
+			}
+		}
+		if !hasCount {
+			reqMetrics = append([]Metric{{Op: "count", Name: "count"}}, reqMetrics...)
+		}
+	}
 	seenGroup := map[string]bool{}
 	for _, g := range groupBy {
 		colSQL, prop, gerr := resolveProp(g)
@@ -1172,6 +1194,13 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 		metrics = append(metrics, mc)
 		sel = append(sel, expr)
 	}
+	if ghIdx := geohashGroupIndex(groups); ghIdx >= 0 {
+		ptGeom := groups[ghIdx].ptGeomSQL
+		sel = append(sel,
+			fmt.Sprintf("AVG(ST_Y(%s))::double precision", ptGeom),
+			fmt.Sprintf("AVG(ST_X(%s))::double precision", ptGeom),
+		)
+	}
 	return sel, groups, metrics, nil
 }
 
@@ -1192,7 +1221,11 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 	}
 	limit := q.Limit
 	if limit <= 0 {
-		limit = DefaultAggLimit
+		if hasGeohashBucket(q.GroupByBuckets) {
+			limit = MaxGeohashBuckets
+		} else {
+			limit = DefaultAggLimit
+		}
 	}
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
@@ -1221,6 +1254,9 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 	}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
+	}
+	for _, nn := range geohashNonNullConds(groups) {
+		where += " AND " + nn
 	}
 	from := rel + " " + ident("t0") + b.linkedJoinsSQL() + " WHERE " + where
 	switch {
@@ -1459,7 +1495,11 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 	}
 	limit := q.Limit
 	if limit <= 0 {
-		limit = DefaultAggLimit
+		if hasGeohashBucket(q.GroupByBuckets) {
+			limit = MaxGeohashBuckets
+		} else {
+			limit = DefaultAggLimit
+		}
 	}
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
@@ -1480,6 +1520,10 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 	if err != nil {
 		return "", nil, nil, nil, 0, err
 	}
+	whereClause := ""
+	if nn := geohashNonNullConds(groups); len(nn) > 0 {
+		whereClause = " WHERE " + strings.Join(nn, " AND ")
+	}
 	clause := ""
 	if len(groups) > 0 {
 		pos := make([]string, len(groups))
@@ -1488,8 +1532,8 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 		}
 		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s%s LIMIT %d`,
-		strings.Join(sel, ", "), unionSQL, ident("u"), clause, limit+1)
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s%s%s LIMIT %d`,
+		strings.Join(sel, ", "), unionSQL, ident("u"), whereClause, clause, limit+1)
 	return sql, b.args, groups, metrics, limit, nil
 }
 

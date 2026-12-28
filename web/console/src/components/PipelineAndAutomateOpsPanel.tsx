@@ -107,6 +107,8 @@ function localizedTriggerKind(kind: string, t: (k: string) => string): string {
       return t("automateOps.triggerObjectSet");
     case "TIMESERIES":
       return t("automateOps.triggerTimeseries");
+    case "GEOFENCE":
+      return t("automateOps.triggerGeofence");
     default:
       return kind;
   }
@@ -156,6 +158,14 @@ function triggerLabel(at: AutomationType, t: TFunction): { kind: string; detail:
     return {
       kind: "TIMESERIES",
       detail: `${at.trigger.timeseries.objectType}.${at.trigger.timeseries.property} ${at.trigger.timeseries.op} ${at.trigger.timeseries.threshold}`,
+    };
+  }
+  if (at.trigger.geofence) {
+    const gf = at.trigger.geofence;
+    const buf = gf.bufferMeters && gf.bufferMeters > 0 ? ` · ${t("automateOps.geofenceBuffer", { meters: gf.bufferMeters })}` : "";
+    return {
+      kind: "GEOFENCE",
+      detail: `${gf.objectType}.${gf.geometryProperty} [${gf.transition}] → ${gf.zoneObjectType}.${gf.zoneGeometryProperty}${buf}`,
     };
   }
   return { kind: "EVENT", detail: "" };

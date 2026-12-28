@@ -434,6 +434,24 @@
         }
     }
 
+    /** WGS84 axis-aligned bounding box returned on geohash aggregation buckets. */
+    public record GeoBoundingBox(double minLat, double minLon, double maxLat, double maxLon) {
+        static GeoBoundingBox fromJson(Object v) {
+            if (!(v instanceof Map<?, ?>)) {
+                return null;
+            }
+            Map<String, Object> m = Json.obj(v);
+            Double minLat = Json.dbl(m.get("minLat"));
+            Double minLon = Json.dbl(m.get("minLon"));
+            Double maxLat = Json.dbl(m.get("maxLat"));
+            Double maxLon = Json.dbl(m.get("maxLon"));
+            if (minLat == null || minLon == null || maxLat == null || maxLon == null) {
+                return null;
+            }
+            return new GeoBoundingBox(minLat.doubleValue(), minLon.doubleValue(), maxLat.doubleValue(), maxLon.doubleValue());
+        }
+    }
+
     /** Governed Media Set document pointer envelope. */
     public record MediaReference(
             String mediaSet,
@@ -773,17 +791,26 @@
         }
     }
 
-    /** Structured grouping bucket (exact, dateHistogram, or range). */
+    /** Structured grouping bucket (exact, dateHistogram, range, or geohash). */
     public record GroupBucket<F extends Name>(F field, String kind, String name, String interval,
-            String timeZone, List<RangeBucket> ranges) implements Params {
+            String timeZone, List<RangeBucket> ranges, Integer precision) implements Params {
+        public GroupBucket(F field, String kind, String name, String interval, String timeZone, List<RangeBucket> ranges) {
+            this(field, kind, name, interval, timeZone, ranges, null);
+        }
+
         public static <F extends Name> GroupBucket<F> dateHistogram(F field, String interval, String timeZone, String name) {
             return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
-                    "dateHistogram", name, interval, timeZone, null);
+                    "dateHistogram", name, interval, timeZone, null, null);
         }
 
         public static <F extends Name> GroupBucket<F> range(F field, String name, List<RangeBucket> ranges) {
             return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
-                    "range", name, null, null, ranges);
+                    "range", name, null, null, ranges, null);
+        }
+
+        public static <F extends Name> GroupBucket<F> geohash(F field, int precision, String name) {
+            return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
+                    "geohash", name, null, null, null, Integer.valueOf(precision));
         }
 
         @Override
@@ -808,6 +835,9 @@
                     rs.add(rb.toJson());
                 }
                 m.put("ranges", rs);
+            }
+            if (precision != null) {
+                m.put("precision", precision);
             }
             return m;
         }
@@ -842,8 +872,19 @@
         }
     }
 
-    /** One group of an aggregation. */
-    public record AggregateGroup(Map<String, Object> group, Map<String, Object> metrics) {
+    /** One group of an aggregation (centroid and bbox are populated for geohash grid buckets). */
+    public record AggregateGroup(Map<String, Object> group, Map<String, Object> metrics, GeoPoint centroid, GeoBoundingBox bbox) {
+        public AggregateGroup(Map<String, Object> group, Map<String, Object> metrics) {
+            this(group, metrics, null, null);
+        }
+
+        static AggregateGroup fromJson(Map<String, Object> g) {
+            return new AggregateGroup(
+                    Json.obj(g.get("group")),
+                    Json.obj(g.get("metrics")),
+                    GeoPoint.fromJson(g.get("centroid")),
+                    GeoBoundingBox.fromJson(g.get("bbox")));
+        }
     }
 
     /** An aggregation result; truncated when there are more groups than the limit. */
@@ -912,6 +953,22 @@
             sa.put("link", java.util.Objects.requireNonNull(link, "link is required"));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("searchAround", sa);
+            return new ObjectSetExpr(m);
+        }
+
+        public ObjectSetExpr spatialSearchAround(String sourceField, String targetType, String targetField,
+                String predicate, Double distanceMeters) {
+            Map<String, Object> ssa = new LinkedHashMap<>();
+            ssa.put("source", raw);
+            ssa.put("sourceField", java.util.Objects.requireNonNull(sourceField, "sourceField is required"));
+            ssa.put("targetType", java.util.Objects.requireNonNull(targetType, "targetType is required"));
+            ssa.put("targetField", java.util.Objects.requireNonNull(targetField, "targetField is required"));
+            ssa.put("predicate", java.util.Objects.requireNonNull(predicate, "predicate is required"));
+            if (distanceMeters != null) {
+                ssa.put("distanceMeters", distanceMeters);
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("spatialSearchAround", ssa);
             return new ObjectSetExpr(m);
         }
 
@@ -2216,7 +2273,7 @@
             List<AggregateGroup> groups = new ArrayList<>();
             for (Object x : Json.list(d.get("groups"))) {
                 Map<String, Object> g = Json.obj(x);
-                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+                groups.add(AggregateGroup.fromJson(g));
             }
             Long version = Json.lng(d.get("ontologyVersion"));
             return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
@@ -2432,7 +2489,7 @@
             List<AggregateGroup> groups = new ArrayList<>();
             for (Object x : Json.list(d.get("groups"))) {
                 Map<String, Object> g = Json.obj(x);
-                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+                groups.add(AggregateGroup.fromJson(g));
             }
             Long version = Json.lng(d.get("ontologyVersion"));
             return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
@@ -2546,7 +2603,7 @@
             List<AggregateGroup> groups = new ArrayList<>();
             for (Object x : Json.list(d.get("groups"))) {
                 Map<String, Object> g = Json.obj(x);
-                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+                groups.add(AggregateGroup.fromJson(g));
             }
             Long version = Json.lng(d.get("ontologyVersion"));
             return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
@@ -2867,7 +2924,7 @@
             List<AggregateGroup> groups = new ArrayList<>();
             for (Object x : Json.list(d.get("groups"))) {
                 Map<String, Object> g = Json.obj(x);
-                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+                groups.add(AggregateGroup.fromJson(g));
             }
             Long version = Json.lng(d.get("ontologyVersion"));
             return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),

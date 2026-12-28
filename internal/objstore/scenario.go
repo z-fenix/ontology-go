@@ -345,6 +345,39 @@ func OverlaySlice(base []*Object, ov *ScenarioOverlay, typ string) []*Object {
 	return out
 }
 
+// normalizeScenarioChanges converts string-encoded geopoint/geoshape values (e.g. from string
+// action parameters) into canonical map representations so Scenario CoW overlays match baseline reads.
+func normalizeScenarioChanges(ot *spec.ObjectType, changes map[string]any) (map[string]any, error) {
+	out := cloneProps(changes)
+	if out == nil || ot == nil {
+		return out, nil
+	}
+	for k, v := range out {
+		if v == nil {
+			continue
+		}
+		p := ot.Properties[k]
+		if p == nil {
+			continue
+		}
+		switch p.Type.Base {
+		case spec.TGeoPoint:
+			gp, err := ParseGeoPointValue(v)
+			if err != nil {
+				return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, k, err)
+			}
+			out[k] = map[string]any{"lat": gp.Lat, "lon": gp.Lon}
+		case spec.TGeoShape:
+			gs, err := ParseGeoShapeValue(v)
+			if err != nil {
+				return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, k, err)
+			}
+			out[k] = gs.ToMap()
+		}
+	}
+	return out, nil
+}
+
 // FoldScenarioEdits folds a batch of validated action edits onto prev (using baseline objects for
 // first-time touches so BaseVersion reflects the untouched baseline _version) and returns the dirty
 // object overlays, dirty M:N link overlays, and updated ScenarioOverlay.
@@ -361,6 +394,11 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 
 	// markings is nil unless the edit sets them.
 	applyModifyInternal := func(ref ObjectRef, changes map[string]any, markings *[]string) error {
+		normChanges, err := normalizeScenarioChanges(ont.ObjectTypes[ref.Type], changes)
+		if err != nil {
+			return err
+		}
+		changes = normChanges
 		byPK := next.Objects[ref.Type]
 		if byPK == nil {
 			byPK = map[string]ScenarioObjectOverlay{}
@@ -451,12 +489,16 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			full := cloneProps(ed.Changes)
+			normChanges, err := normalizeScenarioChanges(ot, ed.Changes)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			full := cloneProps(normChanges)
 			if full == nil {
 				full = map[string]any{}
 			}
 			full[ot.PrimaryKey] = pkVal
-			delta := cloneProps(ed.Changes)
+			delta := cloneProps(normChanges)
 			if delta == nil {
 				delta = map[string]any{}
 			}

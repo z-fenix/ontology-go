@@ -4,6 +4,7 @@ package spec
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type rawAutomationType struct {
 	Action              *AutomationAction      `yaml:"action"`
 	Effect              *AutomationEffect      `yaml:"effect"`
 	Effects             []AutomationEffectStep `yaml:"effects"`
+	MuteWindow          string                 `yaml:"muteWindow"`
 	MuteWindowSeconds   int                    `yaml:"muteWindowSeconds"`
 	MuteScope           string                 `yaml:"muteScope"`
 	DigestWindowSeconds int                    `yaml:"digestWindowSeconds"`
@@ -67,14 +69,17 @@ type rawAutomationType struct {
 }
 
 // rawAutomationTrig mirrors AutomationTrigger but as pointers, so YAML decoding leaves whichever
-// of event/schedule was not written as a true nil (not a zero-valued struct), for the AU001
-// exactly-one check.
+// of event/schedule/objectSet/timeseries/geofence was not written as a true nil (not a zero-valued struct),
+// for the AU001 exactly-one check.
 type rawAutomationTrig struct {
 	Event      *AutomationEvent             `yaml:"event"`
 	Schedule   *AutomationSchedule          `yaml:"schedule"`
 	ObjectSet  *AutomationObjectSetTrigger  `yaml:"objectSet"`
 	TimeSeries *AutomationTimeSeriesTrigger `yaml:"timeseries"`
+	Geofence   *AutomationGeofenceTrigger   `yaml:"geofence"`
 }
+
+var validGeofenceTransitions = map[string]bool{"ENTER": true, "EXIT": true, "BOTH": true}
 
 var validObjectSetModes = map[string]bool{"ADDED": true, "REMOVED": true, "THRESHOLD": true}
 var validThresholdOps = map[string]bool{"gt": true, "gte": true, "lt": true, "lte": true, "eq": true}
@@ -112,7 +117,7 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect", "effects",
-		"muteWindowSeconds", "muteScope", "digestWindowSeconds", "digestNotify", "retryPolicy")
+		"muteWindow", "muteWindowSeconds", "muteScope", "digestWindowSeconds", "digestNotify", "retryPolicy")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -151,6 +156,16 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 		at.DisplayName = r.APIName
 	}
 	c.out.Automations[r.APIName] = at
+
+	if r.MuteWindow != "" {
+		if r.MuteWindowSeconds > 0 {
+			c.errf("AU010", fieldPos(f, n, "muteWindow"), p+".muteWindow", "automation cannot set both muteWindow and muteWindowSeconds")
+		} else if dur, err := time.ParseDuration(strings.TrimSpace(r.MuteWindow)); err != nil || dur < 0 || dur > 7*24*time.Hour {
+			c.errf("AU010", fieldPos(f, n, "muteWindow"), p+".muteWindow", "muteWindow %q must be a valid Go duration between 0s and 168h", r.MuteWindow)
+		} else {
+			at.MuteWindowSeconds = int(dur.Seconds())
+		}
+	}
 
 	c.compileAutomationTrigger(f, n, p, at, r.Trigger)
 	if r.RetryPolicy != nil {
@@ -201,8 +216,11 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 	if raw.TimeSeries != nil {
 		setCount++
 	}
+	if raw.Geofence != nil {
+		setCount++
+	}
 	if setCount != 1 {
-		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event, schedule, objectSet, or timeseries")
+		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event, schedule, objectSet, timeseries, or geofence")
 		return
 	}
 	switch {
@@ -296,6 +314,61 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 		}
 		if !validTimeSeriesOps[tsTrig.Op] {
 			c.errf("AU007", fieldPos(f, tn, "timeseries"), p+".trigger.timeseries.op", "invalid timeseries op %q (must be gt, gte, lt, or lte)", tsTrig.Op)
+		}
+	case raw.Geofence != nil:
+		gfn := fieldNode(tn, "geofence")
+		gp := p + ".trigger.geofence"
+		c.checkKeys(f, gfn, gp, "objectType", "geometryProperty", "transition", "zoneObjectType", "zoneGeometryProperty", "zoneWhere", "condition", "bufferMeters", "includeInitialSync")
+		gf := *raw.Geofence
+		gf.Transition = strings.ToUpper(strings.TrimSpace(gf.Transition))
+		at.Trigger.Geofence = &gf
+
+		ot := c.out.ObjectTypes[gf.ObjectType]
+		if ot == nil {
+			c.errf("AU011", fieldPos(f, gfn, "objectType"), gp+".objectType",
+				"unknown object type %q%s", gf.ObjectType, didYouMean(gf.ObjectType, keys(c.out.ObjectTypes)))
+		} else if !ot.HasMaterializedTable() {
+			c.errf("AU011", fieldPos(f, gfn, "objectType"), gp+".objectType",
+				"geofence objectType %q must be a materialized object type", ot.APIName)
+		} else {
+			pr := ot.Properties[gf.GeometryProperty]
+			if pr == nil || (pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape) {
+				c.errf("AU011", fieldPos(f, gfn, "geometryProperty"), gp+".geometryProperty",
+					"property %q on %s must be a declared geopoint or geoshape property", gf.GeometryProperty, ot.APIName)
+			}
+		}
+
+		if !validGeofenceTransitions[gf.Transition] {
+			c.errf("AU011", fieldPos(f, gfn, "transition"), gp+".transition",
+				"geofence transition must be ENTER, EXIT, or BOTH; got %q", raw.Geofence.Transition)
+		}
+
+		zot := c.out.ObjectTypes[gf.ZoneObjectType]
+		if zot == nil {
+			c.errf("AU011", fieldPos(f, gfn, "zoneObjectType"), gp+".zoneObjectType",
+				"unknown zoneObjectType %q%s", gf.ZoneObjectType, didYouMean(gf.ZoneObjectType, keys(c.out.ObjectTypes)))
+		} else if !zot.HasMaterializedTable() {
+			c.errf("AU011", fieldPos(f, gfn, "zoneObjectType"), gp+".zoneObjectType",
+				"geofence zoneObjectType %q must be a materialized object type", zot.APIName)
+		} else {
+			zpr := zot.Properties[gf.ZoneGeometryProperty]
+			if zpr == nil || zpr.Type.Base != TGeoShape {
+				c.errf("AU011", fieldPos(f, gfn, "zoneGeometryProperty"), gp+".zoneGeometryProperty",
+					"property %q on %s must be a declared geoshape property", gf.ZoneGeometryProperty, zot.APIName)
+			}
+			if len(gf.ZoneWhere) > 0 {
+				if err := validateEventSubFilterMap(zot, gf.ZoneWhere); err != nil {
+					c.errf("AU011", fieldPos(f, gfn, "zoneWhere"), gp+".zoneWhere", "invalid zoneWhere on %s: %v", zot.APIName, err)
+				}
+			}
+		}
+
+		if math.IsNaN(gf.BufferMeters) || math.IsInf(gf.BufferMeters, 0) || gf.BufferMeters < 0 || gf.BufferMeters > 100000 {
+			c.errf("AU011", fieldPos(f, gfn, "bufferMeters"), gp+".bufferMeters",
+				"geofence bufferMeters must be between 0 and 100000; got %v", gf.BufferMeters)
+		}
+		if openN, closeN := countTemplates(gf.Condition); openN != closeN {
+			c.errf("AU005", fieldPos(f, gfn, "condition"), gp+".condition", "unbalanced template braces in condition %q", gf.Condition)
 		}
 	}
 }

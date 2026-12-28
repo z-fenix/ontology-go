@@ -5217,7 +5217,7 @@ components:
           type: boolean
         trigger:
           type: object
-          description: Exactly one of event, schedule, objectSet and timeseries. event and objectSet name an objectType or an interfaceType.
+          description: Exactly one of event, schedule, objectSet, timeseries, and geofence. event and objectSet name an objectType or an interfaceType.
           additionalProperties: true
         participatingObjectTypes:
           type: array

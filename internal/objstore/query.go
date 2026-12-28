@@ -127,6 +127,7 @@ type builder struct {
 	fields            []QueryField
 	linkedJoinAlias   map[string]string
 	linkedJoinClauses []string
+	spatialOverrides  map[*SpatialSearchAroundObjectSet][]string
 }
 
 func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *builder {
@@ -524,10 +525,13 @@ type AggQuery struct {
 	Vis            VisMap
 }
 
-// AggRow is one aggregation group.
+// AggRow is one aggregation group. When grouping by a geohash bucket, Centroid and BBox carry
+// the cluster point centroid and WGS84 geohash cell envelope.
 type AggRow struct {
-	Group   map[string]any `json:"group,omitempty"`
-	Metrics map[string]any `json:"metrics"`
+	Group    map[string]any  `json:"group,omitempty"`
+	Metrics  map[string]any  `json:"metrics"`
+	Centroid *GeoPoint       `json:"centroid,omitempty"`
+	BBox     *GeoBoundingBox `json:"bbox,omitempty"`
 }
 
 func exprCastForRead(expr string, p *spec.Property) string {
@@ -571,7 +575,12 @@ func scanAggRows(rows interface {
 	Scan(dest ...any) error
 	Err() error
 }, groups []groupCol, metrics []metricCol, limit int) ([]AggRow, bool, error) {
-	nCols := len(groups) + len(metrics)
+	ghIdx := geohashGroupIndex(groups)
+	extraCentroidCols := 0
+	if ghIdx >= 0 {
+		extraCentroidCols = 2
+	}
+	nCols := len(groups) + len(metrics) + extraCentroidCols
 	var out []AggRow
 	for rows.Next() {
 		vals := make([]any, nCols)
@@ -599,6 +608,23 @@ func scanAggRows(rows interface {
 				v = decodeValue(mc.prop, v)
 			}
 			row.Metrics[mc.name] = v
+		}
+		if ghIdx >= 0 {
+			latVal := vals[len(groups)+len(metrics)]
+			lonVal := vals[len(groups)+len(metrics)+1]
+			if lat, ok1 := toFloat64(latVal); ok1 {
+				if lon, ok2 := toFloat64(lonVal); ok2 {
+					row.Centroid = &GeoPoint{Lat: lat, Lon: lon}
+				}
+			}
+			if hashStr, ok := row.Group[groups[ghIdx].key].(string); ok && hashStr != "" {
+				if bbox, center, err := DecodeGeohashBounds(hashStr); err == nil {
+					row.BBox = &bbox
+					if row.Centroid == nil {
+						row.Centroid = &center
+					}
+				}
+			}
 		}
 		out = append(out, row)
 	}

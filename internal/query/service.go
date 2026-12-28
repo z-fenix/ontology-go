@@ -691,11 +691,29 @@ func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *sp
 	return visible, nil
 }
 
+func (s *Service) checkOntologyCompass(ctx context.Context, c Caller, ont *spec.CompiledOntology) error {
+	if s.Compass == nil || ont == nil || strings.EqualFold(c.Kind, "SERVICE") {
+		return nil
+	}
+	dec, err := s.Compass.Evaluate(ctx, s.compassSubject(c), compassguard.KindOntology, ont.APIName, ont.APIName, "")
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed {
+		return dec.Err()
+	}
+	return nil
+}
+
 func queryErr(err error) error {
 	var ae *apperr.Error
 	switch {
 	case errors.As(err, &ae):
 		return ae
+	case errors.Is(err, objstore.ErrSpatialJoinSourceTooLarge):
+		return apperr.New(http.StatusUnprocessableEntity, "SPATIAL_JOIN_SOURCE_TOO_LARGE", "%v", err)
+	case errors.Is(err, objstore.ErrVirtualSpatialJoinUnsupported):
+		return apperr.New(http.StatusBadRequest, "VIRTUAL_SPATIAL_JOIN_UNSUPPORTED", "%v", err)
 	case errors.Is(err, objstore.ErrAsOfScanLimitExceeded):
 		return apperr.New(http.StatusUnprocessableEntity, "ASOF_SCAN_LIMIT_EXCEEDED", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidInterfaceNarrowing):
@@ -1094,6 +1112,9 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
 		return nil, err
 	}
 	ot, err := objectType(ont, typ)

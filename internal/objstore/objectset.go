@@ -91,14 +91,15 @@ type SubtractObjectSet struct {
 // ObjectSetDef is the recursive composable ObjectSet JSON AST.
 // Exactly one operator must be set per node.
 type ObjectSetDef struct {
-	Base         *BaseObjectSet         `json:"base,omitempty"`
-	Ref          *RefObjectSet          `json:"ref,omitempty"`
-	Filter       *FilterObjectSet       `json:"filter,omitempty"`
-	SearchAround *SearchAroundObjectSet `json:"searchAround,omitempty"`
-	NarrowTo     *NarrowObjectSet       `json:"narrowTo,omitempty"`
-	Union        []ObjectSetDef         `json:"union,omitempty"`
-	Intersect    []ObjectSetDef         `json:"intersect,omitempty"`
-	Subtract     *SubtractObjectSet     `json:"subtract,omitempty"`
+	Base                *BaseObjectSet                `json:"base,omitempty"`
+	Ref                 *RefObjectSet                 `json:"ref,omitempty"`
+	Filter              *FilterObjectSet              `json:"filter,omitempty"`
+	SearchAround        *SearchAroundObjectSet        `json:"searchAround,omitempty"`
+	SpatialSearchAround *SpatialSearchAroundObjectSet `json:"spatialSearchAround,omitempty"`
+	NarrowTo            *NarrowObjectSet              `json:"narrowTo,omitempty"`
+	Union               []ObjectSetDef                `json:"union,omitempty"`
+	Intersect           []ObjectSetDef                `json:"intersect,omitempty"`
+	Subtract            *SubtractObjectSet            `json:"subtract,omitempty"`
 }
 
 func (d *ObjectSetDef) op() (string, error) {
@@ -115,6 +116,7 @@ func (d *ObjectSetDef) op() (string, error) {
 	add(d.Ref != nil, "ref")
 	add(d.Filter != nil, "filter")
 	add(d.SearchAround != nil, "searchAround")
+	add(d.SpatialSearchAround != nil, "spatialSearchAround")
 	add(d.NarrowTo != nil, "narrowTo")
 	add(d.Union != nil, "union")
 	add(d.Intersect != nil, "intersect")
@@ -406,6 +408,9 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 		case SetTargetInterface:
 			return compileInterfaceSearchAround(b, fromSQL, srcTarget.Name, def.SearchAround.Link, noteType)
 		}
+
+	case "spatialSearchAround":
+		return compileSpatialSearchAround(b, def.SpatialSearchAround, depth, noteType)
 
 	case "union", "intersect":
 		list := def.Union
@@ -726,17 +731,18 @@ func CompileObjectSetSearchSQL(ont *spec.CompiledOntology, q ObjectSetSearchQuer
 // CompileObjectSetSearchSQLWithOverlay builds the ObjectSet search SQL with an optional ScenarioOverlay.
 func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
 	limit := searchLimit(q.Limit)
-	sql, args, target, err := compileObjectSetSearchSQL(context.Background(), ont, q, q.After.Ranges(true, nil)[0], limit+1, ov)
+	sql, args, target, err := compileObjectSetSearchSQL(context.Background(), ont, q, q.After.Ranges(true, nil)[0], limit+1, ov, nil)
 	return sql, args, target, limit, err
 }
 
-func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery, r KeyRange, rows int, ov *ScenarioOverlay) (string, []any, SetTarget, error) {
+func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery, r KeyRange, rows int, ov *ScenarioOverlay, spatialOverrides map[*SpatialSearchAroundObjectSet][]string) (string, []any, SetTarget, error) {
 	fail := func(err error) (string, []any, SetTarget, error) { return "", nil, SetTarget{}, err }
 	if err := q.After.Check(len(q.OrderBy)); err != nil {
 		return fail(err)
 	}
 	b := newBuilder(ctx, ont, q.Vis)
 	b.overlay = ov
+	b.spatialOverrides = spatialOverrides
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return fail(err)
@@ -789,9 +795,27 @@ func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology,
 		return nil, nil, err
 	}
 	spansTypes := plan.Target.Kind == SetTargetInterface
+	ov := ScenarioOverlayFromContext(ctx)
+	var spatialOverrides map[*SpatialSearchAroundObjectSet][]string
+	var spatialNodes []*SpatialSearchAroundObjectSet
+	collectSpatialSearchArounds(q.Set, &spatialNodes)
+	if len(spatialNodes) > 0 {
+		err = s.withQueryDB(ctx, func(db DB) error {
+			resolvedVis, verr := visByKeys(ctx, db, ont, q.Vis)
+			if verr != nil {
+				return verr
+			}
+			var serr error
+			spatialOverrides, serr = s.prepareSpatialJoins(ctx, db, ont, q.Set, resolvedVis, ov)
+			return serr
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("objectSet search: %w", err)
+		}
+	}
 	refs, next, err := s.searchRefs(ctx, ont, q.Vis, q.After.Ranges(spansTypes, nil), q.Limit, len(q.OrderBy), func(vis VisMap, r KeyRange, rows int) (string, []any, error) {
 		q.Vis = vis
-		sql, args, _, err := compileObjectSetSearchSQL(ctx, ont, q, r, rows, ScenarioOverlayFromContext(ctx))
+		sql, args, _, err := compileObjectSetSearchSQL(ctx, ont, q, r, rows, ov, spatialOverrides)
 		return sql, args, err
 	})
 	if err != nil {
@@ -812,15 +836,24 @@ func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q Objec
 }
 
 func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
+	return compileObjectSetAggregateSQLWithOverrides(ctx, ont, q, ov, nil)
+}
+
+func compileObjectSetAggregateSQLWithOverrides(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay, spatialOverrides map[*SpatialSearchAroundObjectSet][]string) (string, []any, []groupCol, []metricCol, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
-		limit = DefaultAggLimit
+		if hasGeohashBucket(q.GroupByBuckets) {
+			limit = MaxGeohashBuckets
+		} else {
+			limit = DefaultAggLimit
+		}
 	}
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
 	b := newBuilder(ctx, ont, q.Vis)
 	b.overlay = ov
+	b.spatialOverrides = spatialOverrides
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -841,6 +874,8 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 		if err != nil {
 			return "", nil, nil, nil, 0, err
 		}
+		whereConds := []string{"NOT " + ident("t0", "_deleted")}
+		whereConds = append(whereConds, geohashNonNullConds(groups)...)
 		clause := ""
 		if len(groups) > 0 {
 			pos := make([]string, len(groups))
@@ -849,9 +884,9 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 			}
 			clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 		}
-		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk"%s WHERE NOT %s%s LIMIT %d`,
+		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk"%s WHERE %s%s LIMIT %d`,
 			strings.Join(sel, ", "), keysSQL, ident("s"), rel, ident("t0"),
-			ident("t0", "_pk"), ident("s"), b.linkedJoinsSQL(), ident("t0", "_deleted"), clause, limit+1)
+			ident("t0", "_pk"), ident("s"), b.linkedJoinsSQL(), strings.Join(whereConds, " AND "), clause, limit+1)
 		return sql, b.args, groups, metrics, limit, nil
 
 	case SetTargetInterface:
@@ -871,6 +906,10 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 		if err != nil {
 			return "", nil, nil, nil, 0, err
 		}
+		whereClause := ""
+		if nn := geohashNonNullConds(groups); len(nn) > 0 {
+			whereClause = " WHERE " + strings.Join(nn, " AND ")
+		}
 		clause := ""
 		if len(groups) > 0 {
 			pos := make([]string, len(groups))
@@ -879,9 +918,9 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 			}
 			clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 		}
-		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s."_type" = %s."_type" AND %s."_pk" = %s."_pk"%s LIMIT %d`,
+		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s."_type" = %s."_type" AND %s."_pk" = %s."_pk"%s%s LIMIT %d`,
 			strings.Join(sel, ", "), keysSQL, ident("s"), unionSQL, ident("u"),
-			ident("u"), ident("s"), ident("u"), ident("s"), clause, limit+1)
+			ident("u"), ident("s"), ident("u"), ident("s"), whereClause, clause, limit+1)
 		return sql, b.args, groups, metrics, limit, nil
 	}
 	return "", nil, nil, nil, 0, fmt.Errorf("%w: unsupported set target %v", ErrInvalidQuery, target)
@@ -893,7 +932,12 @@ func (s *Store) ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntolo
 		if q.Vis, err = visByKeys(ctx, db, ont, q.Vis); err != nil {
 			return
 		}
-		return compileObjectSetAggregateSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
+		ov := ScenarioOverlayFromContext(ctx)
+		overrides, serr := s.prepareSpatialJoins(ctx, db, ont, q.Set, q.Vis, ov)
+		if serr != nil {
+			return "", nil, nil, nil, 0, serr
+		}
+		return compileObjectSetAggregateSQLWithOverrides(ctx, ont, q, ov, overrides)
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("objectSet aggregate: %w", err)

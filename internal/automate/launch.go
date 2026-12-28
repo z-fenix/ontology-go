@@ -38,6 +38,7 @@ type occasion struct {
 	triggerKind string
 	objectType  string
 	pk          string
+	scopeSuffix string         // optional scope qualifier (e.g. geofence zoneKey) for OBJECT mute/digest windows
 	vars        map[string]any // template variables
 	causalDepth int            // of the change that led here
 }
@@ -53,6 +54,9 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 	}
 	started := l.now()
 	scopeKey := automationScopeKey(at, o.pk)
+	if o.scopeSuffix != "" && scopeKey != "__automation__" {
+		scopeKey += ":" + o.scopeSuffix
+	}
 	if at.MuteWindowSeconds > 0 && l.store != nil && l.store.Pool != nil {
 		muted, suppressed, merr := CheckAndRecordMuteWindow(ctx, l.store.Pool, ont.APIName, at, scopeKey, o.cause, started)
 		if merr != nil {

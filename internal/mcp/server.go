@@ -1325,6 +1325,21 @@ func normalizeObjectSetMap(osDef map[string]any) map[string]any {
 				out[k] = cp
 				continue
 			}
+		case "spatialSearchAround":
+			if fm, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(fm))
+				for fk, fv := range fm {
+					if fk == "source" || fk == "from" {
+						if sub, ok := fv.(map[string]any); ok {
+							cp["source"] = normalizeObjectSetMap(sub)
+							continue
+						}
+					}
+					cp[fk] = fv
+				}
+				out[k] = cp
+				continue
+			}
 		case "union", "intersect":
 			if arr, ok := v.([]any); ok {
 				cp := make([]any, len(arr))

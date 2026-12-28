@@ -471,6 +471,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			return nil, false, perr
 		}
 	}
+	hasGeohash := false
 	for _, gb := range q.GroupByBuckets {
 		kind := strings.ToLower(strings.TrimSpace(gb.Kind))
 		if kind == "datehistogram" || kind == "date_histogram" {
@@ -480,19 +481,44 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 			if _, _, zerr := objstore.ValidateTimeZone(gb.TimeZone); zerr != nil {
 				return nil, false, zerr
 			}
+		} else if kind == "geohash" {
+			if verr := objstore.ValidateGeohashPrecision(gb.Precision); verr != nil {
+				return nil, false, verr
+			}
+			hasGeohash = true
+		}
+	}
+	if hasGeohash {
+		hasCount := false
+		for _, mt := range reqMetrics {
+			if objstore.MetricName(mt) == "count" {
+				hasCount = true
+				break
+			}
+		}
+		if !hasCount {
+			reqMetrics = append([]objstore.Metric{{Op: "count", Name: "count"}}, reqMetrics...)
 		}
 	}
 	hasGrouping := len(q.GroupBy) > 0 || len(q.GroupByBuckets) > 0
 	type bucket struct {
-		key   string
-		group map[string]any
-		objs  []*objstore.Object
+		key      string
+		group    map[string]any
+		objs     []*objstore.Object
+		geohash  string
+		sumLat   float64
+		sumLon   float64
+		geoCount int
 	}
 	buckets := map[string]*bucket{}
 	var order []string
 	for _, o := range matched {
 		var grp map[string]any
 		key := ""
+		var rowGeohash string
+		var rowPt objstore.GeoPoint
+		hasRowPt := false
+		skipRow := false
 		if hasGrouping {
 			grp = make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets))
 			parts := make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets))
@@ -522,22 +548,61 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 					}
 				case "range", "rangebuckets", "range_buckets":
 					bv = objstore.EvalRangeBucket(raw, gb.Ranges)
+				case "geohash":
+					var prop *spec.Property
+					if lf, isLinked, _ := objstore.ResolveLinkedField(ont, typ, gb.Field); isLinked && lf != nil {
+						prop = lf.TargetProp
+					} else if ot != nil {
+						prop = ot.Properties[gb.Field]
+					}
+					if prop == nil {
+						return nil, false, fmt.Errorf("%w: unknown property %s", objstore.ErrInvalidQuery, gb.Field)
+					}
+					pt, okPt, gerr := objstore.ExtractObjectGeoPoint(prop.Type.Base, raw)
+					if gerr != nil {
+						return nil, false, gerr
+					}
+					if !okPt {
+						skipRow = true
+						break
+					}
+					gh, herr := objstore.EncodeGeohash(pt.Lat, pt.Lon, gb.Precision)
+					if herr != nil {
+						return nil, false, herr
+					}
+					bv = gh
+					if !hasRowPt {
+						rowGeohash = gh
+						rowPt = pt
+						hasRowPt = true
+					}
 				default:
 					return nil, false, fmt.Errorf("%w: unsupported groupByBuckets kind %q", objstore.ErrInvalidQuery, gb.Kind)
+				}
+				if skipRow {
+					break
 				}
 				k := objstore.GroupBucketKey(gb)
 				grp[k] = bv
 				parts = append(parts, fmt.Sprintf("%v", bv))
 			}
+			if skipRow {
+				continue
+			}
 			key = strings.Join(parts, "\x00")
 		}
 		b := buckets[key]
 		if b == nil {
-			b = &bucket{key: key, group: grp}
+			b = &bucket{key: key, group: grp, geohash: rowGeohash}
 			buckets[key] = b
 			order = append(order, key)
 		}
 		b.objs = append(b.objs, o)
+		if hasRowPt {
+			b.sumLat += rowPt.Lat
+			b.sumLon += rowPt.Lon
+			b.geoCount++
+		}
 	}
 	if !hasGrouping && len(order) == 0 {
 		buckets[""] = &bucket{}
@@ -546,7 +611,14 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 	sort.Strings(order)
 	limit := q.Limit
 	if limit <= 0 {
-		limit = objstore.DefaultAggLimit
+		if hasGeohash {
+			limit = objstore.MaxGeohashBuckets
+		} else {
+			limit = objstore.DefaultAggLimit
+		}
+	}
+	if limit > objstore.MaxAggLimit {
+		limit = objstore.MaxAggLimit
 	}
 	more := len(order) > limit
 	if more {
@@ -621,7 +693,22 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 				metricsMap[name] = best
 			}
 		}
-		rows = append(rows, objstore.AggRow{Group: b.group, Metrics: metricsMap})
+		row := objstore.AggRow{Group: b.group, Metrics: metricsMap}
+		if b.geohash != "" {
+			if b.geoCount > 0 {
+				row.Centroid = &objstore.GeoPoint{
+					Lat: b.sumLat / float64(b.geoCount),
+					Lon: b.sumLon / float64(b.geoCount),
+				}
+			}
+			if bbox, center, err := objstore.DecodeGeohashBounds(b.geohash); err == nil {
+				row.BBox = &bbox
+				if row.Centroid == nil {
+					row.Centroid = &center
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
 	return rows, more, nil
 }

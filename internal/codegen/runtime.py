@@ -28,6 +28,13 @@ class GeoPoint(TypedDict):
     lon: float
 
 
+class GeoBoundingBox(TypedDict):
+    minLat: float
+    minLon: float
+    maxLat: float
+    maxLon: float
+
+
 class _GeoShapeReq(TypedDict):
     type: str
 
@@ -140,17 +147,18 @@ class RangeBucket:
 
 
 class GroupBucket(Generic[F_co]):
-    __slots__ = ("field", "kind", "name", "interval", "time_zone", "ranges")
+    __slots__ = ("field", "kind", "name", "interval", "time_zone", "ranges", "precision")
 
     def __init__(self, field: F_co, kind: str = "exact", *, name: Optional[str] = None,
                  interval: Optional[str] = None, time_zone: Optional[str] = None,
-                 ranges: Sequence[RangeBucket] = ()) -> None:
+                 ranges: Sequence[RangeBucket] = (), precision: Optional[int] = None) -> None:
         self.field = field
         self.kind = kind
         self.name = name
         self.interval = interval
         self.time_zone = time_zone
         self.ranges = tuple(ranges)
+        self.precision = precision
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {"field": self.field, "kind": self.kind}
@@ -162,6 +170,8 @@ class GroupBucket(Generic[F_co]):
             out["timeZone"] = self.time_zone
         if self.ranges:
             out["ranges"] = [r.to_json() for r in self.ranges]
+        if self.precision is not None:
+            out["precision"] = self.precision
         return out
 
 
@@ -228,6 +238,25 @@ class SearchResultPage(Generic[P]):
 class AggregateGroup:
     group: JSONObject
     metrics: JSONObject
+    centroid: Optional[GeoPoint] = None
+    bbox: Optional[GeoBoundingBox] = None
+
+
+def _parse_agg_group(g: Mapping[str, Any]) -> AggregateGroup:
+    c_raw = g.get("centroid")
+    centroid: Optional[GeoPoint] = None
+    if isinstance(c_raw, Mapping) and "lat" in c_raw and "lon" in c_raw:
+        centroid = {"lat": _float(c_raw.get("lat")), "lon": _float(c_raw.get("lon"))}
+    b_raw = g.get("bbox")
+    bbox: Optional[GeoBoundingBox] = None
+    if isinstance(b_raw, Mapping) and "minLat" in b_raw and "minLon" in b_raw and "maxLat" in b_raw and "maxLon" in b_raw:
+        bbox = {
+            "minLat": _float(b_raw.get("minLat")),
+            "minLon": _float(b_raw.get("minLon")),
+            "maxLat": _float(b_raw.get("maxLat")),
+            "maxLon": _float(b_raw.get("maxLon")),
+        }
+    return AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")), centroid=centroid, bbox=bbox)
 
 
 @dataclass(frozen=True)
@@ -1454,7 +1483,7 @@ class ObjectSet(Generic[P, F, L, OF]):
             body["ontologyVersion"] = ontology_version
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
-            groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
+            groups=[_parse_agg_group(g)
                     for g in (_dict(x) for x in _list(d.get("groups")))],
             truncated=bool(d.get("truncated", False)),
             ontology_version=_int(d.get("ontologyVersion")),
@@ -1652,6 +1681,9 @@ class ObjectSet(Generic[P, F, L, OF]):
     def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "range", name=name, ranges=ranges)
 
+    def geohash_bucket(self, field: OF, precision: int, *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "geohash", name=name, precision=precision)
+
 
 class InterfaceSet(Generic[P, F]):
     """Typed access to an interface type across all implementing object types."""
@@ -1718,7 +1750,7 @@ class InterfaceSet(Generic[P, F]):
             body["asOf"] = as_of
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
-            groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
+            groups=[_parse_agg_group(g)
                     for g in (_dict(x) for x in _list(d.get("groups")))],
             truncated=bool(d.get("truncated", False)),
             ontology_version=_int(d.get("ontologyVersion")),
@@ -1822,6 +1854,9 @@ class InterfaceSet(Generic[P, F]):
     def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "range", name=name, ranges=ranges)
 
+    def geohash_bucket(self, field: OF, precision: int, *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "geohash", name=name, precision=precision)
+
 
 def _object_set_handle(d: Mapping[str, Any]) -> ObjectSetHandle:
     os_raw = d.get("objectSet")
@@ -1856,6 +1891,26 @@ class ObjectSetExpr:
 
     def search_around(self, link: str) -> ObjectSetExpr:
         return ObjectSetExpr(self._t, {"searchAround": {"from": self._ast, "link": link}})
+
+    def spatial_search_around(
+        self,
+        *,
+        source_field: str,
+        target_type: str,
+        target_field: str,
+        predicate: str,
+        distance_meters: Optional[float] = None,
+    ) -> ObjectSetExpr:
+        node: JSONObject = {
+            "source": self._ast,
+            "sourceField": source_field,
+            "targetType": target_type,
+            "targetField": target_field,
+            "predicate": predicate,
+        }
+        if distance_meters is not None:
+            node["distanceMeters"] = distance_meters
+        return ObjectSetExpr(self._t, {"spatialSearchAround": node})
 
     def narrow_to(self, object_type: Optional[str] = None, *, interface_type: Optional[str] = None) -> ObjectSetExpr:
         node: JSONObject = {"from": self._ast}
@@ -1965,7 +2020,7 @@ class ObjectSetsAPI:
             body["asOf"] = as_of
         d = self._t.request("query", "POST", "/objectSets/aggregate", body)
         return AggregateResult(
-            groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
+            groups=[_parse_agg_group(g)
                     for g in (_dict(x) for x in _list(d.get("groups")))],
             truncated=bool(d.get("truncated", False)),
             ontology_version=_int(d.get("ontologyVersion")),
@@ -2158,7 +2213,7 @@ class SavedObjectSetsAPI:
             body["asOf"] = as_of
         d = self._t.request("query", "POST", "/savedObjectSets/" + _q(object_set_id) + "/aggregate", body)
         return AggregateResult(
-            groups=[AggregateGroup(group=_dict(g.get("group")), metrics=_dict(g.get("metrics")))
+            groups=[_parse_agg_group(g)
                     for g in (_dict(x) for x in _list(d.get("groups")))],
             truncated=bool(d.get("truncated", False)),
             ontology_version=_int(d.get("ontologyVersion")),

@@ -2361,6 +2361,7 @@ export function WorkshopAppRenderer({
             <div key={w.id} className={spanCls}>
               <WorkshopSpatialMapWidget
                 ontology={ontology}
+                session={effectiveSession}
                 widget={w}
                 title={title}
                 objectSets={objectSets}
