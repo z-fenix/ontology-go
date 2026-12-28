@@ -34,9 +34,13 @@ import type {
 } from "../types";
 import { ModernToastProvider } from "../primitives";
 import { BusinessPortalShell, type PortalStageKey } from "./BusinessPortalShell";
+import { BranchGovernanceWorkspace } from "./BranchGovernanceWorkspace";
+import { DataPipelinesWorkspace } from "./DataPipelinesWorkspace";
+import { EcosystemWorkspace } from "./EcosystemWorkspace";
 import { EnvironmentRailShell } from "./EnvironmentRailShell";
 import { GlobalSearchDialog } from "./GlobalSearchDialog";
 import { LoginLandingView } from "./LoginLandingView";
+import { ModelingCatalogWorkspace } from "./ModelingCatalogWorkspace";
 import { NotificationsHubPage } from "./NotificationsHubPage";
 import { OverviewPage } from "./OverviewPage";
 import { SessionExpiredDialog } from "./SessionExpiredDialog";
@@ -46,16 +50,9 @@ import { parseWorkspaceLink, type WorkspaceModuleKey } from "./navigation";
 // Lazily bridged domain modules rendered inside the redesigned Environment-Rail shell.
 const AipAgentStudioView = lazy(() => import("../modules/AipAgentStudioView").then((m) => ({ default: m.AipAgentStudioView })));
 const ComplianceGovernanceView = lazy(() => import("../modules/ComplianceGovernanceView").then((m) => ({ default: m.ComplianceGovernanceView })));
-const DeveloperConsoleView = lazy(() => import("../modules/DeveloperConsoleView").then((m) => ({ default: m.DeveloperConsoleView })));
-const FunctionHostingView = lazy(() => import("../modules/FunctionHostingView").then((m) => ({ default: m.FunctionHostingView })));
 const IamConsoleView = lazy(() => import("../modules/IamConsoleView").then((m) => ({ default: m.IamConsoleView })));
 const LiveReportsView = lazy(() => import("../modules/LiveReportsView").then((m) => ({ default: m.LiveReportsView })));
-const MediaSetsView = lazy(() => import("../modules/MediaSetsView").then((m) => ({ default: m.MediaSetsView })));
-const ModelStudioView = lazy(() => import("../modules/ModelStudioView").then((m) => ({ default: m.ModelStudioView })));
 const ObjectExplorerView = lazy(() => import("../modules/ObjectExplorerView").then((m) => ({ default: m.ObjectExplorerView })));
-const OntologyManagerView = lazy(() => import("../modules/OntologyManagerView").then((m) => ({ default: m.OntologyManagerView })));
-const PackageMarketplaceView = lazy(() => import("../modules/PackageMarketplaceView").then((m) => ({ default: m.PackageMarketplaceView })));
-const PipelineBuilderView = lazy(() => import("../modules/PipelineBuilderView").then((m) => ({ default: m.PipelineBuilderView })));
 const PlatformMonitorView = lazy(() => import("../modules/PlatformMonitorView").then((m) => ({ default: m.PlatformMonitorView })));
 const QuiverAnalysisView = lazy(() => import("../modules/QuiverAnalysisView").then((m) => ({ default: m.QuiverAnalysisView })));
 const VertexScenarioView = lazy(() => import("../modules/VertexScenarioView").then((m) => ({ default: m.VertexScenarioView })));
@@ -498,20 +495,33 @@ export function WorkspaceRoot({
                 <ComplianceGovernanceView session={session} ontology={activeCompiled} ontologies={ontologies} />
               )}
               {activeModule === "packages" && (
-                <div className="p-5 overflow-y-auto flex-1">
-                  <PackageMarketplaceView
-                    session={session}
-                    ontologies={ontologies}
-                    onSwitchOntology={(apiName) => {
-                      setSession((prev) => ({ ...prev, ontology: apiName, branch: "main", scenarioId: "" }));
-                      setActiveModule("ontology-manager");
-                    }}
-                    onOntologyUpdated={() => void loadMetadata()}
-                  />
-                </div>
+                <EcosystemWorkspace
+                  mode="packages"
+                  session={session}
+                  ontology={activeCompiled}
+                  ontologies={ontologies}
+                  userGroups={userGroups}
+                  userRoles={userRoles}
+                  onSwitchOntology={(apiName) => {
+                    setSession((prev) => ({ ...prev, ontology: apiName, branch: "main", scenarioId: "" }));
+                    setActiveModule("ontology-manager");
+                  }}
+                  onOntologyUpdated={() => void loadMetadata()}
+                />
               )}
               {activeModule === "developer-console" && (
-                <DeveloperConsoleView session={session} ontology={activeCompiled} />
+                <EcosystemWorkspace
+                  mode="developer-console"
+                  session={session}
+                  ontology={activeCompiled}
+                  ontologies={ontologies}
+                  userGroups={userGroups}
+                  userRoles={userRoles}
+                  onSwitchOntology={(apiName) =>
+                    setSession((prev) => ({ ...prev, ontology: apiName, branch: "main", scenarioId: "" }))
+                  }
+                  onOntologyUpdated={() => void loadMetadata()}
+                />
               )}
               {activeCompiled && activeModule === "workshop" && (
                 <div className="p-5 overflow-y-auto flex-1">
@@ -537,25 +547,23 @@ export function WorkspaceRoot({
                 <LiveReportsView ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "model-studio" && (
-                <div className="p-5 overflow-y-auto flex-1">
-                  <ModelStudioView
-                    ontology={activeCompiled}
-                    session={session}
-                    onOntologyUpdated={() => void loadMetadata()}
-                    onSwitchGlobalBranch={(branchName) =>
-                      setSession((prev) => ({ ...prev, branch: branchName || "main", scenarioId: "" }))
-                    }
-                  />
-                </div>
+                <BranchGovernanceWorkspace
+                  ontology={activeCompiled}
+                  session={session}
+                  onOntologyUpdated={() => void loadMetadata()}
+                  onSwitchGlobalBranch={(branchName) =>
+                    setSession((prev) => ({ ...prev, branch: branchName || "main", scenarioId: "" }))
+                  }
+                />
               )}
               {activeCompiled && activeModule === "pipeline-builder" && (
-                <PipelineBuilderView ontology={activeCompiled} session={session} />
+                <DataPipelinesWorkspace mode="pipeline-builder" ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "function-hosting" && (
-                <FunctionHostingView ontology={activeCompiled} session={session} />
+                <DataPipelinesWorkspace mode="function-hosting" ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "ontology-manager" && (
-                <OntologyManagerView
+                <ModelingCatalogWorkspace
                   ontology={activeCompiled}
                   session={session}
                   onExploreType={(ot) => {
@@ -584,7 +592,7 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "media-sets" && (
-                <MediaSetsView ontology={activeCompiled} session={session} />
+                <DataPipelinesWorkspace mode="media-sets" ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "vertex" && (
                 <VertexScenarioView

@@ -11,6 +11,7 @@ import {
   Modal,
   Select,
   Textarea,
+  useConsoleEdition,
   type BadgeTone,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
@@ -32,6 +33,7 @@ function riskTone(level?: string): BadgeTone {
 
 export function BranchModelingCopilotModal({ open, onClose, session, branch, onApplyToEditor }: Props) {
   const { t } = useTranslation();
+  const edition = useConsoleEdition();
   const [prompt, setPrompt] = useState("");
   const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
   const [model, setModel] = useState("");
@@ -135,7 +137,7 @@ export function BranchModelingCopilotModal({ open, onClose, session, branch, onA
               data-testid="studio-copilot-mode-select"
             >
               <option value="live">{t("modelingCopilot.modeLive")}</option>
-              <option value="replay">{t("modelingCopilot.modeReplay")}</option>
+              {edition !== "modern" && <option value="replay">{t("modelingCopilot.modeReplay")}</option>}
             </Select>
           </div>
           <div>
