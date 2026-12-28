@@ -9,36 +9,39 @@ import (
 type ChangeKind string
 
 const (
-	AddObjectType      ChangeKind = "add_object_type"
-	DropObjectTypeC    ChangeKind = "drop_object_type"
-	AddProperty        ChangeKind = "add_property"
-	AddRequiredProp    ChangeKind = "add_required_property"
-	DropProperty       ChangeKind = "drop_property"
-	ChangePropertyType ChangeKind = "change_property_type"
-	ChangePrimaryKey   ChangeKind = "change_primary_key"
-	TightenConstraint  ChangeKind = "tighten_constraint"
-	AddLinkType        ChangeKind = "add_link_type"
-	DropLinkType       ChangeKind = "drop_link_type"
-	AddActionType      ChangeKind = "add_action_type"
-	DropActionType     ChangeKind = "drop_action_type"
-	ChangeActionParams ChangeKind = "change_action_params"
-	AddFunctionType    ChangeKind = "add_function_type"
-	DropFunctionType   ChangeKind = "drop_function_type"
-	ChangeFunctionSig  ChangeKind = "change_function_signature"
-	AddValueType       ChangeKind = "add_value_type"
-	DropValueType      ChangeKind = "drop_value_type"
-	AddObjectView      ChangeKind = "add_object_view"
-	DropObjectView     ChangeKind = "drop_object_view"
-	AddWorkshopApp     ChangeKind = "add_workshop_app"
-	DropWorkshopApp    ChangeKind = "drop_workshop_app"
-	AddWritebackSink   ChangeKind = "add_writeback_sink"
-	DropWritebackSink  ChangeKind = "drop_writeback_sink"
-	AddAgentType       ChangeKind = "add_agent_type"
-	DropAgentType      ChangeKind = "drop_agent_type"
-	ChangeAgentType    ChangeKind = "change_agent_type"
-	AddIndex           ChangeKind = "add_index"
-	DropIndex          ChangeKind = "drop_index"
-	ChangeStateMachine ChangeKind = "change_state_machine"
+	AddObjectType         ChangeKind = "add_object_type"
+	DropObjectTypeC       ChangeKind = "drop_object_type"
+	RenameObjectType      ChangeKind = "rename_object_type"
+	AddProperty           ChangeKind = "add_property"
+	AddRequiredProp       ChangeKind = "add_required_property"
+	DropProperty          ChangeKind = "drop_property"
+	ChangePropertyType    ChangeKind = "change_property_type"
+	ChangePrimaryKey      ChangeKind = "change_primary_key"
+	TightenConstraint     ChangeKind = "tighten_constraint"
+	AddLinkType           ChangeKind = "add_link_type"
+	DropLinkType          ChangeKind = "drop_link_type"
+	AddActionType         ChangeKind = "add_action_type"
+	DropActionType        ChangeKind = "drop_action_type"
+	ChangeActionParams    ChangeKind = "change_action_params"
+	AddFunctionType       ChangeKind = "add_function_type"
+	DropFunctionType      ChangeKind = "drop_function_type"
+	ChangeFunctionSig     ChangeKind = "change_function_signature"
+	AddValueType          ChangeKind = "add_value_type"
+	DropValueType         ChangeKind = "drop_value_type"
+	AddObjectView         ChangeKind = "add_object_view"
+	DropObjectView        ChangeKind = "drop_object_view"
+	AddWorkshopApp        ChangeKind = "add_workshop_app"
+	DropWorkshopApp       ChangeKind = "drop_workshop_app"
+	AddWritebackSink      ChangeKind = "add_writeback_sink"
+	DropWritebackSink     ChangeKind = "drop_writeback_sink"
+	AddEventSubscription  ChangeKind = "add_event_subscription"
+	DropEventSubscription ChangeKind = "drop_event_subscription"
+	AddAgentType          ChangeKind = "add_agent_type"
+	DropAgentType         ChangeKind = "drop_agent_type"
+	ChangeAgentType       ChangeKind = "change_agent_type"
+	AddIndex              ChangeKind = "add_index"
+	DropIndex             ChangeKind = "drop_index"
+	ChangeStateMachine    ChangeKind = "change_state_machine"
 )
 
 // Change is one difference. Breaking changes require a matching migration to publish.
@@ -87,8 +90,35 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		func(name string) { add(AddValueType, "valueTypes."+name, false, "") },
 		func(name string) { add(DropValueType, "valueTypes."+name, true, "value type removed") })
 
+	// Pair active renameObjectType migrations so Diff emits RenameObjectType (and diffs properties
+	// across the rename) rather than an unrelated drop + add pair.
+	renameToFrom := map[string]string{}
+	renameFromTo := map[string]string{}
+	for _, m := range new.Migrations {
+		if m.Type != MigRenameObjectType || m.From == "" || m.To == "" || m.From == m.To {
+			continue
+		}
+		o, no := old.ObjectTypes[m.From], new.ObjectTypes[m.To]
+		if o != nil && !o.IsVirtual() && no != nil && !no.IsVirtual() &&
+			new.ObjectTypes[m.From] == nil && old.ObjectTypes[m.To] == nil {
+			renameFromTo[m.From] = m.To
+			renameToFrom[m.To] = m.From
+		}
+	}
+
 	// Object types (skip synthesized virtual types, which hold no physical obj.* tables).
 	for _, name := range sortedUnion(keys(old.ObjectTypes), keys(new.ObjectTypes)) {
+		if _, renamedAway := renameFromTo[name]; renamedAway {
+			continue
+		}
+		if fromName, renamedHere := renameToFrom[name]; renamedHere {
+			o := old.ObjectTypes[fromName]
+			no := new.ObjectTypes[name]
+			path := "objectTypes." + name
+			add(RenameObjectType, path, true, fmt.Sprintf("renamed from %s", fromName))
+			diffObjectType(o, no, path, add)
+			continue
+		}
 		o, no := old.ObjectTypes[name], new.ObjectTypes[name]
 		if o.IsVirtual() {
 			o = nil
@@ -181,6 +211,11 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 	diffMapKeys(old.WritebackSinks, new.WritebackSinks,
 		func(name string) { add(AddWritebackSink, "writebackSinks."+name, false, "") },
 		func(name string) { add(DropWritebackSink, "writebackSinks."+name, false, "writeback sink removed") })
+	diffMapKeys(old.EventSubscriptions, new.EventSubscriptions,
+		func(name string) { add(AddEventSubscription, "eventSubscriptions."+name, false, "") },
+		func(name string) {
+			add(DropEventSubscription, "eventSubscriptions."+name, false, "event subscription removed")
+		})
 
 	// Versioned AgentTypes: removing an agentType or weakening guardrails under auto_safe is breaking.
 	for _, name := range sortedUnion(keys(old.AgentTypes), keys(new.AgentTypes)) {
@@ -435,6 +470,10 @@ func MigrationCoverage(cs ChangeSet, migrations []Migration) []Change {
 				}
 			case DropObjectTypeC:
 				if m.Type == MigDropObjectType && m.ObjectType != "" && c.Path == "objectTypes."+m.ObjectType {
+					return true
+				}
+			case RenameObjectType:
+				if m.Type == MigRenameObjectType && m.From != "" && m.To != "" && c.Path == "objectTypes."+m.To {
 					return true
 				}
 			case ChangePrimaryKey:

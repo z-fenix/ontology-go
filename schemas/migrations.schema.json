@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Ontology definitions: migrations",
-  "description": "Intentional breaking changes between versions (Spec §3.6, MG001).",
+  "description": "Intentional breaking changes between versions (Spec §3.6, MG001/MG004/MG005).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -17,112 +17,183 @@
   },
   "$defs": {
     "migration": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "type",
-        "objectType"
-      ],
-      "properties": {
-        "type": {
-          "type": "string",
-          "enum": [
-            "renameProperty",
-            "dropProperty",
-            "castProperty",
-            "backfill",
-            "transformProperty",
-            "dropObjectType",
-            "dropAllEdits"
-          ]
-        },
-        "id": {
-          "type": "string",
-          "description": "Optional key; a dropAllEdits with a new id runs again."
-        },
-        "objectType": {
-          "$ref": "common.schema.json#/$defs/typeName"
-        },
-        "from": {
-          "$ref": "common.schema.json#/$defs/memberName"
-        },
-        "to": {
-          "$ref": "common.schema.json#/$defs/memberName"
-        },
-        "property": {
-          "$ref": "common.schema.json#/$defs/memberName"
-        },
-        "default": {
-          "$ref": "common.schema.json#/$defs/literal"
-        },
-        "expr": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Sandboxed CEL expression over object.* persisted properties (transformProperty, MG004)."
-        }
-      },
-      "allOf": [
+      "oneOf": [
         {
-          "if": {
-            "properties": {
-              "type": {
-                "const": "renameProperty"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "renameObjectType"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Optional explicit key for this migration."
+            },
+            "renameObjectType": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "to"
+              ],
+              "properties": {
+                "from": {
+                  "$ref": "common.schema.json#/$defs/typeName"
+                },
+                "to": {
+                  "$ref": "common.schema.json#/$defs/typeName"
+                }
               }
             }
-          },
-          "then": {
-            "required": [
-              "from",
-              "to"
-            ]
           }
         },
         {
-          "if": {
-            "properties": {
-              "type": {
-                "enum": [
-                  "dropProperty",
-                  "castProperty"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "renameProperty",
+                "dropProperty",
+                "castProperty",
+                "backfill",
+                "transformProperty",
+                "dropObjectType",
+                "renameObjectType",
+                "dropAllEdits"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "description": "Optional key; a dropAllEdits with a new id runs again."
+            },
+            "objectType": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "from": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            },
+            "property": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "default": {
+              "$ref": "common.schema.json#/$defs/literal"
+            },
+            "expr": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Sandboxed CEL expression over object.* persisted properties (transformProperty, MG004)."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "renameObjectType"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "$ref": "common.schema.json#/$defs/typeName"
+                  },
+                  "to": {
+                    "$ref": "common.schema.json#/$defs/typeName"
+                  }
+                }
+              },
+              "else": {
+                "required": [
+                  "objectType"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "renameProperty"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "$ref": "common.schema.json#/$defs/memberName"
+                  },
+                  "to": {
+                    "$ref": "common.schema.json#/$defs/memberName"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "dropProperty",
+                      "castProperty"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "property"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "backfill"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "property",
+                  "default"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "transformProperty"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "property",
+                  "expr"
                 ]
               }
             }
-          },
-          "then": {
-            "required": [
-              "property"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
-                "const": "backfill"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "property",
-              "default"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
-                "const": "transformProperty"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "property",
-              "expr"
-            ]
-          }
+          ]
         }
       ]
     }

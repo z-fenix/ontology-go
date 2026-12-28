@@ -91,8 +91,11 @@ func TestMigrationCompileErrors(t *testing.T) {
 	for name, item := range cases {
 		_, diags := compileMap(t, withOntology(map[string]string{"wo.yaml": woV2, "m.yaml": "migrations:\n  - " + item + "\n"}))
 		want := "MG001"
-		if name == "unknown field" {
+		switch name {
+		case "unknown field":
 			want = "G005"
+		case "rename object type":
+			want = "MG005"
 		}
 		if !hasCode(diags, want) {
 			t.Errorf("%s: want %s, got %v", name, want, diags.Codes())

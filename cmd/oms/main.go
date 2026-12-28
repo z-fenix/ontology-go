@@ -73,6 +73,7 @@ func main() {
 	codeEng := idgen.NewEngine(idgen.NewPGStore(pool))
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
+	svc.SetServicePrincipalChecker(store.MissingActiveServicePrincipals)
 	pkgPolicy, err := pkgbundle.VerifyPolicyFromEnv()
 	if err != nil {
 		slog.Error("package signature verification configuration", "err", err)

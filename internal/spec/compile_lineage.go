@@ -1475,6 +1475,16 @@ func AnalyzeImpactOnGraph(oldOnt, newOnt *CompiledOntology, graph *LineageGraph,
 			}
 		}
 		for _, ch := range cs.Changes {
+			if ch.Kind == RenameObjectType && strings.HasPrefix(ch.Detail, "renamed from ") {
+				oldName := strings.TrimSpace(strings.TrimPrefix(ch.Detail, "renamed from "))
+				if id := changePathToLineageNode("objectTypes." + oldName); id != "" {
+					if _, ok := nodeMap[id]; ok {
+						if _, seen := seedMap[id]; !seen {
+							seedMap[id] = ch.Path
+						}
+					}
+				}
+			}
 			if id := changePathToLineageNode(ch.Path); id != "" {
 				if _, ok := nodeMap[id]; ok {
 					if _, seen := seedMap[id]; !seen {

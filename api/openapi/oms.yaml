@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Metadata Service (OMS)
-  version: 1.0.0
+  version: 1.1.0
   description: Publishes, versions and serves ontology definitions.
   license:
     name: Proprietary
@@ -3250,6 +3250,218 @@ paths:
           description: Dead-letter entry discarded.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/event-subscriptions:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listEventSubscriptions
+      summary: List declared governed EventSubscriptions with cursor lag and pending DLQ counts
+      description: >-
+        Returns all declared security-trimmed outbound eventSubscriptions along with their partition cursors,
+        outbox lag, and pending dead-letter counts. Error details (`lastError`) are redacted for non-owner callers.
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Governed event subscription statuses.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  subscriptions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runEventSubscriptions
+      summary: Trigger immediate delivery sweep for governed EventSubscriptions
+      description: >-
+        Wakes the background event subscription worker (or runs inline in test mode) to evaluate and deliver
+        pending object change events up to the current outbox sequence, waiting briefly for catch-up.
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Sweep summary and updated subscription cursor statuses.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  caughtUp:
+                    type: boolean
+                  targetOutboxId:
+                    type: integer
+                    format: int64
+                  subscriptions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/dlq:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listEventSubscriptionDLQ
+      summary: List dead-letter entries for governed EventSubscriptions
+      tags:
+      - automations
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: Optional status filter (PENDING, REPLAY_REQUESTED, REPLAYED, DROPPED_UNAUTHORIZED, DISCARDED).
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Maximum number of entries to return.
+        schema:
+          type: integer
+          format: int32
+      responses:
+        '200':
+          description: Dead-letter queue entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/event-subscriptions/dlq/{id}/replay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayEventSubscriptionDLQ
+      summary: Re-evaluate permissions and replay one governed EventSubscription dead-letter entry
+      description: >-
+        Re-verifies the bound service principal's live active status, CBAC markings, RestrictedView, OpenFGA visibility,
+        and column clearances before re-delivering the payload. If the principal was revoked or lost access, marks the
+        entry DROPPED_UNAUTHORIZED without contacting the external target.
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Synchronous replay outcome (REPLAYED, DROPPED_UNAUTHORIZED, or PENDING on delivery error).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  entry:
+                    type: object
+                    additionalProperties: true
+        '202':
+          description: Replay request queued for asynchronous completion by automate-service.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queuedForReplay:
+                    type: boolean
+                  status:
+                    type: string
+                  entry:
+                    type: object
+                    additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/dlq/{id}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardEventSubscriptionDLQ
+      summary: Discard one governed EventSubscription dead-letter entry
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Dead-letter entry discarded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  entry:
+                    type: object
+                    additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/objectTypes:
     parameters:
     - name: ont

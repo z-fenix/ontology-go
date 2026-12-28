@@ -34,6 +34,38 @@ type Service struct {
 	copilotGen           CopilotGenerator
 	evalGate             EvalGateRunner
 	discoverFn           ConnectorDiscoverer
+	servicePrincipals    ServicePrincipalChecker
+}
+
+// ServicePrincipalChecker validates that eventSubscription principalIds exist as ACTIVE SERVICE principals in iam.user.
+type ServicePrincipalChecker func(ctx context.Context, principalIDs []string) (missing []string, err error)
+
+// SetServicePrincipalChecker attaches the publish-time IAM Service Principal validator (Rule ES001).
+func (s *Service) SetServicePrincipalChecker(fn ServicePrincipalChecker) { s.servicePrincipals = fn }
+
+func (s *Service) checkEventSubscriptionPrincipals(ctx context.Context, ont *spec.CompiledOntology) error {
+	if s.servicePrincipals == nil || ont == nil || len(ont.EventSubscriptions) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(ont.EventSubscriptions))
+	for _, sub := range ont.EventSubscriptions {
+		if sub != nil && strings.TrimSpace(sub.PrincipalID) != "" {
+			ids = append(ids, strings.TrimSpace(sub.PrincipalID))
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	missing, err := s.servicePrincipals(ctx, ids)
+	if err != nil {
+		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to verify eventSubscription service principals").Wrap(err)
+	}
+	if len(missing) > 0 {
+		return apperr.New(http.StatusUnprocessableEntity, "ES001",
+			"eventSubscription principalId(s) must be ACTIVE SERVICE principals in the current organization: %s",
+			strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // ConnectorDiscoverer inspects source metadata for one connector without scanning business rows.
@@ -117,6 +149,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	if in.Ontology != "" && ont.APIName != in.Ontology {
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH", "request ontology %q does not match compiled apiName %q", in.Ontology, ont.APIName)
 	}
+	if err := s.checkEventSubscriptionPrincipals(ctx, ont); err != nil {
+		return &PublishResult{Status: StatusFailed}, err
+	}
 	ont.GitCommit = in.GitCommit
 
 	// Hold a per-org, per-ontology session advisory lock across PENDING -> DDL -> ACTIVE so concurrent
@@ -186,14 +221,22 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 				WithDetails(map[string]any{"missingMigrations": blocking})
 	}
 
-	// [4b] declared migrations must match the change (MG001); dropAllEdits needs confirmation
+	// [4b] declared migrations must match the change (MG001/MG005); dropAllEdits needs confirmation
 	plan := spec.PlanMigrations(oldOnt, ont)
 	if plan.Diagnostics.HasErrors(false) {
 		errs, _ := plan.Diagnostics.Count()
+		code := "MG001"
+		for _, d := range plan.Diagnostics {
+			if d.Severity == spec.SevError && d.Code == "MG005" {
+				code = "MG005"
+				break
+			}
+		}
 		return &PublishResult{Status: StatusFailed, ChangeSet: cs, Diagnostics: plan.Diagnostics},
-			apperr.Conflict("MG001", "%d migration(s) do not match the change from the active version", errs).
+			apperr.Conflict(code, "%d migration(s) do not match the change from the active version", errs).
 				WithDetails(map[string]any{"diagnostics": plan.Diagnostics})
 	}
+	inheritObjectTypeStorage(oldOnt, ont, plan.Apply)
 	done, err := s.store.AppliedMigrationKeys(ctx, tx, ont.APIName)
 	if err != nil {
 		return nil, err
@@ -221,6 +264,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 		return nil, err
 	}
 	ont.Version = version
+	if err := s.store.ApplyTypeRenamesTx(ctx, tx, ont.APIName, ont, plan.Apply); err != nil {
+		return nil, err
+	}
 	rids, err := s.store.AssignRIDs(ctx, tx, ont.APIName, version, ridItems(ont))
 	if err != nil {
 		return nil, err
@@ -313,9 +359,9 @@ func (s *Service) ActivateVersion(ctx context.Context, apiName string, version i
 		return err
 	}
 	for _, m := range later {
-		if m.Type == string(spec.MigRenameProperty) || m.Type == string(spec.MigCastProperty) {
+		if m.Type == string(spec.MigRenameProperty) || m.Type == string(spec.MigCastProperty) || m.Type == string(spec.MigRenameObjectType) {
 			return apperr.Conflict("ROLLBACK_INCOMPATIBLE",
-				"cannot activate version %d: version %d applied %s %s, which changed the stored columns", version, m.Version, m.Type, m.Key).
+				"cannot activate version %d: version %d applied %s %s, which changed the stored schema mapping", version, m.Version, m.Type, m.Key).
 				WithDetails(map[string]any{"migration": m})
 		}
 	}
@@ -327,7 +373,14 @@ func ridItems(o *spec.CompiledOntology) []RIDItem {
 	add := func(kind string, names []string) {
 		sort.Strings(names)
 		for _, n := range names {
-			items = append(items, RIDItem{Kind: kind, APIName: n})
+			it := RIDItem{Kind: kind, APIName: n}
+			if kind == "object-type" {
+				if ot := o.ObjectTypes[n]; ot != nil {
+					it.StorageTable = ot.TableName
+					it.PreviousAPINames = append([]string(nil), ot.PreviousAPINames...)
+				}
+			}
+			items = append(items, it)
 		}
 	}
 	add("object-type", keysOf(o.ObjectTypes))
@@ -341,6 +394,64 @@ func ridItems(o *spec.CompiledOntology) []RIDItem {
 	}
 	add("value-type", localVTs)
 	return items
+}
+
+// inheritObjectTypeStorage preserves physical obj.* table names and historical previousApiNames
+// across subsequent publishes and zero-table-lock renameObjectType migrations.
+func inheritObjectTypeStorage(oldOnt, nextOnt *spec.CompiledOntology, apply []spec.Migration) {
+	if oldOnt == nil || nextOnt == nil {
+		return
+	}
+	mergeAliases := func(base []string, extra ...string) []string {
+		seen := map[string]bool{}
+		var out []string
+		add := func(v string) {
+			v = strings.TrimSpace(v)
+			if v == "" || seen[v] {
+				return
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+		for _, b := range base {
+			add(b)
+		}
+		for _, e := range extra {
+			add(e)
+		}
+		return out
+	}
+	// First preserve storage_table & previousApiNames for existing unchanged types (even if a prior
+	// renameObjectType migration was cleaned up from migrations.yaml per MG002).
+	for name, ot := range nextOnt.ObjectTypes {
+		if ot == nil || !ot.HasMaterializedTable() {
+			continue
+		}
+		if prev := oldOnt.ObjectTypes[name]; prev != nil && prev.HasMaterializedTable() {
+			if prev.TableName != "" {
+				ot.TableName = prev.TableName
+			}
+			if len(prev.PreviousAPINames) > 0 {
+				ot.PreviousAPINames = mergeAliases(prev.PreviousAPINames, ot.PreviousAPINames...)
+			}
+		}
+	}
+	// Next apply newly planned renameObjectType migrations so the renamed type reuses the
+	// exact physical obj.* table with zero table lock and carries forward all historical aliases.
+	for _, m := range apply {
+		if m.Type != spec.MigRenameObjectType || m.From == "" || m.To == "" {
+			continue
+		}
+		oldOT := oldOnt.ObjectTypes[m.From]
+		newOT := nextOnt.ObjectTypes[m.To]
+		if oldOT == nil || newOT == nil || !oldOT.HasMaterializedTable() || !newOT.HasMaterializedTable() {
+			continue
+		}
+		if oldOT.TableName != "" {
+			newOT.TableName = oldOT.TableName
+		}
+		newOT.PreviousAPINames = mergeAliases(oldOT.PreviousAPINames, append([]string{m.From}, newOT.PreviousAPINames...)...)
+	}
 }
 
 func stampRIDs(o *spec.CompiledOntology, rids map[string]string) {

@@ -2,9 +2,46 @@
 
 ---
 
-## 下一个版本（从 1.0.0 升级）
+## 升级到 1.1.0（从 1.0.0 升级）
 
-修正流水线的增量读取和写出的值：此前可能漏读或重读来源里的行，也可能把 UUID 写成乱码，运行仍显示成功。没有数据库迁移。请先升级 `oms`，再升级 `pipeline-runner`。
+**1.1.0** 在 1.0.0 基础上补齐跨本体联邦与接口契约治理、HyperAuto 数据源自动发现与草稿引导建库、原生流程挖掘引擎与 Workshop 流程态势画布、纯 Go 零 CGO 多模态视觉在环 AIP Logic/Agent、零锁表对象类型重命名、五语言 OSDK 2.0 全特性对齐、以及安全裁剪实时外推事件订阅，并包含以下流水线增量水位与 UUID 格式修正。数据库迁移为 `000096`–`000099`。
+
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 执行数据库迁移 `000096`–`000099`（Helm 升级会自动按序执行）。四项迁移仅新增表、列与索引，不改动已有业务对象数据，也不对已有 `obj.*` 表执行重命名或排他锁变更。
+3. 滚动更新全部平台服务与控制台：请**先升级 `oms`**，再升级 `pipeline-runner`、`query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`iam-service`，最后重启 `web-console`。
+4. 升级前如已启用 `automate-service`，无需新增 OMS 凭据：受管实时事件订阅由 `automate-service` 在后台复用已有 OpenFGA 与密钥库凭据执行，`oms` 仅做配置状态查询与唤醒协调。
+5. 全部服务完成升级前，请勿发布包含 `imports`/`exports`、`eventSubscriptions`、`renameObjectType`、`process_flow` 或视觉 `imageProperties` 的本体版本；建议先用新版 `ontoctl validate` 完成编译期校验，并在升级完成后运行 `recovery check`。
+
+### 1.1.0 核心新能力与变更说明
+
+- **跨本体联邦、接口契约依赖与变更门禁（迁移 `000096`，规则 `FD001`–`FD002`）**：
+  - 新增 `oms.ontology_dependency` 租户 RLS 依赖图谱表，支持在本体中声明 `exports` 与 `imports`（含语义版本区间约束与跨本体关系引用），静态禁止循环依赖与未导出对象引用。
+  - 上游本体删除或破坏性变更被下游依赖的对象类型、属性或接口时，变更提案门禁自动识别跨本体破坏面并在发布/删除阶段执行拦截保护（`409 ONTOLOGY_HAS_DEPENDENTS`）。
+- **HyperAuto 数据源自动发现与草稿分支一键引导建库（迁移 `000097`）**：
+  - 新增 `oms.hyperauto_discovery_audit` 租户 RLS 审计表、`POST /api/v1/ontologies/{ont}/hyperauto/discover`、`POST /api/v1/ontologies/{ont}/hyperauto/apply` 与 `ontoctl hyperauto` CLI，支持从 PG/MySQL/MSSQL/ClickHouse 等外接连接器自动探测表结构、主键、外键关系与推荐映射，生成规范 YAML 并仅写入指定 OMS 草稿分支（严禁直接修改主干）。
+- **流程挖掘与对象行为生命周期分析（规则 `VW016`）**：
+  - 基于 `obj.*__history` 历史状态转移账本提供 `POST /api/v1/ontologies/{ont}/process/analyze` 纯 Go 无状态流程发现、节点/边频次与耗时瓶颈统计、变体路径分布及合规偏离检测，严格执行调用者 OpenFGA、受限视图、CBAC Markings 与列级脱敏权限裁剪。
+  - Workshop 新增 `process_flow` 交互式有向流程画布组件（规则 `VW016`），支持按指标着色、节点下钻联动筛选与变体路径高亮，并已在 `VisualWorkshopBuilder` 与 MCP/GraphQL 全面对齐。
+- **零 CGO 多模态视觉在环 AIP Logic 与 Agent（规则 `FT008`）**：
+  - `FunctionType(kind: llm)` 支持通过 `imageProperties` / `mediaReference` 声明视觉多模态输入（规则 `FT008`），复用主服务纯 Go 零 CGO 媒体读取与双层权限交集鉴权将可见图像安全注入支持视觉的大模型供应商；缺省未配置密钥时严格返回 `503 LLM_PROVIDER_NOT_CONFIGURED`。
+  - 视觉抽取内容与非结构化媒体结果统一纳入 Agent 污点跟踪与防间接注入围栏，含外部非可信图像输入的写操作自动降级至人工审批/沙箱预览，并在 `agent.security_event` 与 `audit.read_log` 完整留痕。
+- **零锁表对象类型重命名 `renameObjectType`（迁移 `000098`，规则 `MG005`）**：
+  - `oms.type_registry` 新增 `storage_table` 与 `previous_api_names` 字段，支持在不执行物理 `ALTER TABLE RENAME`、不锁业务表的前提下，将逻辑对象类型 `from` 无缝重命名为 `to`：继续复用原有 `obj.<ont>__<old>` 物理表、`__history` 历史表、`_edited_props`、OpenFGA 权限元组与检索文档，同时保留重命名前后的连续时态 `asOf` 与流程挖掘溯源。
+  - 历史别名与既有存储表映射在注册表中永久留存；尝试回退或将新类型名冲突复用到已占用别名时在编译/发布期严格阻断。
+- **五语言 OSDK 2.0 能力全面对齐（无需迁移）**：
+  - TypeScript、React Hooks、Python、Go、Java 五语言 OSDK 同步补齐五项核心客户端能力：① Cipher 审计解密（`client.cipher.decrypt` / `useCipherDecrypt`，客户端强校验非空 `justification` 并同时通过 `X-Checkpoint-Justification` 请求头与 JSON 请求体透传）；② 定时动作生命周期（`actions.<name>.schedule`、`client.scheduledActions.list/cancel` 与 `scheduledActionId`/`scheduledAt`/`approvalId` 回执字段）；③ 对象级外部写回状态查询（`objects.<Type>.writebackStatus` / `batchWritebackStatus`）；④ 七层对象访问权限诊断（`client.security.explain`）；⑤ 流程挖掘分析（`client.process.analyze`）。
+  - `POST /api/v1/ontologies/{ont}/objects/{type}/{pk}/cipher/{prop}/decrypt` 现同时支持请求体 `justification` 与 `X-Checkpoint-Justification` 请求头回退，空理由仍严格返回 `428 CIPHER_DECRYPT_JUSTIFICATION_REQUIRED`。
+- **受管安全裁剪实时外推事件订阅 `eventSubscriptions`（迁移 `000099`，规则 `ES001`）**：
+  - 新增 `edits.event_subscription_cursor` 与 `edits.event_subscription_dlq` 租户 RLS 表，支持在本体中声明 `eventSubscriptions` 并将 `ADDED`/`MODIFIED`/`REMOVED` 增量对象变更推送至允许名单内的 Webhook 或 Kafka 目标。
+  - **严格按绑定服务主体（`servicePrincipal`）实时裁权**：发布前强制校验绑定账号为启用中的 `SERVICE` 类型主体（规则 `ES001`）；推送时实时校验 OpenFGA `viewer`、受限视图、CBAC Markings 与列级脱敏，Cipher 密文字段永不明文外推，不可见属性变更自动静默抑制，`REMOVED` 事件绝不携带变更后属性，每次外推与重放均以 `channel='event_subscription'` 写入高敏 fail-closed 读审计 `audit.read_log`。
+  - 死信重放（`POST .../event-subscriptions/dlq/{id}/replay` 与 `ontoctl events replay`）在重放前重新校验服务主体当前启用状态与实时权限；若主体已被停用或丧失可见权限，立即标记为 `DROPPED_UNAUTHORIZED` 且绝不外呼目标地址。
+  - 租户清退（`changeEvents` 类别）已自动涵盖 `edits.event_subscription_dlq` 与 `edits.event_subscription_cursor`。
+
+### 流水线增量读取与数据格式修正
+
+以下修正随 1.1.0 一并发布（无需额外迁移），请先升级 `oms`，再升级 `pipeline-runner`：
 
 - **流水线按水位列的类型增量读取（无需迁移，请检查有没有漏读）**：
   - 此前流水线把水位当作文本比较，`10` 排在 `9` 前面。水位列是数字时，跨过位数的行（例如水位为 `9` 时的 10 和 11）会被漏读，小数还可能重读，运行都显示成功。`PG_TABLE`、“对象类型”、连接器和按水位读取的数据集来源都受影响。带时区的时间列，只有 `pipeline-runner` 的时区不是 UTC，或手工填写过 `2026-10-25T00:30:00Z` 这种格式的水位时，才可能漏读或重读。现在数字、日期和时间按各自的类型比较，其余类型仍按文本比较。

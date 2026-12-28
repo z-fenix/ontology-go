@@ -257,8 +257,8 @@ func TestFiveLanguageSDKParityLinkedAggAsOfSavedSetsFormulaUndoAndAgents(t *test
 		"AircraftBaseAirport",
 		`"aircraft.baseAirport"`,
 		`AsOf            string`,
-		"SavedObjectSets *SavedObjectSetsClient",
-		"TimeSeries      *TimeSeriesClient",
+		"SavedObjectSets  *SavedObjectSetsClient",
+		"TimeSeries       *TimeSeriesClient",
 		"func (a *Action[A]) ApplyBatch(ctx context.Context, items []A, opts ...BatchOptions)",
 		"func (c *Client) UndoAction(ctx context.Context, actionRID string, opts ...UndoActionOptions)",
 		"AgentURL   string",
@@ -267,6 +267,149 @@ func TestFiveLanguageSDKParityLinkedAggAsOfSavedSetsFormulaUndoAndAgents(t *test
 	} {
 		if !strings.Contains(goStr, want) {
 			t.Errorf("Go OSDK 2.0 missing %q", want)
+		}
+	}
+}
+
+func TestFiveLanguageSDKParityCipherScheduledWritebackSecurityAndProcess(t *testing.T) {
+	ont := loadMROCompiled(t)
+
+	// 1. TypeScript
+	tsBytes, err := TypeScript(ont, Options{})
+	if err != nil {
+		t.Fatalf("TypeScript: %v", err)
+	}
+	tsStr := string(tsBytes)
+	for _, want := range []string{
+		"export class CipherClient",
+		`X-Checkpoint-Justification`,
+		"justification is required for audited cipher decryption",
+		"readonly cipher: CipherClient;",
+		"export class ScheduledActionsClient",
+		"readonly scheduledActions: ScheduledActionsClient;",
+		"schedule(params: A, opts: ScheduleOptions): Promise<ActionResult>",
+		"scheduledActionId?: string;",
+		"writebackStatus(pk: PK",
+		"batchWritebackStatus(pks: PK[]",
+		"/writeback-status/batch",
+		"export class SecurityClient",
+		"readonly security: SecurityClient;",
+		"/security/explain",
+		"export class ProcessClient",
+		"readonly process: ProcessClient;",
+		"/process/analyze",
+	} {
+		if !strings.Contains(tsStr, want) {
+			t.Errorf("TypeScript OSDK missing %q", want)
+		}
+	}
+
+	// 2. React (both inline and external client import modes)
+	for _, opts := range []Options{{}, {ClientImportPath: "./client"}} {
+		reactBytes, err := React(ont, opts)
+		if err != nil {
+			t.Fatalf("React(%+v): %v", opts, err)
+		}
+		reactStr := string(reactBytes)
+		for _, want := range []string{
+			"export function useCipherDecrypt",
+			"schedule: (params: A, opts: ScheduleOptions) => Promise<ActionResult>;",
+			"client.cipher.decrypt(",
+		} {
+			if !strings.Contains(reactStr, want) {
+				t.Errorf("React OSDK (%+v) missing %q", opts, want)
+			}
+		}
+	}
+
+	// 3. Python
+	pyBytes, err := Python(ont, Options{})
+	if err != nil {
+		t.Fatalf("Python: %v", err)
+	}
+	pyStr := string(pyBytes)
+	for _, want := range []string{
+		"class CipherAPI:",
+		`"X-Checkpoint-Justification"`,
+		"justification is required for audited cipher decryption",
+		"self.cipher = CipherAPI(t)",
+		"class ScheduledActionsAPI:",
+		"self.scheduled_actions = ScheduledActionsAPI(t)",
+		"def schedule(self, *,",
+		"scheduled_action_id: Optional[str] = None",
+		"def writeback_status(self, pk: str",
+		"def batch_writeback_status(self, pks: Sequence[str]",
+		"/writeback-status/batch",
+		"class SecurityAPI:",
+		"self.security = SecurityAPI(t)",
+		"/security/explain",
+		"class ProcessAPI:",
+		"self.process = ProcessAPI(t)",
+		"/process/analyze",
+	} {
+		if !strings.Contains(pyStr, want) {
+			t.Errorf("Python OSDK missing %q", want)
+		}
+	}
+
+	// 4. Go
+	goBytes, err := Go(ont, Options{})
+	if err != nil {
+		t.Fatalf("Go: %v", err)
+	}
+	goStr := string(goBytes)
+	for _, want := range []string{
+		"type CipherClient struct",
+		`"X-Checkpoint-Justification"`,
+		"justification is required for audited cipher decryption",
+		"Cipher           *CipherClient",
+		"type ScheduledActionsClient struct",
+		"ScheduledActions *ScheduledActionsClient",
+		"func (a *Action[A]) Schedule(",
+		`ScheduledActionID string`,
+		"func (s *ObjectSet[P]) WritebackStatus(",
+		"func (s *ObjectSet[P]) BatchWritebackStatus(",
+		`"/writeback-status/batch"`,
+		"type SecurityClient struct",
+		"Security         *SecurityClient",
+		`"/security/explain"`,
+		"type ProcessClient struct",
+		"Process          *ProcessClient",
+		`"/process/analyze"`,
+	} {
+		if !strings.Contains(goStr, want) {
+			t.Errorf("Go OSDK missing %q", want)
+		}
+	}
+
+	// 5. Java
+	javaBytes, err := Java(ont, Options{})
+	if err != nil {
+		t.Fatalf("Java: %v", err)
+	}
+	javaStr := string(javaBytes)
+	for _, want := range []string{
+		"public static final class CipherApi",
+		`"X-Checkpoint-Justification"`,
+		"justification is required for audited cipher decryption",
+		"public final CipherApi cipher;",
+		"public CipherApi cipher()",
+		"public static final class ScheduledActionApi",
+		"public final ScheduledActionApi scheduledActions;",
+		"public ActionResult schedule(A params, String scheduledAt, String idempotencyKey)",
+		"String scheduledActionId",
+		"public ObjectWritebackStatus writebackStatus(String pk)",
+		"public BatchWritebackStatusResult batchWritebackStatus(List<String> pks)",
+		`"/writeback-status/batch"`,
+		"public static final class SecurityApi",
+		"public final SecurityApi security;",
+		`"/security/explain"`,
+		"public static final class ProcessApi",
+		"public final ProcessApi process;",
+		`"/process/analyze"`,
+	} {
+		if !strings.Contains(javaStr, want) {
+			t.Errorf("Java OSDK missing %q", want)
 		}
 	}
 }

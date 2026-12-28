@@ -97,6 +97,33 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 	case objstore.ScenarioOpen, objstore.ScenarioPendingApproval:
 		if rec.Meta.BaseOntologyVer > 0 && s.Ontologies != nil {
 			if activeOnt, err := s.Ontologies.Active(ctx); err == nil && activeOnt != nil && activeOnt.Version != rec.Meta.BaseOntologyVer {
+				// If a breaking change (such as renameObjectType or dropObjectType) removed or renamed a
+				// touched object type between baseOntologyVer and activeOnt, fail closed with 409 SCENARIO_SCHEMA_OUTDATED.
+				if rec.Overlay != nil {
+					outdated := false
+					for _, typ := range rec.Overlay.TouchedTypes() {
+						if activeOnt.ObjectTypes[typ] == nil {
+							outdated = true
+							break
+						}
+						for _, mig := range activeOnt.Migrations {
+							if mig.Type == spec.MigRenameObjectType && (mig.From == typ || mig.To == typ) {
+								outdated = true
+								break
+							}
+						}
+						if outdated {
+							break
+						}
+					}
+					if outdated {
+						_, _ = s.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+							[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+						return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+							"scenario %s is outdated due to breaking ontology schema changes between v%d and v%d",
+							scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version)
+					}
+				}
 				return nil, apperr.New(http.StatusConflict, "SCENARIO_VERSION_CHANGED",
 					"scenario %s was created on ontology v%d while active version is v%d; confirm version adaptation via POST /scenarios/%s/upgrade before querying",
 					scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version, scenarioID).

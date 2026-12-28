@@ -353,11 +353,218 @@ export interface EditSummary {
 export interface ActionResult {
   actionRid?: string;
   scenarioId?: string;
-  status: "VALID" | "COMMITTED" | "WRITEBACK_PENDING" | "SCENARIO_RECORDED" | string;
+  scheduledActionId?: string;
+  scheduledAt?: string;
+  approvalId?: string;
+  status: "VALID" | "COMMITTED" | "WRITEBACK_PENDING" | "SCENARIO_RECORDED" | "SCHEDULED" | "PENDING_APPROVAL" | string;
   ontologyVersion: number;
   validation: { result: "VALID" | "INVALID"; criteria: CriterionResult[] };
   edits: EditSummary;
   consistencyToken?: string;
+}
+
+export interface CipherDecryptResult {
+  objectType: string;
+  pk: PK;
+  property: string;
+  channel: string;
+  value: unknown;
+  maskedValue?: string;
+  auditEventId: string;
+}
+
+export interface ScheduledAction {
+  id: string;
+  orgId: string;
+  ontology: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
+  targetVersions?: Record<string, number>;
+  actorId: string;
+  actorKind: string;
+  actorOnBehalfOf?: string;
+  actorGroups?: string[];
+  actorRoles?: string[];
+  actorClearance?: string;
+  actorMarkings?: string[];
+  approvalId?: string;
+  scheduledAt: string;
+  status: "PENDING_APPROVAL" | "SCHEDULED" | "EXECUTING" | "COMMITTED" | "CANCELLED" | "FAILED_CONFLICT" | "FAILED" | string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  actionRunId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleOptions extends ApplyOptions {
+  /** Required RFC 3339 execution timestamp. */
+  scheduledAt: string;
+}
+
+export interface ScheduledActionListOptions {
+  status?: string;
+  limit?: number;
+}
+
+export interface ObjectWritebackSinkStatus {
+  sinkName: string;
+  status: "PENDING" | "SYNCED" | "RETRYING" | "FAILED_DLQ" | "DISCARDED" | "STAGED_IN_SCENARIO" | string;
+  lastOutboxId: number;
+  attempts: number;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  updatedAt?: string;
+}
+
+export interface ObjectWritebackStatus {
+  ontology: string;
+  objectType: string;
+  pk: PK;
+  overallStatus?: string;
+  stagedInScenario?: boolean;
+  sinks: ObjectWritebackSinkStatus[];
+}
+
+export interface BatchWritebackStatusResult {
+  ontology: string;
+  objectType: string;
+  results: Record<string, ObjectWritebackStatus>;
+}
+
+export interface SecurityExplainRequest {
+  userId?: string;
+  objectType: string;
+  pk: PK;
+  actionType?: string;
+  ontologyVersion?: number;
+}
+
+export interface SecurityExplainLayer {
+  layer: string;
+  name: string;
+  status: "ALLOW" | "DENY" | "PARTIAL" | "NOT_APPLICABLE" | string;
+  summary: string;
+  remediation?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface SecurityExplainProperty {
+  property: string;
+  status: "READABLE" | "MASKED_CIPHER" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
+  sensitivity?: string;
+  requiredMarkings?: string[];
+  missingMarkings?: string[];
+  visibleToRelation?: string;
+  unlockedByRelation?: boolean;
+  cipherChannel?: string;
+  canEncrypt?: boolean;
+  canDecrypt?: boolean;
+  reason?: string;
+  remediation?: string;
+}
+
+export interface SecurityExplainAction {
+  actionType: string;
+  allowed: boolean;
+  permissionOk: boolean;
+  writePolicyOk: boolean;
+  stateMachineOk: boolean;
+  cipherEncryptOk: boolean;
+  requiredRelation?: string;
+  currentState?: string;
+  allowedTargets?: string[];
+  reasons?: string[];
+  remediation?: string;
+}
+
+export interface SecurityExplainResult {
+  mode: "ADMIN_TRACE" | "SELF_DIAGNOSIS" | string;
+  ontology: string;
+  ontologyVersion: number;
+  orgId: string;
+  subjectUserId: string;
+  subjectGroups?: string[];
+  subjectRoles?: string[];
+  subjectClearance?: string;
+  subjectMarkings?: string[];
+  objectType: string;
+  pk: PK;
+  objectExists: boolean;
+  visible: boolean;
+  layers: SecurityExplainLayer[];
+  properties: SecurityExplainProperty[];
+  actions: SecurityExplainAction[];
+}
+
+export interface ProcessAnalyzeRequest {
+  objectType?: string;
+  objectSet?: ObjectSetDef | ObjectSetExpr<any, any>;
+  where?: Where<string>;
+  stateProperty?: string;
+  from?: string;
+  to?: string;
+  slaThresholdSeconds?: number;
+  topVariants?: number;
+  maxCases?: number;
+  maxEvents?: number;
+  terminalStates?: string[];
+  ontologyVersion?: number;
+}
+
+export interface ProcessFlowNode {
+  state: string;
+  enteredCount: number;
+  currentWipCount: number;
+  avgDwellSeconds: number;
+  p50DwellSeconds: number;
+  p90DwellSeconds: number;
+  p95DwellSeconds: number;
+  slaBreachCount: number;
+  slaBreachRate: number;
+  isTerminal: boolean;
+}
+
+export interface ProcessFlowEdge {
+  fromState: string;
+  toState: string;
+  count: number;
+  ratio: number;
+  medianTransitionSeconds: number;
+  isRework: boolean;
+}
+
+export interface ProcessFlowVariant {
+  path: string[];
+  caseCount: number;
+  share: number;
+  medianEndToEndSeconds: number;
+  samplePks: PK[];
+}
+
+export interface ProcessFlowSummary {
+  totalCases: number;
+  totalTransitions: number;
+  reworkRate: number;
+  medianCycleSeconds: number;
+  scenarioId?: string;
+}
+
+export interface ProcessAnalyzeResponse {
+  objectType: string;
+  stateProperty: string;
+  from: string;
+  to: string;
+  slaThresholdSeconds?: number;
+  nodes: ProcessFlowNode[];
+  edges: ProcessFlowEdge[];
+  topVariants: ProcessFlowVariant[];
+  summary: ProcessFlowSummary;
+  ontologyVersion: number;
+  visibility: Visibility | string;
 }
 
 export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED";
@@ -931,6 +1138,21 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     return this.t.urlFor("query", this.path(pk, "media", property));
   }
 
+  /** Reads external writeback synchronization status across declared sinks for one object. */
+  writebackStatus(pk: PK, opts: { ontologyVersion?: number } = {}): Promise<ObjectWritebackStatus> {
+    const q = opts.ontologyVersion !== undefined ? `?ontologyVersion=${encodeURIComponent(String(opts.ontologyVersion))}` : "";
+    return this.t.request("query", "GET", this.path(pk, "writeback-status") + q);
+  }
+
+  /** Batch reads external writeback synchronization statuses for up to 200 primary keys of this object type. */
+  batchWritebackStatus(pks: PK[], opts: { ontologyVersion?: number } = {}): Promise<BatchWritebackStatusResult> {
+    return this.t.request("query", "POST", "/writeback-status/batch", {
+      objectType: this.type,
+      pks,
+      ...(opts.ontologyVersion !== undefined ? { ontologyVersion: opts.ontologyVersion } : {}),
+    });
+  }
+
   /** One object, or undefined when it is missing or not visible. */
   async find(pk: PK): Promise<OntologyObject<T, P> | undefined> {
     try {
@@ -1217,6 +1439,26 @@ export class Action<A> {
     return this.t.request("action", "POST", this.path("apply"), { parameters: params, ontologyVersion: opts.ontologyVersion }, headers);
   }
 
+  /** Schedules the action for deferred execution at an RFC 3339 timestamp (`scheduledAt`). */
+  schedule(params: A, opts: ScheduleOptions): Promise<ActionResult> {
+    const scheduledAt = (opts?.scheduledAt ?? "").trim();
+    if (!scheduledAt) {
+      return Promise.reject(new Error("scheduledAt is required and must be a non-empty RFC 3339 timestamp"));
+    }
+    const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
+    return this.t.request(
+      "action",
+      "POST",
+      this.path("apply"),
+      {
+        parameters: params,
+        scheduledAt,
+        ...(opts.ontologyVersion !== undefined ? { ontologyVersion: opts.ontologyVersion } : {}),
+      },
+      headers,
+    );
+  }
+
   /** Runs the action for each parameter set; set `{ atomic: true }` for a single all-or-nothing transaction. */
   applyBatch(
     items: A[],
@@ -1398,5 +1640,62 @@ export class AttachmentClient {
 
   download(attachmentId: string): Promise<AttachmentDownload> {
     return this.t.request("query", "GET", `/attachments/${encodeURIComponent(attachmentId)}/download`);
+  }
+}
+
+/** Client operations for audited Cipher property decryption (/objects/{type}/{pk}/cipher/{prop}/decrypt). */
+export class CipherClient {
+  constructor(private readonly t: Transport) {}
+
+  /** Audited single-property decryption; requires a non-empty checkpoint justification. */
+  decrypt(objectType: string, pk: PK, property: string, justification: string, opts: { ontologyVersion?: number } = {}): Promise<CipherDecryptResult> {
+    const trimmed = (justification ?? "").trim();
+    if (!trimmed) {
+      return Promise.reject(new Error("justification is required for audited cipher decryption"));
+    }
+    const q = opts.ontologyVersion !== undefined ? `?ontologyVersion=${encodeURIComponent(String(opts.ontologyVersion))}` : "";
+    const path = `/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(pk)}/cipher/${encodeURIComponent(property)}/decrypt${q}`;
+    return this.t.request("query", "POST", path, { justification: trimmed }, { "X-Checkpoint-Justification": trimmed });
+  }
+}
+
+/** Client operations for deferred scheduled actions (/scheduled-actions). */
+export class ScheduledActionsClient {
+  constructor(private readonly t: Transport) {}
+
+  async list(opts: ScheduledActionListOptions = {}): Promise<ScheduledAction[]> {
+    const qs = new URLSearchParams();
+    if (opts.status) qs.set("status", opts.status);
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await this.t.request<{ scheduledActions?: ScheduledAction[] }>("action", "GET", `/scheduled-actions${q}`);
+    return res?.scheduledActions ?? [];
+  }
+
+  cancel(scheduledActionId: string, reason?: string): Promise<ScheduledAction> {
+    const body = reason ? { reason } : {};
+    return this.t.request("action", "POST", `/scheduled-actions/${encodeURIComponent(scheduledActionId)}/cancel`, body);
+  }
+}
+
+/** Client operations for zero-side-channel seven-layer security diagnosis (/security/explain). */
+export class SecurityClient {
+  constructor(private readonly t: Transport) {}
+
+  explain(req: SecurityExplainRequest): Promise<SecurityExplainResult> {
+    return this.t.request("query", "POST", "/security/explain", req);
+  }
+}
+
+/** Client operations for SQL-pushed state-machine process mining (/process/analyze). */
+export class ProcessClient {
+  constructor(private readonly t: Transport) {}
+
+  analyze(req: ProcessAnalyzeRequest): Promise<ProcessAnalyzeResponse> {
+    const wire: Record<string, unknown> = { ...req };
+    if (req.objectSet !== undefined) {
+      wire.objectSet = unwrapObjectSet(req.objectSet);
+    }
+    return this.t.request("query", "POST", "/process/analyze", wire);
   }
 }

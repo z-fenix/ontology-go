@@ -66,6 +66,11 @@ func javaClassName(apiName string) string {
 		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsApi", "MediaApi",
 		"AgentContentBlock", "AgentSession", "AgentMessage", "AgentFeedback", "AgentSendResult", "AgentSessionDetail", "TypedAgentClient", "Agents",
 		"UndoActionResult", "ActionRunsApi",
+		"CipherDecryptResult", "CipherApi",
+		"ScheduledAction", "ScheduledActionApi",
+		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
+		"SecurityExplainRequest", "SecurityExplainLayer", "SecurityExplainProperty", "SecurityExplainAction", "SecurityExplainResult", "SecurityApi",
+		"ProcessAnalyzeRequest", "ProcessFlowNode", "ProcessFlowEdge", "ProcessFlowVariant", "ProcessFlowSummary", "ProcessAnalyzeResponse", "ProcessApi",
 		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
@@ -459,6 +464,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
 		taken := map[string]bool{
 			"get": true, "getAt": true, "history": true, "timeseries": true,
+			"writebackStatus": true, "batchWritebackStatus": true,
 			"find": true, "search": true, "all": true, "aggregate": true,
 			"textSearch": true, "semanticSearch": true, "hybridSearch": true,
 			"links": true, "linksOf": true, "path": true, "asExpr": true,
@@ -809,6 +815,10 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final ApprovalApi approvals;
         public final AttachmentApi attachments;
         public final ActionRunsApi actionRuns;
+        public final CipherApi cipher;
+        public final ScheduledActionApi scheduledActions;
+        public final SecurityApi security;
+        public final ProcessApi process;
 `)
 	if withMedia {
 		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
@@ -830,6 +840,10 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.approvals = new ApprovalApi(t);
             this.attachments = new AttachmentApi(t);
             this.actionRuns = new ActionRunsApi(t);
+            this.cipher = new CipherApi(t);
+            this.scheduledActions = new ScheduledActionApi(t);
+            this.security = new SecurityApi(t);
+            this.process = new ProcessApi(t);
 `)
 	if withMedia {
 		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")
@@ -844,6 +858,26 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
         public UndoActionResult undoAction(String actionRid, String reason, boolean force, boolean skipWriteback) {
             return this.actionRuns.undo(actionRid, reason, force, skipWriteback);
+        }
+
+        /** Accessor for audited Cipher property decryption operations. */
+        public CipherApi cipher() {
+            return this.cipher;
+        }
+
+        /** Accessor for deferred scheduled action lifecycle operations. */
+        public ScheduledActionApi scheduledActions() {
+            return this.scheduledActions;
+        }
+
+        /** Accessor for seven-layer security diagnosis operations. */
+        public SecurityApi security() {
+            return this.security;
+        }
+
+        /** Accessor for SQL-pushed state-machine process mining operations. */
+        public ProcessApi process() {
+            return this.process;
         }
 
         /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */

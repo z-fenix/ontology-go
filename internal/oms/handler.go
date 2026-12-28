@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/compassguard"
+	"github.com/acme/ontology/internal/eventsub"
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/notify"
@@ -49,6 +50,7 @@ type Handler struct {
 	serviceToken       string
 	notifySvc          *notify.Service
 	notifyHub          *NotifyHub
+	eventSubs          *eventsub.Engine
 	nowFn              func() time.Time
 }
 
@@ -340,6 +342,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/writeback/dlq", h.requireOwner(h.listWritebackDLQ))
 		r.Post("/writeback/dlq/{id}/replay", h.requireOwner(h.replayWritebackDLQ))
 		r.Post("/writeback/dlq/{id}/discard", h.requireOwner(h.discardWritebackDLQ))
+		r.Get("/event-subscriptions", h.listEventSubscriptions)
+		r.Post("/event-subscriptions/run", h.requireOwner(h.runEventSubscriptions))
+		r.Get("/event-subscriptions/dlq", h.requireOwner(h.listEventSubscriptionDLQ))
+		r.Post("/event-subscriptions/dlq/{id}/replay", h.requireOwner(h.replayEventSubscriptionDLQ))
+		r.Post("/event-subscriptions/dlq/{id}/discard", h.requireOwner(h.discardEventSubscriptionDLQ))
 		r.Get("/automations/runs", h.listAutomationRuns)
 		r.Post("/automations/{name}/dry-run", h.requireOwner(h.dryRunAutomation))
 		r.Get("/automations/dlq", h.requireOwner(h.listAutomationDLQ))

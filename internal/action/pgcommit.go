@@ -332,8 +332,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 		if id > maxEdit {
 			maxEdit = id
 		}
+		var afterProps map[string]any
 		if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify || ed.Op == objstore.OpDelete {
-			var afterProps map[string]any
 			switch ed.Op {
 			case objstore.OpCreate:
 				afterProps = make(map[string]any, len(ed.Changes))
@@ -422,6 +422,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 			EditID:          id,
 			ChangedFields:   changedFields,
 			Before:          beforeMap,
+			After:           afterProps,
+			BeforeMarkings:  beforeMarks,
+			AfterMarkings:   afterMarks,
 			CausalDepth:     in.CausalDepth,
 		})
 		if err != nil {

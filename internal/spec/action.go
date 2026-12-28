@@ -1,6 +1,11 @@
 package spec
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
 
 // ParamKind classifies an action parameter.
 type ParamKind string
@@ -293,6 +298,37 @@ type Migration struct {
 	Default    any           `yaml:"default,omitempty" json:"default,omitempty"`
 	Expr       string        `yaml:"expr,omitempty" json:"expr,omitempty"`
 	Pos        SourcePos     `yaml:"-" json:"-"`
+}
+
+// UnmarshalYAML accepts both standard {type: renameObjectType, from, to} and shorthand
+// {renameObjectType: {from, to}} migration forms.
+func (m *Migration) UnmarshalYAML(value *yaml.Node) error {
+	type plainMigration Migration
+	type rawMigration struct {
+		plainMigration   `yaml:",inline"`
+		RenameObjectType *struct {
+			From string `yaml:"from"`
+			To   string `yaml:"to"`
+		} `yaml:"renameObjectType"`
+	}
+	var raw rawMigration
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	*m = Migration(raw.plainMigration)
+	if raw.RenameObjectType != nil {
+		if m.Type != "" && m.Type != MigRenameObjectType {
+			return fmt.Errorf("migration cannot declare both type %q and renameObjectType shorthand", m.Type)
+		}
+		m.Type = MigRenameObjectType
+		if m.From == "" {
+			m.From = raw.RenameObjectType.From
+		}
+		if m.To == "" {
+			m.To = raw.RenameObjectType.To
+		}
+	}
+	return nil
 }
 
 // Key identifies a migration across versions. OMS records the keys it has executed, so a

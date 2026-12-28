@@ -524,19 +524,239 @@ type ActionValidation struct {
 
 // ActionResult is returned by validate or apply.
 type ActionResult struct {
-	ActionRID        string           `json:"actionRid,omitempty"`
-	ScenarioID       string           `json:"scenarioId,omitempty"`
-	Status           string           `json:"status"`
-	OntologyVersion  int64            `json:"ontologyVersion"`
-	Validation       ActionValidation `json:"validation"`
-	Edits            EditSummary      `json:"edits"`
-	ConsistencyToken string           `json:"consistencyToken,omitempty"`
+	ActionRID         string           `json:"actionRid,omitempty"`
+	ScenarioID        string           `json:"scenarioId,omitempty"`
+	ScheduledActionID string           `json:"scheduledActionId,omitempty"`
+	ScheduledAt       string           `json:"scheduledAt,omitempty"`
+	ApprovalID        string           `json:"approvalId,omitempty"`
+	Status            string           `json:"status"`
+	OntologyVersion   int64            `json:"ontologyVersion"`
+	Validation        ActionValidation `json:"validation"`
+	Edits             EditSummary      `json:"edits"`
+	ConsistencyToken  string           `json:"consistencyToken,omitempty"`
 }
 
 // ApplyOptions parameterizes Action.Validate and Action.Apply.
 type ApplyOptions struct {
 	IdempotencyKey  string
 	OntologyVersion *int64
+}
+
+// ScheduleOptions parameterizes Action.Schedule for deferred execution.
+type ScheduleOptions struct {
+	ScheduledAt     string
+	IdempotencyKey  string
+	OntologyVersion *int64
+}
+
+// CipherDecryptResult is returned by POST /objects/{type}/{pk}/cipher/{prop}/decrypt.
+type CipherDecryptResult struct {
+	ObjectType   string `json:"objectType"`
+	PK           string `json:"pk"`
+	Property     string `json:"property"`
+	Channel      string `json:"channel"`
+	Value        any    `json:"value"`
+	MaskedValue  string `json:"maskedValue,omitempty"`
+	AuditEventID string `json:"auditEventId"`
+}
+
+// ScheduledAction represents one deferred scheduled action in edits.scheduled_action.
+type ScheduledAction struct {
+	ID              string           `json:"id"`
+	OrgID           string           `json:"orgId"`
+	Ontology        string           `json:"ontology"`
+	ActionType      string           `json:"actionType"`
+	Parameters      map[string]any   `json:"parameters"`
+	TargetVersions  map[string]int64 `json:"targetVersions,omitempty"`
+	ActorID         string           `json:"actorId"`
+	ActorKind       string           `json:"actorKind"`
+	ActorOnBehalfOf string           `json:"actorOnBehalfOf,omitempty"`
+	ActorGroups     []string         `json:"actorGroups,omitempty"`
+	ActorRoles      []string         `json:"actorRoles,omitempty"`
+	ActorClearance  string           `json:"actorClearance,omitempty"`
+	ActorMarkings   []string         `json:"actorMarkings,omitempty"`
+	ApprovalID      string           `json:"approvalId,omitempty"`
+	ScheduledAt     string           `json:"scheduledAt"`
+	Status          string           `json:"status"`
+	CancelReason    string           `json:"cancelReason,omitempty"`
+	CancelledBy     string           `json:"cancelledBy,omitempty"`
+	CancelledAt     string           `json:"cancelledAt,omitempty"`
+	ActionRunID     string           `json:"actionRunId,omitempty"`
+	ErrorCode       string           `json:"errorCode,omitempty"`
+	ErrorMessage    string           `json:"errorMessage,omitempty"`
+	CreatedAt       string           `json:"createdAt"`
+	UpdatedAt       string           `json:"updatedAt"`
+}
+
+// ObjectWritebackSinkStatus is the synchronization status of one object against one WritebackSink.
+type ObjectWritebackSinkStatus struct {
+	SinkName        string `json:"sinkName"`
+	Status          string `json:"status"`
+	LastOutboxID    int64  `json:"lastOutboxId"`
+	Attempts        int    `json:"attempts"`
+	LastError       string `json:"lastError,omitempty"`
+	LastDeliveredAt string `json:"lastDeliveredAt,omitempty"`
+	UpdatedAt       string `json:"updatedAt,omitempty"`
+}
+
+// ObjectWritebackStatus summarizes external writeback sink statuses for one object.
+type ObjectWritebackStatus struct {
+	Ontology         string                      `json:"ontology"`
+	ObjectType       string                      `json:"objectType"`
+	PK               string                      `json:"pk"`
+	OverallStatus    string                      `json:"overallStatus,omitempty"`
+	StagedInScenario bool                        `json:"stagedInScenario,omitempty"`
+	Sinks            []ObjectWritebackSinkStatus `json:"sinks"`
+}
+
+// BatchWritebackStatusResult maps visible object PKs to their ObjectWritebackStatus.
+type BatchWritebackStatusResult struct {
+	Ontology   string                           `json:"ontology"`
+	ObjectType string                           `json:"objectType"`
+	Results    map[string]ObjectWritebackStatus `json:"results"`
+}
+
+// SecurityExplainRequest diagnoses seven-layer access for one object and optional action.
+type SecurityExplainRequest struct {
+	UserID          string `json:"userId,omitempty"`
+	ObjectType      string `json:"objectType"`
+	PK              string `json:"pk"`
+	ActionType      string `json:"actionType,omitempty"`
+	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+}
+
+// SecurityExplainLayer captures the verdict for one security layer.
+type SecurityExplainLayer struct {
+	Layer       string         `json:"layer"`
+	Name        string         `json:"name"`
+	Status      string         `json:"status"`
+	Summary     string         `json:"summary"`
+	Remediation string         `json:"remediation,omitempty"`
+	Details     map[string]any `json:"details,omitempty"`
+}
+
+// SecurityExplainProperty captures property-level readability and Cipher license status.
+type SecurityExplainProperty struct {
+	Property          string   `json:"property"`
+	Status            string   `json:"status"`
+	Sensitivity       string   `json:"sensitivity,omitempty"`
+	RequiredMarkings  []string `json:"requiredMarkings,omitempty"`
+	MissingMarkings   []string `json:"missingMarkings,omitempty"`
+	VisibleToRelation string   `json:"visibleToRelation,omitempty"`
+	UnlockedByRel     bool     `json:"unlockedByRelation,omitempty"`
+	CipherChannel     string   `json:"cipherChannel,omitempty"`
+	CanEncrypt        bool     `json:"canEncrypt,omitempty"`
+	CanDecrypt        bool     `json:"canDecrypt,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	Remediation       string   `json:"remediation,omitempty"`
+}
+
+// SecurityExplainAction captures Kinetic action eligibility across FGA, WritePolicy, StateMachine, and Cipher.
+type SecurityExplainAction struct {
+	ActionType       string   `json:"actionType"`
+	Allowed          bool     `json:"allowed"`
+	PermissionOK     bool     `json:"permissionOk"`
+	WritePolicyOK    bool     `json:"writePolicyOk"`
+	StateMachineOK   bool     `json:"stateMachineOk"`
+	CipherEncryptOK  bool     `json:"cipherEncryptOk"`
+	RequiredRelation string   `json:"requiredRelation,omitempty"`
+	CurrentState     string   `json:"currentState,omitempty"`
+	AllowedTargets   []string `json:"allowedTargets,omitempty"`
+	Reasons          []string `json:"reasons,omitempty"`
+	Remediation      string   `json:"remediation,omitempty"`
+}
+
+// SecurityExplainResult is returned by POST /security/explain.
+type SecurityExplainResult struct {
+	Mode             string                    `json:"mode"`
+	Ontology         string                    `json:"ontology"`
+	OntologyVersion  int64                     `json:"ontologyVersion"`
+	OrgID            string                    `json:"orgId"`
+	SubjectUserID    string                    `json:"subjectUserId"`
+	SubjectGroups    []string                  `json:"subjectGroups,omitempty"`
+	SubjectRoles     []string                  `json:"subjectRoles,omitempty"`
+	SubjectClearance string                    `json:"subjectClearance,omitempty"`
+	SubjectMarkings  []string                  `json:"subjectMarkings,omitempty"`
+	ObjectType       string                    `json:"objectType"`
+	PK               string                    `json:"pk"`
+	ObjectExists     bool                      `json:"objectExists"`
+	Visible          bool                      `json:"visible"`
+	Layers           []SecurityExplainLayer    `json:"layers"`
+	Properties       []SecurityExplainProperty `json:"properties"`
+	Actions          []SecurityExplainAction   `json:"actions"`
+}
+
+// ProcessAnalyzeRequest defines the payload for POST /process/analyze.
+type ProcessAnalyzeRequest struct {
+	ObjectType          string       `json:"objectType,omitempty"`
+	ObjectSet           ObjectSetDef `json:"objectSet,omitempty"`
+	Where               Where        `json:"where,omitempty"`
+	StateProperty       string       `json:"stateProperty,omitempty"`
+	From                string       `json:"from,omitempty"`
+	To                  string       `json:"to,omitempty"`
+	SLAThresholdSeconds float64      `json:"slaThresholdSeconds,omitempty"`
+	TopVariants         int          `json:"topVariants,omitempty"`
+	MaxCases            int          `json:"maxCases,omitempty"`
+	MaxEvents           int          `json:"maxEvents,omitempty"`
+	TerminalStates      []string     `json:"terminalStates,omitempty"`
+	OntologyVersion     *int64       `json:"ontologyVersion,omitempty"`
+}
+
+// ProcessFlowNode summarizes dwell times and SLA breaches for one lifecycle state.
+type ProcessFlowNode struct {
+	State           string  `json:"state"`
+	EnteredCount    int64   `json:"enteredCount"`
+	CurrentWIPCount int64   `json:"currentWipCount"`
+	AvgDwellSeconds float64 `json:"avgDwellSeconds"`
+	P50DwellSeconds float64 `json:"p50DwellSeconds"`
+	P90DwellSeconds float64 `json:"p90DwellSeconds"`
+	P95DwellSeconds float64 `json:"p95DwellSeconds"`
+	SLABreachCount  int64   `json:"slaBreachCount"`
+	SLABreachRate   float64 `json:"slaBreachRate"`
+	IsTerminal      bool    `json:"isTerminal"`
+}
+
+// ProcessFlowEdge summarizes directed state transitions and rework loops.
+type ProcessFlowEdge struct {
+	FromState               string  `json:"fromState"`
+	ToState                 string  `json:"toState"`
+	Count                   int64   `json:"count"`
+	Ratio                   float64 `json:"ratio"`
+	MedianTransitionSeconds float64 `json:"medianTransitionSeconds"`
+	IsRework                bool    `json:"isRework"`
+}
+
+// ProcessFlowVariant summarizes one distinct end-to-end state sequence path.
+type ProcessFlowVariant struct {
+	Path                  []string `json:"path"`
+	CaseCount             int64    `json:"caseCount"`
+	Share                 float64  `json:"share"`
+	MedianEndToEndSeconds float64  `json:"medianEndToEndSeconds"`
+	SamplePKs             []string `json:"samplePks"`
+}
+
+// ProcessFlowSummary aggregates top-level process throughput, cycle time, and rework indicators.
+type ProcessFlowSummary struct {
+	TotalCases         int64   `json:"totalCases"`
+	TotalTransitions   int64   `json:"totalTransitions"`
+	ReworkRate         float64 `json:"reworkRate"`
+	MedianCycleSeconds float64 `json:"medianCycleSeconds"`
+	ScenarioID         string  `json:"scenarioId,omitempty"`
+}
+
+// ProcessAnalyzeResponse is returned by POST /process/analyze.
+type ProcessAnalyzeResponse struct {
+	ObjectType          string               `json:"objectType"`
+	StateProperty       string               `json:"stateProperty"`
+	From                string               `json:"from"`
+	To                  string               `json:"to"`
+	SLAThresholdSeconds float64              `json:"slaThresholdSeconds,omitempty"`
+	Nodes               []ProcessFlowNode    `json:"nodes"`
+	Edges               []ProcessFlowEdge    `json:"edges"`
+	TopVariants         []ProcessFlowVariant `json:"topVariants"`
+	Summary             ProcessFlowSummary   `json:"summary"`
+	OntologyVersion     int64                `json:"ontologyVersion"`
+	Visibility          string               `json:"visibility"`
 }
 
 // BatchItem is one entry returned by Action.ApplyBatch.
@@ -1178,6 +1398,27 @@ func (s *ObjectSet[P]) MediaReferenceMetadata(ctx context.Context, pk, property 
 	return &out, nil
 }
 
+// WritebackStatus reads external writeback synchronization status across declared sinks for one object.
+func (s *ObjectSet[P]) WritebackStatus(ctx context.Context, pk string) (*ObjectWritebackStatus, error) {
+	var out ObjectWritebackStatus
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "writeback-status"), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BatchWritebackStatus batch reads external writeback synchronization statuses for up to 200 primary keys.
+func (s *ObjectSet[P]) BatchWritebackStatus(ctx context.Context, pks []string) (*BatchWritebackStatusResult, error) {
+	var out BatchWritebackStatusResult
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/writeback-status/batch", map[string]any{
+		"objectType": s.Type,
+		"pks":        pks,
+	}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (s *ObjectSet[P]) Search(ctx context.Context, req SearchRequest) (*Page[OntologyObject[P]], error) {
 	var out Page[OntologyObject[P]]
 	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("search"), req, nil, &out); err != nil {
@@ -1472,6 +1713,30 @@ func (a *Action[A]) Apply(ctx context.Context, params A, opts ...ApplyOptions) (
 		if opts[0].IdempotencyKey != "" {
 			hdrs = map[string]string{"Idempotency-Key": opts[0].IdempotencyKey}
 		}
+	}
+	var out ActionResult
+	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/apply", body, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Schedule schedules the action for deferred execution at an RFC 3339 timestamp.
+func (a *Action[A]) Schedule(ctx context.Context, params A, opts ScheduleOptions) (*ActionResult, error) {
+	scheduledAt := strings.TrimSpace(opts.ScheduledAt)
+	if scheduledAt == "" {
+		return nil, errors.New("scheduledAt is required and must be a non-empty RFC 3339 timestamp")
+	}
+	body := map[string]any{
+		"parameters":  params,
+		"scheduledAt": scheduledAt,
+	}
+	if opts.OntologyVersion != nil {
+		body["ontologyVersion"] = *opts.OntologyVersion
+	}
+	var hdrs map[string]string
+	if opts.IdempotencyKey != "" {
+		hdrs = map[string]string{"Idempotency-Key": opts.IdempotencyKey}
 	}
 	var out ActionResult
 	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/apply", body, hdrs, &out); err != nil {
@@ -1802,6 +2067,83 @@ func (c *AttachmentClient) Get(ctx context.Context, attachmentID string) (*Attac
 func (c *AttachmentClient) Download(ctx context.Context, attachmentID string) (*AttachmentDownload, error) {
 	var out AttachmentDownload
 	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/attachments/"+url.PathEscape(attachmentID)+"/download", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CipherClient performs audited Cipher property decryption (/objects/{type}/{pk}/cipher/{prop}/decrypt).
+type CipherClient struct{ t *Transport }
+
+func (c *CipherClient) Decrypt(ctx context.Context, objectType, pk, property, justification string) (*CipherDecryptResult, error) {
+	trimmed := strings.TrimSpace(justification)
+	if trimmed == "" {
+		return nil, errors.New("justification is required for audited cipher decryption")
+	}
+	path := "/objects/" + escPath(objectType, pk, "cipher", property, "decrypt")
+	var out CipherDecryptResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, path,
+		map[string]any{"justification": trimmed},
+		map[string]string{"X-Checkpoint-Justification": trimmed},
+		&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ScheduledActionsClient lists and cancels deferred scheduled actions (/scheduled-actions).
+type ScheduledActionsClient struct{ t *Transport }
+
+func (c *ScheduledActionsClient) List(ctx context.Context, status string, limit int) ([]ScheduledAction, error) {
+	v := url.Values{}
+	if status != "" {
+		v.Set("status", status)
+	}
+	if limit > 0 {
+		v.Set("limit", strconv.Itoa(limit))
+	}
+	q := ""
+	if enc := v.Encode(); enc != "" {
+		q = "?" + enc
+	}
+	var resp struct {
+		ScheduledActions []ScheduledAction `json:"scheduledActions"`
+	}
+	if err := c.t.doJSON(ctx, "action", http.MethodGet, "/scheduled-actions"+q, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.ScheduledActions, nil
+}
+
+func (c *ScheduledActionsClient) Cancel(ctx context.Context, scheduledActionID, reason string) (*ScheduledAction, error) {
+	body := map[string]any{}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	var out ScheduledAction
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scheduled-actions/"+url.PathEscape(scheduledActionID)+"/cancel", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SecurityClient performs zero-side-channel seven-layer security diagnosis (/security/explain).
+type SecurityClient struct{ t *Transport }
+
+func (c *SecurityClient) Explain(ctx context.Context, req SecurityExplainRequest) (*SecurityExplainResult, error) {
+	var out SecurityExplainResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/security/explain", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ProcessClient runs SQL-pushed state-machine process mining (/process/analyze).
+type ProcessClient struct{ t *Transport }
+
+func (c *ProcessClient) Analyze(ctx context.Context, req ProcessAnalyzeRequest) (*ProcessAnalyzeResponse, error) {
+	var out ProcessAnalyzeResponse
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/process/analyze", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -65,6 +65,11 @@ func pyClassName(apiName string) string {
 		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsAPI", "MediaAPI",
 		"AgentContentBlock", "AgentSession", "AgentMessage", "AgentFeedback", "AgentSendResult", "AgentSessionDetail", "TypedAgentClient", "Agents",
 		"UndoActionResult", "ActionRunsAPI",
+		"CipherDecryptResult", "CipherAPI",
+		"ScheduledAction", "ScheduledActionsAPI",
+		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
+		"SecurityExplainLayer", "SecurityExplainProperty", "SecurityExplainAction", "SecurityExplainResult", "SecurityAPI",
+		"ProcessFlowNode", "ProcessFlowEdge", "ProcessFlowVariant", "ProcessFlowSummary", "ProcessAnalyzeResponse", "ProcessAPI",
 		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"Action", "OntologyObject", "OntologyError", "ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef",
@@ -449,7 +454,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		cn := classOf[name]
 		fmt.Fprintf(&b, "\n\nclass %sSet(ObjectSet[%sProperties, %sField, %sLink, %sOrderField]):\n", cn, cn, cn, cn, cn)
 		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n", pyDoc("Object set of "+name+"."))
-		taken := map[string]bool{"link": true, "link_path": true, "text_search": true, "semantic_search": true, "hybrid_search": true, "as_expr": true, "get_at": true, "history": true, "timeseries": true, "date_histogram": true, "range_bucket": true}
+		taken := map[string]bool{"link": true, "link_path": true, "text_search": true, "semantic_search": true, "hybrid_search": true, "as_expr": true, "get_at": true, "history": true, "timeseries": true, "date_histogram": true, "range_bucket": true, "writeback_status": true, "batch_writeback_status": true}
 		type linkPair struct{ nav, target string }
 		var validLinks []linkPair
 		for _, nav := range ont.NavigationNames(name) {
@@ -635,7 +640,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		seen[an+"Params"] = name
 		actionClass[name] = an
 
-		taken := map[string]bool{"ontology_version": true, "idempotency_key": true, "params": true, "items": true}
+		taken := map[string]bool{"ontology_version": true, "idempotency_key": true, "scheduled_at": true, "params": true, "items": true}
 		var params []pyParam
 		for _, pn := range at.ParamOrder {
 			p := at.Parameters[pn]
@@ -719,6 +724,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "\n    def apply(%s) -> ActionResult:\n", sig("idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None"))
 		b.WriteString("        \"\"\"Runs the action; raises OntologyError on rejection (422 criteria, 403 permission, 409 conflict).\"\"\"\n")
 		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key)\n", build())
+		fmt.Fprintf(&b, "\n    def schedule(%s) -> ActionResult:\n", sig("scheduled_at: str", "idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None"))
+		b.WriteString("        \"\"\"Schedules the action for deferred execution at an RFC 3339 timestamp.\"\"\"\n")
+		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key, scheduled_at=scheduled_at)\n", build())
 		fmt.Fprintf(&b, "\n    def apply_batch(self, items: Sequence[%sParams], *, atomic: bool = False) -> List[BatchItem]:\n", an)
 		b.WriteString("        \"\"\"Runs the action for each parameter set; set atomic=True for a single all-or-nothing transaction.\"\"\"\n")
 		b.WriteString("        return self._batch([p.to_json() for p in items], atomic=atomic)\n")
@@ -809,6 +817,10 @@ class OntologyClient:
         self.approvals = ApprovalsAPI(t)
         self.attachments = AttachmentsAPI(t)
         self.action_runs = ActionRunsAPI(t)
+        self.cipher = CipherAPI(t)
+        self.scheduled_actions = ScheduledActionsAPI(t)
+        self.security = SecurityAPI(t)
+        self.process = ProcessAPI(t)
 `)
 	if withMedia {
 		b.WriteString("        self.media_sets = MediaSetsAPI(t)\n        self.media = self.media_sets\n")

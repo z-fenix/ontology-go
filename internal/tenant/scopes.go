@@ -67,6 +67,37 @@ WHERE (org_id = $1 OR shared) AND active_version IS NOT NULL AND api_name = ANY(
 	return out, nil
 }
 
+// AllScopes discovers every active ontology across all active organizations (including the default
+// organization) when a background service is configured with ONTO_ONTOLOGIES="*".
+func AllScopes(ctx context.Context, pool *pgxpool.Pool) ([]Scope, error) {
+	orgs, err := Organizations(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	var out []Scope
+	for _, org := range orgs {
+		err := WithReadTx(WithOrg(ctx, org), pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+SELECT DISTINCT api_name FROM oms.ontology
+WHERE (org_id = $1 OR shared) AND active_version IS NOT NULL
+ORDER BY api_name`, org)
+			if err != nil {
+				return err
+			}
+			var name string
+			_, err = pgx.ForEachRow(rows, []any{&name}, func() error {
+				out = append(out, Scope{Org: org, Ontology: name})
+				return nil
+			})
+			return err
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
 // RunScopes calls work in its own goroutine for every scope that list returns, with the organization set on the
 // context, and follows changes: every interval it starts work for new scopes and ends it for those that are gone.
 // When list fails, work starts for the scopes it did return, and none ends. RunScopes returns when ctx is cancelled

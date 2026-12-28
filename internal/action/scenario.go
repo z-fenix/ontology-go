@@ -355,6 +355,9 @@ func (e *Engine) inspectScenarioSchemaCompat(ctx context.Context, activeOnt *spe
 			if mig.ObjectType != "" && touchedTypes[mig.ObjectType] {
 				conflicts = append(conflicts, fmt.Sprintf("migration %s on %s", mig.Type, mig.ObjectType))
 			}
+			if mig.Type == spec.MigRenameObjectType && (touchedTypes[mig.From] || touchedTypes[mig.To]) {
+				conflicts = append(conflicts, fmt.Sprintf("migration renameObjectType %s -> %s", mig.From, mig.To))
+			}
 		}
 	}
 	for ltName := range touchedLinks {

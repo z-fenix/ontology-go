@@ -611,21 +611,35 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 	// 4. OSDK consumer compatibility check across all registered tenant SDK applications
 	sdkApps, _ := s.store.ListSDKApplications(ctx, ontology)
 	sdkImpacts := evaluateSDKConsumerCompatibility(mainOnt, branchOnt, sdkApps)
-	if len(sdkImpacts) > 0 {
+	var renamedObjectTypes []map[string]string
+	if mainOnt != nil && branchOnt != nil {
+		for _, m := range branchOnt.Migrations {
+			if m.Type == spec.MigRenameObjectType && m.From != "" && m.To != "" &&
+				mainOnt.ObjectTypes[m.From] != nil && branchOnt.ObjectTypes[m.From] == nil && branchOnt.ObjectTypes[m.To] != nil {
+				renamedObjectTypes = append(renamedObjectTypes, map[string]string{"from": m.From, "to": m.To})
+			}
+		}
+	}
+	if len(sdkImpacts) > 0 || len(renamedObjectTypes) > 0 {
 		hasBreaking = true
 		sdkStatus := CheckWarn
-		if prot.RequireSDKCompat {
+		if prot.RequireSDKCompat && len(sdkImpacts) > 0 {
 			sdkStatus = CheckFail
+		}
+		summary := fmt.Sprintf("%d / %d registered OSDK application(s) impacted by breaking drift", len(sdkImpacts), len(sdkApps))
+		if len(renamedObjectTypes) > 0 {
+			summary = fmt.Sprintf("Breaking renameObjectType migration(s) detected (%d); %s", len(renamedObjectTypes), summary)
 		}
 		detail.Checks = append(detail.Checks, ProposalCheck{
 			Name:    "sdk_consumer_compatibility",
 			Status:  sdkStatus,
-			Summary: fmt.Sprintf("%d / %d registered OSDK application(s) impacted by breaking drift", len(sdkImpacts), len(sdkApps)),
+			Summary: summary,
 			Details: map[string]any{
-				"totalApps":        len(sdkApps),
-				"impactedCount":    len(sdkImpacts),
-				"impactedApps":     sdkImpacts,
-				"requireSdkCompat": prot.RequireSDKCompat,
+				"totalApps":          len(sdkApps),
+				"impactedCount":      len(sdkImpacts),
+				"impactedApps":       sdkImpacts,
+				"renamedObjectTypes": renamedObjectTypes,
+				"requireSdkCompat":   prot.RequireSDKCompat,
 			},
 		})
 	} else {
@@ -634,10 +648,11 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 			Status:  CheckPass,
 			Summary: fmt.Sprintf("All %d registered OSDK application(s) remain compatible", len(sdkApps)),
 			Details: map[string]any{
-				"totalApps":        len(sdkApps),
-				"impactedCount":    0,
-				"impactedApps":     []SDKConsumerImpact{},
-				"requireSdkCompat": prot.RequireSDKCompat,
+				"totalApps":          len(sdkApps),
+				"impactedCount":      0,
+				"impactedApps":       []SDKConsumerImpact{},
+				"renamedObjectTypes": []map[string]string{},
+				"requireSdkCompat":   prot.RequireSDKCompat,
 			},
 		})
 	}
@@ -1152,18 +1167,29 @@ func (s *Service) MergeProposal(
 		}
 	}
 
+	hasRenameObjectType := false
+	for _, ch := range detail.ChangeSet.Changes {
+		if ch.Kind == spec.RenameObjectType {
+			hasRenameObjectType = true
+			break
+		}
+	}
 	justification := strings.TrimSpace(in.Justification)
-	if detail.HasBreakingChanges && (detail.Protection.RequireBreakingAck || detail.Protection.RequireSDKCompat) {
+	if (detail.HasBreakingChanges && (detail.Protection.RequireBreakingAck || detail.Protection.RequireSDKCompat)) || hasRenameObjectType {
 		if !in.AcknowledgeBreaking || len(justification) < 8 {
 			ackDetails := map[string]any{
-				"riskLevel":          riskLevelOf(detail.Impact),
-				"hasBreakingChanges": true,
-				"minJustification":   8,
+				"riskLevel":           riskLevelOf(detail.Impact),
+				"hasBreakingChanges":  true,
+				"hasRenameObjectType": hasRenameObjectType,
+				"minJustification":    8,
 			}
 			for _, ck := range detail.Checks {
 				if ck.Name == "sdk_consumer_compatibility" && ck.Details != nil {
 					if impacted, ok := ck.Details["impactedApps"]; ok {
 						ackDetails["impactedSdkApps"] = impacted
+					}
+					if renames, ok := ck.Details["renamedObjectTypes"]; ok {
+						ackDetails["renamedObjectTypes"] = renames
 					}
 				}
 			}

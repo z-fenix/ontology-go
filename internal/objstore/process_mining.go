@@ -203,10 +203,14 @@ func compileProcessEventsCTE(ctx context.Context, ont *spec.CompiledOntology, q 
 	if orgID == "" {
 		orgID = tenant.DefaultOrgID
 	}
+	apiNames := []string{q.ObjectType}
+	if ot := ont.ObjectTypes[q.ObjectType]; ot != nil {
+		apiNames = ot.AllAPINames()
+	}
 	statePropArg := b.raw(q.StateProperty, "::text")
 	orgArg := b.raw(orgID, "::text")
 	ontArg := b.raw(ont.APIName, "::text")
-	typeArg := b.raw(q.ObjectType, "::text")
+	typesArg := b.raw(apiNames, "::text[]")
 	fromArg := b.raw(q.From, "::timestamptz")
 	toArg := b.raw(q.To, "::timestamptz")
 
@@ -233,12 +237,12 @@ hist_events AS (
 	JOIN visible_cases vc ON vc.pk = h.pk
 	WHERE h.org_id = %s
 	  AND h.ontology = %s
-	  AND h.object_type = %s
+	  AND h.object_type = ANY(%s)
 	  AND h.recorded_at >= %s
 	  AND h.recorded_at <= %s
 	  AND h.op <> 'DELETE'
 	  AND NULLIF(btrim(h.after_props ->> %s), '') IS NOT NULL%s
-)`, keysSQL, statePropArg, orgArg, ontArg, typeArg, fromArg, toArg, statePropArg, markCond)
+)`, keysSQL, statePropArg, orgArg, ontArg, typesArg, fromArg, toArg, statePropArg, markCond)
 
 	scPKs, scStates, scSeqs := scenarioStateEvents(ov, q.ObjectType, q.StateProperty)
 	if len(scPKs) > 0 {

@@ -977,10 +977,181 @@
     public record ObjectRef(String type, String pk) {
     }
 
-    /** The result of validate or apply. status: VALID, COMMITTED, WRITEBACK_PENDING or SCENARIO_RECORDED. */
+    /** The result of validate, apply, or schedule. status: VALID, COMMITTED, WRITEBACK_PENDING, SCENARIO_RECORDED, SCHEDULED or PENDING_APPROVAL. */
     public record ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
             List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
-            List<Map<String, Object>> links, String consistencyToken, String scenarioId) {
+            List<Map<String, Object>> links, String consistencyToken, String scenarioId,
+            String scheduledActionId, String scheduledAt, String approvalId) {
+        public ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
+                List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
+                List<Map<String, Object>> links, String consistencyToken, String scenarioId) {
+            this(actionRid, status, ontologyVersion, validationResult, criteria, created, modified, deleted,
+                    links, consistencyToken, scenarioId, null, null, null);
+        }
+    }
+
+    /** Result of audited single-property Cipher decryption. */
+    public record CipherDecryptResult(String objectType, String pk, String property, String channel,
+            Object value, String maskedValue, String auditEventId) {
+    }
+
+    /** Deferred scheduled action metadata. */
+    public record ScheduledAction(String id, String orgId, String ontology, String actionType,
+            Map<String, Object> parameters, Map<String, Long> targetVersions,
+            String actorId, String actorKind, String actorOnBehalfOf,
+            List<String> actorGroups, List<String> actorRoles, String actorClearance, List<String> actorMarkings,
+            String approvalId, String scheduledAt, String status,
+            String cancelReason, String cancelledBy, String cancelledAt,
+            String actionRunId, String errorCode, String errorMessage,
+            String createdAt, String updatedAt) {
+    }
+
+    /** Synchronization status of one object against one declared WritebackSink. */
+    public record ObjectWritebackSinkStatus(String sinkName, String status, long lastOutboxId, int attempts,
+            String lastError, String lastDeliveredAt, String updatedAt) {
+    }
+
+    /** External writeback synchronization statuses for one object. */
+    public record ObjectWritebackStatus(String ontology, String objectType, String pk, String overallStatus,
+            boolean stagedInScenario, List<ObjectWritebackSinkStatus> sinks) {
+    }
+
+    /** Batch writeback synchronization statuses keyed by visible object primary key. */
+    public record BatchWritebackStatusResult(String ontology, String objectType,
+            Map<String, ObjectWritebackStatus> results) {
+    }
+
+    /** Request payload for POST /security/explain. */
+    public record SecurityExplainRequest(String userId, String objectType, String pk, String actionType,
+            Long ontologyVersion) implements Params {
+        public SecurityExplainRequest(String objectType, String pk) {
+            this(null, objectType, pk, null, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (userId != null && !userId.isEmpty()) {
+                m.put("userId", userId);
+            }
+            m.put("objectType", java.util.Objects.requireNonNull(objectType, "objectType is required"));
+            m.put("pk", java.util.Objects.requireNonNull(pk, "pk is required"));
+            if (actionType != null && !actionType.isEmpty()) {
+                m.put("actionType", actionType);
+            }
+            if (ontologyVersion != null) {
+                m.put("ontologyVersion", ontologyVersion);
+            }
+            return m;
+        }
+    }
+
+    /** Verdict and evidence for one security layer in seven-layer access explanation. */
+    public record SecurityExplainLayer(String layer, String name, String status, String summary,
+            String remediation, Map<String, Object> details) {
+    }
+
+    /** Property-level readability, redaction, and Cipher license status. */
+    public record SecurityExplainProperty(String property, String status, String sensitivity,
+            List<String> requiredMarkings, List<String> missingMarkings, String visibleToRelation,
+            boolean unlockedByRelation, String cipherChannel, boolean canEncrypt, boolean canDecrypt,
+            String reason, String remediation) {
+    }
+
+    /** Kinetic action eligibility across FGA, WritePolicy, StateMachine, and Cipher ENCRYPT. */
+    public record SecurityExplainAction(String actionType, boolean allowed, boolean permissionOk,
+            boolean writePolicyOk, boolean stateMachineOk, boolean cipherEncryptOk,
+            String requiredRelation, String currentState, List<String> allowedTargets,
+            List<String> reasons, String remediation) {
+    }
+
+    /** Zero-side-channel seven-layer security explanation result. */
+    public record SecurityExplainResult(String mode, String ontology, long ontologyVersion, String orgId,
+            String subjectUserId, List<String> subjectGroups, List<String> subjectRoles,
+            String subjectClearance, List<String> subjectMarkings,
+            String objectType, String pk, boolean objectExists, boolean visible,
+            List<SecurityExplainLayer> layers, List<SecurityExplainProperty> properties,
+            List<SecurityExplainAction> actions) {
+    }
+
+    /** Request payload for POST /process/analyze. */
+    public record ProcessAnalyzeRequest(String objectType, ObjectSetExpr objectSet, Where<?> where,
+            String stateProperty, String from, String to, Double slaThresholdSeconds,
+            Integer topVariants, Integer maxCases, Integer maxEvents,
+            List<String> terminalStates, Long ontologyVersion) implements Params {
+        public ProcessAnalyzeRequest(String objectType, String stateProperty) {
+            this(objectType, null, null, stateProperty, null, null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (objectType != null && !objectType.isEmpty()) {
+                m.put("objectType", objectType);
+            }
+            if (objectSet != null) {
+                m.put("objectSet", objectSet.toJson());
+            }
+            if (where != null) {
+                m.put("where", where.toJson());
+            }
+            if (stateProperty != null && !stateProperty.isEmpty()) {
+                m.put("stateProperty", stateProperty);
+            }
+            if (from != null && !from.isEmpty()) {
+                m.put("from", from);
+            }
+            if (to != null && !to.isEmpty()) {
+                m.put("to", to);
+            }
+            if (slaThresholdSeconds != null) {
+                m.put("slaThresholdSeconds", slaThresholdSeconds);
+            }
+            if (topVariants != null) {
+                m.put("topVariants", topVariants);
+            }
+            if (maxCases != null) {
+                m.put("maxCases", maxCases);
+            }
+            if (maxEvents != null) {
+                m.put("maxEvents", maxEvents);
+            }
+            if (terminalStates != null && !terminalStates.isEmpty()) {
+                m.put("terminalStates", new ArrayList<Object>(terminalStates));
+            }
+            if (ontologyVersion != null) {
+                m.put("ontologyVersion", ontologyVersion);
+            }
+            return m;
+        }
+    }
+
+    /** Lifecycle state dwell time and SLA breach statistics. */
+    public record ProcessFlowNode(String state, long enteredCount, long currentWipCount,
+            double avgDwellSeconds, double p50DwellSeconds, double p90DwellSeconds, double p95DwellSeconds,
+            long slaBreachCount, double slaBreachRate, boolean isTerminal) {
+    }
+
+    /** Directed state transition and loopback rework statistics. */
+    public record ProcessFlowEdge(String fromState, String toState, long count, double ratio,
+            double medianTransitionSeconds, boolean isRework) {
+    }
+
+    /** Distinct end-to-end process path variant. */
+    public record ProcessFlowVariant(List<String> path, long caseCount, double share,
+            double medianEndToEndSeconds, List<String> samplePks) {
+    }
+
+    /** Top-level process throughput, cycle time, and rework indicators. */
+    public record ProcessFlowSummary(long totalCases, long totalTransitions, double reworkRate,
+            double medianCycleSeconds, String scenarioId) {
+    }
+
+    /** Result of POST /process/analyze. */
+    public record ProcessAnalyzeResponse(String objectType, String stateProperty, String from, String to,
+            double slaThresholdSeconds, List<ProcessFlowNode> nodes, List<ProcessFlowEdge> edges,
+            List<ProcessFlowVariant> topVariants, ProcessFlowSummary summary,
+            long ontologyVersion, String visibility) {
     }
 
     /** Copy-on-Write sandbox scenario summary. */
@@ -1630,7 +1801,55 @@
             return new ActionResult(Json.str(d.get("actionRid")), String.valueOf(d.get("status")),
                     version == null ? 0L : version.longValue(), Json.str(v.get("result")), objs(v.get("criteria")),
                     refs(e.get("created")), refs(e.get("modified")), refs(e.get("deleted")), objs(e.get("links")),
-                    Json.str(d.get("consistencyToken")), Json.str(d.get("scenarioId")));
+                    Json.str(d.get("consistencyToken")), Json.str(d.get("scenarioId")),
+                    Json.str(d.get("scheduledActionId")), Json.str(d.get("scheduledAt")), Json.str(d.get("approvalId")));
+        }
+
+        static ObjectWritebackStatus writebackStatus(Map<String, Object> d) {
+            List<ObjectWritebackSinkStatus> sinks = new ArrayList<>();
+            for (Object x : Json.list(d.get("sinks"))) {
+                Map<String, Object> s = Json.obj(x);
+                Long outboxId = Json.lng(s.get("lastOutboxId"));
+                Long attempts = Json.lng(s.get("attempts"));
+                sinks.add(new ObjectWritebackSinkStatus(
+                        Json.str(s.get("sinkName")),
+                        Json.str(s.get("status")),
+                        outboxId == null ? 0L : outboxId.longValue(),
+                        attempts == null ? 0 : attempts.intValue(),
+                        Json.str(s.get("lastError")),
+                        Json.str(s.get("lastDeliveredAt")),
+                        Json.str(s.get("updatedAt"))));
+            }
+            return new ObjectWritebackStatus(
+                    Json.str(d.get("ontology")),
+                    Json.str(d.get("objectType")),
+                    Json.str(d.get("pk")),
+                    Json.str(d.get("overallStatus")),
+                    Boolean.TRUE.equals(d.get("stagedInScenario")),
+                    sinks);
+        }
+
+        static ScheduledAction scheduledAction(Map<String, Object> d) {
+            Map<String, Long> tvers = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : Json.obj(d.get("targetVersions")).entrySet()) {
+                Long v = Json.lng(e.getValue());
+                tvers.put(e.getKey(), v == null ? Long.valueOf(0L) : v);
+            }
+            List<String> groups = Json.strList(d.get("actorGroups"));
+            List<String> roles = Json.strList(d.get("actorRoles"));
+            List<String> markings = Json.strList(d.get("actorMarkings"));
+            return new ScheduledAction(
+                    Json.str(d.get("id")), Json.str(d.get("orgId")), Json.str(d.get("ontology")),
+                    Json.str(d.get("actionType")), Json.obj(d.get("parameters")), tvers,
+                    Json.str(d.get("actorId")), Json.str(d.get("actorKind")), Json.str(d.get("actorOnBehalfOf")),
+                    groups == null ? new ArrayList<>() : groups,
+                    roles == null ? new ArrayList<>() : roles,
+                    Json.str(d.get("actorClearance")),
+                    markings == null ? new ArrayList<>() : markings,
+                    Json.str(d.get("approvalId")), Json.str(d.get("scheduledAt")), Json.str(d.get("status")),
+                    Json.str(d.get("cancelReason")), Json.str(d.get("cancelledBy")), Json.str(d.get("cancelledAt")),
+                    Json.str(d.get("actionRunId")), Json.str(d.get("errorCode")), Json.str(d.get("errorMessage")),
+                    Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")));
         }
 
         static Scenario scenario(Map<String, Object> d) {
@@ -1778,6 +1997,24 @@
         /** Reads governed dual-gate metadata & chunks for a mediaReference property on this object. */
         public Map<String, Object> mediaReferenceMetadata(String pk, String property) {
             return transport.request("query", "GET", path(pk, "media", property) + "?meta=true", null, null);
+        }
+
+        /** Reads external writeback synchronization status across declared sinks for one object. */
+        public ObjectWritebackStatus writebackStatus(String pk) {
+            return Conv.writebackStatus(transport.request("query", "GET", path(pk, "writeback-status"), null, null));
+        }
+
+        /** Batch reads external writeback synchronization statuses for up to 200 primary keys. */
+        public BatchWritebackStatusResult batchWritebackStatus(List<String> pks) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("objectType", type);
+            body.put("pks", java.util.Objects.requireNonNull(pks, "pks is required"));
+            Map<String, Object> d = transport.request("query", "POST", "/writeback-status/batch", body, null);
+            Map<String, ObjectWritebackStatus> results = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : Json.obj(d.get("results")).entrySet()) {
+                results.put(e.getKey(), Conv.writebackStatus(Json.obj(e.getValue())));
+            }
+            return new BatchWritebackStatusResult(Json.str(d.get("ontology")), Json.str(d.get("objectType")), results);
         }
 
         /** One object, or empty when it is missing or not visible. */
@@ -2299,6 +2536,26 @@
             return call("apply", params, idempotencyKey);
         }
 
+        /** Schedules the action for deferred execution at an RFC 3339 timestamp. */
+        public ActionResult schedule(A params, String scheduledAt) {
+            return schedule(params, scheduledAt, null);
+        }
+
+        /** Schedules the action for deferred execution at an RFC 3339 timestamp with optional idempotency key. */
+        public ActionResult schedule(A params, String scheduledAt, String idempotencyKey) {
+            if (scheduledAt == null || scheduledAt.trim().isEmpty()) {
+                throw new IllegalArgumentException("scheduledAt is required and must be a non-empty RFC 3339 timestamp");
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("parameters", params.toJson());
+            body.put("scheduledAt", scheduledAt.trim());
+            Map<String, String> headers = new LinkedHashMap<>();
+            if (idempotencyKey != null && !idempotencyKey.isEmpty()) {
+                headers.put("Idempotency-Key", idempotencyKey);
+            }
+            return Conv.actionResult(transport.request("action", "POST", path("apply"), body, headers));
+        }
+
         /** Runs the action for each parameter set; each item commits or fails independently. */
         public List<BatchItem> applyBatch(List<A> items) {
             return applyBatch(items, false);
@@ -2758,5 +3015,231 @@
             return new AttachmentDownload(Json.str(d.get("attachmentId")), Json.str(d.get("filename")),
                     Json.str(d.get("contentType")), size == null ? 0L : size.longValue(),
                     Json.str(d.get("downloadUrl")), Json.str(d.get("expiresAt")));
+        }
+    }
+
+    /** Client operations for audited Cipher property decryption (/objects/{type}/{pk}/cipher/{prop}/decrypt). */
+    public static final class CipherApi {
+        private final Transport transport;
+
+        CipherApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        /** Audited single-property decryption; requires a non-empty checkpoint justification. */
+        public CipherDecryptResult decrypt(String objectType, String pk, String property, String justification) {
+            if (justification == null || justification.trim().isEmpty()) {
+                throw new IllegalArgumentException("justification is required for audited cipher decryption");
+            }
+            String trimmed = justification.trim();
+            String path = "/objects/" + Transport.enc(objectType) + "/" + Transport.enc(pk)
+                    + "/cipher/" + Transport.enc(property) + "/decrypt";
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("justification", trimmed);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("X-Checkpoint-Justification", trimmed);
+            Map<String, Object> d = transport.request("query", "POST", path, body, headers);
+            return new CipherDecryptResult(
+                    Json.str(d.get("objectType")),
+                    Json.str(d.get("pk")),
+                    Json.str(d.get("property")),
+                    Json.str(d.get("channel")),
+                    d.get("value"),
+                    Json.str(d.get("maskedValue")),
+                    Json.str(d.get("auditEventId")));
+        }
+    }
+
+    /** Client operations for deferred scheduled actions (/scheduled-actions). */
+    public static final class ScheduledActionApi {
+        private final Transport transport;
+
+        ScheduledActionApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public List<ScheduledAction> list() {
+            return list(null, null);
+        }
+
+        public List<ScheduledAction> list(String status, Integer limit) {
+            StringBuilder qs = new StringBuilder();
+            if (status != null && !status.isEmpty()) {
+                qs.append("?status=").append(Transport.enc(status));
+            }
+            if (limit != null) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("limit=").append(limit);
+            }
+            Map<String, Object> d = transport.request("action", "GET", "/scheduled-actions" + qs, null, null);
+            List<ScheduledAction> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("scheduledActions"))) {
+                out.add(Conv.scheduledAction(Json.obj(x)));
+            }
+            return out;
+        }
+
+        public ScheduledAction cancel(String scheduledActionId) {
+            return cancel(scheduledActionId, null);
+        }
+
+        public ScheduledAction cancel(String scheduledActionId, String reason) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (reason != null && !reason.isEmpty()) {
+                body.put("reason", reason);
+            }
+            Map<String, Object> d = transport.request("action", "POST",
+                    "/scheduled-actions/" + Transport.enc(scheduledActionId) + "/cancel", body, null);
+            return Conv.scheduledAction(d);
+        }
+    }
+
+    /** Client operations for zero-side-channel seven-layer security diagnosis (/security/explain). */
+    public static final class SecurityApi {
+        private final Transport transport;
+
+        SecurityApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public SecurityExplainResult explain(String userId, String objectType, String pk, String actionType) {
+            return explain(new SecurityExplainRequest(userId, objectType, pk, actionType, null));
+        }
+
+        public SecurityExplainResult explain(SecurityExplainRequest req) {
+            java.util.Objects.requireNonNull(req, "req is required");
+            Map<String, Object> d = transport.request("query", "POST", "/security/explain", req.toJson(), null);
+            List<SecurityExplainLayer> layers = new ArrayList<>();
+            for (Object x : Json.list(d.get("layers"))) {
+                Map<String, Object> l = Json.obj(x);
+                layers.add(new SecurityExplainLayer(
+                        Json.str(l.get("layer")), Json.str(l.get("name")), Json.str(l.get("status")),
+                        Json.str(l.get("summary")), Json.str(l.get("remediation")), Json.anyObj(l.get("details"))));
+            }
+            List<SecurityExplainProperty> props = new ArrayList<>();
+            for (Object x : Json.list(d.get("properties"))) {
+                Map<String, Object> p = Json.obj(x);
+                List<String> reqMarks = Json.strList(p.get("requiredMarkings"));
+                List<String> missMarks = Json.strList(p.get("missingMarkings"));
+                props.add(new SecurityExplainProperty(
+                        Json.str(p.get("property")), Json.str(p.get("status")), Json.str(p.get("sensitivity")),
+                        reqMarks == null ? new ArrayList<>() : reqMarks,
+                        missMarks == null ? new ArrayList<>() : missMarks,
+                        Json.str(p.get("visibleToRelation")), Boolean.TRUE.equals(p.get("unlockedByRelation")),
+                        Json.str(p.get("cipherChannel")), Boolean.TRUE.equals(p.get("canEncrypt")),
+                        Boolean.TRUE.equals(p.get("canDecrypt")), Json.str(p.get("reason")), Json.str(p.get("remediation"))));
+            }
+            List<SecurityExplainAction> acts = new ArrayList<>();
+            for (Object x : Json.list(d.get("actions"))) {
+                Map<String, Object> a = Json.obj(x);
+                List<String> targets = Json.strList(a.get("allowedTargets"));
+                List<String> reasons = Json.strList(a.get("reasons"));
+                acts.add(new SecurityExplainAction(
+                        Json.str(a.get("actionType")), Boolean.TRUE.equals(a.get("allowed")),
+                        Boolean.TRUE.equals(a.get("permissionOk")), Boolean.TRUE.equals(a.get("writePolicyOk")),
+                        Boolean.TRUE.equals(a.get("stateMachineOk")), Boolean.TRUE.equals(a.get("cipherEncryptOk")),
+                        Json.str(a.get("requiredRelation")), Json.str(a.get("currentState")),
+                        targets == null ? new ArrayList<>() : targets,
+                        reasons == null ? new ArrayList<>() : reasons,
+                        Json.str(a.get("remediation"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            List<String> groups = Json.strList(d.get("subjectGroups"));
+            List<String> roles = Json.strList(d.get("subjectRoles"));
+            List<String> marks = Json.strList(d.get("subjectMarkings"));
+            return new SecurityExplainResult(
+                    Json.str(d.get("mode")), Json.str(d.get("ontology")), ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("orgId")), Json.str(d.get("subjectUserId")),
+                    groups == null ? new ArrayList<>() : groups,
+                    roles == null ? new ArrayList<>() : roles,
+                    Json.str(d.get("subjectClearance")),
+                    marks == null ? new ArrayList<>() : marks,
+                    Json.str(d.get("objectType")), Json.str(d.get("pk")),
+                    Boolean.TRUE.equals(d.get("objectExists")), Boolean.TRUE.equals(d.get("visible")),
+                    layers, props, acts);
+        }
+    }
+
+    /** Client operations for SQL-pushed state-machine process mining (/process/analyze). */
+    public static final class ProcessApi {
+        private final Transport transport;
+
+        ProcessApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public ProcessAnalyzeResponse analyze(ProcessAnalyzeRequest req) {
+            java.util.Objects.requireNonNull(req, "req is required");
+            Map<String, Object> d = transport.request("query", "POST", "/process/analyze", req.toJson(), null);
+            List<ProcessFlowNode> nodes = new ArrayList<>();
+            for (Object x : Json.list(d.get("nodes"))) {
+                Map<String, Object> n = Json.obj(x);
+                Long entered = Json.lng(n.get("enteredCount"));
+                Long wip = Json.lng(n.get("currentWipCount"));
+                Long breaches = Json.lng(n.get("slaBreachCount"));
+                Double avg = Json.dbl(n.get("avgDwellSeconds"));
+                Double p50 = Json.dbl(n.get("p50DwellSeconds"));
+                Double p90 = Json.dbl(n.get("p90DwellSeconds"));
+                Double p95 = Json.dbl(n.get("p95DwellSeconds"));
+                Double rate = Json.dbl(n.get("slaBreachRate"));
+                nodes.add(new ProcessFlowNode(
+                        Json.str(n.get("state")),
+                        entered == null ? 0L : entered.longValue(),
+                        wip == null ? 0L : wip.longValue(),
+                        avg == null ? 0.0 : avg.doubleValue(),
+                        p50 == null ? 0.0 : p50.doubleValue(),
+                        p90 == null ? 0.0 : p90.doubleValue(),
+                        p95 == null ? 0.0 : p95.doubleValue(),
+                        breaches == null ? 0L : breaches.longValue(),
+                        rate == null ? 0.0 : rate.doubleValue(),
+                        Boolean.TRUE.equals(n.get("isTerminal"))));
+            }
+            List<ProcessFlowEdge> edges = new ArrayList<>();
+            for (Object x : Json.list(d.get("edges"))) {
+                Map<String, Object> e = Json.obj(x);
+                Long cnt = Json.lng(e.get("count"));
+                Double ratio = Json.dbl(e.get("ratio"));
+                Double med = Json.dbl(e.get("medianTransitionSeconds"));
+                edges.add(new ProcessFlowEdge(
+                        Json.str(e.get("fromState")), Json.str(e.get("toState")),
+                        cnt == null ? 0L : cnt.longValue(),
+                        ratio == null ? 0.0 : ratio.doubleValue(),
+                        med == null ? 0.0 : med.doubleValue(),
+                        Boolean.TRUE.equals(e.get("isRework"))));
+            }
+            List<ProcessFlowVariant> variants = new ArrayList<>();
+            for (Object x : Json.list(d.get("topVariants"))) {
+                Map<String, Object> v = Json.obj(x);
+                List<String> path = Json.strList(v.get("path"));
+                List<String> pks = Json.strList(v.get("samplePks"));
+                Long cc = Json.lng(v.get("caseCount"));
+                Double share = Json.dbl(v.get("share"));
+                Double med = Json.dbl(v.get("medianEndToEndSeconds"));
+                variants.add(new ProcessFlowVariant(
+                        path == null ? new ArrayList<>() : path,
+                        cc == null ? 0L : cc.longValue(),
+                        share == null ? 0.0 : share.doubleValue(),
+                        med == null ? 0.0 : med.doubleValue(),
+                        pks == null ? new ArrayList<>() : pks));
+            }
+            Map<String, Object> sm = Json.obj(d.get("summary"));
+            Long totalCases = Json.lng(sm.get("totalCases"));
+            Long totalTrans = Json.lng(sm.get("totalTransitions"));
+            Double rwRate = Json.dbl(sm.get("reworkRate"));
+            Double medCycle = Json.dbl(sm.get("medianCycleSeconds"));
+            ProcessFlowSummary summary = new ProcessFlowSummary(
+                    totalCases == null ? 0L : totalCases.longValue(),
+                    totalTrans == null ? 0L : totalTrans.longValue(),
+                    rwRate == null ? 0.0 : rwRate.doubleValue(),
+                    medCycle == null ? 0.0 : medCycle.doubleValue(),
+                    Json.str(sm.get("scenarioId")));
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            Double sla = Json.dbl(d.get("slaThresholdSeconds"));
+            return new ProcessAnalyzeResponse(
+                    Json.str(d.get("objectType")), Json.str(d.get("stateProperty")),
+                    Json.str(d.get("from")), Json.str(d.get("to")),
+                    sla == null ? 0.0 : sla.doubleValue(),
+                    nodes, edges, variants, summary,
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("visibility")));
         }
     }

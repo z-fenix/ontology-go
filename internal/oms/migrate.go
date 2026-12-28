@@ -63,7 +63,14 @@ func planSteps(active *spec.CompiledOntology, plan spec.MigrationPlan, done map[
 	var steps []MigrationStep
 	var unconfirmed []string
 	for _, m := range plan.Apply {
-		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepPending}
+		objType := m.ObjectType
+		if objType == "" && m.Type == spec.MigRenameObjectType {
+			objType = m.To
+		}
+		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: objType, Status: StepPending}
+		if m.Type == spec.MigRenameObjectType {
+			st.Details = map[string]any{"from": m.From, "to": m.To}
+		}
 		switch {
 		case !runsOnce(m):
 		case done[m.Key()]:
@@ -79,7 +86,11 @@ func planSteps(active *spec.CompiledOntology, plan spec.MigrationPlan, done map[
 		steps = append(steps, st)
 	}
 	for _, m := range plan.Skipped {
-		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
+		objType := m.ObjectType
+		if objType == "" && m.Type == spec.MigRenameObjectType {
+			objType = m.To
+		}
+		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: objType, Status: StepSkipped})
 	}
 	sort.Strings(unconfirmed)
 	return steps, unconfirmed
@@ -140,14 +151,21 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 	var steps []MigrationStep
 	enqueuedBackfill := false
 	for _, m := range plan.Apply {
-		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepApplied}
-		rec := AppliedMigration{Key: recordKey(m, next.Version), Type: string(m.Type), ObjectType: m.ObjectType,
+		objType := m.ObjectType
+		if objType == "" && m.Type == spec.MigRenameObjectType {
+			objType = m.To
+		}
+		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: objType, Status: StepApplied}
+		rec := AppliedMigration{Key: recordKey(m, next.Version), Type: string(m.Type), ObjectType: objType,
 			Version: next.Version, Status: MigrationApplied, AppliedBy: actor}
 		if runsOnce(m) && !needsData(active, m) {
 			rec.Status, st.Status = MigrationSkipped, StepSkipped
 		}
 		if m.Type == spec.MigTransformProperty {
 			rec.Details = map[string]any{"property": m.Property, "expr": m.Expr}
+		}
+		if m.Type == spec.MigRenameObjectType {
+			rec.Details = map[string]any{"from": m.From, "to": m.To}
 		}
 		fresh, err := s.store.RecordMigration(ctx, tx, next.APIName, rec)
 		if err != nil {
@@ -168,7 +186,7 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		}
 		if st.Status == StepApplied {
 			var asyncQueued bool
-			if st.Details, asyncQueued, err = s.dataStep(ctx, tx, next, m, rec.Key, actor); err != nil {
+			if st.Details, asyncQueued, err = s.dataStep(ctx, tx, active, next, m, rec.Key, actor); err != nil {
 				return nil, fmt.Errorf("migration %s: %w", m.Key(), err)
 			}
 			if asyncQueued {
@@ -181,7 +199,11 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		steps = append(steps, st)
 	}
 	for _, m := range plan.Skipped {
-		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
+		objType := m.ObjectType
+		if objType == "" && m.Type == spec.MigRenameObjectType {
+			objType = m.To
+		}
+		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: objType, Status: StepSkipped})
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -193,8 +215,11 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 }
 
 // dataStep runs the data part of one migration inside tx and returns what it changed.
-func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration, migKey, actor string) (map[string]any, bool, error) {
+func (s *Service) dataStep(ctx context.Context, tx DB, active, next *spec.CompiledOntology, m spec.Migration, migKey, actor string) (map[string]any, bool, error) {
 	switch m.Type {
+	case spec.MigRenameObjectType:
+		details, err := migrateRenamedObjectTypeMetadata(ctx, tx, active, next, m)
+		return details, false, err
 	case spec.MigRenameProperty:
 		markers, err := objstore.RenameEditedProperty(ctx, tx, next, m.ObjectType, m.From, m.To)
 		if err != nil {
@@ -215,6 +240,71 @@ func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntolo
 	}
 	// dropProperty and dropObjectType keep their columns and tables (soft delete).
 	return map[string]any{}, false, nil
+}
+
+// migrateRenamedObjectTypeMetadata carries forward indexer sync cursors, pgvector embeddings,
+// and derived OpenFGA tuple metadata without locking or rewriting the physical obj.* table
+// or historical obj_history.object_snapshot rows.
+func migrateRenamedObjectTypeMetadata(ctx context.Context, tx DB, active, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var oldFGAType, newFGAType, storageTable string
+	if active != nil && active.ObjectTypes[m.From] != nil && active.ObjectTypes[m.From].Authz != nil {
+		oldFGAType = active.ObjectTypes[m.From].Authz.FGAType
+	}
+	if next != nil && next.ObjectTypes[m.To] != nil {
+		storageTable = next.ObjectTypes[m.To].TableName
+		if next.ObjectTypes[m.To].Authz != nil {
+			newFGAType = next.ObjectTypes[m.To].Authz.FGAType
+		}
+	}
+
+	// 1. Carry forward indexer datasource watermarks so large tables do not trigger full re-imports.
+	syncTag, err := tx.Exec(ctx, `
+UPDATE indexer.sync_state
+SET source = CASE
+  WHEN source = 'object:' || $3 THEN 'object:' || $4
+  WHEN source = $3 THEN $4
+  ELSE 'object:' || $4 || substring(source from length('object:' || $3) + 1)
+END
+WHERE org_id = $1 AND ontology = $2
+  AND (source = 'object:' || $3 OR source = $3 OR source LIKE 'object:' || $3 || ':%')`,
+		orgID, next.APIName, m.From, m.To)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Re-key pgvector embeddings cleanly (metadata column update; no re-embedding needed).
+	embTag, err := tx.Exec(ctx, `
+UPDATE obj_vector.object_embedding
+SET object_type = $4, updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3`,
+		orgID, next.APIName, m.From, m.To)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. Migrate derived OpenFGA tuple records; when fgaType changed, mark confirmed = false so
+	//    fga-sync atomically writes new tuples and cleans up old ones on its next settle tick.
+	fgaTypeChanged := oldFGAType != newFGAType
+	fgaTag, err := tx.Exec(ctx, `
+UPDATE authz.derived_tuple
+SET object_type = $4,
+    confirmed = CASE WHEN $5::boolean THEN false ELSE confirmed END
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3`,
+		orgID, next.APIName, m.From, m.To, fgaTypeChanged)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"from":                  m.From,
+		"to":                    m.To,
+		"storageTable":          storageTable,
+		"syncStatesMigrated":    syncTag.RowsAffected(),
+		"embeddingsMigrated":    embTag.RowsAffected(),
+		"derivedTuplesMigrated": fgaTag.RowsAffected(),
+		"fgaTypeChanged":        fgaTypeChanged,
+	}, nil
 }
 
 // renameEditHistory renames the property in the stored edit records (changes and before) of typ,

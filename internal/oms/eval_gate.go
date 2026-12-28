@@ -316,7 +316,7 @@ func sortedBoolMapKeys(m map[string]bool) []string {
 
 // SDKConsumerImpactIssue describes one breaking schema or contract drift impacting a registered OSDK application.
 type SDKConsumerImpactIssue struct {
-	Kind      string `json:"kind"`      // MISSING_ASSET | DROPPED_PROPERTY | CHANGED_PROPERTY_TYPE | CHANGED_ACTION_PARAM | CHANGED_FUNCTION_SIG | CHANGED_PRIMARY_KEY
+	Kind      string `json:"kind"`      // MISSING_ASSET | RENAMED_OBJECT_TYPE | DROPPED_PROPERTY | CHANGED_PROPERTY_TYPE | CHANGED_ACTION_PARAM | CHANGED_FUNCTION_SIG | CHANGED_PRIMARY_KEY
 	AssetKind string `json:"assetKind"` // objectType | interface | linkType | actionType | functionType | agentType
 	AssetName string `json:"assetName"`
 	Field     string `json:"field,omitempty"`
@@ -338,6 +338,13 @@ func evaluateSDKConsumerCompatibility(mainOnt, branchOnt *spec.CompiledOntology,
 	if mainOnt == nil || branchOnt == nil || len(apps) == 0 {
 		return nil
 	}
+	renamedTo := map[string]string{}
+	for _, m := range branchOnt.Migrations {
+		if m.Type == spec.MigRenameObjectType && m.From != "" && m.To != "" &&
+			mainOnt.ObjectTypes[m.From] != nil && branchOnt.ObjectTypes[m.From] == nil && branchOnt.ObjectTypes[m.To] != nil {
+			renamedTo[m.From] = m.To
+		}
+	}
 	impacts := make([]SDKConsumerImpact, 0)
 	for _, app := range apps {
 		subSpec := app.toSubsetSpec("")
@@ -357,10 +364,22 @@ func evaluateSDKConsumerCompatibility(mainOnt, branchOnt *spec.CompiledOntology,
 			issues = append(issues, it)
 		}
 
-		// 1. Newly missing explicit SDK scope assets on candidate branch.
+		// 1. Newly missing or renamed explicit SDK scope assets on candidate branch.
 		for _, d := range codegen.DetectDrift(branchOnt, subSpec) {
 			if mainDrift[d.AssetKind+":"+d.AssetName] {
 				continue
+			}
+			if d.AssetKind == "objectType" {
+				if toName, ok := renamedTo[d.AssetName]; ok {
+					addIssue(SDKConsumerImpactIssue{
+						Kind:      "RENAMED_OBJECT_TYPE",
+						AssetKind: "objectType",
+						AssetName: d.AssetName,
+						Field:     toName,
+						Message:   fmt.Sprintf("object type %q renamed to %q on candidate branch (breaking OSDK change)", d.AssetName, toName),
+					})
+					continue
+				}
 			}
 			addIssue(SDKConsumerImpactIssue{
 				Kind:      "MISSING_ASSET",
@@ -381,6 +400,16 @@ func evaluateSDKConsumerCompatibility(mainOnt, branchOnt *spec.CompiledOntology,
 				}
 				newOT := branchOnt.ObjectTypes[name]
 				if newOT == nil {
+					if toName, ok := renamedTo[name]; ok {
+						addIssue(SDKConsumerImpactIssue{
+							Kind:      "RENAMED_OBJECT_TYPE",
+							AssetKind: "objectType",
+							AssetName: name,
+							Field:     toName,
+							Message:   fmt.Sprintf("object type %q renamed to %q on candidate branch (breaking OSDK change)", name, toName),
+						})
+						continue
+					}
 					addIssue(SDKConsumerImpactIssue{
 						Kind:      "MISSING_ASSET",
 						AssetKind: "objectType",

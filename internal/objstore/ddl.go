@@ -386,8 +386,13 @@ func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
 func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]string, error) {
 	renamed := map[string]map[string]string{} // object type -> new property -> old property
 	casts := map[string]map[string]bool{}
+	renamedTypes := map[string]string{} // new object type -> old object type
 	for _, m := range apply {
 		switch m.Type {
+		case spec.MigRenameObjectType:
+			if m.From != "" && m.To != "" {
+				renamedTypes[m.To] = m.From
+			}
 		case spec.MigRenameProperty:
 			if renamed[m.ObjectType] == nil {
 				renamed[m.ObjectType] = map[string]string{}
@@ -439,8 +444,12 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			continue
 		}
 		var prev *spec.ObjectType
-		if old != nil && old.ObjectTypes[name] != nil && old.ObjectTypes[name].HasMaterializedTable() {
-			prev = old.ObjectTypes[name]
+		if old != nil {
+			if oldName, ok := renamedTypes[name]; ok && old.ObjectTypes[oldName] != nil && old.ObjectTypes[oldName].HasMaterializedTable() {
+				prev = old.ObjectTypes[oldName]
+			} else if old.ObjectTypes[name] != nil && old.ObjectTypes[name].HasMaterializedTable() {
+				prev = old.ObjectTypes[name]
+			}
 		}
 		if prev == nil {
 			s, err := createObjectTable(ot)

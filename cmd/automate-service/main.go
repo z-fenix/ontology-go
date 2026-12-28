@@ -52,7 +52,9 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/connector"
+	"github.com/acme/ontology/internal/eventsub"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
@@ -109,8 +111,8 @@ func run() error {
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")
 	omsActor := envOr("ONTO_OMS_ACTOR", "automate-service")
 	defaultOnt := envOr("ONTO_ONTOLOGY", "mro")
-	allowedOnts, _ := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), defaultOnt)
-	if len(allowedOnts) == 0 {
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), defaultOnt)
+	if !allowAnyOnt && len(allowedOnts) == 0 {
 		allowedOnts = []string{defaultOnt}
 	}
 
@@ -157,7 +159,7 @@ func run() error {
 		regMu.Lock()
 		defer regMu.Unlock()
 		if registries[org] == nil {
-			registries[org] = omsclient.NewRegistry(defaultOnt, allowedOnts, false, 2, func(ont string) omsclient.Loader {
+			registries[org] = omsclient.NewRegistry(defaultOnt, allowedOnts, allowAnyOnt, 2, func(ont string) omsclient.Loader {
 				loader := omsclient.NewHTTPLoader(omsURL, ont)
 				loader.Token = omsToken
 				loader.Actor = omsActor
@@ -197,6 +199,7 @@ func run() error {
 	}
 
 	deliveries := writeback.NewEngine(pool, egress, secretProvider)
+	eventSubEngine := eventsub.NewEngine(pool, az, clearances, egress, secretProvider, compassguard.New(pool), audit.NewPGReadAuditStore(pool))
 	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 	if secretProvider != nil && secretProvider.BuiltIn != nil && pipelines.Objects != nil {
 		pipelines.Objects.CipherSealer = secretProvider.BuiltIn.SealCipherUpdate
@@ -252,7 +255,12 @@ func run() error {
 		metrics.RecordNotifyDelivery(channelKind, outcome)
 		metrics.SetNotifyDeadLetters(orgID, deadLetters)
 	}
-	scopes := func(ctx context.Context) ([]tenant.Scope, error) { return tenant.Scopes(ctx, pool, allowedOnts) }
+	scopes := func(ctx context.Context) ([]tenant.Scope, error) {
+		if allowAnyOnt {
+			return tenant.AllScopes(ctx, pool)
+		}
+		return tenant.Scopes(ctx, pool, allowedOnts)
+	}
 	activeOrgs := func(ctx context.Context) ([]string, error) {
 		sc, err := scopes(ctx)
 		if err != nil {
@@ -339,7 +347,11 @@ func run() error {
 	} else {
 		slog.Info("audit cold-archive scheduler idle: ONTO_S3_ENDPOINT / ONTO_S3_BUCKET not set")
 	}
-	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
+	scopeRefresh := organizationRefresh
+	if allowAnyOnt {
+		scopeRefresh = 2 * time.Second
+	}
+	tenant.RunScopes(ctx, scopeRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
 		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
 		if err != nil {
 			slog.ErrorContext(ctx, "automate-service: cannot serve ontology", "org", sc.Org, "ontology", sc.Ontology, "err", err)
@@ -371,6 +383,7 @@ func run() error {
 		defer seriesCache.Close()
 		workers := []interface{ Run(context.Context) }{
 			&writeback.Worker{Engine: deliveries, Ontologies: cache, Interval: envDuration("ONTO_WRITEBACK_INTERVAL", 2*time.Second)},
+			&eventsub.Worker{Engine: eventSubEngine, Load: cache.Active, Interval: envDuration("ONTO_EVENTSUB_INTERVAL", time.Second), PGConnect: pgConnect},
 			&automate.Poller{
 				Store:           as,
 				Objects:         store,

@@ -276,8 +276,126 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 	return writes, deletes, nil
 }
 
+// TupleReader is optionally implemented by TupleWriter backends (such as *OpenFGA) so
+// fga-sync can atomically migrate direct (non-derived) object grants across renameObjectType.
+type TupleReader interface {
+	StoreOf(ontology string) string
+	EachTuple(ctx context.Context, storeID string, fn func(Tuple)) error
+}
+
+// MigrateRenamedObjectTypes reconciles derived and direct OpenFGA tuples for any ObjectType
+// carrying PreviousAPINames from a zero-table-lock renameObjectType migration (MG005).
+// New tuples are always written before obsolete old-type tuples are deleted so active callers
+// experience zero authorization gaps during rollout.
+func (s *FGASync) MigrateRenamedObjectTypes(ctx context.Context, ont *spec.CompiledOntology) (writes, deletes int, err error) {
+	if ont == nil {
+		return 0, 0, nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	for _, typ := range sortedKeys(ont.ObjectTypes) {
+		ot := ont.ObjectTypes[typ]
+		if ot == nil || ot.Authz == nil || len(ot.PreviousAPINames) == 0 {
+			continue
+		}
+		// 1. Reconcile any lingering authz.derived_tuple rows still keyed under previous API names.
+		if s.DB != nil {
+			if err := s.write(ctx, func(tx pgx.Tx) error {
+				_, execErr := tx.Exec(ctx, `
+UPDATE authz.derived_tuple
+SET object_type = $4,
+    confirmed = CASE WHEN split_part(fga_object, ':', 1) <> $5 THEN false ELSE confirmed END
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[])`,
+					orgID, ont.APIName, ot.PreviousAPINames, typ, ot.Authz.FGAType)
+				return execErr
+			}); err != nil {
+				return writes, deletes, fmt.Errorf("migrate derived_tuple for %s: %w", typ, err)
+			}
+		}
+
+		// 2. Migrate direct (manual) OpenFGA tuples when the FGA type prefix changed across rename.
+		reader, ok := s.Writer.(TupleReader)
+		if !ok {
+			continue
+		}
+		oldFGATypes := map[string]bool{}
+		for _, prev := range ot.PreviousAPINames {
+			for _, candidate := range []string{prev, spec.ToSnake(prev), strings.ToLower(prev)} {
+				if candidate != "" && candidate != ot.Authz.FGAType {
+					oldFGATypes[candidate] = true
+				}
+			}
+		}
+		if len(oldFGATypes) == 0 {
+			continue
+		}
+		derivedSet := map[Tuple]bool{}
+		if s.DB != nil {
+			_ = tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+				rows, qerr := tx.Query(ctx, `
+SELECT fga_user, relation, fga_object FROM authz.derived_tuple
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3`, orgID, ont.APIName, typ)
+				if qerr != nil {
+					return qerr
+				}
+				var t Tuple
+				_, qerr = pgx.ForEachRow(rows, []any{&t.User, &t.Relation, &t.Object}, func() error {
+					derivedSet[t] = true
+					return nil
+				})
+				return qerr
+			})
+		}
+		storeID := reader.StoreOf(ont.APIName)
+		var toWrite, toDelete []Tuple
+		if err := reader.EachTuple(ctx, storeID, func(t Tuple) {
+			if derivedSet[t] {
+				return
+			}
+			fgaTyp, id, hasSep := strings.Cut(t.Object, ":")
+			if !hasSep || !oldFGATypes[fgaTyp] {
+				return
+			}
+			pk, own := objectPK(ctx, id)
+			if !own {
+				return
+			}
+			migrated := Tuple{
+				User:     t.User,
+				Relation: t.Relation,
+				Object:   ObjectName(ctx, ot.Authz.FGAType, pk),
+			}
+			toWrite = append(toWrite, migrated)
+			toDelete = append(toDelete, t)
+		}); err != nil {
+			return writes, deletes, fmt.Errorf("scan direct tuples for %s: %w", typ, err)
+		}
+		if len(toWrite) == 0 {
+			continue
+		}
+		// Write new tuples first so callers retain uninterrupted access, then delete old tuples.
+		if err := s.Writer.WriteTuples(ctx, toWrite, nil); err != nil {
+			return writes, deletes, fmt.Errorf("write migrated direct tuples for %s: %w", typ, err)
+		}
+		if err := s.Writer.WriteTuples(ctx, nil, toDelete); err != nil {
+			return writes, deletes, fmt.Errorf("delete superseded direct tuples for %s: %w", typ, err)
+		}
+		writes += len(toWrite)
+		deletes += len(toDelete)
+		if s.DB != nil {
+			_ = s.write(ctx, func(tx pgx.Tx) error {
+				_, nerr := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, TuplesChannel, ot.Authz.FGAType)
+				return nerr
+			})
+		}
+	}
+	return writes, deletes, nil
+}
+
 // Settle finishes what a replica had begun when it stopped, up to limit tuples.
 func (s *FGASync) Settle(ctx context.Context, ont *spec.CompiledOntology, limit int) error {
+	if _, _, err := s.MigrateRenamedObjectTypes(ctx, ont); err != nil {
+		return err
+	}
 	var bound []string
 	for _, typ := range sortedKeys(ont.ObjectTypes) {
 		if ont.ObjectTypes[typ].Authz != nil {
