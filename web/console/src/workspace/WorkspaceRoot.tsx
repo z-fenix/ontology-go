@@ -13,7 +13,7 @@ import {
   streamNotifications,
   type SessionConfig,
 } from "../api";
-import { Spinner } from "../design-system";
+import { ConsoleEditionProvider, Spinner } from "../design-system";
 import { requestSwitchToLegacyEdition } from "../edition/rollout";
 import {
   ensureValidSession,
@@ -350,20 +350,23 @@ export function WorkspaceRoot({
 
   if (authReady && !session.token && !sessionExpired) {
     return (
-      <ModernToastProvider>
-        <LoginLandingView
-          authError={authError}
-          demoLoginEnabled={demoLoginEnabled}
-          onDemoSignedIn={applyStoredSession}
-        />
-      </ModernToastProvider>
+      <ConsoleEditionProvider edition="modern">
+        <ModernToastProvider>
+          <LoginLandingView
+            authError={authError}
+            demoLoginEnabled={demoLoginEnabled}
+            onDemoSignedIn={applyStoredSession}
+          />
+        </ModernToastProvider>
+      </ConsoleEditionProvider>
     );
   }
 
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
   return (
-    <ModernToastProvider>
+    <ConsoleEditionProvider edition="modern">
+      <ModernToastProvider>
       {uiMode === "portal" && portalMe ? (
         <BusinessPortalShell
           session={session}
@@ -624,6 +627,7 @@ export function WorkspaceRoot({
         open={sessionExpired}
         onRestored={applyStoredSession}
       />
-    </ModernToastProvider>
+      </ModernToastProvider>
+    </ConsoleEditionProvider>
   );
 }
