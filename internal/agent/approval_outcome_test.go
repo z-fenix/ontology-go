@@ -61,7 +61,11 @@ func TestRequestersAreToldWhatCameOfTheirApproval(t *testing.T) {
 			inboxes(t, rt)
 			pendingApproval(t, rt, "x", "bob", "approvers")
 			toolCallOf(t, rt, "x")
-			if _, _, err := rt.DecideApproval(t.Context(), someone("sue", "approvers"), "apr-x", tc.approve, "", false); err != nil {
+			note := ""
+			if !tc.approve {
+				note = "rejected in review"
+			}
+			if _, _, err := rt.DecideApproval(t.Context(), someone("sue", "approvers"), "apr-x", tc.approve, note, false); err != nil {
 				t.Fatal(err)
 			}
 

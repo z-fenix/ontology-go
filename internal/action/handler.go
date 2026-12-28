@@ -97,6 +97,7 @@ func (h *Handler) Routes() http.Handler {
 	wrapActor := func(fn http.HandlerFunc) http.HandlerFunc {
 		return h.withActor(fn)
 	}
+	r.Get("/api/v1/approvals", wrapActor(h.listAllApprovals))
 	r.Route("/api/v1/approvals/delegations", func(r chi.Router) {
 		r.Get("/", wrapActor(h.listApprovalDelegations))
 		r.Post("/", wrapActor(h.createApprovalDelegation))

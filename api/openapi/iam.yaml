@@ -866,7 +866,8 @@ paths:
   /api/v1/iam/public/config:
     get:
       operationId: getPublicIAMConfig
-      summary: Public authentication & demo login configuration
+      summary: Public authentication, demo login, and login page edition configuration
+      description: Returns public identity provider settings, demo login flag, portal applications, and `useNewLoginPage` boolean (without exposing rollout tiers or organization lists).
       tags:
         - auth
       responses:
@@ -1168,7 +1169,8 @@ paths:
   /api/v1/iam/me:
     get:
       operationId: getCurrentIdentity
-      summary: Return the authenticated caller profile, org, roles, and markings
+      summary: Return the authenticated caller profile, org, roles, markings, and console edition eligibility
+      description: Returns caller identity, organization, evaluated permissions, and `canUseNewConsole` boolean with `Cache-Control: no-store`.
       tags:
         - account
       responses:

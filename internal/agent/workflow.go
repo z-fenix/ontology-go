@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -471,6 +472,16 @@ func (rt *Runtime) ResumeWorkflowRun(
 	if err := rt.authorizeCheckpoint(caller, run, def, role, dec == "APPROVE", len(overrides) > 0); err != nil {
 		return nil, err
 	}
+	trimmedComment := strings.TrimSpace(comment)
+	commentRunes := utf8.RuneCountInString(trimmedComment)
+	if commentRunes > 500 {
+		return nil, fmt.Errorf("COMMENT_TOO_LONG: approval comment must not exceed 500 characters (got %d)", commentRunes)
+	}
+	isRequester := caller.ID == run.TriggeredBy || caller.person() == run.TriggeredBy
+	if dec == "REJECT" && !isRequester && commentRunes == 0 {
+		return nil, errors.New("REJECTION_COMMENT_REQUIRED: rejection comment is required")
+	}
+	comment = trimmedComment
 	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
 		// Record the approval decision in DB first so requester-token minting verifies approval.
 		if _, err := rt.Workflows.ModifyWorkflowRun(ctx, run.ID, func(run *WorkflowRun) error {

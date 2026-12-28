@@ -215,6 +215,8 @@ type TestChannelResult struct {
 	Success     bool   `json:"success"`
 	Target      string `json:"target,omitempty"`
 	Error       string `json:"error,omitempty"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+	SecretRef   string `json:"secretRef,omitempty"`
 	LatencyMs   int64  `json:"latencyMs"`
 }
 

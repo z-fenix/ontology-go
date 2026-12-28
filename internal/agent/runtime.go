@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -1710,6 +1711,16 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	if err := authorizeDecision(app, sess, decider, approve); err != nil {
 		return nil, nil, err
 	}
+	trimmedNote := strings.TrimSpace(note)
+	noteRunes := utf8.RuneCountInString(trimmedNote)
+	if noteRunes > 500 {
+		return nil, nil, fmt.Errorf("COMMENT_TOO_LONG: approval comment must not exceed 500 characters (got %d)", noteRunes)
+	}
+	isRequester := decider.ID == sess.ActorID || decider.person() == sess.ActorID
+	if !approve && !isRequester && noteRunes == 0 {
+		return nil, nil, errors.New("REJECTION_COMMENT_REQUIRED: rejection comment is required")
+	}
+	note = trimmedNote
 
 	status := ApprovalRejected
 	if approve {
