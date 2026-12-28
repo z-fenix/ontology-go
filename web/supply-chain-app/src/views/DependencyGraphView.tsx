@@ -1,6 +1,6 @@
-import { Icon, Intent, Tag } from "@blueprintjs/core";
 import { Background, Controls, MarkerType, MiniMap, ReactFlow, type Edge, type Node } from "@xyflow/react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Button, ButtonGroup, HTMLTable, Icon, Intent, Tag } from "../components/WatchdeskPrimitives";
 import type {
   ObjectView,
   PlantProps,
@@ -28,6 +28,8 @@ export function DependencyGraphView({
   alerts,
   scenarioDetail,
 }: DependencyGraphViewProps) {
+  const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
+
   const dirtyKeys = useMemo(() => {
     const s = new Set<string>();
     for (const o of scenarioDetail?.objects ?? []) {
@@ -36,9 +38,10 @@ export function DependencyGraphView({
     return s;
   }, [scenarioDetail]);
 
-  const { nodes, edges } = useMemo(() => {
+  const { nodes, edges, edgeRows } = useMemo(() => {
     const ns: Node[] = [];
     const es: Edge[] = [];
+    const rows: Array<{ source: string; link: string; target: string; critical: boolean; sandboxModified: boolean }> = [];
 
     const addColumn = (
       x: number,
@@ -55,15 +58,15 @@ export function DependencyGraphView({
                 <div
                   style={{
                     padding: "5px 8px",
-                    background: "#f6f7f9",
-                    borderBottom: "1px solid #edeff2",
+                    background: "var(--sc-subtle)",
+                    borderBottom: "1px solid var(--sc-line)",
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: 4,
                   }}
                 >
-                  <Tag minimal intent={isDirty ? Intent.WARNING : it.critical ? Intent.DANGER : Intent.PRIMARY} style={{ fontSize: 9.5 }}>
+                  <Tag minimal intent={isDirty ? Intent.SANDBOX : it.critical ? Intent.DANGER : Intent.PRIMARY} style={{ fontSize: 9.5 }}>
                     {it.type}
                   </Tag>
                   <span className="ct-mono" style={{ fontSize: 10 }}>{it.pk}</span>
@@ -75,8 +78,8 @@ export function DependencyGraphView({
                       {it.badge}
                     </Tag>
                     {isDirty && (
-                      <Tag intent={Intent.WARNING} style={{ fontSize: 9.5 }}>
-                        Scenario Delta
+                      <Tag intent={Intent.SANDBOX} style={{ fontSize: 9.5 }}>
+                        沙箱变更
                       </Tag>
                     )}
                   </div>
@@ -147,15 +150,25 @@ export function DependencyGraphView({
     const nodeIds = new Set(ns.map((n) => n.id));
     const addEdge = (src: string, dst: string, label: string, critical = false) => {
       if (!nodeIds.has(src) || !nodeIds.has(dst)) return;
+      const sandboxMod = dirtyKeys.has(src) || dirtyKeys.has(dst);
+      rows.push({ source: src, link: label, target: dst, critical, sandboxModified: sandboxMod });
       es.push({
         id: `${src}->${dst}`,
         source: src,
         target: dst,
         label,
-        animated: critical || dirtyKeys.has(src) || dirtyKeys.has(dst),
-        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: critical ? "#cd4246" : "#5f6b7c" },
-        style: { stroke: critical ? "#cd4246" : "#8f99a8", strokeWidth: critical ? 2 : 1.3 },
-        labelStyle: { fontSize: 9.5, fill: "#5f6b7c" },
+        animated: critical || sandboxMod,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 13,
+          height: 13,
+          color: sandboxMod ? "#7a3e8e" : critical ? "#b42318" : "#64707d",
+        },
+        style: {
+          stroke: sandboxMod ? "#7a3e8e" : critical ? "#b42318" : "#818b98",
+          strokeWidth: critical || sandboxMod ? 2 : 1.3,
+        },
+        labelStyle: { fontSize: 9.5, fill: "#525d6a" },
       });
     };
 
@@ -178,7 +191,7 @@ export function DependencyGraphView({
       }
     }
 
-    return { nodes: ns, edges: es };
+    return { nodes: ns, edges: es, edgeRows: rows };
   }, [warehouses, shipments, plants, orders, alerts, dirtyKeys]);
 
   return (
@@ -186,31 +199,73 @@ export function DependencyGraphView({
       <div
         style={{
           padding: "8px 14px",
-          background: "#fff",
-          borderBottom: "1px solid #d3d8de",
+          background: "var(--sc-canvas)",
+          borderBottom: "1px solid var(--sc-line)",
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Icon icon="graph" color="#2d72d2" />
-          <strong>Supply Chain Ripple-Effect Dependency Graph (Vertex View)</strong>
-          <Tag minimal>Warehouse → Shipment → Plant → Order → Alert</Tag>
+          <Icon icon="graph" color="var(--sc-accent)" />
+          <strong>供应链传播影响依赖图</strong>
+          <Tag>仓库 → 运单 → 工厂 → 订单 → 预警</Tag>
         </div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <Tag minimal intent={Intent.DANGER}>Red = Bottleneck / Critical Disruption</Tag>
-          <Tag minimal intent={Intent.WARNING}>Amber = Active Scenario Delta</Tag>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Tag intent={Intent.DANGER}>红线 = 瓶颈 / 严重中断</Tag>
+          <Tag intent={Intent.SANDBOX}>紫框 = 沙箱覆盖节点</Tag>
+          <ButtonGroup>
+            <Button small intent={viewMode === "graph" ? Intent.PRIMARY : Intent.NONE} onClick={() => setViewMode("graph")}>
+              图谱视图
+            </Button>
+            <Button small intent={viewMode === "list" ? Intent.PRIMARY : Intent.NONE} onClick={() => setViewMode("list")}>
+              列表视图
+            </Button>
+          </ButtonGroup>
         </div>
       </div>
 
-      <div style={{ flex: 1, background: "#f6f7f9" }}>
-        <ReactFlow nodes={nodes} edges={edges} fitView>
-          <Background color="#d3d8de" gap={18} />
-          <Controls />
-          <MiniMap nodeColor="#2d72d2" />
-        </ReactFlow>
-      </div>
+      {viewMode === "graph" ? (
+        <div style={{ flex: 1, background: "var(--sc-subtle)" }}>
+          <ReactFlow nodes={nodes} edges={edges} fitView>
+            <Background color="#9aa4b2" gap={18} />
+            <Controls />
+            <MiniMap nodeColor="#1f61b8" />
+          </ReactFlow>
+        </div>
+      ) : (
+        <div style={{ flex: 1, overflow: "auto", padding: 14 }} data-testid="dependency-list-view">
+          <div className="ct-table-wrap">
+            <HTMLTable>
+              <thead>
+                <tr>
+                  <th>上游对象</th>
+                  <th>关联关系</th>
+                  <th>下游对象</th>
+                  <th>风险状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {edgeRows.map((row) => (
+                  <tr key={`${row.source}->${row.target}`}>
+                    <td className="ct-mono">{row.source}</td>
+                    <td><Tag>{row.link}</Tag></td>
+                    <td className="ct-mono">{row.target}</td>
+                    <td>
+                      {row.sandboxModified && <Tag intent={Intent.SANDBOX} style={{ marginRight: 4 }}>沙箱变更</Tag>}
+                      <Tag intent={row.critical ? Intent.DANGER : Intent.SUCCESS}>
+                        {row.critical ? "瓶颈阻断" : "正常"}
+                      </Tag>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </HTMLTable>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

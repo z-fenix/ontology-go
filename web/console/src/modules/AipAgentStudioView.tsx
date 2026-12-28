@@ -252,14 +252,32 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
     }
   }
 
-  async function handleDecide(approvalId: string, approve: boolean) {
+  const [rejectingApprovalId, setRejectingApprovalId] = useState("");
+  const [approvalRejectReason, setApprovalRejectReason] = useState("");
+
+  async function handleDecide(approvalId: string, approve: boolean, requesterId?: string, explicitReason?: string) {
+    const trimmed = (explicitReason ?? "").trim();
+    const isSelf = Boolean(requesterId && requesterId === session.actor);
+    if (!approve && !isSelf) {
+      const count = Array.from(trimmed).length;
+      if (count === 0) {
+        toast(locale === "en-US" ? "Please enter a rejection reason." : "请填写驳回原因。", { tone: "danger" });
+        return;
+      }
+      if (count > 500) {
+        toast(locale === "en-US" ? "Rejection reason cannot exceed 500 characters." : "驳回原因不能超过 500 字。", { tone: "danger" });
+        return;
+      }
+    }
     try {
       await decideAgentApproval(
         session,
         approvalId,
         approve,
-        approve ? t("agent.approvalReasonApprove") : t("agent.approvalReasonReject"),
+        approve ? t("agent.approvalReasonApprove") : trimmed,
       );
+      setRejectingApprovalId("");
+      setApprovalRejectReason("");
       toast(approve ? t("agent.toastApproved") : t("agent.toastRejected"), { tone: approve ? "success" : "warning" });
       setApprovals((prev) => prev.filter((a) => a.approvalId !== approvalId));
       if (active) void loadDetail(active.sessionId);
@@ -682,6 +700,54 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   <MarkdownContent content={textBlocks.map((b) => b.text).join("\n\n")} />
                 )}
 
+                {(() => {
+                  const cit =
+                    msg.citationVerification ??
+                    msg.content.find((b) => b.citationVerification)?.citationVerification;
+                  if (!cit || (cit.totalCount === 0 && cit.policy === "AUDIT_ONLY")) return null;
+                  const unvCount = cit.unverified?.length ?? 0;
+                  const verCount = cit.verified?.length ?? 0;
+                  return (
+                    <div
+                      className="rounded-lg border px-2.5 py-2 text-[11.5px] flex flex-col gap-1.5"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      data-testid="agent-citation-verification-badge"
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Badge tone={unvCount === 0 ? "green" : "amber"}>
+                          {unvCount === 0
+                            ? t("citationGuard.badgeVerifiedAll", { verified: verCount, total: cit.totalCount })
+                            : t("citationGuard.badgeUnverifiedWarn", {
+                                verified: verCount,
+                                total: cit.totalCount,
+                                unverified: unvCount,
+                              })}
+                        </Badge>
+                        <Badge tone="neutral" mono>
+                          {cit.policy}
+                        </Badge>
+                        {(cit.strippedCount ?? 0) > 0 && (
+                          <Badge tone="amber">
+                            {t("citationGuard.badgeStripped", { count: cit.strippedCount })}
+                          </Badge>
+                        )}
+                      </div>
+                      {unvCount > 0 && (
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <div>{t("citationGuard.unverifiedListTitle")}:</div>
+                          <div className="mt-1 flex items-center gap-1 flex-wrap">
+                            {cit.unverified.slice(0, 6).map((u, idx) => (
+                              <Badge key={`${u.raw}-${idx}`} tone="red" mono>
+                                {u.raw}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {msg.role === "assistant" && active && active.actorId === session.actor && (
                   <AgentMessageFeedbackBar
                     session={session}
@@ -727,12 +793,33 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 <MarkdownContent content={ap.summary} className="text-[12px]" />
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleDecide(ap.approvalId, true)}>
+                <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleDecide(ap.approvalId, true, ap.requesterId)}>
                   {t("agent.approvalApproveAndRun")}
                 </Button>
-                <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => void handleDecide(ap.approvalId, false)}>
-                  {t("agent.approvalReject")}
-                </Button>
+                {ap.requesterId === session.actor ? (
+                  <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, "")}>
+                    {t("agent.approvalReject")}
+                  </Button>
+                ) : rejectingApprovalId === ap.approvalId ? (
+                  <>
+                    <Input
+                      value={approvalRejectReason}
+                      onChange={(e) => setApprovalRejectReason(e.target.value)}
+                      placeholder={isEn ? "Rejection reason (1–500 chars)" : "请填写驳回原因（1–500 字）"}
+                      className="h-8 w-[200px]"
+                    />
+                    <Button size="sm" variant="danger" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, approvalRejectReason)}>
+                      {t("agent.approvalReject")}
+                    </Button>
+                    <Button size="sm" onClick={() => { setRejectingApprovalId(""); setApprovalRejectReason(""); }}>
+                      ×
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => { setRejectingApprovalId(ap.approvalId); setApprovalRejectReason(""); }}>
+                    {t("agent.approvalReject")}
+                  </Button>
+                )}
               </div>
             </div>
           ))}
@@ -895,13 +982,31 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   <Card key={ap.approvalId} className="p-3 flex flex-col gap-2">
                     <div className="font-semibold text-[12.5px]">{ap.title}</div>
                     <MarkdownContent content={ap.summary} className="text-[12px]" />
-                    <div className="flex gap-1.5">
-                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true)}>
+                    <div className="flex gap-1.5 flex-wrap">
+                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true, ap.requesterId)}>
                         {t("agent.approvalApproveShort")}
                       </Button>
-                      <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false)}>
-                        {t("agent.approvalReject")}
-                      </Button>
+                      {ap.requesterId === session.actor ? (
+                        <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, "")}>
+                          {t("agent.approvalReject")}
+                        </Button>
+                      ) : rejectingApprovalId === ap.approvalId ? (
+                        <div className="w-full flex gap-1 mt-1">
+                          <Input
+                            value={approvalRejectReason}
+                            onChange={(e) => setApprovalRejectReason(e.target.value)}
+                            placeholder={isEn ? "Rejection reason" : "驳回原因"}
+                            className="h-7 flex-1 text-[11.5px]"
+                          />
+                          <Button size="xs" variant="danger" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, approvalRejectReason)}>
+                            {t("agent.approvalReject")}
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button size="xs" variant="danger" className="flex-1" onClick={() => { setRejectingApprovalId(ap.approvalId); setApprovalRejectReason(""); }}>
+                          {t("agent.approvalReject")}
+                        </Button>
+                      )}
                     </div>
                   </Card>
                 ))

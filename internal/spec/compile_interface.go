@@ -12,7 +12,7 @@ import (
 func (c *compiler) compileInterfaceType(l located[rawInterfaceType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "interfaceTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "extends", "properties", "links")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "extends", "properties", "links")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "interface type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -24,14 +24,18 @@ func (c *compiler) compileInterfaceType(l located[rawInterfaceType]) {
 		return
 	}
 	it := &InterfaceType{
-		APIName:     r.APIName,
-		DisplayName: r.DisplayName,
-		Description: r.Description,
-		I18n:        r.I18n,
-		Extends:     r.Extends,
-		Properties:  map[string]*Property{},
-		Links:       r.Links,
-		Pos:         posOf(f, n),
+		APIName:          r.APIName,
+		DisplayName:      r.DisplayName,
+		Description:      r.Description,
+		I18n:             r.I18n,
+		Status:           SemanticStatus(strings.ToUpper(strings.TrimSpace(r.Status))),
+		DeprecatedReason: strings.TrimSpace(r.DeprecatedReason),
+		ReplacedBy:       strings.TrimSpace(r.ReplacedBy),
+		SunsetAt:         strings.TrimSpace(r.SunsetAt),
+		Extends:          r.Extends,
+		Properties:       map[string]*Property{},
+		Links:            r.Links,
+		Pos:              posOf(f, n),
 	}
 	if it.DisplayName == "" {
 		it.DisplayName = r.APIName
@@ -68,7 +72,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		if e.val.Kind == yaml.ScalarNode {
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "renderHints", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "renderHints", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -76,7 +80,8 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		prop := &Property{APIName: name, DisplayName: rp.DisplayName, Description: rp.Description, I18n: rp.I18n,
 			Status:           SemanticStatus(strings.ToUpper(strings.TrimSpace(rp.Status))),
 			DeprecatedReason: strings.TrimSpace(rp.DeprecatedReason), ReplacedBy: strings.TrimSpace(rp.ReplacedBy),
-			Aliases: normalizeAliases(rp.Aliases), AIHints: strings.TrimSpace(rp.AIHints),
+			SunsetAt: strings.TrimSpace(rp.SunsetAt),
+			Aliases:  normalizeAliases(rp.Aliases), AIHints: strings.TrimSpace(rp.AIHints),
 			Required: rp.Required, ValueType: rp.ValueType,
 			Constraints: rp.Constraints, MediaConstraint: rp.MediaConstraint, Sensitivity: Sensitivity(rp.Sensitivity), RenderHints: rp.RenderHints, Pos: posOf(f, e.key)}
 		if !prop.Status.Valid() {

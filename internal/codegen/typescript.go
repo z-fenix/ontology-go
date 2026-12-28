@@ -191,7 +191,7 @@ func tsFunctionDataType(ont *spec.CompiledOntology, dt spec.FunctionDataType, c 
 	}
 }
 
-func deprecationNote(status spec.SemanticStatus, reason, replacedBy string) string {
+func deprecationNote(status spec.SemanticStatus, reason, replacedBy string, sunsetAt ...string) string {
 	if status != spec.StatusDeprecated {
 		return ""
 	}
@@ -206,7 +206,23 @@ func deprecationNote(status spec.SemanticStatus, reason, replacedBy string) stri
 	if msg == "" {
 		msg = "Deprecated in ontology schema."
 	}
+	if len(sunsetAt) > 0 {
+		if s := strings.TrimSpace(sunsetAt[0]); s != "" {
+			msg += " [sunset: " + s + "]"
+		}
+	}
 	return msg
+}
+
+func sdkClientID(lang string, ont *spec.CompiledOntology, opts Options) string {
+	target := strings.TrimSpace(opts.AppID)
+	if target == "" {
+		target = strings.TrimSpace(ont.APIName)
+	}
+	if target == "" {
+		target = "ontology"
+	}
+	return "osdk/" + lang + "/" + target
 }
 
 func doc(b *bytes.Buffer, indent string, lines ...string) {
@@ -272,8 +288,8 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("\n// ---------------------------------------------------------------------------\n")
 	b.WriteString("// Ontology types\n")
 	b.WriteString("// ---------------------------------------------------------------------------\n\n")
-	fmt.Fprintf(&b, "export const ONTOLOGY = %s;\nexport const ONTOLOGY_VERSION = %d;\nexport const ONTOLOGY_CHECKSUM = %s;\n",
-		quote(ont.APIName), ont.Version, quote(ont.Checksum))
+	fmt.Fprintf(&b, "export const ONTOLOGY = %s;\nexport const ONTOLOGY_VERSION = %d;\nexport const ONTOLOGY_CHECKSUM = %s;\nexport const DEFAULT_CLIENT_ID = %s;\n",
+		quote(ont.APIName), ont.Version, quote(ont.Checksum), quote(sdkClientID("ts", ont, opts)))
 	if opts.AppID != "" {
 		fmt.Fprintf(&b, "export const APP_ID = %s;\n", quote(opts.AppID))
 	}
@@ -300,7 +316,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		tn := typeNameOf[name]
 		ot := ont.ObjectTypes[name]
 		otDocs := []string{ot.DisplayName, "Primary key: " + ot.PrimaryKey + "."}
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			otDocs = append(otDocs, "@deprecated "+dep)
 		}
 		doc(&b, "", otDocs...)
@@ -320,7 +336,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if p.Type.Base == spec.TTimestamp {
 				notes = append(notes, "RFC 3339 timestamp.")
 			}
-			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt); dep != "" {
 				notes = append(notes, "@deprecated "+dep)
 			}
 			doc(&b, "  ", notes...)
@@ -337,6 +353,15 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		if len(navs) > 0 {
 			linkType = union(navs)
 		}
+		var depLinkDocs []string
+		for _, nav := range navs {
+			if n, ok := ont.Navigate(name, nav); ok && n.Link != nil {
+				if dep := deprecationNote(n.Link.Status, n.Link.DeprecatedReason, n.Link.ReplacedBy, n.Link.SunsetAt); dep != "" {
+					depLinkDocs = append(depLinkDocs, fmt.Sprintf("@deprecated Link %q: %s", nav, dep))
+				}
+			}
+		}
+		doc(&b, "", depLinkDocs...)
 		fmt.Fprintf(&b, "export type %sLink = %s;\n", tn, linkType)
 		var linkBranches []string
 		for _, nav := range navs {
@@ -426,7 +451,11 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		} else {
 			ifaceImplUnion[iname] = "string"
 		}
-		doc(&b, "", it.DisplayName, "Interface "+iname+".")
+		itDocs := []string{it.DisplayName, "Interface " + iname + "."}
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			itDocs = append(itDocs, "@deprecated "+dep)
+		}
+		doc(&b, "", itDocs...)
 		fmt.Fprintf(&b, "export interface %sProperties {\n", itn)
 		for _, pn := range it.PropertyOrder {
 			p := it.Properties[pn]
@@ -465,6 +494,9 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				lines = append(lines, "Precondition: "+c.Message)
 			}
 		}
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			lines = append(lines, "@deprecated "+dep)
+		}
 		doc(&b, "", lines...)
 		fmt.Fprintf(&b, "export interface %sParams {\n", an)
 		for _, pn := range at.ParamOrder {
@@ -499,7 +531,11 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		seen[fn+"Params"] = fname
 		fnTypeOf[fname] = fn
-		doc(&b, "", ft.DisplayName, ft.Description)
+		fnDocs := []string{ft.DisplayName, ft.Description}
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fnDocs = append(fnDocs, "@deprecated "+dep)
+		}
+		doc(&b, "", fnDocs...)
 		fmt.Fprintf(&b, "export interface %sParams {\n", fn)
 		for _, pn := range ft.ParamOrder {
 			fp := ft.Parameters[pn]
@@ -519,7 +555,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range types {
 		tn := typeNameOf[name]
 		ot := ont.ObjectTypes[name]
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			doc(&b, "    ", "@deprecated "+dep)
 		}
 		fmt.Fprintf(&b, "    readonly %s: ObjectSet<%s, %sProperties, %sLink, %sWhere, %sOrderField>;\n", key(name), quote(name), tn, tn, tn, tn)
@@ -527,6 +563,10 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("  };\n  readonly interfaces: {\n")
 	for _, iname := range ifaces {
 		itn := ifaceTypeOf[iname]
+		it := ont.InterfaceTypes[iname]
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			doc(&b, "    ", "@deprecated "+dep)
+		}
 		fmt.Fprintf(&b, "    readonly %s: InterfaceSet<%sProperties, %sWhere, %s>;\n", key(iname), itn, itn, ifaceImplUnion[iname])
 	}
 	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly savedObjectSets: SavedObjectSetsClient;\n  readonly timeseries: TimeSeriesClient;\n  readonly scenarios: ScenarioClient;\n  readonly approvals: ApprovalClient;\n  readonly attachments: AttachmentClient;\n  readonly actionRuns: ActionRunsClient;\n  readonly cipher: CipherClient;\n  readonly scheduledActions: ScheduledActionsClient;\n  readonly security: SecurityClient;\n  readonly process: ProcessClient;\n  readonly entityResolution: EntityResolutionClient;\n")
@@ -547,11 +587,19 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("  readonly functions: {\n")
 	for _, fname := range functions {
 		fn := fnTypeOf[fname]
+		ft := ont.FunctionTypes[fname]
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			doc(&b, "    ", "@deprecated "+dep)
+		}
 		fmt.Fprintf(&b, "    readonly %s: QueryFunction<%sParams, %sOutput>;\n", key(fname), fn, fn)
 	}
 	b.WriteString("  };\n  readonly actions: {\n")
 	for _, name := range actions {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
+		at := ont.ActionTypes[name]
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			doc(&b, "    ", "@deprecated "+dep)
+		}
 		fmt.Fprintf(&b, "    readonly %s: Action<%sParams>;\n", key(name), an)
 	}
 	b.WriteString("  };\n  /** Reverts a previously committed action run by RID with optimistic concurrency checks. */\n  undoAction(actionRid: string, opts?: UndoActionOptions): Promise<UndoActionResult>;\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n  /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */\n  withBranch(branch: string): OntologyClient;\n  /** Returns a client scoped to the specified scenarioId and/or branch headers. */\n  withContext(ctx: RequestContext): OntologyClient;\n}\n\n")
@@ -595,6 +643,6 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
 	b.WriteString("/** Creates a typed client for this ontology. */\n")
 	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")
-	b.WriteString("  return buildClient(new Transport(options, ONTOLOGY));\n}\n")
+	b.WriteString("  return buildClient(new Transport(options, ONTOLOGY, DEFAULT_CLIENT_ID));\n}\n")
 	return b.Bytes(), nil
 }

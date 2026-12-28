@@ -92,6 +92,10 @@ type rawActionType struct {
 	DisplayName        string                     `yaml:"displayName"`
 	Description        string                     `yaml:"description"`
 	I18n               I18nMap                    `yaml:"i18n"`
+	Status             string                     `yaml:"status"`
+	DeprecatedReason   string                     `yaml:"deprecatedReason"`
+	ReplacedBy         string                     `yaml:"replacedBy"`
+	SunsetAt           string                     `yaml:"sunsetAt"`
 	Parameters         map[string]*rawActionParam `yaml:"parameters"`
 	Sections           []ActionFormSection        `yaml:"sections"`
 	SubmissionCriteria []Criterion                `yaml:"submissionCriteria"`
@@ -121,7 +125,7 @@ func paramRef(s string) string {
 func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters", "sections",
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "parameters", "sections",
 		"submissionCriteria", "rules", "function", "sideEffects", "permission", "approval", "ai", "actionLog", "undoable")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
@@ -132,7 +136,11 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	}
 	at := &ActionType{
 		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
-		Parameters: map[string]*ActionParam{}, Sections: r.Sections, SubmissionCriteria: r.SubmissionCriteria,
+		Status:           SemanticStatus(strings.ToUpper(strings.TrimSpace(r.Status))),
+		DeprecatedReason: strings.TrimSpace(r.DeprecatedReason),
+		ReplacedBy:       strings.TrimSpace(r.ReplacedBy),
+		SunsetAt:         strings.TrimSpace(r.SunsetAt),
+		Parameters:       map[string]*ActionParam{}, Sections: r.Sections, SubmissionCriteria: r.SubmissionCriteria,
 		Function: r.Function, Permission: r.Permission, Approval: r.Approval, AI: r.AI, ActionLog: r.ActionLog, Undoable: r.Undoable, Pos: posOf(f, n),
 	}
 	if at.DisplayName == "" {

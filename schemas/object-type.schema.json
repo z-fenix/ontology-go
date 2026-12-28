@@ -55,6 +55,11 @@
     "replacedBy": {
      "type": "string"
     },
+    "sunsetAt": {
+     "type": "string",
+     "format": "date-time",
+     "description": "RFC 3339 sunset timestamp (requires status=DEPRECATED, DP001)."
+    },
     "aliases": {
      "type": "array",
      "items": {
@@ -546,6 +551,11 @@
     },
     "replacedBy": {
      "type": "string"
+    },
+    "sunsetAt": {
+     "type": "string",
+     "format": "date-time",
+     "description": "RFC 3339 sunset timestamp (requires status=DEPRECATED, DP001)."
     },
     "aliases": {
      "type": "array",

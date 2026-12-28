@@ -1,4 +1,4 @@
-import { Intent, Tag } from "@blueprintjs/core";
+import { Intent, Tag } from "./LedgerPrimitives";
 
 export function TaskStatusTag({ status }: { status: string }) {
   const map: Record<string, { label: string; intent: Intent }> = {

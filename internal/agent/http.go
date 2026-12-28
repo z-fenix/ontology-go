@@ -353,6 +353,9 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 	if prop := latestScenarioProposal(msgs); prop != nil {
 		resp["scenarioProposal"] = prop
 	}
+	if cit := latestCitationVerification(msgs); cit != nil {
+		resp["citationVerification"] = cit
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -401,6 +404,17 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 			})
 			return
 		}
+		var citErr *UnverifiedCitationsBlockedError
+		if errors.As(err, &citErr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"errorCode": "UNVERIFIED_CITATIONS_BLOCKED",
+				"message":   citErr.Error(),
+				"details": map[string]any{
+					"citationVerification": citErr.Verification,
+				},
+			})
+			return
+		}
 		var verr *ModelVisionUnsupportedError
 		if errors.As(err, &verr) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
@@ -443,6 +457,9 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 		}
 		if prop := latestScenarioProposal(msgs); prop != nil {
 			resp["scenarioProposal"] = prop
+		}
+		if cit := latestCitationVerification(msgs); cit != nil {
+			resp["citationVerification"] = cit
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -575,7 +592,41 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, caller C
 	if list == nil {
 		list = []*Approval{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
+	type agentApprovalView struct {
+		*Approval
+		CanDecide             bool     `json:"canDecide"`
+		CannotDecideReasons   []string `json:"cannotDecideReasons,omitempty"`
+		CurrentStageAssignees []string `json:"currentStageAssignees,omitempty"`
+	}
+	views := make([]agentApprovalView, 0, len(list))
+	for _, app := range list {
+		v := agentApprovalView{Approval: app}
+		if app.RequiredApproverRole != "" {
+			v.CurrentStageAssignees = []string{app.RequiredApproverRole}
+		}
+		if app.Status == ApprovalPending {
+			sess, serr := h.Runtime.Store.GetSession(r.Context(), app.SessionID)
+			if serr == nil && sess != nil {
+				if err := authorizeDecision(app, sess, caller, true); err == nil {
+					v.CanDecide = true
+				} else {
+					var reasons []string
+					if caller.ID == sess.ActorID || caller.person() == sess.ActorID {
+						reasons = append(reasons, "SELF_APPROVAL_FORBIDDEN")
+					}
+					if app.RequiredApproverRole != "" && !caller.hasAnyGroup(app.RequiredApproverRole, "approvers", "sys_admin") {
+						reasons = append(reasons, "STAGE_NOT_ASSIGNED")
+					}
+					if len(reasons) == 0 {
+						reasons = append(reasons, "APPROVAL_FORBIDDEN")
+					}
+					v.CannotDecideReasons = reasons
+				}
+			}
+		}
+		views = append(views, v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": views, "total": len(views)})
 }
 
 func (h *Handler) executeApproval(w http.ResponseWriter, r *http.Request, caller Caller) {

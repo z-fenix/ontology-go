@@ -217,6 +217,10 @@ type ActionType struct {
 	DisplayName        string                  `json:"displayName"`
 	Description        string                  `json:"description,omitempty"`
 	I18n               I18nMap                 `json:"i18n,omitempty"`
+	Status             SemanticStatus          `json:"status,omitempty"`
+	DeprecatedReason   string                  `json:"deprecatedReason,omitempty"`
+	ReplacedBy         string                  `json:"replacedBy,omitempty"`
+	SunsetAt           string                  `json:"sunsetAt,omitempty"`
 	Parameters         map[string]*ActionParam `json:"parameters"`
 	ParamOrder         []string                `json:"paramOrder"`
 	Sections           []ActionFormSection     `json:"sections,omitempty"`

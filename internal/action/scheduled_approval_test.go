@@ -158,7 +158,11 @@ func TestScheduledActionsNeverRunOnApproval(t *testing.T) {
 		return res
 	}
 	decide := func(f *fixture, id, decision string) (*ApprovalDecisionResult, error) {
-		return f.eng.DecideApproval(t.Context(), "mro", id, lead, decision, "")
+		comment := ""
+		if decision == "REJECT" {
+			comment = "rejected scheduled action"
+		}
+		return f.eng.DecideApproval(t.Context(), "mro", id, lead, decision, comment)
 	}
 	status := func(t *testing.T, f *fixture, id string) string {
 		t.Helper()

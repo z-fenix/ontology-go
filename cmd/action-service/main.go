@@ -37,6 +37,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
+	"github.com/acme/ontology/internal/platform/usage"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
@@ -248,7 +249,18 @@ func main() {
 				AuditGroups: auditGroups,
 			},
 		}
+		usageRec := usage.NewRecorder(pool)
+		go usageRec.Run(ctx)
+		defer func() {
+			flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer flushCancel()
+			if err := usageRec.Flush(flushCtx); err != nil {
+				slog.Warn("action-service final usage flush failed", "err", err)
+			}
+		}()
+
 		h.AuditGroups = auditGroups
+		h.Usage = usageRec
 		routes := http.NewServeMux()
 		routes.Handle("/", h.Routes())
 		// Read/OSDK callbacks for pluggable function runtimes. Each path carries a random per-invocation

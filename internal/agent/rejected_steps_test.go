@@ -152,7 +152,7 @@ func TestSandboxesAreNotCommittedWithRejectedChanges(t *testing.T) {
 	rejected, _ := s.asked(t, rt, one, "scrapParts")
 	two.ActiveScenarioID = one.ActiveScenarioID
 	pending, kept := s.asked(t, rt, two, "orderParts")
-	if _, _, err := rt.DecideApproval(t.Context(), someone("sue", "approvers"), rejected, false, "", false); err != nil {
+	if _, _, err := rt.DecideApproval(t.Context(), someone("sue", "approvers"), rejected, false, "too expensive", false); err != nil {
 		t.Fatal(err)
 	}
 	ctx := tenant.WithOrg(t.Context(), "default")

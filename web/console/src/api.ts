@@ -1,6 +1,8 @@
 import type {
   ActionRunRecord,
+  AssetUsageResponse,
   AgentWorkflowDef,
+  CitationVerification,
   AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
@@ -187,6 +189,7 @@ function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Reco
   const h: Record<string, string> = {
     Accept: "application/json",
     "Accept-Language": getCurrentLocale(),
+    "X-Onto-Client": "web-console",
   };
   if (cfg.token.trim()) {
     h["Authorization"] = `Bearer ${cfg.token.trim()}`;
@@ -1095,8 +1098,10 @@ export interface AgentMessage {
     toolOutput?: string;
     isError?: boolean;
     scenarioProposal?: ScenarioProposal;
+    citationVerification?: CitationVerification;
   }>;
   scenarioProposal?: ScenarioProposal;
+  citationVerification?: CitationVerification;
   isCompactionBoundary?: boolean;
   createdAt: string;
 }
@@ -1122,6 +1127,11 @@ export interface AgentApproval {
   executionStatus?: "SUCCEEDED" | "FAILED" | "WAITING_FOR_REQUESTER";
   /** Why an approved request could not be carried out. */
   executionError?: string;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
+  expiresAt?: string;
 }
 
 export interface AgentCapabilities {
@@ -1588,6 +1598,20 @@ export async function listActionApprovals(cfg: SessionConfig, status?: string): 
     cfg,
   );
   return res.approvals ?? [];
+}
+
+export async function listAllActionApprovals(
+  cfg: SessionConfig,
+  status?: string,
+): Promise<{ approvals: ApprovalRequest[]; total: number }> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ approvals?: ApprovalRequest[]; total?: number }>(
+    ACTION_URL,
+    `/api/v1/approvals${qs}`,
+    cfg,
+  );
+  const approvals = res.approvals ?? [];
+  return { approvals, total: res.total ?? approvals.length };
 }
 
 export function getActionApproval(cfg: SessionConfig, id: string): Promise<ApprovalRequest> {
@@ -2073,6 +2097,22 @@ export function getBranchProtection(cfg: SessionConfig): Promise<BranchProtectio
   return requestJson<BranchProtection>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/branch-protection`,
+    cfg,
+  );
+}
+
+export function getOntologyAssetUsage(
+  cfg: SessionConfig,
+  opts?: { days?: number; assetKind?: string; consumerId?: string },
+): Promise<AssetUsageResponse> {
+  const params = new URLSearchParams();
+  if (opts?.days) params.set("days", String(opts.days));
+  if (opts?.assetKind) params.set("assetKind", opts.assetKind);
+  if (opts?.consumerId) params.set("consumerId", opts.consumerId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<AssetUsageResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/usage${qs}`,
     cfg,
   );
 }
@@ -5421,6 +5461,20 @@ export async function listExportJobs(cfg: SessionConfig): Promise<GovernedExport
     cfg,
   );
   return res.jobs ?? [];
+}
+
+export async function listAllExportJobs(
+  cfg: SessionConfig,
+  status?: string,
+): Promise<{ jobs: GovernedExportJob[]; total: number }> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ jobs?: GovernedExportJob[]; total?: number }>(
+    QUERY_URL,
+    `/api/v1/exports${qs}`,
+    cfg,
+  );
+  const jobs = res.jobs ?? [];
+  return { jobs, total: res.total ?? jobs.length };
 }
 
 export async function decideExportJob(

@@ -20,6 +20,8 @@ const (
 	TightenConstraint     ChangeKind = "tighten_constraint"
 	AddLinkType           ChangeKind = "add_link_type"
 	DropLinkType          ChangeKind = "drop_link_type"
+	AddInterfaceType      ChangeKind = "add_interface_type"
+	DropInterfaceType     ChangeKind = "drop_interface_type"
 	AddActionType         ChangeKind = "add_action_type"
 	DropActionType        ChangeKind = "drop_action_type"
 	ChangeActionParams    ChangeKind = "change_action_params"
@@ -171,6 +173,18 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		}
 	}
 
+	// Interface types: removing an interface breaks polymorphic callers.
+	for _, name := range sortedUnion(keys(old.InterfaceTypes), keys(new.InterfaceTypes)) {
+		o, no := old.InterfaceTypes[name], new.InterfaceTypes[name]
+		path := "interfaceTypes." + name
+		switch {
+		case o == nil:
+			add(AddInterfaceType, path, false, "")
+		case no == nil:
+			add(DropInterfaceType, path, true, "interface type removed")
+		}
+	}
+
 	// Action types: add/drop non-breaking (actions hold no stored data); param changes are a warning-level change.
 	for _, name := range sortedUnion(keys(old.ActionTypes), keys(new.ActionTypes)) {
 		o, no := old.ActionTypes[name], new.ActionTypes[name]
@@ -250,6 +264,9 @@ func diffAgentType(o, no *AgentType) (string, bool) {
 			weakened = true
 		}
 		if !no.Guardrails.TaintDowngradeToApproval && o.Guardrails.TaintDowngradeToApproval {
+			weakened = true
+		}
+		if o.Guardrails.CitationPolicy == CitationPolicyBlockOnUnverified && no.Guardrails.CitationPolicy != CitationPolicyBlockOnUnverified {
 			weakened = true
 		}
 	}

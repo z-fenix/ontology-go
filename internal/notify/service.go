@@ -749,6 +749,11 @@ func (s *Service) TestChannel(ctx context.Context, channelID, actor, targetEmail
 	}
 	if sendErr != nil {
 		res.Error = sendErr.Error()
+		var de *DeliveryError
+		if errors.As(sendErr, &de) {
+			res.ErrorCode = de.Code
+			res.SecretRef = de.SecretRef
+		}
 	}
 	return res, nil
 }
@@ -779,29 +784,32 @@ func (s *Service) resolveSecret(ctx context.Context, ref string) (string, error)
 	if ref == "" {
 		return "", nil
 	}
+	if !strings.HasPrefix(ref, "vault://") && !strings.HasPrefix(ref, "env://") {
+		return "", permanentSecretErr("SECRET_INVALID_FORMAT", ref, "secretRef %q has invalid format (expected vault://...)", ref)
+	}
 	if s.Secrets == nil {
-		return "", permanentErr("secretRef %q configured but secret provider is unavailable", ref)
+		return "", permanentSecretErr("SECRET_NOT_FOUND", ref, "secretRef %q configured but secret provider is unavailable", ref)
 	}
 	if tenant.OrgFrom(ctx) != tenant.DefaultOrgID {
 		own, ok := s.Secrets.(OrganizationSecrets)
 		if !ok {
-			return "", permanentErr("organization secret isolation provider is unavailable")
+			return "", permanentSecretErr("SECRET_NOT_FOUND", ref, "organization secret isolation provider is unavailable")
 		}
 		val, err := own.OrganizationSecret(ctx, ref)
 		if err != nil {
-			return "", permanentErr("resolve organization secret %q: %v", ref, err)
+			return "", permanentSecretErr("SECRET_NOT_FOUND", ref, "resolve organization secret %q: %v", ref, err)
 		}
 		if strings.TrimSpace(val) == "" {
-			return "", permanentErr("organization secret %q is empty", ref)
+			return "", permanentSecretErr("SECRET_EMPTY", ref, "organization secret %q is empty", ref)
 		}
 		return val, nil
 	}
 	val, err := s.Secrets.Secret(ctx, ref)
 	if err != nil {
-		return "", permanentErr("resolve secret %q: %v", ref, err)
+		return "", permanentSecretErr("SECRET_NOT_FOUND", ref, "resolve secret %q: %v", ref, err)
 	}
 	if strings.TrimSpace(val) == "" {
-		return "", permanentErr("secret %q is empty", ref)
+		return "", permanentSecretErr("SECRET_EMPTY", ref, "secret %q is empty", ref)
 	}
 	return val, nil
 }
@@ -824,6 +832,8 @@ func (s *Service) httpClient(timeout time.Duration) *http.Client {
 // DeliveryError classifies outbound delivery failures into retryable vs permanent.
 type DeliveryError struct {
 	Retryable bool
+	Code      string
+	SecretRef string
 	Msg       string
 }
 
@@ -833,6 +843,10 @@ func (e *DeliveryError) Permanent() bool { return !e.Retryable }
 
 func permanentErr(format string, args ...any) error {
 	return &DeliveryError{Retryable: false, Msg: fmt.Sprintf(format, args...)}
+}
+
+func permanentSecretErr(code, ref, format string, args ...any) error {
+	return &DeliveryError{Retryable: false, Code: code, SecretRef: ref, Msg: fmt.Sprintf(format, args...)}
 }
 
 func retryableErr(format string, args ...any) error {

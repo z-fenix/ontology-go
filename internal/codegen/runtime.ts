@@ -1236,6 +1236,8 @@ export interface ClientOptions {
   scenarioId?: string;
   /** Optional Ontology global branch name forwarded as X-Onto-Branch on reads and action applies. */
   branch?: string;
+  /** Optional consumer identifier sent as X-Onto-Client (defaults to osdk/ts/<ontology>). */
+  clientId?: string;
   /** Extra headers on every request (e.g. X-Actor for a dev backend). */
   headers?: Record<string, string>;
   /** Custom fetch (tests, proxies). Defaults to globalThis.fetch. */
@@ -1250,18 +1252,20 @@ export interface RequestContext {
 
 export class Transport {
   private readonly f: typeof fetch;
-  constructor(private readonly opts: ClientOptions, readonly ontology: string) {
+  private readonly defaultClientId: string;
+  constructor(private readonly opts: ClientOptions, readonly ontology: string, defaultClientId?: string) {
     const f = opts.fetch ?? globalThis.fetch;
     if (!f) throw new Error("no fetch implementation available; pass ClientOptions.fetch");
     this.f = f;
+    this.defaultClientId = defaultClientId || `osdk/ts/${ontology}`;
   }
 
   withScenario(scenarioId: string): Transport {
-    return new Transport({ ...this.opts, scenarioId }, this.ontology);
+    return new Transport({ ...this.opts, scenarioId }, this.ontology, this.defaultClientId);
   }
 
   withBranch(branch: string): Transport {
-    return new Transport({ ...this.opts, branch }, this.ontology);
+    return new Transport({ ...this.opts, branch }, this.ontology, this.defaultClientId);
   }
 
   withContext(ctx: RequestContext): Transport {
@@ -1272,11 +1276,17 @@ export class Transport {
         ...(ctx.branch !== undefined ? { branch: ctx.branch } : {}),
       },
       this.ontology,
+      this.defaultClientId,
     );
   }
 
   private buildHeaders(extra?: Record<string, string>, jsonBody = false): Record<string, string> {
-    const h: Record<string, string> = { Accept: "application/json", ...(this.opts.headers ?? {}) };
+    const h: Record<string, string> = {
+      Accept: "application/json",
+      "X-Onto-Client": this.defaultClientId,
+      ...(this.opts.headers ?? {}),
+    };
+    if (this.opts.clientId) h["X-Onto-Client"] = this.opts.clientId;
     if (this.opts.scenarioId) h["X-Onto-Scenario"] = this.opts.scenarioId;
     if (this.opts.branch) h["X-Onto-Branch"] = this.opts.branch;
     if (jsonBody) h["Content-Type"] = "application/json";

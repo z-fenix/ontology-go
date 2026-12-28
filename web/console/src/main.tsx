@@ -6,6 +6,7 @@ import { App } from "./App";
 import { ThemeProvider, ToastProvider } from "./design-system";
 import "./i18n";
 import "./styles.css";
+import "./tokens/environment-rail.css";
 
 // In a browser that is too old, public/browser-support.js has put a notice in its place.
 const root = document.getElementById("root");

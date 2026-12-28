@@ -31,6 +31,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/platform/usage"
 	"github.com/acme/ontology/internal/query"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
@@ -185,6 +186,9 @@ func main() {
 	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
 	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secProvider, egress)
 
+	usageRec := usage.NewRecorder(pool)
+	go usageRec.Run(ctx)
+
 	h := &query.Handler{
 		Service: &query.Service{
 			Ontologies:       reg,
@@ -230,6 +234,7 @@ func main() {
 		AllowAnyOntology:  reg.AllowAny(),
 		Auth:              authn,
 		ServiceToken:      strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")),
+		Usage:             usageRec,
 	}
 	h.ConfigureOSDKCallbacks(callbacks)
 	routes := http.NewServeMux()
@@ -247,6 +252,11 @@ func main() {
 	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shut)
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer flushCancel()
+	if err := usageRec.Flush(flushCtx); err != nil {
+		slog.Warn("query-service final usage flush failed", "err", err)
+	}
 }
 
 func fatal(msg string, err error) {

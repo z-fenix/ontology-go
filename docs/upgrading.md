@@ -2,7 +2,34 @@
 
 ---
 
-## 下一个版本（未发布，从 1.1.0 升级）
+## 升级到 1.2.0（从 1.1.0 升级）
+
+**1.2.0** 在 1.1.0 基础上补齐大规模主数据实体解析（MDM 2.0）、Atlas 零外键空间连接与动态地理围栏自动化、Quiver 群体时序聚合与异常时间窗口识别、动态跨沙箱 Cherry-Pick 组合与受控参数网格扫描（Dynamic What-If），以及全资产日落生命周期契约、零阻塞使用遥测账本与 AIP 确定性引用核验护栏。数据库迁移为 `000101`–`000103`。
+
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 执行数据库迁移 `000101`–`000103`（Helm 升级会自动按序执行；三项迁移仅启用 `pg_trgm` 扩展、新增严格租户 RLS 治理/遥测表与列，不改动也不锁定既有业务对象 `obj.*` 表）。
+3. 滚动更新全部平台服务与控制台：请**先升级 `oms`**，再升级 `query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`iam-service`、`pipeline-runner`，最后重启 `web-console`。
+4. 若启用 `query-service` / `action-service` 内存聚合使用遥测，可通过可选环境变量 `ONTO_USAGE_FLUSH_INTERVAL` 调整刷盘周期（默认 `60s`，进程收到 `SIGTERM` 时自动完成 5 秒优雅刷盘）。
+5. 全部服务完成升级前，请勿发布包含 `entityResolution` 候选规则（`OT045`）、地理围栏自动化触发器（`AU011`）、资产 `sunsetAt`（`DP001`）或 `citationPolicy`（`AG006` / `FT009`）的本体版本；建议先用新版 `ontoctl validate` 完成编译期校验。
+
+### 1.2.0 核心新能力与变更说明
+
+- **大规模主数据实体解析（MDM 2.0，迁移 `000101`，规则 `OT045`）**：
+  - 启用 `pg_trgm` 相似度匹配与可配置阻塞键（Blocking Keys），新建严格 RLS 表 `oms.entity_resolution_candidate`（已登记至租户清退清零流程），提供可审计的重复候选扫描、置信度评分、字段级胜出（Survivorship）预览及人工裁决闭环，并对齐五语言 OSDK、`ontoctl mdm`、GraphQL、MCP 与控制台审理抽屉。
+- **Atlas 空间本体分析与动态地理围栏自动化（迁移 `000102`，规则 `AU011`）**：
+  - `ObjectSet` 新增零外键跨对象空间连接 `spatialSearchAround`（`intersects`/`within`/`contains`/`withinDistance`，强制双侧权限裁剪与 5,000 源对象 / 500 km 上限），聚合新增 PostGIS `geohash` 网格分桶（含质心与包围盒）。
+  - `automate-service` 新增 `geofence` 边沿触发器（`ENTER`/`EXIT`/`DWELL`）与严格 RLS 状态表 `automate.geofence_state`，支持动态电子围栏告警与动作编排。
+- **Quiver 群体时序 Rollup 与异常时间窗口（无需迁移）**：
+  - 新增零落库 `POST /api/v1/ontologies/{ont}/timeseries/rollup` 群体跨对象时序分桶汇总，并在时序公式管道新增 `detectWindows` 阈值越界连续区间识别，完整覆盖五语言 OSDK、GraphQL、MCP、`ontoctl quiver` 与 Quiver 卡片。
+- **动态跨沙箱 Cherry-Pick 组合与受控参数网格扫描（无需迁移）**：
+  - 新增 `POST /api/v1/ontologies/{ont}/scenarios/compose`（2–6 个同分支沙箱整箱或按 `actionRids` 精选步骤确定性重放组合，冲突严格返回 `409 SCENARIO_COMPOSE_CONFLICT` 供逐字段裁决，合并主干保留完整四眼与禁止自批检查）。
+  - 新增 `POST /api/v1/ontologies/{ont}/scenarios/sweep` 与 `/scenarios/sweep/materialize`（1–3 维参数笛卡尔积上限 12 变体，默认纯内存 `ephemeral: true` 零落库试算并标识帕累托前沿最优解）。
+- **全资产日落契约、零阻塞使用遥测与 AIP 引用核验护栏（迁移 `000103`，规则 `DP001`、`AG006`、`FT009`）**：
+  - 全 6 类语义资产（`ObjectType`/`Property`/`InterfaceType`/`LinkType`/`ActionType`/`FunctionType`）统一支持 `DEPRECATED` + RFC 3339 `sunsetAt`（规则 `DP001`）；运行时自动附加 RFC 8594 `Deprecation: true` 与 `Sunset` 响应头；五语言 OSDK 生成全资产原生 `@deprecated` 并默认注入 `X-Onto-Client: osdk/<lang>/<appOrOnt>`。
+  - 新建严格 RLS 表 `oms.asset_usage_daily`（已登记至租户清退流程）与共享无锁分片聚合器 `internal/platform/usage`；OMS 新增 `GET /api/v1/ontologies/{ont}/usage`、`ontoctl usage` CLI 及提案第 8 门禁 `active_usage_sunset`（可由主干保护 `requireCleanSunset` / `usageLookbackDays` 控制告警或阻断，配合 `428 BREAKING_CHANGE_ACK_REQUIRED` 事由放行）。
+  - `AgentType.guardrails`（规则 `AG006`）与 `FunctionType.llm`（规则 `FT009`）新增 `citationPolicy: AUDIT_ONLY | STRIP_UNVERIFIED | BLOCK_ON_UNVERIFIED`：严格基于当前回合/执行已授权工具返回集构造纯内存 `AllowedCitationSet`（严禁反查主库杜绝侧信道），在策略为 `BLOCK_ON_UNVERIFIED` 时返回 `422 UNVERIFIED_CITATIONS_BLOCKED` 并在 `agent.security_event` 记录 `UNVERIFIED_CITATION`；`EvalCase.securityAssertions` 新增 `expectZeroUnverifiedCitations` 联动提案评测回归门禁。
 
 ### 金额按十进制精确处理
 
@@ -14,6 +41,8 @@
   - `decimal` 参数和属性参与比较与加减乘除时不再有浮点误差，`amount + 0.2 == 0.3`（`amount` 为 0.1）现在成立。除以 0 会报错，条件按不通过处理。
   - 对象的 `decimal` 属性可以直接与数字或另一个 `decimal` 比较和计算，不必再写 `double(...)`，已有的 `double(...)` 仍然可用。**两个 `decimal` 属性之间的比较以前按文本进行（`100.00` 小于 `20.00`），`+` 则是拼接文本，现在都按数值处理。** 与文本比较、拼接文本和直接输出时，仍是带小数位的文本。
   - 表达式里直接写的数字仍受 15 位有效数字限制，更大的数请作为参数或属性传入。
+
+---
 
 ## 升级到 1.1.0（从 1.0.0 升级）
 

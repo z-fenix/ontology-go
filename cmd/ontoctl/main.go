@@ -75,6 +75,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newScenarioCmd(stdout, stderr),
 		newApprovalCmd(stdout, stderr),
 		newHealthCmd(stdout, stderr),
+		newUsageCmd(stdout, stderr),
 		newReportCmd(stdout, stderr),
 		newScheduledActionsCmd(stdout, stderr),
 		newSavedViewsCmd(stdout, stderr),

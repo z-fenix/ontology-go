@@ -1,13 +1,13 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionConfig } from "./api";
-import { GlobalCommandPalette } from "./components/GlobalCommandPalette";
 import { ToastProvider } from "./design-system";
 import { setAppLocale } from "./i18n";
 import { enUS } from "./i18n/en-US";
 import { zhCN } from "./i18n/zh-CN";
 import { ComplianceGovernanceView } from "./modules/ComplianceGovernanceView";
 import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
+import { GlobalSearchDialog } from "./workspace/GlobalSearchDialog";
 
 const testSession: SessionConfig = {
   actor: "alice",
@@ -37,7 +37,7 @@ describe("Compass hierarchy, Global Command Palette, and signed packages with pr
     setAppLocale("zh-CN");
   });
 
-  it("queries /api/v1/search/catalog in GlobalCommandPalette and deep-links across ontologies", async () => {
+  it("queries /api/v1/search/catalog in GlobalSearchDialog and deep-links across ontologies", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
       if (url.includes("/api/v1/search/catalog")) {
@@ -71,12 +71,10 @@ describe("Compass hierarchy, Global Command Palette, and signed packages with pr
     });
 
     const onClose = vi.fn();
-    const onSelectPage = vi.fn();
-    const onUpdateSession = vi.fn();
-    const onQuickSelectObjectType = vi.fn();
+    const onNavigateModule = vi.fn();
 
     render(
-      <GlobalCommandPalette
+      <GlobalSearchDialog
         open
         onClose={onClose}
         session={testSession}
@@ -84,13 +82,7 @@ describe("Compass hierarchy, Global Command Palette, and signed packages with pr
           { apiName: "mro", displayName: "Aviation MRO", activeVersion: 1, createdAt: "2026-12-24T00:00:00Z" },
           { apiName: "supply_chain", displayName: "Supply Chain", activeVersion: 2, createdAt: "2026-12-24T00:00:00Z" },
         ]}
-        compiled={null}
-        navItems={[{ key: "overview", label: "Platform Overview", desc: "Overview" }]}
-        theme="light"
-        toggleTheme={vi.fn()}
-        onSelectPage={onSelectPage}
-        onUpdateSession={onUpdateSession}
-        onQuickSelectObjectType={onQuickSelectObjectType}
+        onNavigateModule={onNavigateModule}
       />,
     );
 
@@ -100,12 +92,12 @@ describe("Compass hierarchy, Global Command Palette, and signed packages with pr
     });
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/v1/search/catalog"), expect.any(Object));
 
-    // Press Enter on the first item (supply_chain Shipment) -> switches ontology, selects object type, opens explorer.
-    const input = screen.getByTestId("cmdk-input");
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(onUpdateSession).toHaveBeenCalledWith(expect.objectContaining({ ontology: "supply_chain" }));
-    expect(onQuickSelectObjectType).toHaveBeenCalledWith("Shipment");
-    expect(onSelectPage).toHaveBeenCalledWith("object-explorer");
+    fireEvent.click(screen.getByTestId("search-asset-OBJECT_TYPE:supply_chain:Shipment"));
+    expect(onNavigateModule).toHaveBeenCalledWith("object-explorer", {
+      ontology: "supply_chain",
+      objectType: "Shipment",
+      branchMain: true,
+    });
     expect(onClose).toHaveBeenCalled();
   });
 

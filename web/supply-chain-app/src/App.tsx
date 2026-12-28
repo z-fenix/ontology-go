@@ -1,5 +1,14 @@
-import { Button, Callout, Classes, HTMLSelect, Icon, Intent, Spinner, Switch, Tag } from "@blueprintjs/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ExternalLink,
+  GitBranch,
+  Globe,
+  LogIn,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Sun,
+} from "lucide-react";
 import {
   getScenarioDetail,
   listScenarios,
@@ -7,8 +16,26 @@ import {
   runNetworkResilience,
   type ControlTowerSession,
 } from "./api";
+import {
+  Button,
+  Callout,
+  HTMLSelect,
+  Icon,
+  Intent,
+  SessionExpiredDialog,
+  Spinner,
+  Tag,
+  WatchdeskKpiStrip,
+} from "./components/WatchdeskPrimitives";
 import { deployment } from "./deployment";
-import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
+import {
+  demoQuickLogin,
+  ensureValidSession,
+  logoutSSO,
+  OIDC_CLIENT_ID,
+  onSessionEnded,
+  startPKCELogin,
+} from "./oidc";
 import type {
   InventoryPositionProps,
   MaterialProps,
@@ -30,42 +57,51 @@ import { OrdersInventoryView } from "./views/OrdersInventoryView";
 
 type ViewKey = "inbox" | "map" | "graph" | "inventory" | "simulator";
 
-const CONSOLE_URL = deployment.consoleUrl || import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
-const MRO_URL = deployment.mroUrl || import.meta.env.VITE_MRO_URL || "http://127.0.0.1:5173/";
-function formatDelta(base: number, cur: number, unit = "", lowerIsBetter = false) {
-  const diff = Number((cur - base).toFixed(1));
-  if (diff === 0) return null;
-  const good = lowerIsBetter ? diff < 0 : diff > 0;
-  return (
-    <span className={`ct-kpi-delta ${good ? "good" : "bad"}`}>
-      {diff > 0 ? `+${diff}` : diff}
-      {unit}
-    </span>
-  );
-}
-
 export function App() {
+  const [lang, setLang] = useState<"zh-CN" | "en-US">(() =>
+    localStorage.getItem("sc_lang") === "en-US" ? "en-US" : "zh-CN",
+  );
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    localStorage.getItem("sc_theme") === "dark" ? "dark" : "light",
+  );
+  const isEn = lang === "en-US";
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("sc_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("sc_lang", lang);
+  }, [lang]);
+
   const [view, setView] = useState<ViewKey>("inbox");
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
-  const [financeClearance, setFinanceClearance] = useState<boolean>(true);
   const [authReady, setAuthReady] = useState<boolean>(false);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [session, setSession] = useState<ControlTowerSession>({
-    actor: import.meta.env.VITE_ACTOR || "alice",
-    groups: import.meta.env.VITE_ACTOR_GROUPS || "finance,approvers",
+    actor: "",
+    groups: "",
     token: "",
     scenarioId: "",
   });
 
+  // Real OIDC PKCE verification only — zero impersonation switcher in formal UI.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         let s = await ensureValidSession(OIDC_CLIENT_ID);
-        if (!s) {
+        if (!s && import.meta.env.VITE_DEMO_AUTO_LOGIN === "true") {
           s = await demoQuickLogin(OIDC_CLIENT_ID, import.meta.env.VITE_ACTOR || "alice").catch(() => null);
         }
         if (!cancelled && s) {
-          setSession((prev) => ({ ...prev, actor: s.user.sub, groups: s.user.groups.join(","), token: s.accessToken }));
+          setSession((prev) => ({
+            ...prev,
+            actor: s.user.sub,
+            groups: s.user.groups.join(","),
+            token: s.accessToken,
+          }));
         }
       } finally {
         if (!cancelled) setAuthReady(true);
@@ -75,6 +111,8 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => onSessionEnded(() => setSessionExpired(true)), []);
 
   const [plants, setPlants] = useState<ObjectView<PlantProps>[]>([]);
   const [warehouses, setWarehouses] = useState<ObjectView<WarehouseProps>[]>([]);
@@ -90,25 +128,6 @@ export function App() {
   const [activeKpis, setActiveKpis] = useState<ResilienceKpisOutput | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-
-  useEffect(() => {
-    if (!authReady) return;
-    // Toggle between alice (CONFIDENTIAL finance clearance) and ops_wang (INTERNAL clearance) via real audited IAM tokens.
-    const wantUser = financeClearance ? "alice" : "ops_wang";
-    if (session.actor === wantUser && session.token) return;
-    void impersonateSession(OIDC_CLIENT_ID, wantUser, session.token)
-      .then((s) => setSession((prev) => ({ ...prev, actor: s.user.sub, groups: s.user.groups.join(","), token: s.accessToken })))
-      .catch(() => {});
-  }, [authReady, financeClearance]);
-
-  useEffect(
-    () =>
-      onSessionEnded(() => {
-        setErr("登录已结束，请重新登录。");
-        setSession((prev) => ({ ...prev, token: "" }));
-      }),
-    [],
-  );
 
   const refresh = useCallback(async () => {
     if (!authReady || !session.token) return;
@@ -150,88 +169,160 @@ export function App() {
     void refresh();
   }, [refresh]);
 
+  // Switch-App links rendered ONLY when configured, with Business Portal fixed first.
+  const switchAppTargets = useMemo(() => {
+    const out: Array<{ id: string; label: string; url: string }> = [];
+    const portalUrl = deployment.portalUrl || import.meta.env.VITE_PORTAL_URL || "";
+    const wbUrl = deployment.enterpriseWorkbenchUrl || import.meta.env.VITE_ENTERPRISE_WORKBENCH_URL || "";
+    const mroUrl = deployment.mroUrl || import.meta.env.VITE_MRO_URL || "";
+    if (portalUrl) out.push({ id: "portal", label: isEn ? "Business Portal" : "业务门户", url: portalUrl });
+    if (wbUrl) out.push({ id: "workbench", label: isEn ? "Enterprise Workbench" : "企业智能体工作台", url: wbUrl });
+    if (mroUrl) out.push({ id: "mro", label: isEn ? "Aviation MRO Board" : "航空维修看板", url: mroUrl });
+    return out;
+  }, [isEn]);
+
   const openCriticalCount = alerts.filter(
     (a) => a.properties.severity === "CRITICAL" && a.properties.status !== "RESOLVED",
   ).length;
-  const openScenarios = scenarios.filter((s) => s.status === "OPEN" || s.status === "PENDING_APPROVAL");
+  const openScenarios = scenarios.filter(
+    (s) => s.status === "OPEN" || s.status === "PENDING_APPROVAL" || s.status === "SCHEMA_OUTDATED",
+  );
   const kpis = activeKpis ?? baselineKpis;
+  const sandboxActive = Boolean(session.scenarioId);
+
+  if (authReady && !session.token && !sessionExpired) {
+    return (
+      <div
+        style={{
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "var(--sc-subtle)",
+          padding: 24,
+        }}
+        data-testid="sc-login-gate"
+      >
+        <div className="ct-card" style={{ width: 420, maxWidth: "100%", padding: 24 }}>
+          <h1 style={{ margin: "0 0 8px", fontSize: 17 }}>
+            {isEn ? "Supply Chain Control Tower" : "供应链控制塔"}
+          </h1>
+          <p className="ct-muted" style={{ margin: "0 0 16px" }}>
+            {isEn
+              ? "Sign in via enterprise OIDC SSO to triage disruptions, inspect network risk, and run isolated What-If sandboxes."
+              : "请通过企业统一身份认证（OIDC PKCE）登录，进入全球供应链异常处置与沙箱推演值班台。"}
+          </p>
+          <Button intent={Intent.PRIMARY} fill icon="log-in" onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
+            {isEn ? "Sign in with SSO" : "使用 SSO 登录"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="ct-layout">
-      {/* Foundry Workshop Dark Left Rail */}
-      <aside className={`ct-rail ${Classes.DARK}`}>
-        <div className="ct-rail-brand">
-          <div className="ct-brand-badge">SC</div>
-          <div>
-            <div>Supply Chain Tower</div>
-            <div style={{ fontSize: 10, color: "#8f99a8", fontWeight: 400 }}>Foundry Workshop App</div>
+    <div className="ct-layout" data-testid="watchdesk-shell">
+      {/* 176px Dark Graphite Left Rail */}
+      <aside className="ct-rail" aria-label="Control tower navigation">
+        <div>
+          <div className="ct-rail-brand">
+            <div className="ct-brand-badge">SC</div>
+            <div>
+              <div>{isEn ? "Control Tower" : "供应链控制塔"}</div>
+              <div style={{ fontSize: 10, color: "var(--sc-rail-muted)", fontWeight: 400 }}>
+                {isEn ? "Operations Watchdesk" : "值班调度台"}
+              </div>
+            </div>
+          </div>
+
+          <div className="ct-nav-section">
+            <div className="ct-nav-label">{isEn ? "Watchdesk Views" : "控制塔视图"}</div>
+            <button type="button" className={`ct-nav-btn ${view === "inbox" ? "active" : ""}`} onClick={() => setView("inbox")}>
+              <Icon icon="inbox" size={14} />
+              <span>{isEn ? "Alert Inbox" : "告警收件箱"}</span>
+              {openCriticalCount > 0 && <span className="ct-badge">{openCriticalCount}</span>}
+            </button>
+            <button type="button" className={`ct-nav-btn ${view === "map" ? "active" : ""}`} onClick={() => setView("map")}>
+              <Icon icon="globe-network" size={14} />
+              <span>{isEn ? "Network Map" : "全球网络地图"}</span>
+            </button>
+            <button type="button" className={`ct-nav-btn ${view === "graph" ? "active" : ""}`} onClick={() => setView("graph")}>
+              <Icon icon="graph" size={14} />
+              <span>{isEn ? "Dependency Graph" : "依赖影响图"}</span>
+            </button>
+            <button type="button" className={`ct-nav-btn ${view === "inventory" ? "active" : ""}`} onClick={() => setView("inventory")}>
+              <Icon icon="th-list" size={14} />
+              <span>{isEn ? "Orders & Stock" : "订单与库存"}</span>
+            </button>
+            <button type="button" className={`ct-nav-btn ${view === "simulator" ? "active" : ""}`} onClick={() => setView("simulator")}>
+              <Icon icon="predictive-analysis" size={14} color="var(--sc-sandbox)" />
+              <span>{isEn ? "What-If Sandbox" : "中断沙箱推演"}</span>
+              {openScenarios.length > 0 && (
+                <Tag intent={Intent.SANDBOX} style={{ marginLeft: "auto", fontSize: 10 }}>
+                  {openScenarios.length}
+                </Tag>
+              )}
+            </button>
           </div>
         </div>
 
-        <div className="ct-nav-section">
-          <div className="ct-nav-label">Control Tower Views</div>
-          <button type="button" className={`ct-nav-btn ${view === "inbox" ? "active" : ""}`} onClick={() => setView("inbox")}>
-            <Icon icon="inbox" size={14} />
-            <span>Alert Inbox</span>
-            {openCriticalCount > 0 && <span className="ct-badge">{openCriticalCount}</span>}
-          </button>
-          <button type="button" className={`ct-nav-btn ${view === "map" ? "active" : ""}`} onClick={() => setView("map")}>
-            <Icon icon="globe-network" size={14} />
-            <span>Global Network Map</span>
-          </button>
-          <button type="button" className={`ct-nav-btn ${view === "graph" ? "active" : ""}`} onClick={() => setView("graph")}>
-            <Icon icon="graph" size={14} />
-            <span>Dependency Graph</span>
-          </button>
-          <button type="button" className={`ct-nav-btn ${view === "inventory" ? "active" : ""}`} onClick={() => setView("inventory")}>
-            <Icon icon="th-list" size={14} />
-            <span>Orders &amp; Stock Matrix</span>
-          </button>
-          <button type="button" className={`ct-nav-btn ${view === "simulator" ? "active" : ""}`} onClick={() => setView("simulator")}>
-            <Icon icon="predictive-analysis" size={14} color="#ffb366" />
-            <span>What-If Simulator</span>
-            {openScenarios.length > 0 && (
-              <Tag minimal intent={Intent.WARNING} style={{ marginLeft: "auto", fontSize: 10 }}>
-                {openScenarios.length}
-              </Tag>
-            )}
-          </button>
-        </div>
+        {/* Conditional bottom Switch-App block — hidden unless URLs are configured */}
+        <div>
+          {switchAppTargets.length > 0 && (
+            <div className="ct-nav-section" style={{ borderTop: "1px solid rgba(255,255,255,0.1)", paddingTop: 8 }} data-testid="sc-switch-app">
+              <div className="ct-nav-label">{isEn ? "Switch App" : "切换应用"}</div>
+              {switchAppTargets.map((target) => (
+                <a key={target.id} className="ct-nav-btn" href={target.url}>
+                  <span>{target.label}</span>
+                  <ExternalLink size={12} style={{ marginLeft: "auto", opacity: 0.7 }} aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          )}
 
-        <div className="ct-nav-section" style={{ marginTop: 10 }}>
-          <div className="ct-nav-label">Foundry Platform</div>
-          <a className="ct-nav-btn" href={CONSOLE_URL} target="_blank" rel="noreferrer">
-            <Icon icon="cube" size={14} color="#4c90f0" />
-            <span>Foundry Ontology Suite</span>
-            <Icon icon="share" size={11} style={{ marginLeft: "auto", opacity: 0.6 }} />
-          </a>
-          <a className="ct-nav-btn" href={MRO_URL} target="_blank" rel="noreferrer">
-            <Icon icon="wrench" size={14} color="#8abbff" />
-            <span>MRO Dispatch Board</span>
-            <Icon icon="share" size={11} style={{ marginLeft: "auto", opacity: 0.6 }} />
-          </a>
-        </div>
-
-        <div style={{ marginTop: "auto", padding: "10px 14px", borderTop: "1px solid #2f343c", fontSize: 11, color: "#8f99a8" }}>
-          <div>Ontology: <code style={{ color: "#ced9e0" }}>supply_chain</code></div>
-          <div style={{ marginTop: 3 }}>PostGIS · CoW Scenarios · Go Functions</div>
+          <div style={{ padding: "8px 12px", borderTop: "1px solid rgba(255,255,255,0.08)", fontSize: 10.5, color: "var(--sc-rail-muted)" }}>
+            <div className="ct-mono">supply_chain</div>
+          </div>
         </div>
       </aside>
 
-      {/* Main Workshop Control Tower Column */}
+      {/* Main Column */}
       <div className="ct-main">
-        <header className="ct-topbar">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, whiteSpace: "nowrap" }}>
-            <Icon icon="globe-network" color="#2d72d2" style={{ flexShrink: 0 }} />
-            <strong style={{ fontSize: 13.5 }}>Control Tower</strong>
-            <Tag minimal intent={Intent.PRIMARY} style={{ flexShrink: 0 }}>
-              Workshop
-            </Tag>
+        {/* 44px Top Bar — switches to purple sandbox-bg when sandboxActive */}
+        <header className={`ct-topbar ${sandboxActive ? "sandbox-active" : ""}`} data-testid="watchdesk-topbar">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            {sandboxActive ? (
+              <>
+                <GitBranch size={15} style={{ color: "var(--sc-sandbox)" }} aria-hidden="true" />
+                <strong style={{ color: "var(--sc-sandbox)" }}>
+                  {isEn ? "Sandbox Mode:" : "沙箱推演中："} {activeScenarioDetail?.name || session.scenarioId}
+                </strong>
+                <Tag intent={Intent.SANDBOX} className="ct-mono">
+                  {session.scenarioId}
+                </Tag>
+                <Button small intent={Intent.SANDBOX} outlined onClick={() => setView("simulator")}>
+                  {isEn ? "Review & Commit" : "评审差异 / 提交"}
+                </Button>
+                <Button small minimal onClick={() => setSession((p) => ({ ...p, scenarioId: "" }))}>
+                  {isEn ? "Exit Sandbox" : "退出沙箱"}
+                </Button>
+              </>
+            ) : (
+              <>
+                <strong style={{ fontSize: 13.5 }}>{isEn ? "Operations Watchdesk" : "供应链控制塔值班台"}</strong>
+                <Tag intent={Intent.PRIMARY}>{isEn ? "Production Baseline" : "生产基线"}</Tag>
+              </>
+            )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            <HTMLSelect minimal value={regionFilter} onChange={(e) => setRegionFilter(e.target.value)} style={{ fontWeight: 600, fontSize: 12 }}>
-              <option value="ALL">Global (ALL)</option>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <HTMLSelect
+              minimal
+              aria-label="区域筛选"
+              value={regionFilter}
+              onChange={(e) => setRegionFilter(e.target.value)}
+            >
+              <option value="ALL">全球 (ALL)</option>
               <option value="APAC">APAC</option>
               <option value="EMEA">EMEA</option>
               <option value="AMER">AMER</option>
@@ -239,127 +330,79 @@ export function App() {
 
             <HTMLSelect
               minimal
+              aria-label="切换推演沙箱"
               value={session.scenarioId}
               onChange={(e) => setSession((prev) => ({ ...prev, scenarioId: e.target.value }))}
-              style={{
-                maxWidth: 210,
-                fontSize: 12,
-                fontWeight: session.scenarioId ? 600 : 400,
-                color: session.scenarioId ? "#935610" : undefined,
-              }}
+              style={{ maxWidth: 200 }}
             >
-              <option value="">Baseline (Production)</option>
+              <option value="">{isEn ? "Baseline (Production)" : "生产基线 (Baseline)"}</option>
               {openScenarios.map((s) => (
                 <option key={s.scenarioId} value={s.scenarioId}>
-                  Scenario: {s.name} [{s.status}]
+                  沙箱: {s.name} [{s.status}]
                 </option>
               ))}
             </HTMLSelect>
 
-            <Switch
-              checked={financeClearance}
-              label="Finance"
-              onChange={(e) => setFinanceClearance(e.currentTarget.checked)}
-              style={{ marginBottom: 0, fontSize: 11.5, whiteSpace: "nowrap" }}
-            />
-
-            <Button small intent={Intent.WARNING} icon="predictive-analysis" onClick={() => setView("simulator")} style={{ whiteSpace: "nowrap" }}>
-              Playbooks
+            <Button small intent={Intent.SANDBOX} onClick={() => setView("simulator")}>
+              {isEn ? "Playbooks" : "推演预案"}
             </Button>
+
+            <Button small minimal onClick={() => setLang((l) => (l === "en-US" ? "zh-CN" : "en-US"))}>
+              <Globe size={13} /> {isEn ? "中文" : "EN"}
+            </Button>
+
+            <Button
+              small
+              minimal
+              title={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            >
+              {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+            </Button>
+
+            <Button small minimal loading={loading} title="刷新数据" onClick={() => void refresh()}>
+              <RefreshCw size={13} />
+            </Button>
+
             {session.token ? (
-              <Button small minimal icon="log-out" title={`OIDC SSO (${session.actor}) — 点击登出`} onClick={() => void logoutSSO(OIDC_CLIENT_ID)}>
-                {session.actor}
-              </Button>
+              <>
+                <span className="ct-mono ct-muted" style={{ fontSize: 11.5 }} data-testid="sc-signed-in-user">
+                  {session.actor}
+                </span>
+                <Button small minimal title="登出" onClick={() => void logoutSSO(OIDC_CLIENT_ID)}>
+                  <LogOut size={13} />
+                </Button>
+              </>
             ) : (
-              <Button small intent={Intent.PRIMARY} icon="log-in" onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
-                SSO 登录
+              <Button small intent={Intent.PRIMARY} onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
+                <LogIn size={13} /> SSO
               </Button>
             )}
-            <Button small minimal icon="refresh" loading={loading} onClick={() => void refresh()} />
           </div>
         </header>
 
-        {session.scenarioId && (
-          <div className="ct-scenario-bar">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Icon icon="git-branch" color="#c87619" />
-              <strong>What-If Disruption Sandbox Mounted:</strong>
-              <span>{activeScenarioDetail?.name || session.scenarioId}</span>
-              <Tag minimal intent={Intent.WARNING} className="ct-mono">
-                X-Onto-Scenario: {session.scenarioId}
-              </Tag>
-            </div>
-            <div style={{ display: "flex", gap: 6 }}>
-              <Button small intent={Intent.WARNING} outlined onClick={() => setView("simulator")}>
-                Review Diff &amp; Commit
-              </Button>
-              <Button small minimal icon="cross" onClick={() => setSession((p) => ({ ...p, scenarioId: "" }))}>
-                Return to Baseline
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Live Resilience KPI Strip powered by Go FunctionType simulateNetworkResilience */}
+        {/* 64px 5-Column Watchdesk KPI Strip with explicit "变好"/"变差" semantics */}
         {kpis && (
-          <div className="ct-kpi-strip">
-            <div className="ct-kpi">
-              <div className="ct-kpi-label">Network Fill Rate</div>
-              <div className="ct-kpi-val">
-                {kpis.networkFillRatePct.toFixed(1)}%
-                {session.scenarioId && baselineKpis && formatDelta(baselineKpis.networkFillRatePct, kpis.networkFillRatePct, "%")}
-              </div>
-            </div>
-            <div className="ct-kpi">
-              <div className="ct-kpi-label">Orders At Risk</div>
-              <div className="ct-kpi-val" style={{ color: kpis.atRiskOrders > 0 ? "#cd4246" : "#1c6e42" }}>
-                {kpis.atRiskOrders} / {kpis.totalOrders}
-                {session.scenarioId && baselineKpis && formatDelta(baselineKpis.atRiskOrders, kpis.atRiskOrders, "", true)}
-              </div>
-            </div>
-            <div className="ct-kpi">
-              <div className="ct-kpi-label">Open / Critical Alerts</div>
-              <div className="ct-kpi-val">
-                {kpis.openAlerts} ({kpis.criticalAlerts} crit)
-                {session.scenarioId && baselineKpis && formatDelta(baselineKpis.openAlerts, kpis.openAlerts, "", true)}
-              </div>
-            </div>
-            <div className="ct-kpi">
-              <div className="ct-kpi-label">Avg Shipment Delay</div>
-              <div className="ct-kpi-val">
-                {kpis.avgDelayHours.toFixed(1)}h
-                {session.scenarioId && baselineKpis && formatDelta(baselineKpis.avgDelayHours, kpis.avgDelayHours, "h", true)}
-              </div>
-            </div>
-            <div className="ct-kpi">
-              <div className="ct-kpi-label">Revenue At Risk</div>
-              <div className="ct-kpi-val" style={{ color: kpis.totalRevenueAtRiskUsd > 0 ? "#c87619" : "#1c6e42" }}>
-                ${(kpis.totalRevenueAtRiskUsd / 1_000_000).toFixed(2)}M
-                {session.scenarioId &&
-                  baselineKpis &&
-                  formatDelta(
-                    Number((baselineKpis.totalRevenueAtRiskUsd / 1_000_000).toFixed(2)),
-                    Number((kpis.totalRevenueAtRiskUsd / 1_000_000).toFixed(2)),
-                    "M",
-                    true,
-                  )}
-              </div>
-            </div>
-          </div>
+          <WatchdeskKpiStrip
+            kpis={kpis}
+            baselineKpis={baselineKpis}
+            sandboxActive={sandboxActive}
+            isEn={isEn}
+          />
         )}
 
         <main className="ct-body">
           {err && (
-            <div style={{ padding: 14 }}>
-              <Callout intent={Intent.DANGER} title="Control Tower Backend Error">
+            <div style={{ padding: 12 }}>
+              <Callout intent={Intent.DANGER} title={isEn ? "Control Tower Error" : "控制塔接口异常"}>
                 {err}
               </Callout>
             </div>
           )}
 
           {loading && alerts.length === 0 ? (
-            <div style={{ padding: 50, textAlign: "center" }}>
-              <Spinner size={30} />
+            <div style={{ padding: 48, textAlign: "center" }}>
+              <Spinner size={28} />
             </div>
           ) : (
             <>
@@ -414,6 +457,11 @@ export function App() {
           )}
         </main>
       </div>
+
+      <SessionExpiredDialog
+        open={sessionExpired}
+        onSignIn={() => void startPKCELogin(OIDC_CLIENT_ID)}
+      />
     </div>
   );
 }

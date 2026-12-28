@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Query Service
-  version: 1.1.0
+  version: 1.2.0
   description: Reads objects, follows links and aggregates, with per-object permissions (OpenFGA) and property clearances
     applied.
   license:
@@ -3776,6 +3776,31 @@ paths:
           description: Queued for Four-Eyes export approval.
         '428':
           description: Justification required for sensitive or marking-protected objects.
+  /api/v1/exports:
+    get:
+      operationId: listAllExportJobs
+      summary: List governed export jobs visible to the caller across ontologies
+      tags:
+      - objects
+      parameters:
+      - name: ontology
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Cross-ontology export jobs list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
   /api/v1/ontologies/{ont}/exports:
     parameters:
     - name: ont

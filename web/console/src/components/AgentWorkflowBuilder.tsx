@@ -502,11 +502,24 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
 
   const handleResume = async (decision: "APPROVE" | "REJECT") => {
     if (!activeRun) return;
+    const trimmed = approvalComment.trim();
+    const isSelf = activeRun.triggeredBy === session.actor;
+    if (decision === "REJECT" && !isSelf) {
+      const count = Array.from(trimmed).length;
+      if (count === 0) {
+        toast(isEn ? "Please enter a rejection reason." : "请填写驳回原因。", { tone: "danger" });
+        return;
+      }
+      if (count > 500) {
+        toast(isEn ? "Rejection reason cannot exceed 500 characters." : "驳回原因不能超过 500 字。", { tone: "danger" });
+        return;
+      }
+    }
     setBusy("resume");
     try {
       const updated = await resumeAgentWorkflowRun(session, activeRun.id, {
         decision,
-        comment: approvalComment.trim() || (decision === "APPROVE" ? "Approved in AIP Studio" : "Rejected in AIP Studio"),
+        comment: trimmed || (decision === "APPROVE" ? "Approved in AIP Studio" : ""),
       });
       setActiveRun(updated);
       setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

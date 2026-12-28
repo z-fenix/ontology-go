@@ -27,6 +27,7 @@ import {
   listVersions,
   type SessionConfig,
 } from "../api";
+import { AssetUsageAndSunsetPanel } from "../components/AssetUsageAndSunsetPanel";
 import { CodeRuleInspector } from "../components/CodeRuleInspector";
 import { GovernanceLineageHealthPanel } from "../components/GovernanceLineageHealthPanel";
 import { MigrationBackfillJobsCard } from "../components/MigrationBackfillJobsCard";
@@ -132,7 +133,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     kind: "object",
     id: objectTypes[0]?.apiName ?? "",
   }));
-  const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation">("contract");
+  const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation" | "usage">("contract");
   const [federationDeps, setFederationDeps] = useState<FederationDependenciesResponse | null>(null);
   const [federationLoading, setFederationLoading] = useState(false);
 
@@ -501,6 +502,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                     : t("semanticLifecycle.statusExperimental")}
                 </Badge>
               )}
+              {currentOT?.sunsetAt && (
+                <Badge tone="amber" mono>
+                  {t("semanticLifecycle.sunsetAtBadge", { date: currentOT.sunsetAt.slice(0, 10) })}
+                </Badge>
+              )}
               {currentOT?.primaryKeyStrategy && currentOT.primaryKeyStrategy.strategy !== "manual" && (
                 <Badge tone="amber">
                   <KeyRound size={11} />
@@ -567,6 +573,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                 { value: "federation", label: t("federation.tabTitle"), testId: "ontology-view-federation" },
                 { value: "lineage", label: isEn ? "Lineage & Impact" : "字段血缘" },
                 { value: "health", label: isEn ? "Data Health" : "健康质检" },
+                { value: "usage", label: t("assetUsage.tabTitle"), testId: "ontology-open-usage-telemetry-btn" },
               ]}
             />
             <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
@@ -730,6 +737,8 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               </Card>
             </div>
           </div>
+        ) : viewMode === "usage" ? (
+          <AssetUsageAndSunsetPanel session={session} />
         ) : viewMode === "lineage" || viewMode === "health" ? (
           <GovernanceLineageHealthPanel mode={viewMode} ontology={ontology} session={session} />
         ) : currentCodeRule ? (
@@ -760,6 +769,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                         {currentOT.replacedBy && (
                           <Badge tone="blue" mono>
                             {t("semanticLifecycle.deprecatedReplacedBy", { target: currentOT.replacedBy })}
+                          </Badge>
+                        )}
+                        {currentOT.sunsetAt && (
+                          <Badge tone="amber" mono>
+                            {t("semanticLifecycle.sunsetAtBadge", { date: currentOT.sunsetAt.slice(0, 10) })}
                           </Badge>
                         )}
                       </div>
@@ -980,6 +994,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                         {p.status === "DEPRECATED"
                                           ? t("semanticLifecycle.statusDeprecated")
                                           : t("semanticLifecycle.statusExperimental")}
+                                      </Badge>
+                                    )}
+                                    {p.sunsetAt && (
+                                      <Badge tone="amber" mono className="px-1.5 py-0 text-[10px]">
+                                        {t("semanticLifecycle.sunsetAtBadge", { date: p.sunsetAt.slice(0, 10) })}
                                       </Badge>
                                     )}
                                   </div>

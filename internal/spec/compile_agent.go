@@ -37,6 +37,7 @@ type rawAgentGuardrailConfig struct {
 	TaintDowngradeToApproval *bool  `yaml:"taintDowngradeToApproval"`
 	CanaryProtection         *bool  `yaml:"canaryProtection"`
 	MaxPromptLeakChars       int    `yaml:"maxPromptLeakChars"`
+	CitationPolicy           string `yaml:"citationPolicy"`
 }
 
 type rawAgentType struct {
@@ -271,12 +272,13 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		TaintDowngradeToApproval: true,
 		CanaryProtection:         true,
 		MaxPromptLeakChars:       120,
+		CitationPolicy:           CitationPolicyAuditOnly,
 	}
 	if r.Guardrails != nil {
 		gn := fieldNode(n, "guardrails")
 		c.checkKeys(f, gn, p+".guardrails",
 			"directInjection", "indirectInjection", "taintDowngradeToApproval",
-			"canaryProtection", "maxPromptLeakChars",
+			"canaryProtection", "maxPromptLeakChars", "citationPolicy",
 		)
 		if dm := strings.ToUpper(strings.TrimSpace(r.Guardrails.DirectInjection)); dm != "" {
 			if !validDirectInjectionModes[dm] {
@@ -305,6 +307,14 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 				"maxPromptLeakChars must be >= 0; got %d", r.Guardrails.MaxPromptLeakChars)
 		} else if r.Guardrails.MaxPromptLeakChars > 0 {
 			guard.MaxPromptLeakChars = r.Guardrails.MaxPromptLeakChars
+		}
+		if cp := strings.ToUpper(strings.TrimSpace(r.Guardrails.CitationPolicy)); cp != "" {
+			if !ValidCitationPolicy(cp) {
+				c.errf("AG006", fieldPos(f, gn, "citationPolicy"), p+".guardrails.citationPolicy",
+					"citationPolicy must be AUDIT_ONLY, STRIP_UNVERIFIED, or BLOCK_ON_UNVERIFIED; got %q", r.Guardrails.CitationPolicy)
+			} else {
+				guard.CitationPolicy = cp
+			}
 		}
 	}
 

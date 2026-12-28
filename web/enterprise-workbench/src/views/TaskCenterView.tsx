@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Callout, Drawer, HTMLTable, InputGroup, Intent, Tag } from "@blueprintjs/core";
+import { Button, Callout, Drawer, HTMLTable, InputGroup, Intent, Tag } from "../components/LedgerPrimitives";
 import { applyAction } from "../api";
 import { DataLevelTag, TaskStatusTag } from "../components/StatusTags";
 import type { ObjectView, Persona, WorkbenchTaskProps } from "../types";

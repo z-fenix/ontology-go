@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Metadata Service (OMS)
-  version: 1.1.0
+  version: 1.2.0
   description: Publishes, versions and serves ontology definitions.
   license:
     name: Proprietary
@@ -317,6 +317,84 @@ paths:
                 $ref: '#/components/schemas/OpsStatus'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/usage:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getOntologyAssetUsage
+      summary: Query aggregated runtime asset usage telemetry and sunset readiness (contributor or owner only)
+      description: Aggregates lock-free daily read, write, and error counters per semantic asset, property, and X-Onto-Client consumer from oms.asset_usage_daily under strict tenant RLS, enriched with active main lifecycle and sunsetAt metadata.
+      tags:
+      - operations
+      parameters:
+      - name: days
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 14
+      - name: assetKind
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - OBJECT_TYPE
+          - PROPERTY
+          - INTERFACE_TYPE
+          - LINK_TYPE
+          - ACTION_TYPE
+          - FUNCTION_TYPE
+      - name: consumerId
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Aggregated runtime usage counters and consumer breakdown.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  days:
+                    type: integer
+                  sinceDate:
+                    type: string
+                  totalReads:
+                    type: integer
+                    format: int64
+                  totalWrites:
+                    type: integer
+                    format: int64
+                  totalErrors:
+                    type: integer
+                    format: int64
+                  activeConsumers:
+                    type: integer
+                  deprecatedActiveAssets:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/runtimes:

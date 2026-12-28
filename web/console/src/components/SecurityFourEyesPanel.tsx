@@ -95,6 +95,8 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
 
   const [exportJobs, setExportJobs] = useState<GovernedExportJob[]>([]);
   const [busyExportId, setBusyExportId] = useState("");
+  const [rejectingKey, setRejectingKey] = useState("");
+  const [rejectReason, setRejectReason] = useState("");
 
   const [cipherLicenses, setCipherLicenses] = useState<CipherLicense[]>([]);
   const [licOntology, setLicOntology] = useState(session.ontology || "mro");
@@ -162,7 +164,19 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
     }
   };
 
-  const handleDecideRequest = async (req: SecurityChangeRequest, approve: boolean) => {
+  const handleDecideRequest = async (req: SecurityChangeRequest, approve: boolean, explicitReason?: string) => {
+    const reason = (explicitReason ?? "").trim();
+    if (!approve) {
+      const count = Array.from(reason).length;
+      if (count === 0) {
+        setError("驳回他人申请前请填写驳回原因 / Please provide a rejection reason.");
+        return;
+      }
+      if (count > 500) {
+        setError("驳回原因不能超过 500 字 / Rejection reason cannot exceed 500 characters.");
+        return;
+      }
+    }
     setBusyReqId(req.id);
     setError("");
     try {
@@ -170,8 +184,10 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
         session,
         req.id,
         approve,
-        approve ? "Approved via Security Governance Console" : "Rejected via Security Governance Console",
+        approve ? "Approved via Security Governance Console" : reason,
       );
+      setRejectingKey("");
+      setRejectReason("");
       toast(
         approve ? t("securityGovernance.toastApproved") : t("securityGovernance.toastRejected"),
         { tone: approve ? "success" : "warning" },
@@ -202,7 +218,19 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
     }
   };
 
-  const handleDecideExport = async (job: GovernedExportJob, approve: boolean) => {
+  const handleDecideExport = async (job: GovernedExportJob, approve: boolean, explicitReason?: string) => {
+    const reason = (explicitReason ?? "").trim();
+    if (!approve) {
+      const count = Array.from(reason).length;
+      if (count === 0) {
+        setError("驳回导出申请前请填写驳回原因 / Please provide a rejection reason.");
+        return;
+      }
+      if (count > 500) {
+        setError("驳回原因不能超过 500 字 / Rejection reason cannot exceed 500 characters.");
+        return;
+      }
+    }
     setBusyExportId(job.id);
     setError("");
     try {
@@ -210,8 +238,10 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
         session,
         job.id,
         approve,
-        approve ? "Approved via Security Governance Console" : "Rejected via Security Governance Console",
+        approve ? "Approved via Security Governance Console" : reason,
       );
+      setRejectingKey("");
+      setRejectReason("");
       toast(approve ? t("governedExport.toastApproved") : t("governedExport.toastRejected"), {
         tone: approve ? "success" : "warning",
       });
@@ -520,7 +550,6 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
               >
                 <option value="">{t("securityGovernance.filterAllKinds")}</option>
                 <option value="MARKING_POLICY">{t("securityGovernance.kindMarking")}</option>
-                <option value="RESTRICTED_VIEW">{t("securityGovernance.kindRestrictedView")}</option>
                 <option value="EGRESS_POLICY">{t("securityGovernance.kindEgress")}</option>
                 <option value="SCIM_TOKEN">{t("securityGovernance.kindScim")}</option>
                 <option value="AUDIT_RETENTION">{t("securityGovernance.kindRetention")}</option>
@@ -606,15 +635,48 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
                                 >
                                   {t("securityGovernance.btnApproveExec")}
                                 </Button>
-                                <Button
-                                  size="xs"
-                                  icon={<XCircle size={11} />}
-                                  loading={busyReqId === req.id}
-                                  onClick={() => void handleDecideRequest(req, false)}
-                                  data-testid={`btn-reject-secchg-${req.id}`}
-                                >
-                                  {t("securityGovernance.btnReject")}
-                                </Button>
+                                {rejectingKey === `sec:${req.id}` ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <Input
+                                      value={rejectReason}
+                                      onChange={(e) => setRejectReason(e.target.value)}
+                                      placeholder="填写驳回原因 (1–500字)"
+                                      className="h-7 w-[180px] text-[11.5px]"
+                                      data-testid={`input-reject-secchg-${req.id}`}
+                                    />
+                                    <Button
+                                      size="xs"
+                                      variant="danger"
+                                      loading={busyReqId === req.id}
+                                      onClick={() => void handleDecideRequest(req, false, rejectReason)}
+                                      data-testid={`confirm-reject-secchg-${req.id}`}
+                                    >
+                                      {t("securityGovernance.btnReject")}
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      onClick={() => {
+                                        setRejectingKey("");
+                                        setRejectReason("");
+                                      }}
+                                    >
+                                      ×
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Button
+                                    size="xs"
+                                    icon={<XCircle size={11} />}
+                                    loading={busyReqId === req.id}
+                                    onClick={() => {
+                                      setRejectingKey(`sec:${req.id}`);
+                                      setRejectReason("");
+                                    }}
+                                    data-testid={`btn-reject-secchg-${req.id}`}
+                                  >
+                                    {t("securityGovernance.btnReject")}
+                                  </Button>
+                                )}
                               </>
                             )}
                           </div>
@@ -690,13 +752,45 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
                             >
                               {t("governedExport.btnApprove")}
                             </Button>
-                            <Button
-                              size="xs"
-                              loading={busyExportId === job.id}
-                              onClick={() => void handleDecideExport(job, false)}
-                            >
-                              {t("governedExport.btnReject")}
-                            </Button>
+                            {rejectingKey === `exp:${job.id}` ? (
+                              <div className="inline-flex items-center gap-1">
+                                <Input
+                                  value={rejectReason}
+                                  onChange={(e) => setRejectReason(e.target.value)}
+                                  placeholder="填写驳回原因 (1–500字)"
+                                  className="h-7 w-[180px] text-[11.5px]"
+                                  data-testid={`input-reject-export-${job.id}`}
+                                />
+                                <Button
+                                  size="xs"
+                                  variant="danger"
+                                  loading={busyExportId === job.id}
+                                  onClick={() => void handleDecideExport(job, false, rejectReason)}
+                                >
+                                  {t("governedExport.btnReject")}
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  onClick={() => {
+                                    setRejectingKey("");
+                                    setRejectReason("");
+                                  }}
+                                >
+                                  ×
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                size="xs"
+                                loading={busyExportId === job.id}
+                                onClick={() => {
+                                  setRejectingKey(`exp:${job.id}`);
+                                  setRejectReason("");
+                                }}
+                              >
+                                {t("governedExport.btnReject")}
+                              </Button>
+                            )}
                           </div>
                         )}
                         {job.status === "APPROVED" && (

@@ -38,6 +38,20 @@
         "i18n": {
           "$ref": "common.schema.json#/$defs/i18nMap"
         },
+        "status": {
+          "type": "string",
+          "enum": ["EXPERIMENTAL", "ACTIVE", "DEPRECATED"]
+        },
+        "deprecatedReason": {
+          "type": "string"
+        },
+        "replacedBy": {
+          "type": "string"
+        },
+        "sunsetAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "actionLog": {
           "type": "boolean",
           "description": "Synthesize a zero-copy virtual [<Action>Log] object type and ActionLog interface."

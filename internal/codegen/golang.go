@@ -266,8 +266,8 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
 `)
 	b.WriteString("const (\n")
-	fmt.Fprintf(&b, "\tOntology = %s\n\tOntologyVersion int64 = %d\n\tOntologyChecksum = %s\n",
-		quote(ont.APIName), ont.Version, quote(ont.Checksum))
+	fmt.Fprintf(&b, "\tOntology = %s\n\tOntologyVersion int64 = %d\n\tOntologyChecksum = %s\n\tDefaultClientID = %s\n",
+		quote(ont.APIName), ont.Version, quote(ont.Checksum), quote(sdkClientID("go", ont, opts)))
 	if opts.SDKVersion != "" {
 		fmt.Fprintf(&b, "\tSDKVersion = %s\n", quote(opts.SDKVersion))
 	}
@@ -315,7 +315,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 		}
 		fmt.Fprintf(&b, "\n// %sProperties holds the typed properties of %s (primary key: %s).\n", tn, name, ot.PrimaryKey)
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			fmt.Fprintf(&b, "//\n// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
 		}
 		fmt.Fprintf(&b, "type %sProperties struct {\n", tn)
@@ -332,7 +332,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			} else {
 				ft = goBaseType(p.Type, true)
 			}
-			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt); dep != "" {
 				fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
 			}
 			fmt.Fprintf(&b, "\t%s %s `json:%s`\n", fn, ft, quote(pn+",omitempty"))
@@ -400,7 +400,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		tn := typeOf[name]
 		ot := ont.ObjectTypes[name]
 		fmt.Fprintf(&b, "\n// %sSet provides typed query, time-travel, timeseries, and link access for %s.\n", tn, name)
-		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			fmt.Fprintf(&b, "//\n// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
 		}
 		fmt.Fprintf(&b, "type %sSet struct {\n\t*ObjectSet[%sProperties]\n}\n", tn, tn)
@@ -415,12 +415,22 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if !ok {
 				continue
 			}
+			ldep := ""
+			if n.Link != nil {
+				ldep = deprecationNote(n.Link.Status, n.Link.DeprecatedReason, n.Link.ReplacedBy, n.Link.SunsetAt)
+			}
 			if n.TargetOntology != "" {
 				mname := goFieldName("Links"+goExportedIdent(nav), taken)
-				fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mname)
+				if ldep != "" {
+					fmt.Fprintf(&b, "\n// %s traverses %s.\n//\n// Deprecated: %s\n", mname, nav, strings.ReplaceAll(ldep, "\n", " "))
+				}
+				fmt.Fprintf(&b, "func (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mname)
 				fmt.Fprintf(&b, "\treturn s.%sAt(ctx, pk, pageSize, \"\")\n}\n", mname)
 				mnameAt := goFieldName(mname+"At", taken)
-				fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mnameAt)
+				if ldep != "" {
+					fmt.Fprintf(&b, "\n// %s traverses %s at asOf.\n//\n// Deprecated: %s\n", mnameAt, nav, strings.ReplaceAll(ldep, "\n", " "))
+				}
+				fmt.Fprintf(&b, "func (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[map[string]any]], error) {\n", tn, mnameAt)
 				b.WriteString("\tv := url.Values{}\n\tif pageSize > 0 {\n\t\tv.Set(\"pageSize\", strconv.Itoa(pageSize))\n\t}\n\tif asOf != \"\" {\n\t\tv.Set(\"asOf\", asOf)\n\t}\n\tq := \"\"\n\tif enc := v.Encode(); enc != \"\" {\n\t\tq = \"?\" + enc\n\t}\n")
 				b.WriteString("\tvar out Page[OntologyObject[map[string]any]]\n")
 				fmt.Fprintf(&b, "\tif err := s.t.doJSON(ctx, \"query\", http.MethodGet, s.path(pk, \"links\", %s)+q, nil, nil, &out); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &out, nil\n}\n", quote(nav))
@@ -431,10 +441,16 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 			target := typeOf[n.Target]
 			mname := goFieldName("Links"+goExportedIdent(nav), taken)
-			fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mname, target)
+			if ldep != "" {
+				fmt.Fprintf(&b, "\n// %s traverses %s.\n//\n// Deprecated: %s\n", mname, nav, strings.ReplaceAll(ldep, "\n", " "))
+			}
+			fmt.Fprintf(&b, "func (s *%sSet) %s(ctx context.Context, pk string, pageSize int) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mname, target)
 			fmt.Fprintf(&b, "\treturn s.%sAt(ctx, pk, pageSize, \"\")\n}\n", mname)
 			mnameAt := goFieldName(mname+"At", taken)
-			fmt.Fprintf(&b, "\nfunc (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mnameAt, target)
+			if ldep != "" {
+				fmt.Fprintf(&b, "\n// %s traverses %s at asOf.\n//\n// Deprecated: %s\n", mnameAt, nav, strings.ReplaceAll(ldep, "\n", " "))
+			}
+			fmt.Fprintf(&b, "func (s *%sSet) %s(ctx context.Context, pk string, pageSize int, asOf string) (*Page[OntologyObject[%sProperties]], error) {\n", tn, mnameAt, target)
 			b.WriteString("\tv := url.Values{}\n\tif pageSize > 0 {\n\t\tv.Set(\"pageSize\", strconv.Itoa(pageSize))\n\t}\n\tif asOf != \"\" {\n\t\tv.Set(\"asOf\", asOf)\n\t}\n\tq := \"\"\n\tif enc := v.Encode(); enc != \"\" {\n\t\tq = \"?\" + enc\n\t}\n")
 			fmt.Fprintf(&b, "\tvar out Page[OntologyObject[%sProperties]]\n", target)
 			fmt.Fprintf(&b, "\tif err := s.t.doJSON(ctx, \"query\", http.MethodGet, s.path(pk, \"links\", %s)+q, nil, nil, &out); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &out, nil\n}\n", quote(nav))
@@ -463,6 +479,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 		}
 		fmt.Fprintf(&b, "\n// %sProperties holds the shared properties of interface %s.\n", itn, iname)
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "//\n// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "type %sProperties struct {\n", itn)
 		taken := map[string]bool{}
 		for _, pn := range it.PropertyOrder {
@@ -509,7 +528,12 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		outTyp := goFunctionDataType(&b, fn+"Output", ft.Output.Type, ft.Output.Fields, ft.Output.FieldOrder, seen, true, false)
 
-		fmt.Fprintf(&b, "\ntype %sParams struct {\n", fn)
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\n// %sParams holds parameters for FunctionType %s.\n//\n// Deprecated: %s\n", fn, fname, strings.ReplaceAll(dep, "\n", " "))
+		} else {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "type %sParams struct {\n", fn)
 		for _, p := range params {
 			omit := ""
 			if !p.required {
@@ -535,7 +559,12 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		seen[an+"Params"] = name
 		actTypeOf[name] = an
 
-		fmt.Fprintf(&b, "\ntype %sParams struct {\n", an)
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\n// %sParams holds parameters for ActionType %s.\n//\n// Deprecated: %s\n", an, name, strings.ReplaceAll(dep, "\n", " "))
+		} else {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "type %sParams struct {\n", an)
 		taken := map[string]bool{}
 		for _, pn := range at.ParamOrder {
 			p := at.Parameters[pn]
@@ -569,7 +598,8 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range types {
 		f := goFieldName(name, taken)
 		objField[name] = f
-		if dep := deprecationNote(ont.ObjectTypes[name].Status, ont.ObjectTypes[name].DeprecatedReason, ont.ObjectTypes[name].ReplacedBy); dep != "" {
+		ot := ont.ObjectTypes[name]
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); dep != "" {
 			fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
 		}
 		fmt.Fprintf(&b, "\t%s *%sSet\n", f, typeOf[name])
@@ -580,6 +610,10 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, iname := range ifaces {
 		f := goFieldName(iname, taken)
 		ifaceField[iname] = f
+		it := ont.InterfaceTypes[iname]
+		if dep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "\t%s *InterfaceSet[%sProperties]\n", f, ifaceTypeOf[iname])
 	}
 	b.WriteString("}\n\ntype FunctionsClient struct {\n")
@@ -589,6 +623,10 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		f := goFieldName(fname, taken)
 		fnField[fname] = f
 		fn := fnTypeOf[fname]
+		ft := ont.FunctionTypes[fname]
+		if dep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "\t%s *QueryFunction[%sParams, %sOutput]\n", f, fn, fn)
 	}
 	b.WriteString("}\n\ntype ActionsClient struct {\n")
@@ -597,6 +635,10 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range actions {
 		f := goFieldName(name, taken)
 		actField[name] = f
+		at := ont.ActionTypes[name]
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "\t%s *Action[%sParams]\n", f, actTypeOf[name])
 	}
 	b.WriteString("}\n")
@@ -715,6 +757,9 @@ func (c *Client) WithContext(scenarioID, branch string) *Client {
 
 // NewClient constructs a strongly-typed Go client for this ontology.
 func NewClient(opts ClientOptions) *Client {
+	if opts.ClientID == "" {
+		opts.ClientID = DefaultClientID
+	}
 	return buildClient(newTransport(Ontology, opts))
 }
 `)

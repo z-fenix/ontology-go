@@ -5,7 +5,8 @@ import { ThemeProvider, ToastProvider } from "./design-system";
 import i18n from "./i18n";
 import { enUS } from "./i18n/en-US";
 import { zhCN } from "./i18n/zh-CN";
-import { NotificationsView } from "./modules/NotificationsView";
+import { ModernToastProvider } from "./primitives";
+import { NotificationsHubPage } from "./workspace/NotificationsHubPage";
 import type { SessionConfig } from "./api";
 
 const BASE_SESSION: SessionConfig = {
@@ -20,7 +21,9 @@ const BASE_SESSION: SessionConfig = {
 function renderWithProviders(ui: React.ReactElement) {
   return render(
     <ThemeProvider>
-      <ToastProvider>{ui}</ToastProvider>
+      <ToastProvider>
+        <ModernToastProvider>{ui}</ModernToastProvider>
+      </ToastProvider>
     </ThemeProvider>,
   );
 }
@@ -37,7 +40,7 @@ describe("Notification Center bilingual dictionary symmetry", () => {
   });
 });
 
-describe("NotificationsView end-to-end interactions", () => {
+describe("NotificationsHubPage end-to-end interactions", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(async () => {
@@ -196,7 +199,7 @@ describe("NotificationsView end-to-end interactions", () => {
       parentRenders++;
       const [, setTick] = React.useState(0);
       return (
-        <NotificationsView
+        <NotificationsHubPage
           session={BASE_SESSION}
           liveConnected
           onInboxChanged={() => setTick((n) => n + 1)}
@@ -211,21 +214,21 @@ describe("NotificationsView end-to-end interactions", () => {
     const inboxGetCount = calls.filter((c) => c.startsWith("GET ") && c.endsWith("/api/v1/notifications/inbox")).length;
     expect(inboxGetCount).toBe(1);
     expect(parentRenders).toBeLessThan(5);
-    fireEvent.click(screen.getByText("标为已读"));
+    fireEvent.click(screen.getByTestId("inbox-mark-read-ntf_1"));
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST ") && c.endsWith("/api/v1/notifications/inbox/ntf_1/read"))).toBe(true));
 
     // 2. Switch to Preferences tab & save
-    fireEvent.click(screen.getByText("个人通知偏好"));
-    await waitFor(() => expect(screen.getByTestId("save-prefs-btn")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("save-prefs-btn"));
+    fireEvent.click(screen.getByTestId("tab-preferences"));
+    await waitFor(() => expect(screen.getByTestId("save-preferences-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("save-preferences-btn"));
     await waitFor(() => expect(calls.some((c) => c.startsWith("PUT ") && c.endsWith("/api/v1/notifications/preferences"))).toBe(true));
 
     // 3. Switch to Channels & Deliveries tab -> Test Send + Dead-Letter Retry
-    fireEvent.click(screen.getByText("外部渠道与投递日志"));
-    await waitFor(() => expect(screen.getByTestId("channel-card-nch_1")).toBeTruthy());
-    fireEvent.click(screen.getByText("测试发送"));
-    await waitFor(() => expect(screen.getByText(/42ms/)).toBeTruthy());
-    fireEvent.click(screen.getByText("重新投递"));
+    fireEvent.click(screen.getByTestId("tab-channels"));
+    await waitFor(() => expect(screen.getByTestId("test-channel-nch_1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("test-channel-nch_1"));
+    await waitFor(() => expect(screen.getByTestId("channel-test-result-nch_1").textContent).toMatch(/42\s*ms/));
+    fireEvent.click(screen.getByTestId("retry-delivery-ndl_1"));
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST ") && c.endsWith("/api/v1/notifications/deliveries/ndl_1/retry"))).toBe(true));
   });
 });

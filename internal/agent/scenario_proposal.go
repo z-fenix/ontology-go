@@ -326,20 +326,33 @@ func asStringVal(v any) string {
 	return ""
 }
 
-// hydrateMessageProposals copies any embedded ContentBlock.ScenarioProposal onto Message.ScenarioProposal
-// for convenient API consumption without altering the underlying JSONB schema.
+// hydrateMessageProposals copies any embedded ContentBlock.ScenarioProposal and ContentBlock.CitationVerification
+// onto Message for convenient API consumption without altering the underlying JSONB schema.
 func hydrateMessageProposals(msgs []Message) {
 	for i := range msgs {
-		if msgs[i].ScenarioProposal != nil {
-			continue
-		}
 		for _, blk := range msgs[i].Content {
-			if blk.ScenarioProposal != nil {
+			if msgs[i].ScenarioProposal == nil && blk.ScenarioProposal != nil {
 				msgs[i].ScenarioProposal = blk.ScenarioProposal
-				break
+			}
+			if msgs[i].CitationVerification == nil && blk.CitationVerification != nil {
+				msgs[i].CitationVerification = blk.CitationVerification
 			}
 		}
 	}
+}
+
+func latestCitationVerification(msgs []Message) *CitationVerification {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].CitationVerification != nil {
+			return msgs[i].CitationVerification
+		}
+		for j := len(msgs[i].Content) - 1; j >= 0; j-- {
+			if msgs[i].Content[j].CitationVerification != nil {
+				return msgs[i].Content[j].CitationVerification
+			}
+		}
+	}
+	return nil
 }
 
 func latestScenarioProposal(msgs []Message) *ScenarioProposal {

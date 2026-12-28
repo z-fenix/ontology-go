@@ -1,18 +1,41 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Bell,
+  BookOpen,
+  ClipboardCheck,
+  ExternalLink,
+  Globe,
+  Home,
+  LayoutGrid,
+  LogIn,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Scale,
+  Settings,
+  Shield,
+  Sun,
+} from "lucide-react";
+import { applyAction, getObject, searchObjects } from "./api";
 import {
   Button,
   Callout,
-  HTMLSelect,
-  Icon,
+  EmptyStateView,
   Intent,
   Popover,
+  SessionExpiredDialog,
   Tag,
-} from "@blueprintjs/core";
-import { applyAction, getObject, searchObjects } from "./api";
+} from "./components/LedgerPrimitives";
 import { RoleBadge } from "./components/StatusTags";
 import { deployment } from "./deployment";
-import { demoQuickLogin, ensureValidSession, IAM_PUBLIC_URL, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
-import { PERSONAS } from "./types";
+import {
+  demoQuickLogin,
+  ensureValidSession,
+  logoutSSO,
+  OIDC_CLIENT_ID,
+  onSessionEnded,
+  startPKCELogin,
+} from "./oidc";
 import type {
   CollaborationProps,
   KnowledgeBaseProps,
@@ -33,32 +56,65 @@ import { TaskCenterView } from "./views/TaskCenterView";
 import { TodoCollabView } from "./views/TodoCollabView";
 import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 
-const CONSOLE_URL = deployment.consoleUrl || import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
-const SUPPLY_CHAIN_URL = deployment.supplyChainUrl || import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
-function bindSessionToPersona(username: string, accessToken: string, groups: string[]): Persona {
-  const matched = PERSONAS.find((p) => p.userId === username);
-  if (matched) {
-    return { ...matched, accessToken, groups: groups.join(",") || matched.groups };
-  }
-  const isAdmin = groups.includes("sys_admin") || groups.includes("approvers") || groups.includes("kb_admin");
+function derivePersonaFromSession(
+  username: string,
+  displayName: string,
+  accessToken: string,
+  groups: string[],
+): Persona {
+  const gSet = new Set(groups.map((g) => g.trim().toLowerCase()));
+  const role: Persona["role"] = gSet.has("sys_admin")
+    ? "SYS_ADMIN"
+    : gSet.has("app_admin")
+      ? "APP_ADMIN"
+      : gSet.has("kb_admin")
+        ? "KNOWLEDGE_ADMIN"
+        : gSet.has("approvers")
+          ? "REVIEWER"
+          : gSet.has("finance") || gSet.has("sales")
+            ? "BUSINESS_USER"
+            : "COLLABORATOR";
+  const canAccessAdmin =
+    role === "SYS_ADMIN" ||
+    role === "APP_ADMIN" ||
+    role === "KNOWLEDGE_ADMIN" ||
+    role === "REVIEWER";
+
   return {
     userId: username,
-    displayName: username,
+    displayName: displayName || username,
     department: "Ontology IAM",
-    role: groups.includes("sys_admin") ? "SYS_ADMIN" : groups.includes("approvers") ? "REVIEWER" : "BUSINESS_USER",
+    role,
     groups: groups.join(","),
-    canAccessAdmin: isAdmin,
-    summary: "已通过内置 OIDC SSO (RS256 JWT) 登录认证。",
+    canAccessAdmin,
+    summary: "",
     accessToken,
   };
 }
 
-type NavKey = "home" | "apps" | "tasks" | "knowledge" | "todo";
+type NavKey = "home" | "apps" | "tasks" | "knowledge" | "todo" | "admin";
 
 export function App() {
-  const [persona, setPersona] = useState<Persona>(PERSONAS[0]);
+  const [lang, setLang] = useState<"zh-CN" | "en-US">(() =>
+    localStorage.getItem("wb_lang") === "en-US" ? "en-US" : "zh-CN",
+  );
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    localStorage.getItem("wb_theme") === "dark" ? "dark" : "light",
+  );
+  const isEn = lang === "en-US";
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("wb_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("wb_lang", lang);
+  }, [lang]);
+
+  const [persona, setPersona] = useState<Persona | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [surface, setSurface] = useState<"WORKBENCH" | "ADMIN">("WORKBENCH");
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [nav, setNav] = useState<NavKey>("home");
   const [activeTask, setActiveTask] = useState<ObjectView<WorkbenchTaskProps> | null>(null);
   const [wizardAppId, setWizardAppId] = useState<string | null>(null);
@@ -81,6 +137,7 @@ export function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    if (!persona?.accessToken) return;
     setLoading(true);
     try {
       const [a, t, r, rl, kb, ke, co, pr, no] = await Promise.all([
@@ -109,19 +166,18 @@ export function App() {
     }
   }, [persona]);
 
+  // Always verify/refresh identity with IAM on load without prompt=login.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         let s = await ensureValidSession(OIDC_CLIENT_ID);
-        if (!s) {
-          s = await demoQuickLogin(OIDC_CLIENT_ID, PERSONAS[0].userId).catch(() => null);
+        if (!s && import.meta.env.VITE_DEMO_AUTO_LOGIN === "true") {
+          s = await demoQuickLogin(OIDC_CLIENT_ID, import.meta.env.VITE_ACTOR || "finance_zhang").catch(() => null);
         }
         if (!cancelled && s) {
-          setPersona(bindSessionToPersona(s.user.sub, s.accessToken, s.user.groups));
+          setPersona(derivePersonaFromSession(s.user.sub, s.user.name, s.accessToken, s.user.groups));
         }
-      } catch (e) {
-        if (!cancelled) showNotice(`SSO 登录初始化异常：${e instanceof Error ? e.message : String(e)}`, Intent.WARNING);
       } finally {
         if (!cancelled) setAuthReady(true);
       }
@@ -129,310 +185,367 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [showNotice]);
+  }, []);
 
-  useEffect(
-    () =>
-      onSessionEnded(() => {
-        showNotice("登录已结束，请重新登录。", Intent.WARNING);
-        setPersona((prev) => ({ ...prev, accessToken: undefined }));
-      }),
-    [showNotice],
-  );
+  useEffect(() => onSessionEnded(() => setSessionExpired(true)), []);
 
   useEffect(() => {
-    if (!authReady || !persona.accessToken) return;
-    setActiveTask(null);
-    setBanner(null);
-    if (!persona.canAccessAdmin && surface === "ADMIN") {
-      setSurface("WORKBENCH");
+    if (authReady && persona?.accessToken) {
+      void refreshAll();
     }
-    void refreshAll();
-  }, [authReady, persona.userId, persona.accessToken]);
+  }, [authReady, persona?.userId, persona?.accessToken, refreshAll]);
 
-  async function openTaskById(taskId: string) {
+  // Switch-App menu targets configured via deployment (/config.js) with Business Portal fixed first.
+  const switchAppTargets = useMemo(() => {
+    const out: Array<{ id: string; label: string; url: string }> = [];
+    const portalUrl = deployment.portalUrl || import.meta.env.VITE_PORTAL_URL || "";
+    const mroUrl = deployment.mroUrl || import.meta.env.VITE_MRO_URL || "";
+    const scUrl = deployment.supplyChainUrl || import.meta.env.VITE_SUPPLY_CHAIN_URL || "";
+    if (portalUrl) out.push({ id: "portal", label: isEn ? "Business Portal" : "业务门户", url: portalUrl });
+    if (mroUrl) out.push({ id: "mro", label: isEn ? "Aviation MRO Board" : "航空维修看板", url: mroUrl });
+    if (scUrl) out.push({ id: "supply", label: isEn ? "Supply Chain Control Tower" : "供应链控制塔", url: scUrl });
+    return out;
+  }, [isEn]);
+
+  async function handleOpenTaskById(taskPk: string) {
+    if (!persona) return;
     try {
-      const obj = await getObject<WorkbenchTaskProps>(persona, "WorkbenchTask", taskId);
-      setSurface("WORKBENCH");
+      const found = tasks.find((x) => x.pk === taskPk);
+      const fresh = found ?? (await getObject<WorkbenchTaskProps>(persona, "WorkbenchTask", taskPk));
+      setActiveTask(fresh);
       setNav("tasks");
-      setActiveTask(obj);
-    } catch (e) {
-      showNotice(`无权访问任务 ${taskId}（OpenFGA 实时权限拦截）：${e instanceof Error ? e.message : String(e)}`, Intent.DANGER);
-    }
-  }
-
-  async function handleNoticeClick(n: ObjectView<NotificationProps>) {
-    try {
-      if (!n.properties.isRead) {
-        await applyAction(persona, "markNotificationRead", { notice: n.pk });
-      }
-      await refreshAll();
-      if (n.properties.targetType === "WorkbenchTask") {
-        await openTaskById(n.properties.targetPk);
-      } else if (n.properties.targetType === "CollaborationRequest" || n.properties.targetType === "KnowledgeProposal") {
-        setSurface("WORKBENCH");
-        setActiveTask(null);
-        setNav("todo");
-      } else {
-        setSurface("WORKBENCH");
-        setActiveTask(null);
-        setNav("knowledge");
-      }
     } catch (e) {
       showNotice(e instanceof Error ? e.message : String(e), Intent.DANGER);
     }
   }
 
-  const unreadNotices = notices.filter((n) => !n.properties.isRead).length;
-  const todoCount =
-    collabs.filter(
-      (c) => c.properties.assigneeId === persona.userId && (c.properties.status === "OPEN" || c.properties.status === "PENDING"),
-    ).length +
-    (persona.role === "REVIEWER"
-      ? proposals.filter((p) => p.properties.status === "PENDING_APPROVAL").length
+  function handleOpenTask(task: ObjectView<WorkbenchTaskProps>) {
+    setActiveTask(task);
+    setNav("tasks");
+  }
+
+  async function handleMarkNoticeRead(noticeId: string) {
+    if (!persona) return;
+    try {
+      await applyAction(persona, "markNotificationRead", { notificationId: noticeId });
+      await refreshAll();
+    } catch (e) {
+      showNotice(e instanceof Error ? e.message : String(e), Intent.DANGER);
+    }
+  }
+
+  const unreadNotices = notices.filter((n) => !n.properties.isRead);
+  const myPendingTodos =
+    (persona
+      ? tasks.filter((t) => t.properties.status === "PENDING_REVIEW" && t.properties.reviewerId === persona.userId).length +
+        collabs.filter((c) => c.properties.assigneeId === persona.userId && c.properties.status === "PENDING").length +
+        (persona.role === "REVIEWER"
+          ? proposals.filter((p) => p.properties.status === "PENDING_APPROVAL").length
+          : 0)
       : 0);
 
-  return (
-    <div className="ea-layout">
-      {/* Left Navigation Rail — 5 PRD Primary Front-Office Entries */}
-      <aside className="ea-rail">
-        <div className="ea-rail-brand">
-          <div className="ea-brand-icon">智</div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 13.5, lineHeight: 1.2 }}>企业智能体工作台</div>
-            <div style={{ fontSize: 10.5, color: "#8ea1bd" }}>enterprise_agent · V1.0</div>
+  if (authReady && !persona && !sessionExpired) {
+    return (
+      <div
+        style={{
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "var(--wb-subtle)",
+          padding: 24,
+        }}
+        data-testid="wb-login-gate"
+      >
+        <div className="wb-panel" style={{ width: 420, maxWidth: "100%", padding: 28, gap: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Scale size={20} style={{ color: "var(--wb-accent)" }} />
+            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
+              {isEn ? "Enterprise Agent Workbench" : "企业智能体工作台"}
+            </h1>
           </div>
+          <p style={{ margin: 0, color: "var(--wb-text-2)", fontSize: 13 }}>
+            {isEn
+              ? "Sign in via enterprise OIDC SSO to review reconciliations, customer questionnaires, and governed approvals."
+              : "请通过企业统一身份认证（OIDC PKCE）登录，进入财务核对、客户问卷审核与受控审批工作台。"}
+          </p>
+          <Button intent={Intent.PRIMARY} fill onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
+            <LogIn size={14} /> {isEn ? "Sign in with SSO" : "使用 SSO 登录"}
+          </Button>
         </div>
+      </div>
+    );
+  }
 
-        <div className="ea-nav-section">
-          <div className="ea-nav-label">前台工作台 (U02–U18)</div>
+  if (!persona) {
+    return (
+      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--wb-text-2)" }}>
+        {isEn ? "Verifying session..." : "正在验证企业身份..."}
+      </div>
+    );
+  }
+
+  const isCollaboratorOnly = persona.role === "COLLABORATOR";
+
+  return (
+    <div className="wb-shell" data-testid="enterprise-workbench-shell">
+      {/* 200px Deep-Navy Left Rail */}
+      <aside className="wb-rail" aria-label="Workbench navigation">
+        <div>
+          <div className="wb-rail-brand">
+            <Scale size={18} aria-hidden="true" />
+            <span>{isEn ? "Agent Workbench" : "企业智能体工作台"}</span>
+          </div>
+
+          <div className="wb-rail-group">{isEn ? "Work" : "工作"}</div>
+          {!isCollaboratorOnly && (
+            <>
+              <button
+                type="button"
+                className={`wb-rail-item ${nav === "home" && !activeTask ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTask(null);
+                  setNav("home");
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <Home size={15} /> {isEn ? "Home" : "首页"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`wb-rail-item ${nav === "apps" ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTask(null);
+                  setNav("apps");
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <LayoutGrid size={15} /> {isEn ? "App Center" : "应用中心"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`wb-rail-item ${nav === "tasks" || Boolean(activeTask) ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTask(null);
+                  setNav("tasks");
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <ClipboardCheck size={15} /> {isEn ? "Tasks" : "任务中心"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`wb-rail-item ${nav === "knowledge" ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTask(null);
+                  setNav("knowledge");
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <BookOpen size={15} /> {isEn ? "Knowledge" : "知识中心"}
+                </span>
+              </button>
+            </>
+          )}
+
           <button
-            className={`ea-nav-btn ${surface === "WORKBENCH" && nav === "home" && !activeTask ? "active" : ""}`}
+            type="button"
+            className={`wb-rail-item ${nav === "todo" ? "active" : ""}`}
             onClick={() => {
-              setSurface("WORKBENCH");
-              setActiveTask(null);
-              setNav("home");
-            }}
-          >
-            <Icon icon="home" size={14} /> 工作台首页
-          </button>
-          <button
-            className={`ea-nav-btn ${surface === "WORKBENCH" && nav === "apps" && !activeTask ? "active" : ""}`}
-            onClick={() => {
-              setSurface("WORKBENCH");
-              setActiveTask(null);
-              setNav("apps");
-            }}
-          >
-            <Icon icon="applications" size={14} /> 应用中心
-          </button>
-          <button
-            className={`ea-nav-btn ${surface === "WORKBENCH" && (nav === "tasks" || Boolean(activeTask)) ? "active" : ""}`}
-            onClick={() => {
-              setSurface("WORKBENCH");
-              setActiveTask(null);
-              setNav("tasks");
-            }}
-          >
-            <Icon icon="gantt-chart" size={14} /> 任务中心
-            {tasks.length > 0 && <span className="ea-badge" style={{ background: "#2d72d2" }}>{tasks.length}</span>}
-          </button>
-          <button
-            className={`ea-nav-btn ${surface === "WORKBENCH" && nav === "knowledge" && !activeTask ? "active" : ""}`}
-            onClick={() => {
-              setSurface("WORKBENCH");
-              setActiveTask(null);
-              setNav("knowledge");
-            }}
-          >
-            <Icon icon="book" size={14} /> 知识中心
-          </button>
-          <button
-            className={`ea-nav-btn ${surface === "WORKBENCH" && nav === "todo" && !activeTask ? "active" : ""}`}
-            onClick={() => {
-              setSurface("WORKBENCH");
               setActiveTask(null);
               setNav("todo");
             }}
+            data-testid="wb-nav-todo"
           >
-            <Icon icon="inbox" size={14} /> 待办与协作
-            {todoCount > 0 && <span className="ea-badge">{todoCount}</span>}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <Shield size={15} /> {isEn ? "Todos & Collab" : "待办与协作"}
+            </span>
+            {myPendingTodos > 0 && (
+              <span
+                className="wb-mono"
+                style={{
+                  background: "var(--wb-accent)",
+                  color: "var(--wb-on-accent)",
+                  borderRadius: 999,
+                  padding: "0 6px",
+                  fontSize: 11,
+                }}
+              >
+                {myPendingTodos}
+              </span>
+            )}
           </button>
+
+          {persona.canAccessAdmin && (
+            <>
+              <div className="wb-rail-group">{isEn ? "Admin" : "管理"}</div>
+              <button
+                type="button"
+                className={`wb-rail-item ${nav === "admin" ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTask(null);
+                  setNav("admin");
+                }}
+                data-testid="wb-nav-admin"
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <Settings size={15} /> {isEn ? "Admin Console" : "管理后台"}
+                </span>
+              </button>
+            </>
+          )}
         </div>
 
-        {persona.canAccessAdmin && (
-          <div className="ea-nav-section" style={{ borderTop: "1px solid var(--ent-rail-border)", marginTop: 8 }}>
-            <div className="ea-nav-label">治理与运营 (Q28 / A01–A15)</div>
-            <button
-              className={`ea-nav-btn ${surface === "ADMIN" ? "active" : ""}`}
-              onClick={() => {
-                setSurface("ADMIN");
-                setActiveTask(null);
-              }}
-            >
-              <Icon icon="cog" size={14} /> 管理后台
-            </button>
-          </div>
-        )}
-
-        <div style={{ marginTop: "auto", padding: "10px 8px", borderTop: "1px solid var(--ent-rail-border)" }}>
-          <div className="ea-nav-label">跨应用门户</div>
-          <a className="ea-nav-btn" href={CONSOLE_URL} target="_blank" rel="noreferrer">
-            <Icon icon="diagram-tree" size={14} /> Foundry 本体控制台 (:5174)
-          </a>
-          <a className="ea-nav-btn" href={SUPPLY_CHAIN_URL} target="_blank" rel="noreferrer">
-            <Icon icon="globe-network" size={14} /> 供应链控制塔 (:5175)
-          </a>
+        {/* Bottom Switch-App entry — rendered ONLY when configured */}
+        <div>
+          {switchAppTargets.length > 0 && (
+            <div style={{ borderTop: "1px solid rgba(255,255,255,0.12)", paddingTop: 10 }} data-testid="wb-switch-app">
+              <div className="wb-rail-group">{isEn ? "Switch App" : "切换应用"}</div>
+              {switchAppTargets.map((target) => (
+                <a
+                  key={target.id}
+                  href={target.url}
+                  className="wb-rail-item"
+                  style={{ textDecoration: "none" }}
+                >
+                  <span>{target.label}</span>
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       </aside>
 
       {/* Main Column */}
-      <div className="ea-main">
-        <header className="ea-topbar">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Tag intent={surface === "ADMIN" ? Intent.WARNING : Intent.PRIMARY} minimal>
-              {surface === "ADMIN" ? "管理后台模式" : "前台工作台"}
-            </Tag>
-            <span className="ea-muted" style={{ fontSize: 12 }}>
-              OpenFGA 实时权控 · MinIO S3 附件库 · 真实 excelize (.xlsx) 引擎
-            </span>
+      <div className="wb-main-col">
+        {/* 52px Top Bar */}
+        <header className="wb-topbar">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <strong style={{ fontSize: 15, fontWeight: 600 }}>
+              {activeTask
+                ? `${activeTask.properties.title} (${activeTask.pk})`
+                : nav === "home"
+                  ? isEn
+                    ? "Workbench Home"
+                    : "工作台首页"
+                  : nav === "apps"
+                    ? isEn
+                      ? "App Center"
+                      : "应用中心"
+                    : nav === "tasks"
+                      ? isEn
+                        ? "Task Center"
+                        : "任务中心"
+                      : nav === "knowledge"
+                        ? isEn
+                          ? "Knowledge Center"
+                          : "知识中心"
+                        : nav === "todo"
+                          ? isEn
+                            ? "Todos & Collaboration"
+                            : "待办与协作"
+                          : isEn
+                            ? "Admin Console"
+                            : "管理后台"}
+            </strong>
+            <RoleBadge role={persona.role} />
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {/* 7-Persona Audited OIDC Identity Switcher (U01) */}
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <Tag minimal intent={persona.accessToken ? Intent.SUCCESS : Intent.WARNING} style={{ fontSize: 10 }}>
-                {persona.accessToken ? "OIDC JWT" : "未登录"}
-              </Tag>
-              <HTMLSelect
-                value={persona.userId}
-                onChange={(e) => {
-                  const targetUser = e.target.value;
-                  void impersonateSession(OIDC_CLIENT_ID, targetUser, persona.accessToken)
-                    .then((s) => setPersona(bindSessionToPersona(s.user.sub, s.accessToken, s.user.groups)))
-                    .catch((err) => showNotice(`身份签发失败：${err instanceof Error ? err.message : String(err)}`, Intent.DANGER));
-                }}
-              >
-                {PERSONAS.map((p) => (
-                  <option key={p.userId} value={p.userId}>
-                    {p.displayName} ({p.role})
-                  </option>
-                ))}
-                {!PERSONAS.some((p) => p.userId === persona.userId) && (
-                  <option value={persona.userId}>{persona.displayName}</option>
-                )}
-              </HTMLSelect>
-              <RoleBadge role={persona.role} />
-              <Button small minimal icon="log-in" title="OIDC PKCE 单点登录" onClick={() => void startPKCELogin(OIDC_CLIENT_ID, "login")} />
-              <a
-                className="bp6-button bp6-small bp6-minimal"
-                href={`${IAM_PUBLIC_URL}/account`}
-                target="_blank"
-                rel="noreferrer"
-                title="个人安全中心 (改密 / TOTP MFA / PAT)"
-                style={{ textDecoration: "none" }}
-              >
-                安全中心
-              </a>
-              {persona.accessToken && (
-                <Button small minimal icon="log-out" title="单点登出" onClick={() => void logoutSSO(OIDC_CLIENT_ID)} />
-              )}
-            </div>
+            <Button small minimal loading={loading} onClick={() => void refreshAll()}>
+              <RefreshCw size={14} /> {isEn ? "Refresh" : "刷新"}
+            </Button>
 
-            {persona.canAccessAdmin && (
-              <Button
-                small
-                intent={surface === "ADMIN" ? Intent.PRIMARY : Intent.NONE}
-                icon={surface === "ADMIN" ? "desktop" : "cog"}
-                onClick={() => setSurface(surface === "ADMIN" ? "WORKBENCH" : "ADMIN")}
-              >
-                {surface === "ADMIN" ? "切回工作台" : "进入管理后台"}
-              </Button>
-            )}
-
-            {/* Notification Popover (U19) */}
             <Popover
               content={
-                <div style={{ width: 340, padding: 12 }}>
-                  <div style={{ fontWeight: 700, marginBottom: 8 }}>站内消息中心 (U19 · 跳转前实时验权)</div>
+                <div style={{ padding: 12, width: 340 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>
+                    {isEn ? "Notifications" : "站内消息"} ({unreadNotices.length})
+                  </div>
                   {notices.length === 0 ? (
-                    <div className="ea-muted">暂无站内通知</div>
+                    <div style={{ color: "var(--wb-text-3)", fontSize: 12 }}>
+                      {isEn ? "No messages" : "暂无消息"}
+                    </div>
                   ) : (
-                    notices.map((n) => (
+                    notices.slice(0, 6).map((n) => (
                       <div
                         key={n.pk}
                         style={{
-                          padding: "7px 8px",
-                          borderBottom: "1px solid #edf1f6",
-                          cursor: "pointer",
-                          background: n.properties.isRead ? "#fff" : "#f3f8ff",
+                          padding: "8px 0",
+                          borderBottom: "1px solid var(--wb-line)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
                         }}
-                        onClick={() => handleNoticeClick(n)}
                       >
-                        <div style={{ fontWeight: n.properties.isRead ? 500 : 700, fontSize: 12.5 }}>
-                          {n.properties.title}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <strong style={{ fontSize: 12 }}>{n.properties.title}</strong>
+                          {!n.properties.isRead && (
+                            <Button small minimal onClick={() => void handleMarkNoticeRead(n.pk)}>
+                              {isEn ? "Read" : "标为已读"}
+                            </Button>
+                          )}
                         </div>
-                        <div className="ea-muted" style={{ fontSize: 11.5, marginTop: 2 }}>{n.properties.body}</div>
+                        <div style={{ fontSize: 12, color: "var(--wb-text-2)" }}>{n.properties.body}</div>
                       </div>
                     ))
                   )}
                 </div>
               }
             >
-              <Button small icon="notifications" minimal>
-                消息 {unreadNotices > 0 && <Tag round intent={Intent.DANGER}>{unreadNotices}</Tag>}
+              <Button small minimal>
+                <Bell size={14} />
+                {unreadNotices.length > 0 && (
+                  <Tag intent={Intent.DANGER} round>
+                    {unreadNotices.length > 99 ? "99+" : unreadNotices.length}
+                  </Tag>
+                )}
               </Button>
             </Popover>
 
-            {/* Help & Sample Downloads Popover (U21) */}
-            <Popover
-              content={
-                <div style={{ width: 310, padding: 12, fontSize: 12 }}>
-                  <div style={{ fontWeight: 700, marginBottom: 6 }}>帮助与内置实测样例 (U21)</div>
-                  <div className="ea-muted" style={{ marginBottom: 8 }}>
-                    所有样例均为后台通过 excelize 动态生成的真实 .xlsx 工作簿，可直接下载并上传测试 T01–T20：
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <a href="/wb/api/workbench/samples/inbound.xlsx" download>
-                      1. 入库明细样例 (含前导零 001/1、缺批号副表 T01/T04)
-                    </a>
-                    <a href="/wb/api/workbench/samples/consumption.xlsx" download>
-                      2. 车间耗用产出样例 (含差异、0值、单位冲突 T02–T07)
-                    </a>
-                    <a href="/wb/api/workbench/samples/questionnaire.xlsx" download>
-                      3. 客户双语问卷样例 (2工作表、公式/合并/已有值 T11–T13)
-                    </a>
-                  </div>
-                </div>
-              }
-            >
-              <Button small icon="help" minimal>
-                样例
-              </Button>
-            </Popover>
+            <Button small minimal onClick={() => setLang((l) => (l === "en-US" ? "zh-CN" : "en-US"))}>
+              <Globe size={14} /> {isEn ? "中文" : "EN"}
+            </Button>
 
-            <Button small minimal icon="refresh" loading={loading} onClick={() => refreshAll()} />
+            <Button small minimal onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}>
+              {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            </Button>
+
+            <span className="wb-mono" style={{ fontSize: 12, color: "var(--wb-text-2)" }} data-testid="wb-signed-in-user">
+              {persona.displayName}
+            </span>
+
+            <Button small intent={Intent.DANGER} onClick={() => void logoutSSO(OIDC_CLIENT_ID)}>
+              <LogOut size={13} /> {isEn ? "Sign Out" : "登出"}
+            </Button>
           </div>
         </header>
 
-        {banner && (
-          <div style={{ padding: "8px 14px 0" }}>
-            <Callout intent={banner.intent} style={{ padding: "7px 12px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span>{banner.msg}</span>
-                <Button small minimal icon="cross" onClick={() => setBanner(null)} />
-              </div>
-            </Callout>
-          </div>
-        )}
+        <main className="wb-body">
+          {banner && (
+            <div style={{ marginBottom: 12 }}>
+              <Callout intent={banner.intent}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <span>{banner.msg}</span>
+                  <Button small minimal onClick={() => setBanner(null)}>
+                    ×
+                  </Button>
+                </div>
+              </Callout>
+            </div>
+          )}
 
-        <main className="ea-body">
-          {surface === "ADMIN" ? (
-            <AdminConsoleView
+          {isCollaboratorOnly ? (
+            <TodoCollabView
               persona={persona}
-              apps={apps}
-              rules={rules}
-              proposals={proposals}
+              tasks={[]}
+              collabs={collabs}
+              proposals={[]}
+              onOpenTask={handleOpenTask}
               onRefresh={refreshAll}
               onNotice={showNotice}
             />
@@ -462,23 +575,23 @@ export function App() {
               tasks={tasks}
               collabs={collabs}
               proposals={proposals}
-              onNavigate={(k) => setNav(k as NavKey)}
-              onOpenTask={(t) => setActiveTask(t)}
               onStartApp={(appId) => {
                 setWizardAppId(appId);
                 setNav("apps");
               }}
+              onOpenTask={handleOpenTask}
+              onNavigate={(k) => setNav(k as NavKey)}
             />
           ) : nav === "apps" ? (
             <AppCenterView
               persona={persona}
               apps={apps}
               rules={rules}
-              kbs={kbs as unknown as ObjectView<Record<string, unknown>>[]}
+              kbs={kbs}
               initialWizardAppId={wizardAppId}
               onClearInitialWizard={() => setWizardAppId(null)}
               onRefresh={refreshAll}
-              onOpenTaskById={openTaskById}
+              onOpenTaskById={handleOpenTaskById}
               onNotice={showNotice}
             />
           ) : nav === "tasks" ? (
@@ -486,7 +599,7 @@ export function App() {
               persona={persona}
               tasks={tasks}
               runs={runs}
-              onOpenTask={(t) => setActiveTask(t)}
+              onOpenTask={handleOpenTask}
               onRefresh={refreshAll}
               onNotice={showNotice}
             />
@@ -497,21 +610,43 @@ export function App() {
               entries={entries}
               onNotice={showNotice}
             />
-          ) : (
+          ) : nav === "todo" ? (
             <TodoCollabView
               persona={persona}
+              tasks={tasks}
               collabs={collabs}
               proposals={proposals}
-              tasks={tasks}
-              onOpenTask={(t) => setActiveTask(t)}
+              onOpenTask={handleOpenTask}
               onRefresh={refreshAll}
               onNotice={showNotice}
+            />
+          ) : persona.canAccessAdmin ? (
+            <AdminConsoleView
+              persona={persona}
+              apps={apps}
+              rules={rules}
+              proposals={proposals}
+              onRefresh={refreshAll}
+              onNotice={showNotice}
+            />
+          ) : (
+            <EmptyStateView
+              kind="forbidden"
+              title={isEn ? "Admin Access Required" : "无权访问管理后台"}
+              description={
+                isEn
+                  ? "Only reviewers, knowledge admins, app admins, or system admins may open the admin console."
+                  : "仅审核人、知识管理员、应用管理员或系统管理员可访问管理后台。"
+              }
             />
           )}
         </main>
       </div>
+
+      <SessionExpiredDialog
+        open={sessionExpired}
+        onSignIn={() => void startPKCELogin(OIDC_CLIENT_ID)}
+      />
     </div>
   );
 }
-
-export default App;

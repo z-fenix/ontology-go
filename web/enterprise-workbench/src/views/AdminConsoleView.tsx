@@ -8,7 +8,7 @@ import {
   Tab,
   Tabs,
   Tag,
-} from "@blueprintjs/core";
+} from "../components/LedgerPrimitives";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   applyAction,
@@ -20,8 +20,8 @@ import {
   searchObjects,
 } from "../api";
 import { DataLevelTag, RoleBadge } from "../components/StatusTags";
+import { deployment } from "../deployment";
 import { authorizedFetch, IAM_API_BASE } from "../oidc";
-import { PERSONAS } from "../types";
 import type {
   ObjectView,
   Persona,
@@ -220,9 +220,23 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
                 <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
                   <span>检测目标账号：</span>
                   <HTMLSelect value={checkUser} onChange={(e) => setCheckUser(e.target.value)}>
-                    {PERSONAS.map((p) => (
-                      <option key={p.userId} value={p.userId}>
-                        {p.displayName} ({p.userId})
+                    {(users.length > 0
+                      ? users.map((u) => ({
+                          userId: String(u.properties.userId ?? u.pk),
+                          label: `${String(u.properties.displayName ?? u.pk)} (${String(u.properties.userId ?? u.pk)})`,
+                        }))
+                      : [
+                          { userId: "sales_li", label: "sales_li" },
+                          { userId: "finance_zhang", label: "finance_zhang" },
+                          { userId: "collab_wang", label: "collab_wang" },
+                          { userId: "reviewer_chen", label: "reviewer_chen" },
+                          { userId: "kb_admin_zhao", label: "kb_admin_zhao" },
+                          { userId: "app_admin_sun", label: "app_admin_sun" },
+                          { userId: "sys_admin_lin", label: "sys_admin_lin" },
+                        ]
+                    ).map((opt) => (
+                      <option key={opt.userId} value={opt.userId}>
+                        {opt.label}
                       </option>
                     ))}
                   </HTMLSelect>
@@ -303,10 +317,12 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
 
               <div className="ea-card">
                 <div className="ea-card-title" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span>统一身份中心实时目录 (内置 IAM :8087 · OIDC + OpenFGA)</span>
-                  <a href="http://127.0.0.1:5174/" target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-                    打开完整 IAM 管理台 (:5174) →
-                  </a>
+                  <span>统一身份中心实时目录 (OIDC + OpenFGA)</span>
+                  {deployment.consoleUrl && (
+                    <a href={deployment.consoleUrl} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                      打开完整 IAM 管理台 →
+                    </a>
+                  )}
                 </div>
                 <HTMLTable compact striped style={{ width: "100%" }}>
                   <thead>

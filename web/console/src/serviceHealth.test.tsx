@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import { enUS } from "./i18n/en-US";
@@ -39,27 +39,23 @@ function servicesWithPendingProbe(down: string[]) {
   return { answer };
 }
 
-const monitorEntry = () =>
-  within(within(screen.getByRole("navigation")).getByRole("button", { name: new RegExp(`^${enUS.nav.monitor}`) }));
-
-/** The card on the overview page, which is the first page after signing in. */
-const healthCard = () =>
-  within(screen.getByText(enUS.overview.kpiHealthyServices).parentElement?.parentElement as HTMLElement);
-
 describe("service health", () => {
   it("is unknown until the services have been probed", async () => {
     const services = servicesWithPendingProbe([]);
     signIn();
     renderPage(<App />);
 
-    await screen.findByText(enUS.overview.kpiHealthyServices);
-    expect(monitorEntry().getByText("—")).toBeTruthy();
-    expect(healthCard().getByText(enUS.overview.serviceChecking)).toBeTruthy();
-    expect(healthCard().queryByText("Attention")).toBeNull();
+    const summary = await screen.findByTestId("overview-health-summary");
+    expect(summary.textContent).toContain("—");
+    expect(summary.textContent).toContain(enUS.overview.serviceChecking);
+    expect(summary.textContent).not.toContain("Attention");
 
     services.answer();
-    expect(await monitorEntry().findByText("7/7")).toBeTruthy();
-    expect(healthCard().getByText("All Healthy")).toBeTruthy();
+    await waitFor(() => {
+      const text = screen.getByTestId("overview-health-summary").textContent || "";
+      expect(text).toContain("7/7");
+      expect(text).toContain("All Healthy");
+    });
   });
 
   it("counts the services that do not answer as unhealthy", async () => {
@@ -68,7 +64,10 @@ describe("service health", () => {
     renderPage(<App />);
     services.answer();
 
-    expect(await monitorEntry().findByText("5/7")).toBeTruthy();
-    expect(healthCard().getByText("Attention")).toBeTruthy();
+    await waitFor(() => {
+      const text = screen.getByTestId("overview-health-summary").textContent || "";
+      expect(text).toContain("5/7");
+      expect(text).toContain("Attention");
+    });
   });
 });

@@ -155,10 +155,25 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
   }, [load]);
 
   const handleDecision = async (id: string, decision: "APPROVE" | "REJECT") => {
+    const comment = (commentById[id] || "").trim();
+    const runeCount = Array.from(comment).length;
+    if (decision === "REJECT" && runeCount === 0) {
+      setErr({
+        id,
+        text: isEn ? "Please enter a rejection reason before rejecting." : "驳回他人申请前请填写驳回原因。",
+      });
+      return;
+    }
+    if (runeCount > 500) {
+      setErr({
+        id,
+        text: isEn ? "Comment cannot exceed 500 characters." : "审批意见不能超过 500 字。",
+      });
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
-      const comment = commentById[id] || "";
       if (decision === "APPROVE") {
         const res = await approveActionRequest(session, id, comment);
         toast(

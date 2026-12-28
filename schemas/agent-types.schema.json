@@ -118,7 +118,11 @@
       "indirectInjection": { "type": "string", "enum": ["OFF", "AUDIT", "SANITIZE", "BLOCK"] },
       "taintDowngradeToApproval": { "type": "boolean" },
       "canaryProtection": { "type": "boolean" },
-      "maxPromptLeakChars": { "type": "integer", "minimum": 0 }
+      "maxPromptLeakChars": { "type": "integer", "minimum": 0 },
+      "citationPolicy": {
+       "type": "string",
+       "enum": ["AUDIT_ONLY", "STRIP_UNVERIFIED", "BLOCK_ON_UNVERIFIED"]
+      }
      }
     },
     "tags": {

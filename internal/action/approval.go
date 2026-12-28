@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -419,7 +420,8 @@ func (s *PGApprovalStore) List(ctx context.Context, ontology, status, actionType
 		rows, err := tx.Query(ctx, `
 SELECT `+approvalRequestCols+`
 FROM edits.approval_request
-WHERE org_id = $1 AND ontology = $2
+WHERE org_id = $1
+  AND ($2 = '' OR ontology = $2)
   AND ($3 = '' OR status = $3)
   AND ($4 = '' OR action_type = $4)
 ORDER BY created_at DESC LIMIT $5`, orgID, ontology, status, actionType, limit)
@@ -578,7 +580,10 @@ func (m *MemApprovalStore) List(ctx context.Context, ontology, status, actionTyp
 	orgID := tenant.OrgFrom(ctx)
 	var out []*ApprovalRequest
 	for _, r := range m.reqs {
-		if r.OrgID != orgID || r.Ontology != ontology {
+		if r.OrgID != orgID {
+			continue
+		}
+		if ontology != "" && r.Ontology != ontology {
 			continue
 		}
 		if status != "" && r.Status != status {
@@ -947,6 +952,8 @@ func (e *Engine) delegatedStanding(ctx context.Context, ar *ApprovalRequest, app
 		if !active {
 			continue
 		}
+		// Platform administrator privileges can never be delegated; only the delegator's approval groups and direct stage assignments transfer.
+		groups = stripPlatformAdminGroups(groups)
 		delegatorActor := Actor{
 			ID:     del.DelegatorID,
 			OrgID:  approver.OrgID,
@@ -1008,11 +1015,34 @@ func (e *Engine) authorizeVote(ctx context.Context, ar *ApprovalRequest, approve
 		return nil, "", apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
 	}
 	for _, d := range ar.Decisions {
-		if d.StageIndex == ar.CurrentStage && (d.ApproverID == voter || d.DelegatedFrom == voter) {
-			return nil, "", apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
+		if d.StageIndex == ar.CurrentStage {
+			if d.ApproverID == voter || d.DelegatedFrom == voter {
+				return nil, "", apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
+			}
+			if delegatedFrom != "" && (d.ApproverID == delegatedFrom || d.DelegatedFrom == delegatedFrom) {
+				return nil, "", apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", delegatedFrom, stage.Name)
+			}
 		}
 	}
 	return standing, delegatedFrom, nil
+}
+
+func stageAssigneeLabels(st RequestStage) []string {
+	var out []string
+	for _, g := range st.ApproverGroups {
+		if g = strings.TrimSpace(g); g != "" && !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	for _, u := range st.ApproverUsers {
+		if u = strings.TrimSpace(u); u != "" && !slices.Contains(out, u) {
+			out = append(out, u)
+		}
+	}
+	if st.ApproverRelation != "" {
+		out = append(out, st.ApproverRelation)
+	}
+	return out
 }
 
 // ApprovalView is a request as one caller sees it.
@@ -1020,8 +1050,14 @@ type ApprovalView struct {
 	*ApprovalRequest
 	// CanDecide tells whether the caller may approve or reject the current stage.
 	CanDecide bool `json:"canDecide"`
-	// CannotDecideCode is the error that a decision of the caller on a pending request would be refused with.
+	// CannotDecideCode is the primary error code that a decision of the caller on a pending request would be refused with.
 	CannotDecideCode string `json:"cannotDecideCode,omitempty"`
+	// CannotDecideReasons lists all reasons preventing the caller from deciding the current stage, ordered with self-approval first.
+	CannotDecideReasons []string `json:"cannotDecideReasons,omitempty"`
+	// CurrentStageAssignees lists groups, users, or relations assigned to decide the current stage.
+	CurrentStageAssignees []string `json:"currentStageAssignees,omitempty"`
+	// ActingFor identifies the delegator when CanDecide is satisfied via an active vacation delegation.
+	ActingFor string `json:"actingFor,omitempty"`
 	// CanExecute tells whether the approved request waits for the caller to have it carried out.
 	CanExecute bool `json:"canExecute"`
 }
@@ -1033,15 +1069,47 @@ func (e *Engine) viewFor(ctx context.Context, actor Actor, ar *ApprovalRequest) 
 		sa, err := e.scheduleOf(ctx, ar)
 		view.CanExecute = err == nil && sa == nil
 	}
+	if ar.CurrentStage >= 0 && ar.CurrentStage < len(ar.Stages) {
+		view.CurrentStageAssignees = stageAssigneeLabels(ar.Stages[ar.CurrentStage])
+	}
 	if ar.Status != StatusPendingApproval || ar.CurrentStage < 0 || ar.CurrentStage >= len(ar.Stages) {
 		return view
 	}
 	stage := ar.Stages[ar.CurrentStage]
-	if _, _, err := e.authorizeVote(actorCtx(ctx, actor), ar, actor, &stage); err != nil {
-		view.CannotDecideCode = apperr.As(err).Code
+	actCtx := actorCtx(ctx, actor)
+	_, delegatedFrom, err := e.authorizeVote(actCtx, ar, actor, &stage)
+	if err == nil {
+		view.CanDecide = true
+		view.ActingFor = delegatedFrom
 		return view
 	}
-	view.CanDecide = true
+	// Collect all blocking reasons in deterministic priority order: self-initiated first.
+	voter := person(actor)
+	var reasons []string
+	addReason := func(code string) {
+		if code != "" && !slices.Contains(reasons, code) {
+			reasons = append(reasons, code)
+		}
+	}
+	requesters, _ := e.requesters(actCtx, ar)
+	if requesters[voter] || requesters[actor.ID] {
+		addReason("SELF_APPROVAL_FORBIDDEN")
+	}
+	for _, d := range ar.Decisions {
+		if d.StageIndex == ar.CurrentStage && (d.ApproverID == voter || d.DelegatedFrom == voter) {
+			addReason("ALREADY_DECIDED")
+		}
+	}
+	primary := apperr.As(err).Code
+	if primary == "APPROVAL_FORBIDDEN" {
+		addReason("STAGE_NOT_ASSIGNED")
+	} else {
+		addReason(primary)
+	}
+	if len(reasons) > 0 {
+		view.CannotDecideCode = primary
+		view.CannotDecideReasons = reasons
+	}
 	return view
 }
 
@@ -1070,6 +1138,12 @@ func (e *Engine) ListApprovals(ctx context.Context, ontology, status, actionType
 func (e *Engine) canSeeApproval(ctx context.Context, actor Actor, ar *ApprovalRequest) (bool, error) {
 	if person(actor) == person(ar.Actor) || auth.HasAnyGroup(actorPrincipal(actor), []string{"auditors"}) {
 		return true, nil
+	}
+	voter := person(actor)
+	for _, d := range ar.Decisions {
+		if d.ApproverID == voter || d.DelegatedFrom == voter {
+			return true, nil
+		}
 	}
 	for _, stage := range ar.Stages {
 		if standing, err := e.approverStanding(ctx, actor, stage); err != nil || len(standing) > 0 {
@@ -1116,6 +1190,9 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	if decision != "APPROVE" && decision != "REJECT" {
 		return nil, apperr.BadRequest("INVALID_DECISION", "decision must be APPROVE or REJECT")
 	}
+	unlock := e.lockApproval(tenant.OrgFrom(ctx) + ":" + ontology + ":" + id)
+	defer unlock()
+
 	ar, err := e.GetApproval(ctx, ontology, id)
 	if err != nil {
 		return nil, err
@@ -1144,6 +1221,15 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err != nil {
 			return nil, err
 		}
+		trimmedComment := strings.TrimSpace(comment)
+		commentRunes := utf8.RuneCountInString(trimmedComment)
+		if commentRunes > 500 {
+			return nil, apperr.BadRequest("COMMENT_TOO_LONG", "approval comment must not exceed 500 characters (got %d)", commentRunes)
+		}
+		if decision == "REJECT" && commentRunes == 0 {
+			return nil, apperr.BadRequest("REJECTION_COMMENT_REQUIRED", "rejection comment is required")
+		}
+		comment = trimmedComment
 		if decision == "REJECT" {
 			if err := e.cancelSchedule(ctx, ar, voter, comment); err != nil {
 				return nil, err
@@ -1419,7 +1505,38 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
 			visible = append(visible, h.Engine.viewFor(r.Context(), actor, ar))
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": visible})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": visible, "total": len(visible)})
+}
+
+func (h *Handler) listAllApprovals(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepareActor(w, r)
+	if !ok {
+		return
+	}
+	ontology := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	actionType := strings.TrimSpace(r.URL.Query().Get("actionType"))
+	list, err := h.Engine.ListApprovals(r.Context(), ontology, status, actionType, 200)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	p := actorPrincipal(actor)
+	visible := []ApprovalView{}
+	for _, ar := range list {
+		if ar.Ontology != "" && !p.MayUseOntology(ar.Ontology) {
+			continue
+		}
+		canSee, err := h.Engine.canSeeApproval(r.Context(), actor, ar)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		if canSee {
+			visible = append(visible, h.Engine.viewFor(r.Context(), actor, ar))
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": visible, "total": len(visible)})
 }
 
 func (h *Handler) getApproval(w http.ResponseWriter, r *http.Request) {
