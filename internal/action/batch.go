@@ -2,6 +2,8 @@ package action
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/acme/ontology/internal/authz"
@@ -55,11 +57,28 @@ func (l *batchOverlayLoader) GetMany(ctx context.Context, ont *spec.CompiledOnto
 }
 
 func (l *batchOverlayLoader) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f objstore.Filter, page objstore.Page) ([]*objstore.Object, string, error) {
-	return l.base.Find(ctx, ont, typ, f, page)
+	found, next, err := l.base.Find(ctx, ont, typ, f, page)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]*objstore.Object, 0, len(found))
+	for _, o := range found {
+		if l.deleted[o.Ref] {
+			continue
+		}
+		if changed, ok := l.live[o.Ref]; ok {
+			cp := *changed
+			cp.Props = clonePropMap(changed.Props)
+			o = &cp
+		}
+		out = append(out, o)
+	}
+	return out, next, nil
 }
 
 func (l *batchOverlayLoader) applyEdits(ont *spec.CompiledOntology, edits []objstore.Edit, known map[objstore.ObjectRef]*objstore.Object) {
 	for _, ed := range edits {
+		ed, _ = objstore.ForeignKeyEdit(ont, ed)
 		switch ed.Op {
 		case objstore.OpCreate:
 			props := clonePropMap(ed.Changes)
@@ -248,7 +267,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 		if err := staged.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
-			return nil, failAt(err)
+			return nil, failAt(mapCommitErr(err))
 		}
 		if err := staged.resolveObjectifiedLinkEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 			return nil, failAt(err)
@@ -270,14 +289,22 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 		auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
+		var unknown []objstore.ObjectRef // objects that a function edits without being parameters
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
 				totalTouched[edits[i].Target] = true
 			}
-			// If this object was already modified earlier in the same batch, disable expectedVersion
-			// check on subsequent runs inside the same DB tx (first run already locked baseline version).
-			if _, priorInBatch := overlay.live[edits[i].Ref]; priorInBatch && edits[i].ExpectedVersion > 0 {
+			ref := objstore.EditedObject(ont, edits[i])
+			if _, ok := objs[ref]; !ok && edits[i].Op != objstore.OpCreate {
+				unknown = append(unknown, ref)
+			}
+			// An object that an earlier run of the batch changed is locked by the transaction, and its version there may
+			// differ from the one counted here. So the version is checked now and not again with the commit.
+			if prior, ok := overlay.live[ref]; ok && edits[i].ExpectedVersion > 0 {
+				if edits[i].ExpectedVersion != prior.Version {
+					return nil, failAt(mapCommitErr(fmt.Errorf("%w: %s", objstore.ErrStale, ref)))
+				}
 				edits[i].ExpectedVersion = 0
 			}
 		}
@@ -307,6 +334,13 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			Result:         res,
 			CausalDepth:    req.CausalDepth,
 		})
+		if len(unknown) > 0 {
+			found, err := overlay.GetMany(ctx, ont, unknown)
+			if err != nil {
+				return nil, failAt(err)
+			}
+			maps.Copy(objs, found)
+		}
 		overlay.applyEdits(ont, edits, objs)
 	}
 

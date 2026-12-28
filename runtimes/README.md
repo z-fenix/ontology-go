@@ -37,7 +37,13 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 }
 ```
 
-- 返回 `200 {"edits": [...]}`。每条编辑是 `{op, type, pk, changes?, expectedVersion?, linkType?, target?}`，`op` 取 CREATE / MODIFY / DELETE / LINK / UNLINK。
+- 返回 `200 {"edits": [...]}`。每条编辑是 `{op, type, pk, changes?, expectedVersion?, linkType?, target?}`，`op` 取 CREATE / MODIFY / CREATE_OR_MODIFY / DELETE / LINK / UPDATE_LINK / UNLINK。
+- **修改已有对象必须带版本号**，即函数收到或读到该对象时的 `version`。缺少时返回 `422 EDIT_VALIDATION_FAILED`，整个动作不提交。对象在此期间被别人改过时，平台重新读取对象并再调用一次函数，仍然冲突则返回 `409 STALE_OBJECT`。
+  - MODIFY 和 DELETE 用 `expectedVersion`。
+  - LINK 和 UNLINK 改的是外键所在的对象：外键在 `type`/`pk` 一端时用 `expectedVersion`，在 `target` 一端时用 `target.expectedVersion`。不确定时两端都带。用连接表的关系不需要版本号。
+  - CREATE_OR_MODIFY 可以不带，由平台在函数返回后查出当前版本，所以只适合不依赖旧值的写入。带了版本号而对象已被删除时，按版本冲突处理，不会重新创建。
+  - 同一次调用里，前面的编辑已经创建或修改过的对象不需要再带。
+  - TypeScript 和 Python 的 `edit.*` 会从传入的对象自动取版本号；Go 需要自己填，如 `ExpectedVersion: functionsdk.Ptr(obj.Version)`。
 - `decimal` 参数是 JSON 数字，对象的 `decimal` 属性是文本，两者都保留每一位数字。TypeScript 的 `JSON.parse` 和 Python 的 `json.loads` 会把 JSON 数字读成浮点数，只能保证 15 位有效数字；更大的金额请放在对象属性里，或用 Go（`functionsdk` 给出 `json.Number`）。计算金额请用十进制库，返回时用文本，如 `"changes": {"balance": "80.00"}`，平台会原样存储。
 - 业务规则拒绝返回 `422 {"errorCode": "...", "message": "..."}`，错误码原样返回给调用者。
 - 其他非 200 状态都按 `FUNCTION_FAILED` 处理。

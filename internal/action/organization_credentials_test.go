@@ -61,7 +61,7 @@ func TestWebhooksOfFunctionsUseTheCredentialsOfTheOrganization(t *testing.T) {
 			defer resp.Body.Close()
 			status = resp.StatusCode
 			_ = json.NewDecoder(resp.Body).Decode(&answer)
-			_, _ = w.Write([]byte(`{"edits":[{"op":"MODIFY","type":"Aircraft","pk":"B-1234","changes":{"status":"GROUNDED"}}]}`))
+			_, _ = w.Write([]byte(`{"edits":[{"op":"MODIFY","type":"Aircraft","pk":"B-1234","expectedVersion":1,"changes":{"status":"GROUNDED"}}]}`))
 		}))
 		e.Runtimes["python"].URL = rt.URL
 		_, err := e.Apply(tenant.WithOrg(context.Background(), tc.org), ground())

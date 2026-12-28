@@ -48,12 +48,13 @@ func TestActionMarkingsAccessAndMutationGating(t *testing.T) {
 			}
 		}
 		return []functionsdk.Edit{{
-			Op:          functionsdk.OpModify,
-			Type:        wo.Type,
-			PK:          wo.PK,
-			Markings:    next,
-			SetMarkings: true,
-			Changes:     map[string]any{"status": "IN_PROGRESS"},
+			Op:              functionsdk.OpModify,
+			Type:            wo.Type,
+			PK:              wo.PK,
+			ExpectedVersion: &wo.Version,
+			Markings:        next,
+			SetMarkings:     true,
+			Changes:         map[string]any{"status": "IN_PROGRESS"},
 		}}, nil
 	})
 

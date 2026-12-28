@@ -122,6 +122,13 @@ type functionRequest struct {
 	Reader     wireReader               `json:"reader"`
 }
 
+// wireTarget is the other end of a link. ExpectedVersion is needed if the link changes that object.
+type wireTarget struct {
+	Type            string `json:"type"`
+	PK              string `json:"pk"`
+	ExpectedVersion int64  `json:"expectedVersion,omitempty"`
+}
+
 type wireEdit struct {
 	Op              string         `json:"op"`
 	Type            string         `json:"type"`
@@ -131,7 +138,7 @@ type wireEdit struct {
 	SetMarkings     bool           `json:"setMarkings,omitempty"`
 	ExpectedVersion int64          `json:"expectedVersion,omitempty"`
 	LinkType        string         `json:"linkType,omitempty"`
-	Target          *wireRef       `json:"target,omitempty"`
+	Target          *wireTarget    `json:"target,omitempty"`
 }
 
 type functionResponse struct {
@@ -879,12 +886,14 @@ func (rt *RemoteRuntime) doInvoke(ctx context.Context, ref string, inv *invocati
 	return &out, nil
 }
 
-// decodeEdits converts wire edits, coercing changed values to their property types.
+// decodeEdits converts wire edits, coercing changed values to their property types. An edit that changes an existing
+// object must give the version that the function read, or it could overwrite a change that the function has not seen.
 func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, error) {
 	bad := func(i int, format string, args ...any) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", "function edit %d: %s", i, fmt.Sprintf(format, args...))
 	}
 	out := make([]objstore.Edit, 0, len(in))
+	touched := map[objstore.ObjectRef]bool{} // created here, or checked against the version of an earlier edit
 	for i, we := range in {
 		op := objstore.EditOp(strings.ToUpper(we.Op))
 		switch op {
@@ -898,12 +907,25 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 		}
 		ed := objstore.Edit{Op: op, Ref: objstore.ObjectRef{Type: we.Type, PK: we.PK},
 			Markings: we.Markings, SetMarkings: we.SetMarkings || len(we.Markings) > 0,
-			ExpectedVersion: we.ExpectedVersion, LinkType: we.LinkType}
+			ExpectedVersion: max(we.ExpectedVersion, 0), LinkType: we.LinkType}
 		if op == objstore.OpLink || op == objstore.OpUpdateLink || op == objstore.OpUnlink {
 			if we.LinkType == "" || we.Target == nil || we.Target.Type == "" || we.Target.PK == "" {
 				return nil, bad(i, "%s needs linkType and target", op)
 			}
 			ed.Target = objstore.ObjectRef{Type: we.Target.Type, PK: we.Target.PK}
+		}
+		fk, isFK := objstore.ForeignKeyEdit(ont, ed)
+		field := "expectedVersion"
+		if fk.Ref != ed.Ref {
+			field, ed.ExpectedVersion = "target.expectedVersion", max(we.Target.ExpectedVersion, 0)
+		}
+		if isFK || op == objstore.OpModify || op == objstore.OpDelete {
+			if ed.ExpectedVersion == 0 && !touched[fk.Ref] && ont.ObjectTypes[fk.Ref.Type] != nil {
+				return nil, bad(i, "%s needs %s, the version of %s that the function read", op, field, fk.Ref)
+			}
+			touched[fk.Ref] = true
+		} else if op == objstore.OpCreate || op == objstore.OpCreateOrModify {
+			touched[fk.Ref] = true
 		}
 		if len(we.Changes) > 0 {
 			ed.Changes = make(map[string]any, len(we.Changes))

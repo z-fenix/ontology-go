@@ -86,7 +86,8 @@ type Edit struct {
 	SetMarkings bool
 	// Restore marks a CREATE edit issued by Action Undo that resurrects a soft-deleted row even when pkReuse=forbid.
 	Restore bool
-	// ExpectedVersion enables optimistic locking (MODIFY/DELETE/Restore, and the FK holder of LINK/UNLINK). 0 disables it.
+	// ExpectedVersion enables optimistic locking: the version of the object that the edit changes (see EditedObject)
+	// must still be this one. 0 disables it.
 	ExpectedVersion int64
 	// LinkType and Target (the To-side object) are used by LINK/UNLINK.
 	LinkType string
@@ -513,6 +514,32 @@ func fkHolderIsFrom(lt *spec.LinkType) bool {
 		return lt.ForeignKey.On == lt.From.ObjectType
 	}
 	return lt.From.Cardinality == spec.CardOne
+}
+
+// ForeignKeyEdit returns the MODIFY that a LINK or UNLINK amounts to if its link type keeps a foreign key on one of the
+// two objects. It reports false for every other edit.
+func ForeignKeyEdit(ont *spec.CompiledOntology, e Edit) (Edit, bool) {
+	lt := ont.LinkTypes[e.LinkType]
+	if (e.Op != OpLink && e.Op != OpUnlink) || lt == nil || lt.ViaObjectType != nil || lt.ForeignKey == nil || isManyToMany(lt) {
+		return e, false
+	}
+	holder, target := e.Ref, e.Target
+	if !fkHolderIsFrom(lt) {
+		holder, target = target, holder
+	}
+	var key any
+	if ot := ont.ObjectTypes[holder.Type]; e.Op == OpLink && ot != nil && ot.Properties[lt.ForeignKey.Property] != nil {
+		if v, err := pkToValue(ot.Properties[lt.ForeignKey.Property], target.PK); err == nil {
+			key = v
+		}
+	}
+	return Edit{Op: OpModify, Ref: holder, Changes: map[string]any{lt.ForeignKey.Property: key}, ExpectedVersion: e.ExpectedVersion}, true
+}
+
+// EditedObject returns the object that e changes: the holder of the foreign key for a link that has one, else e.Ref.
+func EditedObject(ont *spec.CompiledOntology, e Edit) ObjectRef {
+	fk, _ := ForeignKeyEdit(ont, e)
+	return fk.Ref
 }
 
 // LinkEnd is the object at the other end of a many-to-many link, with the properties of the link.

@@ -62,13 +62,19 @@ type Object struct {
 type TargetRef struct {
 	Type string `json:"type"`
 	PK   string `json:"pk"`
+	// ExpectedVersion is the Version the function read the target with. It is required when the link type keeps its
+	// foreign key on the target, because the edit then changes the target.
+	ExpectedVersion *int64 `json:"expectedVersion,omitempty"`
 }
 
 // Edit is a single atomic edit returned by an ActionFunc. Functions never write to the DB directly.
 type Edit struct {
-	Op              EditOp         `json:"op"`
-	Type            string         `json:"type"`
-	PK              string         `json:"pk"`
+	Op   EditOp `json:"op"`
+	Type string `json:"type"`
+	PK   string `json:"pk"`
+	// ExpectedVersion is the Version the function read the object with. If the object has changed since, nothing is
+	// written and the function is called again. The platform refuses a MODIFY or DELETE without it, and a LINK or UNLINK
+	// whose foreign key is on this object. An object that an earlier edit of the same call created or changed needs none.
 	ExpectedVersion *int64         `json:"expectedVersion,omitempty"`
 	Changes         map[string]any `json:"changes,omitempty"`
 	Markings        []string       `json:"markings,omitempty"`

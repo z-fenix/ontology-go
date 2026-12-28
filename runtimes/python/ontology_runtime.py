@@ -146,7 +146,12 @@ def _ref(o):
 
 
 class edit:
-    """Edit constructors. Objects may be Obj instances or (type, pk) tuples."""
+    """Edit constructors. Objects may be Obj instances or (type, pk) tuples.
+
+    The platform refuses to change an object without the version that the function read, so that a
+    concurrent change is never overwritten. Pass the Obj that the function received or read. A tuple
+    will do only for an object that an earlier edit of the same call created or changed.
+    """
 
     @staticmethod
     def create(type_, pk, **changes):
@@ -170,9 +175,14 @@ class edit:
 
     @staticmethod
     def link(obj, link_type, target):
-        t, pk, _ = _ref(obj)
-        tt, tpk, _ = _ref(target)
-        return {"op": "LINK", "type": t, "pk": pk, "linkType": link_type, "target": {"type": tt, "pk": tpk}}
+        t, pk, v = _ref(obj)
+        tt, tpk, tv = _ref(target)
+        e = {"op": "LINK", "type": t, "pk": pk, "linkType": link_type, "target": {"type": tt, "pk": tpk}}
+        if v:
+            e["expectedVersion"] = v
+        if tv:
+            e["target"]["expectedVersion"] = tv
+        return e
 
     @staticmethod
     def unlink(obj, link_type, target):

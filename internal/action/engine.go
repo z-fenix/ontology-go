@@ -585,10 +585,10 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			}
 		}
 		for i := range edits {
-			k := edits[i].Ref.Type + ":" + edits[i].Ref.PK
-			if exp, ok := req.ExpectedBaselineVersions[k]; ok && edits[i].ExpectedVersion > 0 && edits[i].ExpectedVersion != exp {
+			ref := objstore.EditedObject(ont, edits[i])
+			if exp, ok := req.ExpectedBaselineVersions[ref.Type+":"+ref.PK]; ok && edits[i].ExpectedVersion > 0 && edits[i].ExpectedVersion != exp {
 				return nil, apperr.Conflict("APPROVAL_VERSION_CONFLICT",
-					"object %s changed from version %d to %d while awaiting approval", edits[i].Ref, exp, edits[i].ExpectedVersion)
+					"object %s changed from version %d to %d while awaiting approval", ref, exp, edits[i].ExpectedVersion)
 			}
 		}
 	}
@@ -1417,6 +1417,8 @@ func (e *Engine) resolveUpsertEdits(ctx context.Context, ont *spec.CompiledOntol
 					ed.ExpectedVersion = existing.Version
 				}
 				delete(ed.Changes, ot.PrimaryKey)
+			} else if ed.ExpectedVersion > 0 { // the function read the object, and it was deleted since
+				return fmt.Errorf("%w: %s", objstore.ErrStale, ed.Ref)
 			} else {
 				ed.Op = objstore.OpCreate
 				localLive[ed.Ref] = true

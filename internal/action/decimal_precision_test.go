@@ -145,7 +145,8 @@ func TestFunctionsExchangeExactDecimals(t *testing.T) {
 			var sent any
 			mountActionSDK(t, e, "money_fn", "book", func(_ context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
 				sent = req.Params["amount"]
-				return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: "Account", PK: "A-1", Changes: map[string]any{"balance": form(largeAmount)}}}, nil
+				return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: "Account", PK: "A-1", ExpectedVersion: &req.Objects["account"].Version,
+					Changes: map[string]any{"balance": form(largeAmount)}}}, nil
 			})
 			if _, err := e.Apply(context.Background(), moneyRequest("bookFunction", hugeAmount)); err != nil {
 				t.Fatal(err)

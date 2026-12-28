@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { invoke, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
+import { edit, invoke, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
 import "./example_functions.ts";
 import "./isolation_fixture.ts";
 
@@ -78,6 +78,15 @@ test("groundAircraft returns edits", async () => {
   assert.equal(body.edits[1].expectedVersion, 4);
   assert.equal(body.edits[2].op, "CREATE");
   assert.equal(body.edits[2].changes.tailNumber, "B-1234");
+});
+
+test("links carry the versions of both objects", () => {
+  const aircraft = { type: "Aircraft", pk: "B-1234", version: 2, props: {} };
+  const workOrder = { type: "WorkOrder", pk: "WO-1", version: 4, props: {} };
+  const link = { type: "Aircraft", pk: "B-1234", linkType: "aircraftWorkOrders", expectedVersion: 2, target: { type: "WorkOrder", pk: "WO-1", expectedVersion: 4 } };
+  assert.deepEqual(edit.link(aircraft, "aircraftWorkOrders", workOrder), { op: "LINK", ...link });
+  assert.deepEqual(edit.unlink(aircraft, "aircraftWorkOrders", workOrder), { op: "UNLINK", ...link });
+  assert.deepEqual(edit.link(aircraft, "aircraftWorkOrders", { type: "WorkOrder", pk: "WO-NEW" }).target, { type: "WorkOrder", pk: "WO-NEW" });
 });
 
 test("business rule rejection is a 422 with its code", async () => {

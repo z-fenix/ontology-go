@@ -34,7 +34,7 @@ func fakeRuntime(t *testing.T, mode string) *httptest.Server {
 			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
 			return
 		case "badvalue":
-			_, _ = w.Write([]byte(`{"edits":[{"op":"MODIFY","type":"WorkOrder","pk":"WO-1","changes":{"priority":"high"}}]}`))
+			_, _ = w.Write([]byte(`{"edits":[{"op":"MODIFY","type":"WorkOrder","pk":"WO-1","expectedVersion":1,"changes":{"priority":"high"}}]}`))
 			return
 		}
 		ac := req.Objects["aircraft"]
