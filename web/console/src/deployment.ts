@@ -3,6 +3,10 @@
 export interface Deployment {
   iamPublicUrl?: string;
   mapTileUrl?: string;
+  portalUrl?: string;
+  enterpriseWorkbenchUrl?: string;
+  mroUrl?: string;
+  supplyChainUrl?: string;
 }
 
 declare global {

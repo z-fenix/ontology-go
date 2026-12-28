@@ -3,27 +3,57 @@ import {
   Bell,
   BookOpen,
   ClipboardCheck,
+  Download,
+  ExternalLink,
   Globe,
   Home,
   Layers,
   LayoutDashboard,
   LogOut,
   Moon,
+  Plus,
   Sparkles,
   Sun,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SessionConfig } from "../api";
-import { useTheme } from "../design-system";
+import {
+  createPortalWorkspace,
+  exportLiveReportPDF,
+  getCompiledOntology,
+  getWorkshopApp,
+  renderLiveReport,
+  type SessionConfig,
+} from "../api";
+import { deployment } from "../deployment";
+import { Spinner, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
-import type { NotificationInboxItem, OntologySummary, PortalMeResponse } from "../types";
-import { EmptyStateView, ModernButton, OverlayDrawer } from "../primitives";
+import type {
+  CompiledOntology,
+  EvaluatedLiveReport,
+  NotificationInboxItem,
+  OntologySummary,
+  PortalMeResponse,
+  WorkshopAppSpec,
+} from "../types";
+import { resolvePortalLink } from "../utils/portalLink";
+import {
+  EmptyStateView,
+  ModernButton,
+  NoticeBanner,
+  OverlayDrawer,
+  TextField,
+  useModernToast,
+} from "../primitives";
 import { NotificationBellPopover } from "./NotificationBellPopover";
 import { NotificationsHubPage } from "./NotificationsHubPage";
 import { UnifiedApprovalsPage } from "./UnifiedApprovalsPage";
 
-export type PortalStageKey = "home" | "approvals" | "notifications" | "reports";
+const WorkshopAppRenderer = lazy(() =>
+  import("../views/ViewEngine").then((m) => ({ default: m.WorkshopAppRenderer })),
+);
+
+export type PortalStageKey = "home" | "approvals" | "notifications" | "reports" | "app" | "report-detail";
 
 export interface BusinessPortalShellProps {
   session: SessionConfig;
@@ -35,14 +65,18 @@ export interface BusinessPortalShellProps {
   notifyLiveConnected: boolean;
   initialStage?: PortalStageKey;
   initialApprovalId?: string;
+  initialLink?: string;
   onInboxChanged: (items: NotificationInboxItem[], unread: number) => void;
   onOpenNotification: (item: NotificationInboxItem) => void;
   onMarkAllNotificationsRead: () => void;
   onSwitchToConsole?: () => void;
   onSwitchToLegacy: () => void;
   onSignOut: () => void;
+  onRefreshPortal?: () => void;
   onOpenWorkshopApp?: (ontology: string, appName: string) => void;
 }
+
+const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/;
 
 export function BusinessPortalShell({
   session,
@@ -54,23 +88,85 @@ export function BusinessPortalShell({
   notifyLiveConnected,
   initialStage = "home",
   initialApprovalId = "",
+  initialLink = "",
   onInboxChanged,
   onOpenNotification,
   onMarkAllNotificationsRead,
   onSwitchToConsole,
   onSwitchToLegacy,
   onSignOut,
+  onRefreshPortal,
   onOpenWorkshopApp,
 }: BusinessPortalShellProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isEn = i18n.language.startsWith("en");
   const locale = getCurrentLocale();
   const { theme, toggleTheme } = useTheme();
+  const { pushToast } = useModernToast();
 
   const [selectedWsId, setSelectedWsId] = useState<string>(portalMe.workspaces[0]?.id || "");
   const [stage, setStage] = useState<PortalStageKey>(initialStage);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const avatarRef = useRef<HTMLDivElement>(null);
+
+  // Embedded Workshop app & Live Report state
+  const [embeddedApp, setEmbeddedApp] = useState<{
+    ontology: CompiledOntology;
+    app: WorkshopAppSpec;
+  } | null>(null);
+  const [embeddedReport, setEmbeddedReport] = useState<{
+    ontology: string;
+    reportId: string;
+    evaluated: EvaluatedLiveReport;
+  } | null>(null);
+  const [stageLoading, setStageLoading] = useState(false);
+  const [stageError, setStageError] = useState("");
+
+  // Workspace orchestration drawer (admin/owner)
+  const [wsDrawerOpen, setWsDrawerOpen] = useState(false);
+  const [wsSlug, setWsSlug] = useState("");
+  const [wsName, setWsName] = useState("");
+  const [wsErr, setWsErr] = useState("");
+  const [wsSaving, setWsSaving] = useState(false);
+
+  const consoleOnlyNotice = useMemo(() => {
+    if (!initialLink || portalMe.canSwitchConsole) return null;
+    const resolved = resolvePortalLink(initialLink, session.ontology, portalMe.accessibleApps);
+    return resolved.kind === "console" ? resolved.page : null;
+  }, [initialLink, portalMe.canSwitchConsole, portalMe.accessibleApps, session.ontology]);
+
+  const standaloneApps = useMemo(() => {
+    const list: Array<{ id: string; label: string; url: string; desc: string }> = [];
+    const ewUrl = deployment.enterpriseWorkbenchUrl || import.meta.env.VITE_ENTERPRISE_WORKBENCH_URL || "";
+    const mroUrl = deployment.mroUrl || import.meta.env.VITE_MRO_URL || "";
+    const scUrl = deployment.supplyChainUrl || import.meta.env.VITE_SUPPLY_CHAIN_URL || "";
+    if (ewUrl) {
+      list.push({
+        id: "enterprise-workbench",
+        label: isEn ? "Enterprise Agent Workbench" : "企业智能体工作台",
+        url: ewUrl,
+        desc: isEn ? "Financial reconciliation & questionnaire review" : "财务核对与客户问卷审核",
+      });
+    }
+    if (mroUrl) {
+      list.push({
+        id: "mro-board",
+        label: isEn ? "Aviation MRO Board" : "航空维修看板",
+        url: mroUrl,
+        desc: isEn ? "Work-order dispatch & AOG tracking" : "航材维修派工与停场管理",
+      });
+    }
+    if (scUrl) {
+      list.push({
+        id: "supply-chain-tower",
+        label: isEn ? "Supply Chain Control Tower" : "供应链控制塔",
+        url: scUrl,
+        desc: isEn ? "Disruption triage, inventory & sandbox playbooks" : "断链预警、库存调拨与沙箱推演",
+      });
+    }
+    return list;
+  }, [isEn]);
 
   useEffect(() => {
     if (!avatarOpen) return;
@@ -91,6 +187,87 @@ export function BusinessPortalShell({
   const activeWorkspace = portalMe.workspaces.find((w) => w.id === selectedWsId) ?? portalMe.workspaces[0];
   const initials = (userDisplayName || session.actor || "U").slice(0, 2).toUpperCase();
 
+  const openEmbeddedApp = async (ontologyName: string, appName: string) => {
+    setStageLoading(true);
+    setStageError("");
+    try {
+      const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+      const [ont, app] = await Promise.all([getCompiledOntology(cfg), getWorkshopApp(cfg, appName)]);
+      setEmbeddedApp({ ontology: ont, app });
+      setStage("app");
+    } catch (e) {
+      setStageError((e as Error).message || "Failed to load app");
+      onOpenWorkshopApp?.(ontologyName, appName);
+    } finally {
+      setStageLoading(false);
+    }
+  };
+
+  const openEmbeddedReport = async (ontologyName: string, reportId: string) => {
+    setStageLoading(true);
+    setStageError("");
+    try {
+      const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+      const evaluated = await renderLiveReport(cfg, reportId);
+      setEmbeddedReport({ ontology: ontologyName, reportId, evaluated });
+      setStage("report-detail");
+    } catch (e) {
+      setStageError((e as Error).message || "Failed to load report");
+    } finally {
+      setStageLoading(false);
+    }
+  };
+
+  const handleExportReportPdf = async () => {
+    if (!embeddedReport) return;
+    try {
+      const cfg: SessionConfig = { ...session, ontology: embeddedReport.ontology };
+      const res = await exportLiveReportPDF(cfg, embeddedReport.reportId);
+      if (res.blob) {
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.filename || `${embeddedReport.reportId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+      pushToast(isEn ? "Report PDF exported" : "简报 PDF 已导出", { tone: "success" });
+    } catch (e) {
+      pushToast((e as Error).message || "PDF export failed", { tone: "error" });
+    }
+  };
+
+  const handleCreateWorkspace = async () => {
+    const cleanSlug = wsSlug.trim();
+    if (!SLUG_RE.test(cleanSlug)) {
+      setWsErr(
+        isEn
+          ? "Slug must be 2–64 chars, starting with a letter (letters, digits, _, -)."
+          : "工作空间标识需 2–64 字符，以字母开头，仅含字母、数字、下划线或短横线。",
+      );
+      return;
+    }
+    setWsSaving(true);
+    setWsErr("");
+    try {
+      await createPortalWorkspace(session, {
+        slug: cleanSlug,
+        displayName: wsName.trim() || cleanSlug,
+      });
+      pushToast(isEn ? "Workspace created" : "工作空间已创建", { tone: "success" });
+      setWsSlug("");
+      setWsName("");
+      setWsDrawerOpen(false);
+      onRefreshPortal?.();
+    } catch (e) {
+      setWsErr((e as Error).message || "Failed to create workspace");
+    } finally {
+      setWsSaving(false);
+    }
+  };
+
   return (
     <div
       data-edition="modern"
@@ -98,7 +275,7 @@ export function BusinessPortalShell({
       className="h-full w-full flex flex-col overflow-hidden"
       style={{ background: "var(--er-canvas)", color: "var(--er-text)" }}
     >
-      {/* 56px Portal Top Bar (no group rail or module column) */}
+      {/* 56px Portal Top Bar */}
       <header
         className="h-14 px-5 border-b flex items-center justify-between gap-4 shrink-0"
         style={{ background: "var(--er-canvas)", borderColor: "var(--er-line)" }}
@@ -167,6 +344,18 @@ export function BusinessPortalShell({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {portalMe.isAdmin && (
+            <ModernButton
+              size="sm"
+              variant="secondary"
+              icon={<Plus size={13} />}
+              onPress={() => setWsDrawerOpen(true)}
+              data-testid="portal-new-workspace-btn"
+            >
+              {isEn ? "New Workspace" : "新建工作空间"}
+            </ModernButton>
+          )}
+
           <ModernButton
             size="sm"
             variant="secondary"
@@ -292,6 +481,28 @@ export function BusinessPortalShell({
 
       {/* Portal Stage Content */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {consoleOnlyNotice && (
+          <div className="px-6 pt-4 shrink-0">
+            <NoticeBanner
+              tone="warn"
+              title={isEn ? "This link requires Console access" : "该链接指向控制台功能，无法在业务门户打开"}
+              data-testid="portal-console-only-banner"
+            >
+              {isEn
+                ? `Target page: ${consoleOnlyNotice}. Contact your workspace administrator (${activeWorkspace?.displayName || "platform_admin"}) to handle it.`
+                : `目标页面：${consoleOnlyNotice}。请联系工作空间管理员（${activeWorkspace?.displayName || "平台管理员"}）在控制台处理。`}
+            </NoticeBanner>
+          </div>
+        )}
+
+        {stageError && (
+          <div className="px-6 pt-4 shrink-0">
+            <NoticeBanner tone="danger" onDismiss={() => setStageError("")}>
+              {stageError}
+            </NoticeBanner>
+          </div>
+        )}
+
         {stage === "approvals" && (
           <UnifiedApprovalsPage
             session={session}
@@ -309,13 +520,95 @@ export function BusinessPortalShell({
           />
         )}
 
+        {stage === "app" && embeddedApp && (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portal-embedded-app">
+            <div
+              className="h-11 px-5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+            >
+              <div className="flex items-center gap-2">
+                <ModernButton
+                  size="sm"
+                  variant="ghost"
+                  icon={<ArrowLeft size={13} />}
+                  onPress={() => setStage("home")}
+                >
+                  {t("workspace.portal.backToHome")}
+                </ModernButton>
+                <span className="text-[13px] font-semibold">
+                  {embeddedApp.app.displayName || embeddedApp.app.apiName}
+                </span>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-5">
+              <Suspense fallback={<Spinner label="Loading app..." />}>
+                <WorkshopAppRenderer
+                  appSpec={embeddedApp.app}
+                  ontology={embeddedApp.ontology}
+                  session={{ ...session, ontology: embeddedApp.ontology.apiName }}
+                />
+              </Suspense>
+            </div>
+          </div>
+        )}
+
+        {stage === "report-detail" && embeddedReport && (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portal-embedded-report">
+            <div
+              className="h-11 px-5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+            >
+              <div className="flex items-center gap-2">
+                <ModernButton
+                  size="sm"
+                  variant="ghost"
+                  icon={<ArrowLeft size={13} />}
+                  onPress={() => setStage("reports")}
+                >
+                  {t("workspace.portal.backToHome")}
+                </ModernButton>
+                <span className="text-[13px] font-semibold">{embeddedReport.evaluated.title}</span>
+              </div>
+              <ModernButton
+                size="sm"
+                variant="secondary"
+                icon={<Download size={13} />}
+                onPress={() => void handleExportReportPdf()}
+              >
+                PDF
+              </ModernButton>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-6">
+              <div className="max-w-[960px] mx-auto flex flex-col gap-4">
+                {(embeddedReport.evaluated.sections ?? []).map((sec, idx) => (
+                  <section
+                    key={idx}
+                    className="p-4 rounded-[6px] border"
+                    style={{ borderColor: "var(--er-line)", background: "var(--er-canvas)" }}
+                  >
+                    <h3 className="text-[14px] font-semibold m-0 mb-2">{sec.title || `Section ${idx + 1}`}</h3>
+                    <div className="text-[13px] whitespace-pre-wrap" style={{ color: "var(--er-text-2)" }}>
+                      {sec.markdown ||
+                        (sec.metricValue !== undefined && sec.metricValue !== null
+                          ? `${sec.metricValue}${sec.unit ? ` ${sec.unit}` : ""}`
+                          : sec.rowCount !== undefined
+                            ? `${sec.rowCount} rows`
+                            : "—")}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {(stage === "home" || stage === "reports") && (
           <div className="flex-1 min-h-0 overflow-y-auto p-6">
             <div className="max-w-[1200px] mx-auto flex flex-col gap-6">
               {stage === "home" && (
                 <section className="flex flex-col gap-3">
                   <h2 className="text-[16px] font-semibold m-0">{t("workspace.portal.appsSection")}</h2>
-                  {(activeWorkspace?.pinnedApps?.length ?? 0) === 0 && portalMe.accessibleApps.length === 0 ? (
+                  {portalMe.accessibleApps.length === 0 ? (
                     <EmptyStateView
                       kind="empty"
                       title={t("workspace.portal.noWorkspace")}
@@ -335,21 +628,47 @@ export function BusinessPortalShell({
                               {app.ontology}
                             </div>
                           </div>
-                          {onOpenWorkshopApp && (
-                            <div className="flex justify-end">
-                              <ModernButton
-                                size="sm"
-                                variant="primary"
-                                onPress={() => onOpenWorkshopApp(app.ontology, app.appName)}
-                              >
-                                {t("workspace.portal.openApp")}
-                              </ModernButton>
-                            </div>
-                          )}
+                          <div className="flex justify-end">
+                            <ModernButton
+                              size="sm"
+                              variant="primary"
+                              loading={stageLoading}
+                              onPress={() => void openEmbeddedApp(app.ontology, app.appName)}
+                            >
+                              {t("workspace.portal.openApp")}
+                            </ModernButton>
+                          </div>
                         </div>
                       ))}
                     </div>
                   )}
+                </section>
+              )}
+
+              {/* Standalone external apps shown ONLY when deployment URLs are configured */}
+              {stage === "home" && standaloneApps.length > 0 && (
+                <section className="flex flex-col gap-3" data-testid="portal-standalone-apps">
+                  <h2 className="text-[16px] font-semibold m-0">
+                    {isEn ? "Standalone Applications" : "独立应用"}
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {standaloneApps.map((ext) => (
+                      <a
+                        key={ext.id}
+                        href={ext.url}
+                        className="p-4 rounded-[6px] border flex flex-col justify-between gap-2 no-underline hover:bg-[var(--er-subtle)]"
+                        style={{ borderColor: "var(--er-line)", color: "var(--er-text)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[14px] font-semibold">{ext.label}</span>
+                          <ExternalLink size={14} style={{ color: "var(--er-accent)" }} aria-hidden="true" />
+                        </div>
+                        <span className="text-[12px]" style={{ color: "var(--er-text-2)" }}>
+                          {ext.desc}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
                 </section>
               )}
 
@@ -367,9 +686,21 @@ export function BusinessPortalShell({
                         className="p-4 rounded-[6px] border flex flex-col justify-between gap-2"
                         style={{ background: "var(--er-subtle)", borderColor: "var(--er-line)" }}
                       >
-                        <div className="text-[14px] font-semibold">{rep.label || rep.reportId}</div>
-                        <div className="text-[12px] er-mono" style={{ color: "var(--er-text-3)" }}>
-                          {rep.ontology}
+                        <div>
+                          <div className="text-[14px] font-semibold">{rep.label || rep.reportId}</div>
+                          <div className="text-[12px] er-mono mt-0.5" style={{ color: "var(--er-text-3)" }}>
+                            {rep.ontology}
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <ModernButton
+                            size="sm"
+                            variant="secondary"
+                            loading={stageLoading}
+                            onPress={() => void openEmbeddedReport(rep.ontology, rep.reportId)}
+                          >
+                            {t("workspace.portal.openReport")}
+                          </ModernButton>
                         </div>
                       </div>
                     ))}
@@ -398,6 +729,47 @@ export function BusinessPortalShell({
                 </div>
               ))
             : "—"}
+        </div>
+      </OverlayDrawer>
+
+      <OverlayDrawer
+        open={wsDrawerOpen}
+        onClose={() => setWsDrawerOpen(false)}
+        title={isEn ? "Create Portal Workspace" : "新建业务工作空间"}
+        hasUnsavedChanges={Boolean(wsSlug || wsName)}
+        footer={
+          <>
+            <ModernButton variant="secondary" onPress={() => setWsDrawerOpen(false)}>
+              {isEn ? "Cancel" : "取消"}
+            </ModernButton>
+            <ModernButton
+              variant="primary"
+              loading={wsSaving}
+              onPress={() => void handleCreateWorkspace()}
+              data-testid="portal-save-workspace-btn"
+            >
+              {isEn ? "Create" : "创建"}
+            </ModernButton>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          {wsErr && <NoticeBanner tone="danger">{wsErr}</NoticeBanner>}
+          <TextField
+            label={isEn ? "Workspace Slug" : "工作空间标识"}
+            required
+            value={wsSlug}
+            onChange={setWsSlug}
+            placeholder="supply_ops_desk"
+            data-testid="portal-ws-slug-input"
+          />
+          <TextField
+            label={isEn ? "Display Name" : "工作空间名称"}
+            value={wsName}
+            onChange={setWsName}
+            placeholder={isEn ? "Supply Ops Desk" : "供应链运营工作台"}
+            data-testid="portal-ws-name-input"
+          />
         </div>
       </OverlayDrawer>
     </div>

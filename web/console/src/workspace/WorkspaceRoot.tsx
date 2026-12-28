@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getCompiledOntology,
@@ -33,30 +33,22 @@ import type {
   ScenarioMeta,
 } from "../types";
 import { ModernToastProvider } from "../primitives";
+import { AgentStudioWorkspace } from "./AgentStudioWorkspace";
 import { BusinessPortalShell, type PortalStageKey } from "./BusinessPortalShell";
 import { BranchGovernanceWorkspace } from "./BranchGovernanceWorkspace";
 import { DataPipelinesWorkspace } from "./DataPipelinesWorkspace";
 import { EcosystemWorkspace } from "./EcosystemWorkspace";
 import { EnvironmentRailShell } from "./EnvironmentRailShell";
 import { GlobalSearchDialog } from "./GlobalSearchDialog";
+import { GovernanceOpsWorkspace } from "./GovernanceOpsWorkspace";
 import { LoginLandingView } from "./LoginLandingView";
 import { ModelingCatalogWorkspace } from "./ModelingCatalogWorkspace";
 import { NotificationsHubPage } from "./NotificationsHubPage";
+import { ObjectAnalysisWorkspace } from "./ObjectAnalysisWorkspace";
 import { OverviewPage } from "./OverviewPage";
 import { SessionExpiredDialog } from "./SessionExpiredDialog";
 import { UnifiedApprovalsPage } from "./UnifiedApprovalsPage";
 import { parseWorkspaceLink, type WorkspaceModuleKey } from "./navigation";
-
-// Lazily bridged domain modules rendered inside the redesigned Environment-Rail shell.
-const AipAgentStudioView = lazy(() => import("../modules/AipAgentStudioView").then((m) => ({ default: m.AipAgentStudioView })));
-const ComplianceGovernanceView = lazy(() => import("../modules/ComplianceGovernanceView").then((m) => ({ default: m.ComplianceGovernanceView })));
-const IamConsoleView = lazy(() => import("../modules/IamConsoleView").then((m) => ({ default: m.IamConsoleView })));
-const LiveReportsView = lazy(() => import("../modules/LiveReportsView").then((m) => ({ default: m.LiveReportsView })));
-const ObjectExplorerView = lazy(() => import("../modules/ObjectExplorerView").then((m) => ({ default: m.ObjectExplorerView })));
-const PlatformMonitorView = lazy(() => import("../modules/PlatformMonitorView").then((m) => ({ default: m.PlatformMonitorView })));
-const QuiverAnalysisView = lazy(() => import("../modules/QuiverAnalysisView").then((m) => ({ default: m.QuiverAnalysisView })));
-const VertexScenarioView = lazy(() => import("../modules/VertexScenarioView").then((m) => ({ default: m.VertexScenarioView })));
-const WorkshopAppsView = lazy(() => import("../modules/WorkshopAppsView").then((m) => ({ default: m.WorkshopAppsView })));
 
 export interface WorkspaceRootProps {
   initialSession?: StoredOidcSession | null;
@@ -375,6 +367,8 @@ export function WorkspaceRoot({
           notifyLiveConnected={notifyLiveConnected}
           initialStage={portalInitialStage}
           initialApprovalId={linkedApprovalId}
+          initialLink={initialSearch(OIDC_CLIENT_ID)}
+          onRefreshPortal={() => void loadPortalAndInbox()}
           onInboxChanged={(items, unread) => {
             setRecentNotifications(items.slice(0, 20));
             setUnreadNotifications(unread);
@@ -490,9 +484,21 @@ export function WorkspaceRoot({
                 </div>
               }
             >
-              {activeModule === "iam-console" && <IamConsoleView session={session} ontology={activeCompiled} />}
+              {activeModule === "iam-console" && (
+                <GovernanceOpsWorkspace
+                  mode="iam-console"
+                  session={session}
+                  ontology={activeCompiled}
+                  ontologies={ontologies}
+                />
+              )}
               {activeModule === "compliance-governance" && (
-                <ComplianceGovernanceView session={session} ontology={activeCompiled} ontologies={ontologies} />
+                <GovernanceOpsWorkspace
+                  mode="compliance-governance"
+                  session={session}
+                  ontology={activeCompiled}
+                  ontologies={ontologies}
+                />
               )}
               {activeModule === "packages" && (
                 <EcosystemWorkspace
@@ -524,27 +530,27 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "workshop" && (
-                <div className="p-5 overflow-y-auto flex-1">
-                  <WorkshopAppsView
-                    ontology={activeCompiled}
-                    session={session}
-                    initialAppName={parsedInitial.appName || ""}
-                    initialPageId={parsedInitial.pageId || ""}
-                    initialSavedViewId={parsedInitial.savedViewId || ""}
-                    onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
-                    onOpenStudio={() => setActiveModule("model-studio")}
-                  />
-                </div>
+                <ObjectAnalysisWorkspace
+                  mode="workshop"
+                  ontology={activeCompiled}
+                  session={session}
+                  initialAppName={parsedInitial.appName || ""}
+                  initialPageId={parsedInitial.pageId || ""}
+                  initialSavedViewId={parsedInitial.savedViewId || ""}
+                  onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
+                  onOpenModelStudio={() => setActiveModule("model-studio")}
+                />
               )}
               {activeCompiled && activeModule === "quiver" && (
-                <QuiverAnalysisView
+                <ObjectAnalysisWorkspace
+                  mode="quiver"
                   ontology={activeCompiled}
                   session={session}
                   onOpenModelStudio={() => setActiveModule("model-studio")}
                 />
               )}
               {activeCompiled && activeModule === "reports" && (
-                <LiveReportsView ontology={activeCompiled} session={session} />
+                <ObjectAnalysisWorkspace mode="reports" ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "model-studio" && (
                 <BranchGovernanceWorkspace
@@ -573,11 +579,12 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "object-explorer" && (
-                <ObjectExplorerView
+                <ObjectAnalysisWorkspace
+                  mode="object-explorer"
                   ontology={activeCompiled}
                   session={session}
-                  initialObjectType={explorerTypeHint}
-                  initialFocusObject={explorerFocusHint}
+                  explorerTypeHint={explorerTypeHint}
+                  explorerFocusHint={explorerFocusHint}
                   onFocusConsumed={() => setExplorerFocusHint(null)}
                   onOpenInVertex={(obj) => {
                     setVertexSeedHint(obj);
@@ -595,10 +602,12 @@ export function WorkspaceRoot({
                 <DataPipelinesWorkspace mode="media-sets" ontology={activeCompiled} session={session} />
               )}
               {activeCompiled && activeModule === "vertex" && (
-                <VertexScenarioView
+                <ObjectAnalysisWorkspace
+                  mode="vertex"
                   ontology={activeCompiled}
                   session={session}
-                  initialSeed={vertexSeedHint}
+                  scenarios={scenarios}
+                  vertexSeedHint={vertexSeedHint}
                   onActivateScenario={(scnId) => setSession((prev) => ({ ...prev, scenarioId: scnId }))}
                   onScenariosChanged={setScenarios}
                   linkedApprovalId={linkedApprovalId}
@@ -606,7 +615,7 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "agent-studio" && (
-                <AipAgentStudioView
+                <AgentStudioWorkspace
                   ontology={activeCompiled}
                   session={session}
                   onActivateScenario={(scnId) => {
@@ -616,7 +625,12 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "platform-monitor" && (
-                <PlatformMonitorView ontology={activeCompiled} session={session} />
+                <GovernanceOpsWorkspace
+                  mode="platform-monitor"
+                  ontology={activeCompiled}
+                  ontologies={ontologies}
+                  session={session}
+                />
               )}
             </Suspense>
           )}
