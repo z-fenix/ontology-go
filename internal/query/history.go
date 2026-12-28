@@ -23,6 +23,11 @@ type HistoryStore interface {
 	GetObjectAtTimestamp(ctx context.Context, ont *spec.CompiledOntology, objectType, pk string, asOf time.Time) (*objstore.Object, *objstore.ObjectSnapshot, error)
 }
 
+// AliasHistoryStore extends HistoryStore with zero-rewrite lookup across renamed object type aliases.
+type AliasHistoryStore interface {
+	ListObjectHistoryForTypes(ctx context.Context, ontology string, objectTypes []string, pk string, limit int) ([]objstore.ObjectSnapshot, error)
+}
+
 // RedactedSnapshot is a security-trimmed version snapshot returned by GET .../history.
 type RedactedSnapshot struct {
 	ID            int64          `json:"id"`
@@ -184,7 +189,12 @@ func (s *Service) History(ctx context.Context, c Caller, version *int64, typ, pk
 	if !ok {
 		return nil, apperr.New(http.StatusNotImplemented, "HISTORY_UNAVAILABLE", "object history store is not configured")
 	}
-	snaps, err := hs.ListObjectHistory(ctx, ont.APIName, typ, pk, limit)
+	var snaps []objstore.ObjectSnapshot
+	if ahs, ok := s.Store.(AliasHistoryStore); ok && len(ot.PreviousAPINames) > 0 {
+		snaps, err = ahs.ListObjectHistoryForTypes(ctx, ont.APIName, ot.AllAPINames(), pk, limit)
+	} else {
+		snaps, err = hs.ListObjectHistory(ctx, ont.APIName, typ, pk, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

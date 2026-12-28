@@ -128,17 +128,26 @@ func listJSON(list []string) (string, error) {
 
 // ListObjectHistory returns newest-first version snapshots for one object in the current tenant.
 func (s *Store) ListObjectHistory(ctx context.Context, ontology, objectType, pk string, limit int) ([]ObjectSnapshot, error) {
+	return s.ListObjectHistoryForTypes(ctx, ontology, []string{objectType}, pk, limit)
+}
+
+// ListObjectHistoryForTypes returns newest-first version snapshots for one object across its current
+// and historical apiNames (zero-rewrite renameObjectType continuity).
+func (s *Store) ListObjectHistoryForTypes(ctx context.Context, ontology string, objectTypes []string, pk string, limit int) ([]ObjectSnapshot, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
+	}
+	if len(objectTypes) == 0 {
+		return []ObjectSnapshot{}, nil
 	}
 	orgID := tenant.OrgFrom(ctx)
 	rows, err := s.db.Query(ctx, `
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
        before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4
 ORDER BY recorded_at DESC, id DESC
-LIMIT $5`, orgID, ontology, objectType, pk, limit)
+LIMIT $5`, orgID, ontology, objectTypes, pk, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -159,14 +168,18 @@ LIMIT $5`, orgID, ontology, objectType, pk, limit)
 // Returns (nil, snap, nil) if the object was deleted at asOf, or (nil, nil, nil) if it did not exist yet.
 func (s *Store) GetObjectAtTimestamp(ctx context.Context, ont *spec.CompiledOntology, objectType, pk string, asOf time.Time) (*Object, *ObjectSnapshot, error) {
 	orgID := tenant.OrgFrom(ctx)
+	apiNames := []string{objectType}
+	if ont != nil && ont.ObjectTypes[objectType] != nil {
+		apiNames = ont.ObjectTypes[objectType].AllAPINames()
+	}
 	// 1. Latest snapshot recorded at or before asOf.
 	row := s.db.QueryRow(ctx, `
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
        before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4 AND recorded_at <= $5
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4 AND recorded_at <= $5
 ORDER BY recorded_at DESC, id DESC
-LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
+LIMIT 1`, orgID, ont.APIName, apiNames, pk, asOf.UTC())
 	sn, err := scanObjectSnapshot(row)
 	if err == nil {
 		if sn.Op == "DELETE" {
@@ -193,9 +206,9 @@ LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
        before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4 AND recorded_at > $5
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4 AND recorded_at > $5
 ORDER BY recorded_at ASC, id ASC
-LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
+LIMIT 1`, orgID, ont.APIName, apiNames, pk, asOf.UTC())
 	snAfter, errAfter := scanObjectSnapshot(rowAfter)
 	if errAfter == nil {
 		if snAfter.Op == "CREATE" || snAfter.BeforeProps == nil {

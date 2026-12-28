@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -204,12 +206,22 @@ func (s *Store) AssignRIDs(ctx context.Context, tx DB, apiName string, version i
 	orgID := tenant.OrgFrom(ctx)
 	out := make(map[string]string, len(items))
 	for _, it := range items {
+		prevNames := it.PreviousAPINames
+		if prevNames == nil {
+			prevNames = []string{}
+		}
 		var rid string
 		err := tx.QueryRow(ctx, `
-INSERT INTO oms.type_registry (org_id, ontology, kind, api_name, rid, first_version)
-VALUES ($1,$2,$3,$4,$5,$6)
-ON CONFLICT (org_id, ontology, kind, api_name) DO UPDATE SET last_version = NULL
-RETURNING rid`, orgID, apiName, it.Kind, it.APIName, newRID(it.Kind), version).Scan(&rid)
+INSERT INTO oms.type_registry (org_id, ontology, kind, api_name, rid, first_version, storage_table, previous_api_names)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+ON CONFLICT (org_id, ontology, kind, api_name) DO UPDATE SET
+  last_version = NULL,
+  storage_table = COALESCE(NULLIF(oms.type_registry.storage_table, ''), EXCLUDED.storage_table),
+  previous_api_names = CASE
+    WHEN cardinality(EXCLUDED.previous_api_names) > 0 THEN EXCLUDED.previous_api_names
+    ELSE oms.type_registry.previous_api_names
+  END
+RETURNING rid`, orgID, apiName, it.Kind, it.APIName, newRID(it.Kind), version, it.StorageTable, prevNames).Scan(&rid)
 		if err != nil {
 			return nil, err
 		}
@@ -218,8 +230,43 @@ RETURNING rid`, orgID, apiName, it.Kind, it.APIName, newRID(it.Kind), version).S
 	return out, nil
 }
 
+// ApplyTypeRenamesTx atomically renames oms.type_registry entries for applied renameObjectType
+// migrations so the original RID, storage_table, and previous_api_names chain stay intact.
+func (s *Store) ApplyTypeRenamesTx(ctx context.Context, tx DB, ontology string, ont *spec.CompiledOntology, apply []spec.Migration) error {
+	orgID := tenant.OrgFrom(ctx)
+	for _, m := range apply {
+		if m.Type != spec.MigRenameObjectType || m.From == "" || m.To == "" {
+			continue
+		}
+		ot := ont.ObjectTypes[m.To]
+		if ot == nil {
+			continue
+		}
+		prevNames := ot.PreviousAPINames
+		if prevNames == nil {
+			prevNames = []string{m.From}
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE oms.type_registry
+SET api_name = $4,
+    storage_table = COALESCE(NULLIF(storage_table, ''), $5),
+    previous_api_names = $6,
+    last_version = NULL
+WHERE org_id = $1 AND ontology = $2 AND kind = 'object-type' AND api_name = $3`,
+			orgID, ontology, m.From, m.To, ot.TableName, prevNames); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RIDItem names a type needing a RID.
-type RIDItem struct{ Kind, APIName string }
+type RIDItem struct {
+	Kind             string
+	APIName          string
+	StorageTable     string
+	PreviousAPINames []string
+}
 
 // Activate makes version the active one and supersedes the previous active version.
 func (s *Store) Activate(ctx context.Context, tx DB, apiName string, version int64) error {
@@ -363,4 +410,54 @@ ORDER BY version DESC, applied_at DESC, migration_key`, orgID, apiName, afterVer
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// MissingActiveServicePrincipals returns the sorted subset of principalIDs that do not correspond
+// to an ACTIVE SERVICE user in iam.user within the caller's current organization (Rule ES001).
+func (s *Store) MissingActiveServicePrincipals(ctx context.Context, principalIDs []string) ([]string, error) {
+	if s == nil || s.db == nil || len(principalIDs) == 0 {
+		return nil, nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	clean := make([]string, 0, len(principalIDs))
+	seen := make(map[string]bool, len(principalIDs))
+	for _, id := range principalIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT id, username
+FROM iam."user"
+WHERE org_id = $1 AND kind = 'SERVICE' AND status = 'ACTIVE' AND (username = ANY($2::text[]) OR id = ANY($2::text[]))`,
+		orgID, clean)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := map[string]bool{}
+	for rows.Next() {
+		var id, username string
+		if err := rows.Scan(&id, &username); err != nil {
+			return nil, err
+		}
+		found[id] = true
+		found[username] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, id := range clean {
+		if !found[id] {
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	return missing, nil
 }

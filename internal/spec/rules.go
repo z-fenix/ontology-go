@@ -17,7 +17,7 @@ var DiagRules = []DiagRule{
 	{Code: "G004", Severity: SevError, Title: "保留的属性名", Description: "以 `_` 开头的名字留给系统列。"},
 	{Code: "G005", Severity: SevError, Title: "结构错误或未知字段", Description: "字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。"},
 	{Code: "G006", Severity: SevError, Title: "顶层 kind 不唯一", Description: "每个文件只能有一个顶层 kind 键。"},
-	{Code: "G007", Severity: SevError, Title: "未知的顶层 kind", Description: "顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。"},
+	{Code: "G007", Severity: SevError, Title: "未知的顶层 kind", Description: "顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、eventSubscription、eventSubscriptions、webhooks、migrations 之一。"},
 	{Code: "VT001", Severity: SevError, Title: "值类型的 baseType 非法", Description: "baseType 必须是标量类型。"},
 	{Code: "VT002", Severity: SevError, Title: "约束与类型不匹配", Description: "regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。"},
 	{Code: "VT003", Severity: SevError, Title: "正则表达式无法编译", Description: "regex 必须能被 Go RE2 编译。"},
@@ -76,6 +76,7 @@ var DiagRules = []DiagRule{
 	{Code: "MG002", Severity: SevWarning, Title: "迁移已经执行过", Description: "当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。"},
 	{Code: "MG003", Severity: SevWarning, Title: "重命名后源列变了", Description: "重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。"},
 	{Code: "MG004", Severity: SevError, Title: "表达式属性转换迁移（transformProperty）配置非法", Description: "transformProperty 必须指向已声明的非虚拟对象类型上存在的持久化非主键、非派生、非 Cipher、非向量目标属性，且 expr 必须通过沙箱 CEL 语法校验并仅允许读取同行 object.* 非派生非密文持久化属性。"},
+	{Code: "MG005", Severity: SevError, Title: "对象类型重命名迁移（renameObjectType）配置非法", Description: "renameObjectType 必须指定合法且不同的源/目标物化对象类型（from 与 to），源类型须在上一激活版本存在且在新版本移除，目标类型须为新版本新增物化类型且主键属性名与类型保持不变，且单次发布不得包含重复、链式或环形重命名。"},
 	{Code: "SCH001", Severity: SevError, Title: "不符合 JSON Schema", Description: "文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。"},
 	{Code: "IF001", Severity: SevError, Title: "接口类型重复或命名非法", Description: "interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。"},
 	{Code: "IF002", Severity: SevError, Title: "接口属性非法", Description: "接口属性必须是有效属性类型（标量、array、geopoint、geoshape、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。"},
@@ -153,6 +154,7 @@ var DiagRules = []DiagRule{
 	{Code: "RV004", Severity: SevError, Title: "Restricted View 规则无法在平台自有表上执行", Description: "数组属性只支持 `属性 CONTAINS 值`、`值 IN 属性`，以及用 == 或 != 与 null、列表或另一个数组属性比较；这里的值也可以是同一行的另一个属性，但类型须与数组元素相同，或同为数值，且不能是时间戳。此外 CONTAINS 和 STARTS_WITH 的右边不能是属性，IN 的两边不能都是属性；相互比较的两个属性必须类型相同，或同为数值，或同为日期与时间戳。VIRTUAL 数据源的类型和 writePolicy 不受此限制。"},
 	{Code: "FD001", Severity: SevError, Title: "跨本体联邦导出或导入契约非法", Description: "ontology.exports 列出的 valueTypes、sharedProperties、interfaceTypes 或 objectTypes 必须在当前本体存在且非自动生成日志类型；ontology.imports 的 alias 与 ontology 须合法唯一、禁止自导入或跨本体导入环，目标本体须在同组织内已发布且版本不低于 minVersion，跨本体引用必须命中上游 exports 白名单。"},
 	{Code: "FD002", Severity: SevError, Title: "跨本体只读关联配置非法", Description: "声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许单向只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE），严禁跨本体 joinTable、viaObjectType、边属性、SQL 派生遍历、写策略或动作写编辑。"},
+	{Code: "ES001", Severity: SevError, Title: "受控事件流订阅（eventSubscriptions）配置非法", Description: "eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。"},
 }
 
 // DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.

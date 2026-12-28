@@ -1017,10 +1017,34 @@ type ObjectType struct {
 	Search       *SearchConfig       `json:"search,omitempty"`
 	HealthChecks *HealthChecksConfig `json:"healthChecks,omitempty"`
 	// Indexes are the database indexes that searches of this type need.
-	Indexes   []ObjectIndex  `json:"indexes,omitempty"`
-	Virtual   *VirtualObject `json:"virtual,omitempty"`
-	TableName string         `json:"tableName"`
-	Pos       SourcePos      `json:"-"`
+	Indexes          []ObjectIndex  `json:"indexes,omitempty"`
+	Virtual          *VirtualObject `json:"virtual,omitempty"`
+	TableName        string         `json:"tableName"`
+	PreviousAPINames []string       `json:"previousApiNames,omitempty"`
+	Pos              SourcePos      `json:"-"`
+}
+
+// AllAPINames returns ot's current apiName followed by any unique historical apiNames
+// recorded via zero-table-lock renameObjectType migrations (MG005).
+func (ot *ObjectType) AllAPINames() []string {
+	if ot == nil {
+		return nil
+	}
+	out := make([]string, 0, 1+len(ot.PreviousAPINames))
+	seen := map[string]bool{}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	add(ot.APIName)
+	for _, prev := range ot.PreviousAPINames {
+		add(prev)
+	}
+	return out
 }
 
 // HealthSeverity classifies the alert severity of a Data Health check.
@@ -1340,6 +1364,8 @@ type CompiledOntology struct {
 	WorkshopApps map[string]*WorkshopApp `json:"workshopApps,omitempty"`
 	// WritebackSinks holds outbound writeback pipeline definitions subscribed to edits.outbox.
 	WritebackSinks map[string]*WritebackSink `json:"writebackSinks,omitempty"`
+	// EventSubscriptions holds governed real-time security-trimmed event stream subscriptions (ES001).
+	EventSubscriptions map[string]*EventSubscription `json:"eventSubscriptions,omitempty"`
 	// AgentTypes holds versioned declarative AI Agent definitions published with this ontology version.
 	AgentTypes map[string]*AgentType `json:"agentTypes,omitempty"`
 	// Exports declares the explicit read-only federation allow-list published by this ontology (FD001).

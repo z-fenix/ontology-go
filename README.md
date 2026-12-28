@@ -55,7 +55,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | G004 | 错误 | 保留的属性名：以 `_` 开头的名字留给系统列。 |
 | G005 | 错误 | 结构错误或未知字段：字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。 |
 | G006 | 错误 | 顶层 kind 不唯一：每个文件只能有一个顶层 kind 键。 |
-| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。 |
+| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、eventSubscription、eventSubscriptions、webhooks、migrations 之一。 |
 | VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
 | VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
 | VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
@@ -114,6 +114,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | MG002 | 警告 | 迁移已经执行过：当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。 |
 | MG003 | 警告 | 重命名后源列变了：重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。 |
 | MG004 | 错误 | 表达式属性转换迁移（transformProperty）配置非法：transformProperty 必须指向已声明的非虚拟对象类型上存在的持久化非主键、非派生、非 Cipher、非向量目标属性，且 expr 必须通过沙箱 CEL 语法校验并仅允许读取同行 object.* 非派生非密文持久化属性。 |
+| MG005 | 错误 | 对象类型重命名迁移（renameObjectType）配置非法：renameObjectType 必须指定合法且不同的源/目标物化对象类型（from 与 to），源类型须在上一激活版本存在且在新版本移除，目标类型须为新版本新增物化类型且主键属性名与类型保持不变，且单次发布不得包含重复、链式或环形重命名。 |
 | SCH001 | 错误 | 不符合 JSON Schema：文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。 |
 | IF001 | 错误 | 接口类型重复或命名非法：interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。 |
 | IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、geoshape、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
@@ -191,6 +192,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | RV004 | 错误 | Restricted View 规则无法在平台自有表上执行：数组属性只支持 `属性 CONTAINS 值`、`值 IN 属性`，以及用 == 或 != 与 null、列表或另一个数组属性比较；这里的值也可以是同一行的另一个属性，但类型须与数组元素相同，或同为数值，且不能是时间戳。此外 CONTAINS 和 STARTS_WITH 的右边不能是属性，IN 的两边不能都是属性；相互比较的两个属性必须类型相同，或同为数值，或同为日期与时间戳。VIRTUAL 数据源的类型和 writePolicy 不受此限制。 |
 | FD001 | 错误 | 跨本体联邦导出或导入契约非法：ontology.exports 列出的 valueTypes、sharedProperties、interfaceTypes 或 objectTypes 必须在当前本体存在且非自动生成日志类型；ontology.imports 的 alias 与 ontology 须合法唯一、禁止自导入或跨本体导入环，目标本体须在同组织内已发布且版本不低于 minVersion，跨本体引用必须命中上游 exports 白名单。 |
 | FD002 | 错误 | 跨本体只读关联配置非法：声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许单向只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE），严禁跨本体 joinTable、viaObjectType、边属性、SQL 派生遍历、写策略或动作写编辑。 |
+| ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。 |
 
 规则说明：
 - 字段名写错（G005）会直接报错，不会被静默忽略。
@@ -201,7 +203,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 ## 与 Spec 的差异
 
 - 结构校验以编译器的字段白名单为准；`schemas/` 下的 JSON Schema 给编辑器补全用，`ontoctl validate --schema` 会用同一批文件做一遍校验（SCH001）。
-- `renameObjectType` 迁移还不支持（MG001），请新建对象类型、迁移数据、再删除旧类型。
+- `renameObjectType` 迁移（规则 `MG005`）支持零排他锁表原位重命名物化对象类型：新类型自动沿用 `oms.type_registry.storage_table` 物理表、`_edited_props` 人工编辑痕迹与原 `rid`，并通过 `previous_api_names` 实现时态快照与流程挖掘的零重写连续回溯。
 - `Property.Column` 是**源表**中的列名；物化表的列名和 DDL 由 `internal/objstore/ddl.go` 生成。
 
 ## 对象存储（objstore）与本地开发环境

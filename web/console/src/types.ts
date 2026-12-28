@@ -3055,6 +3055,65 @@ export interface WritebackDLQEntry {
   updatedAt: string;
 }
 
+export interface EventSubscriptionPartitionCursor {
+  partitionId: number;
+  lastOutboxId: number;
+  deliveredCount: number;
+  droppedCount: number;
+  dlqCount: number;
+  lastError?: string;
+  updatedAt: string;
+}
+
+export interface EventSubscriptionStatus {
+  apiName: string;
+  displayName: string;
+  description?: string;
+  enabled: boolean;
+  objectType: string;
+  principalId: string;
+  events: string[];
+  targetKind: "webhook" | "kafka" | string;
+  targetRef: string;
+  partitions: number;
+  lastOutboxId: number;
+  latestOutboxId: number;
+  lag: number;
+  deliveredCount: number;
+  droppedCount: number;
+  pendingDlq: number;
+  lastError?: string;
+  cursors?: EventSubscriptionPartitionCursor[];
+}
+
+export interface EventSubscriptionDLQEntry {
+  id: number;
+  orgId: string;
+  ontology: string;
+  subscriptionName: string;
+  partitionId: number;
+  outboxId: number;
+  objectType: string;
+  pk: string;
+  principalId: string;
+  attempts: number;
+  status: "PENDING" | "REPLAY_REQUESTED" | "REPLAYED" | "DROPPED_UNAUTHORIZED" | "DISCARDED" | string;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+  replayedAt?: string;
+}
+
+export interface EventSubscriptionRunResult {
+  ontology: string;
+  targetOutboxId?: number;
+  caughtUp: boolean;
+  delivered?: number;
+  dropped?: number;
+  deadLettered?: number;
+  subscriptions: EventSubscriptionStatus[];
+}
+
 export interface AutomationRunHistoryEntry {
   id: string;
   ontology: string;

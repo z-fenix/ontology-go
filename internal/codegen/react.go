@@ -90,12 +90,21 @@ export interface OntologyWatchState<T extends string, P> {
 
 export interface OntologyActionState<A> {
   apply: (params: A, opts?: ApplyOptions) => Promise<ActionResult>;
+  schedule: (params: A, opts: ScheduleOptions) => Promise<ActionResult>;
   applyBatch: (items: A[], opts?: BatchApplyOptions) => Promise<{ atomic?: boolean; results: Array<{ index: number; result?: ActionResult; error?: { errorCode: string; message: string } }> }>;
   undo: (actionRid: string, opts?: UndoActionOptions) => Promise<UndoActionResult>;
   validate: (params: A, opts?: ApplyOptions) => Promise<ActionResult>;
   loading: boolean;
   error: Error | null;
   data: ActionResult | null;
+  reset: () => void;
+}
+
+export interface OntologyCipherDecryptState {
+  decrypt: (objectType: string, pk: PK, property: string, justification: string, opts?: { ontologyVersion?: number }) => Promise<CipherDecryptResult>;
+  data: CipherDecryptResult | null;
+  loading: boolean;
+  error: Error | null;
   reset: () => void;
 }
 
@@ -534,6 +543,25 @@ function useTypedAction<A>(
     [client, bus, staticKey],
   );
 
+  const schedule = useCallback(
+    async (params: A, schedOpts: ScheduleOptions): Promise<ActionResult> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await actionOfRef.current(client).schedule(params, schedOpts);
+        setData(res);
+        return res;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client],
+  );
+
   const validate = useCallback(
     async (params: A, applyOpts?: ApplyOptions): Promise<ActionResult> => {
       setLoading(true);
@@ -606,7 +634,47 @@ function useTypedAction<A>(
     setData(null);
   }, []);
 
-  return { apply, applyBatch, undo, validate, loading, error, data, reset };
+  return { apply, schedule, applyBatch, undo, validate, loading, error, data, reset };
+}
+
+/** Audited Cipher property decryption hook; rejects empty justification client-side and sends X-Checkpoint-Justification. */
+export function useCipherDecrypt(opts: { scenarioId?: string; branch?: string } = {}): OntologyCipherDecryptState {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const [data, setData] = useState<CipherDecryptResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const decrypt = useCallback(
+    async (
+      objectType: string,
+      pk: PK,
+      property: string,
+      justification: string,
+      decryptOpts?: { ontologyVersion?: number },
+    ): Promise<CipherDecryptResult> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await client.cipher.decrypt(objectType, pk, property, justification, decryptOpts);
+        setData(res);
+        return res;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client],
+  );
+
+  const reset = useCallback(() => {
+    setData(null);
+    setError(null);
+  }, []);
+
+  return { decrypt, data, loading, error, reset };
 }
 
 function useTypedFunction<A, R>(
@@ -988,6 +1056,7 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"AggregateResult",
 		"ApplyOptions",
 		"BatchApplyOptions",
+		"CipherDecryptResult",
 		"OntologyClient",
 		"OntologyObject",
 		"PK",
@@ -995,6 +1064,7 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"QueryFunction",
 		"SavedObjectSetAggregateRequest",
 		"SavedObjectSetSearchRequest",
+		"ScheduleOptions",
 		"SearchRequest",
 		"TimeSeriesFormulaRequest",
 		"TimeSeriesFormulaResult",

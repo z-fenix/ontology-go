@@ -2439,6 +2439,9 @@ import type {
   WritebackDLQEntry,
   WritebackFlushResult,
   WritebackSinkStatus,
+  EventSubscriptionStatus,
+  EventSubscriptionDLQEntry,
+  EventSubscriptionRunResult,
 } from "./types";
 
 export function getObjectHistory(
@@ -2553,6 +2556,58 @@ export function discardWritebackDLQ(cfg: SessionConfig, id: string): Promise<{ d
   return requestJson<{ discarded: boolean }>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/dlq/${enc(id)}/discard`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listEventSubscriptions(cfg: SessionConfig): Promise<EventSubscriptionStatus[]> {
+  const res = await requestJson<{ subscriptions?: EventSubscriptionStatus[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions`,
+    cfg,
+  );
+  return res.subscriptions ?? [];
+}
+
+export function runEventSubscriptions(cfg: SessionConfig): Promise<EventSubscriptionRunResult> {
+  return requestJson<EventSubscriptionRunResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/run`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listEventSubscriptionDLQ(cfg: SessionConfig, status?: string): Promise<EventSubscriptionDLQEntry[]> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ entries?: EventSubscriptionDLQEntry[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/dlq${qs}`,
+    cfg,
+  );
+  return res.entries ?? [];
+}
+
+export function replayEventSubscriptionDLQ(
+  cfg: SessionConfig,
+  id: number | string,
+): Promise<{ status: string; queuedForReplay?: boolean; entry: EventSubscriptionDLQEntry }> {
+  return requestJson<{ status: string; queuedForReplay?: boolean; entry: EventSubscriptionDLQEntry }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/dlq/${enc(String(id))}/replay`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function discardEventSubscriptionDLQ(
+  cfg: SessionConfig,
+  id: number | string,
+): Promise<{ status: string; entry: EventSubscriptionDLQEntry }> {
+  return requestJson<{ status: string; entry: EventSubscriptionDLQEntry }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/dlq/${enc(String(id))}/discard`,
     cfg,
     { method: "POST" },
   );

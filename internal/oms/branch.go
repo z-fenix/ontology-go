@@ -260,9 +260,17 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	if ontology != "" && ont.APIName != ontology {
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH", "request ontology %q does not match compiled apiName %q", ontology, ont.APIName)
 	}
+	if err := s.checkEventSubscriptionPrincipals(ctx, ont); err != nil {
+		return &PublishResult{Status: StatusFailed}, err
+	}
 	headCompiled, err := s.branchCompiled(ctx, ontology, branch, b.HeadVersion)
 	if err != nil {
 		return nil, err
+	}
+	if plan := spec.PlanMigrations(headCompiled, ont); !plan.Diagnostics.HasErrors(false) {
+		inheritObjectTypeStorage(headCompiled, ont, plan.Apply)
+	} else {
+		inheritObjectTypeStorage(headCompiled, ont, nil)
 	}
 	cs := spec.Diff(headCompiled, ont)
 	prot, _ := s.store.GetBranchProtection(ctx, ontology)

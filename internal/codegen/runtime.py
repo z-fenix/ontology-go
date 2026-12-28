@@ -280,7 +280,7 @@ class CriterionResult:
 @dataclass(frozen=True)
 class ActionResult:
     status: str
-    """VALID (validate), COMMITTED, WRITEBACK_PENDING, or SCENARIO_RECORDED."""
+    """VALID (validate), COMMITTED, WRITEBACK_PENDING, SCENARIO_RECORDED, SCHEDULED, or PENDING_APPROVAL."""
     ontology_version: int
     validation_result: str
     criteria: List[CriterionResult]
@@ -288,6 +288,194 @@ class ActionResult:
     action_rid: Optional[str] = None
     scenario_id: Optional[str] = None
     consistency_token: Optional[str] = None
+    scheduled_action_id: Optional[str] = None
+    scheduled_at: Optional[str] = None
+    approval_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CipherDecryptResult:
+    object_type: str
+    pk: str
+    property: str
+    channel: str
+    value: Any
+    audit_event_id: str
+    masked_value: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ScheduledAction:
+    id: str
+    org_id: str
+    ontology: str
+    action_type: str
+    parameters: JSONObject
+    actor_id: str
+    actor_kind: str
+    scheduled_at: str
+    status: str
+    created_at: str
+    updated_at: str
+    target_versions: Dict[str, int] = field(default_factory=dict)
+    actor_on_behalf_of: Optional[str] = None
+    actor_groups: Tuple[str, ...] = ()
+    actor_roles: Tuple[str, ...] = ()
+    actor_clearance: Optional[str] = None
+    actor_markings: Tuple[str, ...] = ()
+    approval_id: Optional[str] = None
+    cancel_reason: Optional[str] = None
+    cancelled_by: Optional[str] = None
+    cancelled_at: Optional[str] = None
+    action_run_id: Optional[str] = None
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ObjectWritebackSinkStatus:
+    sink_name: str
+    status: str
+    last_outbox_id: int
+    attempts: int
+    last_error: Optional[str] = None
+    last_delivered_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ObjectWritebackStatus:
+    ontology: str
+    object_type: str
+    pk: str
+    sinks: List[ObjectWritebackSinkStatus]
+    overall_status: Optional[str] = None
+    staged_in_scenario: bool = False
+
+
+@dataclass(frozen=True)
+class BatchWritebackStatusResult:
+    ontology: str
+    object_type: str
+    results: Dict[str, ObjectWritebackStatus]
+
+
+@dataclass(frozen=True)
+class SecurityExplainLayer:
+    layer: str
+    name: str
+    status: str
+    summary: str
+    remediation: Optional[str] = None
+    details: JSONObject = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SecurityExplainProperty:
+    property: str
+    status: str
+    sensitivity: Optional[str] = None
+    required_markings: Tuple[str, ...] = ()
+    missing_markings: Tuple[str, ...] = ()
+    visible_to_relation: Optional[str] = None
+    unlocked_by_relation: bool = False
+    cipher_channel: Optional[str] = None
+    can_encrypt: bool = False
+    can_decrypt: bool = False
+    reason: Optional[str] = None
+    remediation: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SecurityExplainAction:
+    action_type: str
+    allowed: bool
+    permission_ok: bool
+    write_policy_ok: bool
+    state_machine_ok: bool
+    cipher_encrypt_ok: bool
+    required_relation: Optional[str] = None
+    current_state: Optional[str] = None
+    allowed_targets: Tuple[str, ...] = ()
+    reasons: Tuple[str, ...] = ()
+    remediation: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SecurityExplainResult:
+    mode: str
+    ontology: str
+    ontology_version: int
+    org_id: str
+    subject_user_id: str
+    object_type: str
+    pk: str
+    object_exists: bool
+    visible: bool
+    layers: List[SecurityExplainLayer]
+    properties: List[SecurityExplainProperty]
+    actions: List[SecurityExplainAction]
+    subject_groups: Tuple[str, ...] = ()
+    subject_roles: Tuple[str, ...] = ()
+    subject_clearance: Optional[str] = None
+    subject_markings: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ProcessFlowNode:
+    state: str
+    entered_count: int
+    current_wip_count: int
+    avg_dwell_seconds: float
+    p50_dwell_seconds: float
+    p90_dwell_seconds: float
+    p95_dwell_seconds: float
+    sla_breach_count: int
+    sla_breach_rate: float
+    is_terminal: bool
+
+
+@dataclass(frozen=True)
+class ProcessFlowEdge:
+    from_state: str
+    to_state: str
+    count: int
+    ratio: float
+    median_transition_seconds: float
+    is_rework: bool
+
+
+@dataclass(frozen=True)
+class ProcessFlowVariant:
+    path: Tuple[str, ...]
+    case_count: int
+    share: float
+    median_end_to_end_seconds: float
+    sample_pks: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProcessFlowSummary:
+    total_cases: int
+    total_transitions: int
+    rework_rate: float
+    median_cycle_seconds: float
+    scenario_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ProcessAnalyzeResponse:
+    object_type: str
+    state_property: str
+    from_time: str
+    to_time: str
+    nodes: List[ProcessFlowNode]
+    edges: List[ProcessFlowEdge]
+    top_variants: List[ProcessFlowVariant]
+    summary: ProcessFlowSummary
+    ontology_version: int
+    visibility: str
+    sla_threshold_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -773,6 +961,62 @@ def _action_result(d: Mapping[str, Any]) -> ActionResult:
         action_rid=_str(d.get("actionRid")),
         scenario_id=_str(d.get("scenarioId")),
         consistency_token=_str(d.get("consistencyToken")),
+        scheduled_action_id=_str(d.get("scheduledActionId")),
+        scheduled_at=_str(d.get("scheduledAt")),
+        approval_id=_str(d.get("approvalId")),
+    )
+
+
+def _writeback_status(d: Mapping[str, Any]) -> ObjectWritebackStatus:
+    sinks = [
+        ObjectWritebackSinkStatus(
+            sink_name=str(s.get("sinkName", "")),
+            status=str(s.get("status", "")),
+            last_outbox_id=_int(s.get("lastOutboxId")),
+            attempts=_int(s.get("attempts")),
+            last_error=_str(s.get("lastError")),
+            last_delivered_at=_str(s.get("lastDeliveredAt")),
+            updated_at=_str(s.get("updatedAt")),
+        )
+        for s in (_dict(x) for x in _list(d.get("sinks")))
+    ]
+    return ObjectWritebackStatus(
+        ontology=str(d.get("ontology", "")),
+        object_type=str(d.get("objectType", "")),
+        pk=str(d.get("pk", "")),
+        sinks=sinks,
+        overall_status=_str(d.get("overallStatus")),
+        staged_in_scenario=bool(d.get("stagedInScenario", False)),
+    )
+
+
+def _scheduled_action(d: Mapping[str, Any]) -> ScheduledAction:
+    tvers: Dict[str, int] = {str(k): _int(v) for k, v in _dict(d.get("targetVersions")).items()}
+    return ScheduledAction(
+        id=str(d.get("id", "")),
+        org_id=str(d.get("orgId", "")),
+        ontology=str(d.get("ontology", "")),
+        action_type=str(d.get("actionType", "")),
+        parameters=_dict(d.get("parameters")),
+        actor_id=str(d.get("actorId", "")),
+        actor_kind=str(d.get("actorKind", "")),
+        scheduled_at=str(d.get("scheduledAt", "")),
+        status=str(d.get("status", "")),
+        created_at=str(d.get("createdAt", "")),
+        updated_at=str(d.get("updatedAt", "")),
+        target_versions=tvers,
+        actor_on_behalf_of=_str(d.get("actorOnBehalfOf")),
+        actor_groups=tuple(str(g) for g in _list(d.get("actorGroups"))),
+        actor_roles=tuple(str(r) for r in _list(d.get("actorRoles"))),
+        actor_clearance=_str(d.get("actorClearance")),
+        actor_markings=tuple(str(m) for m in _list(d.get("actorMarkings"))),
+        approval_id=_str(d.get("approvalId")),
+        cancel_reason=_str(d.get("cancelReason")),
+        cancelled_by=_str(d.get("cancelledBy")),
+        cancelled_at=_str(d.get("cancelledAt")),
+        action_run_id=_str(d.get("actionRunId")),
+        error_code=_str(d.get("errorCode")),
+        error_message=_str(d.get("errorMessage")),
     )
 
 
@@ -1043,6 +1287,25 @@ class ObjectSet(Generic[P, F, L, OF]):
             params["ontologyVersion"] = str(ontology_version)
         q = "?" + urllib.parse.urlencode(params)
         return cast(MediaReferenceMetadata, self._t.request("query", "GET", self._path(pk, "media", prop) + q))
+
+    def writeback_status(self, pk: str, *, ontology_version: Optional[int] = None) -> ObjectWritebackStatus:
+        """Reads external writeback synchronization status across declared sinks for one object."""
+        q = "?ontologyVersion=" + str(ontology_version) if ontology_version is not None else ""
+        return _writeback_status(self._t.request("query", "GET", self._path(pk, "writeback-status") + q))
+
+    def batch_writeback_status(self, pks: Sequence[str], *,
+                               ontology_version: Optional[int] = None) -> BatchWritebackStatusResult:
+        """Batch reads external writeback synchronization statuses for up to 200 primary keys."""
+        body: JSONObject = {"objectType": self.type, "pks": list(pks)}
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/writeback-status/batch", body)
+        results = {str(k): _writeback_status(_dict(v)) for k, v in _dict(d.get("results")).items()}
+        return BatchWritebackStatusResult(
+            ontology=str(d.get("ontology", "")),
+            object_type=str(d.get("objectType", self.type)),
+            results=results,
+        )
 
     def find(self, pk: str) -> Optional[OntologyObject[P]]:
         """One object, or None when it is missing or not visible."""
@@ -1660,10 +1923,15 @@ class Action:
         return "/actions/" + _q(self.api_name) + "/" + op
 
     def _call(self, op: str, params: JSONObject, ontology_version: Optional[int],
-              idempotency_key: Optional[str]) -> ActionResult:
+              idempotency_key: Optional[str], scheduled_at: Optional[str] = None) -> ActionResult:
         body: JSONObject = {"parameters": params}
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
+        if scheduled_at is not None:
+            trimmed = scheduled_at.strip()
+            if not trimmed:
+                raise ValueError("scheduled_at must be a non-empty RFC 3339 timestamp")
+            body["scheduledAt"] = trimmed
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return _action_result(self._t.request("action", "POST", self._path(op), body, headers))
 
@@ -2196,3 +2464,240 @@ def _objects_context(t: Transport, seeds: Sequence[Union[ObjectRef, JSONObject]]
         truncated=bool(d.get("truncated", False)),
         ontology_version=_int(d.get("ontologyVersion")),
     )
+
+
+class CipherAPI:
+    """Client operations for audited Cipher property decryption (/objects/{type}/{pk}/cipher/{prop}/decrypt)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def decrypt(self, object_type: str, pk: str, prop: str, justification: str, *,
+                ontology_version: Optional[int] = None) -> CipherDecryptResult:
+        """Audited single-property decryption; requires a non-empty checkpoint justification."""
+        trimmed = justification.strip()
+        if not trimmed:
+            raise ValueError("justification is required for audited cipher decryption")
+        q = "?ontologyVersion=" + str(ontology_version) if ontology_version is not None else ""
+        path = "/objects/" + _q(object_type, pk, "cipher", prop, "decrypt") + q
+        d = self._t.request(
+            "query",
+            "POST",
+            path,
+            {"justification": trimmed},
+            {"X-Checkpoint-Justification": trimmed},
+        )
+        return CipherDecryptResult(
+            object_type=str(d.get("objectType", object_type)),
+            pk=str(d.get("pk", pk)),
+            property=str(d.get("property", prop)),
+            channel=str(d.get("channel", "")),
+            value=d.get("value"),
+            audit_event_id=str(d.get("auditEventId", "")),
+            masked_value=_str(d.get("maskedValue")),
+        )
+
+
+class ScheduledActionsAPI:
+    """Client operations for deferred scheduled actions (/scheduled-actions)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def list(self, *, status: Optional[str] = None, limit: Optional[int] = None) -> List[ScheduledAction]:
+        params: Dict[str, str] = {}
+        if status:
+            params["status"] = status
+        if limit is not None:
+            params["limit"] = str(limit)
+        q = "?" + urllib.parse.urlencode(params) if params else ""
+        d = self._t.request("action", "GET", "/scheduled-actions" + q)
+        return [_scheduled_action(_dict(x)) for x in _list(d.get("scheduledActions"))]
+
+    def cancel(self, scheduled_action_id: str, reason: Optional[str] = None) -> ScheduledAction:
+        body: JSONObject = {"reason": reason} if reason else {}
+        d = self._t.request("action", "POST", "/scheduled-actions/" + _q(scheduled_action_id) + "/cancel", body)
+        return _scheduled_action(d)
+
+
+class SecurityAPI:
+    """Client operations for zero-side-channel seven-layer security diagnosis (/security/explain)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def explain(self, *, object_type: str, pk: str, user_id: Optional[str] = None,
+                action_type: Optional[str] = None, ontology_version: Optional[int] = None) -> SecurityExplainResult:
+        body: JSONObject = {"objectType": object_type, "pk": pk}
+        if user_id:
+            body["userId"] = user_id
+        if action_type:
+            body["actionType"] = action_type
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/security/explain", body)
+        layers = [
+            SecurityExplainLayer(
+                layer=str(x.get("layer", "")),
+                name=str(x.get("name", "")),
+                status=str(x.get("status", "")),
+                summary=str(x.get("summary", "")),
+                remediation=_str(x.get("remediation")),
+                details=_dict(x.get("details")),
+            )
+            for x in (_dict(i) for i in _list(d.get("layers")))
+        ]
+        props = [
+            SecurityExplainProperty(
+                property=str(x.get("property", "")),
+                status=str(x.get("status", "")),
+                sensitivity=_str(x.get("sensitivity")),
+                required_markings=tuple(str(m) for m in _list(x.get("requiredMarkings"))),
+                missing_markings=tuple(str(m) for m in _list(x.get("missingMarkings"))),
+                visible_to_relation=_str(x.get("visibleToRelation")),
+                unlocked_by_relation=bool(x.get("unlockedByRelation", False)),
+                cipher_channel=_str(x.get("cipherChannel")),
+                can_encrypt=bool(x.get("canEncrypt", False)),
+                can_decrypt=bool(x.get("canDecrypt", False)),
+                reason=_str(x.get("reason")),
+                remediation=_str(x.get("remediation")),
+            )
+            for x in (_dict(i) for i in _list(d.get("properties")))
+        ]
+        acts = [
+            SecurityExplainAction(
+                action_type=str(x.get("actionType", "")),
+                allowed=bool(x.get("allowed", False)),
+                permission_ok=bool(x.get("permissionOk", False)),
+                write_policy_ok=bool(x.get("writePolicyOk", False)),
+                state_machine_ok=bool(x.get("stateMachineOk", False)),
+                cipher_encrypt_ok=bool(x.get("cipherEncryptOk", False)),
+                required_relation=_str(x.get("requiredRelation")),
+                current_state=_str(x.get("currentState")),
+                allowed_targets=tuple(str(t) for t in _list(x.get("allowedTargets"))),
+                reasons=tuple(str(r) for r in _list(x.get("reasons"))),
+                remediation=_str(x.get("remediation")),
+            )
+            for x in (_dict(i) for i in _list(d.get("actions")))
+        ]
+        return SecurityExplainResult(
+            mode=str(d.get("mode", "")),
+            ontology=str(d.get("ontology", "")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            org_id=str(d.get("orgId", "")),
+            subject_user_id=str(d.get("subjectUserId", "")),
+            object_type=str(d.get("objectType", object_type)),
+            pk=str(d.get("pk", pk)),
+            object_exists=bool(d.get("objectExists", False)),
+            visible=bool(d.get("visible", False)),
+            layers=layers,
+            properties=props,
+            actions=acts,
+            subject_groups=tuple(str(g) for g in _list(d.get("subjectGroups"))),
+            subject_roles=tuple(str(r) for r in _list(d.get("subjectRoles"))),
+            subject_clearance=_str(d.get("subjectClearance")),
+            subject_markings=tuple(str(m) for m in _list(d.get("subjectMarkings"))),
+        )
+
+
+class ProcessAPI:
+    """Client operations for SQL-pushed state-machine process mining (/process/analyze)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def analyze(self, *, object_type: Optional[str] = None,
+                object_set: Optional[Union[ObjectSetExpr, JSONObject]] = None,
+                where: Optional[Union[Where[Any], JSONObject]] = None,
+                state_property: Optional[str] = None,
+                from_time: Optional[str] = None,
+                to_time: Optional[str] = None,
+                sla_threshold_seconds: Optional[float] = None,
+                top_variants: Optional[int] = None,
+                max_cases: Optional[int] = None,
+                max_events: Optional[int] = None,
+                terminal_states: Optional[Sequence[str]] = None,
+                ontology_version: Optional[int] = None) -> ProcessAnalyzeResponse:
+        body: JSONObject = {}
+        if object_type:
+            body["objectType"] = object_type
+        if object_set is not None:
+            body["objectSet"] = _unwrap_object_set(object_set)
+        if where is not None:
+            body["where"] = where.to_json() if isinstance(where, Where) else dict(where)
+        if state_property:
+            body["stateProperty"] = state_property
+        if from_time:
+            body["from"] = from_time
+        if to_time:
+            body["to"] = to_time
+        if sla_threshold_seconds is not None:
+            body["slaThresholdSeconds"] = sla_threshold_seconds
+        if top_variants is not None:
+            body["topVariants"] = top_variants
+        if max_cases is not None:
+            body["maxCases"] = max_cases
+        if max_events is not None:
+            body["maxEvents"] = max_events
+        if terminal_states is not None:
+            body["terminalStates"] = list(terminal_states)
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/process/analyze", body)
+        nodes = [
+            ProcessFlowNode(
+                state=str(n.get("state", "")),
+                entered_count=_int(n.get("enteredCount")),
+                current_wip_count=_int(n.get("currentWipCount")),
+                avg_dwell_seconds=_float(n.get("avgDwellSeconds")),
+                p50_dwell_seconds=_float(n.get("p50DwellSeconds")),
+                p90_dwell_seconds=_float(n.get("p90DwellSeconds")),
+                p95_dwell_seconds=_float(n.get("p95DwellSeconds")),
+                sla_breach_count=_int(n.get("slaBreachCount")),
+                sla_breach_rate=_float(n.get("slaBreachRate")),
+                is_terminal=bool(n.get("isTerminal", False)),
+            )
+            for n in (_dict(x) for x in _list(d.get("nodes")))
+        ]
+        edges = [
+            ProcessFlowEdge(
+                from_state=str(e.get("fromState", "")),
+                to_state=str(e.get("toState", "")),
+                count=_int(e.get("count")),
+                ratio=_float(e.get("ratio")),
+                median_transition_seconds=_float(e.get("medianTransitionSeconds")),
+                is_rework=bool(e.get("isRework", False)),
+            )
+            for e in (_dict(x) for x in _list(d.get("edges")))
+        ]
+        variants = [
+            ProcessFlowVariant(
+                path=tuple(str(s) for s in _list(v.get("path"))),
+                case_count=_int(v.get("caseCount")),
+                share=_float(v.get("share")),
+                median_end_to_end_seconds=_float(v.get("medianEndToEndSeconds")),
+                sample_pks=tuple(str(pk) for pk in _list(v.get("samplePks"))),
+            )
+            for v in (_dict(x) for x in _list(d.get("topVariants")))
+        ]
+        sm = _dict(d.get("summary"))
+        summary = ProcessFlowSummary(
+            total_cases=_int(sm.get("totalCases")),
+            total_transitions=_int(sm.get("totalTransitions")),
+            rework_rate=_float(sm.get("reworkRate")),
+            median_cycle_seconds=_float(sm.get("medianCycleSeconds")),
+            scenario_id=_str(sm.get("scenarioId")),
+        )
+        return ProcessAnalyzeResponse(
+            object_type=str(d.get("objectType", object_type or "")),
+            state_property=str(d.get("stateProperty", state_property or "")),
+            from_time=str(d.get("from", "")),
+            to_time=str(d.get("to", "")),
+            nodes=nodes,
+            edges=edges,
+            top_variants=variants,
+            summary=summary,
+            ontology_version=_int(d.get("ontologyVersion")),
+            visibility=str(d.get("visibility", "")),
+            sla_threshold_seconds=_float(d.get("slaThresholdSeconds")),
+        )

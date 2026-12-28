@@ -131,6 +131,7 @@ func (s *Store) ReconstructObjectsAt(
 	}
 	asOfUTC := asOf.UTC()
 	orgID := tenant.OrgFrom(ctx)
+	apiNames := ot.AllAPINames()
 	var reconstructed []*Object
 
 	err = s.withReadDB(ctx, func(db DB) error {
@@ -139,14 +140,14 @@ func (s *Store) ReconstructObjectsAt(
 SELECT pk FROM (
   SELECT "_pk" AS pk FROM %s WHERE "_org_id" = $1
   UNION
-  SELECT pk FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = $3
+  SELECT pk FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[])
 ) cand
 WHERE NOT EXISTS (
   SELECT 1 FROM edits.erased_object e
-  WHERE e.org_id = $1 AND e.ontology = $2 AND e.object_type = $3 AND e.pk = cand.pk
+  WHERE e.org_id = $1 AND e.ontology = $2 AND e.object_type = ANY($3::text[]) AND e.pk = cand.pk
 )
 ORDER BY pk ASC
-LIMIT $4`, m.ident), orgID, ont.APIName, typ, maxScan+1)
+LIMIT $4`, m.ident), orgID, ont.APIName, apiNames, maxScan+1)
 		if err != nil {
 			return err
 		}
@@ -196,8 +197,8 @@ SELECT DISTINCT ON (pk)
        id, ontology, object_type, pk, version, op, source, actor, action_rid,
        before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = ANY($4) AND recorded_at <= $5
-ORDER BY pk, recorded_at DESC, id DESC`, orgID, ont.APIName, typ, pks, asOfUTC)
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = ANY($4) AND recorded_at <= $5
+ORDER BY pk, recorded_at DESC, id DESC`, orgID, ont.APIName, apiNames, pks, asOfUTC)
 		if err != nil {
 			return err
 		}
@@ -228,8 +229,8 @@ SELECT DISTINCT ON (pk)
        id, ontology, object_type, pk, version, op, source, actor, action_rid,
        before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = ANY($4) AND recorded_at > $5
-ORDER BY pk, recorded_at ASC, id ASC`, orgID, ont.APIName, typ, remaining, asOfUTC)
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = ANY($4) AND recorded_at > $5
+ORDER BY pk, recorded_at ASC, id ASC`, orgID, ont.APIName, apiNames, remaining, asOfUTC)
 			if err != nil {
 				return err
 			}

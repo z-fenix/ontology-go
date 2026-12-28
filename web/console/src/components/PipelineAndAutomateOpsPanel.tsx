@@ -19,17 +19,22 @@ import {
   backfillWritebackSink,
   cancelScheduledAction,
   discardAutomationDLQ,
+  discardEventSubscriptionDLQ,
   discardWritebackDLQ,
   dryRunAutomation,
   listAutomationDLQ,
   listAutomationRuns,
+  listEventSubscriptionDLQ,
+  listEventSubscriptions,
   listPipelineRuns,
   listScheduledActions,
   listWritebackDLQ,
   listWritebackStatus,
   ownerRows,
   replayAutomationDLQ,
+  replayEventSubscriptionDLQ,
   replayWritebackDLQ,
+  runEventSubscriptions,
   runPipelineDriftCheck,
   runWritebackFlush,
   type OwnerRows,
@@ -44,6 +49,8 @@ import type {
   AutomationDryRunResult,
   AutomationRunHistoryEntry,
   AutomationType,
+  EventSubscriptionDLQEntry,
+  EventSubscriptionStatus,
   ExcludedObjectType,
   PipelineConfigSummary,
   ScheduledAction,
@@ -58,6 +65,7 @@ function statusTone(st: string): BadgeTone {
     case "REPLAYED":
       return "green";
     case "RETRYING":
+    case "REPLAY_REQUESTED":
       return "blue";
     case "DRIFT_DETECTED":
     case "PENDING":
@@ -65,9 +73,27 @@ function statusTone(st: string): BadgeTone {
     case "DRY_RUN":
       return "amber";
     case "FAILED":
+    case "DROPPED_UNAUTHORIZED":
       return "red";
     default:
       return "neutral";
+  }
+}
+
+function localizedEventSubStatus(st: string, t: TFunction): string {
+  switch (st.toUpperCase()) {
+    case "PENDING":
+      return t("eventSubOps.statusPending");
+    case "REPLAY_REQUESTED":
+      return t("eventSubOps.statusReplayRequested");
+    case "REPLAYED":
+      return t("eventSubOps.statusReplayed");
+    case "DROPPED_UNAUTHORIZED":
+      return t("eventSubOps.statusDroppedUnauthorized");
+    case "DISCARDED":
+      return t("eventSubOps.statusDiscarded");
+    default:
+      return st;
   }
 }
 
@@ -259,21 +285,27 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
   const [runs, setRuns] = useState<SyncRunRecord[]>([]);
   const [sinks, setSinks] = useState<WritebackSinkStatus[]>([]);
   const [dlq, setDlq] = useState<OwnerRows<WritebackDLQEntry>>({ rows: [], forbidden: false });
+  const [eventSubs, setEventSubs] = useState<EventSubscriptionStatus[]>([]);
+  const [eventSubDlq, setEventSubDlq] = useState<OwnerRows<EventSubscriptionDLQEntry>>({ rows: [], forbidden: false });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, sList, dList] = await Promise.all([
+      const [pRes, sList, dList, esList, esDlq] = await Promise.all([
         listPipelineRuns(session),
         listWritebackStatus(session).catch(() => [] as WritebackSinkStatus[]),
         ownerRows(listWritebackDLQ(session)),
+        listEventSubscriptions(session).catch(() => [] as EventSubscriptionStatus[]),
+        ownerRows(listEventSubscriptionDLQ(session)),
       ]);
       setPipelines(pRes.pipelines);
       setRuns(pRes.runs);
       setSinks(sList);
       setDlq(dList);
+      setEventSubs(esList);
+      setEventSubDlq(esDlq);
     } finally {
       setLoading(false);
     }
@@ -336,6 +368,55 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       await load();
     } catch (e) {
       toast(isEn ? "Backfill failed" : "补发失败", { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleEventSubFlush = async () => {
+    setBusy("eventsub-flush");
+    try {
+      const res = await runEventSubscriptions(session);
+      toast(res.caughtUp ? t("eventSubOps.flushSuccess") : t("eventSubOps.flushQueued"), {
+        tone: res.caughtUp ? "success" : "info",
+      });
+      await load();
+    } catch (e) {
+      toast(t("eventSubOps.flushFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleEventSubReplay = async (id: number) => {
+    setBusy(`eventsub-replay:${id}`);
+    try {
+      const res = await replayEventSubscriptionDLQ(session, id);
+      if (res.status === "DROPPED_UNAUTHORIZED") {
+        toast(t("eventSubOps.replayDroppedUnauth", { id }), { tone: "warning" });
+      } else if (res.queuedForReplay || res.status === "REPLAY_REQUESTED") {
+        toast(t("eventSubOps.replayQueued", { id }), { tone: "info" });
+      } else {
+        toast(t("eventSubOps.replaySuccess", { id, status: localizedEventSubStatus(res.status, t) }), {
+          tone: res.status === "REPLAYED" ? "success" : "warning",
+        });
+      }
+      await load();
+    } catch (e) {
+      toast(t("eventSubOps.replayFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleEventSubDiscard = async (id: number) => {
+    setBusy(`eventsub-discard:${id}`);
+    try {
+      await discardEventSubscriptionDLQ(session, id);
+      toast(t("eventSubOps.discardSuccess", { id }), { tone: "success" });
+      await load();
+    } catch (e) {
+      toast(t("eventSubOps.discardFailed"), { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -607,6 +688,160 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                                 await discardWritebackDLQ(session, d.id);
                                 await load();
                               }}
+                            />
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Governed Real-Time Security-Trimmed Event Subscriptions & DLQ */}
+      <div className="grid grid-cols-12 gap-4" data-testid="event-subscriptions-section">
+        <Card className="col-span-12 overflow-hidden" data-testid="event-subscriptions-panel">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
+                {t("eventSubOps.title")}
+              </span>
+            }
+            action={
+              <Button
+                size="xs"
+                variant="primary"
+                icon={<Play size={11} />}
+                loading={busy === "eventsub-flush"}
+                onClick={() => void handleEventSubFlush()}
+                data-testid="eventsub-flush-btn"
+              >
+                {t("eventSubOps.btnFlush")}
+              </Button>
+            }
+          />
+          {eventSubs.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={t("eventSubOps.emptySubs")} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>{t("eventSubOps.colSubscription")}</th>
+                    <th>{t("eventSubOps.colPrincipal")}</th>
+                    <th>{t("eventSubOps.colTarget")}</th>
+                    <th>{t("eventSubOps.colMetrics")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {eventSubs.map((sub) => (
+                    <tr key={sub.apiName} data-testid={`eventsub-row-${sub.apiName}`}>
+                      <td className="font-mono-num text-[12px]">
+                        <strong>{sub.apiName}</strong>
+                        <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                          {sub.objectType}
+                        </div>
+                      </td>
+                      <td className="font-mono-num text-[11.5px]">
+                        <Badge tone="blue" mono>{sub.principalId}</Badge>
+                      </td>
+                      <td className="font-mono-num text-[11px]">
+                        <div>{sub.targetKind}:{sub.targetRef}</div>
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {(sub.events ?? []).map((ev) => (
+                            <Badge key={ev} tone="neutral" mono>{ev}</Badge>
+                          ))}
+                        </div>
+                        {sub.lastError && (
+                          <div className="text-[10.5px] max-w-[240px] break-words mt-0.5" style={{ color: "var(--danger)" }}>
+                            {sub.lastError}
+                          </div>
+                        )}
+                      </td>
+                      <td className="font-mono-num text-[11.5px]">
+                        <div className="flex flex-wrap gap-1">
+                          <Badge tone={sub.lag > 0 ? "amber" : "neutral"}>{t("eventSubOps.lagLabel", { lag: sub.lag })}</Badge>
+                          <Badge tone="green">{t("eventSubOps.deliveredLabel", { count: sub.deliveredCount })}</Badge>
+                          <Badge tone="neutral">{t("eventSubOps.droppedLabel", { count: sub.droppedCount })}</Badge>
+                          <Badge tone={sub.pendingDlq > 0 ? "red" : "neutral"}>{t("eventSubOps.dlqLabel", { count: sub.pendingDlq })}</Badge>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card className="col-span-12 overflow-hidden" data-testid="event-subscriptions-dlq-panel">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} className="text-amber-500" />
+                {t("eventSubOps.dlqTitle")}
+              </span>
+            }
+            action={<Badge mono>{eventSubDlq.forbidden ? "—" : eventSubDlq.rows.length}</Badge>}
+          />
+          {eventSubDlq.forbidden ? (
+            <OwnerOnlyNotice />
+          ) : eventSubDlq.rows.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={t("eventSubOps.emptyDlq")} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>{t("eventSubOps.colEntry")}</th>
+                    <th>{t("eventSubOps.colStatus")}</th>
+                    <th>{t("eventSubOps.colError")}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {eventSubDlq.rows.map((d) => (
+                    <tr key={d.id} data-testid={`eventsub-dlq-row-${d.id}`}>
+                      <td className="font-mono-num text-[11.5px]">
+                        <strong>{d.subscriptionName}</strong> · {d.objectType}/{d.pk}
+                        <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>{d.principalId}</div>
+                      </td>
+                      <td>
+                        <Badge tone={statusTone(d.status)} mono>
+                          {localizedEventSubStatus(d.status, t)}
+                        </Badge>
+                      </td>
+                      <td className="text-[11px] max-w-[420px] truncate" title={d.lastError || ""}>
+                        {d.lastError || "—"}
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        {d.status === "PENDING" && (
+                          <div className="flex items-center gap-1 justify-end">
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<RotateCcw size={10} />}
+                              loading={busy === `eventsub-replay:${d.id}`}
+                              onClick={() => void handleEventSubReplay(d.id)}
+                              data-testid={`eventsub-dlq-replay-${d.id}`}
+                            >
+                              {t("eventSubOps.btnReplay")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<Trash2 size={10} />}
+                              loading={busy === `eventsub-discard:${d.id}`}
+                              onClick={() => void handleEventSubDiscard(d.id)}
+                              data-testid={`eventsub-dlq-discard-${d.id}`}
                             />
                           </div>
                         )}

@@ -3,6 +3,7 @@ package spec
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1215,7 +1216,12 @@ func (c *compiler) compileMigration(l located[Migration], i int) {
 	m := l.v
 	m.Pos = posOf(l.file, l.node)
 	p := fmt.Sprintf("migrations[%d]", i)
-	c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default", "expr")
+	if fieldNode(l.node, "renameObjectType") != nil {
+		c.checkKeys(l.file, l.node, p, "id", "renameObjectType")
+		c.checkKeys(l.file, fieldNode(l.node, "renameObjectType"), p+".renameObjectType", "from", "to")
+	} else {
+		c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default", "expr")
+	}
 	c.out.Migrations = append(c.out.Migrations, m)
 	if code, msg := c.migrationProblemWithCode(m); msg != "" {
 		c.errf(code, m.Pos, p, "%s", msg)
@@ -1226,6 +1232,30 @@ func (c *compiler) compileMigration(l located[Migration], i int) {
 			c.errf("MG001", m.Pos, p, "duplicate migration %s (first declared at %s); give one of them a distinct id", m.Key(), prev.Pos)
 			return
 		}
+	}
+	if m.Type == MigRenameObjectType {
+		for _, prev := range c.out.Migrations[:len(c.out.Migrations)-1] {
+			if prev.Type != MigRenameObjectType {
+				continue
+			}
+			switch {
+			case prev.From == m.From:
+				c.errf("MG005", m.Pos, p, "renameObjectType: duplicate source object type %q (already renamed at %s)", m.From, prev.Pos)
+				return
+			case prev.To == m.To:
+				c.errf("MG005", m.Pos, p, "renameObjectType: duplicate target object type %q (already targeted at %s)", m.To, prev.Pos)
+				return
+			case prev.To == m.From || prev.From == m.To:
+				c.errf("MG005", m.Pos, p, "renameObjectType: chained or cyclic rename involving %q -> %q conflicts with %q -> %q (%s)", m.From, m.To, prev.From, prev.To, prev.Pos)
+				return
+			}
+		}
+		if ot := c.out.ObjectTypes[m.To]; ot != nil {
+			if !slices.Contains(ot.PreviousAPINames, m.From) {
+				ot.PreviousAPINames = append(ot.PreviousAPINames, m.From)
+			}
+		}
+		return
 	}
 	if m.Type == MigRenameProperty {
 		ot := c.out.ObjectTypes[m.ObjectType]
@@ -1244,10 +1274,48 @@ func (c *compiler) migrationProblemWithCode(m Migration) (string, string) {
 		}
 		return "", ""
 	}
+	if m.Type == MigRenameObjectType {
+		if msg := c.renameObjectTypeProblem(m); msg != "" {
+			return "MG005", msg
+		}
+		return "", ""
+	}
 	if msg := c.migrationProblem(m); msg != "" {
 		return "MG001", msg
 	}
 	return "", ""
+}
+
+func (c *compiler) renameObjectTypeProblem(m Migration) string {
+	if m.ObjectType != "" && m.ObjectType != m.To {
+		return fmt.Sprintf("renameObjectType: objectType %q conflicts with to %q (omit objectType and set from/to)", m.ObjectType, m.To)
+	}
+	if m.Property != "" || m.Default != nil || m.Expr != "" {
+		return "renameObjectType accepts only from, to, and optional id"
+	}
+	if m.From == "" || m.To == "" {
+		return "renameObjectType requires non-empty from and to object type names"
+	}
+	if !reTypeName.MatchString(m.From) {
+		return fmt.Sprintf("renameObjectType: from %q must match %s", m.From, reTypeName)
+	}
+	if !reTypeName.MatchString(m.To) {
+		return fmt.Sprintf("renameObjectType: to %q must match %s", m.To, reTypeName)
+	}
+	if m.From == m.To {
+		return fmt.Sprintf("renameObjectType: from and to are identical (%q)", m.From)
+	}
+	if c.out.ObjectTypes[m.From] != nil {
+		return fmt.Sprintf("renameObjectType: old object type %q is still defined; remove %q and define %q instead", m.From, m.From, m.To)
+	}
+	ot := c.out.ObjectTypes[m.To]
+	if ot == nil {
+		return fmt.Sprintf("renameObjectType: target object type %q is not defined%s", m.To, didYouMean(m.To, keys(c.out.ObjectTypes)))
+	}
+	if !ot.HasMaterializedTable() {
+		return fmt.Sprintf("renameObjectType: target object type %q must be a materialized object type (virtual types cannot be renamed with renameObjectType)", m.To)
+	}
+	return ""
 }
 
 func (c *compiler) transformMigrationProblem(m Migration) string {
@@ -1362,9 +1430,9 @@ func (c *compiler) migrationProblem(m Migration) string {
 			return fmt.Sprintf("dropAllEdits: %s has no datasource, so every object would be deleted", m.ObjectType)
 		}
 	case MigRenameObjectType:
-		return "renameObjectType is not supported yet: add the new object type, copy the data, then drop the old one"
+		return c.renameObjectTypeProblem(m)
 	default:
-		return fmt.Sprintf("unknown migration type %q (one of renameProperty, dropProperty, castProperty, backfill, transformProperty, dropObjectType, dropAllEdits)", m.Type)
+		return fmt.Sprintf("unknown migration type %q (one of renameProperty, dropProperty, castProperty, backfill, transformProperty, dropObjectType, renameObjectType, dropAllEdits)", m.Type)
 	}
 	return ""
 }

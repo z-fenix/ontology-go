@@ -28,6 +28,9 @@ type ObjectEditedPayload struct {
 	EditID          int64          `json:"editId,omitempty"`
 	ChangedFields   []string       `json:"changedFields,omitempty"`
 	Before          map[string]any `json:"before,omitempty"`
+	After           map[string]any `json:"after,omitempty"`
+	BeforeMarkings  []string       `json:"beforeMarkings,omitempty"`
+	AfterMarkings   []string       `json:"afterMarkings,omitempty"`
 	CausalDepth     int            `json:"causalDepth,omitempty"`
 }
 

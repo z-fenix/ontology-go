@@ -17,7 +17,7 @@ const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "cipherChannel", "cipherChannels", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
 	"actionType", "actionTypes", "functionType", "functionTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
-	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks"}
+	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks", "eventSubscription", "eventSubscriptions"}
 
 type located[T any] struct {
 	v    T
@@ -179,10 +179,11 @@ type compiler struct {
 	// functionTypes holds read-only functionType/functionTypes blocks.
 	functionTypes []located[rawFunctionType]
 	// objectViews and workshopApps hold declarative UI views compiled after actions/links/objects.
-	objectViews    []located[ObjectView]
-	workshopApps   []located[WorkshopApp]
-	writebackSinks []located[rawWritebackSink]
-	agentTypes     []located[rawAgentType]
+	objectViews        []located[ObjectView]
+	workshopApps       []located[WorkshopApp]
+	writebackSinks     []located[rawWritebackSink]
+	eventSubscriptions []located[rawEventSubscription]
+	agentTypes         []located[rawAgentType]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -204,22 +205,23 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		importByName:  map[string]OntologyImport{},
 		linkNames:     map[string]map[string]string{},
 		out: &CompiledOntology{
-			Connectors:       map[string]Connector{},
-			CipherChannels:   map[string]*CipherChannel{},
-			CodeRules:        map[string]*CodeRule{},
-			ValueTypes:       map[string]*ValueType{},
-			SharedProperties: map[string]*SharedProperty{},
-			ObjectTypes:      map[string]*ObjectType{},
-			InterfaceTypes:   map[string]*InterfaceType{},
-			LinkTypes:        map[string]*LinkType{},
-			ActionTypes:      map[string]*ActionType{},
-			FunctionTypes:    map[string]*FunctionType{},
-			Webhooks:         map[string]*Webhook{},
-			Automations:      map[string]*AutomationType{},
-			ObjectViews:      map[string]*ObjectView{},
-			WorkshopApps:     map[string]*WorkshopApp{},
-			WritebackSinks:   map[string]*WritebackSink{},
-			AgentTypes:       map[string]*AgentType{},
+			Connectors:         map[string]Connector{},
+			CipherChannels:     map[string]*CipherChannel{},
+			CodeRules:          map[string]*CodeRule{},
+			ValueTypes:         map[string]*ValueType{},
+			SharedProperties:   map[string]*SharedProperty{},
+			ObjectTypes:        map[string]*ObjectType{},
+			InterfaceTypes:     map[string]*InterfaceType{},
+			LinkTypes:          map[string]*LinkType{},
+			ActionTypes:        map[string]*ActionType{},
+			FunctionTypes:      map[string]*FunctionType{},
+			Webhooks:           map[string]*Webhook{},
+			Automations:        map[string]*AutomationType{},
+			ObjectViews:        map[string]*ObjectView{},
+			WorkshopApps:       map[string]*WorkshopApp{},
+			WritebackSinks:     map[string]*WritebackSink{},
+			EventSubscriptions: map[string]*EventSubscription{},
+			AgentTypes:         map[string]*AgentType{},
 		},
 	}
 	for _, f := range files {
@@ -297,6 +299,9 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	c.checkWorkshopCrossAppNavigation()
 	for _, l := range c.writebackSinks {
 		c.compileWritebackSink(l)
+	}
+	for _, l := range c.eventSubscriptions {
+		c.compileEventSubscription(l)
 	}
 	for i, l := range c.migrations {
 		c.compileMigration(l, i)
@@ -422,6 +427,10 @@ func (c *compiler) collect(f *File) {
 		c.addWritebackSink(f, val)
 	case "writebackSinks":
 		c.eachItem(f, val, "writebackSinks", func(n *yaml.Node) { c.addWritebackSink(f, n) })
+	case "eventSubscription":
+		c.addEventSubscription(f, val)
+	case "eventSubscriptions":
+		c.eachItem(f, val, "eventSubscriptions", func(n *yaml.Node) { c.addEventSubscription(f, n) })
 	case "functionType":
 		c.addFunctionType(f, val)
 	case "functionTypes":

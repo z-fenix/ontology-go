@@ -352,7 +352,11 @@ func (h *Handler) decryptObjectCipherProperty(w http.ResponseWriter, r *http.Req
 	typ := chi.URLParam(r, "type")
 	pk := chi.URLParam(r, "pk")
 	prop := chi.URLParam(r, "prop")
-	res, err := h.Service.DecryptCipherProperty(r.Context(), c, ver, typ, pk, prop, req.Justification, requestClientIP(r))
+	justification := strings.TrimSpace(req.Justification)
+	if justification == "" {
+		justification = strings.TrimSpace(r.Header.Get("X-Checkpoint-Justification"))
+	}
+	res, err := h.Service.DecryptCipherProperty(r.Context(), c, ver, typ, pk, prop, justification, requestClientIP(r))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

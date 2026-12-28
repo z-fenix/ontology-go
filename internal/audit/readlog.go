@@ -72,17 +72,18 @@ type ReadAuditEvent struct {
 
 // ReadAuditFilter constrains read-access audit log queries.
 type ReadAuditFilter struct {
-	OrgID      string
-	Ontology   string
-	Channel    string
-	Actor      string
-	ObjectType string
-	ObjectPK   string
-	Operation  string
-	Outcome    string
-	From       *time.Time
-	To         *time.Time
-	Limit      int
+	OrgID       string
+	Ontology    string
+	Channel     string
+	Actor       string
+	ObjectType  string
+	ObjectTypes []string
+	ObjectPK    string
+	Operation   string
+	Outcome     string
+	From        *time.Time
+	To          *time.Time
+	Limit       int
 }
 
 // CanonicalTime formats t in UTC truncated to microsecond precision to match PostgreSQL TIMESTAMPTZ.
@@ -172,7 +173,7 @@ func IsSensitiveRead(operation, sensitivity string, markings []string) bool {
 		return true
 	}
 	switch strings.ToUpper(strings.TrimSpace(operation)) {
-	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "MEDIA_REFERENCE_READ", "AIP_MULTIMODAL_READ", "HISTORY", "PURGE_ANCHOR":
+	case "ATTACHMENT_DOWNLOAD", "MEDIA_DOWNLOAD", "MEDIA_REFERENCE_READ", "AIP_MULTIMODAL_READ", "HISTORY", "PURGE_ANCHOR", "EVENT_SUBSCRIPTION_PUSH", "EVENT_SUBSCRIPTION_REPLAY":
 		return true
 	}
 	return false
@@ -184,7 +185,7 @@ func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
-	case "media_reference", "virtual_table", "aip_multimodal":
+	case "media_reference", "virtual_table", "aip_multimodal", "event_subscription":
 		return true
 	}
 	return IsSensitiveRead(evt.Operation, evt.Sensitivity, evt.Markings)
@@ -342,7 +343,10 @@ WHERE org_id = $1`
 			args = append(args, f.Actor)
 			q += fmt.Sprintf(" AND actor = $%d", len(args))
 		}
-		if f.ObjectType != "" {
+		if len(f.ObjectTypes) > 0 {
+			args = append(args, f.ObjectTypes)
+			q += fmt.Sprintf(" AND object_type = ANY($%d::text[])", len(args))
+		} else if f.ObjectType != "" {
 			args = append(args, f.ObjectType)
 			q += fmt.Sprintf(" AND object_type = $%d", len(args))
 		}
@@ -483,7 +487,18 @@ func (m *MemoryReadAuditStore) ListReads(ctx context.Context, f ReadAuditFilter)
 		if f.Actor != "" && ev.Actor != f.Actor {
 			continue
 		}
-		if f.ObjectType != "" && ev.ObjectType != f.ObjectType {
+		if len(f.ObjectTypes) > 0 {
+			matchedType := false
+			for _, candidate := range f.ObjectTypes {
+				if ev.ObjectType == candidate {
+					matchedType = true
+					break
+				}
+			}
+			if !matchedType {
+				continue
+			}
+		} else if f.ObjectType != "" && ev.ObjectType != f.ObjectType {
 			continue
 		}
 		if f.ObjectPK != "" && ev.ObjectPK != f.ObjectPK {

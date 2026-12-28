@@ -431,7 +431,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			if state == nil {
 				st.Inserted++
 				snap.AfterProps, snap.ChangedFields = props, ChangedFields(nil, props)
-				event.ChangedFields = snap.ChangedFields
+				event.After, event.ChangedFields = props, snap.ChangedFields
 				cur[pk] = &currentState{edited: map[string]time.Time{}, props: props, sourced: !fromPipeline}
 				note(pk, props, nil)
 			} else {
@@ -447,9 +447,9 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				}
 				snap.BeforeProps, snap.AfterProps, snap.ChangedFields = before, after, ChangedFields(before, w.plan.write)
 				if state.deleted {
-					event.ChangedFields = ChangedFields(nil, state.props)
+					event.After, event.ChangedFields = after, ChangedFields(nil, state.props)
 				} else {
-					event.Op, event.Before, event.ChangedFields = OpModify, before, snap.ChangedFields
+					event.Op, event.Before, event.After, event.ChangedFields = OpModify, before, after, snap.ChangedFields
 				}
 				state.deleted = false
 			}
@@ -702,6 +702,7 @@ func (s *Store) deleteWhereArgs(ctx context.Context, tx DB, ont *spec.CompiledOn
 			OntologyVersion: ont.Version,
 			InitialSync:     opts.InitialSync,
 			Before:          o.Props,
+			BeforeMarkings:  o.Markings,
 			ChangedFields:   propNames(o.Props),
 		}})
 	}

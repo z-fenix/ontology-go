@@ -2,9 +2,11 @@ package search
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
@@ -180,13 +182,80 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 	needSwap := false
 	var oldTargets []string
 	var isBare bool
+	var retiredOldAlias string
+	var retiredOldType string
 
 	switch {
 	case cur.mappingHash == "":
-		if err := s.Client.EnsureIndex(ctx, alias, settings, mappings); err != nil {
-			return res, fmt.Errorf("ensure index %s: %w", alias, err)
+		// Check whether a previous apiName from renameObjectType already has an OpenSearch index/alias
+		// so we can perform an atomic alias switch or blue-green swap with zero downtime.
+		migratedAlias := false
+		for _, prevName := range ot.PreviousAPINames {
+			prevAlias := IndexName(tenant.OrgFrom(ctx), ont.APIName, prevName)
+			prevCur, perr := s.loadCursor(ctx, ont.APIName, prevName)
+			if perr != nil {
+				continue
+			}
+			pTargets, pBare, terr := s.Client.AliasTargets(ctx, prevAlias)
+			if terr != nil || (len(pTargets) == 0 && !pBare) {
+				continue
+			}
+			if prevCur.mappingHash == wantHash && len(pTargets) > 0 && !pBare {
+				// Exact same physical index & mapping: atomically attach new alias and detach old alias.
+				if err := lease.InTx(ctx, s.DB, func(tx pgx.Tx) error {
+					actions := []map[string]any{
+						{"add": map[string]any{"index": pTargets[0], "alias": alias}},
+						{"remove": map[string]any{"index": pTargets[0], "alias": prevAlias}},
+					}
+					rawBody, merr := json.Marshal(map[string]any{"actions": actions})
+					if merr != nil {
+						return merr
+					}
+					if _, derr := s.Client.do(ctx, http.MethodPost, "/_aliases", "application/json", rawBody); derr != nil {
+						return fmt.Errorf("migrate search alias %s -> %s: %w", prevAlias, alias, derr)
+					}
+					if serr := saveCursor(ctx, tx, ont.APIName, typ, prevCur, nil); serr != nil {
+						return serr
+					}
+					_, _ = tx.Exec(ctx, `DELETE FROM indexer.search_state WHERE org_id = $1 AND ontology = $2 AND object_type = $3`,
+						tenant.OrgFrom(ctx), ont.APIName, prevName)
+					return nil
+				}); err != nil {
+					return res, err
+				}
+				cur = prevCur
+				migratedAlias = true
+				break
+			}
+			// Bare index or changed mapping: build blue-green staging index, then atomically swap alias
+			// and retire the superseded old alias/index.
+			oldTargets, isBare = pTargets, pBare
+			retiredOldAlias = prevAlias
+			retiredOldType = prevName
+			targetIndex = PhysicalIndexName(alias, wantHash)
+			if err := lease.InTx(ctx, s.DB, func(pgx.Tx) error {
+				if err := s.Client.DeleteIndex(ctx, targetIndex); err != nil {
+					return fmt.Errorf("reset staging index %s: %w", targetIndex, err)
+				}
+				if err := s.Client.EnsureIndex(ctx, targetIndex, settings, mappings); err != nil {
+					return fmt.Errorf("create staging index %s: %w", targetIndex, err)
+				}
+				return nil
+			}); err != nil {
+				return res, err
+			}
+			cur = searchCursor{mappingHash: wantHash}
+			needSwap = true
+			res.Rebuilt = true
+			migratedAlias = true
+			break
 		}
-		cur.mappingHash = wantHash
+		if !migratedAlias {
+			if err := s.Client.EnsureIndex(ctx, alias, settings, mappings); err != nil {
+				return res, fmt.Errorf("ensure index %s: %w", alias, err)
+			}
+			cur.mappingHash = wantHash
+		}
 	case cur.mappingHash == wantHash:
 		if err := s.Client.EnsureIndex(ctx, alias, settings, mappings); err != nil {
 			return res, fmt.Errorf("ensure index %s: %w", alias, err)
@@ -272,7 +341,31 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 	if err == nil && (needSwap || stored.ts == nil) {
 		err = lease.InTx(ctx, s.DB, func(tx pgx.Tx) error {
 			if needSwap {
-				if err := s.Client.SwapAlias(ctx, alias, targetIndex, oldTargets, isBare); err != nil {
+				if retiredOldAlias != "" {
+					if err := s.Client.SwapAlias(ctx, alias, targetIndex, nil, false); err != nil {
+						return fmt.Errorf("attach alias %s -> %s: %w", alias, targetIndex, err)
+					}
+					if isBare {
+						_ = s.Client.DeleteIndex(ctx, retiredOldAlias)
+					} else if len(oldTargets) > 0 {
+						var rem []map[string]any
+						for _, otIdx := range oldTargets {
+							rem = append(rem, map[string]any{"remove": map[string]any{"index": otIdx, "alias": retiredOldAlias}})
+						}
+						if rawBody, merr := json.Marshal(map[string]any{"actions": rem}); merr == nil {
+							_, _ = s.Client.do(ctx, http.MethodPost, "/_aliases", "application/json", rawBody)
+						}
+						for _, otIdx := range oldTargets {
+							if otIdx != targetIndex {
+								_ = s.Client.DeleteIndex(ctx, otIdx)
+							}
+						}
+					}
+					if retiredOldType != "" {
+						_, _ = tx.Exec(ctx, `DELETE FROM indexer.search_state WHERE org_id = $1 AND ontology = $2 AND object_type = $3`,
+							tenant.OrgFrom(ctx), ont.APIName, retiredOldType)
+					}
+				} else if err := s.Client.SwapAlias(ctx, alias, targetIndex, oldTargets, isBare); err != nil {
 					return fmt.Errorf("swap alias %s -> %s: %w", alias, targetIndex, err)
 				}
 			}
