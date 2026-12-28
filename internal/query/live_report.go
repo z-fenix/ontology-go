@@ -170,7 +170,7 @@ func (s *Service) effectiveReportRole(rec *LiveReport, shares []LiveReportShare,
 	if c.ID != "" && (rec.CreatedBy == c.ID || s.isSavedSetAdmin(c)) {
 		return ShareRoleOwner
 	}
-	best := ""
+	best := s.auditorRole(c)
 	for _, sh := range shares {
 		matched := false
 		switch sh.PrincipalKind {
@@ -618,7 +618,7 @@ func (s *Service) ListLiveReports(ctx context.Context, c Caller, f LiveReportFil
 			continue
 		}
 		rec.MyRole = role
-		if role == ShareRoleOwner {
+		if s.seesShares(role, c) {
 			rec.Shares = shares
 		}
 		out = append(out, rec)
@@ -648,7 +648,7 @@ func (s *Service) GetLiveReport(ctx context.Context, c Caller, id string) (*Live
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -714,7 +714,7 @@ func (s *Service) UpdateLiveReport(ctx context.Context, c Caller, id string, req
 		return nil, err
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -768,7 +768,7 @@ func (s *Service) ListLiveReportShares(ctx context.Context, c Caller, id string)
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
-	if roleRank(role) < roleRank(ShareRoleOwner) {
+	if !s.seesShares(role, c) {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "viewing shares of live report %q requires OWNER role", id)
 	}
 	if shares == nil {

@@ -272,7 +272,7 @@ func (h *Handler) verifyDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_DENIED", "message": "caller lacks CBAC markings required to review this memory"})
 		return
 	}
-	canReview := h.Runtime.isAdmin(caller) || caller.hasAnyGroup("approvers", "auditors", "ontology_reviewers") || caller.isAny(old.CreatedBy)
+	canReview := h.Runtime.isAdmin(caller) || caller.hasAnyGroup("approvers", "ontology_reviewers") || caller.isAny(old.CreatedBy)
 	if !canReview {
 		writeDenied(w, forbidden("reviewing domain memory %s requires administrator, reviewer, or creator privileges", id), "FORBIDDEN")
 		return
@@ -620,10 +620,14 @@ func (h *Handler) listAutonomousRuns(w http.ResponseWriter, r *http.Request, cal
 			limit = n
 		}
 	}
-	runs, err := h.Runtime.DomainGov.ListAutonomousRuns(r.Context(), ont, auto, limit)
+	var triggeredBy []string // the runs of others are for administrators and auditors
+	if !h.Runtime.isAdmin(caller) && !caller.HasGroup("auditors") {
+		triggeredBy = []string{caller.ID, caller.person()}
+	}
+	runs, err := h.Runtime.DomainGov.ListAutonomousRuns(r.Context(), ont, auto, triggeredBy, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "AUTONOMOUS_LIST_FAILED", "message": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "ownOnly": triggeredBy != nil})
 }

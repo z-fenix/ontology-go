@@ -208,3 +208,48 @@ func TestIntegrationWaitingWorkflowRunIsClaimedOnce(t *testing.T) {
 		t.Errorf("claimed run = %+v, %v", run, err)
 	}
 }
+
+func TestIntegrationListsOfOneSandboxAndOneTrigger(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := tenant.WithOrg(context.Background(), "default")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `TRUNCATE agent.session, agent.approval, agent.autonomous_run CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(NewPGStore(pool), nil, nil, RuntimeConfig{})
+	sess := &Session{SessionID: "ags-1", Ontology: "mro", ActorID: "bob", Surface: SurfaceWebConsole, ToolDomain: DomainBusiness, PermissionMode: ModeDefault, Status: SessionWaitingApproval}
+	if err := rt.Store.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	for id, sandbox := range map[string]string{"apr-1": "scn-1", "apr-2": "scn-2", "apr-3": "scn-1", "apr-4": ""} {
+		if err := rt.Store.CreateApproval(ctx, &Approval{ApprovalID: id, SessionID: "ags-1", Ontology: "mro", RequesterID: "bob", Kind: ApprovalScenarioPromote,
+			Payload: map[string]any{"scenarioId": sandbox, "actionName": "x", "stepRid": id}, Status: ApprovalPending}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rt.Store.DecideApproval(ctx, "apr-3", ApprovalRejected, "sue", ""); err != nil {
+		t.Fatal(err)
+	}
+	list, err := rt.Store.ListApprovals(ctx, ApprovalFilter{Ontology: "mro", ScenarioID: "scn-1", Status: ApprovalRejected})
+	if err != nil || len(list) != 1 || list[0].stagedStep() != "apr-3" {
+		t.Errorf("rejected in scn-1: %v, %v, want only apr-3", list, err)
+	}
+
+	for id, by := range map[string]string{"r1": "bob", "r2": "carol", "r3": "automate:nightly"} {
+		if _, err := rt.DomainGov.SaveAutonomousRun(ctx, AutonomousRun{ID: id, OrgID: "default", Ontology: "mro", AutomationName: "x", TriggerKind: "MANUAL", GuardrailMode: "READ_ONLY", Status: "SUCCEEDED", TriggeredBy: by}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want, by := range map[int][]string{3: nil, 1: {"agent:planner", "bob"}, 0: {}} {
+		if runs, err := rt.DomainGov.ListAutonomousRuns(ctx, "mro", "", by, 10); err != nil || len(runs) != want {
+			t.Errorf("%d runs triggered by %v, %v; want %d", len(runs), by, err, want)
+		}
+	}
+}

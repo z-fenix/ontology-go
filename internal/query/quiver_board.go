@@ -390,7 +390,7 @@ func (s *Service) effectiveBoardRole(rec *QuiverBoard, shares []QuiverBoardShare
 	if c.ID != "" && (c.ID == rec.CreatedBy || s.isSavedSetAdmin(c)) {
 		return ShareRoleOwner
 	}
-	best := ""
+	best := s.auditorRole(c)
 	for _, sh := range shares {
 		matched := false
 		switch sh.PrincipalKind {
@@ -504,7 +504,7 @@ func (s *Service) ListQuiverBoards(ctx context.Context, c Caller, f QuiverBoardF
 			continue
 		}
 		rec.MyRole = role
-		if role == ShareRoleOwner {
+		if s.seesShares(role, c) {
 			rec.Shares = shares
 		}
 		out = append(out, rec)
@@ -535,7 +535,7 @@ func (s *Service) GetQuiverBoard(ctx context.Context, c Caller, id string) (*Qui
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -602,7 +602,7 @@ func (s *Service) UpdateQuiverBoard(ctx context.Context, c Caller, id string, re
 		return nil, err
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -658,7 +658,7 @@ func (s *Service) ListQuiverBoardShares(ctx context.Context, c Caller, id string
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "QUIVER_BOARD_NOT_FOUND", "quiver board %q not found", id)
 	}
-	if roleRank(role) < roleRank(ShareRoleOwner) {
+	if !s.seesShares(role, c) {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "viewing shares of quiver board %q requires OWNER role", id)
 	}
 	if shares == nil {

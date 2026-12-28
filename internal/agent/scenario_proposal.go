@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -84,16 +85,21 @@ func (rt *Runtime) SetSessionWorkshopContext(ctx context.Context, caller Caller,
 }
 
 // ensureOpenScenario reuses sess.ActiveScenarioID when it points to an OPEN Scenario, or creates
-// a new session-bound CoW Scenario sandbox so Workshop agent writes never mutate production main.
-func (rt *Runtime) ensureOpenScenario(ctx context.Context, backend *mcp.Backend, hdrs http.Header, sess *Session, actionName string) string {
+// a new session-bound CoW Scenario sandbox so Workshop agent writes never mutate production main. It also returns the
+// actions that were rejected in the sandbox before, all of which have been removed from it.
+func (rt *Runtime) ensureOpenScenario(ctx context.Context, backend *mcp.Backend, hdrs http.Header, sess *Session, actionName string) (string, []string) {
 	scenarioID := strings.TrimSpace(sess.ActiveScenarioID)
 	if scenarioID != "" {
 		if det, err := backend.GetScenario(ctx, hdrs, scenarioID); err == nil && det != nil {
 			if st, _ := det["status"].(string); strings.EqualFold(st, "OPEN") || st == "" {
-				return scenarioID
+				rejected, derr := rt.dropRejectedSteps(ctx, backend, hdrs, sess.Ontology, scenarioID)
+				if derr == nil {
+					return scenarioID, rejected
+				}
+				slog.WarnContext(ctx, "the agent goes on in a new sandbox", "scenarioId", scenarioID, "err", derr)
 			}
 		}
-		// Previously bound scenario is no longer OPEN (e.g. COMMITTED/DISCARDED); open a fresh one.
+		// Previously bound scenario is no longer OPEN (e.g. COMMITTED/DISCARDED) or still holds a rejected change; open a fresh one.
 		scenarioID = ""
 	}
 	sc, serr := backend.CreateScenario(ctx, hdrs, map[string]any{
@@ -101,14 +107,14 @@ func (rt *Runtime) ensureOpenScenario(ctx context.Context, backend *mcp.Backend,
 		"description": fmt.Sprintf("Auto-staged Scenario-First sandbox for Workshop agent session %s (%s)", sess.SessionID, actionName),
 	})
 	if serr != nil {
-		return ""
+		return "", nil
 	}
 	if sid, _ := sc["scenarioId"].(string); sid != "" {
 		sess.ActiveScenarioID = sid
 		_ = rt.Store.UpdateSession(ctx, sess)
-		return sid
+		return sid, nil
 	}
-	return ""
+	return "", nil
 }
 
 // buildScenarioProposal constructs the structured ScenarioProposal card payload including editSummary

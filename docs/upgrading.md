@@ -39,6 +39,16 @@
   - 只有时刻、没有日期的列（`time`）现在写成 `10:00:00`，此前是 `0001-01-01T10:00:00Z`。
   - 数组和结构里的小数现在是数字，此前是 `{"Width":4,"Scale":1,"Value":15}` 这种内部格式。
   - 已有数据集的旧行不会改变，新旧格式会在同一列并存。需要统一时，请用 `OVERWRITE` 从头写一次。
+- **审计组只读（无需迁移，升级后可能需要处理）**：
+  - `ONTO_AUDIT_GROUPS` 里的组不能再强制撤销、跳过外部写回和擦除对象，也不能修改或删除别人的评论、已保存对象集、活文档及其订阅、分析看板、图谱视图和工作台视图。`auditors` 组不能再取消别人的工作流运行、重放别人的执行和核验记忆。原来能看的内容仍然能看。
+  - **没有设置 `ONTO_SCENARIO_APPROVER_GROUPS` 时，沙箱审批人从审计组改为平台管理员（`platform_admin`、`sys_admin`）。** 需要由其他人审批沙箱的，请在 `action-service` 和 `query-service` 上设置这一项，两处填写相同的组。
+  - 确实需要写入权限的审计人员，请另外加入相应的管理员组或审批组。
+- **智能体的改动被驳回后，会从沙箱移除（无需迁移，请检查已合并的沙箱）**：
+  - 此前驳回后，这项改动仍留在沙箱里，可能随同一沙箱的下一次审批一起合并。现在驳回时立即移除。移除不了时（例如后面的步骤依赖它），智能体改用新的沙箱，原沙箱也不能通过智能体审批合并。
+  - 请用此语句找出驳回过改动、又已合并的沙箱，核对被驳回的改动有没有进入主线：`SELECT a.org_id, a.ontology, a.approval_id, a.title, a.decided_at, s.scenario_id, s.commit_action_rid FROM agent.approval a JOIN edits.scenario s ON s.org_id = a.org_id AND s.scenario_id = a.payload_json->>'scenarioId' WHERE a.kind = 'SCENARIO_PROMOTE' AND a.status = 'REJECTED' AND a.payload_json->>'actionName' <> '' AND s.status = 'COMMITTED';`
+  - 新增接口 `DELETE /api/v1/ontologies/{ont}/scenarios/{scenarioId}/steps/{actionRid}`，从沙箱移除一步。**请先升级 `action-service`，再升级 `agent-service`**；顺序相反时，驳回过改动的沙箱在两者都升级前不能通过智能体审批合并。
+- **自主任务的执行记录按触发人过滤（无需迁移）**：`GET /api/v1/agent/autonomous/runs` 此前向所有登录用户返回本组织的全部记录，现在只返回本人触发的；平台管理员和 `auditors` 组仍能看到全部。返回值新增 `ownOnly`，为 `true` 时表示只含本人触发的记录。
+- **租户用量能正确显示（无需迁移，请核对配额）**：此前对象数和当日 AI 费用始终显示 0，存储用量不含媒体文件。现在按实际用量显示，存储用量不再计入已删除的附件；可能因此出现接近配额的提示。用量读取失败时接口返回 `500`，不再显示 0；创建用户时读不到用户数，也返回 `500 QUOTA_ERROR`，不再跳过人数上限。
 
 ---
 

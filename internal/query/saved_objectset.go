@@ -495,12 +495,21 @@ func roleRank(role string) int {
 }
 
 func (s *Service) isSavedSetAdmin(c Caller) bool {
-	for _, g := range c.Groups {
-		if g == "sys_admin" || g == "platform_admin" || slices.Contains(s.AuditGroups, g) {
-			return true
-		}
+	return slices.Contains(c.Groups, "sys_admin") || slices.Contains(c.Groups, "platform_admin")
+}
+
+// auditorRole is what auditors hold on every shareable resource: they see it, and who it is shared with, but do not
+// change it.
+func (s *Service) auditorRole(c Caller) string {
+	if c.ID != "" && s.isAuditor(c) {
+		return ShareRoleViewer
 	}
-	return false
+	return ""
+}
+
+// seesShares tells whether a caller with this role learns who else a resource is shared with.
+func (s *Service) seesShares(role string, c Caller) bool {
+	return role == ShareRoleOwner || s.auditorRole(c) != ""
 }
 
 func (s *Service) effectiveSavedRole(rec *SavedObjectSet, shares []SavedObjectSetShare, c Caller) string {
@@ -510,7 +519,7 @@ func (s *Service) effectiveSavedRole(rec *SavedObjectSet, shares []SavedObjectSe
 	if c.ID != "" && (c.ID == rec.CreatedBy || s.isSavedSetAdmin(c)) {
 		return ShareRoleOwner
 	}
-	best := ""
+	best := s.auditorRole(c)
 	for _, sh := range shares {
 		matched := false
 		switch sh.PrincipalKind {
@@ -747,7 +756,7 @@ func (s *Service) ListSavedObjectSets(ctx context.Context, c Caller, f SavedObje
 			continue
 		}
 		rec.MyRole = role
-		if role == ShareRoleOwner {
+		if s.seesShares(role, c) {
 			rec.Shares = shares
 		}
 		out = append(out, rec)
@@ -771,7 +780,7 @@ func (s *Service) GetSavedObjectSet(ctx context.Context, c Caller, id string) (*
 		return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "saved objectSet %q not found", id)
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -869,7 +878,7 @@ func (s *Service) UpdateSavedObjectSet(ctx context.Context, c Caller, id string,
 		return nil, err
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -911,7 +920,7 @@ func (s *Service) ListSavedObjectSetShares(ctx context.Context, c Caller, id str
 	if rec == nil || role == "" {
 		return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "saved objectSet %q not found", id)
 	}
-	if role != ShareRoleOwner {
+	if !s.seesShares(role, c) {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "managing shares of saved objectSet %q requires OWNER role", id)
 	}
 	if shares == nil {

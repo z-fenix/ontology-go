@@ -220,7 +220,7 @@ func (h *Handler) canErase(a Actor) bool {
 		}
 	}
 	for _, g := range a.Groups {
-		if slices.Contains(adminTokens, g) || slices.Contains(h.AuditGroups, g) {
+		if slices.Contains(adminTokens, g) {
 			return true
 		}
 	}

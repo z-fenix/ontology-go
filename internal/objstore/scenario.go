@@ -227,6 +227,9 @@ type ScenarioStore interface {
 	DeleteScenarioShare(ctx context.Context, ontology, scenarioID, shareID string) error
 	UpdateScenarioVisibility(ctx context.Context, ontology, scenarioID, visibility string) (*ScenarioMeta, error)
 	ForkScenario(ctx context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error)
+	// RemoveScenarioAction deletes the step seq and replaces the overlays, and the steps in later, with what they are
+	// without it. It fails with ErrScenarioState unless the scenario still has exactly the steps in expect.
+	RemoveScenarioAction(ctx context.Context, ontology, scenarioID string, seq int64, expect []int64, later []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error)
 	SaveRebasedScenario(ctx context.Context, ontology, scenarioID string, expectBaseOntVer int64, steps []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error)
 }
 

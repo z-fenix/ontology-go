@@ -128,6 +128,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/scenarios/{scenarioId}/shares/{shareId}", wrap(h.deleteScenarioShare))
 		r.Post("/scenarios/{scenarioId}/fork", wrap(h.forkScenario))
 		r.Post("/scenarios/{scenarioId}/rebase", wrap(h.rebaseScenario))
+		r.Delete("/scenarios/{scenarioId}/steps/{actionRid}", wrap(h.removeScenarioStep))
 		r.Post("/scenarios/{scenarioId}/propose", wrap(h.proposeScenario))
 		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))
 		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
@@ -430,15 +431,9 @@ func (h *Handler) undoRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	isAdmin := h.isAuditor(actor)
-	if !isAdmin && h.Engine != nil {
-		for _, g := range actor.Groups {
-			if slices.Contains(h.Engine.ApproverGroups, g) || g == "sys_admin" || g == "platform_admin" {
-				isAdmin = true
-				break
-			}
-		}
-	}
+	isAdmin := slices.ContainsFunc(actor.Groups, func(g string) bool {
+		return g == "sys_admin" || g == "platform_admin" || slices.Contains(h.Engine.ApproverGroups, g)
+	})
 	res, err := h.Engine.Undo(r.Context(), h.Audit, UndoRequest{
 		ActionRID:     chi.URLParam(r, "rid"),
 		Reason:        body.Reason,

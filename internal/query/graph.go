@@ -595,7 +595,7 @@ func (s *Service) effectiveGraphViewRole(rec *VertexGraphView, shares []VertexGr
 	if c.ID != "" && (rec.CreatedBy == c.ID || s.isSavedSetAdmin(c)) {
 		return ShareRoleOwner
 	}
-	best := ""
+	best := s.auditorRole(c)
 	for _, sh := range shares {
 		matched := false
 		switch sh.PrincipalKind {
@@ -989,7 +989,7 @@ func (s *Service) ListVertexGraphViews(ctx context.Context, c Caller, f VertexGr
 			continue
 		}
 		rec.MyRole = role
-		if role == ShareRoleOwner {
+		if s.seesShares(role, c) {
 			rec.Shares = shares
 		}
 		out = append(out, rec)
@@ -1012,7 +1012,7 @@ func (s *Service) GetVertexGraphView(ctx context.Context, c Caller, id string) (
 		return nil, apperr.New(http.StatusNotFound, "GRAPH_VIEW_NOT_FOUND", "graph view %q not found", id)
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -1071,7 +1071,7 @@ func (s *Service) UpdateVertexGraphView(ctx context.Context, c Caller, id string
 		return nil, err
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = shares
 	}
 	return rec, nil
@@ -1111,7 +1111,7 @@ func (s *Service) ListVertexGraphViewShares(ctx context.Context, c Caller, id st
 	if role == "" {
 		return nil, apperr.New(http.StatusNotFound, "GRAPH_VIEW_NOT_FOUND", "graph view %q not found", id)
 	}
-	if roleRank(role) < roleRank(ShareRoleOwner) {
+	if !s.seesShares(role, c) {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "viewing shares of graph view %q requires OWNER role", id)
 	}
 	if shares == nil {

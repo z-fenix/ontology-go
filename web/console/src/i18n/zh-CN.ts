@@ -1637,6 +1637,7 @@ export const zhCN = {
     ONLINE_EVAL_SKIPPED: "在线评测抽样已触发每日样本数或费用预算硬上限",
     LLM_PROVIDER_NOT_CONFIGURED: "当前未配置真实大模型服务凭据（Live 模式严格禁止静默降级）",
     COPILOT_MAIN_BRANCH_FORBIDDEN: "YAML 建模副驾驶仅限在草稿分支上运行，严禁直接作用于生产主干（main）",
+    AUDITOR_READ_ONLY: "审计员只读：可以查看执行步骤，不能重放",
     TRACE_ACCESS_DENIED: "您无权查看该执行追踪（仅创建人、审计员或持有匹配 CBAC 安全标记的用户可查看）",
     TRACE_NOT_FOUND: "未找到指定的 AIP 执行追踪记录",
     PROMPT_VERSION_NOT_FOUND: "未找到指定的候选提示词版本",

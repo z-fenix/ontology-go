@@ -135,6 +135,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
 
   // ---------- Autonomous Agent state ----------
   const [autoRuns, setAutoRuns] = useState<AutonomousRun[]>([]);
+  const [ownRunsOnly, setOwnRunsOnly] = useState(false);
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoName, setAutoName] = useState("autonomousRiskDiagnosis");
   const [autoGuardrail, setAutoGuardrail] = useState<"READ_ONLY" | "APPROVAL_REQUIRED">("READ_ONLY");
@@ -199,8 +200,9 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const loadAutonomousRuns = useCallback(async () => {
     setAutoLoading(true);
     try {
-      const list = await listAutonomousRuns(session, { ontology: ontology.apiName, limit: 30 });
+      const { runs: list, ownOnly } = await listAutonomousRuns(session, { ontology: ontology.apiName, limit: 30 });
       setAutoRuns(list);
+      setOwnRunsOnly(ownOnly);
       if (list.length > 0 && !selectedRun) setSelectedRun(list[0]);
     } catch (e) {
       toast(isEn ? "Failed to load autonomous runs" : "加载自主任务历史失败", {
@@ -1229,6 +1231,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
         <Card>
           <CardHeader
             title={isEn ? `Autonomous Execution History (${autoRuns.length})` : `自主后台 Agent 执行账本 (${autoRuns.length})`}
+            subtitle={ownRunsOnly ? (isEn ? "Only runs you triggered" : "只显示您触发的运行") : undefined}
             action={
               <Button size="xs" icon={<RefreshCw size={12} />} onClick={() => void loadAutonomousRuns()}>
                 {isEn ? "Refresh" : "刷新"}

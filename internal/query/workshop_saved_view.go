@@ -281,7 +281,7 @@ func (s *Service) effectiveSavedViewRole(rec *WorkshopSavedView, shares []Worksh
 	if c.ID != "" && (c.ID == rec.OwnerID || s.isSavedSetAdmin(c)) {
 		return ShareRoleOwner
 	}
-	best := ""
+	best := s.auditorRole(c)
 	for _, sh := range shares {
 		matched := false
 		switch sh.GranteeKind {
@@ -768,7 +768,7 @@ func (s *Service) ListWorkshopSavedViews(ctx context.Context, c Caller, f Worksh
 			continue
 		}
 		rec.MyRole = role
-		if role == ShareRoleOwner {
+		if s.seesShares(role, c) {
 			rec.Shares = sh
 		}
 		sanitizeSavedViewAgainstOntology(&rec, ont)
@@ -796,7 +796,7 @@ func (s *Service) GetWorkshopSavedView(ctx context.Context, c Caller, id string)
 		return nil, apperr.New(http.StatusForbidden, "SAVED_VIEW_FORBIDDEN", "caller does not have permission to view saved view %q", id)
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = sh
 	}
 	sanitizeSavedViewAgainstOntology(rec, ont)
@@ -857,7 +857,7 @@ func (s *Service) UpdateWorkshopSavedView(ctx context.Context, c Caller, id stri
 		return nil, err
 	}
 	rec.MyRole = role
-	if role == ShareRoleOwner {
+	if s.seesShares(role, c) {
 		rec.Shares = sh
 	}
 	sanitizeSavedViewAgainstOntology(rec, ont)
@@ -892,7 +892,7 @@ func (s *Service) ListWorkshopSavedViewShares(ctx context.Context, c Caller, id 
 	if err != nil {
 		return nil, err
 	}
-	if s.effectiveSavedViewRole(rec, sh, c) != ShareRoleOwner {
+	if !s.seesShares(s.effectiveSavedViewRole(rec, sh, c), c) {
 		return nil, apperr.New(http.StatusForbidden, "SAVED_VIEW_FORBIDDEN", "only OWNER may inspect shares of saved view %q", id)
 	}
 	if sh == nil {

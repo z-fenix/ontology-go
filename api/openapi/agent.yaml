@@ -359,6 +359,7 @@ paths:
   /api/v1/agent/autonomous/runs:
     get:
       summary: List autonomous background agent runs
+      description: Administrators and auditors get every run, everyone else those they triggered (`ownOnly` is then true).
       responses:
         "200": { $ref: "#/components/responses/OK" }
 

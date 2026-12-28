@@ -396,7 +396,7 @@ paths:
       tags:
       - actions
       - audit
-      description: Computes reverse edits from the recorded before/after snapshots of the committed run, verifies strict optimistic concurrency on every affected object (409 UNDO_CONFLICT unless force=true by admin), runs compensating write-back webhooks when applicable, and commits a linked compensating action run while marking the original run UNDONE.
+      description: Computes reverse edits from the recorded before/after snapshots of the committed run, verifies strict optimistic concurrency on every affected object (409 UNDO_CONFLICT unless force=true by a scenario approver or platform administrator), runs compensating write-back webhooks when applicable, and commits a linked compensating action run while marking the original run UNDONE.
       requestBody:
         required: false
         content:
@@ -756,6 +756,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/steps/{actionRid}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: actionRid
+      in: path
+      required: true
+      description: The actionRid of the staged action, as in the steps of the Scenario.
+      schema:
+        type: string
+    delete:
+      operationId: removeScenarioStep
+      summary: Take one staged action out of a Scenario
+      description: The Scenario becomes what it would be if the action had never been staged, and is OPEN afterwards.
+        Later steps are evaluated again. Owners may remove any step, contributors their own as long as nobody else
+        staged one after it.
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: The Scenario without the step.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: SCENARIO_STEP_IN_USE (a later step needs this one), STALE_OBJECT (rebase first),
+            SCENARIO_SCHEMA_OUTDATED or SCENARIO_STATE_CONFLICT. Nothing is removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/scenarios/{scenarioId}/propose:
     parameters:
     - name: ont

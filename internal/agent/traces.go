@@ -727,6 +727,10 @@ func (rt *Runtime) ReplayOntologyTrace(ctx context.Context, caller Caller, ont, 
 	if err != nil {
 		return nil, err
 	}
+	if detail.Trace.ActorID != caller.ID && !rt.isAdmin(caller) {
+		return nil, &LogicError{Status: http.StatusForbidden, Code: "AUDITOR_READ_ONLY",
+			Message: "auditors may read the steps of this execution, but not replay it"}
+	}
 	mode := strings.ToLower(strings.TrimSpace(req.ProviderMode))
 	if mode == "" && caller.RawHeaders != nil {
 		mode = strings.ToLower(strings.TrimSpace(caller.RawHeaders.Get(HeaderProviderMode)))

@@ -38,6 +38,8 @@ type ApprovalFilter struct {
 	TaskID    string
 	Status    ApprovalStatus
 	Limit     int
+	// ScenarioID limits the listing to requests about this sandbox.
+	ScenarioID string
 	// WaitingFor limits the listing to approved requests that have not been carried out yet and that wait for this
 	// owner of their session.
 	WaitingFor string
@@ -381,6 +383,9 @@ func (m *MemoryStore) ListApprovals(_ context.Context, f ApprovalFilter) ([]*App
 			continue
 		}
 		if f.Status != "" && a.Status != f.Status {
+			continue
+		}
+		if f.ScenarioID != "" && strArg(a.Payload, "scenarioId") != f.ScenarioID {
 			continue
 		}
 		if f.WaitingFor != "" {
@@ -932,6 +937,9 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 	}
 	if f.Status != "" {
 		add("status = $%d", string(f.Status))
+	}
+	if f.ScenarioID != "" {
+		add("payload_json->>'scenarioId' = $%d", f.ScenarioID)
 	}
 	if f.WaitingFor != "" {
 		add("status = $%d", string(ApprovalApproved))

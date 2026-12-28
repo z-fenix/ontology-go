@@ -473,6 +473,11 @@ func (b *Backend) DiscardScenario(ctx context.Context, h http.Header, id string)
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "discard"), map[string]any{}, nil)
 }
 
+// RemoveScenarioStep takes one staged action out of a scenario.
+func (b *Backend) RemoveScenarioStep(ctx context.Context, h http.Header, id, actionRID string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodDelete, b.ActionURL, b.scenariosPath(id, "steps", actionRID), nil, nil)
+}
+
 // GetAttachment reads attachment metadata from query-service.
 func (b *Backend) GetAttachment(ctx context.Context, h http.Header, id string) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.attachmentsPath(id), nil, nil)
