@@ -18,14 +18,66 @@ import (
 // ciphertext copied out of a property does not open as a parameter, nor the other way round.
 const parameterChannel = "action-parameter"
 
+// stepProvenanceKey stores composed/materialized step lineage inside edits.scenario_action.parameters JSONB
+// without altering user-facing action parameters or requiring a separate schema migration.
+const stepProvenanceKey = "__provenance"
+
 // KeptParameters are the parameters of an action that has yet to run: it waits for an approval, for its time or for the
 // commit of its scenario. Values on their way into encrypted properties are sealed, and JSON has only their masks, so
 // that every answer of the API is safe. Stores use storageJSON.
 type KeptParameters map[string]any
 
-// MarshalJSON shows the masks of sealed values.
+func withStepProvenance(params KeptParameters, sourceScenarioID, sourceActionRID string) KeptParameters {
+	out := make(KeptParameters, len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
+	if sourceScenarioID != "" || sourceActionRID != "" {
+		prov := map[string]any{}
+		if sourceScenarioID != "" {
+			prov["sourceScenarioId"] = sourceScenarioID
+		}
+		if sourceActionRID != "" {
+			prov["sourceActionRid"] = sourceActionRID
+		}
+		out[stepProvenanceKey] = prov
+	}
+	return out
+}
+
+func extractStepProvenance(params KeptParameters) (sourceScenarioID, sourceActionRID string) {
+	if params == nil {
+		return "", ""
+	}
+	prov, ok := params[stepProvenanceKey].(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	sourceScenarioID, _ = prov["sourceScenarioId"].(string)
+	sourceActionRID, _ = prov["sourceActionRid"].(string)
+	return sourceScenarioID, sourceActionRID
+}
+
+func withoutStepProvenance(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	if _, has := m[stepProvenanceKey]; !has {
+		return m
+	}
+	out := make(map[string]any, len(m)-1)
+	for k, v := range m {
+		if k == stepProvenanceKey {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// MarshalJSON shows the masks of sealed values and hides internal step provenance metadata.
 func (p KeptParameters) MarshalJSON() ([]byte, error) {
-	masked, err := mapLeaves(map[string]any(p), func(v any) (any, error) {
+	masked, err := mapLeaves(withoutStepProvenance(map[string]any(p)), func(v any) (any, error) {
 		if mask, _, ok := sealedParameter(v); ok {
 			return mask, nil
 		}
@@ -64,9 +116,9 @@ func (e *Engine) keepParams(ctx context.Context, ont *spec.CompiledOntology, at 
 	})
 }
 
-// openParams returns kept parameters as they were submitted.
+// openParams returns kept parameters as they were submitted, stripping internal step provenance metadata.
 func (e *Engine) openParams(ctx context.Context, kept KeptParameters) (map[string]any, error) {
-	opened, err := mapLeaves(map[string]any(kept), func(v any) (any, error) {
+	opened, err := mapLeaves(withoutStepProvenance(map[string]any(kept)), func(v any) (any, error) {
 		_, envelope, ok := sealedParameter(v)
 		if !ok {
 			return v, nil

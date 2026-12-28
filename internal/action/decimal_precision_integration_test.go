@@ -121,6 +121,27 @@ func TestIntegrationStoredActionsKeepEveryDigit(t *testing.T) {
 		}
 		wantBalance(t, "scenario", "99999999999999.98")
 	})
+	t.Run("parameter sweep", func(t *testing.T) {
+		open(t, "sweep")
+		swept, err := eng.SweepScenarioParameters(ctx, ont.APIName, alice, ScenarioSweepRequest{ActionType: "setBalance",
+			FixedParameters: map[string]any{"account": "sweep"},
+			GridParameters:  []ScenarioSweepAxis{{Parameter: "amount", Values: []any{json.Number(largeAmount), json.Number("1.00")}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if swept.ValidVariants != 2 {
+			t.Fatalf("variants = %+v", swept.Variants)
+		}
+		sc, err := eng.MaterializeScenarioSweep(ctx, ont.APIName, alice, MaterializeScenarioSweepRequest{Name: "chosen",
+			ActionType: "setBalance", Parameters: swept.Variants[0].Parameters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.CommitScenario(ctx, ont.APIName, sc.ScenarioID, alice); err != nil {
+			t.Fatal(err)
+		}
+		wantBalance(t, "sweep", largeAmount)
+	})
 	t.Run("undo", func(t *testing.T) {
 		open(t, "undo")
 		changed := apply(t, "setBalance", map[string]any{"account": "undo", "amount": json.Number("1.00")})

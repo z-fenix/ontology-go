@@ -24,6 +24,9 @@ func TestProtocolParityToolsSchemasAndExecution(t *testing.T) {
 	for _, want := range []string{
 		ToolTimeSeriesFormula,
 		ToolTimeSeriesRollup,
+		ToolScenarioCompose,
+		ToolScenarioSweep,
+		ToolScenarioSweepMaterialize,
 		ToolMediaReferenceMeta,
 		ToolWorkshopSavedViewsList,
 		ToolScheduledActionsList,

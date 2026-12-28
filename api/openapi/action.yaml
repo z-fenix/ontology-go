@@ -532,6 +532,208 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/scenarios/compose:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: composeScenarios
+      summary: Compose 2..6 same-branch Scenarios (whole or step-level cherry-pick) via deterministic replay
+      tags:
+      - scenarios
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - sources
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                visibility:
+                  type: string
+                  enum: [PRIVATE, SHARED, ORG]
+                sources:
+                  type: array
+                  minItems: 2
+                  maxItems: 6
+                  items:
+                    type: object
+                    required: [scenarioId]
+                    properties:
+                      scenarioId:
+                        type: string
+                      actionRids:
+                        type: array
+                        items:
+                          type: string
+                conflictResolutions:
+                  type: array
+                  items:
+                    type: object
+                    required: [objectType, pk, winnerScenarioId]
+                    properties:
+                      objectType:
+                        type: string
+                      pk:
+                        type: string
+                      property:
+                        type: string
+                      winnerScenarioId:
+                        type: string
+      responses:
+        '200':
+          description: Newly composed OPEN Scenario preserving step provenance and approval enforcement.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Unresolved cross-scenario conflict (`SCENARIO_COMPOSE_CONFLICT`), version/branch drift, or replay criteria violation (`SCENARIO_COMPOSE_CRITERIA_VIOLATED`).
+  /api/v1/ontologies/{ont}/scenarios/sweep:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: sweepScenarioParameters
+      summary: Evaluate a bounded What-If parameter grid (1..3 axes, <= 12 combinations) with Pareto KPI comparison
+      tags:
+      - scenarios
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - actionType
+              - gridParameters
+              properties:
+                namePrefix:
+                  type: string
+                baseScenarioId:
+                  type: string
+                actionType:
+                  type: string
+                fixedParameters:
+                  type: object
+                  additionalProperties: true
+                gridParameters:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [parameter, values]
+                    properties:
+                      parameter:
+                        type: string
+                      values:
+                        type: array
+                        minItems: 1
+                        items: {}
+                metrics:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                objectives:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      metricId:
+                        type: string
+                      direction:
+                        type: string
+                        enum: [maximize, minimize]
+                ephemeral:
+                  type: boolean
+                  default: true
+                persistTopK:
+                  type: integer
+                  minimum: 0
+                  maximum: 12
+      responses:
+        '200':
+          description: Variant validation, KPI comparison matrix, Pareto frontier flags, and object diff rows.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Cartesian grid exceeded hard limit (`SWEEP_GRID_TOO_LARGE`).
+  /api/v1/ontologies/{ont}/scenarios/sweep/materialize:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: materializeScenarioSweep
+      summary: Promote an ephemeral parameter-sweep combination into a persisted OPEN Scenario
+      tags:
+      - scenarios
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - actionType
+              - parameters
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                visibility:
+                  type: string
+                  enum: [PRIVATE, SHARED, ORG]
+                baseScenarioId:
+                  type: string
+                actionType:
+                  type: string
+                parameters:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: Persisted OPEN Scenario detail created from the selected sweep variant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/scenarios/{scenarioId}:
     parameters:
     - name: ont
@@ -2788,6 +2990,12 @@ components:
           items:
             type: object
             additionalProperties: true
+        sourceScenarioId:
+          type: string
+          description: Source Scenario ID when this step was composed or materialized from another Scenario.
+        sourceActionRid:
+          type: string
+          description: Source Action RID when this step was composed or cherry-picked from another Scenario.
         createdAt:
           type: string
           format: date-time

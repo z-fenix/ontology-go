@@ -1610,6 +1610,9 @@ export interface ScenarioStepView {
   parameters: Record<string, unknown>;
   edits: EditSummary;
   plannedEffects?: PlannedEffect[];
+  sourceScenarioId?: string;
+  sourceActionRid?: string;
+  requiresApproval?: boolean;
   createdAt: string;
 }
 
@@ -3095,6 +3098,112 @@ export interface CompareScenariosResult {
   metrics: ScenarioCompareMetricSpec[];
   scenarios: ScenarioCompareColumn[];
   objectDiffs: ScenarioObjectDiffRow[];
+}
+
+export interface ComposeScenarioSource {
+  scenarioId: string;
+  actionRids?: string[];
+}
+
+export interface ComposeConflictResolution {
+  objectType: string;
+  pk: string;
+  property?: string;
+  winnerScenarioId: string;
+}
+
+export interface ComposeConflictCandidate {
+  scenarioId: string;
+  scenarioName: string;
+  op: string;
+  value?: unknown;
+}
+
+export interface ComposeConflictItem {
+  objectType: string;
+  pk: string;
+  property?: string;
+  kind: "PROPERTY_VALUE" | "DELETE_VS_MODIFY" | "DUPLICATE_CREATE" | "LINK_CONFLICT" | string;
+  baseline?: unknown;
+  candidates: ComposeConflictCandidate[];
+}
+
+export interface ComposeScenariosRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  sources: ComposeScenarioSource[];
+  conflictResolutions?: ComposeConflictResolution[];
+}
+
+export interface ComposeScenariosResult {
+  scenario: ScenarioDetail;
+  sourceScenarioIds: string[];
+  replayedSteps: number;
+  resolvedConflicts: number;
+}
+
+export interface ScenarioSweepAxis {
+  parameter: string;
+  values: unknown[];
+}
+
+export interface ScenarioSweepObjective {
+  metricId: string;
+  direction: "maximize" | "minimize";
+}
+
+export interface ScenarioSweepRequest {
+  namePrefix?: string;
+  baseScenarioId?: string;
+  actionType: string;
+  fixedParameters?: Record<string, unknown>;
+  gridParameters: ScenarioSweepAxis[];
+  metrics?: ScenarioCompareMetricSpec[];
+  objectives?: ScenarioSweepObjective[];
+  ephemeral?: boolean;
+  persistTopK?: number;
+}
+
+export interface ScenarioSweepVariant {
+  variantIndex: number;
+  name: string;
+  gridValues: Record<string, unknown>;
+  parameters: Record<string, unknown>;
+  valid: boolean;
+  violatedCode?: string;
+  errorMessage?: string;
+  scenarioId?: string;
+  status: string;
+  stepCount: number;
+  summary: EditSummary;
+  impactedByType: Record<string, number>;
+  pendingEffectCount: number;
+  metrics: ScenarioMetricValue[];
+  isParetoOptimal: boolean;
+}
+
+export interface ScenarioSweepResult {
+  ontology: string;
+  ontologyVersion: number;
+  baseScenarioId?: string;
+  actionType: string;
+  ephemeral: boolean;
+  totalVariants: number;
+  validVariants: number;
+  metrics: ScenarioCompareMetricSpec[];
+  variants: ScenarioSweepVariant[];
+  scenarios: ScenarioCompareColumn[];
+  objectDiffs: ScenarioObjectDiffRow[];
+}
+
+export interface MaterializeScenarioSweepRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  baseScenarioId?: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
 }
 
 export interface PipelineConfigSummary {

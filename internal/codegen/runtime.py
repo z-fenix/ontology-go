@@ -1002,6 +1002,92 @@ class CompareScenariosResult:
 
 
 @dataclass(frozen=True)
+class ComposeScenarioSource:
+    scenario_id: str
+    action_rids: Tuple[str, ...] = ()
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"scenarioId": self.scenario_id}
+        if self.action_rids:
+            out["actionRids"] = list(self.action_rids)
+        return out
+
+
+@dataclass(frozen=True)
+class ComposeConflictResolution:
+    object_type: str
+    pk: str
+    winner_scenario_id: str
+    property: str = ""
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {
+            "objectType": self.object_type,
+            "pk": self.pk,
+            "winnerScenarioId": self.winner_scenario_id,
+        }
+        if self.property:
+            out["property"] = self.property
+        return out
+
+
+@dataclass(frozen=True)
+class ComposeScenariosResult:
+    scenario: ScenarioDetail
+    source_scenario_ids: Tuple[str, ...]
+    replayed_steps: int
+    resolved_conflicts: int
+
+
+@dataclass(frozen=True)
+class ScenarioSweepAxis:
+    parameter: str
+    values: Tuple[Any, ...]
+
+    def to_json(self) -> JSONObject:
+        return {"parameter": self.parameter, "values": list(self.values)}
+
+
+@dataclass(frozen=True)
+class ScenarioSweepObjective:
+    metric_id: str
+    direction: str = "maximize"
+
+    def to_json(self) -> JSONObject:
+        return {"metricId": self.metric_id, "direction": self.direction}
+
+
+@dataclass(frozen=True)
+class ScenarioSweepVariant:
+    variant_index: int
+    name: str
+    grid_values: JSONObject
+    parameters: JSONObject
+    valid: bool
+    status: str
+    step_count: int
+    pending_effect_count: int
+    metrics: List[ScenarioMetricValue]
+    is_pareto_optimal: bool
+    violated_code: Optional[str] = None
+    error_message: Optional[str] = None
+    scenario_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ScenarioSweepResult:
+    ontology: str
+    ontology_version: int
+    action_type: str
+    ephemeral: bool
+    total_variants: int
+    valid_variants: int
+    metrics: List[ScenarioCompareMetricSpec]
+    variants: List[ScenarioSweepVariant]
+    base_scenario_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class FunctionResult(Generic[O]):
     function: str
     output: O
@@ -2595,6 +2681,160 @@ class ScenariosAPI:
             metrics=metric_specs,
             scenarios=cols,
             object_diffs=diffs,
+        )
+
+    def compose(self, sources: Sequence[Union[ComposeScenarioSource, JSONObject]],
+                name: str = "", description: str = "", visibility: str = "",
+                conflict_resolutions: Sequence[Union[ComposeConflictResolution, JSONObject]] = ()) -> ComposeScenariosResult:
+        """Composes 2..6 same-branch Scenarios (whole or step-level cherry-pick) via deterministic replay."""
+        body: JSONObject = {
+            "sources": [s.to_json() if isinstance(s, ComposeScenarioSource) else dict(s) for s in sources],
+        }
+        if name:
+            body["name"] = name
+        if description:
+            body["description"] = description
+        if visibility:
+            body["visibility"] = visibility
+        if conflict_resolutions:
+            body["conflictResolutions"] = [
+                r.to_json() if isinstance(r, ComposeConflictResolution) else dict(r) for r in conflict_resolutions
+            ]
+        d = self._t.request("action", "POST", "/scenarios/compose", body)
+        sc = _dict(d.get("scenario"))
+        ed = _dict(sc.get("summary") or sc.get("edits"))
+        actions = [
+            ScenarioActionEntry(
+                seq=_int(a.get("seq")),
+                action_type=str(a.get("actionType", "")),
+                actor=str(a.get("actorId") or a.get("actor") or ""),
+                recorded_at=str(a.get("createdAt") or a.get("recordedAt") or ""),
+                parameters=_dict(a.get("parameters")),
+            )
+            for a in (_dict(x) for x in _list(sc.get("steps") or sc.get("actions")))
+        ]
+        detail = ScenarioDetail(
+            scenario=_scenario(sc),
+            edits=_edit_summary(ed),
+            actions=actions,
+        )
+        return ComposeScenariosResult(
+            scenario=detail,
+            source_scenario_ids=tuple(str(x) for x in _list(d.get("sourceScenarioIds"))),
+            replayed_steps=_int(d.get("replayedSteps")),
+            resolved_conflicts=_int(d.get("resolvedConflicts")),
+        )
+
+    def sweep(self, action_type: str,
+              grid_parameters: Sequence[Union[ScenarioSweepAxis, JSONObject]],
+              fixed_parameters: Optional[JSONObject] = None,
+              metrics: Sequence[Union[ScenarioCompareMetricSpec, JSONObject]] = (),
+              objectives: Sequence[Union[ScenarioSweepObjective, JSONObject]] = (),
+              ephemeral: bool = True,
+              persist_top_k: int = 0,
+              base_scenario_id: str = "",
+              name_prefix: str = "") -> ScenarioSweepResult:
+        """Evaluates a bounded What-If parameter grid (1..3 axes, <= 12 combinations) in memory by default."""
+        body: JSONObject = {
+            "actionType": action_type,
+            "gridParameters": [g.to_json() if isinstance(g, ScenarioSweepAxis) else dict(g) for g in grid_parameters],
+            "ephemeral": ephemeral,
+        }
+        if fixed_parameters:
+            body["fixedParameters"] = dict(fixed_parameters)
+        if metrics:
+            body["metrics"] = [m.to_json() if isinstance(m, ScenarioCompareMetricSpec) else dict(m) for m in metrics]
+        if objectives:
+            body["objectives"] = [o.to_json() if isinstance(o, ScenarioSweepObjective) else dict(o) for o in objectives]
+        if persist_top_k > 0:
+            body["persistTopK"] = persist_top_k
+        if base_scenario_id:
+            body["baseScenarioId"] = base_scenario_id
+        if name_prefix:
+            body["namePrefix"] = name_prefix
+        d = self._t.request("action", "POST", "/scenarios/sweep", body)
+        metric_specs = [
+            ScenarioCompareMetricSpec(
+                id=str(m.get("id", "")),
+                object_type=str(m.get("objectType", "")),
+                property=str(m.get("property", "")),
+                op=str(m.get("op", "")),
+                label=_str(m.get("label")),
+            )
+            for m in (_dict(x) for x in _list(d.get("metrics")))
+        ]
+        variants: List[ScenarioSweepVariant] = []
+        for v in (_dict(x) for x in _list(d.get("variants"))):
+            mvals: List[ScenarioMetricValue] = []
+            for mv in (_dict(y) for y in _list(v.get("metrics"))):
+                dp = mv.get("deltaPercent")
+                mvals.append(ScenarioMetricValue(
+                    metric_id=str(mv.get("metricId", "")),
+                    label=str(mv.get("label", "")),
+                    object_type=str(mv.get("objectType", "")),
+                    property=str(mv.get("property", "")),
+                    op=str(mv.get("op", "")),
+                    baseline=_float(mv.get("baseline")),
+                    scenario_value=_float(mv.get("scenarioValue")),
+                    delta=_float(mv.get("delta")),
+                    delta_percent=_float(dp) if isinstance(dp, (int, float)) and not isinstance(dp, bool) else None,
+                ))
+            variants.append(ScenarioSweepVariant(
+                variant_index=_int(v.get("variantIndex")),
+                name=str(v.get("name", "")),
+                grid_values=_dict(v.get("gridValues")),
+                parameters=_dict(v.get("parameters")),
+                valid=bool(v.get("valid", False)),
+                status=str(v.get("status", "")),
+                step_count=_int(v.get("stepCount")),
+                pending_effect_count=_int(v.get("pendingEffectCount")),
+                metrics=mvals,
+                is_pareto_optimal=bool(v.get("isParetoOptimal", False)),
+                violated_code=_str(v.get("violatedCode")),
+                error_message=_str(v.get("errorMessage")),
+                scenario_id=_str(v.get("scenarioId")),
+            ))
+        return ScenarioSweepResult(
+            ontology=str(d.get("ontology", "")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            action_type=str(d.get("actionType", "")),
+            ephemeral=bool(d.get("ephemeral", True)),
+            total_variants=_int(d.get("totalVariants")),
+            valid_variants=_int(d.get("validVariants")),
+            metrics=metric_specs,
+            variants=variants,
+            base_scenario_id=_str(d.get("baseScenarioId")),
+        )
+
+    def materialize_sweep(self, action_type: str, parameters: JSONObject,
+                          name: str = "", description: str = "",
+                          base_scenario_id: str = "", visibility: str = "") -> ScenarioDetail:
+        """Promotes one ephemeral sweep parameter combination into a persisted OPEN Scenario."""
+        body: JSONObject = {"actionType": action_type, "parameters": dict(parameters)}
+        if name:
+            body["name"] = name
+        if description:
+            body["description"] = description
+        if base_scenario_id:
+            body["baseScenarioId"] = base_scenario_id
+        if visibility:
+            body["visibility"] = visibility
+        sc = self._t.request("action", "POST", "/scenarios/sweep/materialize", body)
+        ed = _dict(sc.get("summary") or sc.get("edits"))
+        actions = [
+            ScenarioActionEntry(
+                seq=_int(a.get("seq")),
+                action_type=str(a.get("actionType", "")),
+                actor=str(a.get("actorId") or a.get("actor") or ""),
+                recorded_at=str(a.get("createdAt") or a.get("recordedAt") or ""),
+                parameters=_dict(a.get("parameters")),
+            )
+            for a in (_dict(x) for x in _list(sc.get("steps") or sc.get("actions")))
+        ]
+        return ScenarioDetail(
+            scenario=_scenario(sc),
+            edits=_edit_summary(ed),
+            actions=actions,
         )
 
 

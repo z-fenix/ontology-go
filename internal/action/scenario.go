@@ -35,13 +35,15 @@ type CreateScenarioRequest struct {
 
 // ScenarioStepView summarizes one simulated action step inside a Scenario.
 type ScenarioStepView struct {
-	Seq            int64           `json:"seq"`
-	ActionRID      string          `json:"actionRid"`
-	ActionType     string          `json:"actionType"`
-	ActorID        string          `json:"actorId"`
-	Parameters     KeptParameters  `json:"parameters"`
-	Edits          EditSummary     `json:"edits"`
-	PlannedEffects []PlannedEffect `json:"plannedEffects,omitempty"`
+	Seq              int64           `json:"seq"`
+	ActionRID        string          `json:"actionRid"`
+	ActionType       string          `json:"actionType"`
+	ActorID          string          `json:"actorId"`
+	Parameters       KeptParameters  `json:"parameters"`
+	Edits            EditSummary     `json:"edits"`
+	PlannedEffects   []PlannedEffect `json:"plannedEffects,omitempty"`
+	SourceScenarioID string          `json:"sourceScenarioId,omitempty"`
+	SourceActionRID  string          `json:"sourceActionRid,omitempty"`
 	// RequiresApproval tells that committing the scenario waits for this action's approvers.
 	RequiresApproval bool      `json:"requiresApproval,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
@@ -202,14 +204,17 @@ func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecor
 			_ = exactjson.Unmarshal(a.PlannedEffects, &efs)
 		}
 		pending = append(pending, efs...)
+		srcScen, srcRID := extractStepProvenance(a.Parameters)
 		steps = append(steps, ScenarioStepView{
-			Seq:            a.Seq,
-			ActionRID:      a.ActionRID,
-			ActionType:     a.ActionType,
-			ActorID:        a.ActorID,
-			Parameters:     a.Parameters,
-			Edits:          summarize(a.Edits),
-			PlannedEffects: efs,
+			Seq:              a.Seq,
+			ActionRID:        a.ActionRID,
+			ActionType:       a.ActionType,
+			ActorID:          a.ActorID,
+			Parameters:       a.Parameters,
+			Edits:            summarize(a.Edits),
+			PlannedEffects:   efs,
+			SourceScenarioID: srcScen,
+			SourceActionRID:  srcRID,
 
 			RequiresApproval: a.RequiresApproval != nil && *a.RequiresApproval,
 			CreatedAt:        a.CreatedAt,

@@ -44,6 +44,8 @@ var goRuntimeNames = func() map[string]bool {
 			"ApprovalDecision ApprovalRequest ApprovalDecisionResult " +
 			"Scenario ScenarioActionEntry ScenarioDetail ScenarioCompareMetricSpec ScenarioMetricValue " +
 			"ScenarioCompareColumn ScenarioObjectCell ScenarioObjectDiffRow CompareScenariosResult " +
+			"ComposeScenarioSource ComposeConflictResolution ComposeScenariosRequest ComposeScenariosResult " +
+			"ScenarioSweepAxis ScenarioSweepObjective ScenarioSweepRequest ScenarioSweepVariant ScenarioSweepResult MaterializeScenarioSweepRequest " +
 			"Attachment AttachmentDownload MediaSet MediaDocument MediaUploadRequest MediaSearchRequest MediaChunkHit MediaSearchResponse MediaSetsClient MediaClient " +
 			"AgentContentBlock AgentSession AgentMessage AgentFeedback AgentSessionCreateOptions AgentSendOptions AgentSendResult AgentSessionDetail AgentFeedbackInput TypedAgentClient AgentsClient " +
 			"FunctionOptions FunctionResult ContextRequest ContextCitation ContextResult ClientOptions Transport " +
