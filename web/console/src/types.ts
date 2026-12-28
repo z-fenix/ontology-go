@@ -1367,6 +1367,7 @@ export interface ApprovalDelegation {
   endsAt: string;
   reason?: string;
   status: "ACTIVE" | "REVOKED" | string;
+  effectiveStatus?: "UPCOMING" | "ACTIVE" | "EXPIRED" | "REVOKED" | string;
   createdAt: string;
   revokedAt?: string | null;
 }
@@ -1405,6 +1406,12 @@ export interface ApprovalRequest {
   canDecide?: boolean;
   /** The error that a decision of the user on a pending request would be refused with. */
   cannotDecideCode?: string;
+  /** All blocking reasons preventing the current user from deciding. */
+  cannotDecideReasons?: string[];
+  /** Groups or roles responsible for the current approval stage. */
+  currentStageAssignees?: string[];
+  /** Delegator username when the current user can act via delegation. */
+  actingFor?: string;
   /** Whether the approved request waits for the user to have it carried out. */
   canExecute?: boolean;
 }
@@ -4320,6 +4327,11 @@ export interface AgentWorkflowRun {
   executionEngine?: "TEMPORAL" | "INLINE" | string;
   temporalWorkflowId?: string;
   temporalRunId?: string;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
+  expiresAt?: string;
   startedAt: string;
   updatedAt: string;
   finishedAt?: string;
@@ -4420,6 +4432,7 @@ export interface CatalogSearchResponse {
   query: string;
   total: number;
   items: CatalogSearchItem[];
+  failedKinds?: string[];
 }
 
 export interface CheckpointPolicy {
@@ -4473,6 +4486,10 @@ export interface JITElevation {
   expiresAt?: string;
   revokedAt?: string;
   remainingSeconds?: number;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -4991,6 +5008,8 @@ export interface NotificationTestResult {
   success: boolean;
   target?: string;
   error?: string;
+  errorCode?: string;
+  secretRef?: string;
   latencyMs: number;
 }
 
@@ -5009,6 +5028,8 @@ export interface NotificationDelivery {
   maxAttempts: number;
   nextAttemptAt: string;
   lastError?: string;
+  errorCode?: string;
+  secretRef?: string;
   dedupeKey?: string;
   sentAt?: string | null;
   createdAt: string;
@@ -5148,6 +5169,11 @@ export interface GovernedExportJob {
   requestedBy: string;
   approvedBy?: string;
   decisionNote?: string;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
+  expiresAt?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -5198,6 +5224,11 @@ export interface SecurityChangeRequest {
   decidedAt?: string;
   executedAt?: string;
   errorMessage?: string;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
+  expiresAt?: string;
   createdAt: string;
   updatedAt: string;
 }
