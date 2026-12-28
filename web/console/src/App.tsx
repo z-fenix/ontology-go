@@ -39,6 +39,7 @@ import { LiveReportsView } from "./modules/LiveReportsView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, initialSearch, isDemoLoginEnabled, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
+import { fetchUserRolloutEligibility, requestSwitchToModernEdition } from "./edition/rollout";
 import type { ApprovalRequest, BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, PortalMeResponse, ScenarioMeta } from "./types";
 
 
@@ -136,9 +137,24 @@ export function App() {
   }, []);
 
   const [demoLoginEnabled, setDemoLoginEnabled] = useState<boolean>(false);
+  const [canUseNewConsole, setCanUseNewConsole] = useState<boolean>(false);
   useEffect(() => {
     void isDemoLoginEnabled().then(setDemoLoginEnabled);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!session.token) {
+      setCanUseNewConsole(false);
+      return;
+    }
+    void fetchUserRolloutEligibility(session.token).then((ok) => {
+      if (!cancelled) setCanUseNewConsole(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.token]);
 
   useEffect(
     () =>
@@ -431,6 +447,7 @@ export function App() {
             : undefined
         }
         onSwitchDemoUser={demoLoginEnabled ? handleSwitchDemoUser : undefined}
+        onSwitchToModern={canUseNewConsole ? requestSwitchToModernEdition : undefined}
         onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
         onRefreshPortal={() => loadPortalMe()}
         theme={theme}
@@ -464,6 +481,7 @@ export function App() {
       onSignInSSO={() => void startPKCELogin(OIDC_CLIENT_ID, "login")}
       onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
       onSwitchDemoUser={demoLoginEnabled ? handleSwitchDemoUser : undefined}
+      onSwitchToModern={canUseNewConsole ? requestSwitchToModernEdition : undefined}
       canOpenPortal={Boolean(session.token && portalMe)}
       onOpenPortal={() => {
         setUserChoseMode(true);

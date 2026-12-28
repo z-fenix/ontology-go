@@ -109,6 +109,8 @@ export interface ConsoleShellProps {
   onLogoutSSO: () => void;
   /** Missing where the demo accounts cannot be used. */
   onSwitchDemoUser?: (username: string) => void;
+  /** Present only when the signed-in user is eligible for the redesigned console. */
+  onSwitchToModern?: () => void;
   ontologies: OntologySummary[];
   branches?: BranchRecord[];
   openProposalsCount?: number;
@@ -141,6 +143,7 @@ export function ConsoleShell({
   onSignInSSO,
   onLogoutSSO,
   onSwitchDemoUser,
+  onSwitchToModern,
   ontologies,
   branches = [],
   openProposalsCount = 0,
@@ -821,6 +824,24 @@ export function ConsoleShell({
                           </button>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {onSwitchToModern && (
+                    <div className="p-2" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full"
+                        data-testid="legacy-switch-to-modern"
+                        icon={<Sparkles size={13} />}
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          onSwitchToModern();
+                        }}
+                      >
+                        {isEn ? "Switch to new version" : "使用新版"}
+                      </Button>
                     </div>
                   )}
 

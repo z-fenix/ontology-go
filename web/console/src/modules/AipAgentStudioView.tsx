@@ -252,14 +252,32 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
     }
   }
 
-  async function handleDecide(approvalId: string, approve: boolean) {
+  const [rejectingApprovalId, setRejectingApprovalId] = useState("");
+  const [approvalRejectReason, setApprovalRejectReason] = useState("");
+
+  async function handleDecide(approvalId: string, approve: boolean, requesterId?: string, explicitReason?: string) {
+    const trimmed = (explicitReason ?? "").trim();
+    const isSelf = Boolean(requesterId && requesterId === session.actor);
+    if (!approve && !isSelf) {
+      const count = Array.from(trimmed).length;
+      if (count === 0) {
+        toast(locale === "en-US" ? "Please enter a rejection reason." : "请填写驳回原因。", { tone: "danger" });
+        return;
+      }
+      if (count > 500) {
+        toast(locale === "en-US" ? "Rejection reason cannot exceed 500 characters." : "驳回原因不能超过 500 字。", { tone: "danger" });
+        return;
+      }
+    }
     try {
       await decideAgentApproval(
         session,
         approvalId,
         approve,
-        approve ? t("agent.approvalReasonApprove") : t("agent.approvalReasonReject"),
+        approve ? t("agent.approvalReasonApprove") : trimmed,
       );
+      setRejectingApprovalId("");
+      setApprovalRejectReason("");
       toast(approve ? t("agent.toastApproved") : t("agent.toastRejected"), { tone: approve ? "success" : "warning" });
       setApprovals((prev) => prev.filter((a) => a.approvalId !== approvalId));
       if (active) void loadDetail(active.sessionId);
@@ -727,12 +745,33 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 <MarkdownContent content={ap.summary} className="text-[12px]" />
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleDecide(ap.approvalId, true)}>
+                <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleDecide(ap.approvalId, true, ap.requesterId)}>
                   {t("agent.approvalApproveAndRun")}
                 </Button>
-                <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => void handleDecide(ap.approvalId, false)}>
-                  {t("agent.approvalReject")}
-                </Button>
+                {ap.requesterId === session.actor ? (
+                  <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, "")}>
+                    {t("agent.approvalReject")}
+                  </Button>
+                ) : rejectingApprovalId === ap.approvalId ? (
+                  <>
+                    <Input
+                      value={approvalRejectReason}
+                      onChange={(e) => setApprovalRejectReason(e.target.value)}
+                      placeholder={isEn ? "Rejection reason (1–500 chars)" : "请填写驳回原因（1–500 字）"}
+                      className="h-8 w-[200px]"
+                    />
+                    <Button size="sm" variant="danger" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, approvalRejectReason)}>
+                      {t("agent.approvalReject")}
+                    </Button>
+                    <Button size="sm" onClick={() => { setRejectingApprovalId(""); setApprovalRejectReason(""); }}>
+                      ×
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => { setRejectingApprovalId(ap.approvalId); setApprovalRejectReason(""); }}>
+                    {t("agent.approvalReject")}
+                  </Button>
+                )}
               </div>
             </div>
           ))}
@@ -895,13 +934,31 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   <Card key={ap.approvalId} className="p-3 flex flex-col gap-2">
                     <div className="font-semibold text-[12.5px]">{ap.title}</div>
                     <MarkdownContent content={ap.summary} className="text-[12px]" />
-                    <div className="flex gap-1.5">
-                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true)}>
+                    <div className="flex gap-1.5 flex-wrap">
+                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true, ap.requesterId)}>
                         {t("agent.approvalApproveShort")}
                       </Button>
-                      <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false)}>
-                        {t("agent.approvalReject")}
-                      </Button>
+                      {ap.requesterId === session.actor ? (
+                        <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, "")}>
+                          {t("agent.approvalReject")}
+                        </Button>
+                      ) : rejectingApprovalId === ap.approvalId ? (
+                        <div className="w-full flex gap-1 mt-1">
+                          <Input
+                            value={approvalRejectReason}
+                            onChange={(e) => setApprovalRejectReason(e.target.value)}
+                            placeholder={isEn ? "Rejection reason" : "驳回原因"}
+                            className="h-7 flex-1 text-[11.5px]"
+                          />
+                          <Button size="xs" variant="danger" onClick={() => void handleDecide(ap.approvalId, false, ap.requesterId, approvalRejectReason)}>
+                            {t("agent.approvalReject")}
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button size="xs" variant="danger" className="flex-1" onClick={() => { setRejectingApprovalId(ap.approvalId); setApprovalRejectReason(""); }}>
+                          {t("agent.approvalReject")}
+                        </Button>
+                      )}
                     </div>
                   </Card>
                 ))

@@ -135,6 +135,8 @@ export interface PortalWorkspaceViewProps {
   onSwitchToConsole?: () => void;
   /** Missing where the demo accounts cannot be used. */
   onSwitchDemoUser?: (username: string) => void;
+  /** Present only when the signed-in user is eligible for the redesigned edition. */
+  onSwitchToModern?: () => void;
   onLogoutSSO: () => void;
   onRefreshPortal: () => Promise<void> | void;
   theme: "light" | "dark";
@@ -156,6 +158,7 @@ export function PortalWorkspaceView({
   onSessionChange,
   onSwitchToConsole,
   onSwitchDemoUser,
+  onSwitchToModern,
   onLogoutSSO,
   onRefreshPortal,
   theme,
@@ -931,7 +934,24 @@ export function PortalWorkspaceView({
                       ))}
                     </div>
                   )}
-                  <div className="p-2" style={{ borderTop: onSwitchDemoUser && "1px solid var(--border-subtle)" }}>
+                  {onSwitchToModern && (
+                    <div className="p-2" style={{ borderTop: onSwitchDemoUser ? "1px solid var(--border-subtle)" : undefined }}>
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        className="w-full"
+                        data-testid="legacy-portal-switch-to-modern"
+                        icon={<Sparkles size={12} />}
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          onSwitchToModern();
+                        }}
+                      >
+                        {isEn ? "Switch to new version" : "使用新版"}
+                      </Button>
+                    </div>
+                  )}
+                  <div className="p-2" style={{ borderTop: (onSwitchDemoUser || onSwitchToModern) ? "1px solid var(--border-subtle)" : undefined }}>
                     <Button
                       size="xs"
                       variant="danger"

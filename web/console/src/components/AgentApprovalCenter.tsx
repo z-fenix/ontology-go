@@ -145,6 +145,16 @@ export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: A
 
   const decide = async (item: Item, approve: boolean) => {
     const comment = (comments[item.id] ?? "").trim();
+    const runeCount = Array.from(comment).length;
+    const isSelfConfirm = item.requester === session.actor;
+    if (!approve && !isSelfConfirm && runeCount === 0) {
+      setErr(t("agentApprovals.rejectionReasonRequired", { defaultValue: "请填写驳回原因（1–500 字）。" }));
+      return;
+    }
+    if (runeCount > 500) {
+      setErr(t("agentApprovals.commentTooLong", { defaultValue: "审批意见不能超过 500 字。" }));
+      return;
+    }
     setBusy(true);
     setErr("");
     try {

@@ -216,9 +216,13 @@ describe.each(LANGUAGES)("an approver who is held in the portal (%s)", (lang, te
       const card = await screen.findByTestId("agent-approval-run_1");
       expect(within(card).getByText("Release the aircraft?")).toBeTruthy();
       expect(within(card).getByText(/"risk": "low"/)).toBeTruthy();
+      await userEvent.type(within(card).getByPlaceholderText(texts.agentApprovals.commentPlaceholder), "risk check incomplete");
       await userEvent.click(within(card).getByRole("button", { name: texts.agent.approvalReject }));
       await waitFor(() => expect(backend.to("POST", `${AGENT}/workflows/runs/run_1/resume`)).toHaveLength(1));
-      expect(backend.to("POST", `${AGENT}/workflows/runs/run_1/resume`)[0].body).toMatchObject({ decision: "REJECT" });
+      expect(backend.to("POST", `${AGENT}/workflows/runs/run_1/resume`)[0].body).toMatchObject({
+        decision: "REJECT",
+        comment: "risk check incomplete",
+      });
     });
 
     it.each([

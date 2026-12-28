@@ -1,0 +1,219 @@
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/* ============================================================================
+   Environment-Rail Design Tokens (scoped strictly to data-edition="modern")
+   ============================================================================ */
+
+[data-edition="modern"],
+[data-edition="modern"][data-theme="light"],
+[data-theme="light"] [data-edition="modern"] {
+  --er-canvas: #ffffff;
+  --er-subtle: #f4f7f5;
+  --er-inset: #e9efec;
+  --er-line: #e1e7e4;
+  --er-control: #7f8f89;
+  --er-text: #14211e;
+  --er-text-2: #53635e;
+  --er-text-3: #5e6e68;
+  --er-accent: #0f766e;
+  --er-accent-bg: #ddefeb;
+  --er-on-accent: #ffffff;
+  --er-danger: #b3261e;
+  --er-danger-bg: #fbe9e7;
+  --er-warn: #855000;
+  --er-warn-bg: #fbf0da;
+  --er-warn-mark: #b87a14;
+  --er-ok: #1e6b3a;
+  --er-ok-bg: #e2f2e6;
+  --er-branch: #2f55a4;
+  --er-branch-bg: #e4eaf7;
+  --er-sandbox: #7a3e8e;
+  --er-sandbox-bg: #f3e8f6;
+  --er-rail: #14211e;
+  --er-rail-text: #d7e2de;
+  --er-rail-muted: #98aba4;
+  --er-rail-active-bg: rgba(77, 182, 169, 0.22);
+
+  /* Typography & rhythm */
+  --er-font-sans: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --er-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --er-radius-control: 4px;
+  --er-radius-surface: 6px;
+  --er-shadow-overlay: 0 10px 28px rgba(20, 33, 30, 0.14), 0 2px 6px rgba(20, 33, 30, 0.08);
+  --er-duration-fast: 120ms;
+  --er-duration-overlay: 180ms;
+
+  /* Harmonize bridged legacy modules rendered inside the modern shell */
+  --bg-canvas: var(--er-canvas);
+  --bg-sidebar: var(--er-subtle);
+  --bg-surface: var(--er-canvas);
+  --bg-surface-muted: var(--er-subtle);
+  --bg-surface-subtle: var(--er-inset);
+  --bg-hover: var(--er-subtle);
+  --border-subtle: var(--er-line);
+  --border-strong: var(--er-control);
+  --text-primary: var(--er-text);
+  --text-secondary: var(--er-text-2);
+  --text-muted: var(--er-text-3);
+  --text-faint: var(--er-text-3);
+  --accent: var(--er-accent);
+  --accent-hover: #0c625b;
+  --accent-soft: var(--er-accent-bg);
+  --accent-border: #9ad1c6;
+  --accent-text: var(--er-accent);
+  --success: var(--er-ok);
+  --success-soft: var(--er-ok-bg);
+  --success-border: #a6d4b5;
+  --success-text: var(--er-ok);
+  --warning: var(--er-warn-mark);
+  --warning-soft: var(--er-warn-bg);
+  --warning-border: #e5c68b;
+  --warning-text: var(--er-warn);
+  --danger: var(--er-danger);
+  --danger-soft: var(--er-danger-bg);
+  --danger-border: #e9b1ac;
+  --danger-text: var(--er-danger);
+  --font-sans: var(--er-font-sans);
+  --font-mono: var(--er-font-mono);
+
+  font-family: var(--er-font-sans);
+  color: var(--er-text);
+  background-color: var(--er-canvas);
+}
+
+[data-edition="modern"][data-theme="dark"],
+[data-theme="dark"] [data-edition="modern"] {
+  --er-canvas: #101816;
+  --er-subtle: #17211e;
+  --er-inset: #1f2b27;
+  --er-line: #2a3834;
+  --er-control: #6b7d76;
+  --er-text: #e6edea;
+  --er-text-2: #a9b8b2;
+  --er-text-3: #8c9c96;
+  --er-accent: #4db6a9;
+  --er-accent-bg: #16362f;
+  --er-on-accent: #0a1512;
+  --er-danger: #f2948b;
+  --er-danger-bg: #3b1b18;
+  --er-warn: #e3ae52;
+  --er-warn-bg: #33270f;
+  --er-warn-mark: #e3ae52;
+  --er-ok: #74c592;
+  --er-ok-bg: #15301f;
+  --er-branch: #97b5f1;
+  --er-branch-bg: #1b2742;
+  --er-sandbox: #d6a3e6;
+  --er-sandbox-bg: #321f3a;
+  --er-rail: #0a100e;
+  --er-rail-text: #dce6e2;
+  --er-rail-muted: #8ea19a;
+  --er-rail-active-bg: rgba(77, 182, 169, 0.24);
+  --er-shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
+
+  --bg-canvas: var(--er-canvas);
+  --bg-sidebar: var(--er-subtle);
+  --bg-surface: var(--er-canvas);
+  --bg-surface-muted: var(--er-subtle);
+  --bg-surface-subtle: var(--er-inset);
+  --bg-hover: var(--er-inset);
+  --border-subtle: var(--er-line);
+  --border-strong: var(--er-control);
+  --text-primary: var(--er-text);
+  --text-secondary: var(--er-text-2);
+  --text-muted: var(--er-text-3);
+  --text-faint: var(--er-text-3);
+  --accent: var(--er-accent);
+  --accent-hover: #64c4b8;
+  --accent-soft: var(--er-accent-bg);
+  --accent-border: #2c645a;
+  --accent-text: var(--er-accent);
+  --success: var(--er-ok);
+  --success-soft: var(--er-ok-bg);
+  --success-border: #2c5b3e;
+  --success-text: var(--er-ok);
+  --warning: var(--er-warn-mark);
+  --warning-soft: var(--er-warn-bg);
+  --warning-border: #6b5221;
+  --warning-text: var(--er-warn);
+  --danger: var(--er-danger);
+  --danger-soft: var(--er-danger-bg);
+  --danger-border: #76332d;
+  --danger-text: var(--er-danger);
+}
+
+/* Focus rings & reduced motion */
+[data-edition="modern"] :where(button, a, input, select, textarea, [tabindex], [role="tab"], [role="row"], [role="option"]):focus-visible {
+  outline: 2px solid var(--er-accent);
+  outline-offset: 2px;
+}
+
+[data-edition="modern"] .er-rail :where(button, a, [tabindex]):focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+[data-edition="modern"] .er-mono {
+  font-family: var(--er-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-edition="modern"] .er-num {
+  font-family: var(--er-font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Skip to content link */
+[data-edition="modern"] .er-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 4px;
+  z-index: 1000;
+  padding: 6px 12px;
+  border-radius: var(--er-radius-control);
+  background: var(--er-accent);
+  color: var(--er-on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+[data-edition="modern"] .er-skip-link:focus {
+  left: 8px;
+}
+
+/* Shell responsive detail-rail sizing and minimum 1280px desktop floor */
+[data-edition="modern"] .er-shell-viewport {
+  min-width: 1280px;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  background: var(--er-canvas);
+  color: var(--er-text);
+}
+
+[data-edition="modern"] .er-detail-rail {
+  width: 380px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--er-line);
+  background: var(--er-canvas);
+}
+
+@media (max-width: 1439px) {
+  [data-edition="modern"] .er-detail-rail {
+    width: 340px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-edition="modern"],
+  [data-edition="modern"] * {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
