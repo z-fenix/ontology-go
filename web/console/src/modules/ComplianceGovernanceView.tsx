@@ -229,6 +229,8 @@ export function ComplianceGovernanceView({
   const [jitJust, setJitJust] = useState("");
   const [jitErr, setJitErr] = useState("");
   const [jitBusy, setJitBusy] = useState(false);
+  const [rejectingJitId, setRejectingJitId] = useState("");
+  const [jitRejectReason, setJitRejectReason] = useState("");
 
   // Compliance Export state
   const [exportFrom, setExportFrom] = useState("");
@@ -705,14 +707,28 @@ export function ComplianceGovernanceView({
     }
   };
 
-  const handleDecideJIT = async (id: string, approve: boolean) => {
+  const handleDecideJIT = async (id: string, approve: boolean, explicitReason?: string) => {
+    const reason = (explicitReason ?? "").trim();
+    if (!approve) {
+      const count = Array.from(reason).length;
+      if (count === 0) {
+        toast(isEn ? "Please enter a rejection reason." : "请填写驳回原因。", { tone: "danger" });
+        return;
+      }
+      if (count > 500) {
+        toast(isEn ? "Rejection reason cannot exceed 500 characters." : "驳回原因不能超过 500 字。", { tone: "danger" });
+        return;
+      }
+    }
     try {
       await decideJITElevation(
         session,
         id,
         approve ? "APPROVE" : "REJECT",
-        approve ? "Approved via Compliance Governance Center" : "Rejected via Compliance Governance Center",
+        approve ? "Approved via Compliance Governance Center" : reason,
       );
+      setRejectingJitId("");
+      setJitRejectReason("");
       toast(
         approve
           ? isEn
@@ -1951,14 +1967,45 @@ export function ComplianceGovernanceView({
                                 >
                                   {isEn ? "Approve" : "批准"}
                                 </Button>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  icon={<XCircle size={11} />}
-                                  onClick={() => void handleDecideJIT(el.id, false)}
-                                >
-                                  {isEn ? "Reject" : "驳回"}
-                                </Button>
+                                {rejectingJitId === el.id ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <Input
+                                      value={jitRejectReason}
+                                      onChange={(e) => setJitRejectReason(e.target.value)}
+                                      placeholder={isEn ? "Rejection reason (1–500 chars)" : "填写驳回原因（1–500 字）"}
+                                      className="h-7 w-[170px] text-[11.5px]"
+                                    />
+                                    <Button
+                                      size="xs"
+                                      variant="danger"
+                                      onClick={() => void handleDecideJIT(el.id, false, jitRejectReason)}
+                                    >
+                                      {isEn ? "Reject" : "确认驳回"}
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() => {
+                                        setRejectingJitId("");
+                                        setJitRejectReason("");
+                                      }}
+                                    >
+                                      ×
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    icon={<XCircle size={11} />}
+                                    onClick={() => {
+                                      setRejectingJitId(el.id);
+                                      setJitRejectReason("");
+                                    }}
+                                  >
+                                    {isEn ? "Reject" : "驳回"}
+                                  </Button>
+                                )}
                               </div>
                             )}
                             {el.status === "ACTIVE" && (

@@ -1,4 +1,13 @@
-import { Button, Callout, HTMLTable, Icon, InputGroup, Intent, NonIdealState, Tag } from "@blueprintjs/core";
+import {
+  Button,
+  Callout,
+  HTMLTable,
+  Icon,
+  InputGroup,
+  Intent,
+  NonIdealState,
+  Tag,
+} from "../components/WatchdeskPrimitives";
 import { useState } from "react";
 import { Bar, BarChart, Legend, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
@@ -32,6 +41,7 @@ export function DisruptionSimulatorView({
   const [desc, setDesc] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ intent: Intent; text: string } | null>(null);
+  const [versionConflictError, setVersionConflictError] = useState<string | null>(null);
 
   const launchCustomScenario = async () => {
     if (!name.trim()) return;
@@ -132,16 +142,17 @@ export function DisruptionSimulatorView({
     }
   };
 
-  const handleLifecycle = async (op: "propose" | "commit" | "discard") => {
+  const handleLifecycle = async (op: "propose" | "commit" | "discard" | "upgrade") => {
     if (!session.scenarioId) return;
     setBusy(true);
     setMsg(null);
+    if (op === "upgrade") setVersionConflictError(null);
     try {
       const res = await transitionScenario(session, session.scenarioId, op);
       const commit = res.commit as { status?: string; approvalId?: string } | undefined;
       if (commit?.status === "PENDING_APPROVAL") {
         await onRefresh();
-        setMsg({ intent: Intent.WARNING, text: `A staged action needs approval (${commit.approvalId}); the scenario commits once it is approved.` });
+        setMsg({ intent: Intent.SANDBOX, text: `已提交审批单 (${commit.approvalId})，审批通过后将自动合入生产基线。` });
         return;
       }
       if (op === "commit" || op === "discard") {
@@ -149,13 +160,24 @@ export function DisruptionSimulatorView({
       } else {
         await onRefresh();
       }
-      setMsg({ intent: Intent.SUCCESS, text: `Scenario ${op.toUpperCase()} completed.` });
+      setMsg({
+        intent: Intent.SUCCESS,
+        text: op === "upgrade" ? "已按用户确认升级沙箱本体版本基线。" : `Scenario ${op.toUpperCase()} completed.`,
+      });
     } catch (e) {
-      setMsg({ intent: Intent.DANGER, text: (e as Error).message });
+      const errText = (e as Error).message;
+      if (errText.includes("SCENARIO_VERSION_CHANGED") || errText.includes("HTTP_409") || errText.includes("409")) {
+        setVersionConflictError(errText);
+      } else {
+        setMsg({ intent: Intent.DANGER, text: errText });
+      }
     } finally {
       setBusy(false);
     }
   };
+
+  const requiresVersionUpgrade =
+    Boolean(versionConflictError) || activeScenarioDetail?.status === "SCHEMA_OUTDATED";
 
   const chartData =
     baselineKpis && scenarioKpis
@@ -179,12 +201,37 @@ export function DisruptionSimulatorView({
         </Callout>
       )}
 
+      {requiresVersionUpgrade && session.scenarioId && (
+        <div style={{ marginBottom: 10 }} data-testid="scenario-version-changed-gate">
+          <Callout intent={Intent.DANGER} title="409 SCENARIO_VERSION_CHANGED — 本体版本已变更，已阻断静默迁移">
+            <div style={{ marginBottom: 8 }}>
+              当前沙箱基于旧版 Ontology Schema 创建，系统禁止静默自动升级或覆盖。请核对变更影响后，显式确认是否将本沙箱升级适配至最新版本体定义。
+              {versionConflictError && <div className="ct-mono" style={{ marginTop: 4 }}>{versionConflictError}</div>}
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button
+                small
+                intent={Intent.SANDBOX}
+                loading={busy}
+                onClick={() => void handleLifecycle("upgrade")}
+                data-testid="confirm-scenario-upgrade-btn"
+              >
+                确认升级沙箱基线
+              </Button>
+              <Button small minimal onClick={() => setVersionConflictError(null)}>
+                暂不升级
+              </Button>
+            </div>
+          </Callout>
+        </div>
+      )}
+
       {/* One-Click Palantir Playbooks + Custom Scenario Creator */}
       <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 12, marginBottom: 12 }}>
         <div className="ct-card" style={{ marginBottom: 0 }}>
           <div className="ct-card-title">
             <span>
-              <Icon icon="predictive-analysis" color="#c87619" style={{ marginRight: 6 }} />
+              <Icon icon="predictive-analysis" color="var(--sc-sandbox)" style={{ marginRight: 6 }} />
               One-Click Disruption Simulation Playbooks (Copy-on-Write)
             </span>
           </div>
@@ -196,9 +243,9 @@ export function DisruptionSimulatorView({
                 alignItems: "center",
                 gap: 10,
                 padding: "8px 10px",
-                background: "#f6f7f9",
+                background: "var(--sc-subtle)",
                 borderRadius: 3,
-                border: "1px solid #e5e8eb",
+                border: "1px solid var(--sc-line)",
               }}
             >
               <div>
@@ -208,7 +255,7 @@ export function DisruptionSimulatorView({
                   <code>SHP-9001</code> to Air Freight.
                 </div>
               </div>
-              <Button small intent={Intent.WARNING} icon="play" loading={busy} onClick={() => void runPlaybook("yantian")}>
+              <Button small intent={Intent.SANDBOX} icon="play" loading={busy} onClick={() => void runPlaybook("yantian")}>
                 Simulate Playbook A
               </Button>
             </div>
@@ -220,9 +267,9 @@ export function DisruptionSimulatorView({
                 alignItems: "center",
                 gap: 10,
                 padding: "8px 10px",
-                background: "#f6f7f9",
+                background: "var(--sc-subtle)",
                 borderRadius: 3,
-                border: "1px solid #e5e8eb",
+                border: "1px solid var(--sc-line)",
               }}
             >
               <div>
@@ -232,7 +279,7 @@ export function DisruptionSimulatorView({
                   <code>SHP-9003</code>.
                 </div>
               </div>
-              <Button small intent={Intent.WARNING} icon="play" loading={busy} onClick={() => void runPlaybook("austin")}>
+              <Button small intent={Intent.SANDBOX} icon="play" loading={busy} onClick={() => void runPlaybook("austin")}>
                 Simulate Playbook B
               </Button>
             </div>
@@ -268,8 +315,8 @@ export function DisruptionSimulatorView({
                     style={{
                       padding: "8px 10px",
                       borderRadius: 3,
-                      border: isActive ? "1px solid #d9822b" : "1px solid #e5e8eb",
-                      background: isActive ? "#fff7eb" : "#fff",
+                      border: isActive ? "1px solid var(--sc-sandbox)" : "1px solid var(--sc-line)",
+                      background: isActive ? "var(--sc-sandbox-bg)" : "var(--sc-canvas)",
                       cursor: "pointer",
                     }}
                   >
@@ -310,22 +357,22 @@ export function DisruptionSimulatorView({
             <>
               <div className="ct-card-title">
                 <span>
-                  <Icon icon="comparison" color="#c87619" style={{ marginRight: 6 }} />
+                  <Icon icon="comparison" color="var(--sc-sandbox)" style={{ marginRight: 6 }} />
                   Baseline vs Scenario: {activeScenarioDetail.name}
                 </span>
                 <div style={{ display: "flex", gap: 6 }}>
                   {activeScenarioDetail.status === "OPEN" && (
-                    <Button small intent={Intent.WARNING} outlined loading={busy} onClick={() => void handleLifecycle("propose")}>
-                      Submit for Approval
+                    <Button small intent={Intent.SANDBOX} outlined loading={busy} onClick={() => void handleLifecycle("propose")}>
+                      提交沙箱审批
                     </Button>
                   )}
                   {(activeScenarioDetail.status === "OPEN" || activeScenarioDetail.status === "PENDING_APPROVAL") && (
                     <>
                       <Button small intent={Intent.SUCCESS} icon="tick" loading={busy} onClick={() => void handleLifecycle("commit")}>
-                        Commit to Production
+                        合入生产基线
                       </Button>
                       <Button small intent={Intent.DANGER} minimal icon="trash" loading={busy} onClick={() => void handleLifecycle("discard")}>
-                        Discard
+                        废弃沙箱
                       </Button>
                     </>
                   )}
@@ -340,8 +387,8 @@ export function DisruptionSimulatorView({
                       <YAxis tick={{ fontSize: 11 }} />
                       <ReTooltip contentStyle={{ fontSize: 11.5 }} />
                       <Legend wrapperStyle={{ fontSize: 11.5 }} />
-                      <Bar dataKey="Baseline" fill="#8f99a8" radius={[2, 2, 0, 0]} />
-                      <Bar dataKey="Scenario" fill="#2d72d2" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="Baseline" fill="#818b98" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="Scenario" fill="#7a3e8e" radius={[2, 2, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>

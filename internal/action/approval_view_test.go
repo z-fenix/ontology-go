@@ -94,10 +94,10 @@ func TestRequestersAreToldWhatCameOfTheirRequest(t *testing.T) {
 		title, severity string
 	}{
 		"applied":       {"APPROVE", false, false, "审批结果（APPROVED）", notify.SeverityInfo},
-		"conflict":      {"APPROVE", true, false, "已批准，但执行失败", notify.SeverityWarning},
+		"conflict":      {"APPROVE", true, false, "冲突，未执行", notify.SeverityWarning},
 		"needs them":    {"APPROVE", false, true, "已批准，等您执行", notify.SeverityUrgent},
 		"turned down":   {"REJECT", false, false, "审批结果（REJECTED）", notify.SeverityWarning},
-		"of a scenario": {"APPROVE", true, false, "已批准，但执行失败", notify.SeverityWarning},
+		"of a scenario": {"APPROVE", true, false, "冲突，未执行", notify.SeverityWarning},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := tenant.WithOrg(t.Context(), tenant.DefaultOrgID)
@@ -134,7 +134,11 @@ func TestRequestersAreToldWhatCameOfTheirRequest(t *testing.T) {
 			if tc.meanwhile {
 				ms.objs[objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"}].Version++
 			}
-			_, err := eng.DecideApproval(ctx, "mro", id, lead, tc.decision, "")
+			comment := ""
+			if tc.decision == "REJECT" {
+				comment = "rejected in review"
+			}
+			_, err := eng.DecideApproval(ctx, "mro", id, lead, tc.decision, comment)
 			if (err != nil) != tc.meanwhile {
 				t.Fatal(err)
 			}

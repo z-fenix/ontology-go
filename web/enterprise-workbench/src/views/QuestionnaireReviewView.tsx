@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AnswerComparisonGrid,
   Button,
   Callout,
+  CellCoordinateBadge,
   Checkbox,
   FormGroup,
   HTMLSelect,
@@ -9,7 +11,7 @@ import {
   Intent,
   Tag,
   TextArea,
-} from "@blueprintjs/core";
+} from "../components/LedgerPrimitives";
 import {
   applyAction,
   askInTaskAssistant,
@@ -258,8 +260,9 @@ export function QuestionnaireReviewView({ persona, task, onBack, onRefreshParent
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
       <div
         style={{
-          background: "#fff",
-          borderBottom: "1px solid #d5dce6",
+          background: "var(--wb-canvas)",
+          border: "1px solid var(--wb-line)",
+          borderRadius: "var(--wb-radius-lg)",
           padding: "8px 14px",
           display: "flex",
           alignItems: "center",
@@ -346,10 +349,24 @@ export function QuestionnaireReviewView({ persona, task, onBack, onRefreshParent
               <div className="ea-card">
                 <div className="ea-card-title">
                   <div>
-                    <span className="ea-mono" style={{ fontSize: 14 }}>
-                      {selected.properties.questionNo} · {selected.properties.sheetName}!{selected.properties.questionCell} →{" "}
-                      {selected.properties.answerCell}
-                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span className="ea-mono" style={{ fontSize: 14 }}>
+                        {selected.properties.questionNo} · {selected.properties.sheetName}!{selected.properties.questionCell} →{" "}
+                        {selected.properties.answerCell}
+                      </span>
+                      <CellCoordinateBadge
+                        fileName={task.properties.title}
+                        sheetName={selected.properties.sheetName}
+                        cellRef={selected.properties.answerCell}
+                        expired={Boolean(task.properties.attachmentExpired)}
+                        onLocate={() =>
+                          onNotice(
+                            `已定位原表单元格：${selected.properties.sheetName}!${selected.properties.answerCell}`,
+                            Intent.PRIMARY,
+                          )
+                        }
+                      />
+                    </div>
                     <div style={{ marginTop: 4, display: "flex", gap: 5, flexWrap: "wrap" }}>
                       <MatchStatusTag status={selected.properties.matchStatus} />
                       <ReviewStatusTag status={selected.properties.reviewStatus} />
@@ -379,13 +396,35 @@ export function QuestionnaireReviewView({ persona, task, onBack, onRefreshParent
                   </Callout>
                 )}
 
+                {(selected.properties.collaboratorReply ||
+                  selected.properties.reviewStatus === "NEEDS_RECHECK" ||
+                  (selected.properties.prefillAnswer && selected.properties.prefillAnswer !== answerDraft)) && (
+                  <div style={{ marginBottom: 10 }}>
+                    <AnswerComparisonGrid
+                      leftTitle="当前审核草稿 / 历史保留"
+                      leftValue={answerDraft || selected.properties.currentAnswer || "（留空）"}
+                      rightTitle={
+                        selected.properties.collaboratorReply
+                          ? `跨部门协作答复 (${selected.properties.assignedCollaboratorId})`
+                          : "标准库预填 / 重检新答案"
+                      }
+                      rightValue={selected.properties.collaboratorReply || selected.properties.prefillAnswer || ""}
+                      onAdoptRight={() => {
+                        const nextVal = selected.properties.collaboratorReply || selected.properties.prefillAnswer || "";
+                        setAnswerDraft(nextVal);
+                        onNotice("已采纳新答案至下方对外答复编辑框", Intent.PRIMARY);
+                      }}
+                    />
+                  </div>
+                )}
+
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
-                  <div style={{ background: "#f7f9fc", padding: 9, borderRadius: 4, border: "1px solid #e1e8f0" }}>
+                  <div style={{ background: "var(--wb-subtle)", padding: 9, borderRadius: 4, border: "1px solid var(--wb-line)" }}>
                     <div className="ea-kpi-label">首次系统预填值（历史保留）</div>
                     <div style={{ marginTop: 4, fontSize: 12.5 }}>{selected.properties.prefillAnswer || "（留空未预填）"}</div>
                   </div>
-                  <div style={{ background: "#f7f9fc", padding: 9, borderRadius: 4, border: "1px solid #e1e8f0" }}>
-                    <div className="ea-kpi-label">来源引用与版本 (P02 答案与原件分离)</div>
+                  <div style={{ background: "var(--wb-subtle)", padding: 9, borderRadius: 4, border: "1px solid var(--wb-line)" }}>
+                    <div className="ea-kpi-label">来源引用与版本 (答案与原件分离)</div>
                     <div style={{ marginTop: 4, fontSize: 12.5 }}>
                       {selected.properties.sourceCitation || "无已发布引用"}
                       {selected.properties.matchedEntryId && (

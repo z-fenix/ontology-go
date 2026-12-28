@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -512,11 +513,12 @@ func (s *Service) GuardSecurityConfigChange(
 			Severity:        "WARNING",
 			Title:           fmt.Sprintf("Security Four-Eyes approval required: %s (%s)", changeKind, targetID),
 			Body:            fmt.Sprintf("%s requested %s on %s: %s. Justification: %s", actor.User.Username, changeKind, targetID, diffSummary, just),
+			DeepLink:        fmt.Sprintf("?page=approvals&id=%s", req.ID),
 			ResourceKind:    "SECURITY_CHANGE_REQUEST",
 			ResourceID:      req.ID,
 			RequesterID:     actor.User.Username,
 			ExcludeActorID:  actor.User.Username,
-			RecipientGroups: []string{"sys_admin", "platform_admin"},
+			RecipientGroups: []string{"sys_admin", "platform_admin", "org_admin"},
 		})
 	}
 	return req, true, http.StatusAccepted, "", nil
@@ -618,9 +620,14 @@ func (s *Service) DecideSecurityChangeRequest(
 			errors.New("four-eyes separation of duties: requesters cannot approve or reject their own security configuration change")
 	}
 
+	trimmedNote, noteCode, noteErr := validateApprovalComment(approve, false, note)
+	if noteErr != nil {
+		return nil, nil, http.StatusBadRequest, noteCode, noteErr
+	}
+
 	now := time.Now().UTC()
 	req.DecidedBy = approver.User.Username
-	req.DecisionNote = strings.TrimSpace(note)
+	req.DecisionNote = trimmedNote
 	req.DecidedAt = &now
 
 	if !approve {
@@ -634,6 +641,7 @@ func (s *Service) DecideSecurityChangeRequest(
 			"requestedBy": req.RequestedBy,
 			"note":        req.DecisionNote,
 		})
+		s.notifySecurityChangeDecided(ctx, updated, approver.User.Username, false, req.DecisionNote)
 		return updated, nil, http.StatusOK, "", nil
 	}
 
@@ -659,7 +667,54 @@ func (s *Service) DecideSecurityChangeRequest(
 		"targetId":    req.TargetID,
 		"diffSummary": req.DiffSummary,
 	})
+	s.notifySecurityChangeDecided(ctx, updated, approver.User.Username, true, req.DecisionNote)
 	return updated, execRes, http.StatusOK, "", nil
+}
+
+func validateApprovalComment(approve, isRequester bool, note string) (string, string, error) {
+	trimmed := strings.TrimSpace(note)
+	n := utf8.RuneCountInString(trimmed)
+	if n > 500 {
+		return "", "COMMENT_TOO_LONG", fmt.Errorf("approval comment must not exceed 500 characters (got %d)", n)
+	}
+	if !approve && !isRequester && n == 0 {
+		return "", "REJECTION_COMMENT_REQUIRED", errors.New("rejection comment is required")
+	}
+	return trimmed, "", nil
+}
+
+func (s *Service) notifySecurityChangeDecided(ctx context.Context, req *SecurityChangeRequest, decider string, approved bool, note string) {
+	if s.Notify == nil || req == nil || strings.TrimSpace(req.RequestedBy) == "" {
+		return
+	}
+	title := fmt.Sprintf("安全变更已驳回：%s", req.ChangeKind)
+	body := fmt.Sprintf("管理员 %s 驳回了安全变更 %s。", decider, req.TargetID)
+	sev := notify.SeverityWarning
+	if approved {
+		sev = notify.SeverityInfo
+		title = fmt.Sprintf("安全变更已批准：%s", req.ChangeKind)
+		if req.ChangeKind == SecChangeSCIMToken {
+			body = fmt.Sprintf("管理员 %s 已批准同步令牌申请。打开变更单领取令牌，24 小时内有效。", decider)
+		} else {
+			body = fmt.Sprintf("管理员 %s 已批准并执行安全变更 %s。", decider, req.TargetID)
+		}
+	}
+	if strings.TrimSpace(note) != "" {
+		body += " 意见：" + strings.TrimSpace(note)
+	}
+	_, _ = s.Notify.Emit(tenant.WithOrg(ctx, req.OrgID), notify.Event{
+		Category:       notify.CategoryActionApproval,
+		Severity:       sev,
+		Title:          title,
+		Body:           body,
+		DeepLink:       fmt.Sprintf("?page=approvals&id=%s", req.ID),
+		ResourceKind:   "SecurityChangeRequest",
+		ResourceID:     req.ID,
+		RequesterID:    decider,
+		ExcludeActorID: decider,
+		RecipientUsers: []string{req.RequestedBy},
+		DedupeKey:      fmt.Sprintf("sec-change-decided:%s:%s", req.ID, req.Status),
+	})
 }
 
 func strFromMap(m map[string]any, key string) string {
@@ -917,7 +972,33 @@ func (h *Handler) handleListSecurityChangeRequests(w http.ResponseWriter, r *htt
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": list})
+	type securityChangeRequestView struct {
+		SecurityChangeRequest
+		CanDecide             bool     `json:"canDecide"`
+		CannotDecideReasons   []string `json:"cannotDecideReasons,omitempty"`
+		CurrentStageAssignees []string `json:"currentStageAssignees,omitempty"`
+	}
+	callerIsAdmin := h.isAdmin(r.Context())
+	views := make([]securityChangeRequestView, 0, len(list))
+	for _, item := range list {
+		v := securityChangeRequestView{
+			SecurityChangeRequest: item,
+			CurrentStageAssignees: []string{"platform_admin", "org_admin"},
+		}
+		if item.Status == SecStatusPending {
+			var reasons []string
+			if strings.EqualFold(item.RequestedBy, cc.Identity.User.Username) || strings.EqualFold(item.RequestedBy, cc.Identity.User.ID) {
+				reasons = append(reasons, "SELF_APPROVAL_FORBIDDEN")
+			}
+			if !callerIsAdmin {
+				reasons = append(reasons, "STAGE_NOT_ASSIGNED")
+			}
+			v.CannotDecideReasons = reasons
+			v.CanDecide = len(reasons) == 0
+		}
+		views = append(views, v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": views, "total": len(views)})
 }
 
 func (h *Handler) handleSubmitSecurityChangeRequest(w http.ResponseWriter, r *http.Request) {

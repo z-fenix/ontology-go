@@ -1,4 +1,4 @@
-import { Button, Callout, HTMLTable, Intent, Tag } from "@blueprintjs/core";
+import { Button, Callout, HTMLTable, Intent, Tag } from "../components/LedgerPrimitives";
 import { DataLevelTag, RoleBadge, TaskStatusTag } from "../components/StatusTags";
 import type {
   CollaborationProps,
@@ -135,13 +135,13 @@ export function WorkbenchHomeView({
             );
           })}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
-            <a className="bp6-button bp6-small bp6-minimal" href="/wb/api/workbench/samples/inbound.xlsx" download>
+            <a className="wb-btn small minimal" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/inbound.xlsx" download>
               下载真实入库样例 (.xlsx)
             </a>
-            <a className="bp6-button bp6-small bp6-minimal" href="/wb/api/workbench/samples/consumption.xlsx" download>
+            <a className="wb-btn small minimal" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/consumption.xlsx" download>
               下载真实耗用样例 (.xlsx)
             </a>
-            <a className="bp6-button bp6-small bp6-minimal" href="/wb/api/workbench/samples/questionnaire.xlsx" download>
+            <a className="wb-btn small minimal" style={{ textDecoration: "none" }} href="/wb/api/workbench/samples/questionnaire.xlsx" download>
               下载双语问卷样例 (.xlsx)
             </a>
           </div>

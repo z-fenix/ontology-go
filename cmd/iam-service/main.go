@@ -199,9 +199,15 @@ func main() {
 	} else if added {
 		slog.Info("users can sign in to the console at its configured address", "consoleUrl", *consoleURL)
 	}
+	rollout, err := iam.ParseConsoleRolloutFromEnv()
+	if err != nil {
+		slog.Error("console rollout configuration invalid", "err", err)
+		os.Exit(1)
+	}
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
 
 	h := iam.NewHandler(svc)
+	h.Rollout = rollout
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           obs.Handler(httpx.CORS(h.Routes())),

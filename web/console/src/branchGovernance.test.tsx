@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import { listPipelineDefs } from "./api";
 import { BranchProtectionPanel } from "./components/BranchProtectionPanel";
 import { ConflictResolverModal } from "./components/ConflictResolverModal";
-import { ConsoleShell } from "./components/ConsoleShell";
 import { enUS } from "./i18n/en-US";
 import { zhCN } from "./i18n/zh-CN";
 import { ModelStudioView } from "./modules/ModelStudioView";
 import { startBackend } from "./testing/backend";
 import { ontology, renderPage, session } from "./testing/fixtures";
+import { EnvironmentRailShell } from "./workspace/EnvironmentRailShell";
 
 function collectLeafEntries(obj: Record<string, unknown>, prefix = ""): Array<[string, string]> {
   const out: Array<[string, string]> = [];
@@ -57,46 +57,46 @@ describe("global branch governance console & bilingual purity", () => {
     await listPipelineDefs({ ...session, branch: "feat/risk-tier" });
     expect(seenBranchHeader).toBe("feat/risk-tier");
 
-    let updatedBranch = "main";
+    let updatedBranch = "feat/risk-tier";
     renderPage(
-      <ConsoleShell
-        activePage="overview"
-        onSelectPage={() => {}}
+      <EnvironmentRailShell
+        activeModule="overview"
+        onSelectModule={() => {}}
         session={{ ...session, branch: "feat/risk-tier" }}
-        onUpdateSession={(next) => {
-          updatedBranch = next.branch || "main";
-        }}
-        onSignInSSO={() => {}}
-        onLogoutSSO={() => {}}
-        onSwitchDemoUser={() => {}}
+        userDisplayName="Alice"
+        userOrgId="default"
+        userClearance="RESTRICTED"
+        userMarkings={[]}
+        userRoles={["platform_admin"]}
+        userGroups={["sys_admin"]}
         ontologies={[{ apiName: "fleet", displayName: "Fleet", activeVersion: 1, createdAt: "2026-12-22T00:00:00Z" }]}
-        branches={[
-          {
-            ontology: "fleet",
-            name: "feat/risk-tier",
-            parentBranch: "main",
-            baseVersion: 1,
-            headVersion: 2,
-            status: "OPEN",
-            createdBy: "alice",
-            createdAt: "2026-12-22T01:00:00Z",
-          },
-        ]}
-        openProposalsCount={2}
-        compiled={ontology}
         scenarios={[]}
-        pendingApprovals={0}
-        serviceHealth={{ ok: 6, total: 6 }}
-        loading={false}
-        onReload={() => {}}
+        savedObjectSets={[]}
+        pendingApprovalsCount={0}
+        unreadNotifications={0}
+        recentNotifications={[]}
+        notifyLiveConnected
+        lastSyncedAt=""
+        onRetryLoadOntology={() => {}}
+        onRefreshNow={() => {}}
+        onChangeOntology={() => {}}
+        onReturnToMain={() => {
+          updatedBranch = "main";
+        }}
+        onExitSandbox={() => {}}
+        onOpenSearch={() => {}}
+        onOpenNotification={() => {}}
+        onMarkAllNotificationsRead={() => {}}
+        onSignOut={() => {}}
       >
         <div>workspace-body</div>
-      </ConsoleShell>,
+      </EnvironmentRailShell>,
     );
 
-    expect(await screen.findByTestId("global-branch-switcher")).toBeTruthy();
-    expect(screen.getByTestId("global-branch-banner")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("global-branch-return-main"));
+    expect(await screen.findByTestId("environment-bar")).toBeTruthy();
+    expect(screen.getByTestId("environment-bar").getAttribute("data-env-kind")).toBe("branch");
+    expect(screen.getByTestId("env-status-indicator").textContent).toContain("feat/risk-tier");
+    fireEvent.click(screen.getByTestId("env-return-main"));
     expect(updatedBranch).toBe("main");
   });
 

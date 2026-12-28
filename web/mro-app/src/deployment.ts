@@ -2,6 +2,10 @@
 // build serves every deployment. Where they are missing, those of the build apply (VITE_*).
 export interface Deployment {
   iamPublicUrl?: string;
+  portalUrl?: string;
+  consoleUrl?: string;
+  enterpriseWorkbenchUrl?: string;
+  supplyChainUrl?: string;
 }
 
 declare global {

@@ -1,4 +1,16 @@
-import { Button, Callout, HTMLSelect, HTMLTable, Icon, InputGroup, Intent, ProgressBar, Tag } from "@blueprintjs/core";
+import {
+  Button,
+  Callout,
+  HTMLSelect,
+  HTMLTable,
+  Icon,
+  InputGroup,
+  Intent,
+  InventorySafetyBar,
+  ProgressBar,
+  SandboxComparisonValue,
+  Tag,
+} from "../components/WatchdeskPrimitives";
 import { useState } from "react";
 import { executeControlTowerAction, type ControlTowerSession } from "../api";
 import type { InventoryPositionProps, ObjectView, SupplyOrderProps } from "../types";
@@ -80,8 +92,8 @@ export function OrdersInventoryView({ session, orders, inventory, onRefresh }: O
             <Icon icon="swap-horizontal" color="#2d72d2" style={{ marginRight: 6 }} />
             Multi-Warehouse Stock Reallocation Workbench
           </span>
-          <Tag minimal intent={session.scenarioId ? Intent.WARNING : Intent.PRIMARY}>
-            Target: {session.scenarioId ? `Scenario ${session.scenarioId}` : "Baseline"}
+          <Tag minimal intent={session.scenarioId ? Intent.SANDBOX : Intent.PRIMARY}>
+            目标：{session.scenarioId ? `沙箱 ${session.scenarioId}` : "生产基线"}
           </Tag>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -124,7 +136,7 @@ export function OrdersInventoryView({ session, orders, inventory, onRefresh }: O
         <div className="ct-card-title">
           <span>Supply Orders ({orders.length})</span>
           <span className="ct-muted" style={{ fontSize: 11 }}>
-            <code>totalValueUsd</code> is CONFIDENTIAL (toggle Finance Clearance in top bar to observe live redaction)
+            敏感金额字段依据服务端实时权限策略自动脱敏为「已脱敏」
           </span>
         </div>
         <div className="ct-table-wrap">
@@ -180,15 +192,10 @@ export function OrdersInventoryView({ session, orders, inventory, onRefresh }: O
                       />
                     </td>
                     <td className="ct-mono">
-                      {isRedacted ? (
-                        <Tag minimal intent={Intent.WARNING} icon="lock">
-                          REDACTED
-                        </Tag>
-                      ) : p.totalValueUsd != null ? (
-                        `$${p.totalValueUsd.toLocaleString()}`
-                      ) : (
-                        "—"
-                      )}
+                      <SandboxComparisonValue
+                        redacted={isRedacted}
+                        baselineValue={p.totalValueUsd != null ? `$${p.totalValueUsd.toLocaleString()}` : "—"}
+                      />
                     </td>
                     <td>
                       <Button
@@ -250,9 +257,7 @@ export function OrdersInventoryView({ session, orders, inventory, onRefresh }: O
                     </td>
                     <td className="ct-mono">{p.safetyStockQty.toLocaleString()}</td>
                     <td>
-                      <Tag minimal intent={ratio < 0.4 ? Intent.DANGER : ratio < 1 ? Intent.WARNING : Intent.SUCCESS}>
-                        {ratio < 0.4 ? "CRITICAL BUFFER" : ratio < 1 ? "BELOW SAFETY" : "HEALTHY SURPLUS"}
-                      </Tag>
+                      <InventorySafetyBar available={avail} safetyStock={p.safetyStockQty} />
                     </td>
                   </tr>
                 );

@@ -209,7 +209,11 @@ func (e *Engine) notifyApprovalDecided(ctx context.Context, ar *ApprovalRequest,
 		outcome, sev = "WAITING_FOR_REQUESTER", notify.SeverityUrgent
 		title = fmt.Sprintf("已批准，等您执行：%s", ar.ActionType)
 		body = fmt.Sprintf("审批人 %s 已批准 %s。它要以您的身份执行，但您的登录已过期，请登录后打开这张审批单，点击「执行」。", decider, ar.ActionType)
-	case ApprovalFailed, ApprovalConflict:
+	case ApprovalConflict:
+		outcome, sev = status, notify.SeverityWarning
+		title = fmt.Sprintf("冲突，未执行：%s", ar.ActionType)
+		body = fmt.Sprintf("审批人 %s 已批准 %s，但目标对象已变化（冲突，未执行），详情见这张审批单。", decider, ar.ActionType)
+	case ApprovalFailed:
 		outcome, sev = status, notify.SeverityWarning
 		title = fmt.Sprintf("已批准，但执行失败：%s", ar.ActionType)
 		body = fmt.Sprintf("审批人 %s 已批准 %s，但执行失败，失败原因见这张审批单。", decider, ar.ActionType)

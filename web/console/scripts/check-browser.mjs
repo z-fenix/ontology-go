@@ -105,7 +105,8 @@ async function checkConsole(browser, url) {
   page.on("console", (msg) => /^Warning: /.test(msg.text()) && problems.push(msg.text()));
   try {
     await page.goto(`${url}?ontology=fleet`);
-    await page.locator("aside button", { hasText: "Media Sets" }).click();
+    await page.getByTestId("group-rail-data").click();
+    await page.getByTestId("module-nav-media-sets").click();
     await page.getByPlaceholder(/CFM56/).fill(quote);
     await page.keyboard.press("Enter");
     await page.getByTestId("rag-hit-locate-quote").click();
@@ -129,6 +130,7 @@ async function checkConsole(browser, url) {
 
 async function checkNotice(browser, url) {
   const context = await browser.newContext({
+    locale: "zh-CN",
     userAgent: "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36",
   });
   const page = await context.newPage();

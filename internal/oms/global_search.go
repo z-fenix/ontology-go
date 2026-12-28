@@ -68,12 +68,18 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 		callerMarks = []string{}
 	}
 	includeRestrictedWorkshop := h.isOwner(r) || strings.EqualFold(p.Kind, "SERVICE")
-	branch := tenant.BranchFrom(ctx)
-	if branch == "" {
-		branch = MainBranch
-	}
+	// Global catalog search always queries the active main branch.
+	branch := MainBranch
 
 	var items []CatalogSearchItem
+	var failedKinds []string
+	recordFailure := func(kinds ...string) {
+		for _, k := range kinds {
+			if wantKind(k) && !containsString(failedKinds, k) {
+				failedKinds = append(failedKinds, k)
+			}
+		}
+	}
 	addIfMatch := func(it CatalogSearchItem) {
 		if !wantKind(it.Kind) {
 			return
@@ -224,14 +230,11 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 
 		// 2. Tenant-scoped PostgreSQL catalog assets (pipelines, Iceberg datasets, live reports, Media Sets).
 		if h.store.db != nil {
-			dbItems, err := queryTenantCatalogDB(ctx, h.store, p, callerMarks, wantKind)
-			if err != nil {
-				httpx.WriteError(w, r, err)
-				return
-			}
+			dbItems, dbFailed := queryTenantCatalogDB(ctx, h.store, p, callerMarks, qLower, wantKind)
 			for _, it := range dbItems {
 				addIfMatch(it)
 			}
+			recordFailure(dbFailed...)
 		}
 	}
 
@@ -252,6 +255,8 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 					Metadata:       map[string]string{"projectId": cp.ID, "depth": strconv.Itoa(cp.Depth)},
 				})
 			}
+		} else {
+			recordFailure("COMPASS_FOLDER")
 		}
 	}
 
@@ -275,11 +280,24 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []CatalogSearchItem{}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"query": q,
 		"total": total,
 		"items": items,
-	})
+	}
+	if len(failedKinds) > 0 {
+		resp["failedKinds"] = failedKinds
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 func queryTenantCatalogDB(
@@ -287,8 +305,9 @@ func queryTenantCatalogDB(
 	store *Store,
 	p auth.Principal,
 	callerMarks []string,
+	qLower string,
 	wantKind func(string) bool,
-) ([]CatalogSearchItem, error) {
+) ([]CatalogSearchItem, []string) {
 	orgID := tenant.OrgFrom(ctx)
 	groups := p.Groups
 	if groups == nil {
@@ -298,78 +317,91 @@ func queryTenantCatalogDB(
 	if !ok || pool == nil {
 		return nil, nil
 	}
+	pattern := ""
+	if qLower != "" {
+		pattern = "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(qLower) + "%"
+	}
 	var out []CatalogSearchItem
-	err := tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
-		if wantKind("PIPELINE") {
-			rows, err := tx.Query(ctx, `
+	var failed []string
+	runQuery := func(kind string, fn func(tx pgx.Tx) error) {
+		if !wantKind(kind) {
+			return
+		}
+		if err := tenant.WithReadTx(ctx, pool, fn); err != nil {
+			failed = append(failed, kind)
+		}
+	}
+
+	runQuery("PIPELINE", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 SELECT id, ontology, api_name, display_name, description, status
 FROM pipeline.definition
 WHERE org_id = $1
-ORDER BY updated_at DESC
-LIMIT 200`, orgID)
-			if err != nil {
+  AND ($2 = '' OR LOWER(api_name) LIKE $2 ESCAPE '\' OR LOWER(display_name) LIKE $2 ESCAPE '\' OR LOWER(description) LIKE $2 ESCAPE '\' OR LOWER(ontology) LIKE $2 ESCAPE '\')
+ORDER BY updated_at DESC`, orgID, pattern)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ont, apiName, disp, desc, status string
+			if err := rows.Scan(&id, &ont, &apiName, &disp, &desc, &status); err != nil {
 				return err
 			}
-			for rows.Next() {
-				var id, ont, apiName, disp, desc, status string
-				if err := rows.Scan(&id, &ont, &apiName, &disp, &desc, &status); err != nil {
-					rows.Close()
-					return err
-				}
-				if !p.MayUseOntology(ont) {
-					continue
-				}
-				out = append(out, CatalogSearchItem{
-					ID:          "PIPELINE:" + id,
-					Kind:        "PIPELINE",
-					Ontology:    ont,
-					APIName:     apiName,
-					DisplayName: firstNonEmpty(disp, apiName),
-					Description: desc,
-					TargetPage:  "pipeline-builder",
-					Metadata:    map[string]string{"pipelineId": id, "status": status},
-				})
+			if !p.MayUseOntology(ont) {
+				continue
 			}
-			rows.Close()
+			out = append(out, CatalogSearchItem{
+				ID:          "PIPELINE:" + id,
+				Kind:        "PIPELINE",
+				Ontology:    ont,
+				APIName:     apiName,
+				DisplayName: firstNonEmpty(disp, apiName),
+				Description: desc,
+				TargetPage:  "pipeline-builder",
+				Metadata:    map[string]string{"pipelineId": id, "status": status},
+			})
 		}
+		return rows.Err()
+	})
 
-		if wantKind("ICEBERG_DATASET") {
-			rows, err := tx.Query(ctx, `
+	runQuery("ICEBERG_DATASET", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 SELECT id, ontology, name, display_name, description, markings
 FROM pipeline.dataset
 WHERE org_id = $1 AND markings <@ $2::text[]
-ORDER BY updated_at DESC
-LIMIT 200`, orgID, callerMarks)
-			if err != nil {
+  AND ($3 = '' OR LOWER(name) LIKE $3 ESCAPE '\' OR LOWER(display_name) LIKE $3 ESCAPE '\' OR LOWER(description) LIKE $3 ESCAPE '\' OR LOWER(ontology) LIKE $3 ESCAPE '\')
+ORDER BY updated_at DESC`, orgID, callerMarks, pattern)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ont, name, disp, desc string
+			var marks []string
+			if err := rows.Scan(&id, &ont, &name, &disp, &desc, &marks); err != nil {
 				return err
 			}
-			for rows.Next() {
-				var id, ont, name, disp, desc string
-				var marks []string
-				if err := rows.Scan(&id, &ont, &name, &disp, &desc, &marks); err != nil {
-					rows.Close()
-					return err
-				}
-				if !p.MayUseOntology(ont) {
-					continue
-				}
-				out = append(out, CatalogSearchItem{
-					ID:          "ICEBERG_DATASET:" + id,
-					Kind:        "ICEBERG_DATASET",
-					Ontology:    ont,
-					APIName:     name,
-					DisplayName: firstNonEmpty(disp, name),
-					Description: desc,
-					Markings:    marks,
-					TargetPage:  "pipeline-builder",
-					Metadata:    map[string]string{"datasetId": id},
-				})
+			if !p.MayUseOntology(ont) {
+				continue
 			}
-			rows.Close()
+			out = append(out, CatalogSearchItem{
+				ID:          "ICEBERG_DATASET:" + id,
+				Kind:        "ICEBERG_DATASET",
+				Ontology:    ont,
+				APIName:     name,
+				DisplayName: firstNonEmpty(disp, name),
+				Description: desc,
+				Markings:    marks,
+				TargetPage:  "pipeline-builder",
+				Metadata:    map[string]string{"datasetId": id},
+			})
 		}
+		return rows.Err()
+	})
 
-		if wantKind("LIVE_REPORT") {
-			rows, err := tx.Query(ctx, `
+	runQuery("LIVE_REPORT", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 SELECT r.id, r.ontology, r.title, r.description, r.visibility
 FROM query.live_report r
 WHERE r.org_id = $1
@@ -383,71 +415,70 @@ WHERE r.org_id = $1
           OR (s.principal_kind = 'GROUP' AND s.principal_id = ANY($3::text[])))
     )
   )
-ORDER BY r.updated_at DESC
-LIMIT 200`, orgID, p.ID, groups)
-			if err != nil {
+  AND ($4 = '' OR LOWER(r.id) LIKE $4 ESCAPE '\' OR LOWER(r.title) LIKE $4 ESCAPE '\' OR LOWER(r.description) LIKE $4 ESCAPE '\' OR LOWER(r.ontology) LIKE $4 ESCAPE '\')
+ORDER BY r.updated_at DESC`, orgID, p.ID, groups, pattern)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ont, title, desc, vis string
+			if err := rows.Scan(&id, &ont, &title, &desc, &vis); err != nil {
 				return err
 			}
-			for rows.Next() {
-				var id, ont, title, desc, vis string
-				if err := rows.Scan(&id, &ont, &title, &desc, &vis); err != nil {
-					rows.Close()
-					return err
-				}
-				if !p.MayUseOntology(ont) {
-					continue
-				}
-				out = append(out, CatalogSearchItem{
-					ID:          "LIVE_REPORT:" + id,
-					Kind:        "LIVE_REPORT",
-					Ontology:    ont,
-					APIName:     id,
-					DisplayName: firstNonEmpty(title, id),
-					Description: desc,
-					TargetPage:  "reports",
-					Metadata:    map[string]string{"reportId": id, "visibility": vis},
-				})
+			if !p.MayUseOntology(ont) {
+				continue
 			}
-			rows.Close()
+			out = append(out, CatalogSearchItem{
+				ID:          "LIVE_REPORT:" + id,
+				Kind:        "LIVE_REPORT",
+				Ontology:    ont,
+				APIName:     id,
+				DisplayName: firstNonEmpty(title, id),
+				Description: desc,
+				TargetPage:  "reports",
+				Metadata:    map[string]string{"reportId": id, "visibility": vis},
+			})
 		}
+		return rows.Err()
+	})
 
-		if wantKind("MEDIA_SET") {
-			rows, err := tx.Query(ctx, `
+	runQuery("MEDIA_SET", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 SELECT id, ontology, api_name, display_name, description, markings
 FROM media.media_set
 WHERE org_id = $1 AND markings <@ $2::text[]
-ORDER BY updated_at DESC
-LIMIT 200`, orgID, callerMarks)
-			if err != nil {
+  AND ($3 = '' OR LOWER(api_name) LIKE $3 ESCAPE '\' OR LOWER(display_name) LIKE $3 ESCAPE '\' OR LOWER(description) LIKE $3 ESCAPE '\' OR LOWER(ontology) LIKE $3 ESCAPE '\')
+ORDER BY updated_at DESC`, orgID, callerMarks, pattern)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ont, apiName, disp, desc string
+			var marks []string
+			if err := rows.Scan(&id, &ont, &apiName, &disp, &desc, &marks); err != nil {
 				return err
 			}
-			for rows.Next() {
-				var id, ont, apiName, disp, desc string
-				var marks []string
-				if err := rows.Scan(&id, &ont, &apiName, &disp, &desc, &marks); err != nil {
-					rows.Close()
-					return err
-				}
-				if !p.MayUseOntology(ont) {
-					continue
-				}
-				out = append(out, CatalogSearchItem{
-					ID:          "MEDIA_SET:" + id,
-					Kind:        "MEDIA_SET",
-					Ontology:    ont,
-					APIName:     apiName,
-					DisplayName: firstNonEmpty(disp, apiName),
-					Description: desc,
-					Markings:    marks,
-					TargetPage:  "media-sets",
-					Metadata:    map[string]string{"mediaSetId": id},
-				})
+			if !p.MayUseOntology(ont) {
+				continue
 			}
-			rows.Close()
+			out = append(out, CatalogSearchItem{
+				ID:          "MEDIA_SET:" + id,
+				Kind:        "MEDIA_SET",
+				Ontology:    ont,
+				APIName:     apiName,
+				DisplayName: firstNonEmpty(disp, apiName),
+				Description: desc,
+				Markings:    marks,
+				TargetPage:  "media-sets",
+				Metadata:    map[string]string{"mediaSetId": id},
+			})
 		}
-		return nil
+		return rows.Err()
 	})
-	return out, err
+
+	return out, failed
 }
 
 func scoreCatalogMatch(qLower string, it CatalogSearchItem) int {

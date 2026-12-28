@@ -3,11 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>企业智能体应用平台 — 财务核对 · 客户问卷 · 企业知识与受控审批</title>
+    <title>企业智能体工作台 — 财务核对 · 客户问卷 · 企业知识与受控审批</title>
   </head>
   <body>
-    <div id="root"></div>
+    <noscript>
+      <div style="font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:48px auto;padding:24px;border:1px solid #dce3ec;border-radius:6px;line-height:1.6;">
+        <h1 style="font-size:18px;margin:0 0 8px;">请启用浏览器脚本 / JavaScript Required</h1>
+        <p style="margin:0;color:#4f5b6d;">企业智能体工作台需要启用 JavaScript 并在 Chromium 111 及以上版本浏览器中打开。</p>
+      </div>
+    </noscript>
+    <div id="root">
+      <div style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#4f5b6d;">
+        正在加载企业智能体工作台... / Loading Enterprise Agent Workbench...
+      </div>
+    </div>
+    <script src="/browser-support.js"></script>
     <script src="/config.js"></script>
-    <script type="module" src="/src/main.tsx"></script>
+    <script
+      type="module"
+      src="/src/main.tsx"
+      onerror="(function(){var r=document.getElementById('root');if(r)r.innerHTML='<div style=\'font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:24px;border:1px solid #b3261e;border-radius:6px;\'><h2>应用加载失败 / Failed to load application</h2><p>请刷新页面重试，或检查网络连接。</p><button onclick=\'location.reload()\'>刷新页面 / Reload</button></div>';})()"
+    ></script>
   </body>
 </html>

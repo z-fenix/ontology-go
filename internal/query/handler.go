@@ -40,6 +40,7 @@ func (h *Handler) Routes() http.Handler {
 	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
 		return h.withOntologyAndScenario(fn)
 	}
+	r.Get("/api/v1/exports", h.listAllExportJobs)
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Route("/objects", func(r chi.Router) {
 			r.Post("/context", wrap(h.objectsContext))

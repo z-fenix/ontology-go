@@ -1122,6 +1122,11 @@ export interface AgentApproval {
   executionStatus?: "SUCCEEDED" | "FAILED" | "WAITING_FOR_REQUESTER";
   /** Why an approved request could not be carried out. */
   executionError?: string;
+  canDecide?: boolean;
+  cannotDecideCode?: string;
+  cannotDecideReasons?: string[];
+  currentStageAssignees?: string[];
+  expiresAt?: string;
 }
 
 export interface AgentCapabilities {
@@ -1588,6 +1593,20 @@ export async function listActionApprovals(cfg: SessionConfig, status?: string): 
     cfg,
   );
   return res.approvals ?? [];
+}
+
+export async function listAllActionApprovals(
+  cfg: SessionConfig,
+  status?: string,
+): Promise<{ approvals: ApprovalRequest[]; total: number }> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ approvals?: ApprovalRequest[]; total?: number }>(
+    ACTION_URL,
+    `/api/v1/approvals${qs}`,
+    cfg,
+  );
+  const approvals = res.approvals ?? [];
+  return { approvals, total: res.total ?? approvals.length };
 }
 
 export function getActionApproval(cfg: SessionConfig, id: string): Promise<ApprovalRequest> {
@@ -5421,6 +5440,20 @@ export async function listExportJobs(cfg: SessionConfig): Promise<GovernedExport
     cfg,
   );
   return res.jobs ?? [];
+}
+
+export async function listAllExportJobs(
+  cfg: SessionConfig,
+  status?: string,
+): Promise<{ jobs: GovernedExportJob[]; total: number }> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ jobs?: GovernedExportJob[]; total?: number }>(
+    QUERY_URL,
+    `/api/v1/exports${qs}`,
+    cfg,
+  );
+  const jobs = res.jobs ?? [];
+  return { jobs, total: res.total ?? jobs.length };
 }
 
 export async function decideExportJob(

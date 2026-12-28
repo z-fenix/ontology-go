@@ -128,10 +128,10 @@ it("asks for a new sign-in once the session has ended", async () => {
     [`POST ${TOKEN}`]: () => failure(400, "invalid_grant"),
   });
   renderPage(<App />);
-  await screen.findAllByText(/Alice/);
+  await screen.findByTestId("environment-rail-shell");
   // Fifteen minutes later, on the same page.
   revoked = true;
   const cfg = signIn("alice", -MINUTE);
   await expect(listOntologies(cfg)).rejects.toThrow();
-  expect(await screen.findByText("Your sign-in has ended. Please sign in again.")).toBeTruthy();
+  expect(await screen.findByTestId("session-expired-dialog")).toBeTruthy();
 });

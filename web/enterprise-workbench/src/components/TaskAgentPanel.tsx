@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, Intent, Tag } from "@blueprintjs/core";
+import { Button, Callout, HTMLSelect, InputGroup, Intent, Tag } from "./LedgerPrimitives";
 import {
   abortAgentSession,
   compactAgentSession,
@@ -45,6 +45,7 @@ export function TaskAgentPanel({
   const [thinkingText, setThinkingText] = useState("");
   const [showThinking, setShowThinking] = useState(false);
   const [liveTools, setLiveTools] = useState<Array<{ callId: string; toolName: string; done?: boolean; isError?: boolean; ms?: number }>>([]);
+  const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const streamCtrlRef = useRef<AbortController | null>(null);
 
@@ -163,10 +164,19 @@ export function TaskAgentPanel({
     }
   }
 
-  async function handleDecide(approvalId: string, approve: boolean) {
+  async function handleDecide(app: AgentApproval, approve: boolean) {
+    if (app.requesterId === persona.userId) {
+      onNotice("职责分离：发起人不可审批本人提交的智能体动作单。", Intent.WARNING);
+      return;
+    }
+    const reason = (approvalReasons[app.approvalId] ?? "").trim();
+    if (!approve && (reason.length < 1 || reason.length > 500)) {
+      onNotice("拒绝操作必须填写 1–500 字的原因说明。", Intent.WARNING);
+      return;
+    }
     try {
       setBusy(true);
-      await decideAgentApproval(persona, approvalId, approve, approve ? "任务工作区确认通过" : "暂不执行");
+      await decideAgentApproval(persona, app.approvalId, approve, reason || "任务工作区确认通过");
       onNotice(approve ? "已审批通过，正在执行受控动作并恢复智能体推理" : "已拒绝该审批单", approve ? Intent.SUCCESS : Intent.WARNING);
       if (session) await loadSessionDetail(session.sessionId);
       if (onDataMutated) await onDataMutated();
@@ -353,24 +363,45 @@ export function TaskAgentPanel({
       </div>
 
       {/* Inline Pending Approvals (CoW Scenario Diff / Action Gate) */}
-      {pendingApprovals.map((app) => (
-        <Callout key={app.approvalId} intent={Intent.WARNING} icon="endorsed" style={{ marginBottom: 8, fontSize: 12 }}>
-          <div style={{ fontWeight: 700 }}>{app.title}</div>
-          <div style={{ margin: "3px 0" }}>{app.summary}</div>
-          <div className="ea-muted" style={{ fontSize: 11, marginBottom: 6 }}>
-            审批单：<span className="ea-mono">{app.approvalId}</span> · 类型：{app.kind}
-            {app.requiredApproverRole ? ` · 要求角色组：${app.requiredApproverRole}` : ""}
-          </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <Button small intent={Intent.SUCCESS} icon="tick" loading={busy} onClick={() => void handleDecide(app.approvalId, true)}>
-              批准并落地
-            </Button>
-            <Button small intent={Intent.DANGER} outlined icon="cross" loading={busy} onClick={() => void handleDecide(app.approvalId, false)}>
-              拒绝
-            </Button>
-          </div>
-        </Callout>
-      ))}
+      {pendingApprovals.map((app) => {
+        const isSelf = app.requesterId === persona.userId;
+        return (
+          <Callout key={app.approvalId} intent={Intent.WARNING} icon="endorsed" style={{ marginBottom: 8, fontSize: 12 }}>
+            <div style={{ fontWeight: 700 }}>{app.title}</div>
+            <div style={{ margin: "3px 0" }}>{app.summary}</div>
+            <div className="ea-muted" style={{ fontSize: 11, marginBottom: 6 }}>
+              审批单：<span className="ea-mono">{app.approvalId}</span> · 类型：{app.kind}
+              {app.requiredApproverRole ? ` · 要求角色组：${app.requiredApproverRole}` : ""}
+            </div>
+            {isSelf ? (
+              <div className="ea-muted" style={{ fontSize: 11.5 }}>
+                发起人不可自行审批，请等待授权审核人处理。
+              </div>
+            ) : (
+              <>
+                <InputGroup
+                  small
+                  fill
+                  placeholder="填写审批或拒绝原因（拒绝时必填 1–500 字）..."
+                  value={approvalReasons[app.approvalId] ?? ""}
+                  onChange={(e) =>
+                    setApprovalReasons((prev) => ({ ...prev, [app.approvalId]: e.target.value }))
+                  }
+                  style={{ marginBottom: 6 }}
+                />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <Button small intent={Intent.SUCCESS} icon="tick" loading={busy} onClick={() => void handleDecide(app, true)}>
+                    批准并落地
+                  </Button>
+                  <Button small intent={Intent.DANGER} outlined icon="cross" loading={busy} onClick={() => void handleDecide(app, false)}>
+                    拒绝
+                  </Button>
+                </div>
+              </>
+            )}
+          </Callout>
+        );
+      })}
 
       {/* Input Bar */}
       <div style={{ display: "flex", gap: 6 }}>
