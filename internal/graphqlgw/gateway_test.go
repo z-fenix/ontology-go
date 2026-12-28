@@ -515,6 +515,51 @@ func (f *fakeBackend) CancelScheduledAction(_ context.Context, h http.Header, id
 	}, nil
 }
 
+func (f *fakeBackend) ComposeScenarios(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "composeScenarios", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"scenario": map[string]any{
+			"scenarioId": "ri.scenario.composed-1",
+			"name":       body["name"],
+			"status":     "OPEN",
+		},
+		"sourceScenarioIds": []any{"sc-1", "sc-2"},
+		"replayedSteps":     2,
+		"resolvedConflicts": 1,
+	}, nil
+}
+
+func (f *fakeBackend) SweepScenarios(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "sweepScenarios", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontology":        "mro",
+		"ontologyVersion": int64(5),
+		"actionType":      body["actionType"],
+		"ephemeral":       true,
+		"totalVariants":   2,
+		"validVariants":   2,
+		"metrics":         []any{},
+		"variants": []any{
+			map[string]any{
+				"variantIndex": 0, "name": "v0", "gridValues": map[string]any{"priority": 1},
+				"parameters": map[string]any{"priority": 1}, "valid": true, "status": "EPHEMERAL",
+				"stepCount": 1, "pendingEffectCount": 0, "metrics": []any{}, "isParetoOptimal": true,
+			},
+		},
+		"scenarios":   []any{},
+		"objectDiffs": []any{},
+	}, nil
+}
+
+func (f *fakeBackend) MaterializeScenarioSweep(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "materializeScenarioSweep", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"scenarioId": "ri.scenario.swept-1",
+		"name":       body["name"],
+		"status":     "OPEN",
+	}, nil
+}
+
 // authFunc accepts a request when the function returns nil.
 type authFunc func(r *http.Request) error
 

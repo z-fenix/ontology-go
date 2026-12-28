@@ -1564,6 +1564,40 @@
             List<ScenarioCompareColumn> scenarios, List<ScenarioObjectDiffRow> objectDiffs) {
     }
 
+    /** Source selection for POST /scenarios/compose. */
+    public record ComposeScenarioSource(String scenarioId, List<String> actionRids) {
+    }
+
+    /** Conflict winner selection for POST /scenarios/compose. */
+    public record ComposeConflictResolution(String objectType, String pk, String property, String winnerScenarioId) {
+    }
+
+    /** Result of POST /scenarios/compose. */
+    public record ComposeScenariosResult(ScenarioDetail scenario, List<String> sourceScenarioIds,
+            int replayedSteps, int resolvedConflicts) {
+    }
+
+    /** Parameter axis for POST /scenarios/sweep. */
+    public record ScenarioSweepAxis(String parameter, List<Object> values) {
+    }
+
+    /** Metric objective direction ("maximize" or "minimize") for Pareto ranking. */
+    public record ScenarioSweepObjective(String metricId, String direction) {
+    }
+
+    /** One evaluated parameter combination in a What-If parameter grid sweep. */
+    public record ScenarioSweepVariant(int variantIndex, String name, Map<String, Object> gridValues,
+            Map<String, Object> parameters, boolean valid, String violatedCode, String errorMessage,
+            String scenarioId, String status, int stepCount, int pendingEffectCount,
+            List<ScenarioMetricValue> metrics, boolean isParetoOptimal) {
+    }
+
+    /** Result of POST /scenarios/sweep. */
+    public record ScenarioSweepResult(String ontology, long ontologyVersion, String baseScenarioId,
+            String actionType, boolean ephemeral, int totalVariants, int validVariants,
+            List<ScenarioCompareMetricSpec> metrics, List<ScenarioSweepVariant> variants) {
+    }
+
     /** Result of executing a read-only FunctionType. */
     public record FunctionResult<R>(String function, R output, long ontologyVersion) {
     }
@@ -3214,6 +3248,136 @@
             Long ver = Json.lng(d.get("ontologyVersion"));
             return new CompareScenariosResult(Json.str(d.get("ontology")), ver == null ? 0L : ver.longValue(),
                     mSpecs, cols, diffs);
+        }
+
+        /** Composes 2..6 same-branch Scenarios (whole or step-level cherry-pick) via deterministic replay. */
+        public ComposeScenariosResult compose(String name, String description, List<ComposeScenarioSource> sources,
+                List<ComposeConflictResolution> conflictResolutions) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (name != null && !name.isEmpty()) body.put("name", name);
+            if (description != null && !description.isEmpty()) body.put("description", description);
+            List<Map<String, Object>> srcList = new ArrayList<>();
+            for (ComposeScenarioSource s : java.util.Objects.requireNonNull(sources, "sources is required")) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("scenarioId", s.scenarioId());
+                if (s.actionRids() != null && !s.actionRids().isEmpty()) {
+                    m.put("actionRids", s.actionRids());
+                }
+                srcList.add(m);
+            }
+            body.put("sources", srcList);
+            if (conflictResolutions != null && !conflictResolutions.isEmpty()) {
+                List<Map<String, Object>> rList = new ArrayList<>();
+                for (ComposeConflictResolution r : conflictResolutions) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("objectType", r.objectType());
+                    m.put("pk", r.pk());
+                    if (r.property() != null && !r.property().isEmpty()) m.put("property", r.property());
+                    m.put("winnerScenarioId", r.winnerScenarioId());
+                    rList.add(m);
+                }
+                body.put("conflictResolutions", rList);
+            }
+            Map<String, Object> d = transport.request("action", "POST", "/scenarios/compose", body, null);
+            List<String> srcIds = Json.strList(d.get("sourceScenarioIds"));
+            Long replayed = Json.lng(d.get("replayedSteps"));
+            Long resolved = Json.lng(d.get("resolvedConflicts"));
+            return new ComposeScenariosResult(Conv.scenarioDetail(Json.obj(d.get("scenario"))),
+                    srcIds == null ? new ArrayList<>() : srcIds,
+                    replayed == null ? 0 : replayed.intValue(),
+                    resolved == null ? 0 : resolved.intValue());
+        }
+
+        /** Evaluates a bounded What-If parameter grid (1..3 axes, <= 12 variants) in memory by default. */
+        public ScenarioSweepResult sweep(String actionType, Map<String, Object> fixedParameters,
+                List<ScenarioSweepAxis> gridParameters, List<ScenarioCompareMetricSpec> metrics,
+                List<ScenarioSweepObjective> objectives, Boolean ephemeral, Integer persistTopK,
+                String baseScenarioId, String namePrefix) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("actionType", java.util.Objects.requireNonNull(actionType, "actionType is required"));
+            if (fixedParameters != null && !fixedParameters.isEmpty()) body.put("fixedParameters", fixedParameters);
+            List<Map<String, Object>> axes = new ArrayList<>();
+            for (ScenarioSweepAxis ax : java.util.Objects.requireNonNull(gridParameters, "gridParameters is required")) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("parameter", ax.parameter());
+                m.put("values", ax.values());
+                axes.add(m);
+            }
+            body.put("gridParameters", axes);
+            if (metrics != null && !metrics.isEmpty()) body.put("metrics", metrics);
+            if (objectives != null && !objectives.isEmpty()) {
+                List<Map<String, Object>> objs = new ArrayList<>();
+                for (ScenarioSweepObjective o : objectives) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("metricId", o.metricId());
+                    m.put("direction", o.direction());
+                    objs.add(m);
+                }
+                body.put("objectives", objs);
+            }
+            if (ephemeral != null) body.put("ephemeral", ephemeral);
+            if (persistTopK != null) body.put("persistTopK", persistTopK);
+            if (baseScenarioId != null && !baseScenarioId.isEmpty()) body.put("baseScenarioId", baseScenarioId);
+            if (namePrefix != null && !namePrefix.isEmpty()) body.put("namePrefix", namePrefix);
+            Map<String, Object> d = transport.request("action", "POST", "/scenarios/sweep", body, null);
+            List<ScenarioCompareMetricSpec> mSpecs = new ArrayList<>();
+            for (Object x : Json.list(d.get("metrics"))) {
+                Map<String, Object> m = Json.obj(x);
+                mSpecs.add(new ScenarioCompareMetricSpec(Json.str(m.get("id")), Json.str(m.get("label")),
+                        Json.str(m.get("objectType")), Json.str(m.get("property")), Json.str(m.get("op"))));
+            }
+            List<ScenarioSweepVariant> variants = new ArrayList<>();
+            for (Object x : Json.list(d.get("variants"))) {
+                Map<String, Object> v = Json.obj(x);
+                List<ScenarioMetricValue> mvals = new ArrayList<>();
+                for (Object y : Json.list(v.get("metrics"))) {
+                    Map<String, Object> mv = Json.obj(y);
+                    Double b = Json.dbl(mv.get("baseline"));
+                    Double sv = Json.dbl(mv.get("scenarioValue"));
+                    Double dl = Json.dbl(mv.get("delta"));
+                    mvals.add(new ScenarioMetricValue(Json.str(mv.get("metricId")), Json.str(mv.get("label")),
+                            Json.str(mv.get("objectType")), Json.str(mv.get("property")), Json.str(mv.get("op")),
+                            b == null ? 0.0 : b.doubleValue(), sv == null ? 0.0 : sv.doubleValue(),
+                            dl == null ? 0.0 : dl.doubleValue(), Json.dbl(mv.get("deltaPercent"))));
+                }
+                Long vIdx = Json.lng(v.get("variantIndex"));
+                Long steps = Json.lng(v.get("stepCount"));
+                Long pending = Json.lng(v.get("pendingEffectCount"));
+                variants.add(new ScenarioSweepVariant(
+                        vIdx == null ? 0 : vIdx.intValue(),
+                        Json.str(v.get("name")),
+                        Json.anyObj(v.get("gridValues")),
+                        Json.anyObj(v.get("parameters")),
+                        Boolean.TRUE.equals(v.get("valid")),
+                        Json.str(v.get("violatedCode")),
+                        Json.str(v.get("errorMessage")),
+                        Json.str(v.get("scenarioId")),
+                        Json.str(v.get("status")),
+                        steps == null ? 0 : steps.intValue(),
+                        pending == null ? 0 : pending.intValue(),
+                        mvals,
+                        Boolean.TRUE.equals(v.get("isParetoOptimal"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            Long tot = Json.lng(d.get("totalVariants"));
+            Long valCnt = Json.lng(d.get("validVariants"));
+            return new ScenarioSweepResult(Json.str(d.get("ontology")), ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("baseScenarioId")), Json.str(d.get("actionType")),
+                    Boolean.TRUE.equals(d.get("ephemeral")),
+                    tot == null ? 0 : tot.intValue(), valCnt == null ? 0 : valCnt.intValue(),
+                    mSpecs, variants);
+        }
+
+        /** Promotes one ephemeral sweep parameter combination into a persisted OPEN Scenario. */
+        public ScenarioDetail materializeSweep(String name, String description, String baseScenarioId,
+                String actionType, Map<String, Object> parameters) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (name != null && !name.isEmpty()) body.put("name", name);
+            if (description != null && !description.isEmpty()) body.put("description", description);
+            if (baseScenarioId != null && !baseScenarioId.isEmpty()) body.put("baseScenarioId", baseScenarioId);
+            body.put("actionType", java.util.Objects.requireNonNull(actionType, "actionType is required"));
+            body.put("parameters", java.util.Objects.requireNonNull(parameters, "parameters is required"));
+            return Conv.scenarioDetail(transport.request("action", "POST", "/scenarios/sweep/materialize", body, null));
         }
     }
 

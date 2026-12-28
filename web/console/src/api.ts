@@ -2502,9 +2502,14 @@ import type {
   SecretAuditEntry,
   SecretMeta,
   CompareScenariosResult,
+  ComposeScenariosRequest,
+  ComposeScenariosResult,
+  MaterializeScenarioSweepRequest,
   ObjectHistoryResult,
   PipelineConfigSummary,
   ScenarioCompareMetricSpec,
+  ScenarioSweepRequest,
+  ScenarioSweepResult,
   SyncRunRecord,
   WritebackDLQEntry,
   WritebackFlushResult,
@@ -2550,6 +2555,42 @@ export function compareScenarios(
     `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/compare`,
     cfg,
     { method: "POST", body: { scenarioIds, metrics: metrics?.length ? metrics : undefined } },
+  );
+}
+
+export function composeScenarios(
+  cfg: SessionConfig,
+  body: ComposeScenariosRequest,
+): Promise<ComposeScenariosResult> {
+  return requestJson<ComposeScenariosResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/compose`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function sweepScenarioParameters(
+  cfg: SessionConfig,
+  body: ScenarioSweepRequest,
+): Promise<ScenarioSweepResult> {
+  return requestJson<ScenarioSweepResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/sweep`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function materializeScenarioSweep(
+  cfg: SessionConfig,
+  body: MaterializeScenarioSweepRequest,
+): Promise<ScenarioDetail> {
+  return requestJson<ScenarioDetail>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/sweep/materialize`,
+    cfg,
+    { method: "POST", body },
   );
 }
 

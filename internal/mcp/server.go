@@ -879,6 +879,29 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, e
 		}
 		return backendResult(backend.DiscardScenario(ctx, h, str(args, "scenarioId"))), nil
+	case ToolScenarioCompose:
+		if _, ok := args["sources"].([]any); !ok {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "sources" is required`}
+		}
+		return backendResult(backend.ComposeScenarios(ctx, h, args)), nil
+	case ToolScenarioSweep:
+		if e := need("actionType"); e != nil {
+			return nil, e
+		}
+		at := ont.ActionTypes[str(args, "actionType")]
+		if at == nil || !at.AI.ExposeToAgents {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown action %q", str(args, "actionType"))}
+		}
+		return backendResult(backend.SweepScenarios(ctx, h, args)), nil
+	case ToolScenarioSweepMaterialize:
+		if e := need("actionType"); e != nil {
+			return nil, e
+		}
+		at := ont.ActionTypes[str(args, "actionType")]
+		if at == nil || !at.AI.ExposeToAgents {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown action %q", str(args, "actionType"))}
+		}
+		return backendResult(backend.MaterializeScenarioSweep(ctx, h, args)), nil
 	case ToolInterfaceSearch, ToolInterfaceAggregate:
 		if e := need("interfaceType"); e != nil {
 			return nil, e

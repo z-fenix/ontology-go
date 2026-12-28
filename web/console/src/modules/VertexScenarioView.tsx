@@ -48,6 +48,7 @@ import {
 import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
 import { ScenarioRebaseModal, ScenarioShareModal } from "../components/ScenarioCollabModals";
 import { ScenarioCompareModal } from "../components/ScenarioCompareModal";
+import { ScenarioComposeAndSweepDrawer } from "../components/ScenarioComposeAndSweepDrawer";
 import { VertexGraphAnalyticsBar } from "../components/VertexGraphAnalyticsBar";
 import {
   Badge,
@@ -290,6 +291,7 @@ function VertexScenarioInner({
   const [baselineMap, setBaselineMap] = useState<Record<string, ObjectView | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [composeSweepOpen, setComposeSweepOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [rebaseOpen, setRebaseOpen] = useState(false);
   const [staleConflictBanner, setStaleConflictBanner] = useState(false);
@@ -960,6 +962,14 @@ function VertexScenarioInner({
           >
             {locale === "en-US" ? "Compare Scenarios" : "多沙箱对比"}
           </Button>
+          <Button
+            size="xs"
+            icon={<Layers size={11} />}
+            onClick={() => setComposeSweepOpen(true)}
+            data-testid="vertex-compose-sweep-btn"
+          >
+            {t("scenarioComposeSweep.toolbarBtn")}
+          </Button>
           {currentScn && (
             <>
               <Button
@@ -1388,10 +1398,17 @@ function VertexScenarioInner({
                                   className="rounded-lg border px-3 py-2 text-[11.5px]"
                                   style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
                                 >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <strong style={{ color: "var(--accent-text)" }} title={st.actionType}>
-                                      #{st.seq} {resolveLabel(act, locale, st.actionType)}
-                                    </strong>
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="flex items-center gap-1.5 flex-wrap">
+                                      <strong style={{ color: "var(--accent-text)" }} title={st.actionType}>
+                                        #{st.seq} {resolveLabel(act, locale, st.actionType)}
+                                      </strong>
+                                      {st.sourceScenarioId && (
+                                        <Badge tone="neutral" mono className="text-[10px]" data-testid={`step-provenance-${st.seq}`}>
+                                          {t("scenarioComposeSweep.provenanceBadge", { source: st.sourceScenarioId.slice(-8) })}
+                                        </Badge>
+                                      )}
+                                    </span>
                                     <span className="font-mono-num text-[10.5px]" style={{ color: "var(--text-muted)" }}>
                                       {st.actorId}
                                     </span>
@@ -1700,6 +1717,21 @@ function VertexScenarioInner({
         onCommitWinner={(scnId) => {
           setSelectedScnId(scnId);
           onActivateScenario(scnId);
+        }}
+      />
+
+      <ScenarioComposeAndSweepDrawer
+        open={composeSweepOpen}
+        onClose={() => setComposeSweepOpen(false)}
+        ontology={ontology}
+        session={session}
+        scenarios={scenarios}
+        activeScenarioId={selectedScnId || undefined}
+        onScenarioCreated={(det) => {
+          setSelectedScnId(det.scenarioId);
+          setDetail(det);
+          onActivateScenario(det.scenarioId);
+          void loadScenarios();
         }}
       />
 

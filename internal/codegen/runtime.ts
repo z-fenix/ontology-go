@@ -1055,6 +1055,97 @@ export interface CompareScenariosResult {
   objectDiffs: ScenarioObjectDiffRow[];
 }
 
+export interface ComposeScenarioSource {
+  scenarioId: string;
+  actionRids?: string[];
+}
+
+export interface ComposeConflictResolution {
+  objectType: string;
+  pk: string;
+  property?: string;
+  winnerScenarioId: string;
+}
+
+export interface ComposeScenariosRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  sources: ComposeScenarioSource[];
+  conflictResolutions?: ComposeConflictResolution[];
+}
+
+export interface ComposeScenariosResult {
+  scenario: ScenarioDetail;
+  sourceScenarioIds: string[];
+  replayedSteps: number;
+  resolvedConflicts: number;
+}
+
+export interface ScenarioSweepAxis {
+  parameter: string;
+  values: unknown[];
+}
+
+export interface ScenarioSweepObjective {
+  metricId: string;
+  direction: "maximize" | "minimize";
+}
+
+export interface ScenarioSweepRequest {
+  namePrefix?: string;
+  baseScenarioId?: string;
+  actionType: string;
+  fixedParameters?: Record<string, unknown>;
+  gridParameters: ScenarioSweepAxis[];
+  metrics?: ScenarioCompareMetricSpec[];
+  objectives?: ScenarioSweepObjective[];
+  ephemeral?: boolean;
+  persistTopK?: number;
+}
+
+export interface ScenarioSweepVariant {
+  variantIndex: number;
+  name: string;
+  gridValues: Record<string, unknown>;
+  parameters: Record<string, unknown>;
+  valid: boolean;
+  validation?: { result: "VALID" | "INVALID"; criteria: CriterionResult[] };
+  violatedCode?: string;
+  errorMessage?: string;
+  scenarioId?: string;
+  status: string;
+  stepCount: number;
+  summary: EditSummary;
+  impactedByType: Record<string, number>;
+  pendingEffectCount: number;
+  metrics: ScenarioMetricValue[];
+  isParetoOptimal: boolean;
+}
+
+export interface ScenarioSweepResult {
+  ontology: string;
+  ontologyVersion: number;
+  baseScenarioId?: string;
+  actionType: string;
+  ephemeral: boolean;
+  totalVariants: number;
+  validVariants: number;
+  metrics: ScenarioCompareMetricSpec[];
+  variants: ScenarioSweepVariant[];
+  scenarios: ScenarioCompareColumn[];
+  objectDiffs: ScenarioObjectDiffRow[];
+}
+
+export interface MaterializeScenarioSweepRequest {
+  name?: string;
+  description?: string;
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  baseScenarioId?: string;
+  actionType: string;
+  parameters: Record<string, unknown>;
+}
+
 export interface BatchApplyOptions {
   /** When true, commit every request in a single atomic database transaction. */
   atomic?: boolean;
@@ -1829,6 +1920,21 @@ export class ScenarioClient {
   /** Evaluates 1..6 Copy-on-Write Scenarios side-by-side against current production baseline. */
   compare(req: { scenarioIds: string[]; metrics?: ScenarioCompareMetricSpec[] }): Promise<CompareScenariosResult> {
     return this.t.request("action", "POST", "/scenarios/compare", req);
+  }
+
+  /** Composes 2..6 same-branch Scenarios (whole or step-level cherry-pick) via deterministic replay. */
+  compose(req: ComposeScenariosRequest): Promise<ComposeScenariosResult> {
+    return this.t.request("action", "POST", "/scenarios/compose", req);
+  }
+
+  /** Evaluates a bounded What-If parameter grid (1..3 axes, <= 12 variants) in memory by default. */
+  sweep(req: ScenarioSweepRequest): Promise<ScenarioSweepResult> {
+    return this.t.request("action", "POST", "/scenarios/sweep", req);
+  }
+
+  /** Promotes one ephemeral sweep parameter combination into a persisted OPEN Scenario. */
+  materializeSweep(req: MaterializeScenarioSweepRequest): Promise<ScenarioDetail> {
+    return this.t.request("action", "POST", "/scenarios/sweep/materialize", req);
   }
 }
 

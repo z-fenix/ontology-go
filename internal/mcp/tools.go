@@ -32,6 +32,9 @@ const (
 	ToolScenarioPropose           = "scenario_propose"
 	ToolScenarioUpgrade           = "scenario_upgrade"
 	ToolScenarioDiscard           = "scenario_discard"
+	ToolScenarioCompose           = "scenario_compose"
+	ToolScenarioSweep             = "scenario_sweep"
+	ToolScenarioSweepMaterialize  = "scenario_sweep_materialize"
 	ToolTimeSeriesFormula         = "timeseries_formula"
 	ToolTimeSeriesRollup          = "timeseries_rollup"
 	ToolProcessFlowAnalyze        = "process_flow_analyze"
@@ -892,6 +895,73 @@ func scenarioTools(actions []*spec.ActionType) []Tool {
 				"scenarioId": map[string]any{"type": "string"},
 			}, "scenarioId"),
 			Annotations: sandboxAnn("Discard a Scenario")},
+		{Name: ToolScenarioCompose, Title: "Compose multiple Scenarios via deterministic replay",
+			Description: "Compose 2..6 same-branch OPEN/PENDING_APPROVAL Scenarios (whole or step-level cherry-pick via actionRids) into a fresh OPEN Scenario with conflict detection (409 SCENARIO_COMPOSE_CONFLICT) and preserved four-eyes approval rules.",
+			InputSchema: schema(map[string]any{
+				"name":        map[string]any{"type": "string", "description": "Name of the newly composed Scenario"},
+				"description": map[string]any{"type": "string"},
+				"visibility":  map[string]any{"type": "string", "enum": []string{"PRIVATE", "SHARED", "ORG"}},
+				"sources": map[string]any{
+					"type": "array", "minItems": 2, "maxItems": 6,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"scenarioId": map[string]any{"type": "string"},
+							"actionRids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						},
+						"required": []string{"scenarioId"},
+					},
+				},
+				"conflictResolutions": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"objectType":       map[string]any{"type": "string"},
+							"pk":               map[string]any{"type": "string"},
+							"property":         map[string]any{"type": "string"},
+							"winnerScenarioId": map[string]any{"type": "string"},
+						},
+						"required": []string{"objectType", "pk", "winnerScenarioId"},
+					},
+				},
+			}, "sources"),
+			Annotations: sandboxAnn("Compose multiple Scenarios")},
+		{Name: ToolScenarioSweep, Title: "Run What-If parameter grid sweep",
+			Description: "Evaluate 1..3 parameter grid axes (<= 12 Cartesian combinations) in memory by default (ephemeral=true) and return a Pareto-optimal KPI comparison matrix without polluting persisted Scenario tables.",
+			InputSchema: schema(map[string]any{
+				"namePrefix":      map[string]any{"type": "string"},
+				"baseScenarioId":  map[string]any{"type": "string"},
+				"actionType":      map[string]any{"type": "string", "enum": names},
+				"fixedParameters": map[string]any{"type": "object"},
+				"gridParameters": map[string]any{
+					"type": "array", "minItems": 1, "maxItems": 3,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"parameter": map[string]any{"type": "string"},
+							"values":    map[string]any{"type": "array", "minItems": 1},
+						},
+						"required": []string{"parameter", "values"},
+					},
+				},
+				"metrics":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"objectives":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"ephemeral":   map[string]any{"type": "boolean", "default": true},
+				"persistTopK": map[string]any{"type": "integer", "minimum": 0, "maximum": 12},
+			}, "actionType", "gridParameters"),
+			Annotations: readOnly("Run What-If parameter grid sweep")},
+		{Name: ToolScenarioSweepMaterialize, Title: "Materialize an ephemeral sweep variant into an OPEN Scenario",
+			Description: "Promote a selected parameter-sweep combination into a persisted OPEN Scenario sandbox for collaborative review and governed commit.",
+			InputSchema: schema(map[string]any{
+				"name":           map[string]any{"type": "string"},
+				"description":    map[string]any{"type": "string"},
+				"visibility":     map[string]any{"type": "string", "enum": []string{"PRIVATE", "SHARED", "ORG"}},
+				"baseScenarioId": map[string]any{"type": "string"},
+				"actionType":     map[string]any{"type": "string", "enum": names},
+				"parameters":     map[string]any{"type": "object"},
+			}, "actionType", "parameters"),
+			Annotations: sandboxAnn("Materialize sweep variant to Scenario")},
 	}
 }
 
