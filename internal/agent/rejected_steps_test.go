@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/acme/ontology/internal/tenant"
@@ -14,6 +15,7 @@ import (
 
 // sandboxes is an action service that keeps the steps of sandboxes and what was committed.
 type sandboxes struct {
+	mu        sync.Mutex          // the agent reads in parallel
 	steps     map[string][]string // by sandbox
 	committed []string
 	removers  []string        // who asked to remove a step
@@ -22,6 +24,8 @@ type sandboxes struct {
 }
 
 func (s *sandboxes) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, path, _ := strings.Cut(r.URL.Path, "/ontologies/mro/")
 	part := strings.Split(path, "/")
 	id, answer := "", map[string]any{}
@@ -34,6 +38,7 @@ func (s *sandboxes) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, rid := r.Header.Get("X-Onto-Scenario"), fmt.Sprintf("%s-%d", part[1], s.seq)
 		s.steps[id] = append(s.steps[id], rid)
 		answer["actionRid"] = rid
+	case part[0] != "scenarios": // what the agent reads while it goes on
 	case id == "":
 		s.seq++
 		answer["scenarioId"], answer["status"] = fmt.Sprintf("scn-%d", s.seq), "OPEN"
