@@ -9,11 +9,14 @@ import {
   InputGroup,
   Intent,
   NonIdealState,
+  SandboxComparisonValue,
   Spinner,
+  SupplyDisruptionChain,
   Tab,
   Tabs,
   Tag,
-} from "@blueprintjs/core";
+  type DisruptionChainNode,
+} from "../components/WatchdeskPrimitives";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
@@ -136,8 +139,58 @@ export function AlertInboxView({
   const selectedAlert = filtered.find((a) => a.pk === selectedId) ?? alerts.find((a) => a.pk === selectedId) ?? null;
   const linkedOrder = orders.find((o) => o.pk === selectedAlert?.properties.orderId) ?? null;
   const linkedShipment = shipments.find((s) => s.pk === selectedAlert?.properties.shipmentId) ?? null;
+  const linkedOriginWarehouse = linkedShipment
+    ? warehouses.find((w) => w.pk === linkedShipment.properties.originWarehouseId) ?? null
+    : null;
   const linkedPlant = plants.find((p) => p.pk === selectedAlert?.properties.plantId) ?? null;
   const linkedMaterial = materials.find((m) => m.pk === selectedAlert?.properties.materialId) ?? null;
+
+  const disruptionChainNodes = useMemo<DisruptionChainNode[]>(() => {
+    if (!selectedAlert) return [];
+    const list: DisruptionChainNode[] = [];
+    if (linkedOriginWarehouse) {
+      list.push({ id: linkedOriginWarehouse.pk, kindLabel: "仓库", title: linkedOriginWarehouse.properties.facilityName });
+    }
+    if (linkedShipment) {
+      const delay = linkedShipment.properties.delayHours ?? 0;
+      list.push({
+        id: linkedShipment.pk,
+        kindLabel: "运单",
+        title: `${linkedShipment.pk} (${linkedShipment.properties.transportMode})`,
+        delayHours: delay,
+        bottleneck: delay > 0 || linkedShipment.properties.status === "DELAYED" || linkedShipment.properties.status === "CUSTOMS_HOLD",
+      });
+    }
+    if (linkedPlant) {
+      list.push({
+        id: linkedPlant.pk,
+        kindLabel: "工厂",
+        title: linkedPlant.properties.facilityName,
+        bottleneck: linkedPlant.properties.status !== "OPERATIONAL",
+      });
+    }
+    if (linkedOrder) {
+      list.push({
+        id: linkedOrder.pk,
+        kindLabel: "订单",
+        title: linkedOrder.properties.orderNumber,
+        bottleneck: linkedOrder.properties.status === "AT_RISK",
+      });
+    }
+    list.push({
+      id: selectedAlert.pk,
+      kindLabel: "预警",
+      title: selectedAlert.properties.disruptionType,
+      bottleneck: selectedAlert.properties.severity === "CRITICAL",
+    });
+    return list;
+  }, [selectedAlert, linkedOriginWarehouse, linkedShipment, linkedPlant, linkedOrder]);
+
+  const upstreamRestricted = Boolean(
+    selectedAlert &&
+      ((selectedAlert.properties.shipmentId && !linkedShipment) ||
+        (linkedShipment?.properties.originWarehouseId && !linkedOriginWarehouse)),
+  );
   const materialStocks = useMemo(
     () =>
       inventory
@@ -307,7 +360,7 @@ export function AlertInboxView({
                   <tr
                     key={a.pk}
                     onClick={() => setSelectedId(a.pk)}
-                    style={{ background: isSel ? "#ebf3fc" : undefined }}
+                    style={{ background: isSel ? "var(--sc-accent-bg)" : undefined }}
                   >
                     <td style={{ whiteSpace: "nowrap" }}>
                       <Tag intent={sevIntent(p.severity)} style={{ fontSize: 10 }}>
@@ -357,6 +410,9 @@ export function AlertInboxView({
               <div className="ct-muted" style={{ fontSize: 12, marginTop: 3 }}>
                 {selectedAlert.properties.rootCause}
               </div>
+              <div style={{ marginTop: 8 }}>
+                <SupplyDisruptionChain nodes={disruptionChainNodes} upstreamRestricted={upstreamRestricted} />
+              </div>
             </div>
 
             {actionMsg && (
@@ -378,8 +434,8 @@ export function AlertInboxView({
                           <Icon icon="function" size={12} color="#2d72d2" style={{ marginRight: 5 }} />
                           Function: assessDisruptionImpact
                         </span>
-                        <Tag minimal intent={session.scenarioId ? Intent.WARNING : Intent.PRIMARY} style={{ fontSize: 10 }}>
-                          {session.scenarioId ? "Scenario Overlay" : "Baseline"}
+                        <Tag minimal intent={session.scenarioId ? Intent.SANDBOX : Intent.PRIMARY} style={{ fontSize: 10 }}>
+                          {session.scenarioId ? "沙箱覆盖 (Scenario)" : "生产基线"}
                         </Tag>
                       </div>
                       {impactLoading ? (
@@ -422,9 +478,13 @@ export function AlertInboxView({
                           </div>
                         )}
                         {linkedOrder && (
-                          <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                             <strong>Order:</strong> <span className="ct-mono">{linkedOrder.properties.orderNumber}</span> (
                             {linkedOrder.properties.customerName}) · Qty {linkedOrder.properties.requestedQty} ·{" "}
+                            <SandboxComparisonValue
+                              redacted={(linkedOrder.__redacted ?? []).includes("totalValueUsd")}
+                              baselineValue={fmtUsd(linkedOrder.properties.totalValueUsd)}
+                            />
                             <Tag minimal intent={linkedOrder.properties.status === "AT_RISK" ? Intent.DANGER : Intent.SUCCESS}>
                               {linkedOrder.properties.status}
                             </Tag>
@@ -482,7 +542,7 @@ export function AlertInboxView({
                             <Button
                               small
                               fill
-                              intent={session.scenarioId ? Intent.WARNING : Intent.PRIMARY}
+                              intent={session.scenarioId ? Intent.SANDBOX : Intent.PRIMARY}
                               icon="swap-horizontal"
                               loading={acting}
                               onClick={() =>
