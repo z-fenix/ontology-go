@@ -1170,7 +1170,7 @@ paths:
     get:
       operationId: getCurrentIdentity
       summary: Return the authenticated caller profile, org, roles, markings, and console edition eligibility
-      description: Returns caller identity, organization, evaluated permissions, and `canUseNewConsole` boolean with `Cache-Control: no-store`.
+      description: "Returns caller identity, organization, evaluated permissions, and `canUseNewConsole` boolean with `Cache-Control: no-store`."
       tags:
         - account
       responses:

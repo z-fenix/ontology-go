@@ -1341,6 +1341,41 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/approvals:
+    get:
+      operationId: listAllActionApprovals
+      summary: List multi-stage Action approval requests visible to the caller across ontologies
+      tags:
+      - approvals
+      parameters:
+      - name: ontology
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: actionType
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Cross-ontology approval request list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [approvals, total]
+                properties:
+                  approvals:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApprovalView' }
+                  total:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
   /api/v1/approvals/delegations:
     get:
       operationId: listApprovalDelegations
