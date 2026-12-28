@@ -2,15 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Button,
   Callout,
+  CellCoordinateBadge,
   Checkbox,
   FormGroup,
+  FormulaLedgerRow,
   HTMLSelect,
   HTMLTable,
   InputGroup,
   Intent,
   Tag,
   TextArea,
-} from "@blueprintjs/core";
+} from "../components/LedgerPrimitives";
 import {
   applyAction,
   askInTaskAssistant,
@@ -257,8 +259,9 @@ export function FinanceReviewView({
       {/* Workspace Header Bar */}
       <div
         style={{
-          background: "#fff",
-          borderBottom: "1px solid #d5dce6",
+          background: "var(--wb-canvas)",
+          border: "1px solid var(--wb-line)",
+          borderRadius: "var(--wb-radius-lg)",
           padding: "8px 14px",
           display: "flex",
           alignItems: "center",
@@ -377,39 +380,22 @@ export function FinanceReviewView({
                   </div>
                 </div>
 
-                {/* Numeric Comparison Strip (T02 / T04 Blank vs 0) */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 12 }}>
-                  <div style={{ background: "#f7f9fc", border: "1px solid #e1e8f0", borderRadius: 4, padding: 10 }}>
-                    <div className="ea-kpi-label">入库合计 ({selected.properties.inboundLineCount ?? 0} 行)</div>
-                    <div className="ea-kpi-val ea-mono" style={{ fontSize: 18 }}>
-                      {selected.properties.inboundQty === null || selected.properties.inboundQty === undefined
-                        ? "NULL（空白/缺失）"
-                        : `${selected.properties.inboundQty} ${selected.properties.inboundUnit ?? ""}`}
-                    </div>
-                  </div>
-                  <div style={{ background: "#f7f9fc", border: "1px solid #e1e8f0", borderRadius: 4, padding: 10 }}>
-                    <div className="ea-kpi-label">耗用产出合计 ({selected.properties.consumptionLineCount ?? 0} 行)</div>
-                    <div className="ea-kpi-val ea-mono" style={{ fontSize: 18 }}>
-                      {selected.properties.consumptionQty === null || selected.properties.consumptionQty === undefined
-                        ? "NULL（空白/未报）"
-                        : `${selected.properties.consumptionQty} ${selected.properties.consumptionUnit ?? ""}`}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      background:
-                        selected.properties.diffQty && selected.properties.diffQty !== 0 ? "#fff5f5" : "#f3faf6",
-                      border: "1px solid #e1e8f0",
-                      borderRadius: 4,
-                      padding: 10,
-                    }}
-                  >
-                    <div className="ea-kpi-label">原始差异额 (入库 − 耗用 · 确认不清零 T02)</div>
-                    <div className="ea-kpi-val ea-mono" style={{ fontSize: 18 }}>
-                      {selected.properties.diffQty === null || selected.properties.diffQty === undefined
-                        ? "无法计算 (NULL)"
-                        : `${selected.properties.diffQty > 0 ? "+" : ""}${selected.properties.diffQty}`}
-                    </div>
+                {/* Signature Ledger Equation Row (Blank vs 0 & Diff Preservation) */}
+                <div style={{ marginBottom: 12 }}>
+                  <FormulaLedgerRow
+                    inboundQty={selected.properties.inboundQty}
+                    inboundUnit={selected.properties.inboundUnit}
+                    consumptionQty={selected.properties.consumptionQty}
+                    consumptionUnit={selected.properties.consumptionUnit}
+                    diffQty={selected.properties.diffQty}
+                    conclusion={selected.properties.conclusion}
+                    batchNo={selected.properties.batchNo}
+                  />
+                  <div className="ea-muted ea-mono" style={{ fontSize: 11.5, marginTop: 6, display: "flex", justifyContent: "space-between" }}>
+                    <span>
+                      入库源行 {selected.properties.inboundLineCount ?? 0} 条 · 耗用产出源行 {selected.properties.consumptionLineCount ?? 0} 条
+                    </span>
+                    <span>确认差异保留原差额不自动清零 · 批号文本严格保留前导零</span>
                   </div>
                 </div>
 
@@ -427,20 +413,36 @@ export function FinanceReviewView({
                   {selected.properties.reasonDetail}
                 </Callout>
 
-                {/* Bilateral Source Line Tracing (F07) */}
-                <div style={{ fontWeight: 600, marginBottom: 6 }}>双侧源行追溯定位 (F07)</div>
+                {/* Bilateral Source Line Tracing */}
+                <div style={{ fontWeight: 600, marginBottom: 6, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span>双侧源行追溯定位</span>
+                  <CellCoordinateBadge
+                    fileName="入库明细.xlsx"
+                    sheetName={selected.properties.workshop}
+                    cellRef={selected.properties.sourceTrace?.inboundDetail ? `B:${selected.properties.batchNo}` : "无源行"}
+                    expired={Boolean(task.properties.attachmentExpired)}
+                    onLocate={() => onNotice(`已定位入库源行：${selected.properties.sourceTrace?.inboundDetail || "无"}`, Intent.PRIMARY)}
+                  />
+                  <CellCoordinateBadge
+                    fileName="耗用产出.xlsx"
+                    sheetName={selected.properties.workshop}
+                    cellRef={selected.properties.sourceTrace?.consumptionDetail ? `C:${selected.properties.batchNo}` : "无源行"}
+                    expired={Boolean(task.properties.attachmentExpired)}
+                    onLocate={() => onNotice(`已定位耗用源行：${selected.properties.sourceTrace?.consumptionDetail || "无"}`, Intent.PRIMARY)}
+                  />
+                </div>
                 <HTMLTable compact bordered style={{ width: "100%", marginBottom: 12 }}>
                   <tbody>
                     <tr>
-                      <th style={{ width: 130, background: "#f4f6f9" }}>入库明细源行</th>
+                      <th style={{ width: 130 }}>入库明细源行</th>
                       <td className="ea-mono">{selected.properties.sourceTrace?.inboundDetail || "无对应源行"}</td>
                     </tr>
                     <tr>
-                      <th style={{ background: "#f4f6f9" }}>耗用产出源行</th>
+                      <th>耗用产出源行</th>
                       <td className="ea-mono">{selected.properties.sourceTrace?.consumptionDetail || "无对应源行"}</td>
                     </tr>
                     <tr>
-                      <th style={{ background: "#f4f6f9" }}>计算公式与依据</th>
+                      <th>计算公式与依据</th>
                       <td className="ea-mono">{selected.properties.sourceTrace?.calcFormula || "—"}</td>
                     </tr>
                   </tbody>

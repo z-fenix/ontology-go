@@ -8,7 +8,7 @@ import {
   Intent,
   Tag,
   TextArea,
-} from "@blueprintjs/core";
+} from "../components/LedgerPrimitives";
 import { applyAction, decideAgentApproval, listAgentApprovals, type AgentApproval } from "../api";
 import { TaskStatusTag } from "../components/StatusTags";
 import type {
@@ -58,13 +58,22 @@ export function TodoCollabView({
   }, [loadApprovals]);
 
   async function handleAgentApproval(app: AgentApproval, approve: boolean) {
+    if (app.requesterId === persona.userId) {
+      onNotice("职责分离：发起人不可审批本人提交的事项。", Intent.WARNING);
+      return;
+    }
+    const reason = (approvalNoteMap[app.approvalId] ?? "").trim();
+    if (!approve && (reason.length < 1 || reason.length > 500)) {
+      onNotice("拒绝或退回必须填写 1–500 字的原因说明。", Intent.WARNING);
+      return;
+    }
     setBusyId(app.approvalId);
     try {
       await decideAgentApproval(
         persona,
         app.approvalId,
         approve,
-        approvalNoteMap[app.approvalId]?.trim() || (approve ? "授权审核人跨角色审批通过" : "暂不批准执行"),
+        reason || "授权审核人跨角色审批通过",
       );
       await loadApprovals();
       await onRefresh();
@@ -91,6 +100,11 @@ export function TodoCollabView({
 
   async function submitCollab(c: ObjectView<CollaborationProps>, decision: "ANSWERED" | "RETURNED") {
     const draft = replyMap[c.pk] ?? { text: "", evidence: "", propose: false };
+    const trimmedText = draft.text.trim();
+    if (decision === "RETURNED" && (trimmedText.length < 1 || trimmedText.length > 500)) {
+      onNotice("拒绝或退回必须填写 1–500 字的原因说明。", Intent.WARNING);
+      return;
+    }
     setBusyId(c.pk);
     try {
       await applyAction(persona, "submitCollaborationReply", {
@@ -98,10 +112,10 @@ export function TodoCollabView({
         decision,
         replyText:
           decision === "ANSWERED"
-            ? draft.text.trim() || "Meijia Medtech GMP facility holds valid ISO 13485:2016 certification through June 2027 (QA verified)."
+            ? trimmedText || "Meijia Medtech GMP facility holds valid ISO 13485:2016 certification through June 2027 (QA verified)."
             : "",
         evidenceNote: draft.evidence.trim() || "《质量体系认证清单 2026》英文核定稿 #ISO-13485",
-        returnReason: decision === "RETURNED" ? draft.text.trim() || "需补充客户产品型号范围" : "",
+        returnReason: decision === "RETURNED" ? trimmedText : "",
         proposeKnowledge: draft.propose,
       });
       await onRefresh();
@@ -119,14 +133,21 @@ export function TodoCollabView({
   }
 
   async function decideProposal(p: ObjectView<ProposalProps>, decision: "APPROVED" | "REJECTED") {
+    if (p.properties.proposerId === persona.userId) {
+      onNotice("职责分离：发起人不可审批本人提交的事项。", Intent.WARNING);
+      return;
+    }
+    const reason = (commentMap[p.pk] ?? "").trim();
+    if (decision === "REJECTED" && (reason.length < 1 || reason.length > 500)) {
+      onNotice("拒绝或退回必须填写 1–500 字的原因说明。", Intent.WARNING);
+      return;
+    }
     setBusyId(p.pk);
     try {
       await applyAction(persona, "reviewKnowledgeProposal", {
         proposal: p.pk,
         decision,
-        reviewComment:
-          commentMap[p.pk]?.trim() ||
-          (decision === "APPROVED" ? "审核通过：准予生成新版已发布对外标准口径" : "退回：表述仍需法务与质量联合确认，暂不进入已发布库"),
+        reviewComment: reason || "审核通过：准予生成新版已发布对外标准口径",
       });
       await onRefresh();
       onNotice(
@@ -188,34 +209,40 @@ export function TodoCollabView({
                   {app.requiredApproverRole ? ` · 要求审批角色组：${app.requiredApproverRole}` : ""}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <InputGroup
-                  small
-                  placeholder="填写审批意见..."
-                  value={approvalNoteMap[app.approvalId] ?? ""}
-                  onChange={(e) => setApprovalNoteMap((m) => ({ ...m, [app.approvalId]: e.target.value }))}
-                  style={{ flex: 1, minWidth: 200 }}
-                />
-                <Button
-                  small
-                  intent={Intent.SUCCESS}
-                  icon="tick"
-                  loading={busyId === app.approvalId}
-                  onClick={() => void handleAgentApproval(app, true)}
-                >
-                  批准并执行落地
-                </Button>
-                <Button
-                  small
-                  intent={Intent.DANGER}
-                  outlined
-                  icon="cross"
-                  loading={busyId === app.approvalId}
-                  onClick={() => void handleAgentApproval(app, false)}
-                >
-                  拒绝
-                </Button>
-              </div>
+              {app.requesterId === persona.userId ? (
+                <Callout intent={Intent.NONE} style={{ fontSize: 12 }}>
+                  职责分离：发起人不可审批本人提交的事项。
+                </Callout>
+              ) : (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <InputGroup
+                    small
+                    placeholder="填写审批意见（拒绝时必填 1–500 字）..."
+                    value={approvalNoteMap[app.approvalId] ?? ""}
+                    onChange={(e) => setApprovalNoteMap((m) => ({ ...m, [app.approvalId]: e.target.value }))}
+                    style={{ flex: 1, minWidth: 200 }}
+                  />
+                  <Button
+                    small
+                    intent={Intent.SUCCESS}
+                    icon="tick"
+                    loading={busyId === app.approvalId}
+                    onClick={() => void handleAgentApproval(app, true)}
+                  >
+                    批准并执行落地
+                  </Button>
+                  <Button
+                    small
+                    intent={Intent.DANGER}
+                    outlined
+                    icon="cross"
+                    loading={busyId === app.approvalId}
+                    onClick={() => void handleAgentApproval(app, false)}
+                  >
+                    拒绝
+                  </Button>
+                </div>
+              )}
             </div>
           ))
         )}
@@ -346,10 +373,10 @@ export function TodoCollabView({
                     <div><strong>拟发布中文：</strong>{pr.proposedZh || "—"}</div>
                     <div className="ea-muted">来源：{pr.sourceSummary} · 提报人：{pr.proposerId}</div>
                   </div>
-                  {persona.role === "REVIEWER" ? (
+                  {persona.role === "REVIEWER" && pr.proposerId !== persona.userId ? (
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <InputGroup
-                        placeholder="填写独立审批意见..."
+                        placeholder="填写独立审批意见（退回时必填 1–500 字）..."
                         value={commentMap[p.pk] ?? ""}
                         onChange={(e) => setCommentMap((m) => ({ ...m, [p.pk]: e.target.value }))}
                         style={{ flex: 1, minWidth: 220 }}
@@ -371,12 +398,14 @@ export function TodoCollabView({
                         loading={busyId === p.pk}
                         onClick={() => decideProposal(p, "REJECTED")}
                       >
-                        退回（不入库 T15）
+                        退回（不入库）
                       </Button>
                     </div>
                   ) : (
                     <Callout intent={Intent.NONE} style={{ fontSize: 12, padding: "6px 10px" }}>
-                      P01 职责分离：知识管理员不可自行审批发布，须由业务审核人（reviewer_chen）完成独立审批。
+                      {pr.proposerId === persona.userId
+                        ? "职责分离：发起人不可审批本人提交的事项。"
+                        : "职责分离：知识管理员不可自行审批发布，须由独立业务审核人完成审批。"}
                     </Callout>
                   )}
                 </div>

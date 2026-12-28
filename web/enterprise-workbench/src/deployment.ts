@@ -1,8 +1,9 @@
-// The addresses of this deployment, as a browser reaches them. /config.js sets them when the page loads, so that one
-// build serves every deployment. Where they are missing, those of the build apply (VITE_*).
+// The addresses of this deployment, as a browser reaches them. /config.js sets them when the page loads.
 export interface Deployment {
   iamPublicUrl?: string;
+  portalUrl?: string;
   consoleUrl?: string;
+  mroUrl?: string;
   supplyChainUrl?: string;
 }
 
