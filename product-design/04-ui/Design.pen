@@ -625386,6 +625386,914 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "B4KYi",
+          "x": 92720,
+          "y": 20600,
+          "name": "D-6013 执行追踪 任务会话没有任务权限、任务追踪没有任务权限",
+          "theme": {
+            "mode": "light"
+          },
+          "width": 1440,
+          "height": 462,
+          "fill": "$subtle",
+          "layout": "vertical",
+          "gap": 20,
+          "padding": 24,
+          "clip": true,
+          "children": [
+            {
+              "type": "frame",
+              "id": "G0k8l",
+              "name": "一行",
+              "width": "fill_container",
+              "height": 414,
+              "gap": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "PuBSL",
+                  "name": "状态 任务会话没有任务权限",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "I5NoL",
+                      "name": "状态名",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "XVZlW",
+                          "name": "任务会话没有任务权限",
+                          "fill": "$text",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "600",
+                          "content": "任务会话没有任务权限"
+                        },
+                        {
+                          "type": "text",
+                          "id": "TjxFj",
+                          "name": "AC-657、AC-659",
+                          "fill": "$text-2",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 12,
+                          "fontWeight": "400",
+                          "content": "AC-657、AC-659"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "eEVrb",
+                      "name": "状态画面",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "stroke": "$line",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "fill": "$canvas",
+                      "cornerRadius": 6,
+                      "layout": "vertical",
+                      "clip": true,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "PEVHk",
+                          "name": "标题",
+                          "width": "fill_container",
+                          "stroke": "$line",
+                          "strokeWidth": {
+                            "bottom": 1
+                          },
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "padding": [
+                            12,
+                            18
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "A7mlW7",
+                              "name": "名",
+                              "width": "fill_container",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "eLW0X",
+                                  "name": "任务 TASK-FIN-202611 智能助手",
+                                  "fill": "$text",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 15,
+                                  "fontWeight": "600",
+                                  "content": "任务 TASK-FIN-202611 智能助手"
+                                },
+                                {
+                                  "id": "Z3DCy3",
+                                  "type": "ref",
+                                  "ref": "AoYZq",
+                                  "name": "状态 已完成",
+                                  "descendants": {
+                                    "bU5y9": {
+                                      "content": "已完成"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "c4urGd",
+                                  "name": "弹性空隙",
+                                  "width": "fill_container",
+                                  "height": 1
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "l4WJ6",
+                              "name": "张敏，任务助手，12-24 10:05，2,180 token，¥0.03",
+                              "fill": "$text-2",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "400",
+                              "content": "张敏，任务助手，12-24 10:05，2,180 token，¥0.03"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "ltJY3",
+                          "name": "内容",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "layout": "vertical",
+                          "gap": 12,
+                          "padding": [
+                            16,
+                            18
+                          ],
+                          "clip": true,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "T7vNf0",
+                              "name": "锁",
+                              "width": "fill_container",
+                              "fill": "$inset",
+                              "cornerRadius": 4,
+                              "gap": 10,
+                              "padding": [
+                                12,
+                                14
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "ZNvAT",
+                                  "name": "图标",
+                                  "width": 15,
+                                  "height": 15,
+                                  "library": "lucide",
+                                  "icon": "eye-off",
+                                  "fill": "$text-2"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "g05Xwl",
+                                  "name": "需要任务 TASK-FIN-202611 的权限",
+                                  "fill": "$text",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 13,
+                                  "fontWeight": "500",
+                                  "content": "需要任务 TASK-FIN-202611 的权限"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "ZehPo",
+                              "name": "说明",
+                              "width": "fill_container",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "Q1024",
+                                  "name": "图标",
+                                  "width": 15,
+                                  "height": 15,
+                                  "library": "lucide",
+                                  "icon": "info",
+                                  "fill": "$text-2"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "aQTFY",
+                                  "name": "会话里有任务内容。请联系系统管理员授予经办人，查完后撤销。",
+                                  "width": "fill_container",
+                                  "fill": "$text-2",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 12,
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.54,
+                                  "content": "会话里有任务内容。请联系系统管理员授予经办人，查完后撤销。",
+                                  "textGrowth": "fixed-width"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "aKqeg",
+                              "name": "操作行",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "id": "QETzb",
+                                  "type": "ref",
+                                  "ref": "RFgvo",
+                                  "name": "按钮 查看内容",
+                                  "descendants": {
+                                    "lxeJQ": {
+                                      "icon": "eye"
+                                    },
+                                    "Ku4Iq": {
+                                      "content": "查看内容"
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "B13QMy",
+                  "name": "状态 任务追踪没有任务权限",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "taSrG",
+                      "name": "状态名",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "VJzb3",
+                          "name": "任务追踪没有任务权限",
+                          "fill": "$text",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "600",
+                          "content": "任务追踪没有任务权限"
+                        },
+                        {
+                          "type": "text",
+                          "id": "UHUV0",
+                          "name": "AC-658",
+                          "fill": "$text-2",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 12,
+                          "fontWeight": "400",
+                          "content": "AC-658"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zaKJt",
+                      "name": "状态画面",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "stroke": "$line",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "fill": "$canvas",
+                      "cornerRadius": 6,
+                      "layout": "vertical",
+                      "clip": true,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "GBL4j",
+                          "name": "标题",
+                          "width": "fill_container",
+                          "stroke": "$line",
+                          "strokeWidth": {
+                            "bottom": 1
+                          },
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "padding": [
+                            12,
+                            18
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "N6prBL",
+                              "name": "名",
+                              "width": "fill_container",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "IUcU5",
+                                  "name": "任务 TASK-FIN-202611 智能助手",
+                                  "fill": "$text",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 15,
+                                  "fontWeight": "600",
+                                  "content": "任务 TASK-FIN-202611 智能助手"
+                                },
+                                {
+                                  "id": "dVBnX",
+                                  "type": "ref",
+                                  "ref": "AoYZq",
+                                  "name": "状态 成功",
+                                  "descendants": {
+                                    "bU5y9": {
+                                      "content": "成功"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "MI88L",
+                                  "name": "弹性空隙",
+                                  "width": "fill_container",
+                                  "height": 1
+                                },
+                                {
+                                  "id": "pkPDA",
+                                  "type": "ref",
+                                  "ref": "RFgvo",
+                                  "name": "按钮 重放",
+                                  "descendants": {
+                                    "lxeJQ": {
+                                      "icon": "rotate-ccw"
+                                    },
+                                    "Ku4Iq": {
+                                      "content": "重放"
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "UfC4f",
+                              "name": "张敏，智能体会话，12-24 10:05，2,180 token，¥0.03",
+                              "fill": "$text-2",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "400",
+                              "content": "张敏，智能体会话，12-24 10:05，2,180 token，¥0.03"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "d94azp",
+                          "name": "内容",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "layout": "vertical",
+                          "gap": 12,
+                          "padding": [
+                            16,
+                            18
+                          ],
+                          "clip": true,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "OG6Ln",
+                              "name": "瀑布图",
+                              "width": 650,
+                              "stroke": "$line",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "cornerRadius": 4,
+                              "layout": "vertical",
+                              "clip": true,
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "Z9Fjvc",
+                                  "name": "刻度",
+                                  "width": "fill_container",
+                                  "height": 28,
+                                  "stroke": "$line",
+                                  "strokeWidth": {
+                                    "bottom": 1
+                                  },
+                                  "strokeAlignment": "inner",
+                                  "fill": "$subtle",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "sa6cw",
+                                      "name": "步骤名",
+                                      "width": 180,
+                                      "padding": [
+                                        0,
+                                        12
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "V2AhC",
+                                          "name": "步骤",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-ui",
+                                          "fontSize": 12,
+                                          "fontWeight": "500",
+                                          "content": "步骤"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "uX5L0",
+                                      "name": "刻度线",
+                                      "width": 400,
+                                      "height": 28,
+                                      "layout": "none",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "Dcpyc",
+                                          "x": 0,
+                                          "y": 6,
+                                          "name": "0s",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "0s"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "q1ZFRp",
+                                          "x": 125,
+                                          "y": 6,
+                                          "name": "2s",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "2s"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "g1s1oV",
+                                          "x": 249,
+                                          "y": 6,
+                                          "name": "4s",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "4s"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "x9jm1",
+                                          "x": 374,
+                                          "y": 6,
+                                          "name": "6s",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "6s"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "F69c6a",
+                                      "name": "耗时名",
+                                      "width": 70,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "XCiqa",
+                                          "name": "耗时",
+                                          "fill": "$text-2",
+                                          "fontFamily": "$font-ui",
+                                          "fontSize": 12,
+                                          "fontWeight": "500",
+                                          "content": "耗时"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "j4Z0ST",
+                                  "name": "步骤 1",
+                                  "width": "fill_container",
+                                  "height": 32,
+                                  "stroke": "$line",
+                                  "strokeWidth": {
+                                    "bottom": 1
+                                  },
+                                  "strokeAlignment": "inner",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "hs8sR",
+                                      "name": "名",
+                                      "width": 180,
+                                      "gap": 8,
+                                      "padding": [
+                                        0,
+                                        8,
+                                        0,
+                                        12
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "qEvzO",
+                                          "name": "图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "library": "lucide",
+                                          "icon": "sparkles",
+                                          "fill": "$text-2"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "irXwc",
+                                          "name": "模型调用 1",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-ui",
+                                          "fontSize": 13,
+                                          "fontWeight": "400",
+                                          "content": "模型调用 1"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "iFake",
+                                      "name": "条区",
+                                      "width": 400,
+                                      "height": 32,
+                                      "layout": "none",
+                                      "children": [
+                                        {
+                                          "type": "rectangle",
+                                          "id": "zGmO0",
+                                          "x": 0,
+                                          "y": 10,
+                                          "name": "条",
+                                          "width": 131,
+                                          "height": 12,
+                                          "fill": "$accent",
+                                          "cornerRadius": 2
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "hrvrh",
+                                      "name": "耗时",
+                                      "width": 70,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "GcGSL",
+                                          "name": "2.1s",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "2.1s"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "QJIIu",
+                                  "name": "步骤 2",
+                                  "width": "fill_container",
+                                  "height": 32,
+                                  "stroke": "$line",
+                                  "strokeWidth": {
+                                    "bottom": 1
+                                  },
+                                  "strokeAlignment": "inner",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "e50xBX",
+                                      "name": "名",
+                                      "width": 180,
+                                      "gap": 8,
+                                      "padding": [
+                                        0,
+                                        8,
+                                        0,
+                                        12
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "D1vnhf",
+                                          "name": "图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "library": "lucide",
+                                          "icon": "wrench",
+                                          "fill": "$text-2"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "gnH1t",
+                                          "name": "读取核对项",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-ui",
+                                          "fontSize": 13,
+                                          "fontWeight": "400",
+                                          "content": "读取核对项"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "vERyO",
+                                      "name": "条区",
+                                      "width": 400,
+                                      "height": 32,
+                                      "layout": "none",
+                                      "children": [
+                                        {
+                                          "type": "rectangle",
+                                          "id": "Q7sicI",
+                                          "x": 131,
+                                          "y": 10,
+                                          "name": "条",
+                                          "width": 37,
+                                          "height": 12,
+                                          "fill": "$text-2",
+                                          "cornerRadius": 2
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "VC1S5",
+                                      "name": "耗时",
+                                      "width": 70,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "lIr0w",
+                                          "name": "0.6s",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "0.6s"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "qP7ft",
+                                  "name": "步骤 3",
+                                  "width": "fill_container",
+                                  "height": 32,
+                                  "stroke": "$accent",
+                                  "strokeWidth": {
+                                    "bottom": 1,
+                                    "left": 3
+                                  },
+                                  "strokeAlignment": "inner",
+                                  "fill": "$accent-bg",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "NEBWg",
+                                      "name": "名",
+                                      "width": 180,
+                                      "gap": 8,
+                                      "padding": [
+                                        0,
+                                        8,
+                                        0,
+                                        12
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "fsKuX",
+                                          "name": "图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "library": "lucide",
+                                          "icon": "sparkles",
+                                          "fill": "$accent"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "W9XOO",
+                                          "name": "模型调用 2",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-ui",
+                                          "fontSize": 13,
+                                          "fontWeight": "600",
+                                          "content": "模型调用 2"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "zmsko",
+                                      "name": "条区",
+                                      "width": 400,
+                                      "height": 32,
+                                      "layout": "none",
+                                      "children": [
+                                        {
+                                          "type": "rectangle",
+                                          "id": "tZSH6",
+                                          "x": 168,
+                                          "y": 10,
+                                          "name": "条",
+                                          "width": 212,
+                                          "height": 12,
+                                          "fill": "$accent",
+                                          "cornerRadius": 2
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "TYmVm",
+                                      "name": "耗时",
+                                      "width": 70,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "bRFmJ",
+                                          "name": "3.4s",
+                                          "fill": "$text",
+                                          "fontFamily": "$font-mono",
+                                          "fontSize": 12,
+                                          "fontWeight": "400",
+                                          "content": "3.4s"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "yjIwy",
+                              "name": "锁",
+                              "width": "fill_container",
+                              "fill": "$inset",
+                              "cornerRadius": 4,
+                              "gap": 10,
+                              "padding": [
+                                12,
+                                14
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "jlYje",
+                                  "name": "图标",
+                                  "width": 15,
+                                  "height": 15,
+                                  "library": "lucide",
+                                  "icon": "eye-off",
+                                  "fill": "$text-2"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "gXbbi",
+                                  "name": "需要任务 TASK-FIN-202611 的权限",
+                                  "fill": "$text",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 13,
+                                  "fontWeight": "500",
+                                  "content": "需要任务 TASK-FIN-202611 的权限"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "QhnH7",
+                              "name": "说明",
+                              "width": "fill_container",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "XRLyr",
+                                  "name": "图标",
+                                  "width": 15,
+                                  "height": 15,
+                                  "library": "lucide",
+                                  "icon": "info",
+                                  "fill": "$text-2"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "ISzb3",
+                                  "name": "可以看步骤、耗时、用量和费用。请联系系统管理员授予经办人。",
+                                  "width": "fill_container",
+                                  "fill": "$text-2",
+                                  "fontFamily": "$font-ui",
+                                  "fontSize": 12,
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.54,
+                                  "content": "可以看步骤、耗时、用量和费用。请联系系统管理员授予经办人。",
+                                  "textGrowth": "fixed-width"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "rQ2sk",
+                              "name": "操作行",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "id": "PQRcH",
+                                  "type": "ref",
+                                  "ref": "RFgvo",
+                                  "name": "按钮 查看内容",
+                                  "descendants": {
+                                    "lxeJQ": {
+                                      "icon": "eye"
+                                    },
+                                    "Ku4Iq": {
+                                      "content": "查看内容"
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     },

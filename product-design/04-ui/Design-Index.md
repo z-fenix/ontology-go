@@ -455,6 +455,8 @@
 | D-6013 | 重放前先查看内容 | 1440×900 | KshRZ | screenshots/D-6013-1440-900-KshRZ.png | AC-653 | B10 |
 | D-6013 | 查看他人会话 | 1440×900 | mnsY3 | screenshots/D-6013-1440-900-mnsY3.png | AC-655 | B10 |
 | D-6013 | 超过保留天数 | 1440×900 | Xlom0 | screenshots/D-6013-1440-900-Xlom0.png | AC-656 | B18 |
+| D-6013 | 任务会话没有任务权限 | 1440×900 | PuBSL | screenshots/D-6013-1440-900-PuBSL.png | AC-657、AC-659 | B19 |
+| D-6013 | 任务追踪没有任务权限 | 1440×900 | B13QMy | screenshots/D-6013-1440-900-B13QMy.png | AC-658 | B19 |
 | D-7001 | 资源列表 | 1440×900 | IQ2qL | screenshots/D-7001-1440-900-IQ2qL.png | AC-701 | B07 |
 | D-7001 | 项目为空 | 1440×900 | v8lZP | screenshots/D-7001-1440-900-v8lZP.png | AC-702 | B07 |
 | D-7001 | 新建子文件夹 | 1440×900 | QTvCR | screenshots/D-7001-1440-900-QTvCR.png | AC-743 | B09 |
