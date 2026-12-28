@@ -1298,7 +1298,8 @@ class Transport:
     def __init__(self, ontology: str, query_url: str, action_url: Optional[str] = None,
                  token: Optional[Callable[[], str]] = None, headers: Optional[Mapping[str, str]] = None,
                  timeout: float = 30.0, scenario_id: Optional[str] = None,
-                 branch: Optional[str] = None, agent_url: Optional[str] = None) -> None:
+                 branch: Optional[str] = None, agent_url: Optional[str] = None,
+                 client_id: Optional[str] = None) -> None:
         self.ontology = ontology
         self.query_url = query_url.rstrip("/")
         self.action_url = (action_url or query_url).rstrip("/")
@@ -1308,6 +1309,7 @@ class Transport:
         self.timeout = timeout
         self.scenario_id = scenario_id
         self.branch = branch
+        self.client_id = client_id or ("osdk/python/" + ontology)
 
     def with_scenario(self, scenario_id: str) -> Transport:
         return Transport(
@@ -1320,6 +1322,7 @@ class Transport:
             scenario_id,
             self.branch,
             self.agent_url,
+            self.client_id,
         )
 
     def with_branch(self, branch: str) -> Transport:
@@ -1333,6 +1336,7 @@ class Transport:
             self.scenario_id,
             branch,
             self.agent_url,
+            self.client_id,
         )
 
     def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> Transport:
@@ -1346,6 +1350,7 @@ class Transport:
             self.scenario_id if scenario_id is None else scenario_id,
             self.branch if branch is None else branch,
             self.agent_url,
+            self.client_id,
         )
 
     def _url_for(self, service: str, path: str) -> str:
@@ -1357,7 +1362,7 @@ class Transport:
     def _send(self, service: str, method: str, path: str, data: Optional[bytes],
               headers: Optional[Mapping[str, str]]) -> JSONObject:
         url = self._url_for(service, path)
-        h: Dict[str, str] = {"Accept": "application/json"}
+        h: Dict[str, str] = {"Accept": "application/json", "X-Onto-Client": self.client_id}
         h.update(self.headers)
         if self.scenario_id:
             h["X-Onto-Scenario"] = self.scenario_id
@@ -1397,7 +1402,7 @@ class Transport:
     def stream_sse(self, service: str, method: str, path: str, body: Optional[Any] = None,
                    headers: Optional[Mapping[str, str]] = None) -> Iterator[Tuple[str, Optional[str], str]]:
         url = self._url_for(service, path)
-        h: Dict[str, str] = {"Accept": "text/event-stream"}
+        h: Dict[str, str] = {"Accept": "text/event-stream", "X-Onto-Client": self.client_id}
         h.update(self.headers)
         if self.scenario_id:
             h["X-Onto-Scenario"] = self.scenario_id

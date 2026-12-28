@@ -324,7 +324,8 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	if opts.SDKVersion != "" {
 		fmt.Fprintf(&b, "    public static final String SDK_VERSION = %s;\n", javaString(opts.SDKVersion))
 	}
-	fmt.Fprintf(&b, "    public static final String ONTOLOGY_CHECKSUM = %s;\n\n", javaString(ont.Checksum))
+	fmt.Fprintf(&b, "    public static final String ONTOLOGY_CHECKSUM = %s;\n", javaString(ont.Checksum))
+	fmt.Fprintf(&b, "    public static final String DEFAULT_CLIENT_ID = %s;\n\n", javaString(sdkClientID("java", ont, opts)))
 	b.WriteString(runtimeJava)
 	if withMedia {
 		b.WriteString("\n")
@@ -408,7 +409,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			enum(cn+"State", javaDoc("Lifecycle states of "+name+"."+sm.Property+"."), sm.AllStates())
 		}
 
-		otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
+		otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt)
 		if otDep != "" {
 			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n", javaDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+".", "Hidden properties are null."), javaDoc(otDep))
 		} else {
@@ -430,19 +431,21 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			} else {
 				typ, conv = javaType(p.Type)
 			}
-			jfs = append(jfs, jf{pn, n, typ, conv, deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy)})
+			jfs = append(jfs, jf{pn, n, typ, conv, deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt)})
 		}
 		for i, f := range jfs {
 			if i > 0 {
 				b.WriteString(",")
 			}
+			fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
+		}
+		b.WriteString(") {\n")
+		for _, f := range jfs {
 			if f.dep != "" {
-				fmt.Fprintf(&b, "\n            @Deprecated %s %s", f.typ, f.name)
-			} else {
-				fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
+				fmt.Fprintf(&b, "\n        /** @deprecated %s */\n        @Deprecated\n        public %s %s() {\n            return this.%s;\n        }\n", javaDoc(f.dep), f.typ, f.name, f.name)
 			}
 		}
-		b.WriteString(") {\n\n")
+		b.WriteString("\n")
 		if otDep != "" {
 			b.WriteString("        @SuppressWarnings(\"deprecation\")\n")
 		}
@@ -460,7 +463,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range types {
 		cn := classOf[name]
 		ot := ont.ObjectTypes[name]
-		if otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); otDep != "" {
+		if otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); otDep != "" {
 			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Object set of "+name+"."), javaDoc(otDep))
 		} else {
 			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Object set of "+name+"."))
@@ -479,11 +482,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if !ok {
 				continue
 			}
+			ldep := ""
+			if n.Link != nil {
+				ldep = deprecationNote(n.Link.Status, n.Link.DeprecatedReason, n.Link.ReplacedBy, n.Link.SunsetAt)
+			}
 			if n.TargetOntology != "" {
 				up := strings.ToUpper(nav[:1]) + nav[1:]
 				mname := javaName("links"+up, taken)
 				taken[mname] = true
-				fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				if ldep != "" {
+					fmt.Fprintf(&b, "\n        /** %s @deprecated %s */\n        @Deprecated\n", javaDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."), javaDoc(ldep))
+				} else {
+					fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Federated "+n.TargetOntology+"."+n.Target+" objects linked through "+nav+"."))
+				}
 				fmt.Fprintf(&b, "        public Page<OntologyObject<Map<String, Object>>> %s(String pk) {\n", mname)
 				fmt.Fprintf(&b, "            return linksOf(pk, %s, m -> m, null, null);\n        }\n", javaString(nav))
 				continue
@@ -495,16 +506,28 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			up := strings.ToUpper(nav[:1]) + nav[1:]
 			mname := javaName("links"+up, taken)
 			taken[mname] = true
-			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+"."))
+			if ldep != "" {
+				fmt.Fprintf(&b, "\n        /** %s @deprecated %s */\n        @Deprecated\n", javaDoc(n.Target+" objects linked through "+nav+"."), javaDoc(ldep))
+			} else {
+				fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+"."))
+			}
 			fmt.Fprintf(&b, "        public Page<OntologyObject<%sProperties>> %s(String pk) {\n", target, mname)
 			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, null, null);\n        }\n", javaString(nav), target)
-			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+" (optional pageSize and RFC 3339 asOf)."))
+			if ldep != "" {
+				fmt.Fprintf(&b, "\n        /** %s @deprecated %s */\n        @Deprecated\n", javaDoc(n.Target+" objects linked through "+nav+" (optional pageSize and RFC 3339 asOf)."), javaDoc(ldep))
+			} else {
+				fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+" (optional pageSize and RFC 3339 asOf)."))
+			}
 			fmt.Fprintf(&b, "        public Page<OntologyObject<%sProperties>> %s(String pk, Integer pageSize, String asOf) {\n", target, mname)
 			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, pageSize, asOf);\n        }\n", javaString(nav), target)
 
 			wname := javaName("link"+up, taken)
 			taken[wname] = true
-			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Filter matching "+name+" objects with at least one linked "+n.Target+" through "+nav+" matching where (null: any)."))
+			if ldep != "" {
+				fmt.Fprintf(&b, "\n        /** %s @deprecated %s */\n        @Deprecated\n", javaDoc("Filter matching "+name+" objects with at least one linked "+n.Target+" through "+nav+" matching where (null: any)."), javaDoc(ldep))
+			} else {
+				fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Filter matching "+name+" objects with at least one linked "+n.Target+" through "+nav+" matching where (null: any)."))
+			}
 			fmt.Fprintf(&b, "        public Where<%sField> %s(Where<%sField> where) {\n", cn, wname, target)
 			fmt.Fprintf(&b, "            return Where.linkPath(%s, where);\n        }\n", javaString(nav))
 		}
@@ -544,7 +567,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		enum(icn+"Field", javaDoc("Properties of interface "+iname+"."), enumFields)
 
-		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(it.DisplayName, "Interface "+iname+"."))
+		itDep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt)
+		if itDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n", javaDoc(it.DisplayName, "Interface "+iname+"."), javaDoc(itDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(it.DisplayName, "Interface "+iname+"."))
+		}
 		fmt.Fprintf(&b, "    public record %sProperties(", icn)
 		taken := map[string]bool{}
 		type jf struct{ api, name, typ, conv string }
@@ -568,6 +596,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
 		}
 		b.WriteString(") {\n\n")
+		if itDep != "" {
+			b.WriteString("        @SuppressWarnings(\"deprecation\")\n")
+		}
 		fmt.Fprintf(&b, "        static %sProperties fromJson(Map<String, Object> m) {\n", icn)
 		fmt.Fprintf(&b, "            return new %sProperties(", icn)
 		for i, f := range jfs {
@@ -578,7 +609,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		b.WriteString(");\n        }\n    }\n")
 
-		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc("Interface set of "+iname+"."))
+		if itDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Interface set of "+iname+"."), javaDoc(itDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Interface set of "+iname+"."))
+		}
 		fmt.Fprintf(&b, "    public static final class %sInterfaceSet extends InterfaceSet<%sProperties, %sField> {\n", icn, icn, icn)
 		fmt.Fprintf(&b, "        %sInterfaceSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n    }\n", icn, javaString(iname), icn)
 	}
@@ -619,7 +654,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		if fdoc == "" {
 			fdoc = "Parameters of " + fname + "."
 		}
-		fmt.Fprintf(&b, "\n    /** %s */\n", fdoc)
+		fnDep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt)
+		if fnDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n", fdoc, javaDoc(fnDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n", fdoc)
+		}
 		fmt.Fprintf(&b, "    public record %sParams(", fcn)
 		for i, p := range params {
 			if i > 0 {
@@ -643,7 +683,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
 		}
 		b.WriteString("            return m;\n        }\n    }\n")
-		fmt.Fprintf(&b, "\n    /** %s */\n", fdoc)
+		if fnDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n    @SuppressWarnings(\"deprecation\")\n", fdoc, javaDoc(fnDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", fdoc)
+		}
 		fmt.Fprintf(&b, "    public static final class %sFunction extends QueryFunction<%sParams, %s> {\n", fcn, fcn, outTyp)
 		fmt.Fprintf(&b, "        %sFunction(Transport t) {\n            super(t, %s, %s);\n        }\n    }\n", fcn, javaString(fname), outRef)
 	}
@@ -697,7 +741,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		if len(req) > 0 {
 			doc = javaDoc(doc, "Required: "+strings.Join(req, ", ")+"; the others may be null.")
 		}
-		fmt.Fprintf(&b, "\n    /** %s */\n", doc)
+		actDep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt)
+		if actDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n", doc, javaDoc(actDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n", doc)
+		}
 		fmt.Fprintf(&b, "    public record %sParams(", an)
 		for i, p := range params {
 			if i > 0 {
@@ -721,7 +770,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
 		}
 		b.WriteString("            return m;\n        }\n    }\n")
-		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(lines...))
+		if actDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n    @SuppressWarnings(\"deprecation\")\n", javaDoc(lines...), javaDoc(actDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", javaDoc(lines...))
+		}
 		fmt.Fprintf(&b, "    public static final class %sAction extends Action<%sParams> {\n", an, an)
 		fmt.Fprintf(&b, "        %sAction(Transport t) {\n            super(t, %s);\n        }\n    }\n", an, javaString(name))
 	}
@@ -733,7 +786,8 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		a := javaName(name, taken)
 		taken[a] = true
 		attrOf[name] = a
-		if otDep := deprecationNote(ont.ObjectTypes[name].Status, ont.ObjectTypes[name].DeprecatedReason, ont.ObjectTypes[name].ReplacedBy); otDep != "" {
+		ot := ont.ObjectTypes[name]
+		if otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy, ot.SunsetAt); otDep != "" {
 			fmt.Fprintf(&b, "        /** @deprecated %s */\n        @Deprecated\n        public final %sSet %s;\n", javaDoc(otDep), classOf[name], a)
 		} else {
 			fmt.Fprintf(&b, "        public final %sSet %s;\n", classOf[name], a)
@@ -745,14 +799,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("        }\n    }\n")
 
-	b.WriteString("\n    /** Interface sets by interface type. */\n    public static final class Interfaces {\n")
+	b.WriteString("\n    /** Interface sets by interface type. */\n    @SuppressWarnings(\"deprecation\")\n    public static final class Interfaces {\n")
 	taken = map[string]bool{}
 	attrOf = map[string]string{}
 	for _, iname := range ifaces {
 		a := javaName(iname, taken)
 		taken[a] = true
 		attrOf[iname] = a
-		fmt.Fprintf(&b, "        public final %sInterfaceSet %s;\n", ifaceClassOf[iname], a)
+		it := ont.InterfaceTypes[iname]
+		if itDep := deprecationNote(it.Status, it.DeprecatedReason, it.ReplacedBy, it.SunsetAt); itDep != "" {
+			fmt.Fprintf(&b, "        /** @deprecated %s */\n        @Deprecated\n        public final %sInterfaceSet %s;\n", javaDoc(itDep), ifaceClassOf[iname], a)
+		} else {
+			fmt.Fprintf(&b, "        public final %sInterfaceSet %s;\n", ifaceClassOf[iname], a)
+		}
 	}
 	b.WriteString("\n        Interfaces(Transport t) {\n")
 	for _, iname := range ifaces {
@@ -760,14 +819,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("        }\n    }\n")
 
-	b.WriteString("\n    /** Read-only FunctionTypes by apiName. */\n    public static final class Functions {\n")
+	b.WriteString("\n    /** Read-only FunctionTypes by apiName. */\n    @SuppressWarnings(\"deprecation\")\n    public static final class Functions {\n")
 	taken = map[string]bool{}
 	attrOf = map[string]string{}
 	for _, fname := range functions {
 		a := javaName(fname, taken)
 		taken[a] = true
 		attrOf[fname] = a
-		fmt.Fprintf(&b, "        public final %sFunction %s;\n", fnClassOf[fname], a)
+		ft := ont.FunctionTypes[fname]
+		if fnDep := deprecationNote(ft.Status, ft.DeprecatedReason, ft.ReplacedBy, ft.SunsetAt); fnDep != "" {
+			fmt.Fprintf(&b, "        /** @deprecated %s */\n        @Deprecated\n        public final %sFunction %s;\n", javaDoc(fnDep), fnClassOf[fname], a)
+		} else {
+			fmt.Fprintf(&b, "        public final %sFunction %s;\n", fnClassOf[fname], a)
+		}
 	}
 	b.WriteString("\n        Functions(Transport t) {\n")
 	for _, fname := range functions {
@@ -775,14 +839,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("        }\n    }\n")
 
-	b.WriteString("\n    /** Actions by action type. */\n    public static final class Actions {\n")
+	b.WriteString("\n    /** Actions by action type. */\n    @SuppressWarnings(\"deprecation\")\n    public static final class Actions {\n")
 	taken = map[string]bool{}
 	attrOf = map[string]string{}
 	for _, name := range actions {
 		a := javaName(name, taken)
 		taken[a] = true
 		attrOf[name] = a
-		fmt.Fprintf(&b, "        public final %sAction %s;\n", actionClass[name], a)
+		at := ont.ActionTypes[name]
+		if actDep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); actDep != "" {
+			fmt.Fprintf(&b, "        /** @deprecated %s */\n        @Deprecated\n        public final %sAction %s;\n", javaDoc(actDep), actionClass[name], a)
+		} else {
+			fmt.Fprintf(&b, "        public final %sAction %s;\n", actionClass[name], a)
+		}
 	}
 	b.WriteString("\n        Actions(Transport t) {\n")
 	for _, name := range actions {
@@ -923,7 +992,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
     /** Creates a client. */
     public static Client create(ClientOptions options) {
-        return new Client(new Transport(ONTOLOGY, options));
+        return new Client(new Transport(ONTOLOGY, options, DEFAULT_CLIENT_ID));
     }
 }
 `)

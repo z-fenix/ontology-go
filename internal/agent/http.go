@@ -353,6 +353,9 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 	if prop := latestScenarioProposal(msgs); prop != nil {
 		resp["scenarioProposal"] = prop
 	}
+	if cit := latestCitationVerification(msgs); cit != nil {
+		resp["citationVerification"] = cit
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -401,6 +404,17 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 			})
 			return
 		}
+		var citErr *UnverifiedCitationsBlockedError
+		if errors.As(err, &citErr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"errorCode": "UNVERIFIED_CITATIONS_BLOCKED",
+				"message":   citErr.Error(),
+				"details": map[string]any{
+					"citationVerification": citErr.Verification,
+				},
+			})
+			return
+		}
 		var verr *ModelVisionUnsupportedError
 		if errors.As(err, &verr) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
@@ -443,6 +457,9 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 		}
 		if prop := latestScenarioProposal(msgs); prop != nil {
 			resp["scenarioProposal"] = prop
+		}
+		if cit := latestCitationVerification(msgs); cit != nil {
+			resp["citationVerification"] = cit
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return

@@ -467,6 +467,7 @@ type Property struct {
 	Status            SemanticStatus          `json:"status,omitempty"`
 	DeprecatedReason  string                  `json:"deprecatedReason,omitempty"`
 	ReplacedBy        string                  `json:"replacedBy,omitempty"`
+	SunsetAt          string                  `json:"sunsetAt,omitempty"`
 	Aliases           []string                `json:"aliases,omitempty"`
 	AIHints           string                  `json:"aiHints,omitempty"`
 	Type              TypeRef                 `json:"type"`
@@ -513,16 +514,20 @@ type InterfaceLink struct {
 // Unlike an ObjectType it has no primary key, datasource, or authz of its own: it exists only so
 // that queries, object sets, and action parameters can refer to "any object satisfying this contract".
 type InterfaceType struct {
-	APIName       string               `json:"apiName"`
-	DisplayName   string               `json:"displayName"`
-	Description   string               `json:"description,omitempty"`
-	I18n          I18nMap              `json:"i18n,omitempty"`
-	Extends       []string             `json:"extends,omitempty"`
-	Ancestors     []string             `json:"ancestors,omitempty"`
-	Properties    map[string]*Property `json:"properties"`
-	PropertyOrder []string             `json:"propertyOrder"`
-	Links         []InterfaceLink      `json:"links,omitempty"`
-	Pos           SourcePos            `json:"-"`
+	APIName          string               `json:"apiName"`
+	DisplayName      string               `json:"displayName"`
+	Description      string               `json:"description,omitempty"`
+	I18n             I18nMap              `json:"i18n,omitempty"`
+	Status           SemanticStatus       `json:"status,omitempty"`
+	DeprecatedReason string               `json:"deprecatedReason,omitempty"`
+	ReplacedBy       string               `json:"replacedBy,omitempty"`
+	SunsetAt         string               `json:"sunsetAt,omitempty"`
+	Extends          []string             `json:"extends,omitempty"`
+	Ancestors        []string             `json:"ancestors,omitempty"`
+	Properties       map[string]*Property `json:"properties"`
+	PropertyOrder    []string             `json:"propertyOrder"`
+	Links            []InterfaceLink      `json:"links,omitempty"`
+	Pos              SourcePos            `json:"-"`
 }
 
 // ExtendsInterface reports whether it inherits from ancestor (directly or transitively).
@@ -1043,6 +1048,7 @@ type ObjectType struct {
 	Status             SemanticStatus            `json:"status,omitempty"`
 	DeprecatedReason   string                    `json:"deprecatedReason,omitempty"`
 	ReplacedBy         string                    `json:"replacedBy,omitempty"`
+	SunsetAt           string                    `json:"sunsetAt,omitempty"`
 	Aliases            []string                  `json:"aliases,omitempty"`
 	AIHints            string                    `json:"aiHints,omitempty"`
 	Retention          *ObjectRetentionPolicy    `json:"retention,omitempty"`
@@ -1322,21 +1328,25 @@ type ViaObjectType struct {
 
 // LinkType is a relationship between two object types.
 type LinkType struct {
-	RID            string               `json:"rid,omitempty"`
-	APIName        string               `json:"apiName"`
-	DisplayName    string               `json:"displayName,omitempty"`
-	I18n           I18nMap              `json:"i18n,omitempty"`
-	TargetOntology string               `yaml:"targetOntology,omitempty" json:"targetOntology,omitempty"`
-	From           LinkSide             `json:"from"`
-	To             LinkSide             `json:"to"`
-	ForeignKey     *ForeignKey          `json:"foreignKey,omitempty"`
-	JoinTable      *JoinTable           `json:"joinTable,omitempty"`
-	ViaObjectType  *ViaObjectType       `json:"viaObjectType,omitempty"`
-	Properties     map[string]*Property `json:"properties,omitempty"`
-	PropertyOrder  []string             `json:"propertyOrder,omitempty"`
-	TableName      string               `json:"tableName,omitempty"`
-	Virtual        *VirtualLink         `json:"virtual,omitempty"`
-	Pos            SourcePos            `json:"-"`
+	RID              string               `json:"rid,omitempty"`
+	APIName          string               `json:"apiName"`
+	DisplayName      string               `json:"displayName,omitempty"`
+	I18n             I18nMap              `json:"i18n,omitempty"`
+	Status           SemanticStatus       `json:"status,omitempty"`
+	DeprecatedReason string               `json:"deprecatedReason,omitempty"`
+	ReplacedBy       string               `json:"replacedBy,omitempty"`
+	SunsetAt         string               `json:"sunsetAt,omitempty"`
+	TargetOntology   string               `yaml:"targetOntology,omitempty" json:"targetOntology,omitempty"`
+	From             LinkSide             `json:"from"`
+	To               LinkSide             `json:"to"`
+	ForeignKey       *ForeignKey          `json:"foreignKey,omitempty"`
+	JoinTable        *JoinTable           `json:"joinTable,omitempty"`
+	ViaObjectType    *ViaObjectType       `json:"viaObjectType,omitempty"`
+	Properties       map[string]*Property `json:"properties,omitempty"`
+	PropertyOrder    []string             `json:"propertyOrder,omitempty"`
+	TableName        string               `json:"tableName,omitempty"`
+	Virtual          *VirtualLink         `json:"virtual,omitempty"`
+	Pos              SourcePos            `json:"-"`
 }
 
 // IsCrossOntology reports whether lt points to an exported ObjectType in another ontology.
@@ -1471,13 +1481,31 @@ type AgentBudgetConfig struct {
 	MaxCostCNY float64 `yaml:"maxCostCny,omitempty" json:"maxCostCny,omitempty"`
 }
 
-// AgentGuardrailConfig controls the four-layer prompt injection defense policy for an AgentType.
+// CitationPolicy modes controlling deterministic grounded citation verification (AG006, FT009).
+const (
+	CitationPolicyAuditOnly         = "AUDIT_ONLY"
+	CitationPolicyStripUnverified   = "STRIP_UNVERIFIED"
+	CitationPolicyBlockOnUnverified = "BLOCK_ON_UNVERIFIED"
+)
+
+// ValidCitationPolicy reports whether s is empty or a supported citationPolicy mode.
+func ValidCitationPolicy(s string) bool {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "", CitationPolicyAuditOnly, CitationPolicyStripUnverified, CitationPolicyBlockOnUnverified:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentGuardrailConfig controls the prompt injection and grounded citation defense policy for an AgentType.
 type AgentGuardrailConfig struct {
 	DirectInjection          string `yaml:"directInjection,omitempty" json:"directInjection,omitempty"`     // OFF | AUDIT | BLOCK
 	IndirectInjection        string `yaml:"indirectInjection,omitempty" json:"indirectInjection,omitempty"` // OFF | AUDIT | SANITIZE | BLOCK
 	TaintDowngradeToApproval bool   `yaml:"taintDowngradeToApproval" json:"taintDowngradeToApproval"`
 	CanaryProtection         bool   `yaml:"canaryProtection" json:"canaryProtection"`
 	MaxPromptLeakChars       int    `yaml:"maxPromptLeakChars,omitempty" json:"maxPromptLeakChars,omitempty"`
+	CitationPolicy           string `yaml:"citationPolicy,omitempty" json:"citationPolicy,omitempty"` // AUDIT_ONLY | STRIP_UNVERIFIED | BLOCK_ON_UNVERIFIED
 }
 
 // AgentType is a first-class versioned AI agent contract published alongside ontology YAML.

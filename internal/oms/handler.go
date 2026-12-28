@@ -289,6 +289,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/indexes", h.listIndexes)
 		r.Post("/indexes/{index}/retry", h.requireOwner(h.retryIndex))
 		r.Get("/ops/status", h.getOpsStatus)
+		r.Get("/usage", h.requireContributor(h.getAssetUsage))
 		r.Get("/health", h.getHealth)
 		r.Post("/health/run", h.requireOwner(h.runHealthChecks))
 		r.Post("/health/circuit-override", h.requireOwner(h.overrideHealthCircuit))

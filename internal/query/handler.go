@@ -18,6 +18,7 @@ import (
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/platform/usage"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -28,7 +29,8 @@ type Handler struct {
 	AllowedOntologies map[string]bool // optional allowlist for multi-ontology hosting
 	AllowAnyOntology  bool            // when true, route any {ont} through omsclient.Registry
 	Auth              auth.Authenticator
-	ServiceToken      string // internal service-to-service token (ONTO_IAM_SERVICE_TOKEN) for scheduled dispatch
+	ServiceToken      string          // internal service-to-service token (ONTO_IAM_SERVICE_TOKEN) for scheduled dispatch
+	Usage             *usage.Recorder // optional lock-free daily asset usage telemetry recorder
 }
 
 // Routes mounts the endpoints.
@@ -416,12 +418,14 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		}
 		setVersion(w, ver)
 		w.Header().Set("X-Time-Travel-AsOf", asOf.Format("2006-01-02T15:04:05.999999999Z07:00"))
+		h.emitAndRecordObjectRead(w, r, ver, typ, nil)
 		httpx.WriteJSON(w, http.StatusOK, obj)
 		return
 	}
 	followMerge := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("followMerge")), "true")
 	obj, ver, err := h.Service.GetWithOptions(r.Context(), c, v, typ, pk, followMerge)
 	if err != nil {
+		h.recordUsageError(r, usage.KindObjectType, typ)
 		h.recordDeniedRead(r, c, "GET", typ, pk, err)
 		httpx.WriteError(w, r, err)
 		return
@@ -439,6 +443,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setVersion(w, ver)
+	h.emitAndRecordObjectRead(w, r, ver, typ, nil)
 	httpx.WriteJSON(w, http.StatusOK, obj)
 }
 
@@ -475,6 +480,7 @@ func (h *Handler) links(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
+	h.emitAndRecordLinkRead(w, r, page.OntologyVersion, typ, link)
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
@@ -512,6 +518,9 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Time-Travel-AsOf", req.AsOf)
 	}
 	setVersion(w, page.OntologyVersion)
+	if ont := h.compiledForTelemetry(r, page.OntologyVersion); ont != nil {
+		h.emitAndRecordObjectRead(w, r, page.OntologyVersion, typ, collectSearchProps(ont.ObjectTypes[typ], req))
+	}
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
@@ -545,6 +554,9 @@ func (h *Handler) aggregate(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Time-Travel-AsOf", req.AsOf)
 	}
 	setVersion(w, res.OntologyVersion)
+	if ont := h.compiledForTelemetry(r, res.OntologyVersion); ont != nil {
+		h.emitAndRecordObjectRead(w, r, res.OntologyVersion, typ, collectAggregateProps(ont.ObjectTypes[typ], req))
+	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
@@ -685,6 +697,11 @@ func (h *Handler) interfaceSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
+	var ifaceProps []string
+	if ont := h.compiledForTelemetry(r, page.OntologyVersion); ont != nil {
+		ifaceProps = collectInterfaceSearchProps(ont.InterfaceTypes[iface], req)
+	}
+	h.emitAndRecordInterfaceRead(w, r, page.OntologyVersion, iface, ifaceProps)
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
@@ -716,6 +733,7 @@ func (h *Handler) interfaceAggregate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)
+	h.emitAndRecordInterfaceRead(w, r, res.OntologyVersion, iface, req.GroupBy)
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
@@ -1012,8 +1030,10 @@ func (h *Handler) executeFunction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := withForwardAuth(r.Context(), r.Header.Get("Authorization"))
-	res, err := h.Service.ExecuteFunction(ctx, c, chi.URLParam(r, "function"), req)
+	fnName := chi.URLParam(r, "function")
+	res, err := h.Service.ExecuteFunction(ctx, c, fnName, req)
 	if err != nil {
+		h.recordUsageError(r, usage.KindFunctionType, fnName)
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -1021,6 +1041,7 @@ func (h *Handler) executeFunction(w http.ResponseWriter, r *http.Request) {
 	if res.ProviderMode != "" {
 		w.Header().Set(HeaderAIProviderMode, res.ProviderMode)
 	}
+	h.emitAndRecordFunctionRead(w, r, res.OntologyVersion, fnName)
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 

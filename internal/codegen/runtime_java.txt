@@ -1624,6 +1624,7 @@
         Supplier<String> token;
         String scenarioId;
         String branch;
+        String clientId;
         final Map<String, String> headers = new LinkedHashMap<>();
         Duration timeout = Duration.ofSeconds(30);
         HttpClient http;
@@ -1640,6 +1641,7 @@
             this.token = src.token;
             this.scenarioId = scenarioId;
             this.branch = branch;
+            this.clientId = src.clientId;
             this.headers.putAll(src.headers);
             this.timeout = src.timeout;
             this.http = src.http;
@@ -1666,6 +1668,12 @@
         /** Optional Ontology global branch name forwarded as X-Onto-Branch. */
         public ClientOptions branch(String name) {
             this.branch = name;
+            return this;
+        }
+
+        /** Optional consumer identifier sent as X-Onto-Client (defaults to osdk/java/<ontology>). */
+        public ClientOptions clientId(String clientId) {
+            this.clientId = clientId;
             return this;
         }
 
@@ -1697,23 +1705,29 @@
         private final String ontology;
         private final ClientOptions options;
         private final HttpClient http;
+        private final String defaultClientId;
 
         Transport(String ontology, ClientOptions options) {
-            this(ontology, options, options.http != null ? options.http : HttpClient.newBuilder().connectTimeout(options.timeout).build());
+            this(ontology, options, "osdk/java/" + ontology);
         }
 
-        private Transport(String ontology, ClientOptions options, HttpClient http) {
+        Transport(String ontology, ClientOptions options, String defaultClientId) {
+            this(ontology, options, options.http != null ? options.http : HttpClient.newBuilder().connectTimeout(options.timeout).build(), defaultClientId);
+        }
+
+        private Transport(String ontology, ClientOptions options, HttpClient http, String defaultClientId) {
             this.ontology = ontology;
             this.options = options;
             this.http = http;
+            this.defaultClientId = (defaultClientId != null && !defaultClientId.isEmpty()) ? defaultClientId : ("osdk/java/" + ontology);
         }
 
         Transport withScenario(String scenarioId) {
-            return new Transport(ontology, new ClientOptions(options, scenarioId, options.branch), http);
+            return new Transport(ontology, new ClientOptions(options, scenarioId, options.branch), http, defaultClientId);
         }
 
         Transport withBranch(String branch) {
-            return new Transport(ontology, new ClientOptions(options, options.scenarioId, branch), http);
+            return new Transport(ontology, new ClientOptions(options, options.scenarioId, branch), http, defaultClientId);
         }
 
         Transport withContext(String scenarioId, String branch) {
@@ -1723,7 +1737,8 @@
                             options,
                             scenarioId != null ? scenarioId : options.scenarioId,
                             branch != null ? branch : options.branch),
-                    http);
+                    http,
+                    defaultClientId);
         }
 
         static String enc(String s) {
@@ -1772,7 +1787,12 @@
 
         void streamSSE(String service, String method, String path, Object body, Map<String, String> extra,
                 Consumer<WatchEvent> onEvent) {
-            Map<String, String> merged = new LinkedHashMap<>(options.headers);
+            Map<String, String> merged = new LinkedHashMap<>();
+            merged.put("X-Onto-Client", defaultClientId);
+            merged.putAll(options.headers);
+            if (options.clientId != null && !options.clientId.isEmpty()) {
+                merged.put("X-Onto-Client", options.clientId);
+            }
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
             }
@@ -1867,7 +1887,12 @@
         }
 
         private Map<String, Object> send(String service, String method, String path, HttpRequest.BodyPublisher pub, Map<String, String> extra) {
-            Map<String, String> merged = new LinkedHashMap<>(options.headers);
+            Map<String, String> merged = new LinkedHashMap<>();
+            merged.put("X-Onto-Client", defaultClientId);
+            merged.putAll(options.headers);
+            if (options.clientId != null && !options.clientId.isEmpty()) {
+                merged.put("X-Onto-Client", options.clientId);
+            }
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
             }

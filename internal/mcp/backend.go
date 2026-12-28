@@ -32,6 +32,7 @@ var forwardedHeaders = []string{
 	"X-Onto-Branch",
 	"X-Onto-Consistency",
 	"X-Onto-As-Of",
+	"X-Onto-Client",
 }
 
 // Backend calls query-service and action-service on behalf of the MCP caller.
@@ -80,6 +81,9 @@ func (b *Backend) call(ctx context.Context, from http.Header, method, base, path
 		if v := from.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
+	}
+	if req.Header.Get("X-Onto-Client") == "" {
+		req.Header.Set("X-Onto-Client", "mcp/ontology-mcp")
 	}
 	if b.Exchange != nil {
 		if tok := bearerToken(from.Get("Authorization")); tok != "" {

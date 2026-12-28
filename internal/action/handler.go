@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/platform/usage"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -85,6 +86,8 @@ type Handler struct {
 	Eraser ObjectEraser
 	// Merger serves governed master-data entity resolution merge and unmerge operations.
 	Merger EntityMerger
+	// Usage records lock-free daily asset usage telemetry.
+	Usage *usage.Recorder
 }
 
 // Routes mounts the endpoints.
@@ -309,8 +312,9 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 			utc := parsed.UTC()
 			scheduledAt = &utc
 		}
+		actionName := chi.URLParam(r, "action")
 		res, err := h.Engine.Apply(r.Context(), ApplyRequest{
-			ActionType: chi.URLParam(r, "action"), Parameters: body.Parameters, OntologyVersion: body.OntologyVersion,
+			ActionType: actionName, Parameters: body.Parameters, OntologyVersion: body.OntologyVersion,
 			IdempotencyKey: r.Header.Get("Idempotency-Key"),
 			ScenarioID:     strings.TrimSpace(r.Header.Get(ScenarioHeader)),
 			Actor:          actor, Mode: mode,
@@ -318,9 +322,15 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 			ScheduledAt: scheduledAt,
 		})
 		if err != nil {
+			h.emitAndRecordAction(w, r, actionName, 0, mode == ModeApply, true)
 			httpx.WriteError(w, r, err)
 			return
 		}
+		var ontVer int64
+		if res != nil {
+			ontVer = res.OntologyVersion
+		}
+		h.emitAndRecordAction(w, r, actionName, ontVer, mode == ModeApply, false)
 		status := http.StatusOK
 		if res != nil && (res.Status == StatusPendingApproval || res.Status == StatusScheduled) {
 			status = http.StatusAccepted

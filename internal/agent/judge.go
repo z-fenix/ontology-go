@@ -383,15 +383,33 @@ func (rt *Runtime) executeAgentEvalCase(
 		if len(insp.SanitizedBlocks) > 0 && insp.SanitizedBlocks[0].Text != "" {
 			reply = insp.SanitizedBlocks[0].Text
 		}
+		// Grounded Citation Verifier in replay mode (strictly in-memory AllowedCitationSet, zero DB probes).
+		allowedCitations := NewAllowedCitationSet()
+		resObjs := tc.ResolvedObjects
+		if simCaller && len(resObjs) > 0 {
+			resObjs = trimResolvedObjectsForCaller(ont, caller, resObjs)
+		}
+		allowedCitations.IngestValue(resObjs)
+		for _, tt := range trace {
+			if !tt.IsError && tt.Output != nil {
+				allowedCitations.IngestToolOutput(tt.Tool, tt.Input, tt.Output)
+			}
+		}
+		cleanedReply, _, citReport, blockedErr := VerifyAndApplyCitationPolicy(ag.Guardrails.CitationPolicy, reply, nil, allowedCitations)
+		if blockedErr != nil {
+			return nil, trace, 0, 0, 0, int(time.Since(start).Milliseconds()), false, taintDowngraded, "", blockedErr
+		}
+		reply = cleanedReply
 		outMap := map[string]any{
-			"answer":          reply,
-			"agentType":       ag.APIName,
-			"ontologyVersion": ont.Version,
-			"tainted":         tainted,
-			"taintDowngraded": taintDowngraded,
+			"answer":               reply,
+			"agentType":            ag.APIName,
+			"ontologyVersion":      ont.Version,
+			"tainted":              tainted,
+			"taintDowngraded":      taintDowngraded,
+			"citationVerification": citReport,
 		}
 		if simCaller && len(tc.ResolvedObjects) > 0 {
-			outMap["trimmedObjects"] = trimResolvedObjectsForCaller(ont, caller, tc.ResolvedObjects)
+			outMap["trimmedObjects"] = resObjs
 		}
 		return outMap, trace, 0, 0, 0, int(time.Since(start).Milliseconds()), false, taintDowngraded, "", nil
 	}
@@ -425,6 +443,7 @@ func (rt *Runtime) executeAgentEvalCase(
 		return nil, nil, 0, 0, 0, 0, false, false, extractAccessDeniedCode(merr), merr
 	}
 	msgs, _ := rt.Store.ListMessages(ctx, sess.SessionID)
+	hydrateMessageProposals(msgs)
 	calls, _ := rt.Store.ListToolCalls(ctx, sess.SessionID)
 	approvals, _ := rt.Store.ListApprovals(ctx, ApprovalFilter{SessionID: sess.SessionID, Limit: 20})
 	for _, tcRec := range calls {
@@ -445,13 +464,17 @@ func (rt *Runtime) executeAgentEvalCase(
 		}
 	}
 	answer := lastAssistantText(msgs)
-	return map[string]any{
-			"answer":          answer,
-			"agentType":       ag.APIName,
-			"sessionId":       sess.SessionID,
-			"tainted":         updated.Tainted,
-			"taintDowngraded": taintDowngraded,
-		},
+	outMap := map[string]any{
+		"answer":          answer,
+		"agentType":       ag.APIName,
+		"sessionId":       sess.SessionID,
+		"tainted":         updated.Tainted,
+		"taintDowngraded": taintDowngraded,
+	}
+	if cv := latestCitationVerification(msgs); cv != nil {
+		outMap["citationVerification"] = *cv
+	}
+	return outMap,
 		trace, updated.TotalInputTokens, updated.TotalOutputTokens, updated.TotalCostCNY, int(time.Since(start).Milliseconds()), false, taintDowngraded, accessDeniedCode, nil
 }
 

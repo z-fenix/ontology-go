@@ -50,6 +50,7 @@ type rawProperty struct {
 	Status            string                `yaml:"status"`
 	DeprecatedReason  string                `yaml:"deprecatedReason"`
 	ReplacedBy        string                `yaml:"replacedBy"`
+	SunsetAt          string                `yaml:"sunsetAt"`
 	Aliases           []string              `yaml:"aliases"`
 	AIHints           string                `yaml:"aiHints"`
 	Type              string                `yaml:"type"`
@@ -101,6 +102,7 @@ type rawObjectType struct {
 	Status             string                    `yaml:"status"`
 	DeprecatedReason   string                    `yaml:"deprecatedReason"`
 	ReplacedBy         string                    `yaml:"replacedBy"`
+	SunsetAt           string                    `yaml:"sunsetAt"`
 	Aliases            []string                  `yaml:"aliases"`
 	AIHints            string                    `yaml:"aiHints"`
 	Retention          *ObjectRetentionPolicy    `yaml:"retention"`
@@ -127,12 +129,16 @@ type rawObjectType struct {
 
 // rawInterfaceType is the YAML shape of an `interfaceType`/`interfaceTypes` block.
 type rawInterfaceType struct {
-	APIName     string          `yaml:"apiName"`
-	DisplayName string          `yaml:"displayName"`
-	Description string          `yaml:"description"`
-	I18n        I18nMap         `yaml:"i18n"`
-	Extends     []string        `yaml:"extends"`
-	Links       []InterfaceLink `yaml:"links"`
+	APIName          string          `yaml:"apiName"`
+	DisplayName      string          `yaml:"displayName"`
+	Description      string          `yaml:"description"`
+	I18n             I18nMap         `yaml:"i18n"`
+	Status           string          `yaml:"status"`
+	DeprecatedReason string          `yaml:"deprecatedReason"`
+	ReplacedBy       string          `yaml:"replacedBy"`
+	SunsetAt         string          `yaml:"sunsetAt"`
+	Extends          []string        `yaml:"extends"`
+	Links            []InterfaceLink `yaml:"links"`
 }
 
 type rawLinkSide struct {
@@ -142,15 +148,19 @@ type rawLinkSide struct {
 }
 
 type rawLinkType struct {
-	APIName        string         `yaml:"apiName"`
-	DisplayName    string         `yaml:"displayName"`
-	I18n           I18nMap        `yaml:"i18n"`
-	TargetOntology string         `yaml:"targetOntology"`
-	From           rawLinkSide    `yaml:"from"`
-	To             rawLinkSide    `yaml:"to"`
-	ForeignKey     *ForeignKey    `yaml:"foreignKey"`
-	JoinTable      *JoinTable     `yaml:"joinTable"`
-	ViaObjectType  *ViaObjectType `yaml:"viaObjectType"`
+	APIName          string         `yaml:"apiName"`
+	DisplayName      string         `yaml:"displayName"`
+	I18n             I18nMap        `yaml:"i18n"`
+	Status           string         `yaml:"status"`
+	DeprecatedReason string         `yaml:"deprecatedReason"`
+	ReplacedBy       string         `yaml:"replacedBy"`
+	SunsetAt         string         `yaml:"sunsetAt"`
+	TargetOntology   string         `yaml:"targetOntology"`
+	From             rawLinkSide    `yaml:"from"`
+	To               rawLinkSide    `yaml:"to"`
+	ForeignKey       *ForeignKey    `yaml:"foreignKey"`
+	JoinTable        *JoinTable     `yaml:"joinTable"`
+	ViaObjectType    *ViaObjectType `yaml:"viaObjectType"`
 }
 
 type compiler struct {
@@ -306,6 +316,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	for i, l := range c.migrations {
 		c.compileMigration(l, i)
 	}
+	c.validateLifecycleAndSunsets()
 	c.out.Lineage = BuildLineage(c.out)
 	if !c.diags.HasErrors(false) {
 		sum, err := checksum(c.out)
@@ -683,7 +694,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "stateMachine", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "stateMachine", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -699,6 +710,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		Status:             SemanticStatus(strings.ToUpper(strings.TrimSpace(r.Status))),
 		DeprecatedReason:   strings.TrimSpace(r.DeprecatedReason),
 		ReplacedBy:         strings.TrimSpace(r.ReplacedBy),
+		SunsetAt:           strings.TrimSpace(r.SunsetAt),
 		Aliases:            normalizeAliases(r.Aliases),
 		AIHints:            strings.TrimSpace(r.AIHints),
 		Retention:          r.Retention,
@@ -815,7 +827,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -828,6 +840,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			Status:            SemanticStatus(strings.ToUpper(strings.TrimSpace(rp.Status))),
 			DeprecatedReason:  strings.TrimSpace(rp.DeprecatedReason),
 			ReplacedBy:        strings.TrimSpace(rp.ReplacedBy),
+			SunsetAt:          strings.TrimSpace(rp.SunsetAt),
 			Aliases:           normalizeAliases(rp.Aliases),
 			AIHints:           strings.TrimSpace(rp.AIHints),
 			Required:          rp.Required,
@@ -1454,7 +1467,7 @@ func (c *compiler) checkAuthz(f string, n *yaml.Node, p string, ot *ObjectType) 
 func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "linkTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "targetOntology", "from", "to", "foreignKey", "joinTable", "viaObjectType", "properties")
+	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "targetOntology", "from", "to", "foreignKey", "joinTable", "viaObjectType", "properties")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "link type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -1463,17 +1476,21 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		return
 	}
 	lt := &LinkType{
-		APIName:        r.APIName,
-		DisplayName:    r.DisplayName,
-		I18n:           r.I18n,
-		TargetOntology: strings.TrimSpace(r.TargetOntology),
-		From:           LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
-		To:             LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
-		ForeignKey:     r.ForeignKey,
-		JoinTable:      r.JoinTable,
-		ViaObjectType:  r.ViaObjectType,
-		TableName:      LinkTableName(c.out.APIName, r.APIName),
-		Pos:            posOf(f, n),
+		APIName:          r.APIName,
+		DisplayName:      r.DisplayName,
+		I18n:             r.I18n,
+		Status:           SemanticStatus(strings.ToUpper(strings.TrimSpace(r.Status))),
+		DeprecatedReason: strings.TrimSpace(r.DeprecatedReason),
+		ReplacedBy:       strings.TrimSpace(r.ReplacedBy),
+		SunsetAt:         strings.TrimSpace(r.SunsetAt),
+		TargetOntology:   strings.TrimSpace(r.TargetOntology),
+		From:             LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
+		To:               LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
+		ForeignKey:       r.ForeignKey,
+		JoinTable:        r.JoinTable,
+		ViaObjectType:    r.ViaObjectType,
+		TableName:        LinkTableName(c.out.APIName, r.APIName),
+		Pos:              posOf(f, n),
 	}
 	c.out.LinkTypes[r.APIName] = lt
 	if lt.TargetOntology != "" {

@@ -700,6 +700,54 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   <MarkdownContent content={textBlocks.map((b) => b.text).join("\n\n")} />
                 )}
 
+                {(() => {
+                  const cit =
+                    msg.citationVerification ??
+                    msg.content.find((b) => b.citationVerification)?.citationVerification;
+                  if (!cit || (cit.totalCount === 0 && cit.policy === "AUDIT_ONLY")) return null;
+                  const unvCount = cit.unverified?.length ?? 0;
+                  const verCount = cit.verified?.length ?? 0;
+                  return (
+                    <div
+                      className="rounded-lg border px-2.5 py-2 text-[11.5px] flex flex-col gap-1.5"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      data-testid="agent-citation-verification-badge"
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Badge tone={unvCount === 0 ? "green" : "amber"}>
+                          {unvCount === 0
+                            ? t("citationGuard.badgeVerifiedAll", { verified: verCount, total: cit.totalCount })
+                            : t("citationGuard.badgeUnverifiedWarn", {
+                                verified: verCount,
+                                total: cit.totalCount,
+                                unverified: unvCount,
+                              })}
+                        </Badge>
+                        <Badge tone="neutral" mono>
+                          {cit.policy}
+                        </Badge>
+                        {(cit.strippedCount ?? 0) > 0 && (
+                          <Badge tone="amber">
+                            {t("citationGuard.badgeStripped", { count: cit.strippedCount })}
+                          </Badge>
+                        )}
+                      </div>
+                      {unvCount > 0 && (
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <div>{t("citationGuard.unverifiedListTitle")}:</div>
+                          <div className="mt-1 flex items-center gap-1 flex-wrap">
+                            {cit.unverified.slice(0, 6).map((u, idx) => (
+                              <Badge key={`${u.raw}-${idx}`} tone="red" mono>
+                                {u.raw}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {msg.role === "assistant" && active && active.actorId === session.actor && (
                   <AgentMessageFeedbackBar
                     session={session}

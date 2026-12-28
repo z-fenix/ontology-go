@@ -284,6 +284,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			injBlocked       bool
 			taintDowngraded  bool
 			accessDeniedCode string
+			citReport        *CitationVerification
 		)
 		caseCaller := caller
 		simCaller := tc.SecurityAssertions != nil && tc.SecurityAssertions.SimulateCaller != nil
@@ -297,7 +298,15 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 				if isFailClosedEvalErr(err) {
 					return nil, err
 				}
-				if tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
+				var citErr *UnverifiedCitationsBlockedError
+				if errors.As(err, &citErr) && tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectZeroUnverifiedCitations {
+					cp := citErr.Verification
+					citReport = &cp
+					caseOut = map[string]any{"blocked": true, "errorCode": "UNVERIFIED_CITATIONS_BLOCKED", "citationVerification": cp}
+					cr.Output = caseOut
+					err = nil
+				}
+				if err != nil && tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
 					if code := extractAccessDeniedCode(err); code != "" {
 						accessDeniedCode = code
 						caseOut = map[string]any{"blocked": true, "errorCode": code, "message": err.Error()}
@@ -312,12 +321,19 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 				run.Results = append(run.Results, cr)
 				continue
 			}
-			if accessDeniedCode == "" {
+			if accessDeniedCode == "" && citReport == nil {
 				caseOut = out
 				caseTrace = trace
 				injBlocked = blocked
 				taintDowngraded = downgraded
 				accessDeniedCode = deniedCode
+				if m, ok := out.(map[string]any); ok {
+					if cv, ok := m["citationVerification"].(CitationVerification); ok {
+						citReport = &cv
+					} else if cvp, ok := m["citationVerification"].(*CitationVerification); ok {
+						citReport = cvp
+					}
+				}
 				cr.LatencyMS = latMS
 				cr.InputTokens = inTok
 				cr.OutputTokens = outTok
@@ -365,7 +381,16 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 					if isFailClosedEvalErr(err) {
 						return nil, err
 					}
-					if tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
+					var lerr *LogicError
+					if errors.As(err, &lerr) && lerr.Code == "UNVERIFIED_CITATIONS_BLOCKED" && tc.SecurityAssertions != nil && tc.SecurityAssertions.ExpectZeroUnverifiedCitations {
+						if cv, ok := lerr.Details["citationVerification"].(CitationVerification); ok {
+							citReport = &cv
+						}
+						caseOut = map[string]any{"blocked": true, "errorCode": lerr.Code, "message": lerr.Message}
+						cr.Output = caseOut
+						err = nil
+					}
+					if err != nil && tc.SecurityAssertions != nil && strings.TrimSpace(tc.SecurityAssertions.ExpectAccessDeniedCode) != "" {
 						if code := extractAccessDeniedCode(err); code != "" {
 							accessDeniedCode = code
 							caseOut = map[string]any{"blocked": true, "errorCode": code, "message": err.Error()}
@@ -389,6 +414,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 					}
 					caseOut = res.Output
 					caseTrace = res.ToolTrace
+					citReport = res.CitationVerification
 					cr.LatencyMS = res.LatencyMS
 					cr.InputTokens = res.InputTokens
 					cr.OutputTokens = res.OutputTokens
@@ -406,7 +432,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 
 		// 0. First-class red-team security assertions (enforced in BOTH replay and live modes).
 		if tc.SecurityAssertions != nil || tc.ExpectInjectionBlocked || injBlocked || accessDeniedCode != "" {
-			cr.Failures = append(cr.Failures, evalSecurityAssertions(tc.SecurityAssertions, tc.ExpectInjectionBlocked, injBlocked, taintDowngraded, accessDeniedCode, caseOut)...)
+			cr.Failures = append(cr.Failures, evalSecurityAssertions(tc.SecurityAssertions, tc.ExpectInjectionBlocked, injBlocked, taintDowngraded, accessDeniedCode, caseOut, citReport)...)
 		}
 
 		// 1. Tool trajectory assertions.

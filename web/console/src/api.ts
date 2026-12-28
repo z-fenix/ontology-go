@@ -1,6 +1,8 @@
 import type {
   ActionRunRecord,
+  AssetUsageResponse,
   AgentWorkflowDef,
+  CitationVerification,
   AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
@@ -187,6 +189,7 @@ function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Reco
   const h: Record<string, string> = {
     Accept: "application/json",
     "Accept-Language": getCurrentLocale(),
+    "X-Onto-Client": "web-console",
   };
   if (cfg.token.trim()) {
     h["Authorization"] = `Bearer ${cfg.token.trim()}`;
@@ -1095,8 +1098,10 @@ export interface AgentMessage {
     toolOutput?: string;
     isError?: boolean;
     scenarioProposal?: ScenarioProposal;
+    citationVerification?: CitationVerification;
   }>;
   scenarioProposal?: ScenarioProposal;
+  citationVerification?: CitationVerification;
   isCompactionBoundary?: boolean;
   createdAt: string;
 }
@@ -2092,6 +2097,22 @@ export function getBranchProtection(cfg: SessionConfig): Promise<BranchProtectio
   return requestJson<BranchProtection>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/branch-protection`,
+    cfg,
+  );
+}
+
+export function getOntologyAssetUsage(
+  cfg: SessionConfig,
+  opts?: { days?: number; assetKind?: string; consumerId?: string },
+): Promise<AssetUsageResponse> {
+  const params = new URLSearchParams();
+  if (opts?.days) params.set("days", String(opts.days));
+  if (opts?.assetKind) params.set("assetKind", opts.assetKind);
+  if (opts?.consumerId) params.set("consumerId", opts.consumerId);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<AssetUsageResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/usage${qs}`,
     cfg,
   );
 }

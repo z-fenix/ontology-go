@@ -337,6 +337,7 @@ export interface Property {
   status?: SemanticStatus | string;
   deprecatedReason?: string;
   replacedBy?: string;
+  sunsetAt?: string;
   aliases?: string[];
   aiHints?: string;
   derivedFrom?: string;
@@ -573,6 +574,7 @@ export interface ObjectType {
   status?: SemanticStatus | string;
   deprecatedReason?: string;
   replacedBy?: string;
+  sunsetAt?: string;
   aliases?: string[];
   aiHints?: string;
   retention?: ObjectRetentionPolicy;
@@ -599,6 +601,10 @@ export interface LinkType {
   apiName: string;
   displayName?: string;
   i18n?: I18nMap;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  sunsetAt?: string;
   targetOntology?: string;
   from: LinkSide;
   to: LinkSide;
@@ -616,6 +622,10 @@ export interface InterfaceType {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  sunsetAt?: string;
   extends?: string[];
   ancestors?: string[];
   properties: Record<string, Property>;
@@ -690,6 +700,10 @@ export interface ActionType {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  sunsetAt?: string;
   actionLog?: boolean;
   undoable?: boolean;
   parameters: Record<string, ActionParam>;
@@ -743,6 +757,7 @@ export interface LLMFunctionSpec {
   outputSchema?: Record<string, unknown>;
   maxRetries?: number;
   promptVersion?: string;
+  citationPolicy?: "AUDIT_ONLY" | "STRIP_UNVERIFIED" | "BLOCK_ON_UNVERIFIED" | string;
 }
 
 export interface FunctionType {
@@ -752,6 +767,10 @@ export interface FunctionType {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  sunsetAt?: string;
   parameters: Record<string, FunctionParam>;
   paramOrder: string[];
   output: { type: FunctionDataType; fields?: Record<string, StructField>; fieldOrder?: string[] };
@@ -933,6 +952,7 @@ export interface AgentGuardrailConfig {
   taintDowngradeToApproval?: boolean;
   canaryProtection?: boolean;
   maxPromptLeakChars?: number;
+  citationPolicy?: "AUDIT_ONLY" | "STRIP_UNVERIFIED" | "BLOCK_ON_UNVERIFIED" | string;
 }
 
 export interface AgentType {
@@ -2681,6 +2701,8 @@ export interface BranchProtection {
   disallowSelfApproval: boolean;
   dismissStaleApprovals: boolean;
   requireSdkCompat?: boolean;
+  requireCleanSunset?: boolean;
+  usageLookbackDays?: number;
   evalGateMode?: EvalGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
@@ -2787,11 +2809,83 @@ export interface ProposalCheck {
     | "blast_radius"
     | "sdk_consumer_compatibility"
     | "aip_eval_regression"
+    | "cross_ontology_consumers"
+    | "active_usage_sunset"
     | "approvals"
     | string;
   status: "PASS" | "WARN" | "FAIL" | string;
   summary: string;
   details?: Record<string, unknown>;
+}
+
+export interface AssetUsageConsumerBreakdown {
+  consumerId: string;
+  readCount: number;
+  writeCount: number;
+  errorCount: number;
+  totalCalls: number;
+  lastSeenAt: string;
+}
+
+export interface AssetUsageItem {
+  assetKind: string;
+  assetName: string;
+  propertyName?: string;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  sunsetAt?: string;
+  readCount: number;
+  writeCount: number;
+  errorCount: number;
+  totalCalls: number;
+  lastSeenAt: string;
+  consumers: AssetUsageConsumerBreakdown[];
+}
+
+export interface AssetUsageResponse {
+  ontology: string;
+  days: number;
+  sinceDate: string;
+  totalReads: number;
+  totalWrites: number;
+  totalErrors: number;
+  activeConsumers: number;
+  deprecatedActiveAssets: number;
+  items: AssetUsageItem[];
+}
+
+export interface ActiveUsageSunsetViolation {
+  assetKind: string;
+  assetName: string;
+  propertyName?: string;
+  changeKind: string;
+  violationType: "SUNSET_NOT_REACHED" | "ACTIVE_USAGE" | string;
+  status?: string;
+  sunsetAt?: string;
+  totalCalls?: number;
+  consumers?: AssetUsageConsumerBreakdown[];
+}
+
+export interface CitationRef {
+  kind: "object" | "document" | string;
+  raw: string;
+  objectType?: string;
+  pk?: string;
+  mediaSet?: string;
+  documentId?: string;
+  filename?: string;
+  page?: number;
+  reason?: string;
+}
+
+export interface CitationVerification {
+  policy: "AUDIT_ONLY" | "STRIP_UNVERIFIED" | "BLOCK_ON_UNVERIFIED" | string;
+  totalCount: number;
+  verified: CitationRef[];
+  unverified: CitationRef[];
+  verifiedRatio: number;
+  strippedCount?: number;
 }
 
 export interface ProposalDetail {

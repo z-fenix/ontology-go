@@ -407,6 +407,12 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			if p.Sensitivity == spec.SensConfidential || p.Sensitivity == spec.SensRestricted {
 				s["description"] = string(p.Sensitivity) + ": null (and listed in __redacted) when the caller's clearance is lower."
 			}
+			if p.Status == spec.StatusDeprecated {
+				s["deprecated"] = true
+				if p.SunsetAt != "" {
+					s["x-sunset-at"] = p.SunsetAt
+				}
+			}
 			props[pn] = s
 			fields = append(fields, pn)
 			fields = appendFieldNames(fields, pn, p.Fields, p.FieldOrder)
@@ -425,6 +431,12 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			}}
 		if ot.StateMachine != nil {
 			objSchema["x-ontology-state-machine"] = ot.StateMachine
+		}
+		if ot.Status == spec.StatusDeprecated {
+			objSchema["deprecated"] = true
+			if ot.SunsetAt != "" {
+				objSchema["x-sunset-at"] = ot.SunsetAt
+			}
 		}
 		schemas[tn] = objSchema
 		schemas[tn+"Page"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
@@ -460,20 +472,31 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}}
 
 		objBase := base + "/objects/" + url.PathEscape(name)
-		paths[objBase+"/search"] = m{"servers": querySrv, "post": m{
+		searchOp := m{
 			"operationId": "search" + tn, "summary": "Search " + name, "tags": []string{name},
 			"requestBody": jsonBody(ref(tn + "SearchRequest")),
 			"responses":   mergeM(m{"200": okResponse("One page of "+name+" objects.", ref(tn+"Page"))}, stdErrors()),
-		}}
-		paths[objBase+"/aggregate"] = m{"servers": querySrv, "post": m{
+		}
+		aggOp := m{
 			"operationId": "aggregate" + tn, "summary": "Aggregate " + name, "tags": []string{name},
 			"requestBody": jsonBody(ref(tn + "AggregateRequest")),
 			"responses":   mergeM(m{"200": okResponse("Aggregation result.", ref("AggregateResult"))}, stdErrors()),
-		}}
-		paths[objBase+"/{pk}"] = m{"servers": querySrv, "parameters": []m{pkParam}, "get": m{
+		}
+		getOp := m{
 			"operationId": "get" + tn, "summary": "Get one " + name, "tags": []string{name},
 			"responses": mergeM(m{"200": okResponse("The object.", ref(tn))}, stdErrors()),
-		}}
+		}
+		if ot.Status == spec.StatusDeprecated {
+			for _, op := range []m{searchOp, aggOp, getOp} {
+				op["deprecated"] = true
+				if ot.SunsetAt != "" {
+					op["x-sunset-at"] = ot.SunsetAt
+				}
+			}
+		}
+		paths[objBase+"/search"] = m{"servers": querySrv, "post": searchOp}
+		paths[objBase+"/aggregate"] = m{"servers": querySrv, "post": aggOp}
+		paths[objBase+"/{pk}"] = m{"servers": querySrv, "parameters": []m{pkParam}, "get": getOp}
 		for _, nav := range ont.NavigationNames(name) {
 			n, ok := ont.Navigate(name, nav)
 			if !ok {
@@ -491,13 +514,22 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				}
 				summary = fmt.Sprintf("Federated %s.%s linked to a %s (%s)", n.TargetOntology, n.Target, name, nav)
 			}
-			paths[objBase+"/{pk}/links/"+url.PathEscape(nav)] = m{"servers": querySrv, "parameters": []m{pkParam}, "get": m{
+			linkOp := m{
 				"operationId": component(strings.ToLower(tn[:1]) + tn[1:] + "Links" + upperFirst(nav)),
 				"summary":     summary,
 				"tags":        []string{name},
 				"parameters":  []m{{"name": "pageSize", "in": "query", "required": false, "schema": m{"type": "integer", "minimum": 1, "maximum": 1000}}},
 				"responses":   mergeM(m{"200": okResponse("Linked objects visible to the caller.", respSchema)}, stdErrors()),
-			}}
+			}
+			if (n.Link != nil && n.Link.Status == spec.StatusDeprecated) || ot.Status == spec.StatusDeprecated {
+				linkOp["deprecated"] = true
+				if n.Link != nil && n.Link.SunsetAt != "" {
+					linkOp["x-sunset-at"] = n.Link.SunsetAt
+				} else if ot.SunsetAt != "" {
+					linkOp["x-sunset-at"] = ot.SunsetAt
+				}
+			}
+			paths[objBase+"/{pk}/links/"+url.PathEscape(nav)] = m{"servers": querySrv, "parameters": []m{pkParam}, "get": linkOp}
 		}
 		if ot.Search != nil && ot.Search.Enabled {
 			hasText := len(ot.Search.TextFields) > 0
@@ -615,16 +647,27 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
 		ifBase := base + "/interfaces/" + url.PathEscape(iname)
-		paths[ifBase+"/search"] = m{"servers": querySrv, "post": m{
+		ifSearchOp := m{
 			"operationId": "searchInterface" + component(iname), "summary": "Search interface " + iname, "tags": []string{"interfaces"},
 			"requestBody": jsonBody(ref(itn + "SearchRequest")),
 			"responses":   mergeM(m{"200": okResponse("One page of objects implementing "+iname+".", ref(itn+"Page"))}, stdErrors()),
-		}}
-		paths[ifBase+"/aggregate"] = m{"servers": querySrv, "post": m{
+		}
+		ifAggOp := m{
 			"operationId": "aggregateInterface" + component(iname), "summary": "Aggregate interface " + iname, "tags": []string{"interfaces"},
 			"requestBody": jsonBody(ref(itn + "AggregateRequest")),
 			"responses":   mergeM(m{"200": okResponse("Merged aggregation across implementing types.", ref("AggregateResult"))}, stdErrors()),
-		}}
+		}
+		if it.Status == spec.StatusDeprecated {
+			schemas[itn+"Object"].(m)["deprecated"] = true
+			for _, op := range []m{ifSearchOp, ifAggOp} {
+				op["deprecated"] = true
+				if it.SunsetAt != "" {
+					op["x-sunset-at"] = it.SunsetAt
+				}
+			}
+		}
+		paths[ifBase+"/search"] = m{"servers": querySrv, "post": ifSearchOp}
+		paths[ifBase+"/aggregate"] = m{"servers": querySrv, "post": ifAggOp}
 	}
 
 	schemas["ObjectSetDef"] = m{"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
@@ -896,7 +939,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
 		fnBase := base + "/functions/" + url.PathEscape(fname) + "/execute"
-		paths[fnBase] = m{"servers": querySrv, "post": m{
+		fnOp := m{
 			"operationId": "execute" + component(upperFirst(fname)),
 			"summary":     "Execute read-only function " + fname,
 			"description": strings.TrimSpace(ft.DisplayName + ". " + ft.Description),
@@ -907,7 +950,14 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				"200": okResponse("Function result.", ref(fnComp+"Response")),
 				"403": errorResponse("WEBHOOK_NOT_DECLARED or PERMISSION_DENIED."),
 			}, stdErrors()),
-		}}
+		}
+		if ft.Status == spec.StatusDeprecated {
+			fnOp["deprecated"] = true
+			if ft.SunsetAt != "" {
+				fnOp["x-sunset-at"] = ft.SunsetAt
+			}
+		}
+		paths[fnBase] = m{"servers": querySrv, "post": fnOp}
 	}
 
 	for _, name := range sortedKeys(ont.ActionTypes) {
@@ -960,12 +1010,12 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"429": errorResponse("RATE_LIMITED (see Retry-After)."),
 		})
 		actBase := base + "/actions/" + url.PathEscape(name)
-		paths[actBase+"/validate"] = m{"servers": actionSrv, "post": m{
+		valOp := m{
 			"operationId": "validate" + an, "summary": "Validate " + name, "description": desc, "tags": []string{"actions"},
 			"requestBody": jsonBody(ref(an + "Request")),
 			"responses":   mergeM(m{"200": okResponse("Valid.", ref("ApplyResult"))}, actionErrors),
-		}}
-		paths[actBase+"/apply"] = m{"servers": actionSrv, "post": m{
+		}
+		applyOp := m{
 			"operationId": "apply" + an, "summary": "Run " + name, "description": desc, "tags": []string{"actions"},
 			"parameters": []m{
 				{"name": "Idempotency-Key", "in": "header", "required": false, "schema": m{"type": "string"}},
@@ -973,12 +1023,23 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			},
 			"requestBody": jsonBody(ref(an + "Request")),
 			"responses":   mergeM(m{"200": okResponse("COMMITTED, WRITEBACK_PENDING, or SCENARIO_RECORDED.", ref("ApplyResult"))}, actionErrors),
-		}}
-		paths[actBase+"/applyBatch"] = m{"servers": actionSrv, "post": m{
+		}
+		batchOp := m{
 			"operationId": "applyBatch" + an, "summary": "Run " + name + " for several parameter sets", "tags": []string{"actions"},
 			"requestBody": jsonBody(ref(an + "BatchRequest")),
 			"responses":   mergeM(m{"200": okResponse("One result or error per item.", ref("BatchResponse"))}, stdErrors()),
-		}}
+		}
+		if at.Status == spec.StatusDeprecated {
+			for _, op := range []m{valOp, applyOp, batchOp} {
+				op["deprecated"] = true
+				if at.SunsetAt != "" {
+					op["x-sunset-at"] = at.SunsetAt
+				}
+			}
+		}
+		paths[actBase+"/validate"] = m{"servers": actionSrv, "post": valOp}
+		paths[actBase+"/apply"] = m{"servers": actionSrv, "post": applyOp}
+		paths[actBase+"/applyBatch"] = m{"servers": actionSrv, "post": batchOp}
 	}
 
 	tags := []m{}

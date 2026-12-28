@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Action Service
-  version: 1.1.0
+  version: 1.2.0
   description: Validates and runs actions (rules, Go/TypeScript/Python functions, write-back webhooks with compensation)
     and serves the audit trail.
   license:

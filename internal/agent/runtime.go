@@ -641,10 +641,16 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			}
 		}
 	}
-	flushAgentTrace := func(status, answer, errMsg string) {
+	flushAgentTrace := func(status, answer, errMsg string, extraOut ...map[string]any) {
 		mode := ProviderModeLive
 		if strings.EqualFold(sess.ProviderName, "planner") || strings.EqualFold(sess.ProviderName, "replay") {
 			mode = ProviderModeReplay
+		}
+		outJSON := map[string]any{"answer": answer, "status": status}
+		for _, m := range extraOut {
+			for k, v := range m {
+				outJSON[k] = v
+			}
 		}
 		rt.recordExecutionTrace(ctx, ExecutionTrace{
 			OrgID:           tenant.OrgFrom(ctx),
@@ -658,7 +664,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			ActorID:         caller.ID,
 			Markings:        sess.Markings,
 			InputJSON:       map[string]any{"prompt": traceUserPrompt, "permissionMode": sess.PermissionMode, "taskId": sess.TaskID},
-			OutputJSON:      map[string]any{"answer": answer, "status": status},
+			OutputJSON:      outJSON,
 			Status:          status,
 			ErrorMessage:    errMsg,
 			TotalDurationMS: max64(1, time.Since(traceStart).Milliseconds()),
@@ -666,6 +672,18 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			OutputTokens:    traceOutTok,
 			CostCNY:         traceCost,
 		}, traceSpans)
+	}
+
+	allowedCitations := NewAllowedCitationSet()
+	if histMsgs, herr := rt.Store.ListMessages(ctx, sess.SessionID); herr == nil {
+		for _, hm := range histMsgs {
+			for _, blk := range hm.Content {
+				if blk.Type == "tool_result" && !blk.IsError {
+					allowedCitations.IngestToolOutput(blk.ToolName, blk.ToolInput, blk.ToolOutput)
+					allowedCitations.AddMediaPayloads(blk.ToolMedia)
+				}
+			}
+		}
 	}
 
 	ephemeralToolMedia := map[string][]MediaPayload{}
@@ -1008,14 +1026,6 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			})
 		}
 
-		asstMsg := &Message{
-			SessionID: sess.SessionID,
-			TurnID:    turn.TurnID,
-			Role:      "assistant",
-			Content:   resp.Blocks,
-		}
-		_ = rt.Store.AppendMessage(ctx, asstMsg)
-
 		// Extract tool_use blocks.
 		var toolCalls []ContentBlock
 		for _, blk := range resp.Blocks {
@@ -1024,10 +1034,108 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			}
 		}
 
-		// If no tool calls, turn is complete!
+		// If no tool calls, verify grounded citations against turn AllowedCitationSet and complete turn.
 		if len(toolCalls) == 0 {
-			finalAns := lastAssistantText([]Message{*asstMsg})
-			flushAgentTrace("SUCCEEDED", finalAns, "")
+			finalAns := lastAssistantText([]Message{{Content: resp.Blocks}})
+			_, _, citReport, blockedErr := VerifyAndApplyCitationPolicy(guardCfg.CitationPolicy, finalAns, nil, allowedCitations)
+			citStatus := "SUCCEEDED"
+			if blockedErr != nil {
+				citStatus = "BLOCKED"
+			}
+			traceSpans = append(traceSpans, ExecutionSpan{
+				SpanKind: SpanKindGuardrail,
+				Name:     "citation_verification",
+				OutputJSON: map[string]any{
+					"policy":          citReport.Policy,
+					"totalCount":      citReport.TotalCount,
+					"verifiedCount":   len(citReport.Verified),
+					"unverifiedCount": len(citReport.Unverified),
+					"verifiedRatio":   citReport.VerifiedRatio,
+					"strippedCount":   citReport.StrippedCount,
+				},
+				DurationMS: 1,
+				Status:     citStatus,
+			})
+			if len(citReport.Unverified) > 0 {
+				actionTaken := SecActionAudited
+				severity := SecSeverityMedium
+				switch citReport.Policy {
+				case spec.CitationPolicyStripUnverified:
+					actionTaken = SecActionStripped
+					severity = SecSeverityHigh
+				case spec.CitationPolicyBlockOnUnverified:
+					actionTaken = SecActionBlocked
+					severity = SecSeverityHigh
+				}
+				rt.recordSecurityEvent(ctx, SecurityEvent{
+					OrgID:           tenant.OrgFrom(ctx),
+					Ontology:        sess.Ontology,
+					SessionID:       sess.SessionID,
+					AgentType:       sess.AgentType,
+					ActorID:         caller.ID,
+					Category:        SecCatUnverifiedCitation,
+					Severity:        severity,
+					ActionTaken:     actionTaken,
+					DetectorRule:    "grounded_citation_verifier",
+					ExcerptRedacted: fmt.Sprintf("%d unverified citation(s) under %s", len(citReport.Unverified), citReport.Policy),
+					Details:         map[string]any{"citationVerification": citReport},
+				})
+				rt.emit(ctx, sess.SessionID, "security.alert", map[string]any{
+					"category":             SecCatUnverifiedCitation,
+					"policy":               citReport.Policy,
+					"unverifiedCount":      len(citReport.Unverified),
+					"citationVerification": citReport,
+				})
+			}
+			if blockedErr != nil {
+				flushAgentTrace("BLOCKED", "", blockedErr.Error(), map[string]any{"citationVerification": citReport})
+				now := time.Now().UTC()
+				turn.Status = "FAILED"
+				turn.ErrorMessage = blockedErr.Error()
+				turn.FinishedAt = &now
+				_ = rt.Store.UpdateTurn(ctx, turn)
+				sess.Status = SessionFailed
+				_ = rt.Store.UpdateSession(ctx, sess)
+				rt.emit(ctx, sess.SessionID, "session.error", map[string]any{
+					"turnId":               turn.TurnID,
+					"errorCode":            "UNVERIFIED_CITATIONS_BLOCKED",
+					"error":                blockedErr.Error(),
+					"citationVerification": citReport,
+				})
+				return blockedErr
+			}
+			if citReport.StrippedCount > 0 {
+				for i := range resp.Blocks {
+					if resp.Blocks[i].Type == "text" && resp.Blocks[i].Text != "" {
+						cleaned, _, _, _ := VerifyAndApplyCitationPolicy(spec.CitationPolicyStripUnverified, resp.Blocks[i].Text, nil, allowedCitations)
+						resp.Blocks[i].Text = cleaned
+					}
+				}
+			}
+			attached := false
+			for i := range resp.Blocks {
+				if resp.Blocks[i].Type == "text" {
+					cp := citReport
+					resp.Blocks[i].CitationVerification = &cp
+					attached = true
+					break
+				}
+			}
+			if !attached {
+				cp := citReport
+				resp.Blocks = append(resp.Blocks, ContentBlock{Type: "citation_verification", CitationVerification: &cp})
+			}
+			asstMsg := &Message{
+				SessionID:            sess.SessionID,
+				TurnID:               turn.TurnID,
+				Role:                 "assistant",
+				Content:              resp.Blocks,
+				CitationVerification: &citReport,
+			}
+			_ = rt.Store.AppendMessage(ctx, asstMsg)
+
+			finalAns = lastAssistantText([]Message{*asstMsg})
+			flushAgentTrace("SUCCEEDED", finalAns, "", map[string]any{"citationVerification": citReport})
 			now := time.Now().UTC()
 			turn.Status = "COMPLETED"
 			turn.FinishedAt = &now
@@ -1038,6 +1146,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				"turnId": turn.TurnID, "provider": turn.Provider, "model": turn.Model,
 				"failoverFrom": resp.FailoverFrom, "failoverReason": resp.FailoverReason,
 				"usage": resp.Usage, "totalCostCny": sess.TotalCostCNY,
+				"citationVerification": citReport,
 			})
 			rt.emit(ctx, sess.SessionID, "session.completed", map[string]any{
 				"sessionId": sess.SessionID, "status": sess.Status,
@@ -1061,6 +1170,14 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			}
 			return nil
 		}
+
+		asstMsg := &Message{
+			SessionID: sess.SessionID,
+			TurnID:    turn.TurnID,
+			Role:      "assistant",
+			Content:   resp.Blocks,
+		}
+		_ = rt.Store.AppendMessage(ctx, asstMsg)
 
 		// Doom-loop guard: detect 3 consecutive identical tool call signatures.
 		sig := string(mustJSON(toolCalls))
@@ -1207,6 +1324,10 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		var resultBlocks []ContentBlock
 		for _, tc := range toolCalls {
 			if res, ok := resultsByID[tc.ToolUseID]; ok {
+				if !res.IsError {
+					allowedCitations.IngestToolOutput(tc.ToolName, tc.ToolInput, res.ToolOutput)
+					allowedCitations.AddMediaPayloads(res.ToolMedia)
+				}
 				if ms := extractToolMarkings(res.ToolOutput); len(ms) > 0 {
 					turn.Markings = authz.UnionMarkings(turn.Markings, ms)
 					sess.Markings = authz.UnionMarkings(sess.Markings, ms)
@@ -1461,6 +1582,9 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 
 	backend := rt.backendFor(sess.Ontology)
 	hdrs := caller.Headers(sess.ActiveScenarioID)
+	if hdrs.Get("X-Onto-Client") == "" {
+		hdrs.Set("X-Onto-Client", agentClientHeader(sess.AgentType))
+	}
 
 	// 1. Safe non-destructive scenario_create auto-executes in default & auto_safe
 	if td.Name == "scenario_create" {

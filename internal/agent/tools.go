@@ -481,10 +481,21 @@ func multimodalObjectTypesForSession(ont *spec.CompiledOntology, sess *Session) 
 	return out
 }
 
+func agentClientHeader(agentOrFn string) string {
+	name := strings.TrimSpace(agentOrFn)
+	if name == "" {
+		return "agent/aip-runtime"
+	}
+	return "agent/" + name
+}
+
 // executeReadOnlyTool runs any read-only tool and returns (outputText, isError).
 func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOntology, sess *Session, caller Caller, tool ToolDef, args map[string]any) (string, bool) {
 	backend := rt.backendFor(sess.Ontology)
 	hdrs := caller.Headers(sess.ActiveScenarioID)
+	if hdrs.Get("X-Onto-Client") == "" {
+		hdrs.Set("X-Onto-Client", agentClientHeader(sess.AgentType))
+	}
 
 	if otArg := strArg(args, "objectType"); otArg != "" {
 		switch tool.Name {

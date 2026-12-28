@@ -142,6 +142,17 @@ function formatCheckSummary(ck: ProposalCheck, t: TFunction): string {
         ? t("governance.checkSummary.federationPass", { total })
         : t("governance.checkSummary.federationFail", { impacted, total });
     }
+    case "active_usage_sunset": {
+      const days = Number(details.lookbackDays ?? 14);
+      const count = Number(details.violationCount ?? 0);
+      if (count === 0 || ck.status === "PASS") {
+        return t("governance.checkSummary.activeUsageSunsetPass", { days });
+      }
+      if (ck.status === "FAIL") {
+        return t("governance.checkSummary.activeUsageSunsetFail", { count, days });
+      }
+      return t("governance.checkSummary.activeUsageSunsetWarn", { count, days });
+    }
     case "aip_eval_regression": {
       const mode = String(details.mode ?? "replay");
       if (details.skipped || mode === "off") return t("governance.checkSummary.evalGateOff");
@@ -476,7 +487,9 @@ export function ProposalWorkbench({
   const handleMergeClick = () => {
     if (!detail) return;
     const needsAck =
-      (detail.protection.requireBreakingAck || detail.protection.requireSdkCompat !== false) &&
+      (detail.protection.requireBreakingAck ||
+        detail.protection.requireSdkCompat !== false ||
+        Boolean(detail.protection.requireCleanSunset)) &&
       (detail.hasBreakingChanges ||
         detail.impact?.riskLevel === "HIGH" ||
         detail.impact?.riskLevel === "CRITICAL");
@@ -838,6 +851,68 @@ export function ProposalWorkbench({
                                 </li>
                               ))}
                             </ul>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Gate 7: Impacted Cross-Ontology Consumer Breakdown */}
+                {(() => {
+                  const sunsetCk = detail.checks.find((c) => c.name === "active_usage_sunset");
+                  const lookbackDays = Number(sunsetCk?.details?.lookbackDays ?? detail.protection.usageLookbackDays ?? 14);
+                  const violations = (sunsetCk?.details?.violations as Array<{
+                    assetKind: string;
+                    assetName: string;
+                    propertyName?: string;
+                    changeKind: string;
+                    violationType: string;
+                    sunsetAt?: string;
+                    totalCalls?: number;
+                    consumers?: Array<{ consumerId: string; totalCalls: number }>;
+                  }> | undefined) ?? [];
+                  if (violations.length === 0) return null;
+                  return (
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--warning-border, var(--border-subtle))", background: "var(--bg-surface-muted)" }}
+                      data-testid="proposal-sunset-impact-panel"
+                    >
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                        <AlertTriangle size={13} style={{ color: "var(--warning-text, var(--accent))" }} />
+                        {t("governance.activeUsageSunsetImpactTitle", { count: violations.length })}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {violations.map((v, idx) => (
+                          <div
+                            key={`${v.assetKind}-${v.assetName}-${v.propertyName ?? ""}-${v.violationType}-${idx}`}
+                            className="rounded-md border p-2 text-[11.5px]"
+                            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="font-mono-num font-semibold">
+                                [{v.assetKind}] {v.assetName}
+                                {v.propertyName ? `.${v.propertyName}` : ""}
+                              </span>
+                              <Badge tone={v.violationType === "SUNSET_NOT_REACHED" ? "red" : "amber"} mono>
+                                {v.violationType}
+                              </Badge>
+                            </div>
+                            <div className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {v.violationType === "SUNSET_NOT_REACHED"
+                                ? t("governance.sunsetViolationNotReached", { sunsetAt: v.sunsetAt ?? "" })
+                                : t("governance.sunsetViolationActiveUsage", { calls: v.totalCalls ?? 0, days: lookbackDays })}
+                            </div>
+                            {v.consumers && v.consumers.length > 0 && (
+                              <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                                {v.consumers.map((c) => (
+                                  <Badge key={c.consumerId} tone="blue" mono>
+                                    {c.consumerId} ({c.totalCalls})
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
