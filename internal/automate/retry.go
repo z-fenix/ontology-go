@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -354,7 +355,7 @@ WHERE org_id = $2 AND ontology = $3 AND id = $4`, reason, orgID, ont.APIName, en
 		// Ensure JSON-roundtripped params remain clean maps.
 		if raw, err := json.Marshal(params); err == nil {
 			var cloned map[string]any
-			if json.Unmarshal(raw, &cloned) == nil && cloned != nil {
+			if exactjson.Unmarshal(raw, &cloned) == nil && cloned != nil {
 				params = cloned
 			}
 		}

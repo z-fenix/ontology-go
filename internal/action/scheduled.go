@@ -22,6 +22,7 @@ import (
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -115,7 +116,7 @@ func scanScheduledAction(row pgx.CollectableRow) (*ScheduledAction, error) {
 	}
 	rec.Parameters = KeptParameters{}
 	if len(rawParams) > 0 {
-		_ = json.Unmarshal(rawParams, &rec.Parameters)
+		_ = exactjson.Unmarshal(rawParams, &rec.Parameters)
 	}
 	rec.TargetVersions = map[string]int64{}
 	if len(rawVers) > 0 {

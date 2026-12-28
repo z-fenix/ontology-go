@@ -854,7 +854,7 @@ func (e *Engine) restageStep(baseCtx context.Context, ont *spec.CompiledOntology
 		}
 	}
 
-	vars := celVars(at, rp, stepObjs, stepActor)
+	vars := celVars(ont, at, rp, stepObjs, stepActor)
 	if err := e.attachLinks(stepCtx, ont, at, stepActor, rp, stepObjs, vars); err != nil {
 		ae := apperr.As(err)
 		return step, nil, violation(step, ae.Code, ae.Message, ae.Details)

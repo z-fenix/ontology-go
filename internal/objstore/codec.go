@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/acme/ontology/internal/platform/decimal"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -149,21 +150,11 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 		}
 		return b, nil
 	case spec.TDecimal:
-		switch x := v.(type) {
-		case string:
-			if _, ok := new(big.Rat).SetString(x); !ok {
-				return nil, invalid(p, v, "decimal string")
-			}
-			return x, nil
-		case json.Number:
-			return x.String(), nil
-		case float64:
-			return strconv.FormatFloat(x, 'f', -1, 64), nil
+		n, err := decimal.Number(v)
+		if err != nil {
+			return nil, invalid(p, v, "decimal")
 		}
-		if n, ok := toInt64(v); ok {
-			return strconv.FormatInt(n, 10), nil
-		}
-		return nil, invalid(p, v, "decimal")
+		return n.String(), nil
 	case spec.TDate:
 		switch x := v.(type) {
 		case string:
@@ -288,7 +279,7 @@ func decodeValue(p *spec.Property, v any) any {
 	if isJSONType(p.Type) || p.Type.Base == spec.TGeoPoint || p.Type.Base == spec.TGeoShape {
 		if s, ok := v.(string); ok {
 			var out any
-			if err := json.Unmarshal([]byte(s), &out); err == nil {
+			if err := exactjson.Unmarshal([]byte(s), &out); err == nil {
 				return out
 			}
 		}

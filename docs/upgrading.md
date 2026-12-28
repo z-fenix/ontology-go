@@ -31,6 +31,17 @@
   - 新建严格 RLS 表 `oms.asset_usage_daily`（已登记至租户清退流程）与共享无锁分片聚合器 `internal/platform/usage`；OMS 新增 `GET /api/v1/ontologies/{ont}/usage`、`ontoctl usage` CLI 及提案第 8 门禁 `active_usage_sunset`（可由主干保护 `requireCleanSunset` / `usageLookbackDays` 控制告警或阻断，配合 `428 BREAKING_CHANGE_ACK_REQUIRED` 事由放行）。
   - `AgentType.guardrails`（规则 `AG006`）与 `FunctionType.llm`（规则 `FT009`）新增 `citationPolicy: AUDIT_ONLY | STRIP_UNVERIFIED | BLOCK_ON_UNVERIFIED`：严格基于当前回合/执行已授权工具返回集构造纯内存 `AllowedCitationSet`（严禁反查主库杜绝侧信道），在策略为 `BLOCK_ON_UNVERIFIED` 时返回 `422 UNVERIFIED_CITATIONS_BLOCKED` 并在 `agent.security_event` 记录 `UNVERIFIED_CITATION`；`EvalCase.securityAssertions` 新增 `expectZeroUnverifiedCitations` 联动提案评测回归门禁。
 
+### 金额按十进制精确处理
+
+- **动作里的 `decimal` 不再丢失精度（无需迁移，请检查大额数据）**：
+  - 此前动作的 `decimal` 参数和函数返回的 `decimal` 都先转成浮点数，超过 15 位有效数字时会存错而不报错，例如 `99999999999999.99` 存成 `99999999999999.98`。审批、定时动作、外部写回和推演沙箱从数据库读回参数或编辑时也会丢失，并影响大于 2^53 的 `long`；审计记录、时间回溯和事件订阅显示的值同样可能不准。现在这些路径都保留每一位数字。
+  - **已经存错的值不会自动恢复。** 请核对超过 15 位有效数字、由动作写入的 `decimal` 属性，提交时的原值在 `edits.action_run` 的 `parameters` 里；经过审批的请看 `edits.approval_request` 的 `params`，定时执行的请看 `edits.scheduled_action` 的 `parameters_json`。
+  - 不是十进制数的参数现在返回 `400 INVALID_PARAMETER`，包括 `NaN`、`Infinity`、`0x10`、`1_000` 和超过 1000 位的数。
+- **`submissionCriteria`、审批条件和 `{{...}}` 模板精确计算 `decimal`（请检查现有表达式）**：
+  - `decimal` 参数和属性参与比较与加减乘除时不再有浮点误差，`amount + 0.2 == 0.3`（`amount` 为 0.1）现在成立。除以 0 会报错，条件按不通过处理。
+  - 对象的 `decimal` 属性可以直接与数字或另一个 `decimal` 比较和计算，不必再写 `double(...)`，已有的 `double(...)` 仍然可用。**两个 `decimal` 属性之间的比较以前按文本进行（`100.00` 小于 `20.00`），`+` 则是拼接文本，现在都按数值处理。** 与文本比较、拼接文本和直接输出时，仍是带小数位的文本。
+  - 表达式里直接写的数字仍受 15 位有效数字限制，更大的数请作为参数或属性传入。
+
 ---
 
 ## 升级到 1.1.0（从 1.0.0 升级）

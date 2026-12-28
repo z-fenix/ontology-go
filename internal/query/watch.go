@@ -20,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -167,7 +168,7 @@ ORDER BY id ASC LIMIT $4`, orgID, ontology, afterSeq, limit)
 			}
 			var payload objstore.ObjectEditedPayload
 			if len(rawPayload) > 0 {
-				_ = json.Unmarshal(rawPayload, &payload)
+				_ = exactjson.Unmarshal(rawPayload, &payload)
 			}
 			ev.Op = payload.Op
 			if ev.Op == "" {

@@ -1,6 +1,7 @@
 package action
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -13,29 +14,34 @@ import (
 )
 
 // celVars builds the CEL activation: primitives as-is, objects as property maps, plus `user`.
-func celVars(at *spec.ActionType, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) map[string]any {
+func celVars(ont *spec.CompiledOntology, at *spec.ActionType, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) map[string]any {
 	vars := map[string]any{}
 	for _, name := range at.ParamOrder {
 		p := at.Parameters[name]
 		switch p.Type.Kind {
 		case spec.KindObjectRef:
 			if ref, ok := rp.refs[name]; ok {
-				vars[name] = objectMap(objs[ref])
+				vars[name] = celObject(ont, objs[ref])
 			} else {
 				vars[name] = map[string]any{}
 			}
 		case spec.KindObjectRefList:
 			list := []any{}
 			for _, ref := range rp.refLists[name] {
-				list = append(list, objectMap(objs[ref]))
+				list = append(list, celObject(ont, objs[ref]))
 			}
 			vars[name] = list
 		default:
-			if v, ok := rp.values[name]; ok {
-				vars[name] = v
-			} else {
-				vars[name] = zeroValue(p.Type.Base) // optional and absent: typed zero value
+			v, ok := rp.values[name]
+			if !ok {
+				v = zeroValue(p.Type.Base) // optional and absent: typed zero value
 			}
+			if p.Type.Base == spec.TDecimal {
+				if d, err := expr.DecimalNumber(v); err == nil {
+					v = d
+				}
+			}
+			vars[name] = v
 		}
 	}
 	groups := make([]any, len(actor.Groups))
@@ -44,6 +50,54 @@ func celVars(at *spec.ActionType, rp *resolvedParams, objs map[objstore.ObjectRe
 	}
 	vars["user"] = map[string]any{"id": actor.ID, "kind": string(actor.Kind), "groups": groups}
 	return vars
+}
+
+// celObject returns the properties of o for CEL expressions, where decimals are calculated with exactly.
+func celObject(ont *spec.CompiledOntology, o *objstore.Object) map[string]any {
+	m := objectMap(o)
+	if o == nil || ont.ObjectTypes[o.Ref.Type] == nil {
+		return m
+	}
+	props := ont.ObjectTypes[o.Ref.Type].Properties
+	for name, v := range m {
+		if p := props[name]; p != nil {
+			m[name] = celValue(p.Type, p.Fields, v)
+		}
+	}
+	return m
+}
+
+func celValue(t spec.TypeRef, fields map[string]*spec.StructField, v any) any {
+	switch t.Base {
+	case spec.TDecimal:
+		return expr.StoredDecimal(v)
+	case spec.TInteger, spec.TLong:
+		if n, ok := v.(json.Number); ok { // a long integer that was kept as JSON, as in a scenario
+			if i, err := n.Int64(); err == nil {
+				return i
+			}
+		}
+	case spec.TArray:
+		if items, ok := v.([]any); ok && t.Elem != nil {
+			out := make([]any, len(items))
+			for i, item := range items {
+				out[i] = celValue(*t.Elem, fields, item)
+			}
+			return out
+		}
+	case spec.TStruct:
+		if m, ok := v.(map[string]any); ok {
+			out := make(map[string]any, len(m))
+			for name, item := range m {
+				if f := fields[name]; f != nil {
+					item = celValue(f.Type, f.Fields, item)
+				}
+				out[name] = item
+			}
+			return out
+		}
+	}
+	return v
 }
 
 func objectMap(o *objstore.Object) map[string]any {

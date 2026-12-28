@@ -161,7 +161,7 @@ func (e *Engine) attachLinks(ctx context.Context, ont *spec.CompiledOntology, at
 			resolved[lp.Key()] = &node{}
 			continue
 		}
-		m := objectMap(target)
+		m := celObject(ont, target)
 		parent.vars[hop] = m
 		resolved[lp.Key()] = &node{obj: target, vars: m}
 	}

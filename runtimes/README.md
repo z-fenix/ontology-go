@@ -38,6 +38,7 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 ```
 
 - 返回 `200 {"edits": [...]}`。每条编辑是 `{op, type, pk, changes?, expectedVersion?, linkType?, target?}`，`op` 取 CREATE / MODIFY / DELETE / LINK / UNLINK。
+- `decimal` 参数是 JSON 数字，对象的 `decimal` 属性是文本，两者都保留每一位数字。TypeScript 的 `JSON.parse` 和 Python 的 `json.loads` 会把 JSON 数字读成浮点数，只能保证 15 位有效数字；更大的金额请放在对象属性里，或用 Go（`functionsdk` 给出 `json.Number`）。计算金额请用十进制库，返回时用文本，如 `"changes": {"balance": "80.00"}`，平台会原样存储。
 - 业务规则拒绝返回 `422 {"errorCode": "...", "message": "..."}`，错误码原样返回给调用者。
 - 其他非 200 状态都按 `FUNCTION_FAILED` 处理。
 

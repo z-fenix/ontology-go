@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -396,10 +397,10 @@ ORDER BY from_pk, to_pk, recorded_at DESC, id DESC`, orgID, ont.APIName, lt.APIN
 				return err
 			}
 			if len(rawB) > 0 {
-				_ = json.Unmarshal(rawB, &sn.BeforeProps)
+				_ = exactjson.Unmarshal(rawB, &sn.BeforeProps)
 			}
 			if len(rawA) > 0 {
-				_ = json.Unmarshal(rawA, &sn.AfterProps)
+				_ = exactjson.Unmarshal(rawA, &sn.AfterProps)
 			}
 			k := [2]string{sn.FromPK, sn.ToPK}
 			beforeMap[k] = sn
@@ -431,10 +432,10 @@ ORDER BY from_pk, to_pk, recorded_at ASC, id ASC`, orgID, ont.APIName, lt.APINam
 				return err
 			}
 			if len(rawB) > 0 {
-				_ = json.Unmarshal(rawB, &sn.BeforeProps)
+				_ = exactjson.Unmarshal(rawB, &sn.BeforeProps)
 			}
 			if len(rawA) > 0 {
-				_ = json.Unmarshal(rawA, &sn.AfterProps)
+				_ = exactjson.Unmarshal(rawA, &sn.AfterProps)
 			}
 			k := [2]string{sn.FromPK, sn.ToPK}
 			afterMap[k] = sn
