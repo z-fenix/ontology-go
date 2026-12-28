@@ -4,12 +4,12 @@
 
 ## 升级到 1.1.0（从 1.0.0 升级）
 
-**1.1.0** 在 1.0.0 基础上补齐跨本体联邦与接口契约治理、HyperAuto 数据源自动发现与草稿引导建库、原生流程挖掘引擎与 Workshop 流程态势画布、纯 Go 零 CGO 多模态视觉在环 AIP Logic/Agent、零锁表对象类型重命名、五语言 OSDK 2.0 全特性对齐、以及安全裁剪实时外推事件订阅，并包含以下流水线增量水位与 UUID 格式修正。数据库迁移为 `000096`–`000099`。
+**1.1.0** 在 1.0.0 基础上补齐跨本体联邦与接口契约治理、HyperAuto 数据源自动发现与草稿引导建库、原生流程挖掘引擎与 Workshop 流程态势画布、纯 Go 零 CGO 多模态视觉在环 AIP Logic/Agent、零锁表对象类型重命名、五语言 OSDK 2.0 全特性对齐、以及安全裁剪实时外推事件订阅，并包含以下流水线增量水位与 UUID 格式修正。数据库迁移为 `000096`–`000100`。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000096`–`000099`（Helm 升级会自动按序执行）。四项迁移仅新增表、列与索引，不改动已有业务对象数据，也不对已有 `obj.*` 表执行重命名或排他锁变更。
+2. 执行数据库迁移 `000096`–`000100`（Helm 升级会自动按序执行）。前四项仅新增表、列与索引，`000100` 只更新属性转换的执行记录。五项迁移都不改动已有业务对象数据，也不对已有 `obj.*` 表执行重命名或排他锁变更。**用过 `transformProperty` 的部署，从执行迁移到 `oms` 升级完成之前，请不要发布本体。**
 3. 滚动更新全部平台服务与控制台：请**先升级 `oms`**，再升级 `pipeline-runner`、`query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`iam-service`，最后重启 `web-console`。
 4. 升级前如已启用 `automate-service`，无需新增 OMS 凭据：受管实时事件订阅由 `automate-service` 在后台复用已有 OpenFGA 与密钥库凭据执行，`oms` 仅做配置状态查询与唤醒协调。
 5. 全部服务完成升级前，请勿发布包含 `imports`/`exports`、`eventSubscriptions`、`renameObjectType`、`process_flow` 或视觉 `imageProperties` 的本体版本；建议先用新版 `ontoctl validate` 完成编译期校验，并在升级完成后运行 `recovery check`。
@@ -38,6 +38,14 @@
   - **严格按绑定服务主体（`servicePrincipal`）实时裁权**：发布前强制校验绑定账号为启用中的 `SERVICE` 类型主体（规则 `ES001`）；推送时实时校验 OpenFGA `viewer`、受限视图、CBAC Markings 与列级脱敏，Cipher 密文字段永不明文外推，不可见属性变更自动静默抑制，`REMOVED` 事件绝不携带变更后属性，每次外推与重放均以 `channel='event_subscription'` 写入高敏 fail-closed 读审计 `audit.read_log`。
   - 死信重放（`POST .../event-subscriptions/dlq/{id}/replay` 与 `ontoctl events replay`）在重放前重新校验服务主体当前启用状态与实时权限；若主体已被停用或丧失可见权限，立即标记为 `DROPPED_UNAUTHORIZED` 且绝不外呼目标地址。
   - 租户清退（`changeEvents` 类别）已自动涵盖 `edits.event_subscription_dlq` 与 `edits.event_subscription_cursor`。
+
+### 属性转换只执行一次
+
+- **发布本体时不再重复执行 `transformProperty`（迁移 `000100`，用过这种迁移的本体请核对数据）**：
+  - 1.0.0 里，只要 `transformProperty` 还留在源文件中，每次发布新版本都会再转换一次。`object.price * 100` 这类以原值计算的表达式，结果会一再改变。现在每条只执行一次；执行过以后又改了表达式，发布返回 `409 MIGRATION_CHANGED`，要再转换一次请换一个 `id`。
+  - 迁移会把 1.0.0 里执行过的转换记为已执行，升级后发布不会再转换。分批执行时失败的任务会保留进度，改好表达式后重新发布，会从停下的位置继续。
+  - **1.0.0 里已经重复转换的数据不会自动恢复。** 执行迁移后，请用不受行级安全限制的数据库账号（例如超级用户）列出最近一次之前的各次执行；没有结果就不受影响，有结果请核对这些属性的值：`SELECT org_id, ontology, object_type, details->>'property' AS property, version, applied_at FROM oms.applied_migration WHERE kind = 'transformProperty' AND NOT details ? 'expr' ORDER BY 1, 2, version;`
+  - 需要退回 1.0.0 时，请先从源文件里删除已经执行过的 `transformProperty`，否则下次发布又会转换。
 
 ### 流水线增量读取与数据格式修正
 
