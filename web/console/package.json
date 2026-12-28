@@ -9,7 +9,8 @@
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:browser": "node scripts/check-browser.mjs"
+    "test:browser": "node scripts/check-browser.mjs",
+    "test:e2e": "node scripts/verify-platform-e2e.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^6.0.1",

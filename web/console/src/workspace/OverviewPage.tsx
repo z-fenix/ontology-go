@@ -25,14 +25,14 @@ export interface OverviewPageProps {
   onHealthUpdate?: (ok: number, total: number) => void;
 }
 
-const SERVICE_NAMES: Array<{ key: string; zh: string; en: string }> = [
-  { key: "oms", zh: "元数据服务 (OMS)", en: "Metadata (OMS)" },
-  { key: "query", zh: "查询引擎 (Query)", en: "Query Engine" },
-  { key: "action", zh: "动作内核 (Action)", en: "Action Engine" },
-  { key: "agent", zh: "智能体服务 (Agent)", en: "Agent Runtime" },
-  { key: "iam", zh: "身份鉴权 (IAM)", en: "Identity (IAM)" },
-  { key: "pipeline", zh: "数据管道 (Pipeline)", en: "Pipeline Runner" },
-  { key: "func-host", zh: "函数托管 (Func)", en: "Function Host" },
+const SERVICE_NAMES: Array<{ id: string; probeKey: string; zh: string; en: string }> = [
+  { id: "oms", probeKey: "OMS (:8080)", zh: "元数据服务 (OMS)", en: "Metadata (OMS)" },
+  { id: "action", probeKey: "Action (:8081)", zh: "动作内核 (Action)", en: "Action Engine" },
+  { id: "query", probeKey: "Query (:8082)", zh: "查询引擎 (Query)", en: "Query Engine" },
+  { id: "graphql", probeKey: "GraphQL (:8084)", zh: "图查询网关 (GraphQL)", en: "GraphQL Gateway" },
+  { id: "workbench", probeKey: "Workbench (:8085)", zh: "工作台服务 (Workbench)", en: "Workbench Service" },
+  { id: "agent", probeKey: "Agent (:8086)", zh: "智能体服务 (Agent)", en: "Agent Runtime" },
+  { id: "iam", probeKey: "IAM (:8087)", zh: "身份鉴权 (IAM)", en: "Identity (IAM)" },
 ];
 
 export function OverviewPage({
@@ -48,6 +48,7 @@ export function OverviewPage({
   const [pending, setPending] = useState<ApprovalRequest[]>([]);
   const [recentRuns, setRecentRuns] = useState<ActionRunRecord[]>([]);
   const [health, setHealth] = useState<Record<string, { ok: boolean; latencyMs: number }>>({});
+  const [healthProbed, setHealthProbed] = useState<boolean>(false);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -63,6 +64,7 @@ export function OverviewPage({
       setHealth(healthMap);
       const entries = Object.values(healthMap);
       if (entries.length > 0) {
+        setHealthProbed(true);
         onHealthUpdate?.(entries.filter((e) => e.ok).length, entries.length);
       }
     } finally {
@@ -155,7 +157,34 @@ export function OverviewPage({
             data-testid="overview-services-panel"
           >
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold m-0">{t("workspace.overview.servicesTitle")}</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-[14px] font-semibold m-0">{t("workspace.overview.servicesTitle")}</h2>
+                {(() => {
+                  const totalCount = SERVICE_NAMES.length;
+                  const okCount = SERVICE_NAMES.filter((s) => health[s.probeKey]?.ok).length;
+                  const ratioLabel = healthProbed ? `${okCount}/${totalCount}` : "—";
+                  const statusText = !healthProbed
+                    ? t("overview.serviceChecking")
+                    : okCount === totalCount
+                      ? isEn
+                        ? "All Healthy"
+                        : "全部正常"
+                      : isEn
+                        ? "Attention"
+                        : "需关注";
+                  return (
+                    <span
+                      data-testid="overview-health-summary"
+                      className="inline-flex items-center gap-1.5 text-[12px] er-mono"
+                    >
+                      <StatusIndicator
+                        tone={!healthProbed ? "neutral" : okCount === totalCount ? "ok" : "warn"}
+                        label={`${ratioLabel} · ${statusText}`}
+                      />
+                    </span>
+                  );
+                })()}
+              </div>
               <ModernButton
                 size="sm"
                 variant="ghost"
@@ -166,12 +195,12 @@ export function OverviewPage({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {SERVICE_NAMES.map((svc) => {
-                const probe = health[svc.key];
+                const probe = health[svc.probeKey];
                 const isOk = probe ? probe.ok : undefined;
                 return (
                   <div
-                    key={svc.key}
-                    data-testid={`service-health-${svc.key}`}
+                    key={svc.id}
+                    data-testid={`service-health-${svc.id}`}
                     className="px-3 py-2 rounded-[4px] border flex items-center justify-between gap-2"
                     style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
                   >
