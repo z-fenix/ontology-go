@@ -599,13 +599,18 @@ func computeQuotaWarnings(u *OrganizationUsage) []string {
 
 // enforceOrgUserQuota checks MaxUsers before creating a new user in orgID.
 func (h *Handler) enforceOrgUserQuota(w http.ResponseWriter, r *http.Request, orgID string) bool {
-	usage, err := h.Svc.Store.MeasureOrganizationUsage(r.Context(), orgID)
-	if err != nil {
-		return true
+	quota, err := h.Svc.Store.GetOrganizationQuota(r.Context(), orgID)
+	var users int64
+	if err == nil && quota.MaxUsers > 0 {
+		users, err = h.Svc.Store.CountOrganizationUsers(r.Context(), orgID)
 	}
-	if usage.Quota.MaxUsers > 0 && usage.Users >= int64(usage.Quota.MaxUsers) {
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "QUOTA_ERROR", err.Error())
+		return false
+	}
+	if quota.MaxUsers > 0 && users >= int64(quota.MaxUsers) {
 		writeErr(w, http.StatusPaymentRequired, "TENANT_QUOTA_EXCEEDED",
-			fmt.Sprintf("organization %q reached maxUsers quota (%d/%d)", orgID, usage.Users, usage.Quota.MaxUsers))
+			fmt.Sprintf("organization %q reached maxUsers quota (%d/%d)", orgID, users, quota.MaxUsers))
 		return false
 	}
 	return true

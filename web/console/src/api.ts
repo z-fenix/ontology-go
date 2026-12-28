@@ -3460,17 +3460,17 @@ export function runAutonomousTask(
 export async function listAutonomousRuns(
   cfg: SessionConfig,
   opts: { ontology?: string; automation?: string; limit?: number } = {},
-): Promise<AutonomousRun[]> {
+): Promise<{ runs: AutonomousRun[]; ownOnly: boolean }> {
   const qs = new URLSearchParams();
   if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
   if (opts.automation) qs.set("automation", opts.automation);
   if (opts.limit) qs.set("limit", String(opts.limit));
-  const res = await requestJson<{ runs?: AutonomousRun[] }>(
+  const res = await requestJson<{ runs?: AutonomousRun[]; ownOnly?: boolean }>(
     AGENT_URL,
     `/api/v1/agent/autonomous/runs?${qs.toString()}`,
     cfg,
   );
-  return res.runs ?? [];
+  return { runs: res.runs ?? [], ownOnly: res.ownOnly ?? false };
 }
 
 // ---------- Visual Multi-Source Pipeline Builder & Data Quality ----------

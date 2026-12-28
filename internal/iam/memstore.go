@@ -1281,6 +1281,14 @@ func (m *MemStore) MeasureOrganizationUsage(_ context.Context, orgID string) (*O
 	return u, nil
 }
 
+func (m *MemStore) CountOrganizationUsers(ctx context.Context, orgID string) (int64, error) {
+	u, err := m.MeasureOrganizationUsage(ctx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return u.Users, nil
+}
+
 func (m *MemStore) EraseOrganizationData(_ context.Context, orgID string) OrganizationErasure {
 	m.mu.Lock()
 	defer m.mu.Unlock()

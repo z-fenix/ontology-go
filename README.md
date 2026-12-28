@@ -803,7 +803,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 | `GET /api/v1/ontologies/{ont}/actionRuns/{rid}` | 单个执行及其副作用状态 |
 | `GET /api/v1/ontologies/{ont}/actionRuns/{rid}/edits` | 该执行的对象编辑（变更和修改前的值） |
 
-可见范围：`ONTO_AUDIT_GROUPS` 里的组成员（审计员）能看所有执行；其他人在列表里只看到自己发起的执行，Agent 代表自己发起的执行可以按 rid 查看。非审计员按别人的 `actor` 筛选返回 403，看别人的单个执行返回 404。
+可见范围：`ONTO_AUDIT_GROUPS` 里的组成员（审计员）能看所有执行；其他人在列表里只看到自己发起的执行，Agent 代表自己发起的执行可以按 rid 查看。非审计员按别人的 `actor` 筛选返回 403，看别人的单个执行返回 404。审计员只读，不能强制撤销、跳过外部写回或擦除对象。沙箱审批组由 `ONTO_SCENARIO_APPROVER_GROUPS` 设置，没有设置时是平台管理员（`platform_admin`、`sys_admin`）。
 
 ### 限流
 按"调用者 × 动作类型"做令牌桶限流，作用于 validate、apply 和 applyBatch（批量请求按条数扣令牌）。超限返回 `429 RATE_LIMITED`，带 `Retry-After` 头。

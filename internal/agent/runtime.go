@@ -1582,7 +1582,7 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 
 		// Try CoW Scenario auto-staging first so reviewers and Workshop users see the exact simulated
 		// object diff and KPI deltas before promoting to production!
-		scenarioID := rt.ensureOpenScenario(ctx, backend, hdrs, sess, td.ActionName)
+		scenarioID, rejected := rt.ensureOpenScenario(ctx, backend, hdrs, sess, td.ActionName)
 
 		if scenarioID != "" {
 			staged, serr := backend.ApplyInScenario(ctx, hdrs, scenarioID, td.ActionName, call.ToolInput)
@@ -1600,11 +1600,15 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 				if proposal != nil {
 					diffDetail["scenarioProposal"] = proposal
 				}
+				summary := fmt.Sprintf("已在 CoW Scenario `%s` 完成沙箱模拟（未修改生产基线）。审批通过后将原子合并至生产数据。", scenarioID)
+				if len(rejected) > 0 {
+					summary += fmt.Sprintf("此前有 %d 项改动被驳回并已从沙箱移除：%s。", len(rejected), strings.Join(rejected, "、"))
+				}
 				res := rt.pauseForApprovalWithID(ctx, approvalID, sess, turnID, caller, call, ApprovalScenarioPromote,
 					fmt.Sprintf("审批沙箱推演并落地：%s", td.ActionName),
-					fmt.Sprintf("已在 CoW Scenario `%s` 完成沙箱模拟（未修改生产基线）。审批通过后将原子合并至生产数据。", scenarioID),
+					summary,
 					reqRole,
-					map[string]any{"toolName": td.Name, "actionName": td.ActionName, "scenarioId": scenarioID, "parameters": call.ToolInput},
+					map[string]any{"toolName": td.Name, "actionName": td.ActionName, "scenarioId": scenarioID, "stepRid": strArg(staged, "actionRid"), "parameters": call.ToolInput},
 					diffDetail)
 				if proposal != nil {
 					rt.emit(ctx, sess.SessionID, "scenario.proposal", map[string]any{
@@ -1721,9 +1725,13 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	}
 	owner := rt.takeCaller(sess.SessionID, decider, Caller{ID: sess.ActorID, OrgID: tenant.OrgFrom(ctx), Groups: sess.ActorGroups, Markings: sess.Markings})
 	if !approve {
+		message := fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note)
+		if removal := rt.withdrawRejected(ctx, sess, updated, owner, decider); removal != "" {
+			message += "\n" + removal
+		}
 		out := outcome{failed: true, payload: map[string]any{
 			"approvalId": app.ApprovalID, "approvalStatus": "REJECTED",
-			"decidedBy": decider.ID, "message": fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note),
+			"decidedBy": decider.ID, "message": message,
 		}}
 		rt.recordOutcome(ctx, sess, updated, out)
 		rt.notifyAgentApprovalDecided(ctx, updated, out)
@@ -1824,7 +1832,11 @@ func (rt *Runtime) carryOut(ctx context.Context, sess *Session, app *Approval, r
 	switch app.Kind {
 	case ApprovalScenarioPromote:
 		sid := strArg(app.Payload, "scenarioId")
-		commitOut, cerr := backend.CommitScenario(ctx, hdrs, sid)
+		var commitOut map[string]any
+		_, cerr := rt.dropRejectedSteps(ctx, backend, hdrs, sess.Ontology, sid)
+		if cerr == nil {
+			commitOut, cerr = backend.CommitScenario(ctx, hdrs, sid)
+		}
 		if cerr != nil {
 			if sess.ActiveScenarioID == sid { // what comes next would be staged on top of what cannot be committed
 				sess.ActiveScenarioID = ""

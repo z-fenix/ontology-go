@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -712,192 +713,39 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 	}
 
 	for idx, step := range rec.Actions {
-		at := ont.ActionTypes[step.ActionType]
-		if at == nil {
-			return nil, criteriaViolation(step, "ACTION_TYPE_NOT_FOUND",
-				fmt.Sprintf("action type %q no longer exists in ontology v%d", step.ActionType, ont.Version), nil)
-		}
-		stepActor := actor
-		if step.ActorID != "" {
-			stepActor.ID = step.ActorID
-		}
-		if step.OnBehalfOf != "" {
-			stepActor.OnBehalfOf = step.OnBehalfOf
-		}
-		stepCtx := objstore.WithScenarioOverlay(baseCtx, runningOverlay)
-
-		params, err := e.openParams(baseCtx, step.Parameters)
-		if err != nil {
-			return nil, err
-		}
-		rp, err := resolveParams(ont, at, params)
-		if err != nil {
-			ae := apperr.As(err)
-			return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-		}
-		env, criteria, err := e.compiledAction(ont, at)
-		if err != nil {
-			return nil, criteriaViolation(step, "COMPILE_ERROR", err.Error(), nil)
-		}
-		refs := rp.allRefs()
-		stepObjs, err := e.loader(stepCtx).GetMany(stepCtx, ont, refs)
-		if err != nil {
-			return nil, err
-		}
-		for _, ref := range refs {
-			if droppedOverlayRefs[ref] && stepObjs[ref] == nil {
-				continue
-			}
-			obj, ok := stepObjs[ref]
-			if !ok {
-				return nil, criteriaViolation(step, "OBJECT_NOT_FOUND",
-					fmt.Sprintf("referenced object %s no longer exists in baseline", ref), map[string]any{"object": ref.String()})
-			}
-			if ot := ont.ObjectTypes[ref.Type]; ot != nil {
-				if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, obj.Markings) {
-					return nil, criteriaViolation(step, "MARKING_REQUIRED",
-						fmt.Sprintf("object %s now requires markings not held by caller", ref), map[string]any{"object": ref.String()})
-				}
-				if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
-					if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, actor.ActorContext(), obj.Props); rerr != nil || !rvOK {
-						return nil, criteriaViolation(step, "OBJECT_NOT_FOUND",
-							fmt.Sprintf("object %s is no longer visible under restrictedView", ref), map[string]any{"object": ref.String()})
-					}
-				}
-			}
-		}
-
-		vars := celVars(at, rp, stepObjs, stepActor)
-		if err := e.attachLinks(stepCtx, ont, at, stepActor, rp, stepObjs, vars); err != nil {
-			ae := apperr.As(err)
-			return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-		}
-		val, err := e.evalSubmissionCriteria(stepCtx, ont, at, criteria, vars, rp, stepObjs, stepActor)
-		if err != nil {
-			return nil, err
-		}
-		if val.Result != StatusValid {
-			extra := map[string]any{"criteria": val.Criteria}
-			if len(val.ParameterErrors) > 0 {
-				extra["parameterErrors"] = val.ParameterErrors
-			}
-			return nil, criteriaViolation(step, "SUBMISSION_CRITERIA_FAILED", firstFailure(val), extra)
-		}
-
-		// Re-compute/adjust step edits against rebased state.
-		var stepEdits []objstore.Edit
-		if at.Function == nil {
-			stepEdits, err = expandRules(ont, at, env, vars, rp, stepObjs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
-				return e.lookupUpsertTarget(stepCtx, ont, at, ref, stepActor)
-			})
-			if err != nil {
-				ae := apperr.As(err)
-				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-			}
-			// Preserve previously generated PKs on OpCreate rules so later steps referencing them remain consistent.
-			for i := range stepEdits {
-				if stepEdits[i].Op == objstore.OpCreate && i < len(step.Edits) && step.Edits[i].Op == objstore.OpCreate && step.Edits[i].Ref.PK != "" {
-					stepEdits[i].Ref.PK = step.Edits[i].Ref.PK
-				}
-			}
-			if err := e.resolveUpsertEdits(stepCtx, ont, at, stepEdits, stepObjs, stepActor); err != nil {
-				ae := apperr.As(err)
-				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-			}
-			if err := e.resolveObjectifiedLinkEdits(stepCtx, ont, at, stepEdits, stepObjs, stepActor); err != nil {
-				ae := apperr.As(err)
-				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-			}
-		} else {
-			stepEdits = make([]objstore.Edit, len(step.Edits))
-			for i, ed := range step.Edits {
-				ed.Changes = cloneAnyMap(ed.Changes)
-				stepEdits[i] = ed
-			}
-		}
-
 		// Apply explicit conflict resolution overrides (TAKE_BASELINE / SET_VALUE) to the step's edits.
-		adjusted := make([]objstore.Edit, 0, len(stepEdits))
-		for _, ed := range stepEdits {
-			if droppedOverlayRefs[ed.Ref] {
-				continue
-			}
-			if ed.Op == objstore.OpModify {
-				ed.Changes = cloneAnyMap(ed.Changes)
-				for prop := range takeBaselineProps[ed.Ref] {
-					delete(ed.Changes, prop)
-				}
-				if lastStepForRef[ed.Ref] == idx {
-					for prop, v := range resolvedOverrides[ed.Ref] {
-						if ed.Changes == nil {
-							ed.Changes = map[string]any{}
-						}
-						ed.Changes[prop] = v
-					}
-				}
-				if len(ed.Changes) == 0 && !ed.SetMarkings {
+		adjust := func(stepEdits []objstore.Edit) []objstore.Edit {
+			adjusted := make([]objstore.Edit, 0, len(stepEdits))
+			for _, ed := range stepEdits {
+				if droppedOverlayRefs[ed.Ref] {
 					continue
 				}
+				if ed.Op == objstore.OpModify {
+					ed.Changes = cloneAnyMap(ed.Changes)
+					for prop := range takeBaselineProps[ed.Ref] {
+						delete(ed.Changes, prop)
+					}
+					if lastStepForRef[ed.Ref] == idx {
+						for prop, v := range resolvedOverrides[ed.Ref] {
+							if ed.Changes == nil {
+								ed.Changes = map[string]any{}
+							}
+							ed.Changes[prop] = v
+						}
+					}
+					if len(ed.Changes) == 0 && !ed.SetMarkings {
+						continue
+					}
+				}
+				adjusted = append(adjusted, ed)
 			}
-			adjusted = append(adjusted, ed)
+			return adjusted
 		}
-
-		// Re-verify stateMachine (OT040), writePolicy (OT038), markingInheritance, and property constraints!
-		if len(adjusted) > 0 {
-			if _, _, _, verr := e.checkEditsDetailed(stepCtx, ont, at, adjusted, stepObjs, stepActor); verr != nil {
-				ae := apperr.As(verr)
-				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-			}
-		}
-
-		// The caller stages these values anew, from opened parameters or as resolutions of conflicts.
-		if _, err := e.sealCipherEdits(stepCtx, ont, adjusted, stepObjs, actor); err != nil {
+		updStep, nextOv, err := e.restageStep(baseCtx, ont, actor, runningOverlay, step, droppedOverlayRefs, adjust, criteriaViolation)
+		if err != nil {
 			return nil, err
 		}
-
-		// Re-render PlannedEffects webhooks against the fresh rebased vars so no stale payload can ever be sent!
-		freshEffects, err := planEffects(ont, at, env, vars)
-		if err != nil {
-			return nil, criteriaViolation(step, "EFFECT_RENDER_FAILED", err.Error(), nil)
-		}
-		var effectsRaw json.RawMessage
-		if len(freshEffects) > 0 {
-			b, merr := json.Marshal(freshEffects)
-			if merr != nil {
-				return nil, merr
-			}
-			effectsRaw = b
-		}
-		needApproval, aerr := e.shouldRequireApproval(ont, at, vars)
-		if aerr != nil {
-			return nil, criteriaViolation(step, "APPROVAL_EVAL_FAILED", aerr.Error(), nil)
-		}
-
-		// Fold adjusted edits onto runningOverlay against current live baseline.
-		if len(adjusted) > 0 {
-			var foldRefs []objstore.ObjectRef
-			for _, ed := range adjusted {
-				foldRefs = append(foldRefs, ed.Ref)
-				if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
-					foldRefs = append(foldRefs, ed.Target)
-				}
-			}
-			foldBase, berr := e.Objects.GetMany(baseCtx, ont, foldRefs)
-			if berr != nil {
-				return nil, berr
-			}
-			_, _, nextOv, ferr := objstore.FoldScenarioEdits(ont, runningOverlay, adjusted, foldBase)
-			if ferr != nil {
-				ae := apperr.As(mapCommitErr(ferr))
-				return nil, criteriaViolation(step, ae.Code, ae.Message, ae.Details)
-			}
-			runningOverlay = nextOv
-		}
-
-		updStep := step
-		updStep.Edits = adjusted
-		updStep.PlannedEffects = effectsRaw
-		updStep.RequiresApproval = &needApproval
+		runningOverlay = nextOv
 		rebasedSteps = append(rebasedSteps, updStep)
 	}
 
@@ -939,6 +787,184 @@ func (e *Engine) RebaseScenario(ctx context.Context, ontology, scenarioID string
 		FastForwardedProperties: fastForwardedProps,
 		ResolvedConflicts:       resolvedCount,
 	}, nil
+}
+
+// stepViolation describes why a staged step does not hold any more.
+type stepViolation func(step objstore.ScenarioActionEntry, code, reason string, extra map[string]any) error
+
+// restageStep evaluates a staged step again on top of running: its submission criteria, state machine, write policy,
+// approval condition and effects. It returns the step as it is now and running with its edits. dropped names objects
+// that the scenario gave up; adjust, if set, changes what the step edits.
+func (e *Engine) restageStep(baseCtx context.Context, ont *spec.CompiledOntology, actor Actor, running *objstore.ScenarioOverlay,
+	step objstore.ScenarioActionEntry, dropped map[objstore.ObjectRef]bool, adjust func([]objstore.Edit) []objstore.Edit,
+	violation stepViolation) (objstore.ScenarioActionEntry, *objstore.ScenarioOverlay, error) {
+
+	at := ont.ActionTypes[step.ActionType]
+	if at == nil {
+		return step, nil, violation(step, "ACTION_TYPE_NOT_FOUND",
+			fmt.Sprintf("action type %q no longer exists in ontology v%d", step.ActionType, ont.Version), nil)
+	}
+	stepActor := actor
+	if step.ActorID != "" {
+		stepActor.ID = step.ActorID
+	}
+	if step.OnBehalfOf != "" {
+		stepActor.OnBehalfOf = step.OnBehalfOf
+	}
+	stepCtx := objstore.WithScenarioOverlay(baseCtx, running)
+
+	params, err := e.openParams(baseCtx, step.Parameters)
+	if err != nil {
+		return step, nil, err
+	}
+	rp, err := resolveParams(ont, at, params)
+	if err != nil {
+		ae := apperr.As(err)
+		return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+	}
+	env, criteria, err := e.compiledAction(ont, at)
+	if err != nil {
+		return step, nil, violation(step, "COMPILE_ERROR", err.Error(), nil)
+	}
+	refs := rp.allRefs()
+	stepObjs, err := e.loader(stepCtx).GetMany(stepCtx, ont, refs)
+	if err != nil {
+		return step, nil, err
+	}
+	for _, ref := range refs {
+		if dropped[ref] && stepObjs[ref] == nil {
+			continue
+		}
+		obj, ok := stepObjs[ref]
+		if !ok {
+			return step, nil, violation(step, "OBJECT_NOT_FOUND",
+				fmt.Sprintf("referenced object %s no longer exists in baseline", ref), map[string]any{"object": ref.String()})
+		}
+		if ot := ont.ObjectTypes[ref.Type]; ot != nil {
+			if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, obj.Markings) {
+				return step, nil, violation(step, "MARKING_REQUIRED",
+					fmt.Sprintf("object %s now requires markings not held by caller", ref), map[string]any{"object": ref.String()})
+			}
+			if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+				if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, actor.ActorContext(), obj.Props); rerr != nil || !rvOK {
+					return step, nil, violation(step, "OBJECT_NOT_FOUND",
+						fmt.Sprintf("object %s is no longer visible under restrictedView", ref), map[string]any{"object": ref.String()})
+				}
+			}
+		}
+	}
+
+	vars := celVars(at, rp, stepObjs, stepActor)
+	if err := e.attachLinks(stepCtx, ont, at, stepActor, rp, stepObjs, vars); err != nil {
+		ae := apperr.As(err)
+		return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+	}
+	val, err := e.evalSubmissionCriteria(stepCtx, ont, at, criteria, vars, rp, stepObjs, stepActor)
+	if err != nil {
+		return step, nil, err
+	}
+	if val.Result != StatusValid {
+		extra := map[string]any{"criteria": val.Criteria}
+		if len(val.ParameterErrors) > 0 {
+			extra["parameterErrors"] = val.ParameterErrors
+		}
+		return step, nil, violation(step, "SUBMISSION_CRITERIA_FAILED", firstFailure(val), extra)
+	}
+
+	// Re-compute/adjust step edits against rebased state.
+	var stepEdits []objstore.Edit
+	if at.Function == nil {
+		stepEdits, err = expandRules(ont, at, env, vars, rp, stepObjs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
+			return e.lookupUpsertTarget(stepCtx, ont, at, ref, stepActor)
+		})
+		if err != nil {
+			ae := apperr.As(err)
+			return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+		}
+		// Preserve previously generated PKs on OpCreate rules so later steps referencing them remain consistent.
+		for i := range stepEdits {
+			if stepEdits[i].Op == objstore.OpCreate && i < len(step.Edits) && step.Edits[i].Op == objstore.OpCreate && step.Edits[i].Ref.PK != "" {
+				stepEdits[i].Ref.PK = step.Edits[i].Ref.PK
+			}
+		}
+		if err := e.resolveUpsertEdits(stepCtx, ont, at, stepEdits, stepObjs, stepActor); err != nil {
+			ae := apperr.As(err)
+			return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+		}
+		if err := e.resolveObjectifiedLinkEdits(stepCtx, ont, at, stepEdits, stepObjs, stepActor); err != nil {
+			ae := apperr.As(err)
+			return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+		}
+	} else {
+		stepEdits = make([]objstore.Edit, len(step.Edits))
+		for i, ed := range step.Edits {
+			ed.Changes = cloneAnyMap(ed.Changes)
+			stepEdits[i] = ed
+		}
+	}
+
+	adjusted := stepEdits
+	if adjust != nil {
+		adjusted = adjust(stepEdits)
+	}
+
+	// Re-verify stateMachine (OT040), writePolicy (OT038), markingInheritance, and property constraints!
+	if len(adjusted) > 0 {
+		if _, _, _, verr := e.checkEditsDetailed(stepCtx, ont, at, adjusted, stepObjs, stepActor); verr != nil {
+			ae := apperr.As(verr)
+			return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+		}
+	}
+
+	// The caller stages these values anew, from opened parameters or as resolutions of conflicts.
+	if _, err := e.sealCipherEdits(stepCtx, ont, adjusted, stepObjs, actor); err != nil {
+		return step, nil, err
+	}
+
+	// Re-render PlannedEffects webhooks against the fresh rebased vars so no stale payload can ever be sent!
+	freshEffects, err := planEffects(ont, at, env, vars)
+	if err != nil {
+		return step, nil, violation(step, "EFFECT_RENDER_FAILED", err.Error(), nil)
+	}
+	var effectsRaw json.RawMessage
+	if len(freshEffects) > 0 {
+		b, merr := json.Marshal(freshEffects)
+		if merr != nil {
+			return step, nil, merr
+		}
+		effectsRaw = b
+	}
+	needApproval, aerr := e.shouldRequireApproval(ont, at, vars)
+	if aerr != nil {
+		return step, nil, violation(step, "APPROVAL_EVAL_FAILED", aerr.Error(), nil)
+	}
+
+	// Fold adjusted edits onto running against current live baseline.
+	if len(adjusted) > 0 {
+		var foldRefs []objstore.ObjectRef
+		for _, ed := range adjusted {
+			foldRefs = append(foldRefs, ed.Ref)
+			if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
+				foldRefs = append(foldRefs, ed.Target)
+			}
+		}
+		foldBase, berr := e.Objects.GetMany(baseCtx, ont, foldRefs)
+		if berr != nil {
+			return step, nil, berr
+		}
+		_, _, nextOv, ferr := objstore.FoldScenarioEdits(ont, running, adjusted, foldBase)
+		if ferr != nil {
+			ae := apperr.As(mapCommitErr(ferr))
+			return step, nil, violation(step, ae.Code, ae.Message, ae.Details)
+		}
+		running = nextOv
+	}
+
+	updStep := step
+	updStep.Edits = adjusted
+	updStep.PlannedEffects = effectsRaw
+	updStep.RequiresApproval = &needApproval
+	return updStep, running, nil
 }
 
 func cloneAnyMap(in map[string]any) map[string]any {

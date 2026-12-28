@@ -721,7 +721,7 @@ func (rt *Runtime) CancelWorkflowRun(ctx context.Context, caller Caller, runID s
 	if err != nil {
 		return nil, err
 	}
-	if !rt.canSeeRun(caller, run) {
+	if !rt.mayCancelRun(caller, run) {
 		return nil, forbidden("cannot cancel run %s started by another user", runID)
 	}
 	if run.Status == "SUCCEEDED" || run.Status == "CANCELLED" {

@@ -376,11 +376,22 @@ func (s *PGScenarioStore) SaveRebasedScenario(ctx context.Context, ontology, sce
 		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, baseVer, expectBaseOntVer)
 	}
 
-	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_object_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+	if err := replaceScenarioContentTx(ctx, tx, orgID, scenarioID, steps, overlay); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_link_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	return s.GetScenario(ctx, ontology, scenarioID)
+}
+
+// replaceScenarioContentTx replaces the overlays of a scenario and the edits and effects of steps, and opens it.
+func replaceScenarioContentTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID string, steps []ScenarioActionEntry, overlay *ScenarioOverlay) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_object_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_link_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return err
 	}
 
 	var objs []ScenarioObjectOverlay
@@ -396,13 +407,13 @@ func (s *PGScenarioStore) SaveRebasedScenario(ctx context.Context, ontology, sce
 		}
 	}
 	if err := upsertScenarioOverlaysTx(ctx, tx, orgID, scenarioID, objs, links); err != nil {
-		return nil, err
+		return err
 	}
 
 	for _, step := range steps {
 		editsJSON, err := json.Marshal(step.Edits)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		effectsJSON := []byte("[]")
 		if len(step.PlannedEffects) > 0 {
@@ -413,7 +424,7 @@ func (s *PGScenarioStore) SaveRebasedScenario(ctx context.Context, ontology, sce
 			SET edits = $4::jsonb, planned_effects = $5::jsonb, requires_approval = $6
 			WHERE org_id = $1 AND scenario_id = $2 AND seq = $3`,
 			orgID, scenarioID, step.Seq, string(editsJSON), string(effectsJSON), step.RequiresApproval); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -421,12 +432,63 @@ func (s *PGScenarioStore) SaveRebasedScenario(ctx context.Context, ontology, sce
 		UPDATE edits.scenario
 		SET status = 'OPEN', updated_at = now()
 		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RemoveScenarioAction implements ScenarioStore.
+func (s *PGScenarioStore) RemoveScenarioAction(ctx context.Context, ontology, scenarioID string, seq int64, expect []int64, later []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 FOR UPDATE`,
+		orgID, ontology, scenarioID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT seq FROM edits.scenario_action WHERE org_id = $1 AND scenario_id = $2 ORDER BY seq`, orgID, scenarioID)
+	if err != nil {
+		return nil, err
+	}
+	present, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	if err := checkStepRemoval(status, seq, expect, present); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_action WHERE org_id = $1 AND scenario_id = $2 AND seq = $3`, orgID, scenarioID, seq); err != nil {
+		return nil, err
+	}
+	if err := replaceScenarioContentTx(ctx, tx, orgID, scenarioID, later, overlay); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return s.GetScenario(ctx, ontology, scenarioID)
+}
+
+// checkStepRemoval makes sure that nothing happened to a scenario since the removal of a step was worked out.
+func checkStepRemoval(status string, seq int64, expect, present []int64) error {
+	if status != ScenarioOpen && status != ScenarioPendingApproval {
+		return fmt.Errorf("%w: scenario is %s", ErrScenarioState, status)
+	}
+	if !slices.Equal(expect, present) || !slices.Contains(present, seq) {
+		return fmt.Errorf("%w: the steps of the scenario changed concurrently", ErrScenarioState)
+	}
+	return nil
 }
 
 func loadScenarioOverlayTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID string) (*ScenarioOverlay, error) {
@@ -776,4 +838,25 @@ func (m *MemScenarioStore) SaveRebasedScenario(_ context.Context, ontology, scen
 		Actions: actions,
 		Overlay: r.Overlay.Clone(),
 	}, nil
+}
+
+// RemoveScenarioAction implements ScenarioStore.
+func (m *MemScenarioStore) RemoveScenarioAction(ctx context.Context, ontology, scenarioID string, seq int64, expect []int64, later []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error) {
+	m.mu.Lock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		m.mu.Unlock()
+		return nil, ErrScenarioNotFound
+	}
+	present := make([]int64, len(r.Actions))
+	for i, a := range r.Actions {
+		present[i] = a.Seq
+	}
+	if err := checkStepRemoval(r.Meta.Status, seq, expect, present); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	r.Actions = slices.DeleteFunc(r.Actions, func(a ScenarioActionEntry) bool { return a.Seq == seq })
+	m.mu.Unlock()
+	return m.SaveRebasedScenario(ctx, ontology, scenarioID, 0, later, overlay)
 }

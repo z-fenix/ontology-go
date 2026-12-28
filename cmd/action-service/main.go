@@ -183,10 +183,7 @@ func main() {
 			go authz.ListenInvalidations(ctx, pgConnect, visible)
 		}
 		auditGroups := splitList(os.Getenv("ONTO_AUDIT_GROUPS"))
-		approverGroups := splitList(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"))
-		if len(approverGroups) == 0 {
-			approverGroups = auditGroups
-		}
+		approverGroups := config.ScenarioApproverGroups()
 		requesterTokens := auth.RequesterTokensFromEnv()
 		schedulingRefused := action.SchedulingRefusal(os.Getenv("ONTO_AUTOMATE_ENABLED") == "true", requesterTokens)
 		if schedulingRefused != nil {

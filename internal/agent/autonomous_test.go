@@ -124,7 +124,7 @@ func TestDomainMemoryPromptABCompareAndAutonomousRunner(t *testing.T) {
 	if run.GuardrailMode != "READ_ONLY" || run.Status != "SUCCEEDED" || run.Answer == "" {
 		t.Fatalf("unexpected autonomous run: %+v", run)
 	}
-	runs, err := rt.DomainGov.ListAutonomousRuns(ctx, "mro", "", 10)
+	runs, err := rt.DomainGov.ListAutonomousRuns(ctx, "mro", "", nil, 10)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("expected 1 autonomous run persisted, got %d (err=%v)", len(runs), err)
 	}

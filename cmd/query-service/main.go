@@ -136,12 +136,7 @@ func main() {
 	}
 
 	store := objstore.New(pool)
-	var approverGroups []string
-	for _, g := range strings.Split(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"), ",") {
-		if g = strings.TrimSpace(g); g != "" {
-			approverGroups = append(approverGroups, g)
-		}
-	}
+	approverGroups := config.ScenarioApproverGroups()
 	attMgr := attachment.FromEnv(pool)
 	if attMgr != nil {
 		go func() {

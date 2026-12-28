@@ -68,7 +68,7 @@ func (e *Engine) Undo(ctx context.Context, audit AuditStore, req UndoRequest) (*
 	}
 	if (req.Force || req.SkipWriteback) && !req.IsAdmin {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
-			"force and skipWriteback options require ontology owner or audit administrator privilege")
+			"force and skipWriteback are only for scenario approvers and platform administrators")
 	}
 	if audit == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "AUDIT_UNAVAILABLE", "audit store is required for action undo")

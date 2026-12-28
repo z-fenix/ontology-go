@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -227,7 +228,8 @@ type DomainGovernanceStore interface {
 	DeletePromptVersion(ctx context.Context, id string) error
 
 	SaveAutonomousRun(ctx context.Context, run AutonomousRun) (*AutonomousRun, error)
-	ListAutonomousRuns(ctx context.Context, ontology, automationName string, limit int) ([]AutonomousRun, error)
+	// ListAutonomousRuns lists the latest runs, only those triggered by someone in triggeredBy unless it is nil.
+	ListAutonomousRuns(ctx context.Context, ontology, automationName string, triggeredBy []string, limit int) ([]AutonomousRun, error)
 }
 
 // ---------- PostgreSQL Implementation (PG 19 Strict RLS + pgvector HNSW) ----------
@@ -746,7 +748,7 @@ RETURNING id, org_id, ontology, automation_name, trigger_kind, object_type, obje
 	return &out, nil
 }
 
-func (s *PGDomainGovernanceStore) ListAutonomousRuns(ctx context.Context, ontology, automationName string, limit int) ([]AutonomousRun, error) {
+func (s *PGDomainGovernanceStore) ListAutonomousRuns(ctx context.Context, ontology, automationName string, triggeredBy []string, limit int) ([]AutonomousRun, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -761,8 +763,9 @@ FROM agent.autonomous_run
 WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
   AND ($3 = '' OR automation_name = $3)
+  AND ($4::text[] IS NULL OR triggered_by = ANY($4))
 ORDER BY created_at DESC
-LIMIT $4`, orgID, ontology, automationName, limit)
+LIMIT $5`, orgID, ontology, automationName, triggeredBy, limit)
 		if err != nil {
 			return err
 		}
@@ -1068,7 +1071,7 @@ func (s *MemoryDomainGovernanceStore) SaveAutonomousRun(ctx context.Context, run
 	return &cp, nil
 }
 
-func (s *MemoryDomainGovernanceStore) ListAutonomousRuns(ctx context.Context, ontology, automationName string, limit int) ([]AutonomousRun, error) {
+func (s *MemoryDomainGovernanceStore) ListAutonomousRuns(ctx context.Context, ontology, automationName string, triggeredBy []string, limit int) ([]AutonomousRun, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgID := tenant.OrgFrom(ctx)
@@ -1081,6 +1084,9 @@ func (s *MemoryDomainGovernanceStore) ListAutonomousRuns(ctx context.Context, on
 			continue
 		}
 		if automationName != "" && r.AutomationName != automationName {
+			continue
+		}
+		if triggeredBy != nil && !slices.Contains(triggeredBy, r.TriggeredBy) {
 			continue
 		}
 		out = append(out, r)

@@ -372,7 +372,15 @@ func (rt *Runtime) canSeeRun(c Caller, run *WorkflowRun) bool {
 	if c.mayUse(run.Ontology) != nil {
 		return false
 	}
-	if c.isAny(run.TriggeredBy) || c.hasAnyGroup("auditors") || rt.isAdmin(c) {
+	return c.HasGroup("auditors") || rt.mayCancelRun(c, run)
+}
+
+// mayCancelRun tells who may cancel a run: everyone who may see it except auditors, who only read.
+func (rt *Runtime) mayCancelRun(c Caller, run *WorkflowRun) bool {
+	if c.mayUse(run.Ontology) != nil {
+		return false
+	}
+	if c.isAny(run.TriggeredBy) || rt.isAdmin(c) {
 		return true
 	}
 	for _, st := range run.NodeStates {

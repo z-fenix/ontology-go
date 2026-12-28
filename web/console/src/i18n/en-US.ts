@@ -1671,6 +1671,7 @@ export const enUS = {
     ONLINE_EVAL_SKIPPED: "Online evaluation sampling reached its daily sample count or cost budget cap.",
     LLM_PROVIDER_NOT_CONFIGURED: "No live LLM provider credentials are configured (live mode never silently degrades).",
     COPILOT_MAIN_BRANCH_FORBIDDEN: "YAML Modeling Copilot is restricted to draft branches and cannot target production main.",
+    AUDITOR_READ_ONLY: "Auditors only read: you can view these steps, but not replay them.",
     TRACE_ACCESS_DENIED: "You are not authorized to view this execution trace (owner, auditor, or matching CBAC markings required).",
     TRACE_NOT_FOUND: "Requested AIP execution trace was not found.",
     PROMPT_VERSION_NOT_FOUND: "Requested candidate prompt version was not found.",

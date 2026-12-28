@@ -260,9 +260,6 @@ func (h *Handler) requireComments(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Service) isCommentAdmin(c Caller) bool {
-	if s.isAuditor(c) {
-		return true
-	}
 	for _, role := range c.Roles {
 		switch strings.ToLower(strings.TrimSpace(role)) {
 		case "admin", "ontology_admin", "owner", "iam:admin":

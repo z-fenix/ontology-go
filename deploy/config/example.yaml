@@ -66,7 +66,7 @@ sweep:
   olderThan: 5m                     # ONTO_SWEEP_OLDER_THAN
 
 audit:
-  groups: []                        # ONTO_AUDIT_GROUPS, e.g. [auditors]
+  groups: []                        # ONTO_AUDIT_GROUPS, e.g. [auditors]; they only read
 
 rateLimit: ""                       # ONTO_RATE_LIMIT, e.g. "60/10"; empty = unlimited
 rateLimitAgent: ""                  # ONTO_RATE_LIMIT_AGENT
