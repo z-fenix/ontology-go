@@ -8,10 +8,10 @@ export interface ListDef {
 }
 
 export const LISTS: ListDef[] = [
-  { status: "OPEN", title: "待处理", accent: "#579dff" },
-  { status: "IN_PROGRESS", title: "处理中", accent: "#f5cd47" },
-  { status: "DONE", title: "已完成", accent: "#4bce97" },
-  { status: "CANCELLED", title: "已取消", accent: "#8c9bab" },
+  { status: "OPEN", title: "待处理", accent: "#0a55c4" },
+  { status: "IN_PROGRESS", title: "处理中", accent: "#b7791f" },
+  { status: "DONE", title: "已完成", accent: "#216e4e" },
+  { status: "CANCELLED", title: "已取消", accent: "#6b778c" },
 ];
 
 export const STATUS_TITLE: Record<WorkOrderStatus, string> = {
@@ -28,20 +28,17 @@ export interface PriorityDef {
 }
 
 export const PRIORITIES: PriorityDef[] = [
-  { level: 1, name: "紧急", color: "#f87168" },
-  { level: 2, name: "高", color: "#fea362" },
-  { level: 3, name: "中", color: "#f5cd47" },
-  { level: 4, name: "低", color: "#4bce97" },
-  { level: 5, name: "最低", color: "#579dff" },
+  { level: 1, name: "紧急", color: "#ae2e24" },
+  { level: 2, name: "高", color: "#b65c02" },
+  { level: 3, name: "标准", color: "#7f5f01" },
+  { level: 4, name: "低", color: "#216e4e" },
+  { level: 5, name: "最低", color: "#0a55c4" },
 ];
 
 export function priorityOf(o: WorkOrder): PriorityDef | null {
   return PRIORITIES.find((p) => p.level === o.priority) ?? null;
 }
 
-// Move mirrors the submission criteria of updateWorkOrderStatus
-// (examples/ontology/action-types/update-work-order-status.yaml). Starting work needs a
-// technician, so OPEN -> IN_PROGRESS goes through assignWorkOrder instead.
 export type Move = "same" | "assign" | "update" | "forbidden";
 
 export function moveKind(from: WorkOrderStatus, to: WorkOrderStatus): Move {
@@ -74,7 +71,19 @@ export function formatDue(iso: string): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-const AVATAR_COLORS = ["#1f845a", "#0c66e4", "#6e5dc6", "#c9372c", "#e56910", "#206a83", "#ae2e24", "#5e4db2"];
+export function formatRemaining(iso: string, now: number, state: DueState | null): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return formatDue(iso);
+  if (state === "done") return formatDue(iso);
+  const diffMs = t - now;
+  const absHours = Math.max(1, Math.round(Math.abs(diffMs) / 3600_000));
+  if (diffMs < 0) {
+    return absHours >= 24 ? `已超期 ${Math.round(absHours / 24)}天` : `已超期 ${absHours}h`;
+  }
+  return absHours >= 24 ? `剩余 ${Math.round(absHours / 24)}天` : `剩余 ${absHours}h`;
+}
+
+const AVATAR_COLORS = ["#1f845a", "#0a55c4", "#206a83", "#ae2e24", "#9a5b13", "#385a7c", "#216e4e", "#4b5d78"];
 
 export function avatarColor(key: string): string {
   let h = 0;
@@ -108,7 +117,7 @@ export function matches(o: WorkOrder, f: Filters): boolean {
   if (f.unassignedOnly && o.technicianId) return false;
   const q = f.text.trim().toLowerCase();
   if (!q) return true;
-  return [o.workOrderId, o.summary, o.description ?? "", o.tailNumber, o.technician?.name ?? ""]
+  return [o.workOrderId, o.summary, o.description ?? "", o.tailNumber, o.aircraft?.baseAirport ?? "", o.technician?.name ?? ""]
     .some((s) => s.toLowerCase().includes(q));
 }
 
