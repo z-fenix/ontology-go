@@ -146,6 +146,8 @@ type Store interface {
 	ListOrganizationLifecycleReceipts(ctx context.Context, orgID string, limit int) ([]OrganizationLifecycleReceipt, error)
 	RevokeOrganizationSessionsAndPATs(ctx context.Context, orgID string) (sessions int, pats int, err error)
 	MeasureOrganizationUsage(ctx context.Context, orgID string) (*OrganizationUsage, error)
+	// CountOrganizationUsers counts the users of an organization who are not erased.
+	CountOrganizationUsers(ctx context.Context, orgID string) (int64, error)
 	EraseOrganizationData(ctx context.Context, orgID string) OrganizationErasure
 
 	// Audit Logs
@@ -1811,41 +1813,59 @@ func (s *PGStore) RevokeOrganizationSessionsAndPATs(ctx context.Context, orgID s
 	return int(ctSess.RowsAffected()), int(ctPAT.RowsAffected()), nil
 }
 
+// MeasureOrganizationUsage counts what an organization uses. A figure that cannot be measured is an error, never 0.
 func (s *PGStore) MeasureOrganizationUsage(ctx context.Context, orgID string) (*OrganizationUsage, error) {
 	q, err := s.GetOrganizationQuota(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
 	u := &OrganizationUsage{OrgID: orgID, Quota: *q}
-	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.user WHERE org_id = $1 AND status <> 'ERASED'`, orgID).Scan(&u.Users)
-	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.session WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()`, orgID).Scan(&u.ActiveSessions)
-	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.personal_access_token WHERE org_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, orgID).Scan(&u.ActivePATs)
-	// Measure storage & daily LLM cost defensively across optional platform tables.
-	_ = tenant.WithReadTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
-		var attBytes, mediaBytes int64
-		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM edits.attachment WHERE org_id = $1`, orgID).Scan(&attBytes)
-		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM media.item WHERE org_id = $1`, orgID).Scan(&mediaBytes)
-		u.StorageBytes = attBytes + mediaBytes
-		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(cost_cny), 0) FROM agent.session WHERE org_id = $1 AND updated_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`, orgID).Scan(&u.DailyLLMCostCny)
-		// Count objects across materialized obj.* tables via information_schema.
-		rows, rerr := tx.Query(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'obj' AND table_type = 'BASE TABLE'`)
-		if rerr == nil {
-			var tables []string
-			for rows.Next() {
-				var tn string
-				if rows.Scan(&tn) == nil {
-					tables = append(tables, tn)
-				}
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	ctx = tenant.WithOrg(ctx, orgID)
+	err = tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT
+  (SELECT count(*) FROM iam.user WHERE org_id = $1 AND status <> 'ERASED'),
+  (SELECT count(*) FROM iam.session WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()),
+  (SELECT count(*) FROM iam.personal_access_token WHERE org_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())),
+  (SELECT COALESCE(SUM(size_bytes), 0) FROM edits.attachment WHERE org_id = $1 AND status <> 'DELETED')::bigint
+    + (SELECT COALESCE(SUM(byte_size), 0) FROM media.document WHERE org_id = $1)::bigint,
+  (SELECT COALESCE(SUM(cost_cny), 0) FROM agent.usage_ledger WHERE org_id = $1 AND created_at >= $2)`, orgID, today).
+			Scan(&u.Users, &u.ActiveSessions, &u.ActivePATs, &u.StorageBytes, &u.DailyLLMCostCny); err != nil {
+			return err
+		}
+		// The tables of object types; those of links have no _pk.
+		rows, err := tx.Query(ctx, `SELECT c.table_name FROM information_schema.columns c
+JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE'
+WHERE c.table_schema = 'obj' AND c.column_name IN ('_pk', '_org_id', '_deleted')
+GROUP BY c.table_name HAVING count(*) = 3`)
+		if err != nil {
+			return err
+		}
+		tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, table := range tables {
+			var n int64
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM `+pgx.Identifier{"obj", table}.Sanitize()+` WHERE "_org_id" = $1 AND NOT "_deleted"`, orgID).Scan(&n); err != nil {
+				return fmt.Errorf("count objects in obj.%s: %w", table, err)
 			}
-			rows.Close()
-			for _, tn := range tables {
-				var cnt int64
-				if tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND NOT "_deleted"`, pgx.Identifier{"obj", tn}.Sanitize()), orgID).Scan(&cnt) == nil {
-					u.Objects += cnt
-				}
-			}
+			u.Objects += n
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, fmt.Errorf("measure usage of organization %s: %w", orgID, err)
+	}
 	return u, nil
+}
+
+func (s *PGStore) CountOrganizationUsers(ctx context.Context, orgID string) (int64, error) {
+	var n int64
+	ctx = tenant.WithOrg(ctx, orgID)
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM iam.user WHERE org_id = $1 AND status <> 'ERASED'`, orgID).Scan(&n)
+	})
+	return n, err
 }
