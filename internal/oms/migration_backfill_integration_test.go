@@ -268,7 +268,7 @@ objectTypes:
 	}
 	if expr != "" {
 		files = append(files, SourceFile{Path: "migrations.yaml", Content: fmt.Sprintf(
-			"migrations:\n  - { type: transformProperty, id: %s, objectType: Item, property: price, expr: %q }\n", id, expr)})
+			"migrations:\n  - { type: transformProperty, id: %q, objectType: Item, property: price, expr: %q }\n", id, expr)})
 	}
 	return s.svc.Publish(s.ctx, PublishInput{Ontology: "shop", Files: files, Actor: "alice", DryRun: dryRun})
 }
@@ -369,6 +369,158 @@ func TestTransformPropertyRunsOnceIntegration(t *testing.T) {
 		t.Errorf("another id: %+v", st)
 	}
 	s.wantPrices(t, 5000, 5000)
+}
+
+// recordAsRelease100 rewrites the records of the transforms as release 1.0.0 wrote them: per version, without the
+// expression.
+func (s priceStore) recordAsRelease100(t *testing.T) {
+	t.Helper()
+	for _, q := range []string{
+		`UPDATE oms.migration_backfill_job SET migration_key = migration_key || '@' || ontology_version WHERE migration_key NOT LIKE '%@%'`,
+		`UPDATE oms.applied_migration SET migration_key = migration_key || '@' || version, details = details - 'expr' WHERE migration_key NOT LIKE '%@%'`,
+	} {
+		if _, err := s.pool.Exec(s.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (s priceStore) runMigration(t *testing.T, name string) {
+	t.Helper()
+	sql, err := os.ReadFile("../../migrations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(s.ctx, string(sql)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s priceStore) recordedKeys(t *testing.T) []string {
+	t.Helper()
+	rows, err := s.pool.Query(s.ctx, `SELECT migration_key FROM oms.applied_migration WHERE org_id = $1 ORDER BY version, migration_key`, tenant.OrgFrom(s.ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func TestTransformsOfRelease100DoNotRunAgainIntegration(t *testing.T) {
+	const runsOnce = "000100_transform_property_runs_once.up.sql"
+	const cents = "object.price * 100"
+	for name, tc := range map[string]struct{ org, id, key string }{
+		"by id":                 {tenant.DefaultOrgID, "cents", "id:cents"},
+		"by what it transforms": {"org-transform", "", "transformProperty:Item:price::"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPriceStore(t, tc.org)
+			if _, err := s.publish(0, "", "", false); err != nil {
+				t.Fatal(err)
+			}
+			s.add(t, 1, 1)
+			for extra := range 2 { // each publish transforms the prices
+				s.step(t, extra, tc.id, cents, false)
+				s.recordAsRelease100(t)
+			}
+			s.wantPrices(t, 50000, 50000)
+
+			for range 2 { // another run changes nothing
+				s.runMigration(t, runsOnce)
+				if got, want := s.recordedKeys(t), []string{tc.key + "@2", tc.key}; !slices.Equal(got, want) {
+					t.Fatalf("recorded %v, want %v", got, want)
+				}
+			}
+			if st := s.step(t, 2, tc.id, cents, false); st.Status != StepAlreadyApplied {
+				t.Errorf("publish after the upgrade: %+v", st)
+			}
+			if _, err := s.publish(3, tc.id, "object.price * 10", false); errCode(err) != "MIGRATION_CHANGED" {
+				t.Errorf("changed expression: %v", err)
+			}
+			s.wantPrices(t, 50000, 50000)
+		})
+	}
+
+	// Release 1.0.0 queued another backfill with every publish. Only what is left of the first one has to be done.
+	for name, tc := range map[string]struct {
+		batches int // of the first backfill that were done before the upgrade
+		lastPK  string
+	}{
+		"none begun":     {0, ""},
+		"first begun":    {1, "I-2"},
+		"first complete": {3, "I-5"},
+	} {
+		t.Run("queued backfills, "+name, func(t *testing.T) {
+			s := newPriceStore(t, "org-transform")
+			if _, err := s.publish(0, "", "", false); err != nil {
+				t.Fatal(err)
+			}
+			s.add(t, 1, 1, 1, 1, 1)
+			for extra := range 3 {
+				s.step(t, extra, "cents", cents, false)
+				s.recordAsRelease100(t)
+			}
+			want := []int64{5, 5, 5, 5, 5}
+			for i := range min(2*tc.batches, len(want)) {
+				want[i] = 500
+			}
+			status := map[int]string{0: BackfillStatusPending, 1: BackfillStatusRunning, 3: BackfillStatusSucceeded}[tc.batches]
+			for _, q := range []string{
+				`UPDATE obj.shop__item SET "price" = 500 WHERE "_pk" <= '` + tc.lastPK + `'`,
+				`UPDATE oms.migration_backfill_job SET status = '` + status + `', last_pk = '` + tc.lastPK + `', processed_rows = ` +
+					fmt.Sprint(min(2*tc.batches, len(want))) + `, updated_at = now() - interval '1 hour' WHERE ontology_version = 2`,
+			} {
+				if _, err := s.pool.Exec(s.ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.wantPrices(t, want...)
+
+			s.runMigration(t, runsOnce)
+			s.wantJob(t, status, tc.lastPK)
+			for {
+				worked, err := s.worker.ProcessOne(s.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !worked {
+					break
+				}
+			}
+			s.wantJob(t, BackfillStatusSucceeded, "I-5")
+			if st := s.step(t, 3, "cents", cents, false); st.Status != StepAlreadyApplied {
+				t.Errorf("publish after the upgrade: %+v", st)
+			}
+			s.wantPrices(t, 500, 500, 500, 500, 500)
+		})
+	}
+
+	t.Run("failed backfill", func(t *testing.T) {
+		s := newPriceStore(t, "org-transform")
+		if _, err := s.publish(0, "", "", false); err != nil {
+			t.Fatal(err)
+		}
+		s.add(t, 1, 1, 1, 0, 1)
+		s.step(t, 0, "unit", "object.price * 100 / object.quantity", false)
+		if _, err := s.worker.ProcessOne(s.ctx); err == nil {
+			t.Fatal("the division by zero did not fail")
+		}
+		s.recordAsRelease100(t)
+		s.runMigration(t, runsOnce)
+
+		// It goes on where it stopped, instead of starting again.
+		if st := s.step(t, 1, "unit", "object.quantity == 0 ? 0 : object.price * 100 / object.quantity", false); st.Status != StepApplied {
+			t.Errorf("publish with a corrected expression: %+v", st)
+		}
+		if worked, err := s.worker.ProcessOne(s.ctx); !worked || err != nil {
+			t.Fatalf("worked %v, %v", worked, err)
+		}
+		s.wantJob(t, BackfillStatusSucceeded, "I-5")
+		s.wantPrices(t, 500, 500, 500, 0, 500)
+	})
 }
 
 // Where the sources are published for the first time, the data arrives later and is as the source has it.
