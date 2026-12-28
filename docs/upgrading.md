@@ -9,7 +9,7 @@
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000096`–`000100`（Helm 升级会自动按序执行）。前四项仅新增表、列与索引，`000100` 只更新属性转换的执行记录。五项迁移都不改动已有业务对象数据，也不对已有 `obj.*` 表执行重命名或排他锁变更。**用过 `transformProperty` 的部署，从执行迁移到 `oms` 升级完成之前，请不要发布本体。**
+2. 执行数据库迁移 `000096`–`000100`（Helm 升级会自动按序执行）。前四项仅新增表、列与索引，`000100` 只整理属性转换的执行记录和分批任务。五项迁移都不改动已有业务对象数据，也不对已有 `obj.*` 表执行重命名或排他锁变更。**用过 `transformProperty` 的部署，从执行迁移到 `oms` 升级完成之前，请不要发布本体。**
 3. 滚动更新全部平台服务与控制台：请**先升级 `oms`**，再升级 `pipeline-runner`、`query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`iam-service`，最后重启 `web-console`。
 4. 升级前如已启用 `automate-service`，无需新增 OMS 凭据：受管实时事件订阅由 `automate-service` 在后台复用已有 OpenFGA 与密钥库凭据执行，`oms` 仅做配置状态查询与唤醒协调。
 5. 全部服务完成升级前，请勿发布包含 `imports`/`exports`、`eventSubscriptions`、`renameObjectType`、`process_flow` 或视觉 `imageProperties` 的本体版本；建议先用新版 `ontoctl validate` 完成编译期校验，并在升级完成后运行 `recovery check`。
@@ -43,8 +43,8 @@
 
 - **发布本体时不再重复执行 `transformProperty`（迁移 `000100`，用过这种迁移的本体请核对数据）**：
   - 1.0.0 里，只要 `transformProperty` 还留在源文件中，每次发布新版本都会再转换一次。`object.price * 100` 这类以原值计算的表达式，结果会一再改变。现在每条只执行一次；执行过以后又改了表达式，发布返回 `409 MIGRATION_CHANGED`，要再转换一次请换一个 `id`。
-  - 迁移会把 1.0.0 里执行过的转换记为已执行，升级后发布不会再转换。分批执行时失败的任务会保留进度，改好表达式后重新发布，会从停下的位置继续。
-  - **1.0.0 里已经重复转换的数据不会自动恢复。** 执行迁移后，请用不受行级安全限制的数据库账号（例如超级用户）列出最近一次之前的各次执行；没有结果就不受影响，有结果请核对这些属性的值：`SELECT org_id, ontology, object_type, details->>'property' AS property, version, applied_at FROM oms.applied_migration WHERE kind = 'transformProperty' AND NOT details ? 'expr' ORDER BY 1, 2, version;`
+  - 迁移会把 1.0.0 里执行过的转换记为已执行，升级后发布不会再转换。对象较多、分批执行时，1.0.0 每次发布都会再排一个任务；迁移只留下一个，优先保留已经完成的，其次是进度最多的，其余未完成的会删除，进度记在执行记录里。留下的任务从停下的位置继续；失败的任务，改好表达式后重新发布即可继续。
+  - **1.0.0 里已经重复转换的数据不会自动恢复。** 执行迁移后，请用不受行级安全限制的数据库账号（例如超级用户）列出多余的执行。没有结果就不受影响；有结果请核对这些属性的值，`last_pk` 有值时，只有主键不大于它的对象受影响：`SELECT org_id, ontology, object_type, details->>'property' AS property, version, applied_at, details->>'lastPk' AS last_pk FROM oms.applied_migration WHERE kind = 'transformProperty' AND migration_key LIKE '%@' || version AND details->>'lastPk' IS DISTINCT FROM '' ORDER BY 1, 2, version;`
   - 需要退回 1.0.0 时，请先从源文件里删除已经执行过的 `transformProperty`，否则下次发布又会转换。
 
 ### 流水线增量读取与数据格式修正
@@ -134,11 +134,11 @@
 - **对象较多时，回填在发布之后分批执行（迁移 `000094`，使用 `backfill` 迁移的本体请核对）**：
   - 迁移新增表 `oms.migration_backfill_job`，按组织隔离，租户清退时在 `ontologies` 类别里删除。
   - 本组织里该类型的对象不超过 10,000 个时，回填仍在发布时一次完成。超过时，发布先完成，新版本立即生效，再由 `oms` 每批处理 5,000 个对象。**处理完之前，还没有轮到的对象在这个属性上仍为空，必填属性也一样**；依赖它的动作和集成请等回填完成后再使用。
-  - 查看进度：`ontoctl migrations backfill-status --ontology <本体>`，或 `GET /api/v1/ontologies/{ont}/migrations/backfills`。`oms` 停止或重启后，任务会从停下的位置继续，最多等一分半钟。任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>`，从停下的位置继续。
+  - 查看进度：`ontoctl migrations backfill-status --ontology <本体>`，或 `GET /api/v1/ontologies/{ont}/migrations/backfills`。从 1.1.0 起，`oms` 停止或重启后，任务会从停下的位置继续，最多等一分半钟；1.0.0 不会自动继续。任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>`，从停下的位置继续。
 - **新功能：按表达式转换属性（规则 `MG004`）**：
   - 迁移类型 `transformProperty` 用 `expr` 计算新值，写进已有对象，例如 `object.priority <= 2 ? "URGENT" : "NORMAL"`。表达式只能读取同一个对象的属性，不能读取加密、派生和向量属性。用户改过这个属性的对象会跳过。对象较多时同样分批执行，见上一条。
-  - 每条 `transformProperty` 只执行一次，可以留在源文件里；要再转换一次，请换一个 `id`。执行过以后又改了表达式时，发布返回 `409 MIGRATION_CHANGED`。
-  - 属性可能为空时，请在表达式里先判断，例如 `object.priority != null && object.priority <= 2`，否则遇到空值会失败：对象不多时发布失败；分批执行时任务停在出错的那一批。改好表达式后重新发布即可，`id` 保持不变：任务会从停下的位置继续，已经转换的对象不会再转换。
+  - **1.0.0 每次发布都会再转换一次，执行过以后请从源文件里删除。** 从 1.1.0 起，每条 `transformProperty` 只执行一次，可以留在源文件里；要再转换一次，请换一个 `id`。执行过以后又改了表达式时，发布返回 `409 MIGRATION_CHANGED`。
+  - 属性可能为空时，请在表达式里先判断，例如 `object.priority != null && object.priority <= 2`，否则遇到空值会失败：对象不多时发布失败；分批执行时任务停在出错的那一批。改好表达式后重新发布即可。从 1.1.0 起，`id` 保持不变时，任务会从停下的位置继续，已经转换的对象不会再转换；1.0.0 会从头开始。
   - 数据来自数据源的属性，对象下次从数据源同步时会重新写成数据源里的值。这类属性请同时修改数据源。
 - **新功能：用函数校验动作（规则 `AT016`）**：
   - `submissionCriteria` 的每一项可以用 `function` 代替 `expr`，调用托管的只读函数。函数返回 `valid`，不通过时可以附上 `message` 和各参数的 `parameterErrors`，控制台显示在对应的参数旁。不能使用大模型函数（`kind: llm`）。

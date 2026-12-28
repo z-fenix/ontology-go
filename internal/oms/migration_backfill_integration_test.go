@@ -444,6 +444,60 @@ func TestTransformsOfRelease100DoNotRunAgainIntegration(t *testing.T) {
 		})
 	}
 
+	// Release 1.0.0 queued another backfill with every publish. Only what is left of the first one has to be done.
+	for name, tc := range map[string]struct {
+		batches int // of the first backfill that were done before the upgrade
+		lastPK  string
+	}{
+		"none begun":     {0, ""},
+		"first begun":    {1, "I-2"},
+		"first complete": {3, "I-5"},
+	} {
+		t.Run("queued backfills, "+name, func(t *testing.T) {
+			s := newPriceStore(t, "org-transform")
+			if _, err := s.publish(0, "", "", false); err != nil {
+				t.Fatal(err)
+			}
+			s.add(t, 1, 1, 1, 1, 1)
+			for extra := range 3 {
+				s.step(t, extra, "cents", cents, false)
+				s.recordAsRelease100(t)
+			}
+			want := []int64{5, 5, 5, 5, 5}
+			for i := range min(2*tc.batches, len(want)) {
+				want[i] = 500
+			}
+			status := map[int]string{0: BackfillStatusPending, 1: BackfillStatusRunning, 3: BackfillStatusSucceeded}[tc.batches]
+			for _, q := range []string{
+				`UPDATE obj.shop__item SET "price" = 500 WHERE "_pk" <= '` + tc.lastPK + `'`,
+				`UPDATE oms.migration_backfill_job SET status = '` + status + `', last_pk = '` + tc.lastPK + `', processed_rows = ` +
+					fmt.Sprint(min(2*tc.batches, len(want))) + `, updated_at = now() - interval '1 hour' WHERE ontology_version = 2`,
+			} {
+				if _, err := s.pool.Exec(s.ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.wantPrices(t, want...)
+
+			s.runMigration(t, runsOnce)
+			s.wantJob(t, status, tc.lastPK)
+			for {
+				worked, err := s.worker.ProcessOne(s.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !worked {
+					break
+				}
+			}
+			s.wantJob(t, BackfillStatusSucceeded, "I-5")
+			if st := s.step(t, 3, "cents", cents, false); st.Status != StepAlreadyApplied {
+				t.Errorf("publish after the upgrade: %+v", st)
+			}
+			s.wantPrices(t, 500, 500, 500, 500, 500)
+		})
+	}
+
 	t.Run("failed backfill", func(t *testing.T) {
 		s := newPriceStore(t, "org-transform")
 		if _, err := s.publish(0, "", "", false); err != nil {
