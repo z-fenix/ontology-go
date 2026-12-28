@@ -2,6 +2,20 @@
 
 ---
 
+## 下一个版本（未发布，从 1.2.0 升级）
+
+### 函数修改对象必须带版本号
+
+- **函数返回的编辑缺少版本号时会被拒绝（升级前请检查函数代码）**：
+  - 此前函数返回 MODIFY、DELETE、LINK、UNLINK 时可以不带 `expectedVersion`，并发执行时后提交的会覆盖先提交的，例如两笔扣款都按旧余额计算。现在返回 `422 EDIT_VALIDATION_FAILED`，动作不提交。规则、写回和推演沙箱的提交原本就会校验版本，不受影响。
+  - **TypeScript 和 Python 函数**：用 `edit.modify(obj, ...)`、`edit.delete(obj)` 并传入收到或读到的对象时，本来就带版本号，无需修改。只传类型和主键的写法要改为先读对象。使用 `edit.link`、`edit.unlink` 的函数需要换用新版运行时文件重新部署。
+  - **Go 函数和自行实现协议的服务**：为每条编辑填 `ExpectedVersion`；外键在关系另一端时填 `Target.ExpectedVersion`。规则见[函数运行时说明](../runtimes/README.md)。
+  - CREATE_OR_MODIFY 仍可不带版本号。带了版本号而对象已被删除时，现在返回 `409 STALE_OBJECT`，不再重新创建对象。
+- **关系规则按外键所在的对象校验版本（无需操作）**：`addLink`、`removeLink` 规则的外键在 `to` 一端时，此前误用 `from` 对象的版本号，两个对象版本不同就会返回 `409 STALE_OBJECT`。
+- **原子批量执行（无需操作）**：同一批里后面的函数现在能查到前面已修改的对象和关系，不会再用旧值覆盖它们。
+
+---
+
 ## 升级到 1.2.0（从 1.1.0 升级）
 
 **1.2.0** 在 1.1.0 基础上补齐大规模主数据实体解析（MDM 2.0）、Atlas 零外键空间连接与动态地理围栏自动化、Quiver 群体时序聚合与异常时间窗口识别、动态跨沙箱 Cherry-Pick 组合与受控参数网格扫描（Dynamic What-If），以及全资产日落生命周期契约、零阻塞使用遥测账本与 AIP 确定性引用核验护栏。数据库迁移为 `000101`–`000103`。
@@ -30,16 +44,6 @@
   - 全 6 类语义资产（`ObjectType`/`Property`/`InterfaceType`/`LinkType`/`ActionType`/`FunctionType`）统一支持 `DEPRECATED` + RFC 3339 `sunsetAt`（规则 `DP001`）；运行时自动附加 RFC 8594 `Deprecation: true` 与 `Sunset` 响应头；五语言 OSDK 生成全资产原生 `@deprecated` 并默认注入 `X-Onto-Client: osdk/<lang>/<appOrOnt>`。
   - 新建严格 RLS 表 `oms.asset_usage_daily`（已登记至租户清退流程）与共享无锁分片聚合器 `internal/platform/usage`；OMS 新增 `GET /api/v1/ontologies/{ont}/usage`、`ontoctl usage` CLI 及提案第 8 门禁 `active_usage_sunset`（可由主干保护 `requireCleanSunset` / `usageLookbackDays` 控制告警或阻断，配合 `428 BREAKING_CHANGE_ACK_REQUIRED` 事由放行）。
   - `AgentType.guardrails`（规则 `AG006`）与 `FunctionType.llm`（规则 `FT009`）新增 `citationPolicy: AUDIT_ONLY | STRIP_UNVERIFIED | BLOCK_ON_UNVERIFIED`：严格基于当前回合/执行已授权工具返回集构造纯内存 `AllowedCitationSet`（严禁反查主库杜绝侧信道），在策略为 `BLOCK_ON_UNVERIFIED` 时返回 `422 UNVERIFIED_CITATIONS_BLOCKED` 并在 `agent.security_event` 记录 `UNVERIFIED_CITATION`；`EvalCase.securityAssertions` 新增 `expectZeroUnverifiedCitations` 联动提案评测回归门禁。
-
-### 函数修改对象必须带版本号
-
-- **函数返回的编辑缺少版本号时会被拒绝（升级前请检查函数代码）**：
-  - 此前函数返回 MODIFY、DELETE、LINK、UNLINK 时可以不带 `expectedVersion`，并发执行时后提交的会覆盖先提交的，例如两笔扣款都按旧余额计算。现在返回 `422 EDIT_VALIDATION_FAILED`，动作不提交。规则、写回和推演沙箱的提交原本就会校验版本，不受影响。
-  - **TypeScript 和 Python 函数**：用 `edit.modify(obj, ...)`、`edit.delete(obj)` 并传入收到或读到的对象时，本来就带版本号，无需修改。只传类型和主键的写法要改为先读对象。使用 `edit.link`、`edit.unlink` 的函数需要换用新版运行时文件重新部署。
-  - **Go 函数和自行实现协议的服务**：为每条编辑填 `ExpectedVersion`；外键在关系另一端时填 `Target.ExpectedVersion`。规则见[函数运行时说明](../runtimes/README.md)。
-  - CREATE_OR_MODIFY 仍可不带版本号。带了版本号而对象已被删除时，现在返回 `409 STALE_OBJECT`，不再重新创建对象。
-- **关系规则按外键所在的对象校验版本（无需操作）**：`addLink`、`removeLink` 规则的外键在 `to` 一端时，此前误用 `from` 对象的版本号，两个对象版本不同就会返回 `409 STALE_OBJECT`。
-- **原子批量执行（无需操作）**：同一批里后面的函数现在能查到前面已修改的对象和关系，不会再用旧值覆盖它们。
 
 ### 金额按十进制精确处理
 
