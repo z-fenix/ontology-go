@@ -9,7 +9,8 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/testing/setup.ts"],
     // Newer Node versions have a localStorage of their own, which would hide the one of jsdom.
-    poolOptions: { forks: { execArgv: ["--no-experimental-webstorage"] } },
+    pool: "forks",
+    execArgv: ["--no-experimental-webstorage"],
     testTimeout: 20_000,
     restoreMocks: true,
     unstubGlobals: true,

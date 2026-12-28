@@ -6,9 +6,36 @@
     <title>Ontology 数字化平台控制台</title>
   </head>
   <body>
-    <div id="root"></div>
+    <noscript>
+      <div style="max-width:640px;margin:64px auto;padding:0 24px;font:15px/1.7 sans-serif;color:#14211e">
+        <h1 style="font-size:22px;margin:0 0 12px">浏览器版本过旧或脚本已禁用</h1>
+        <p>请启用 JavaScript，并使用内核为 <b>Chromium 111</b> 及以上的浏览器（Chrome 或 Edge 最新版；360、奇安信、红莲花中内核为 111 及以上的版本）。使用国产浏览器时，请切换到极速模式。</p>
+        <hr style="margin:24px 0;border:0;border-top:1px solid #e1e7e4" />
+        <div lang="en">
+          <h1 style="font-size:22px;margin:0 0 12px">Browser unsupported or JavaScript disabled</h1>
+          <p>Please enable JavaScript and use a browser running <b>Chromium 111</b> or later (latest Chrome or Edge; or 360, Qi An Xin, Honglianhua with Chromium 111+). When using a Chinese browser, please switch to Speed Mode (极速模式).</p>
+        </div>
+      </div>
+    </noscript>
+    <div id="root">
+      <div id="console-boot-loading" style="display:flex;align-items:center;justify-content:center;height:100vh;font:13px/1.5 sans-serif;color:#53635e">
+        正在加载控制台…
+      </div>
+    </div>
     <script src="/browser-support.js"></script>
     <script src="/config.js"></script>
-    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      window.__consoleBootFailed = function () {
+        var root = document.getElementById("root");
+        if (!root) return;
+        root.innerHTML =
+          '<div id="console-boot-error" style="max-width:520px;margin:96px auto;padding:0 24px;font:14px/1.7 sans-serif;color:#14211e">' +
+          '<h1 style="font-size:18px;margin:0 0 8px">页面加载失败，请刷新</h1>' +
+          '<p style="color:#53635e;margin:0 0 16px">控制台主程序未能加载完成，请检查网络连接后刷新页面。</p>' +
+          '<button type="button" onclick="window.location.reload()" style="height:32px;padding:0 12px;border-radius:4px;border:1px solid #0f766e;background:#0f766e;color:#ffffff;cursor:pointer;font-size:13px">刷新页面</button>' +
+          "</div>";
+      };
+    </script>
+    <script type="module" src="/src/main.tsx" onerror="window.__consoleBootFailed && window.__consoleBootFailed()"></script>
   </body>
 </html>
