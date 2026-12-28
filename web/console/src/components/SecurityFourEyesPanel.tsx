@@ -38,7 +38,6 @@ import {
   Spinner,
   Switch,
   Textarea,
-  useConsoleEdition,
   useToast,
   type BadgeTone,
 } from "../design-system";
@@ -74,7 +73,6 @@ function statusTone(status: string): BadgeTone {
 export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const edition = useConsoleEdition();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -552,9 +550,6 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
               >
                 <option value="">{t("securityGovernance.filterAllKinds")}</option>
                 <option value="MARKING_POLICY">{t("securityGovernance.kindMarking")}</option>
-                {edition !== "modern" && (
-                  <option value="RESTRICTED_VIEW">{t("securityGovernance.kindRestrictedView")}</option>
-                )}
                 <option value="EGRESS_POLICY">{t("securityGovernance.kindEgress")}</option>
                 <option value="SCIM_TOKEN">{t("securityGovernance.kindScim")}</option>
                 <option value="AUDIT_RETENTION">{t("securityGovernance.kindRetention")}</option>

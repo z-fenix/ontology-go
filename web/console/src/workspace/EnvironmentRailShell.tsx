@@ -14,7 +14,6 @@ import {
   GitBranch,
   GitPullRequestDraft,
   Globe,
-  Layers,
   LayoutDashboard,
   LayoutGrid,
   Lock,
@@ -83,7 +82,6 @@ export interface EnvironmentRailShellProps {
   onOpenSavedObjectSet?: (setId: string) => void;
   canOpenPortal?: boolean;
   onOpenPortal?: () => void;
-  onSwitchToLegacy: () => void;
   onSignOut: () => void;
   children: ReactNode;
 }
@@ -176,7 +174,6 @@ export function EnvironmentRailShell({
   onOpenSavedObjectSet,
   canOpenPortal,
   onOpenPortal,
-  onSwitchToLegacy,
   onSignOut,
   children,
 }: EnvironmentRailShellProps) {
@@ -417,20 +414,6 @@ export function EnvironmentRailShell({
                       {t("workspace.avatar.switchToPortal")}
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAvatarOpen(false);
-                      onSwitchToLegacy();
-                    }}
-                    data-testid="avatar-switch-legacy"
-                    className="h-8 px-2.5 rounded-[4px] border-0 bg-transparent hover:bg-[var(--er-subtle)] flex items-center gap-2 text-[13px] cursor-pointer"
-                    style={{ color: "var(--er-text)" }}
-                  >
-                    <Layers size={14} aria-hidden="true" />
-                    {t("workspace.avatar.switchToLegacy")}
-                  </button>
                 </div>
 
                 <div className="p-2" style={{ background: "var(--er-subtle)" }}>

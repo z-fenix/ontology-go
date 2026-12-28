@@ -376,7 +376,7 @@ export function GlobalSearchDialog({
                       onClick={() => {
                         onNavigateModule(targetModuleForAsset(item), {
                           ontology: item.ontology || session.ontology,
-                          objectType: item.kind === "OBJECT_TYPE" ? item.id : undefined,
+                          objectType: item.kind === "OBJECT_TYPE" ? (item.apiName || item.id) : undefined,
                           branchMain: true,
                         });
                         onClose();

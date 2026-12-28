@@ -12,6 +12,7 @@ import {
   decideSecurityChangeRequest,
   executeAgentApproval,
   executeApprovedRequest,
+  getActionApproval,
   listAgentApprovals,
   listAgentWorkflowRuns,
   listAllActionApprovals,
@@ -120,6 +121,8 @@ export function UnifiedApprovalsPage({
   const [loading, setLoading] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string>("");
+  const [decisionError, setDecisionError] = useState<string>("");
+  const [missingLinkedId, setMissingLinkedId] = useState<string>("");
   const [delegationOpen, setDelegationOpen] = useState<boolean>(false);
 
   const actor = session.actor;
@@ -184,10 +187,13 @@ export function UnifiedApprovalsPage({
     (ap: AgentApproval): UnifiedApprovalItem => {
       const isPending = ap.status === "PENDING";
       const isSelf = ap.requesterId === actor;
+      const waitingRequester =
+        ap.executionStatus === "WAITING_FOR_REQUESTER" ||
+        (ap.status === "APPROVED" && isSelf && !ap.executionStatus);
       const status =
         ap.executionStatus === "FAILED"
           ? "EXECUTION_FAILED"
-          : ap.executionStatus === "WAITING_FOR_REQUESTER"
+          : waitingRequester
             ? "WAITING_FOR_REQUESTER"
             : ap.status;
       return {
@@ -199,12 +205,19 @@ export function UnifiedApprovalsPage({
         requester: ap.requesterId,
         status,
         pending: isPending,
-        canDecide: ap.canDecide ?? isPending,
-        canExecute: status === "WAITING_FOR_REQUESTER" && isSelf,
+        canDecide: ap.canDecide ?? (isPending && (!isSelf || !ap.requiredApproverRole)),
+        canExecute: waitingRequester && isSelf,
         canWithdraw: isPending && isSelf,
         isSelfConfirm: isPending && isSelf && !ap.requiredApproverRole,
-        cannotDecideCode: ap.cannotDecideCode,
-        cannotDecideReasons: ap.cannotDecideReasons ?? (ap.cannotDecideCode ? [ap.cannotDecideCode] : []),
+        cannotDecideCode:
+          ap.cannotDecideCode ?? (isPending && isSelf && ap.requiredApproverRole ? "SELF_APPROVAL_FORBIDDEN" : undefined),
+        cannotDecideReasons:
+          ap.cannotDecideReasons ??
+          (ap.cannotDecideCode
+            ? [ap.cannotDecideCode]
+            : isPending && isSelf && ap.requiredApproverRole
+              ? ["SELF_APPROVAL_FORBIDDEN"]
+              : []),
         currentStageAssignees: ap.currentStageAssignees ?? (ap.requiredApproverRole ? [ap.requiredApproverRole] : []),
         expiresAt: ap.expiresAt,
         createdAt: ap.createdAt,
@@ -395,7 +408,7 @@ export function UnifiedApprovalsPage({
         }),
       ]);
 
-      const merged: UnifiedApprovalItem[] = [
+      const rawMerged: UnifiedApprovalItem[] = [
         ...actionRes.approvals.map(normalizeAction),
         ...exportRes.jobs.map(normalizeExport),
         ...secList.map(normalizeSecurity),
@@ -405,6 +418,29 @@ export function UnifiedApprovalsPage({
           ...pack.runs.map(normalizeWorkflow),
         ]),
       ];
+      const seenKeys = new Set<string>();
+      const merged: UnifiedApprovalItem[] = [];
+      for (const item of rawMerged) {
+        const key = `${item.kind}:${item.id}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        merged.push(item);
+      }
+
+      if (initialApprovalId && !merged.some((i) => i.id === initialApprovalId)) {
+        const fetched = await getActionApproval(
+          { ...session, ontology: session.ontology },
+          initialApprovalId,
+        ).catch(() => null);
+        if (fetched && fetched.id) {
+          merged.unshift(normalizeAction(fetched));
+          setMissingLinkedId("");
+        } else {
+          setMissingLinkedId(initialApprovalId);
+        }
+      } else {
+        setMissingLinkedId("");
+      }
 
       const sorted = sortByDeadlineFirst(merged);
       setItems(sorted);
@@ -439,6 +475,12 @@ export function UnifiedApprovalsPage({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (initialApprovalId) {
+      setSelectedId(initialApprovalId);
+    }
+  }, [initialApprovalId]);
 
   const tabCounts = useMemo(() => {
     const pending = items.filter((it) => (it.pending && it.canDecide) || it.canExecute).length;
@@ -490,13 +532,25 @@ export function UnifiedApprovalsPage({
 
   const handleDecision = async (item: UnifiedApprovalItem, approve: boolean, comment: string) => {
     setBusy(true);
+    setDecisionError("");
     try {
       const targetCfg: SessionConfig = { ...session, ontology: item.ontology || session.ontology };
       if (item.kind === "ACTION") {
         if (approve) await approveActionRequest(targetCfg, item.id, comment);
         else await rejectActionRequest(targetCfg, item.id, comment);
       } else if (item.kind === "AGENT") {
-        await decideAgentApproval(targetCfg, item.id, approve, comment);
+        const res = await decideAgentApproval(targetCfg, item.id, approve, comment);
+        if (res?.execution?.approvalStatus === "FAILED") {
+          const execErr = String(res.execution.error || "Execution failed");
+          setDecisionError(
+            isEn
+              ? `Approved, but it could not be carried out: ${execErr}`
+              : `已批准，但未能自动执行：${execErr}`,
+          );
+          pushToast(execErr, { tone: "error" });
+          await loadAll();
+          return;
+        }
       } else if (item.kind === "WORKFLOW") {
         await resumeAgentWorkflowRun(targetCfg, item.id, {
           decision: approve ? "APPROVE" : "REJECT",
@@ -514,7 +568,9 @@ export function UnifiedApprovalsPage({
       });
       await loadAll();
     } catch (e) {
-      pushToast(translateApiError(e, t), { tone: "error" });
+      const msg = translateApiError(e, t);
+      setDecisionError(msg);
+      pushToast(msg, { tone: "error" });
       await loadAll();
     } finally {
       setBusy(false);
@@ -697,6 +753,18 @@ export function UnifiedApprovalsPage({
         </div>
       )}
 
+      {missingLinkedId && (
+        <div className="px-5 pt-3 shrink-0">
+          <NoticeBanner
+            tone="warn"
+            data-testid="linked-approval-missing-banner"
+            onDismiss={() => setMissingLinkedId("")}
+          >
+            {t("agentApprovals.linkedMissing", { id: missingLinkedId })}
+          </NoticeBanner>
+        </div>
+      )}
+
       {/* Master-detail split: 360px queue + detail pane */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Left Queue (360px) */}
@@ -739,8 +807,12 @@ export function UnifiedApprovalsPage({
                 <button
                   key={`${item.kind}:${item.id}`}
                   type="button"
+                  aria-current={active ? "true" : undefined}
                   data-testid={`approval-queue-item-${item.id}`}
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => {
+                    setDecisionError("");
+                    setSelectedId(item.id);
+                  }}
                   className="w-full text-left px-4 py-3 border-0 cursor-pointer flex flex-col gap-1.5 transition-colors"
                   style={{
                     background: active ? "var(--er-canvas)" : "transparent",
@@ -825,6 +897,16 @@ export function UnifiedApprovalsPage({
                     </span>
                   </div>
                 </div>
+
+                {decisionError && (
+                  <NoticeBanner
+                    tone="danger"
+                    data-testid="approval-decision-error"
+                    onDismiss={() => setDecisionError("")}
+                  >
+                    {decisionError}
+                  </NoticeBanner>
+                )}
 
                 {selectedItem.errorMessage && (
                   <NoticeBanner tone="danger" title={selectedItem.status}>

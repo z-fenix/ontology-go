@@ -148,7 +148,6 @@ describe("Object Analysis, Business Portal, Agent Studio, and Governance Workspa
             onInboxChanged={() => {}}
             onOpenNotification={() => {}}
             onMarkAllNotificationsRead={() => {}}
-            onSwitchToLegacy={() => {}}
             onSignOut={() => {}}
           />
         </ModernToastProvider>

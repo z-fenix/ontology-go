@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConsoleEditionProvider, FieldLabel, Modal } from "../design-system";
+import { FieldLabel, Modal } from "../design-system";
 import {
   ChartFrame,
   ChecklistPanel,
@@ -184,14 +184,14 @@ describe("Advanced Environment-Rail primitives", () => {
     expect(onToggleLayer).toHaveBeenCalledWith("wh");
   });
 
-  it("renders React Aria dialog semantics and explicit required labels in modern edition", () => {
+  it("renders React Aria dialog semantics and explicit required labels", () => {
     render(
-      <ConsoleEditionProvider edition="modern">
+      <>
         <FieldLabel required>目标编号</FieldLabel>
         <Modal open onClose={() => {}} title="确认操作">
           <div>modal content</div>
         </Modal>
-      </ConsoleEditionProvider>,
+      </>,
     );
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByText("modal content")).toBeTruthy();

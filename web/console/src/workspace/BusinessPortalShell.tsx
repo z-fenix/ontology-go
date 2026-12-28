@@ -7,7 +7,6 @@ import {
   ExternalLink,
   Globe,
   Home,
-  Layers,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -15,7 +14,7 @@ import {
   Sparkles,
   Sun,
 } from "lucide-react";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createPortalWorkspace,
@@ -36,7 +35,7 @@ import type {
   PortalMeResponse,
   WorkshopAppSpec,
 } from "../types";
-import { resolvePortalLink } from "../utils/portalLink";
+import { resolvePortalLink, type ConsolePage } from "../utils/portalLink";
 import {
   EmptyStateView,
   ModernButton,
@@ -70,7 +69,7 @@ export interface BusinessPortalShellProps {
   onOpenNotification: (item: NotificationInboxItem) => void;
   onMarkAllNotificationsRead: () => void;
   onSwitchToConsole?: () => void;
-  onSwitchToLegacy: () => void;
+  onOpenConsoleLink?: (link: string) => void;
   onSignOut: () => void;
   onRefreshPortal?: () => void;
   onOpenWorkshopApp?: (ontology: string, appName: string) => void;
@@ -93,7 +92,7 @@ export function BusinessPortalShell({
   onOpenNotification,
   onMarkAllNotificationsRead,
   onSwitchToConsole,
-  onSwitchToLegacy,
+  onOpenConsoleLink,
   onSignOut,
   onRefreshPortal,
   onOpenWorkshopApp,
@@ -106,6 +105,9 @@ export function BusinessPortalShell({
 
   const [selectedWsId, setSelectedWsId] = useState<string>(portalMe.workspaces[0]?.id || "");
   const [stage, setStage] = useState<PortalStageKey>(initialStage);
+  const [focusedApprovalId, setFocusedApprovalId] = useState<string>(initialApprovalId);
+  const [consoleOnlyNotice, setConsoleOnlyNotice] = useState<ConsolePage | null>(null);
+  const [appAccessDenied, setAppAccessDenied] = useState<string>("");
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const avatarRef = useRef<HTMLDivElement>(null);
@@ -114,6 +116,8 @@ export function BusinessPortalShell({
   const [embeddedApp, setEmbeddedApp] = useState<{
     ontology: CompiledOntology;
     app: WorkshopAppSpec;
+    pageId?: string;
+    savedViewId?: string;
   } | null>(null);
   const [embeddedReport, setEmbeddedReport] = useState<{
     ontology: string;
@@ -130,11 +134,9 @@ export function BusinessPortalShell({
   const [wsErr, setWsErr] = useState("");
   const [wsSaving, setWsSaving] = useState(false);
 
-  const consoleOnlyNotice = useMemo(() => {
-    if (!initialLink || portalMe.canSwitchConsole) return null;
-    const resolved = resolvePortalLink(initialLink, session.ontology, portalMe.accessibleApps);
-    return resolved.kind === "console" ? resolved.page : null;
-  }, [initialLink, portalMe.canSwitchConsole, portalMe.accessibleApps, session.ontology]);
+  useEffect(() => {
+    if (initialApprovalId) setFocusedApprovalId(initialApprovalId);
+  }, [initialApprovalId]);
 
   const standaloneApps = useMemo(() => {
     const list: Array<{ id: string; label: string; url: string; desc: string }> = [];
@@ -187,21 +189,106 @@ export function BusinessPortalShell({
   const activeWorkspace = portalMe.workspaces.find((w) => w.id === selectedWsId) ?? portalMe.workspaces[0];
   const initials = (userDisplayName || session.actor || "U").slice(0, 2).toUpperCase();
 
-  const openEmbeddedApp = async (ontologyName: string, appName: string) => {
-    setStageLoading(true);
-    setStageError("");
-    try {
-      const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
-      const [ont, app] = await Promise.all([getCompiledOntology(cfg), getWorkshopApp(cfg, appName)]);
-      setEmbeddedApp({ ontology: ont, app });
-      setStage("app");
-    } catch (e) {
-      setStageError((e as Error).message || "Failed to load app");
-      onOpenWorkshopApp?.(ontologyName, appName);
-    } finally {
-      setStageLoading(false);
-    }
-  };
+  const openEmbeddedApp = useCallback(
+    async (ontologyName: string, appName: string, pageId?: string, savedViewId?: string) => {
+      setStageLoading(true);
+      setStageError("");
+      setAppAccessDenied("");
+      setConsoleOnlyNotice(null);
+      try {
+        const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+        const [ont, fetchedApp] = await Promise.all([
+          getCompiledOntology(cfg),
+          getWorkshopApp(cfg, appName).catch(() => null),
+        ]);
+        const appSpec = fetchedApp ?? ont.workshopApps?.[appName] ?? null;
+        if (!appSpec) {
+          setAppAccessDenied(appName);
+          return;
+        }
+        setEmbeddedApp({ ontology: ont, app: appSpec, pageId, savedViewId });
+        setStage("app");
+      } catch (e) {
+        setStageError((e as Error).message || "Failed to load app");
+        onOpenWorkshopApp?.(ontologyName, appName);
+      } finally {
+        setStageLoading(false);
+      }
+    },
+    [session, onOpenWorkshopApp],
+  );
+
+  const applyPortalLink = useCallback(
+    (link: string, fallbackOntology?: string) => {
+      if (!link) return;
+      const resolved = resolvePortalLink(
+        link,
+        fallbackOntology || session.ontology,
+        portalMe.accessibleApps,
+      );
+      if (resolved.kind === "home") {
+        setConsoleOnlyNotice(null);
+        setAppAccessDenied("");
+        setStage("home");
+        return;
+      }
+      if (resolved.kind === "inbox") {
+        setConsoleOnlyNotice(null);
+        setAppAccessDenied("");
+        setStage("notifications");
+        return;
+      }
+      if (resolved.kind === "approvals") {
+        setConsoleOnlyNotice(null);
+        setAppAccessDenied("");
+        setFocusedApprovalId(resolved.target.id);
+        setStage("approvals");
+        return;
+      }
+      if (resolved.kind === "app") {
+        setConsoleOnlyNotice(null);
+        const accessible = portalMe.accessibleApps.find(
+          (a) =>
+            a.appName === resolved.appName &&
+            (!resolved.ontology || a.ontology === resolved.ontology),
+        );
+        if (!accessible) {
+          setAppAccessDenied(resolved.appName);
+          setStage("home");
+          return;
+        }
+        void openEmbeddedApp(accessible.ontology, accessible.appName, resolved.pageId, resolved.savedViewId);
+        return;
+      }
+      // Console-only destination
+      if (portalMe.canSwitchConsole && onOpenConsoleLink) {
+        onOpenConsoleLink(link);
+        return;
+      }
+      setAppAccessDenied("");
+      setConsoleOnlyNotice(resolved.page);
+    },
+    [session.ontology, portalMe.accessibleApps, portalMe.canSwitchConsole, onOpenConsoleLink, openEmbeddedApp],
+  );
+
+  const appliedInitialLinkRef = useRef<string>("");
+  useEffect(() => {
+    if (!initialLink || appliedInitialLinkRef.current === initialLink) return;
+    appliedInitialLinkRef.current = initialLink;
+    applyPortalLink(initialLink);
+  }, [initialLink, applyPortalLink]);
+
+  const handlePortalNotificationOpen = useCallback(
+    (item: NotificationInboxItem) => {
+      onOpenNotification(item);
+      if (item.deepLink) {
+        applyPortalLink(item.deepLink, item.ontology);
+      } else {
+        setStage("notifications");
+      }
+    },
+    [onOpenNotification, applyPortalLink],
+  );
 
   const openEmbeddedReport = async (ontologyName: string, reportId: string) => {
     setStageLoading(true);
@@ -326,7 +413,11 @@ export function BusinessPortalShell({
                   key={item.key}
                   type="button"
                   data-testid={`portal-tab-${item.key}`}
-                  onClick={() => setStage(item.key)}
+                  onClick={() => {
+                    setConsoleOnlyNotice(null);
+                    setAppAccessDenied("");
+                    setStage(item.key);
+                  }}
                   aria-current={active ? "page" : undefined}
                   className="h-8 px-3 rounded-[4px] border-0 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
                   style={{
@@ -369,7 +460,7 @@ export function BusinessPortalShell({
           <NotificationBellPopover
             unreadCount={unreadNotifications}
             items={recentNotifications}
-            onOpenNotification={onOpenNotification}
+            onOpenNotification={handlePortalNotificationOpen}
             onMarkAllRead={onMarkAllNotificationsRead}
             onOpenInbox={() => setStage("notifications")}
           />
@@ -447,19 +538,6 @@ export function BusinessPortalShell({
                     {t("workspace.avatar.switchToConsole")}
                   </button>
                 )}
-                <button
-                  type="button"
-                  data-testid="portal-switch-legacy-btn"
-                  onClick={() => {
-                    setAvatarOpen(false);
-                    onSwitchToLegacy();
-                  }}
-                  className="h-8 px-2.5 rounded-[4px] border-0 bg-transparent hover:bg-[var(--er-subtle)] flex items-center gap-2 text-[13px] cursor-pointer"
-                  style={{ color: "var(--er-text)" }}
-                >
-                  <Layers size={14} />
-                  {t("workspace.avatar.switchToLegacy")}
-                </button>
                 <div className="pt-1 mt-1 border-t" style={{ borderColor: "var(--er-line)" }}>
                   <ModernButton
                     variant="danger"
@@ -485,12 +563,26 @@ export function BusinessPortalShell({
           <div className="px-6 pt-4 shrink-0">
             <NoticeBanner
               tone="warn"
-              title={isEn ? "This link requires Console access" : "该链接指向控制台功能，无法在业务门户打开"}
+              title={t(`portal.consoleOnly_${consoleOnlyNotice}`)}
               data-testid="portal-console-only-banner"
+              onDismiss={() => setConsoleOnlyNotice(null)}
             >
               {isEn
-                ? `Target page: ${consoleOnlyNotice}. Contact your workspace administrator (${activeWorkspace?.displayName || "platform_admin"}) to handle it.`
-                : `目标页面：${consoleOnlyNotice}。请联系工作空间管理员（${activeWorkspace?.displayName || "平台管理员"}）在控制台处理。`}
+                ? `Contact your workspace administrator (${activeWorkspace?.displayName || "platform_admin"}) to open this page in Console.`
+                : `请联系工作空间管理员（${activeWorkspace?.displayName || "平台管理员"}）在控制台处理。`}
+            </NoticeBanner>
+          </div>
+        )}
+
+        {appAccessDenied && (
+          <div className="px-6 pt-4 shrink-0">
+            <NoticeBanner
+              tone="warn"
+              title={appAccessDenied}
+              data-testid="portal-app-access-denied"
+              onDismiss={() => setAppAccessDenied("")}
+            >
+              {t("appBuilder.accessDeniedDesc")}
             </NoticeBanner>
           </div>
         )}
@@ -507,7 +599,7 @@ export function BusinessPortalShell({
           <UnifiedApprovalsPage
             session={session}
             ontologies={ontologies}
-            initialApprovalId={initialApprovalId}
+            initialApprovalId={focusedApprovalId}
           />
         )}
 
@@ -516,12 +608,16 @@ export function BusinessPortalShell({
             session={session}
             liveConnected={notifyLiveConnected}
             onInboxChanged={onInboxChanged}
-            onOpenNotification={onOpenNotification}
+            onOpenNotification={handlePortalNotificationOpen}
           />
         )}
 
         {stage === "app" && embeddedApp && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portal-embedded-app">
+          <div
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            data-testid="portal-embedded-app"
+            data-app-name={embeddedApp.app.apiName}
+          >
             <div
               className="h-11 px-5 border-b flex items-center justify-between gap-2 shrink-0"
               style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
@@ -546,6 +642,8 @@ export function BusinessPortalShell({
                   appSpec={embeddedApp.app}
                   ontology={embeddedApp.ontology}
                   session={{ ...session, ontology: embeddedApp.ontology.apiName }}
+                  initialPageId={embeddedApp.pageId}
+                  initialSavedViewId={embeddedApp.savedViewId}
                 />
               </Suspense>
             </div>

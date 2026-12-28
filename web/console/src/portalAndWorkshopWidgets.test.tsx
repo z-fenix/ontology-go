@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider } from "./design-system";
+import { ThemeProvider, ToastProvider } from "./design-system";
 import i18n, { setAppLocale } from "./i18n";
 import { enUS } from "./i18n/en-US";
 import { zhCN } from "./i18n/zh-CN";
-import { PortalWorkspaceView } from "./modules/PortalWorkspaceView";
+import { ModernToastProvider } from "./primitives";
 import type { CompiledOntology, ObjectView, PortalMeResponse } from "./types";
+import { BusinessPortalShell } from "./workspace/BusinessPortalShell";
 import {
   interpolateWorkshopTemplate,
   WorkshopMarkdownCardWidget,
@@ -243,34 +244,36 @@ describe("Carbon Operational Portal view & bilingual dictionary", () => {
     };
 
     const { rerender } = render(
-      <ToastProvider>
-        <PortalWorkspaceView
-          session={session}
-          portalMe={nonAdminMe}
-          ontologies={[]}
-          userDisplayName="Bob"
-          userClearance="CONFIDENTIAL"
-          userOrgId="default"
-          unreadNotifications={2}
-          notifyLiveConnected
-          onInboxChanged={() => {}}
-          onOpenNotification={() => {}}
-          onSessionChange={() => {}}
-          onSwitchDemoUser={() => {}}
-          onLogoutSSO={() => {}}
-          onRefreshPortal={() => {}}
-          theme="light"
-          onToggleTheme={() => {}}
-        />
-      </ToastProvider>,
+      <ThemeProvider>
+        <ToastProvider>
+          <ModernToastProvider>
+            <BusinessPortalShell
+              session={session}
+              portalMe={nonAdminMe}
+              ontologies={[]}
+              userDisplayName="Bob"
+              unreadNotifications={2}
+              recentNotifications={[]}
+              notifyLiveConnected
+              onInboxChanged={() => {}}
+              onOpenNotification={() => {}}
+              onMarkAllNotificationsRead={() => {}}
+              onSignOut={() => {}}
+              onRefreshPortal={() => {}}
+            />
+          </ModernToastProvider>
+        </ToastProvider>
+      </ThemeProvider>,
     );
 
-    expect(screen.getByTestId("carbon-operational-portal")).toBeTruthy();
-    expect(screen.getByTestId("portal-pinned-app-card-controlTower")).toBeTruthy();
-    expect(screen.queryByTestId("switch-to-console-btn")).toBeNull();
-    expect(screen.queryByTestId("portal-manage-workspaces-btn")).toBeNull();
+    expect(screen.getByTestId("business-portal-shell")).toBeTruthy();
+    expect(screen.getByText("保供控制塔")).toBeTruthy();
+    expect(screen.queryByTestId("portal-new-workspace-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("portal-avatar-btn"));
+    expect(screen.queryByTestId("portal-switch-console-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("portal-avatar-btn"));
 
-    // Admin sees both Switch to Governance Console and Manage Workspaces
+    // Admin sees both Switch to Governance Console and New Workspace button
     const adminMe: PortalMeResponse = {
       ...nonAdminMe,
       actor: "alice",
@@ -278,50 +281,38 @@ describe("Carbon Operational Portal view & bilingual dictionary", () => {
       canSwitchConsole: true,
     };
     const onSwitch = vi.fn();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes("/api/v1/portal/workspaces")) {
-        return new Response(JSON.stringify({ workspaces: adminMe.workspaces }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    });
 
     rerender(
-      <ToastProvider>
-        <PortalWorkspaceView
-          session={{ ...session, actor: "alice" }}
-          portalMe={adminMe}
-          ontologies={[]}
-          userDisplayName="Alice"
-          userClearance="RESTRICTED"
-          userOrgId="default"
-          unreadNotifications={0}
-          notifyLiveConnected
-          onInboxChanged={() => {}}
-          onOpenNotification={() => {}}
-          onSessionChange={() => {}}
-          onSwitchToConsole={onSwitch}
-          onSwitchDemoUser={() => {}}
-          onLogoutSSO={() => {}}
-          onRefreshPortal={() => {}}
-          theme="light"
-          onToggleTheme={() => {}}
-        />
-      </ToastProvider>,
+      <ThemeProvider>
+        <ToastProvider>
+          <ModernToastProvider>
+            <BusinessPortalShell
+              session={{ ...session, actor: "alice" }}
+              portalMe={adminMe}
+              ontologies={[]}
+              userDisplayName="Alice"
+              unreadNotifications={0}
+              recentNotifications={[]}
+              notifyLiveConnected
+              onInboxChanged={() => {}}
+              onOpenNotification={() => {}}
+              onMarkAllNotificationsRead={() => {}}
+              onSwitchToConsole={onSwitch}
+              onSignOut={() => {}}
+              onRefreshPortal={() => {}}
+            />
+          </ModernToastProvider>
+        </ToastProvider>
+      </ThemeProvider>,
     );
 
-    fireEvent.click(screen.getByTestId("switch-to-console-btn"));
+    fireEvent.click(screen.getByTestId("portal-avatar-btn"));
+    fireEvent.click(screen.getByTestId("portal-switch-console-btn"));
     expect(onSwitch).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId("portal-manage-workspaces-btn"));
+    fireEvent.click(screen.getByTestId("portal-new-workspace-btn"));
     await waitFor(() => {
-      expect(screen.getByTestId("portal-workspace-manager-drawer")).toBeTruthy();
+      expect(screen.getByTestId("portal-ws-slug-input")).toBeTruthy();
     });
   });
 

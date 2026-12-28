@@ -4451,7 +4451,6 @@ export const zhCN = {
       myExports: "我的导出",
       switchToPortal: "切到业务门户",
       switchToConsole: "切换到控制台",
-      switchToLegacy: "返回旧版",
       signOut: "退出登录",
     },
     auth: {

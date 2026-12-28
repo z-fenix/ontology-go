@@ -5,12 +5,12 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 
 /* ============================================================================
-   Environment-Rail Design Tokens (scoped strictly to data-edition="modern")
+   Environment-Rail Design Tokens
    ============================================================================ */
 
-[data-edition="modern"],
-[data-edition="modern"][data-theme="light"],
-[data-theme="light"] [data-edition="modern"] {
+:root,
+:root[data-theme="light"],
+[data-theme="light"] {
   --er-canvas: #ffffff;
   --er-subtle: #f4f7f5;
   --er-inset: #e9efec;
@@ -85,8 +85,8 @@
   background-color: var(--er-canvas);
 }
 
-[data-edition="modern"][data-theme="dark"],
-[data-theme="dark"] [data-edition="modern"] {
+:root[data-theme="dark"],
+[data-theme="dark"] {
   --er-canvas: #101816;
   --er-subtle: #17211e;
   --er-inset: #1f2b27;
@@ -147,29 +147,29 @@
 }
 
 /* Focus rings & reduced motion */
-[data-edition="modern"] :where(button, a, input, select, textarea, [tabindex], [role="tab"], [role="row"], [role="option"]):focus-visible {
+:where(button, a, input, select, textarea, [tabindex], [role="tab"], [role="row"], [role="option"]):focus-visible {
   outline: 2px solid var(--er-accent);
   outline-offset: 2px;
 }
 
-[data-edition="modern"] .er-rail :where(button, a, [tabindex]):focus-visible {
+.er-rail :where(button, a, [tabindex]):focus-visible {
   outline: 2px solid #ffffff;
   outline-offset: 2px;
 }
 
-[data-edition="modern"] .er-mono {
+.er-mono {
   font-family: var(--er-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-[data-edition="modern"] .er-num {
+.er-num {
   font-family: var(--er-font-mono);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 /* Skip to content link */
-[data-edition="modern"] .er-skip-link {
+.er-skip-link {
   position: absolute;
   left: -9999px;
   top: 4px;
@@ -183,12 +183,12 @@
   text-decoration: none;
 }
 
-[data-edition="modern"] .er-skip-link:focus {
+.er-skip-link:focus {
   left: 8px;
 }
 
 /* Shell responsive detail-rail sizing and minimum 1280px desktop floor */
-[data-edition="modern"] .er-shell-viewport {
+.er-shell-viewport {
   min-width: 1280px;
   height: 100%;
   display: flex;
@@ -197,7 +197,7 @@
   color: var(--er-text);
 }
 
-[data-edition="modern"] .er-detail-rail {
+.er-detail-rail {
   width: 380px;
   flex-shrink: 0;
   border-left: 1px solid var(--er-line);
@@ -205,14 +205,15 @@
 }
 
 @media (max-width: 1439px) {
-  [data-edition="modern"] .er-detail-rail {
+  .er-detail-rail {
     width: 340px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-edition="modern"],
-  [data-edition="modern"] * {
+  *,
+  *::before,
+  *::after {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
   }

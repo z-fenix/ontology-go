@@ -13,8 +13,7 @@ import {
   streamNotifications,
   type SessionConfig,
 } from "../api";
-import { ConsoleEditionProvider, Spinner } from "../design-system";
-import { requestSwitchToLegacyEdition } from "../edition/rollout";
+import { Spinner } from "../design-system";
 import {
   ensureValidSession,
   initialSearch,
@@ -66,7 +65,8 @@ export function WorkspaceRoot({
   const { i18n } = useTranslation();
   const isEn = i18n.language.startsWith("en");
 
-  const [parsedInitial] = useState(() => parseWorkspaceLink(initialSearch(OIDC_CLIENT_ID)));
+  const [capturedInitialSearch] = useState(() => initialSearch(OIDC_CLIENT_ID));
+  const [parsedInitial] = useState(() => parseWorkspaceLink(capturedInitialSearch));
   const [authReady, setAuthReady] = useState<boolean>(initialSession !== null);
   const [authError, setAuthError] = useState<string>(initialAuthError);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
@@ -94,9 +94,11 @@ export function WorkspaceRoot({
   const [uiMode, setUiMode] = useState<"console" | "portal">(
     parsedInitial.uiMode === "portal" ? "portal" : "console",
   );
+  const hasExplicitSearch = Boolean(capturedInitialSearch && capturedInitialSearch !== "?");
   const [userChoseMode, setUserChoseMode] = useState<boolean>(
-    parsedInitial.uiMode !== null || parsedInitial.recognized,
+    parsedInitial.uiMode !== null || (hasExplicitSearch && parsedInitial.recognized),
   );
+  const [portalReady, setPortalReady] = useState<boolean>(false);
   const [activeModule, setActiveModule] = useState<WorkspaceModuleKey>(
     parsedInitial.module || "overview",
   );
@@ -212,7 +214,10 @@ export function WorkspaceRoot({
   }, [session]);
 
   const loadPortalAndInbox = useCallback(async () => {
-    if (!session.token) return;
+    if (!session.token) {
+      setPortalReady(false);
+      return;
+    }
     try {
       const [pm, inboxRes, apprRes] = await Promise.all([
         getMyPortal(session).catch(() => null),
@@ -231,6 +236,8 @@ export function WorkspaceRoot({
       setLastSyncedAt(new Date().toLocaleTimeString());
     } catch {
       // Non-fatal auxiliary refresh
+    } finally {
+      setPortalReady(true);
     }
   }, [session, userChoseMode]);
 
@@ -337,25 +344,33 @@ export function WorkspaceRoot({
     [session.ontology, session.branch, session.scenarioId],
   );
 
-  if (authReady && !session.token && !sessionExpired) {
+  if (!authReady || (session.token && !portalReady)) {
     return (
-      <ConsoleEditionProvider edition="modern">
-        <ModernToastProvider>
-          <LoginLandingView
-            authError={authError}
-            demoLoginEnabled={demoLoginEnabled}
-            onDemoSignedIn={applyStoredSession}
-          />
-        </ModernToastProvider>
-      </ConsoleEditionProvider>
+      <ModernToastProvider>
+        <div className="h-full w-full flex items-center justify-center" data-testid="workspace-boot-loading">
+          <Spinner label={isEn ? "Loading workspace..." : "正在加载工作台..."} />
+        </div>
+        <SessionExpiredDialog open={sessionExpired} onRestored={applyStoredSession} />
+      </ModernToastProvider>
+    );
+  }
+
+  if (!session.token && !sessionExpired) {
+    return (
+      <ModernToastProvider>
+        <LoginLandingView
+          authError={authError}
+          demoLoginEnabled={demoLoginEnabled}
+          onDemoSignedIn={applyStoredSession}
+        />
+      </ModernToastProvider>
     );
   }
 
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
   return (
-    <ConsoleEditionProvider edition="modern">
-      <ModernToastProvider>
+    <ModernToastProvider>
       {uiMode === "portal" && portalMe ? (
         <BusinessPortalShell
           session={session}
@@ -367,7 +382,7 @@ export function WorkspaceRoot({
           notifyLiveConnected={notifyLiveConnected}
           initialStage={portalInitialStage}
           initialApprovalId={linkedApprovalId}
-          initialLink={initialSearch(OIDC_CLIENT_ID)}
+          initialLink={capturedInitialSearch}
           onRefreshPortal={() => void loadPortalAndInbox()}
           onInboxChanged={(items, unread) => {
             setRecentNotifications(items.slice(0, 20));
@@ -383,7 +398,29 @@ export function WorkspaceRoot({
                 }
               : undefined
           }
-          onSwitchToLegacy={() => requestSwitchToLegacyEdition()}
+          onOpenConsoleLink={
+            portalMe.canSwitchConsole
+              ? (link) => {
+                  const parsed = parseWorkspaceLink(link, true);
+                  if (parsed.ontology && parsed.ontology !== session.ontology) {
+                    setSession((prev) => ({
+                      ...prev,
+                      ontology: parsed.ontology!,
+                      branch: parsed.branch || "main",
+                      scenarioId: "",
+                    }));
+                  }
+                  if (parsed.approvalId) setLinkedApprovalId(parsed.approvalId);
+                  if (parsed.objectType) setExplorerTypeHint(parsed.objectType);
+                  if (parsed.objectType && parsed.objectPk) {
+                    setExplorerFocusHint({ type: parsed.objectType, pk: parsed.objectPk, tab: parsed.tab });
+                  }
+                  setUserChoseMode(true);
+                  setUiMode("console");
+                  if (parsed.module) setActiveModule(parsed.module);
+                }
+              : undefined
+          }
           onSignOut={() => void logoutSSO(OIDC_CLIENT_ID)}
           onOpenWorkshopApp={
             portalMe.canSwitchConsole
@@ -438,7 +475,6 @@ export function WorkspaceRoot({
             setUserChoseMode(true);
             setUiMode("portal");
           }}
-          onSwitchToLegacy={() => requestSwitchToLegacyEdition()}
           onSignOut={() => void logoutSSO(OIDC_CLIENT_ID)}
         >
           {activeModule === "overview" && (
@@ -649,7 +685,6 @@ export function WorkspaceRoot({
         open={sessionExpired}
         onRestored={applyStoredSession}
       />
-      </ModernToastProvider>
-    </ConsoleEditionProvider>
+    </ModernToastProvider>
   );
 }

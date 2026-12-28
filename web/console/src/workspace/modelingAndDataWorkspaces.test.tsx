@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import { BranchModelingCopilotModal } from "../components/BranchModelingCopilotModal";
-import { ConsoleEditionProvider } from "../design-system";
 import { setAppLocale } from "../i18n";
 import { ModernToastProvider } from "../primitives";
 import type { CompiledOntology } from "../types";
@@ -61,17 +60,15 @@ afterEach(() => {
 });
 
 describe("Modeling, Data Pipelines, and Ecosystem Workspaces", () => {
-  it("hides non-LLM keyword replay mode in BranchModelingCopilotModal when edition is modern", () => {
+  it("hides non-LLM keyword replay mode in BranchModelingCopilotModal", () => {
     render(
-      <ConsoleEditionProvider edition="modern">
-        <BranchModelingCopilotModal
-          open
-          onClose={() => {}}
-          session={SESSION}
-          branch="feat/edit"
-          onApplyToEditor={() => {}}
-        />
-      </ConsoleEditionProvider>,
+      <BranchModelingCopilotModal
+        open
+        onClose={() => {}}
+        session={SESSION}
+        branch="feat/edit"
+        onApplyToEditor={() => {}}
+      />,
     );
     const select = screen.getByTestId("studio-copilot-mode-select") as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);

@@ -2,8 +2,8 @@ import "@xyflow/react/dist/style.css";
 import "leaflet/dist/leaflet.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { App } from "./App";
 import { ThemeProvider, ToastProvider } from "./design-system";
-import { ConsoleEditionGate } from "./edition/ConsoleEditionGate";
 import "./i18n";
 import "./styles.css";
 import "./tokens/environment-rail.css";
@@ -15,7 +15,7 @@ if (root) {
     <StrictMode>
       <ThemeProvider>
         <ToastProvider>
-          <ConsoleEditionGate />
+          <App />
         </ToastProvider>
       </ThemeProvider>
     </StrictMode>,

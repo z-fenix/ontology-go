@@ -1,5 +1,5 @@
 import { CheckCheck, RefreshCw, RotateCcw, Send } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getNotificationPreferences,
@@ -88,6 +88,9 @@ export function NotificationsHubPage({
   const [lastTestByChannel, setLastTestByChannel] = useState<Record<string, NotificationTestResult>>({});
   const [retryingId, setRetryingId] = useState("");
 
+  const onInboxChangedRef = useRef(onInboxChanged);
+  onInboxChangedRef.current = onInboxChanged;
+
   const loadInbox = useCallback(async () => {
     setInboxLoading(true);
     setInboxError("");
@@ -95,13 +98,13 @@ export function NotificationsHubPage({
       const res = await listNotificationInbox(session, { unreadOnly, limit: 100 });
       setInbox(res.data);
       setUnreadCount(res.unreadCount);
-      onInboxChanged?.(res.data, res.unreadCount);
+      onInboxChangedRef.current?.(res.data, res.unreadCount);
     } catch (e) {
       setInboxError(translateApiError(e, t));
     } finally {
       setInboxLoading(false);
     }
-  }, [session, unreadOnly, onInboxChanged, t]);
+  }, [session, unreadOnly, t]);
 
   const loadPreferences = useCallback(async () => {
     setPrefsLoading(true);
@@ -168,6 +171,16 @@ export function NotificationsHubPage({
       await markAllNotificationsRead(session);
       await loadInbox();
       pushToast(t("workspace.notificationsHub.markAllRead"), { tone: "success" });
+    } catch (e) {
+      pushToast(translateApiError(e, t), { tone: "error" });
+    }
+  };
+
+  const handleMarkItemRead = async (item: NotificationInboxItem) => {
+    if (item.readAt) return;
+    try {
+      await markNotificationRead(session, item.id);
+      await loadInbox();
     } catch (e) {
       pushToast(translateApiError(e, t), { tone: "error" });
     }
@@ -387,6 +400,35 @@ export function NotificationsHubPage({
                   numeric: true,
                   render: (item) =>
                     item.createdAt ? new Date(item.createdAt).toLocaleString() : "—",
+                },
+                {
+                  key: "actions",
+                  header: isEn ? "Actions" : "操作",
+                  width: "190px",
+                  render: (item) => (
+                    <div className="flex items-center gap-1.5" data-testid={`inbox-item-${item.id}`}>
+                      {!item.readAt && (
+                        <ModernButton
+                          size="sm"
+                          variant="ghost"
+                          data-testid={`inbox-mark-read-${item.id}`}
+                          onPress={() => void handleMarkItemRead(item)}
+                        >
+                          {t("notifications.markRead")}
+                        </ModernButton>
+                      )}
+                      {item.deepLink && (
+                        <ModernButton
+                          size="sm"
+                          variant="secondary"
+                          data-testid={`inbox-open-${item.id}`}
+                          onPress={() => void handleOpenItem(item)}
+                        >
+                          {t("notifications.openTarget")}
+                        </ModernButton>
+                      )}
+                    </div>
+                  ),
                 },
               ]}
             />

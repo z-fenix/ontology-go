@@ -4451,7 +4451,6 @@ export const enUS = {
       myExports: "My Exports",
       switchToPortal: "Open Business Portal",
       switchToConsole: "Switch to Console",
-      switchToLegacy: "Switch to legacy version",
       signOut: "Sign Out",
     },
     auth: {

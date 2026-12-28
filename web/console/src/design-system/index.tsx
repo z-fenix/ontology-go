@@ -1,15 +1,10 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import {
-  Dialog as AriaDialog,
-  Heading as AriaHeading,
-  Modal as AriaModal,
-  ModalOverlay as AriaModalOverlay,
-} from "react-aria-components";
-import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useState,
   type ButtonHTMLAttributes,
@@ -19,28 +14,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-
-// ============================================================================
-// Edition Context (Legacy Slate & Cobalt vs Modern Environment-Rail)
-// ============================================================================
-
-export type DesignEdition = "legacy" | "modern";
-
-const ConsoleEditionContext = createContext<DesignEdition>("legacy");
-
-export function ConsoleEditionProvider({
-  edition,
-  children,
-}: {
-  edition: DesignEdition;
-  children: ReactNode;
-}) {
-  return <ConsoleEditionContext.Provider value={edition}>{children}</ConsoleEditionContext.Provider>;
-}
-
-export function useConsoleEdition(): DesignEdition {
-  return useContext(ConsoleEditionContext);
-}
+import { useTranslation } from "react-i18next";
 
 // ============================================================================
 // Theme Context (Light default + Dark mode persisted in localStorage)
@@ -112,7 +86,6 @@ interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue>({ toast: () => {} });
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const edition = useConsoleEdition();
   const [items, setItems] = useState<ToastItem[]>([]);
 
   const toast = useCallback(
@@ -120,24 +93,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const tone = opts?.tone ?? "info";
       const id = Date.now() + Math.random();
       setItems((prev) => [...prev.slice(-3), { id, tone, title, detail: opts?.detail }]);
-      const autoClose = edition === "modern" ? tone === "success" || tone === "info" : true;
-      if (autoClose) {
+      if (tone !== "danger") {
         window.setTimeout(() => {
           setItems((prev) => prev.filter((item) => item.id !== id));
-        }, edition === "modern" ? 5000 : 4000);
+        }, 4000);
       }
     },
-    [edition],
+    [],
   );
 
   useEffect(() => {
-    if (edition !== "modern" || items.length === 0) return;
+    if (items.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setItems((prev) => prev.slice(0, -1));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [edition, items.length]);
+  }, [items.length]);
 
   return (
     <ToastContext.Provider value={{ toast }}>
@@ -206,30 +178,13 @@ export function Card({
   style?: CSSProperties;
   "data-testid"?: string;
 }) {
-  const edition = useConsoleEdition();
-  if (edition === "modern") {
-    return (
-      <div
-        data-testid={testId}
-        className={`rounded-[4px] shrink-0 ${className}`}
-        style={{
-          background: "var(--er-canvas)",
-          border: "1px solid var(--er-line)",
-          ...style,
-        }}
-      >
-        {children}
-      </div>
-    );
-  }
   return (
     <div
       data-testid={testId}
-      className={`rounded-[10px] shrink-0 ${className}`}
+      className={`rounded-[4px] shrink-0 ${className}`}
       style={{
-        background: "var(--bg-surface)",
-        border: "1px solid var(--border-subtle)",
-        boxShadow: "var(--shadow-xs)",
+        background: "var(--er-canvas)",
+        border: "1px solid var(--er-line)",
         ...style,
       }}
     >
@@ -350,19 +305,11 @@ export function Button({
   type = "button",
   ...rest
 }: ButtonProps) {
-  const edition = useConsoleEdition();
-  const sizeCls: Record<ButtonSize, string> =
-    edition === "modern"
-      ? {
-          xs: "h-7 px-2 text-[12px] gap-1 rounded-[4px]",
-          sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-[4px]",
-          md: "h-8 px-3 text-[13px] gap-1.5 rounded-[4px]",
-        }
-      : {
-          xs: "h-6 px-2 text-[11.5px] gap-1 rounded-[6px]",
-          sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-[7px]",
-          md: "h-8 px-3 text-[12.5px] gap-1.5 rounded-[8px]",
-        };
+  const sizeCls: Record<ButtonSize, string> = {
+    xs: "h-7 px-2 text-[12px] gap-1 rounded-[4px]",
+    sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-[4px]",
+    md: "h-8 px-3 text-[13px] gap-1.5 rounded-[4px]",
+  };
 
   const variantStyle: Record<ButtonVariant, CSSProperties> = {
     default: {
@@ -521,32 +468,27 @@ export function SegmentedControl<T extends string>({
 // ============================================================================
 
 export function FieldLabel({ children, required }: { children: ReactNode; required?: boolean }) {
-  const edition = useConsoleEdition();
+  const { i18n } = useTranslation();
+  const isEn = i18n.language.startsWith("en");
   return (
     <label className="block text-[12px] font-medium mb-1" style={{ color: "var(--text-secondary)" }}>
       {children}
-      {required &&
-        (edition === "modern" ? (
-          <span className="ml-1.5 text-[11px] font-medium" style={{ color: "var(--er-danger, var(--danger))" }}>
-            必填
-          </span>
-        ) : (
-          <span className="ml-0.5" style={{ color: "var(--danger)" }}>
-            *
-          </span>
-        ))}
+      {required && (
+        <span className="ml-1.5 text-[11px] font-medium" style={{ color: "var(--er-danger, var(--danger))" }}>
+          {isEn ? "Required" : "必填"}
+        </span>
+      )}
     </label>
   );
 }
 
 export function Input({ className = "", style, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
-  const edition = useConsoleEdition();
   return (
     <input
-      className={`h-8 min-w-0 max-w-full ${edition === "modern" ? "rounded-[4px] text-[13px]" : "rounded-[8px] text-[12.5px] focus:ring-2 focus:ring-blue-500/20"} border px-2.5 outline-none transition-colors ${className}`}
+      className={`h-8 min-w-0 max-w-full rounded-[4px] text-[13px] border px-2.5 outline-none transition-colors ${className}`}
       style={{
         background: "var(--bg-surface)",
-        borderColor: edition === "modern" ? "var(--er-control, var(--border-subtle))" : "var(--border-subtle)",
+        borderColor: "var(--er-control, var(--border-subtle))",
         color: "var(--text-primary)",
         ...style,
       }}
@@ -556,13 +498,12 @@ export function Input({ className = "", style, ...rest }: InputHTMLAttributes<HT
 }
 
 export function Select({ className = "", style, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
-  const edition = useConsoleEdition();
   return (
     <select
-      className={`h-8 min-w-0 max-w-full truncate whitespace-nowrap ${edition === "modern" ? "rounded-[4px] text-[13px]" : "rounded-[8px] text-[12.5px]"} border px-2.5 outline-none transition-colors cursor-pointer ${className}`}
+      className={`h-8 min-w-0 max-w-full truncate whitespace-nowrap rounded-[4px] text-[13px] border px-2.5 outline-none transition-colors cursor-pointer ${className}`}
       style={{
         background: "var(--bg-surface)",
-        borderColor: edition === "modern" ? "var(--er-control, var(--border-subtle))" : "var(--border-subtle)",
+        borderColor: "var(--er-control, var(--border-subtle))",
         color: "var(--text-primary)",
         ...style,
       }}
@@ -574,13 +515,12 @@ export function Select({ className = "", style, children, ...rest }: SelectHTMLA
 }
 
 export function Textarea({ className = "", style, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  const edition = useConsoleEdition();
   return (
     <textarea
-      className={`${edition === "modern" ? "rounded-[4px] text-[13px]" : "rounded-[8px] text-[12.5px] focus:ring-2 focus:ring-blue-500/20"} border px-2.5 py-2 outline-none transition-colors ${className}`}
+      className={`rounded-[4px] text-[13px] border px-2.5 py-2 outline-none transition-colors ${className}`}
       style={{
         background: "var(--bg-surface)",
-        borderColor: edition === "modern" ? "var(--er-control, var(--border-subtle))" : "var(--border-subtle)",
+        borderColor: "var(--er-control, var(--border-subtle))",
         color: "var(--text-primary)",
         ...style,
       }}
@@ -730,127 +670,70 @@ export function Drawer({
   children: ReactNode;
   footer?: ReactNode;
 }) {
-  const edition = useConsoleEdition();
+  const titleId = useId();
 
   useEffect(() => {
-    if (!open || edition === "modern") return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, edition]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
-  if (edition === "modern") {
-    return (
-      <AriaModalOverlay
-        isOpen={open}
-        isDismissable
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) onClose();
-        }}
-        className="fixed inset-0 z-[70] flex justify-end bg-black/35"
-      >
-        <AriaModal
-          className="flex h-full flex-col max-w-[94vw] outline-none"
-          style={{
-            width: Math.min(width, 520),
-            background: "var(--er-canvas)",
-            borderLeft: "1px solid var(--er-line)",
-            boxShadow: "var(--er-shadow-overlay)",
-          }}
-        >
-          <AriaDialog className="flex h-full flex-col outline-none">
-            <div
-              className="flex items-start justify-between gap-3 px-5 py-4 shrink-0"
-              style={{ borderBottom: "1px solid var(--er-line)" }}
-            >
-              <div className="min-w-0">
-                <AriaHeading slot="title" className="text-[18px] leading-[26px] font-semibold m-0 flex items-center gap-2 flex-wrap" style={{ color: "var(--er-text)" }}>
-                  {title}
-                </AriaHeading>
-                {subtitle && (
-                  <div className="mt-1 text-[12px]" style={{ color: "var(--er-text-2)" }}>
-                    {subtitle}
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                aria-label="关闭抽屉"
-                onClick={onClose}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] border-0 bg-transparent cursor-pointer shrink-0"
-                style={{ color: "var(--er-text-2)" }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-            {footer && (
-              <div
-                className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
-                style={{ background: "var(--er-subtle)", borderTop: "1px solid var(--er-line)" }}
-              >
-                {footer}
-              </div>
-            )}
-          </AriaDialog>
-        </AriaModal>
-      </AriaModalOverlay>
-    );
-  }
-
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
-      style={{ background: "rgba(15, 23, 42, 0.30)", backdropFilter: "blur(2px)" }}
+      className="fixed inset-0 z-[70] flex justify-end bg-black/35"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="flex h-full flex-col max-w-[94vw]"
+        role="dialog"
+        aria-labelledby={titleId}
+        className="flex h-full flex-col max-w-[94vw] outline-none"
         style={{
-          width,
-          background: "var(--bg-surface)",
-          borderLeft: "1px solid var(--border-subtle)",
-          boxShadow: "var(--shadow-lg)",
+          width: Math.min(width, 520),
+          background: "var(--er-canvas)",
+          borderLeft: "1px solid var(--er-line)",
+          boxShadow: "var(--er-shadow-overlay)",
         }}
       >
         <div
           className="flex items-start justify-between gap-3 px-5 py-4 shrink-0"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          style={{ borderBottom: "1px solid var(--er-line)" }}
         >
           <div className="min-w-0">
-            <div className="text-[15px] font-bold flex items-center gap-2 flex-wrap" style={{ color: "var(--text-primary)" }}>
+            <h2
+              id={titleId}
+              className="text-[18px] leading-[26px] font-semibold m-0 flex items-center gap-2 flex-wrap"
+              style={{ color: "var(--er-text)" }}
+            >
               {title}
-            </div>
+            </h2>
             {subtitle && (
-              <div className="mt-1 text-[12px]" style={{ color: "var(--text-muted)" }}>
+              <div className="mt-1 text-[12px]" style={{ color: "var(--er-text-2)" }}>
                 {subtitle}
               </div>
             )}
           </div>
           <button
             type="button"
+            aria-label="Close drawer"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-md border cursor-pointer shrink-0"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="flex h-7 w-7 items-center justify-center rounded-[4px] border-0 bg-transparent cursor-pointer shrink-0"
+            style={{ color: "var(--er-text-2)" }}
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
           <div
             className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
-            style={{ background: "var(--bg-surface-muted)", borderTop: "1px solid var(--border-subtle)" }}
+            style={{ background: "var(--er-subtle)", borderTop: "1px solid var(--er-line)" }}
           >
             {footer}
           </div>
@@ -877,127 +760,71 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
 }) {
-  const edition = useConsoleEdition();
+  const titleId = useId();
 
   useEffect(() => {
-    if (!open || edition === "modern") return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, edition]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
-  if (edition === "modern") {
-    return (
-      <AriaModalOverlay
-        isOpen={open}
-        isDismissable
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) onClose();
-        }}
-        className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/40"
-      >
-        <AriaModal
-          className="flex flex-col max-w-[94vw] max-h-[88vh] rounded-[6px] overflow-hidden outline-none"
-          style={{
-            width,
-            background: "var(--er-canvas)",
-            border: "1px solid var(--er-line)",
-            boxShadow: "var(--er-shadow-overlay)",
-          }}
-        >
-          <AriaDialog className="flex flex-col max-h-[88vh] outline-none">
-            <div
-              className="flex items-start justify-between gap-3 px-5 py-4 shrink-0"
-              style={{ borderBottom: "1px solid var(--er-line)" }}
-            >
-              <div className="min-w-0">
-                <AriaHeading slot="title" className="text-[16px] leading-[24px] font-semibold m-0" style={{ color: "var(--er-text)" }}>
-                  {title}
-                </AriaHeading>
-                {subtitle && (
-                  <div className="mt-0.5 text-[12px]" style={{ color: "var(--er-text-2)" }}>
-                    {subtitle}
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                onClick={onClose}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] border-0 bg-transparent cursor-pointer shrink-0"
-                style={{ color: "var(--er-text-2)" }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-            {footer && (
-              <div
-                className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
-                style={{ background: "var(--er-subtle)", borderTop: "1px solid var(--er-line)" }}
-              >
-                {footer}
-              </div>
-            )}
-          </AriaDialog>
-        </AriaModal>
-      </AriaModalOverlay>
-    );
-  }
-
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-      style={{ background: "rgba(15, 23, 42, 0.38)", backdropFilter: "blur(3px)" }}
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/40"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="flex flex-col max-w-[94vw] max-h-[88vh] rounded-xl overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="flex flex-col max-w-[94vw] max-h-[88vh] rounded-[6px] overflow-hidden outline-none"
         style={{
           width,
-          background: "var(--bg-surface)",
-          border: "1px solid var(--border-subtle)",
-          boxShadow: "var(--shadow-lg)",
+          background: "var(--er-canvas)",
+          border: "1px solid var(--er-line)",
+          boxShadow: "var(--er-shadow-overlay)",
         }}
       >
         <div
           className="flex items-start justify-between gap-3 px-5 py-4 shrink-0"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+          style={{ borderBottom: "1px solid var(--er-line)" }}
         >
           <div className="min-w-0">
-            <div className="text-[15px] font-bold" style={{ color: "var(--text-primary)" }}>
+            <h2
+              id={titleId}
+              className="text-[16px] leading-[24px] font-semibold m-0"
+              style={{ color: "var(--er-text)" }}
+            >
               {title}
-            </div>
+            </h2>
             {subtitle && (
-              <div className="mt-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+              <div className="mt-0.5 text-[12px]" style={{ color: "var(--er-text-2)" }}>
                 {subtitle}
               </div>
             )}
           </div>
           <button
             type="button"
+            aria-label="Close modal"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-md border cursor-pointer shrink-0"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="flex h-7 w-7 items-center justify-center rounded-[4px] border-0 bg-transparent cursor-pointer shrink-0"
+            style={{ color: "var(--er-text-2)" }}
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
           <div
             className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
-            style={{ background: "var(--bg-surface-muted)", borderTop: "1px solid var(--border-subtle)" }}
+            style={{ background: "var(--er-subtle)", borderTop: "1px solid var(--er-line)" }}
           >
             {footer}
           </div>

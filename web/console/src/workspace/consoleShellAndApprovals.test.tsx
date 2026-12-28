@@ -3,7 +3,6 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "../design-system";
 import { setAppLocale } from "../i18n";
-import { EDITION_PREF_KEY, readEditionPreference } from "../edition/rollout";
 import { ModernToastProvider } from "../primitives";
 import { BusinessPortalShell } from "./BusinessPortalShell";
 import { EnvironmentRailShell } from "./EnvironmentRailShell";
@@ -31,7 +30,6 @@ const ONTOLOGIES: OntologySummary[] = [
 
 beforeEach(() => {
   setAppLocale("zh-CN");
-  localStorage.removeItem(EDITION_PREF_KEY);
   vi.restoreAllMocks();
 });
 
@@ -80,7 +78,6 @@ describe("Environment-Rail Console Shell & Portal Shell", () => {
             onOpenSearch={() => {}}
             onOpenNotification={() => {}}
             onMarkAllNotificationsRead={() => {}}
-            onSwitchToLegacy={() => {}}
             onSignOut={() => {}}
           >
             <div>
@@ -111,11 +108,15 @@ describe("Environment-Rail Console Shell & Portal Shell", () => {
     fireEvent.click(screen.getByTestId("env-return-main"));
     expect(onReturnToMain).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(screen.getByTestId("rail-avatar-button"));
+    expect(screen.queryByTestId("avatar-switch-legacy")).toBeNull();
+    fireEvent.click(screen.getByTestId("rail-avatar-button"));
+
     fireEvent.change(screen.getByTestId("env-ontology-select"), { target: { value: "mro" } });
     expect(onChangeOntology).toHaveBeenCalledWith("mro");
   });
 
-  it("hides console switch for portal-only users and persists legacy switch preference", () => {
+  it("hides console switch for portal-only users and renders no legacy switcher", () => {
     const portalMe: PortalMeResponse = {
       actor: "li_wen",
       orgId: "default",
@@ -126,9 +127,6 @@ describe("Environment-Rail Console Shell & Portal Shell", () => {
       accessibleApps: [],
       accessibleAgents: [],
     };
-    const onSwitchLegacy = vi.fn(() => {
-      localStorage.setItem(EDITION_PREF_KEY, "legacy");
-    });
 
     render(
       <ThemeProvider>
@@ -144,7 +142,6 @@ describe("Environment-Rail Console Shell & Portal Shell", () => {
             onInboxChanged={() => {}}
             onOpenNotification={() => {}}
             onMarkAllNotificationsRead={() => {}}
-            onSwitchToLegacy={onSwitchLegacy}
             onSignOut={() => {}}
           />
         </ModernToastProvider>
@@ -153,9 +150,7 @@ describe("Environment-Rail Console Shell & Portal Shell", () => {
 
     fireEvent.click(screen.getByTestId("portal-avatar-btn"));
     expect(screen.queryByTestId("portal-switch-console-btn")).toBeNull();
-    fireEvent.click(screen.getByTestId("portal-switch-legacy-btn"));
-    expect(onSwitchLegacy).toHaveBeenCalledTimes(1);
-    expect(readEditionPreference()).toBe("legacy");
+    expect(screen.queryByTestId("portal-switch-legacy-btn")).toBeNull();
   });
 
   it("keeps active page state mounted while SessionExpiredDialog is open", () => {
@@ -400,7 +395,6 @@ describe("NotificationsHubPage & English Locale", () => {
           onOpenSearch={() => {}}
           onOpenNotification={() => {}}
           onMarkAllNotificationsRead={() => {}}
-          onSwitchToLegacy={() => {}}
           onSignOut={() => {}}
         >
           <div>body</div>
