@@ -1029,6 +1029,71 @@ export function useMediaSetsSearch(
 `)
 	}
 
+	b.WriteString(`/** Fetches the security-trimmed duplicate candidate triage queue for an objectType with entityResolution enabled. */
+export function useDuplicateCandidates(
+  objectType: string | null | undefined,
+  opts: DuplicateCandidateListOptions & OntologyHookOptions = {},
+): OntologyQueryState<DuplicateCandidateListResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(objectType);
+  const optsKey = stableKey({
+    status: opts.status,
+    minScore: opts.minScore,
+    limit: opts.limit,
+    offset: opts.offset,
+    ontologyVersion: opts.ontologyVersion,
+  });
+  const [data, setData] = useState<DuplicateCandidateListResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  const load = useCallback(async () => {
+    if (!enabled || !objectType) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.entityResolution.listCandidates(objectType, optsRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled, objectType]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !objectType) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.entityResolution
+      .listCandidates(objectType, optsRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, objectType, optsKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
+`)
+
 	for _, agName := range agents {
 		hookName := typeName(strings.ToUpper(agName[:1]) + agName[1:])
 		ag := ont.AgentTypes[agName]
@@ -1057,6 +1122,8 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"ApplyOptions",
 		"BatchApplyOptions",
 		"CipherDecryptResult",
+		"DuplicateCandidateListOptions",
+		"DuplicateCandidateListResult",
 		"OntologyClient",
 		"OntologyObject",
 		"PK",

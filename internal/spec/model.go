@@ -692,18 +692,69 @@ func (wp *WritePolicy) EffectiveCombine() string {
 	return "ALL"
 }
 
+// Entity blocking key kinds for scalable candidate generation (OT045).
+const (
+	BlockingKeyExact            = "EXACT"
+	BlockingKeyNormalizedPrefix = "NORMALIZED_PREFIX"
+	BlockingKeyTrigram          = "TRIGRAM"
+)
+
+// Entity survivorship strategies for deterministic merge arbitration (OT045).
+const (
+	SurvivorshipTargetPreferred = "TARGET_PREFERRED"
+	SurvivorshipMostRecentEdit  = "MOST_RECENT_EDIT"
+	SurvivorshipSourcePriority  = "SOURCE_PRIORITY"
+	SurvivorshipNonNull         = "NON_NULL"
+)
+
+// EntityBlockingKey defines one SQL-pushed candidate blocking strategy for large-scale entity resolution (OT045).
+type EntityBlockingKey struct {
+	Kind          string  `yaml:"kind" json:"kind"`                                       // EXACT | NORMALIZED_PREFIX | TRIGRAM
+	Property      string  `yaml:"property" json:"property"`                               // stored non-vector scalar property
+	PrefixLength  int     `yaml:"prefixLength,omitempty" json:"prefixLength,omitempty"`   // 1..32 for NORMALIZED_PREFIX
+	MinSimilarity float64 `yaml:"minSimilarity,omitempty" json:"minSimilarity,omitempty"` // (0, 1] for TRIGRAM
+}
+
+// EntityPropertySurvivorship defines the merge survivorship strategy for a single property (OT045).
+type EntityPropertySurvivorship struct {
+	Strategy string `yaml:"strategy" json:"strategy"` // TARGET_PREFERRED | MOST_RECENT_EDIT | SOURCE_PRIORITY | NON_NULL
+}
+
+// EntitySurvivorshipPolicy declares deterministic property-level winner selection during entity merges (OT045).
+type EntitySurvivorshipPolicy struct {
+	DefaultStrategy string                                `yaml:"defaultStrategy,omitempty" json:"defaultStrategy,omitempty"`
+	SourcePriority  []string                              `yaml:"sourcePriority,omitempty" json:"sourcePriority,omitempty"`
+	Properties      map[string]EntityPropertySurvivorship `yaml:"properties,omitempty" json:"properties,omitempty"`
+}
+
+// EffectiveStrategyFor returns the normalized survivorship strategy for propName, defaulting to TARGET_PREFERRED.
+func (sp *EntitySurvivorshipPolicy) EffectiveStrategyFor(propName string) string {
+	if sp == nil {
+		return SurvivorshipTargetPreferred
+	}
+	if p, ok := sp.Properties[propName]; ok && strings.TrimSpace(p.Strategy) != "" {
+		return strings.ToUpper(strings.TrimSpace(p.Strategy))
+	}
+	if strings.TrimSpace(sp.DefaultStrategy) != "" {
+		return strings.ToUpper(strings.TrimSpace(sp.DefaultStrategy))
+	}
+	return SurvivorshipTargetPreferred
+}
+
 // EntityMatchField defines one weighted property comparison rule for duplicate entity resolution (OT039).
 type EntityMatchField struct {
 	Property string  `yaml:"property" json:"property"`
 	Weight   float64 `yaml:"weight" json:"weight"`
-	Matcher  string  `yaml:"matcher,omitempty" json:"matcher,omitempty"` // exact | trigram | levenshtein
+	Matcher  string  `yaml:"matcher,omitempty" json:"matcher,omitempty"` // exact | trigram | levenshtein | jaro_winkler
 }
 
-// EntityResolutionPolicy enables governed duplicate detection and entity merge/unmerge on a materialized ObjectType (OT039).
+// EntityResolutionPolicy enables governed duplicate detection and entity merge/unmerge on a materialized ObjectType (OT039, OT045).
 type EntityResolutionPolicy struct {
-	Enabled     bool               `yaml:"enabled" json:"enabled"`
-	Threshold   float64            `yaml:"threshold,omitempty" json:"threshold,omitempty"`
-	MatchFields []EntityMatchField `yaml:"matchFields,omitempty" json:"matchFields,omitempty"`
+	Enabled      bool                      `yaml:"enabled" json:"enabled"`
+	Threshold    float64                   `yaml:"threshold,omitempty" json:"threshold,omitempty"`
+	BlockingKeys []EntityBlockingKey       `yaml:"blockingKeys,omitempty" json:"blockingKeys,omitempty"`
+	MatchFields  []EntityMatchField        `yaml:"matchFields,omitempty" json:"matchFields,omitempty"`
+	Survivorship *EntitySurvivorshipPolicy `yaml:"survivorship,omitempty" json:"survivorship,omitempty"`
 }
 
 // EffectiveThreshold returns the normalized similarity cutoff in (0, 1], defaulting to 0.7.

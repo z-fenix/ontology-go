@@ -138,7 +138,7 @@ paths:
       summary: Discover candidate duplicate objects using configured entityResolution matchFields
       tags:
       - objects
-      description: Scores caller-visible live objects (excluding redacted properties to prevent side-channel inference) using weighted exact, trigram, and Levenshtein matchers.
+      description: Scores caller-visible live objects (excluding redacted properties to prevent side-channel inference) using SQL-pushed blocking keys and weighted exact, trigram, Levenshtein, and Jaro-Winkler matchers.
       requestBody:
         required: false
         content:
@@ -153,6 +153,10 @@ paths:
                   type: number
                   exclusiveMinimum: 0
                   maximum: 1
+                maxObjects:
+                  type: integer
+                  minimum: 1
+                  maximum: 250000
                 limit:
                   type: integer
                   minimum: 1
@@ -176,6 +180,256 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates/scan:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName with entityResolution enabled.
+      schema:
+        type: string
+    post:
+      operationId: scanEntityDuplicates
+      summary: Trigger SQL-blocked incremental duplicate scan and update candidate triage ledger
+      tags:
+      - objects
+      description: Executes PostgreSQL blockingKeys (EXACT, NORMALIZED_PREFIX, and pg_trgm TRIGRAM) up to maxObjects (default 100,000), scores candidate pairs with weighted matchers, suppresses unchanged DISMISSED pairs by SHA-256 pair_fingerprint, and auto-reactivates DISMISSED pairs when matched properties change.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxObjects:
+                  type: integer
+                  minimum: 1
+                  maximum: 250000
+                  default: 100000
+                minScore:
+                  type: number
+                  exclusiveMinimum: 0
+                  maximum: 1
+                ontologyVersion:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Aggregate scan summary counters.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates/candidates:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName with entityResolution enabled.
+      schema:
+        type: string
+    get:
+      operationId: listEntityDuplicateCandidates
+      summary: List security-trimmed duplicate candidate triage queue
+      tags:
+      - objects
+      description: Queries edits.entity_resolution_candidate with live dual-side OpenFGA, RestrictedView, CBAC Markings, Compass, and property-redaction enforcement. Any pair where either side is unauthorized is dropped, and redacted properties are excluded from values and similarity scores.
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [PENDING_REVIEW, DISMISSED, MERGED, ALL]
+          default: PENDING_REVIEW
+      - name: minScore
+        in: query
+        required: false
+        schema:
+          type: number
+          minimum: 0
+          maximum: 1
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Paginated dual-side security-trimmed candidate queue.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates/candidates/dismiss:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName with entityResolution enabled.
+      schema:
+        type: string
+    post:
+      operationId: dismissEntityDuplicateCandidate
+      summary: Dismiss a duplicate candidate pair and lock its pair_fingerprint
+      tags:
+      - objects
+      description: Marks the canonical (leftPk, rightPk) pair DISMISSED after verifying caller visibility on both sides. Subsequent scans suppress the pair while matched fields remain unchanged and automatically reactivate it if matched fields change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [leftPk, rightPk]
+              properties:
+                leftPk:
+                  type: string
+                rightPk:
+                  type: string
+                reason:
+                  type: string
+                ontologyVersion:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Dismissed candidate state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates/preview-merge:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName with entityResolution enabled.
+      schema:
+        type: string
+    post:
+      operationId: previewEntityMerge
+      summary: Dry-run merge preview applying declarative entityResolution survivorship rules
+      tags:
+      - objects
+      description: Evaluates entityResolution.survivorship (TARGET_PREFERRED, MOST_RECENT_EDIT, SOURCE_PRIORITY, NON_NULL) across targetPk and sourcePks without writing to the database. Redacted fields retain target values with resolvedValue stripped; Cipher properties select opaque whole-ciphertext winners without decryption.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetPk, sourcePks]
+              properties:
+                targetPk:
+                  type: string
+                sourcePks:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: string
+                fieldResolutions:
+                  type: object
+                  additionalProperties: true
+                fieldWinners:
+                  type: object
+                  additionalProperties:
+                    type: string
+                ontologyVersion:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Per-property survivorship preview with winner explanations and state-machine warnings.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/objects/{type}/aggregate:
     parameters:
     - name: ont
@@ -5798,6 +6052,12 @@ components:
     PageTokenExpired:
       description: 'PAGE_TOKEN_EXPIRED: the page token was issued before an upgrade that changed how pages are
         continued; start the search again without it.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Operation conflict (for example, MDM_REQUIRES_MAIN when invoked inside a Scenario or non-main branch).
       content:
         application/json:
           schema:

@@ -1154,6 +1154,89 @@
             long ontologyVersion, String visibility) {
     }
 
+    /** Per-property duplicate similarity contribution. */
+    public record DuplicateFieldScore(String property, String matcher, double weight, double score,
+            Object leftValue, Object rightValue) {
+    }
+
+    /** Request body for POST /objects/{type}/duplicates/scan. */
+    public record DuplicateScanRequest(Integer maxObjects, Double minScore, Long ontologyVersion) {
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (maxObjects != null) m.put("maxObjects", maxObjects);
+            if (minScore != null) m.put("minScore", minScore);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** Result of POST /objects/{type}/duplicates/scan. */
+    public record DuplicateScanResult(String objectType, long ontologyVersion, double threshold,
+            int scannedObjects, int candidatePairsEvaluated, int matchedPairs,
+            int newlyCreated, int updatedPending, int reactivated,
+            int suppressedDismissed, int skippedMerged, int prunedStale, boolean truncated) {
+    }
+
+    /** Query options for GET /objects/{type}/duplicates/candidates. */
+    public record DuplicateCandidateListOptions(String status, Double minScore, Integer limit,
+            Integer offset, Long ontologyVersion) {
+    }
+
+    /** One security-trimmed candidate pair from edits.entity_resolution_candidate. */
+    public record DuplicateCandidateRecord(Map<String, Object> left, Map<String, Object> right,
+            double score, List<DuplicateFieldScore> fieldScores, String status, String pairFingerprint,
+            String decidedBy, String decidedAt, String decisionReason, String mergeId,
+            String scannedAt, String updatedAt) {
+    }
+
+    /** Result of GET /objects/{type}/duplicates/candidates. */
+    public record DuplicateCandidateListResult(String objectType, long ontologyVersion, String status,
+            List<DuplicateCandidateRecord> candidates, Integer nextOffset) {
+    }
+
+    /** Request body for POST /objects/{type}/duplicates/candidates/dismiss. */
+    public record DismissDuplicateCandidateRequest(String leftPk, String rightPk, String reason, Long ontologyVersion) {
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("leftPk", java.util.Objects.requireNonNull(leftPk, "leftPk is required"));
+            m.put("rightPk", java.util.Objects.requireNonNull(rightPk, "rightPk is required"));
+            if (reason != null && !reason.isEmpty()) m.put("reason", reason);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** Result of POST /objects/{type}/duplicates/candidates/dismiss. */
+    public record DismissDuplicateCandidateResult(String objectType, long ontologyVersion, String leftPk,
+            String rightPk, String status, String pairFingerprint, String decidedBy,
+            String decidedAt, String decisionReason) {
+    }
+
+    /** Request body for POST /objects/{type}/duplicates/preview-merge. */
+    public record DuplicateMergePreviewRequest(String targetPk, List<String> sourcePks,
+            Map<String, Object> fieldResolutions, Map<String, String> fieldWinners, Long ontologyVersion) {
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("targetPk", java.util.Objects.requireNonNull(targetPk, "targetPk is required"));
+            m.put("sourcePks", java.util.Objects.requireNonNull(sourcePks, "sourcePks is required"));
+            if (fieldResolutions != null && !fieldResolutions.isEmpty()) m.put("fieldResolutions", fieldResolutions);
+            if (fieldWinners != null && !fieldWinners.isEmpty()) m.put("fieldWinners", fieldWinners);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** Per-property survivorship resolution decision in a Dry-Run merge preview. */
+    public record MergePreviewField(String property, String strategy, String winnerPk, String sourceId,
+            Object resolvedValue, boolean cipher, boolean redacted, String explanation) {
+    }
+
+    /** Result of POST /objects/{type}/duplicates/preview-merge. */
+    public record DuplicateMergePreviewResult(String objectType, long ontologyVersion, Map<String, Object> target,
+            List<Map<String, Object>> sources, List<MergePreviewField> fields,
+            List<String> mergedMarkings, List<String> warnings) {
+    }
+
     /** Copy-on-Write sandbox scenario summary. */
     public record Scenario(String scenarioId, String ontology, long baseOntologyVersion, String name, String description,
             String status, String createdBy, String createdAt, String updatedAt, String committedAt,
@@ -3241,5 +3324,146 @@
                     nodes, edges, variants, summary,
                     ver == null ? 0L : ver.longValue(),
                     Json.str(d.get("visibility")));
+        }
+    }
+
+    /** Client operations for scalable master-data entity resolution triage and survivorship preview. */
+    public static final class EntityResolutionApi {
+        private final Transport transport;
+
+        EntityResolutionApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        private static int intVal(Object o) {
+            Long l = Json.lng(o);
+            return l == null ? 0 : l.intValue();
+        }
+
+        private static double dblVal(Object o) {
+            Double v = Json.dbl(o);
+            return v == null ? 0.0 : v.doubleValue();
+        }
+
+        public DuplicateScanResult scan(String objectType, DuplicateScanRequest req) {
+            java.util.Objects.requireNonNull(objectType, "objectType is required");
+            Map<String, Object> body = req == null ? Map.of() : req.toJson();
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/objects/" + Transport.enc(objectType) + "/duplicates/scan", body, null);
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new DuplicateScanResult(
+                    Json.str(d.get("objectType")),
+                    ver == null ? 0L : ver.longValue(),
+                    dblVal(d.get("threshold")),
+                    intVal(d.get("scannedObjects")),
+                    intVal(d.get("candidatePairsEvaluated")),
+                    intVal(d.get("matchedPairs")),
+                    intVal(d.get("newlyCreated")),
+                    intVal(d.get("updatedPending")),
+                    intVal(d.get("reactivated")),
+                    intVal(d.get("suppressedDismissed")),
+                    intVal(d.get("skippedMerged")),
+                    intVal(d.get("prunedStale")),
+                    Boolean.TRUE.equals(d.get("truncated")));
+        }
+
+        public DuplicateCandidateListResult listCandidates(String objectType, DuplicateCandidateListOptions opts) {
+            java.util.Objects.requireNonNull(objectType, "objectType is required");
+            StringBuilder qs = new StringBuilder();
+            if (opts != null) {
+                if (opts.status() != null && !opts.status().isEmpty()) {
+                    qs.append("?status=").append(Transport.enc(opts.status()));
+                }
+                if (opts.minScore() != null) {
+                    qs.append(qs.length() == 0 ? "?" : "&").append("minScore=").append(opts.minScore());
+                }
+                if (opts.limit() != null) {
+                    qs.append(qs.length() == 0 ? "?" : "&").append("limit=").append(opts.limit());
+                }
+                if (opts.offset() != null) {
+                    qs.append(qs.length() == 0 ? "?" : "&").append("offset=").append(opts.offset());
+                }
+                if (opts.ontologyVersion() != null) {
+                    qs.append(qs.length() == 0 ? "?" : "&").append("ontologyVersion=").append(opts.ontologyVersion());
+                }
+            }
+            Map<String, Object> d = transport.request("query", "GET",
+                    "/objects/" + Transport.enc(objectType) + "/duplicates/candidates" + qs, null, null);
+            List<DuplicateCandidateRecord> cands = new ArrayList<>();
+            for (Object x : Json.list(d.get("candidates"))) {
+                Map<String, Object> c = Json.obj(x);
+                List<DuplicateFieldScore> fs = new ArrayList<>();
+                for (Object fx : Json.list(c.get("fieldScores"))) {
+                    Map<String, Object> fm = Json.obj(fx);
+                    fs.add(new DuplicateFieldScore(
+                            Json.str(fm.get("property")), Json.str(fm.get("matcher")),
+                            dblVal(fm.get("weight")), dblVal(fm.get("score")),
+                            fm.get("leftValue"), fm.get("rightValue")));
+                }
+                cands.add(new DuplicateCandidateRecord(
+                        Json.obj(c.get("left")), Json.obj(c.get("right")),
+                        dblVal(c.get("score")), fs,
+                        Json.str(c.get("status")), Json.str(c.get("pairFingerprint")),
+                        Json.str(c.get("decidedBy")), Json.str(c.get("decidedAt")),
+                        Json.str(c.get("decisionReason")), Json.str(c.get("mergeId")),
+                        Json.str(c.get("scannedAt")), Json.str(c.get("updatedAt"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            Long nextOff = Json.lng(d.get("nextOffset"));
+            return new DuplicateCandidateListResult(
+                    Json.str(d.get("objectType")),
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("status")),
+                    cands,
+                    nextOff == null ? null : nextOff.intValue());
+        }
+
+        public DismissDuplicateCandidateResult dismissCandidate(String objectType, DismissDuplicateCandidateRequest req) {
+            java.util.Objects.requireNonNull(objectType, "objectType is required");
+            java.util.Objects.requireNonNull(req, "req is required");
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/objects/" + Transport.enc(objectType) + "/duplicates/candidates/dismiss", req.toJson(), null);
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new DismissDuplicateCandidateResult(
+                    Json.str(d.get("objectType")),
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("leftPk")), Json.str(d.get("rightPk")),
+                    Json.str(d.get("status")), Json.str(d.get("pairFingerprint")),
+                    Json.str(d.get("decidedBy")), Json.str(d.get("decidedAt")),
+                    Json.str(d.get("decisionReason")));
+        }
+
+        public DuplicateMergePreviewResult previewMerge(String objectType, DuplicateMergePreviewRequest req) {
+            java.util.Objects.requireNonNull(objectType, "objectType is required");
+            java.util.Objects.requireNonNull(req, "req is required");
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/objects/" + Transport.enc(objectType) + "/duplicates/preview-merge", req.toJson(), null);
+            List<Map<String, Object>> sources = new ArrayList<>();
+            for (Object sx : Json.list(d.get("sources"))) {
+                sources.add(Json.obj(sx));
+            }
+            List<MergePreviewField> fields = new ArrayList<>();
+            for (Object fx : Json.list(d.get("fields"))) {
+                Map<String, Object> fm = Json.obj(fx);
+                fields.add(new MergePreviewField(
+                        Json.str(fm.get("property")), Json.str(fm.get("strategy")),
+                        Json.str(fm.get("winnerPk")), Json.str(fm.get("sourceId")),
+                        fm.get("resolvedValue"), Boolean.TRUE.equals(fm.get("cipher")),
+                        Boolean.TRUE.equals(fm.get("redacted")), Json.str(fm.get("explanation"))));
+            }
+            List<String> markings = new ArrayList<>();
+            for (Object mx : Json.list(d.get("mergedMarkings"))) {
+                markings.add(Json.str(mx));
+            }
+            List<String> warnings = new ArrayList<>();
+            for (Object wx : Json.list(d.get("warnings"))) {
+                warnings.add(Json.str(wx));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new DuplicateMergePreviewResult(
+                    Json.str(d.get("objectType")),
+                    ver == null ? 0L : ver.longValue(),
+                    Json.obj(d.get("target")),
+                    sources, fields, markings, warnings);
         }
     }

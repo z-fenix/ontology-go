@@ -46,6 +46,10 @@ type Backend interface {
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
+	ScanDuplicates(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	ListDuplicateCandidates(ctx context.Context, h http.Header, typ, status string, minScore float64, limit, offset int) (map[string]any, error)
+	DismissDuplicateCandidate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	PreviewEntityMerge(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error)
 	ListWorkshopSavedViews(ctx context.Context, h http.Header, appName, pageID string) (map[string]any, error)
 	ListScheduledActions(ctx context.Context, h http.Header, status string, limit int) (map[string]any, error)
@@ -1472,6 +1476,137 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 	}
 
+	dupFieldScoreObj := gql.NewObject(gql.ObjectConfig{Name: "DuplicateFieldScore", Fields: gql.Fields{
+		"property":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("property")},
+		"matcher":    &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("matcher")},
+		"weight":     &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("weight")},
+		"score":      &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+		"leftValue":  &gql.Field{Type: jsonScalar, Resolve: srcField("leftValue")},
+		"rightValue": &gql.Field{Type: jsonScalar, Resolve: srcField("rightValue")},
+	}})
+	dupCandidateRecordObj := gql.NewObject(gql.ObjectConfig{Name: "DuplicateCandidateRecord", Fields: gql.Fields{
+		"left":            &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("left")},
+		"right":           &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("right")},
+		"score":           &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+		"fieldScores":     &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(dupFieldScoreObj))), Resolve: srcField("fieldScores")},
+		"status":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+		"pairFingerprint": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("pairFingerprint")},
+		"decidedBy":       &gql.Field{Type: gql.String, Resolve: srcField("decidedBy")},
+		"decidedAt":       &gql.Field{Type: gql.String, Resolve: srcField("decidedAt")},
+		"decisionReason":  &gql.Field{Type: gql.String, Resolve: srcField("decisionReason")},
+		"mergeId":         &gql.Field{Type: gql.String, Resolve: srcField("mergeId")},
+		"scannedAt":       &gql.Field{Type: gql.String, Resolve: srcField("scannedAt")},
+		"updatedAt":       &gql.Field{Type: gql.String, Resolve: srcField("updatedAt")},
+	}})
+	dupCandidateListObj := gql.NewObject(gql.ObjectConfig{Name: "DuplicateCandidateListResult", Fields: gql.Fields{
+		"objectType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"status":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+		"candidates":      &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(dupCandidateRecordObj))), Resolve: srcField("candidates")},
+		"nextOffset":      &gql.Field{Type: gql.Int, Resolve: srcField("nextOffset")},
+	}})
+	dupScanResultObj := gql.NewObject(gql.ObjectConfig{Name: "DuplicateScanResult", Fields: gql.Fields{
+		"objectType":              &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"ontologyVersion":         &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"threshold":               &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("threshold")},
+		"scannedObjects":          &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("scannedObjects")},
+		"candidatePairsEvaluated": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("candidatePairsEvaluated")},
+		"matchedPairs":            &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("matchedPairs")},
+		"newlyCreated":            &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("newlyCreated")},
+		"updatedPending":          &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("updatedPending")},
+		"reactivated":             &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("reactivated")},
+		"suppressedDismissed":     &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("suppressedDismissed")},
+		"skippedMerged":           &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("skippedMerged")},
+		"prunedStale":             &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("prunedStale")},
+		"truncated":               &gql.Field{Type: gql.Boolean, Resolve: srcField("truncated")},
+	}})
+	dupDismissResultObj := gql.NewObject(gql.ObjectConfig{Name: "DismissDuplicateCandidateResult", Fields: gql.Fields{
+		"objectType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"leftPk":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("leftPk")},
+		"rightPk":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("rightPk")},
+		"status":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("status")},
+		"pairFingerprint": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("pairFingerprint")},
+		"decidedBy":       &gql.Field{Type: gql.String, Resolve: srcField("decidedBy")},
+		"decidedAt":       &gql.Field{Type: gql.String, Resolve: srcField("decidedAt")},
+		"decisionReason":  &gql.Field{Type: gql.String, Resolve: srcField("decisionReason")},
+	}})
+	mergePreviewFieldObj := gql.NewObject(gql.ObjectConfig{Name: "MergePreviewField", Fields: gql.Fields{
+		"property":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("property")},
+		"strategy":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("strategy")},
+		"winnerPk":      &gql.Field{Type: gql.String, Resolve: srcField("winnerPk")},
+		"sourceId":      &gql.Field{Type: gql.String, Resolve: srcField("sourceId")},
+		"resolvedValue": &gql.Field{Type: jsonScalar, Resolve: srcField("resolvedValue")},
+		"cipher":        &gql.Field{Type: gql.Boolean, Resolve: srcField("cipher")},
+		"redacted":      &gql.Field{Type: gql.Boolean, Resolve: srcField("redacted")},
+		"explanation":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("explanation")},
+	}})
+	mergePreviewResultObj := gql.NewObject(gql.ObjectConfig{Name: "DuplicateMergePreviewResult", Fields: gql.Fields{
+		"objectType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"target":          &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("target")},
+		"sources":         &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(jsonScalar))), Resolve: srcField("sources")},
+		"fields":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(mergePreviewFieldObj))), Resolve: srcField("fields")},
+		"mergedMarkings":  &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("mergedMarkings")},
+		"warnings":        &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("warnings")},
+	}})
+	if _, dup := query["duplicateCandidates"]; !dup {
+		query["duplicateCandidates"] = &gql.Field{
+			Type:        gql.NewNonNull(dupCandidateListObj),
+			Description: "List security-trimmed duplicate candidate pairs from the triage ledger.",
+			Args: gql.FieldConfigArgument{
+				"objectType": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"status":     &gql.ArgumentConfig{Type: gql.String},
+				"minScore":   &gql.ArgumentConfig{Type: gql.Float},
+				"limit":      &gql.ArgumentConfig{Type: gql.Int},
+				"offset":     &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				status, _ := p.Args["status"].(string)
+				minScore, _ := p.Args["minScore"].(float64)
+				limit, _ := p.Args["limit"].(int)
+				offset, _ := p.Args["offset"].(int)
+				out, err := be.ListDuplicateCandidates(p.Context, headersFrom(p.Context), typ, status, minScore, limit, offset)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["previewEntityMerge"]; !dup {
+		query["previewEntityMerge"] = &gql.Field{
+			Type:        gql.NewNonNull(mergePreviewResultObj),
+			Description: "Dry-run merge preview applying declarative survivorship rules without writing.",
+			Args: gql.FieldConfigArgument{
+				"objectType":       &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"targetPk":         &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"sourcePks":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String)))},
+				"fieldResolutions": &gql.ArgumentConfig{Type: jsonScalar},
+				"fieldWinners":     &gql.ArgumentConfig{Type: jsonScalar},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				body := map[string]any{
+					"targetPk":  p.Args["targetPk"],
+					"sourcePks": p.Args["sourcePks"],
+				}
+				if fr := p.Args["fieldResolutions"]; fr != nil {
+					body["fieldResolutions"] = fr
+				}
+				if fw := p.Args["fieldWinners"]; fw != nil {
+					body["fieldWinners"] = fw
+				}
+				out, err := be.PreviewEntityMerge(p.Context, headersFrom(p.Context), typ, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
 	mediaRefMetaObj := gql.NewObject(gql.ObjectConfig{Name: "MediaReferenceMetadata", Description: "Governed Media Reference resolution metadata and authorized chunks.", Fields: gql.Fields{
 		"objectType": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
 		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
@@ -1835,6 +1970,59 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				id, _ := p.Args["id"].(string)
 				reason, _ := p.Args["reason"].(string)
 				out, err := be.CancelScheduledAction(p.Context, headersFrom(p.Context), id, reason)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["scanEntityDuplicates"]; !dup {
+		mutation["scanEntityDuplicates"] = &gql.Field{
+			Type:        gql.NewNonNull(dupScanResultObj),
+			Description: "Run SQL-blocked incremental duplicate scan and update candidate triage ledger.",
+			Args: gql.FieldConfigArgument{
+				"objectType": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"maxObjects": &gql.ArgumentConfig{Type: gql.Int},
+				"minScore":   &gql.ArgumentConfig{Type: gql.Float},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				body := map[string]any{}
+				if v := p.Args["maxObjects"]; v != nil {
+					body["maxObjects"] = v
+				}
+				if v := p.Args["minScore"]; v != nil {
+					body["minScore"] = v
+				}
+				out, err := be.ScanDuplicates(p.Context, headersFrom(p.Context), typ, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["dismissDuplicateCandidate"]; !dup {
+		mutation["dismissDuplicateCandidate"] = &gql.Field{
+			Type:        gql.NewNonNull(dupDismissResultObj),
+			Description: "Mark a visible duplicate candidate pair DISMISSED and lock its pair_fingerprint.",
+			Args: gql.FieldConfigArgument{
+				"objectType": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"leftPk":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"rightPk":    &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"reason":     &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				body := map[string]any{
+					"leftPk":  p.Args["leftPk"],
+					"rightPk": p.Args["rightPk"],
+				}
+				if r, _ := p.Args["reason"].(string); r != "" {
+					body["reason"] = r
+				}
+				out, err := be.DismissDuplicateCandidate(p.Context, headersFrom(p.Context), typ, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

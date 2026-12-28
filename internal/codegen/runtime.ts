@@ -567,6 +567,116 @@ export interface ProcessAnalyzeResponse {
   visibility: Visibility | string;
 }
 
+export interface DuplicateFieldScore {
+  property: string;
+  matcher: string;
+  weight: number;
+  score: number;
+  leftValue?: unknown;
+  rightValue?: unknown;
+}
+
+export interface DuplicateScanRequest {
+  maxObjects?: number;
+  minScore?: number;
+  ontologyVersion?: number;
+}
+
+export interface DuplicateScanResult {
+  objectType: string;
+  ontologyVersion: number;
+  threshold: number;
+  scannedObjects: number;
+  candidatePairsEvaluated: number;
+  matchedPairs: number;
+  newlyCreated: number;
+  updatedPending: number;
+  reactivated: number;
+  suppressedDismissed: number;
+  skippedMerged: number;
+  prunedStale: number;
+  truncated?: boolean;
+}
+
+export interface DuplicateCandidateListOptions {
+  status?: "PENDING_REVIEW" | "DISMISSED" | "MERGED" | "ALL" | string;
+  minScore?: number;
+  limit?: number;
+  offset?: number;
+  ontologyVersion?: number;
+}
+
+export interface DuplicateCandidateRecord {
+  left: OntologyObject<string, Record<string, unknown>>;
+  right: OntologyObject<string, Record<string, unknown>>;
+  score: number;
+  fieldScores: DuplicateFieldScore[];
+  status: "PENDING_REVIEW" | "DISMISSED" | "MERGED" | string;
+  pairFingerprint: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionReason?: string;
+  mergeId?: string;
+  scannedAt: string;
+  updatedAt: string;
+}
+
+export interface DuplicateCandidateListResult {
+  objectType: string;
+  ontologyVersion: number;
+  status: string;
+  candidates: DuplicateCandidateRecord[];
+  nextOffset?: number;
+}
+
+export interface DismissDuplicateCandidateRequest {
+  leftPk: PK;
+  rightPk: PK;
+  reason?: string;
+  ontologyVersion?: number;
+}
+
+export interface DismissDuplicateCandidateResult {
+  objectType: string;
+  ontologyVersion: number;
+  leftPk: PK;
+  rightPk: PK;
+  status: string;
+  pairFingerprint: string;
+  decidedBy: string;
+  decidedAt?: string;
+  decisionReason?: string;
+}
+
+export interface DuplicateMergePreviewRequest {
+  targetPk: PK;
+  sourcePks: PK[];
+  fieldResolutions?: Record<string, unknown>;
+  fieldWinners?: Record<string, PK>;
+  ontologyVersion?: number;
+}
+
+export interface MergePreviewField {
+  property: string;
+  strategy: string;
+  winnerPk?: PK;
+  sourceId?: string;
+  resolvedValue: unknown;
+  cipher?: boolean;
+  redacted?: boolean;
+  explanation: string;
+}
+
+export interface DuplicateMergePreviewResult {
+  objectType: string;
+  ontologyVersion: number;
+  target: OntologyObject<string, Record<string, unknown>>;
+  sources: Array<OntologyObject<string, Record<string, unknown>>>;
+  fields: MergePreviewField[];
+  mergedMarkings?: string[];
+  warnings?: string[];
+}
+
 export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED";
 
 export interface Scenario {
@@ -1697,5 +1807,33 @@ export class ProcessClient {
       wire.objectSet = unwrapObjectSet(req.objectSet);
     }
     return this.t.request("query", "POST", "/process/analyze", wire);
+  }
+}
+
+/** Client operations for scalable master-data entity resolution triage and survivorship preview. */
+export class EntityResolutionClient {
+  constructor(private readonly t: Transport) {}
+
+  scan(objectType: string, req: DuplicateScanRequest = {}): Promise<DuplicateScanResult> {
+    return this.t.request("query", "POST", `/objects/${encodeURIComponent(objectType)}/duplicates/scan`, req);
+  }
+
+  listCandidates(objectType: string, opts: DuplicateCandidateListOptions = {}): Promise<DuplicateCandidateListResult> {
+    const qs = new URLSearchParams();
+    if (opts.status) qs.set("status", opts.status);
+    if (opts.minScore !== undefined) qs.set("minScore", String(opts.minScore));
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.offset !== undefined) qs.set("offset", String(opts.offset));
+    if (opts.ontologyVersion !== undefined) qs.set("ontologyVersion", String(opts.ontologyVersion));
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    return this.t.request("query", "GET", `/objects/${encodeURIComponent(objectType)}/duplicates/candidates${q}`);
+  }
+
+  dismissCandidate(objectType: string, req: DismissDuplicateCandidateRequest): Promise<DismissDuplicateCandidateResult> {
+    return this.t.request("query", "POST", `/objects/${encodeURIComponent(objectType)}/duplicates/candidates/dismiss`, req);
+  }
+
+  previewMerge(objectType: string, req: DuplicateMergePreviewRequest): Promise<DuplicateMergePreviewResult> {
+    return this.t.request("query", "POST", `/objects/${encodeURIComponent(objectType)}/duplicates/preview-merge`, req);
   }
 }

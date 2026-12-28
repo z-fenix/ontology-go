@@ -382,16 +382,35 @@ export interface SearchConfig {
   textFields?: string[];
 }
 
+export interface EntityBlockingKey {
+  kind: "EXACT" | "NORMALIZED_PREFIX" | "TRIGRAM" | string;
+  property: string;
+  prefixLength?: number;
+  minSimilarity?: number;
+}
+
+export interface EntityPropertySurvivorship {
+  strategy: "TARGET_PREFERRED" | "MOST_RECENT_EDIT" | "SOURCE_PRIORITY" | "NON_NULL" | string;
+}
+
+export interface EntitySurvivorshipPolicy {
+  defaultStrategy?: "TARGET_PREFERRED" | "MOST_RECENT_EDIT" | "SOURCE_PRIORITY" | "NON_NULL" | string;
+  sourcePriority?: string[];
+  properties?: Record<string, EntityPropertySurvivorship>;
+}
+
 export interface EntityMatchField {
   property: string;
   weight: number;
-  matcher?: "exact" | "trigram" | "levenshtein" | string;
+  matcher?: "exact" | "trigram" | "levenshtein" | "jaro_winkler" | string;
 }
 
 export interface EntityResolutionPolicy {
   enabled: boolean;
   threshold?: number;
+  blockingKeys?: EntityBlockingKey[];
   matchFields?: EntityMatchField[];
+  survivorship?: EntitySurvivorshipPolicy;
 }
 
 export interface DuplicateFieldScore {
@@ -416,6 +435,78 @@ export interface DuplicateSearchResult {
   threshold: number;
   scannedObjects: number;
   candidates: DuplicateCandidate[];
+}
+
+export interface DuplicateScanResult {
+  objectType: string;
+  ontologyVersion: number;
+  threshold: number;
+  scannedObjects: number;
+  candidatePairsEvaluated: number;
+  matchedPairs: number;
+  newlyCreated: number;
+  updatedPending: number;
+  reactivated: number;
+  suppressedDismissed: number;
+  skippedMerged: number;
+  prunedStale: number;
+  truncated?: boolean;
+}
+
+export interface DuplicateCandidateRecord {
+  left: ObjectView;
+  right: ObjectView;
+  score: number;
+  fieldScores: DuplicateFieldScore[];
+  status: "PENDING_REVIEW" | "DISMISSED" | "MERGED" | string;
+  pairFingerprint: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionReason?: string;
+  mergeId?: string;
+  scannedAt: string;
+  updatedAt: string;
+}
+
+export interface DuplicateCandidateListResult {
+  objectType: string;
+  ontologyVersion: number;
+  status: string;
+  candidates: DuplicateCandidateRecord[];
+  nextOffset?: number;
+}
+
+export interface DismissDuplicateCandidateResult {
+  objectType: string;
+  ontologyVersion: number;
+  leftPk: string;
+  rightPk: string;
+  status: string;
+  pairFingerprint: string;
+  decidedBy: string;
+  decidedAt?: string;
+  decisionReason?: string;
+}
+
+export interface MergePreviewField {
+  property: string;
+  strategy: string;
+  winnerPk?: string;
+  sourceId?: string;
+  resolvedValue: unknown;
+  cipher?: boolean;
+  redacted?: boolean;
+  explanation: string;
+}
+
+export interface DuplicateMergePreviewResult {
+  objectType: string;
+  ontologyVersion: number;
+  target: ObjectView;
+  sources: ObjectView[];
+  fields: MergePreviewField[];
+  mergedMarkings?: string[];
+  warnings?: string[];
 }
 
 export interface MigratedLinkRecord {

@@ -735,6 +735,72 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, e
 		}
 		return s.cancelScheduledAction(ctx, backend, h, p, name, args, inputs, state, caps)
+	case ToolEntityDuplicatesScan:
+		if e := need("objectType"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		body := map[string]any{}
+		if v, ok := args["maxObjects"]; ok {
+			body["maxObjects"] = v
+		}
+		if v, ok := args["minScore"]; ok {
+			body["minScore"] = v
+		}
+		return backendResult(backend.ScanDuplicates(ctx, h, str(args, "objectType"), body)), nil
+	case ToolEntityDuplicateCandidates:
+		if e := need("objectType"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		minScore := 0.0
+		if f, ok := args["minScore"].(float64); ok {
+			minScore = f
+		}
+		return backendResult(backend.ListDuplicateCandidates(
+			ctx, h, str(args, "objectType"), str(args, "status"), minScore, intArg(args, "limit"), intArg(args, "offset"),
+		)), nil
+	case ToolEntityDuplicateDismiss:
+		if e := need("objectType", "leftPk", "rightPk"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		body := map[string]any{
+			"leftPk":  str(args, "leftPk"),
+			"rightPk": str(args, "rightPk"),
+		}
+		if r := str(args, "reason"); r != "" {
+			body["reason"] = r
+		}
+		return backendResult(backend.DismissDuplicateCandidate(ctx, h, str(args, "objectType"), body)), nil
+	case ToolEntityMergePreview:
+		if e := need("objectType", "targetPk"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		srcList, ok := args["sourcePks"].([]any)
+		if !ok || len(srcList) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "sourcePks" must be a non-empty array`}
+		}
+		body := map[string]any{
+			"targetPk":  str(args, "targetPk"),
+			"sourcePks": srcList,
+		}
+		if fr, ok := args["fieldResolutions"].(map[string]any); ok {
+			body["fieldResolutions"] = fr
+		}
+		if fw, ok := args["fieldWinners"].(map[string]any); ok {
+			body["fieldWinners"] = fw
+		}
+		return backendResult(backend.PreviewEntityMerge(ctx, h, str(args, "objectType"), body)), nil
 	case ToolContext:
 		seeds, ok := args["seeds"].([]any)
 		if !ok || len(seeds) == 0 {

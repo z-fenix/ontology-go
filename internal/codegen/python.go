@@ -70,6 +70,8 @@ func pyClassName(apiName string) string {
 		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
 		"SecurityExplainLayer", "SecurityExplainProperty", "SecurityExplainAction", "SecurityExplainResult", "SecurityAPI",
 		"ProcessFlowNode", "ProcessFlowEdge", "ProcessFlowVariant", "ProcessFlowSummary", "ProcessAnalyzeResponse", "ProcessAPI",
+		"DuplicateFieldScore", "DuplicateScanResult", "DuplicateCandidateRecord", "DuplicateCandidateListResult",
+		"DismissDuplicateCandidateResult", "MergePreviewField", "DuplicateMergePreviewResult", "EntityResolutionAPI",
 		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"Action", "OntologyObject", "OntologyError", "ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef",
@@ -821,6 +823,7 @@ class OntologyClient:
         self.scheduled_actions = ScheduledActionsAPI(t)
         self.security = SecurityAPI(t)
         self.process = ProcessAPI(t)
+        self.entity_resolution = EntityResolutionAPI(t)
 `)
 	if withMedia {
 		b.WriteString("        self.media_sets = MediaSetsAPI(t)\n        self.media = self.media_sets\n")

@@ -168,12 +168,13 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT036 | 错误 | 连接器安全配置非法：sftp 连接器必须提供 hostKeyFingerprint（防中间人攻击），webhook_push 连接器必须提供合法的 hmacSecretRef（vault:// 或 env://）。 |
 | OT037 | 错误 | 属性渲染元数据或条件格式规则非法：renderHints 的 format、precision、currencyCode 与 conditionalFormatting 算子/语义色阶必须合法且与属性数据类型兼容。 |
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
-| OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
+| OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein/jaro_winkler）。 |
 | OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | OT041 | 错误 | 多模态引用属性约束非法：mediaConstraint 仅允许声明在 mediaReference（或 array<mediaReference>）属性上，allowedMediaSets 项须为非空合法标识且不重复，acceptMimeTypes 须为合法 MIME 类型或通配符模式，且 mediaReference 不可作为 titleProperty。 |
 | OT042 | 错误 | OLAP 或托管 Iceberg 虚拟表联邦配置非法：datasource.dataset 与 datasetBranch 仅允许在 VIRTUAL 模式下声明且不可与 connector、endpoint、transformSql 或 logical_replication 混用；clickhouse 与 mssql 虚拟表必须声明 table 且禁止声明 endpoint/itemsPath。 |
 | OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields、向量 derivedFrom、stateMachine 或 authz 元组，也不能被 restrictedView 或 writePolicy 的规则，以及动作的 submissionCriteria、visibleWhen、approval.when 和 approverFromProperty 引用。 |
 | OT044 | 错误 | 函数派生属性（derived.function）配置非法：derived.function 不可与 select/aggregate/expr 共存，ref 必须绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 函数），inputProperties 必须非空、无重复且全部为同一对象类型上已声明的非派生非 Cipher 非向量持久化属性，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
+| OT045 | 错误 | 大规模实体解析分块与合并胜出策略非法：entityResolution.blockingKeys 与 survivorship 仅支持物化对象类型的持久化非向量属性，禁止在 blockingKeys 或 matchFields 中引用 Cipher 密文列；NORMALIZED_PREFIX 要求 prefixLength 位于 1..32，TRIGRAM 仅支持 string 属性且 minSimilarity 须位于 (0, 1]；使用 SOURCE_PRIORITY 时 sourcePriority 须非空且匹配已绑定数据源或管道标识；Cipher 属性的 survivorship 仅允许 TARGET_PREFERRED、MOST_RECENT_EDIT 或 NON_NULL。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

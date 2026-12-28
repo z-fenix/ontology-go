@@ -479,6 +479,94 @@ class ProcessAnalyzeResponse:
 
 
 @dataclass(frozen=True)
+class DuplicateFieldScore:
+    property: str
+    matcher: str
+    weight: float
+    score: float
+    left_value: Any = None
+    right_value: Any = None
+
+
+@dataclass(frozen=True)
+class DuplicateScanResult:
+    object_type: str
+    ontology_version: int
+    threshold: float
+    scanned_objects: int
+    candidate_pairs_evaluated: int
+    matched_pairs: int
+    newly_created: int
+    updated_pending: int
+    reactivated: int
+    suppressed_dismissed: int
+    skipped_merged: int
+    pruned_stale: int
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class DuplicateCandidateRecord:
+    left: JSONObject
+    right: JSONObject
+    score: float
+    field_scores: List[DuplicateFieldScore]
+    status: str
+    pair_fingerprint: str
+    decided_by: str = ""
+    decided_at: Optional[str] = None
+    decision_reason: str = ""
+    merge_id: str = ""
+    scanned_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class DuplicateCandidateListResult:
+    object_type: str
+    ontology_version: int
+    status: str
+    candidates: List[DuplicateCandidateRecord]
+    next_offset: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class DismissDuplicateCandidateResult:
+    object_type: str
+    ontology_version: int
+    left_pk: str
+    right_pk: str
+    status: str
+    pair_fingerprint: str
+    decided_by: str
+    decided_at: Optional[str] = None
+    decision_reason: str = ""
+
+
+@dataclass(frozen=True)
+class MergePreviewField:
+    property: str
+    strategy: str
+    winner_pk: str
+    resolved_value: Any
+    explanation: str
+    source_id: str = ""
+    cipher: bool = False
+    redacted: bool = False
+
+
+@dataclass(frozen=True)
+class DuplicateMergePreviewResult:
+    object_type: str
+    ontology_version: int
+    target: JSONObject
+    sources: List[JSONObject]
+    fields: List[MergePreviewField]
+    merged_markings: Tuple[str, ...] = ()
+    warnings: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ScenarioActionEntry:
     seq: int
     action_type: str
@@ -2700,4 +2788,174 @@ class ProcessAPI:
             ontology_version=_int(d.get("ontologyVersion")),
             visibility=str(d.get("visibility", "")),
             sla_threshold_seconds=_float(d.get("slaThresholdSeconds")),
+        )
+
+
+class EntityResolutionAPI:
+    """Client operations for scalable master-data entity resolution triage and survivorship merge preview."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._t = transport
+
+    def scan(
+        self,
+        object_type: str,
+        *,
+        max_objects: Optional[int] = None,
+        min_score: Optional[float] = None,
+        ontology_version: Optional[int] = None,
+    ) -> DuplicateScanResult:
+        body: JSONObject = {}
+        if max_objects is not None:
+            body["maxObjects"] = max_objects
+        if min_score is not None:
+            body["minScore"] = min_score
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = _dict(self._t.request("query", "POST", f"/objects/{urllib.parse.quote(object_type, safe="")}/duplicates/scan", body))
+        return DuplicateScanResult(
+            object_type=str(d.get("objectType", object_type)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            threshold=_float(d.get("threshold")),
+            scanned_objects=_int(d.get("scannedObjects")),
+            candidate_pairs_evaluated=_int(d.get("candidatePairsEvaluated")),
+            matched_pairs=_int(d.get("matchedPairs")),
+            newly_created=_int(d.get("newlyCreated")),
+            updated_pending=_int(d.get("updatedPending")),
+            reactivated=_int(d.get("reactivated")),
+            suppressed_dismissed=_int(d.get("suppressedDismissed")),
+            skipped_merged=_int(d.get("skippedMerged")),
+            pruned_stale=_int(d.get("prunedStale")),
+            truncated=bool(d.get("truncated", False)),
+        )
+
+    def list_candidates(
+        self,
+        object_type: str,
+        *,
+        status: Optional[str] = None,
+        min_score: Optional[float] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        ontology_version: Optional[int] = None,
+    ) -> DuplicateCandidateListResult:
+        qs: Dict[str, str] = {}
+        if status:
+            qs["status"] = status
+        if min_score is not None:
+            qs["minScore"] = str(min_score)
+        if limit is not None:
+            qs["limit"] = str(limit)
+        if offset is not None:
+            qs["offset"] = str(offset)
+        if ontology_version is not None:
+            qs["ontologyVersion"] = str(ontology_version)
+        suffix = f"?{urllib.parse.urlencode(qs)}" if qs else ""
+        d = _dict(self._t.request("query", "GET", f"/objects/{urllib.parse.quote(object_type, safe="")}/duplicates/candidates{suffix}"))
+        cands: List[DuplicateCandidateRecord] = []
+        for raw in _list(d.get("candidates")):
+            c = _dict(raw)
+            fs = [
+                DuplicateFieldScore(
+                    property=str(f.get("property", "")),
+                    matcher=str(f.get("matcher", "")),
+                    weight=_float(f.get("weight")),
+                    score=_float(f.get("score")),
+                    left_value=f.get("leftValue"),
+                    right_value=f.get("rightValue"),
+                )
+                for f in (_dict(x) for x in _list(c.get("fieldScores")))
+            ]
+            cands.append(
+                DuplicateCandidateRecord(
+                    left=_dict(c.get("left")),
+                    right=_dict(c.get("right")),
+                    score=_float(c.get("score")),
+                    field_scores=fs,
+                    status=str(c.get("status", "")),
+                    pair_fingerprint=str(c.get("pairFingerprint", "")),
+                    decided_by=str(c.get("decidedBy", "")),
+                    decided_at=_str(c.get("decidedAt")),
+                    decision_reason=str(c.get("decisionReason", "")),
+                    merge_id=str(c.get("mergeId", "")),
+                    scanned_at=str(c.get("scannedAt", "")),
+                    updated_at=str(c.get("updatedAt", "")),
+                )
+            )
+        raw_next = d.get("nextOffset")
+        next_off = int(raw_next) if isinstance(raw_next, (int, float)) and not isinstance(raw_next, bool) else None
+        return DuplicateCandidateListResult(
+            object_type=str(d.get("objectType", object_type)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            status=str(d.get("status", "")),
+            candidates=cands,
+            next_offset=next_off,
+        )
+
+    def dismiss_candidate(
+        self,
+        object_type: str,
+        left_pk: str,
+        right_pk: str,
+        *,
+        reason: Optional[str] = None,
+        ontology_version: Optional[int] = None,
+    ) -> DismissDuplicateCandidateResult:
+        body: JSONObject = {"leftPk": left_pk, "rightPk": right_pk}
+        if reason is not None:
+            body["reason"] = reason
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = _dict(self._t.request("query", "POST", f"/objects/{urllib.parse.quote(object_type, safe="")}/duplicates/candidates/dismiss", body))
+        return DismissDuplicateCandidateResult(
+            object_type=str(d.get("objectType", object_type)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            left_pk=str(d.get("leftPk", left_pk)),
+            right_pk=str(d.get("rightPk", right_pk)),
+            status=str(d.get("status", "")),
+            pair_fingerprint=str(d.get("pairFingerprint", "")),
+            decided_by=str(d.get("decidedBy", "")),
+            decided_at=_str(d.get("decidedAt")),
+            decision_reason=str(d.get("decisionReason", "")),
+        )
+
+    def preview_merge(
+        self,
+        object_type: str,
+        target_pk: str,
+        source_pks: Sequence[str],
+        *,
+        field_resolutions: Optional[Mapping[str, Any]] = None,
+        field_winners: Optional[Mapping[str, str]] = None,
+        ontology_version: Optional[int] = None,
+    ) -> DuplicateMergePreviewResult:
+        body: JSONObject = {"targetPk": target_pk, "sourcePks": list(source_pks)}
+        if field_resolutions is not None:
+            body["fieldResolutions"] = dict(field_resolutions)
+        if field_winners is not None:
+            body["fieldWinners"] = dict(field_winners)
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = _dict(self._t.request("query", "POST", f"/objects/{urllib.parse.quote(object_type, safe="")}/duplicates/preview-merge", body))
+        fields = [
+            MergePreviewField(
+                property=str(f.get("property", "")),
+                strategy=str(f.get("strategy", "")),
+                winner_pk=str(f.get("winnerPk", "")),
+                resolved_value=f.get("resolvedValue"),
+                explanation=str(f.get("explanation", "")),
+                source_id=str(f.get("sourceId", "")),
+                cipher=bool(f.get("cipher", False)),
+                redacted=bool(f.get("redacted", False)),
+            )
+            for f in (_dict(x) for x in _list(d.get("fields")))
+        ]
+        return DuplicateMergePreviewResult(
+            object_type=str(d.get("objectType", object_type)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            target=_dict(d.get("target")),
+            sources=[_dict(x) for x in _list(d.get("sources"))],
+            fields=fields,
+            merged_markings=tuple(str(m) for m in _list(d.get("mergedMarkings"))),
+            warnings=tuple(str(w) for w in _list(d.get("warnings"))),
         )

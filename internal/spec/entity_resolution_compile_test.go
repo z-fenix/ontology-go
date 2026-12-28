@@ -107,3 +107,178 @@ objectTypes:
 		t.Fatalf("expected >=5 OT039 diagnostics, got %d: %v", ot039, badDiags)
 	}
 }
+
+func TestEntityResolutionBlockingAndSurvivorshipOT045(t *testing.T) {
+	goodFS := fstest.MapFS{
+		"ontology.yaml": {Data: []byte(`
+ontology:
+  apiName: mdm_scalable
+  displayName: Scalable MDM
+  connectors:
+    erp_master:
+      type: postgres
+    crm_sync:
+      type: postgres
+  cipherChannels:
+    - apiName: piiVault
+      displayName: PII Vault
+      defaultMaskPattern: last4
+`)},
+		"objects.yaml": {Data: []byte(`
+objectTypes:
+  - apiName: Supplier
+    primaryKey: id
+    titleProperty: legalName
+    datasources:
+      - id: erp_master
+        connector: erp_master
+        table: erp_suppliers
+        lifecycle: PRIMARY
+        priority: 10
+      - id: crm_sync
+        connector: crm_sync
+        table: crm_suppliers
+        lifecycle: ENRICHMENT
+        priority: 20
+    entityResolution:
+      enabled: true
+      threshold: 0.78
+      blockingKeys:
+        - kind: EXACT
+          property: countryCode
+        - kind: NORMALIZED_PREFIX
+          property: legalName
+          prefixLength: 4
+        - kind: TRIGRAM
+          property: legalName
+          minSimilarity: 0.4
+      matchFields:
+        - property: legalName
+          matcher: jaro_winkler
+          weight: 0.6
+        - property: taxId
+          matcher: exact
+          weight: 0.4
+      survivorship:
+        defaultStrategy: MOST_RECENT_EDIT
+        sourcePriority: [erp_master, crm_sync]
+        properties:
+          taxId:
+            strategy: TARGET_PREFERRED
+          creditLimit:
+            strategy: SOURCE_PRIORITY
+          bankAccount:
+            strategy: NON_NULL
+    properties:
+      id: { type: string, required: true }
+      countryCode: { type: string, required: true }
+      legalName: { type: string, required: true }
+      taxId: string
+      creditLimit: double
+      bankAccount:
+        type: string
+        cipher:
+          channel: piiVault
+`)},
+	}
+	files, diags := spec.LoadFS(goodFS, ".")
+	if diags.HasErrors(false) {
+		t.Fatalf("unexpected load errors: %v", diags)
+	}
+	compiled, cdiags := spec.Compile(files)
+	if cdiags.HasErrors(false) {
+		t.Fatalf("unexpected compile errors: %v", cdiags)
+	}
+	er := compiled.ObjectTypes["Supplier"].EntityResolution
+	if er == nil || len(er.BlockingKeys) != 3 || er.Survivorship == nil {
+		t.Fatalf("unexpected entityResolution: %+v", er)
+	}
+	if er.MatchFields[0].Matcher != "jaro_winkler" {
+		t.Fatalf("expected jaro_winkler matcher, got %q", er.MatchFields[0].Matcher)
+	}
+	if got := er.Survivorship.EffectiveStrategyFor("creditLimit"); got != spec.SurvivorshipSourcePriority {
+		t.Fatalf("expected SOURCE_PRIORITY for creditLimit, got %q", got)
+	}
+	if got := er.Survivorship.EffectiveStrategyFor("legalName"); got != spec.SurvivorshipMostRecentEdit {
+		t.Fatalf("expected MOST_RECENT_EDIT default, got %q", got)
+	}
+
+	badFS := fstest.MapFS{
+		"ontology.yaml": {Data: []byte(`
+ontology:
+  apiName: mdm_invalid
+  displayName: Invalid MDM
+  connectors:
+    erp_master:
+      type: postgres
+  cipherChannels:
+    - apiName: piiVault
+      displayName: PII Vault
+      defaultMaskPattern: full
+`)},
+		"objects.yaml": {Data: []byte(`
+objectTypes:
+  - apiName: Supplier
+    primaryKey: id
+    titleProperty: legalName
+    datasource:
+      id: erp_master
+      connector: erp_master
+      table: suppliers
+    entityResolution:
+      enabled: true
+      threshold: 0.78
+      blockingKeys:
+        - kind: NORMALIZED_PREFIX
+          property: legalName
+          prefixLength: 64
+        - kind: TRIGRAM
+          property: employeeCount
+          minSimilarity: 1.5
+        - kind: EXACT
+          property: bankAccount
+        - kind: BOGUS
+          property: legalName
+      matchFields:
+        - property: bankAccount
+          matcher: exact
+          weight: 0.5
+        - property: legalName
+          matcher: jaro_winkler
+          weight: 0.5
+      survivorship:
+        defaultStrategy: SOURCE_PRIORITY
+        sourcePriority: [unknown_source]
+        properties:
+          id:
+            strategy: TARGET_PREFERRED
+          embedding:
+            strategy: NON_NULL
+          bankAccount:
+            strategy: SOURCE_PRIORITY
+    properties:
+      id: { type: string, required: true }
+      legalName: { type: string, required: true }
+      employeeCount: integer
+      embedding: vector<8>
+      bankAccount:
+        type: string
+        cipher:
+          channel: piiVault
+`)},
+	}
+	badFiles, badLoad := spec.LoadFS(badFS, ".")
+	if badLoad.HasErrors(false) {
+		t.Fatalf("unexpected load errors: %v", badLoad)
+	}
+	_, badDiags := spec.Compile(badFiles)
+	ot045 := 0
+	for _, d := range badDiags {
+		if d.Code == "OT045" && d.Severity == spec.SevError {
+			ot045++
+		}
+	}
+	if ot045 < 8 {
+		t.Fatalf("expected >=8 OT045 diagnostics, got %d: %v", ot045, badDiags)
+	}
+}

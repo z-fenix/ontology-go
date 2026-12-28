@@ -11,36 +11,40 @@ import (
 
 // Tool names.
 const (
-	ToolDescribe               = "ontology_describe"
-	ToolGet                    = "objects_get"
-	ToolLinks                  = "objects_links"
-	ToolSearch                 = "objects_search"
-	ToolAggregate              = "objects_aggregate"
-	ToolContext                = "objects_context"
-	ToolObjectSetCreate        = "object_sets_create"
-	ToolObjectSetSearch        = "object_sets_search"
-	ToolObjectSetAggregate     = "object_sets_aggregate"
-	ToolInterfaceSearch        = "interfaces_search"
-	ToolInterfaceAggregate     = "interfaces_aggregate"
-	ToolTextSearch             = "objects_text_search"
-	ToolSemanticSearch         = "objects_semantic_search"
-	ToolHybridSearch           = "objects_hybrid_search"
-	ToolScenarioCreate         = "scenario_create"
-	ToolScenarioList           = "scenario_list"
-	ToolScenarioApplyAction    = "scenario_apply_action"
-	ToolScenarioDiff           = "scenario_diff"
-	ToolScenarioPropose        = "scenario_propose"
-	ToolScenarioUpgrade        = "scenario_upgrade"
-	ToolScenarioDiscard        = "scenario_discard"
-	ToolTimeSeriesFormula      = "timeseries_formula"
-	ToolProcessFlowAnalyze     = "process_flow_analyze"
-	ToolMediaReferenceMeta     = "media_reference_meta"
-	ToolWorkshopSavedViewsList = "workshop_saved_views_list"
-	ToolScheduledActionsList   = "scheduled_actions_list"
-	ToolScheduledActionsCancel = "scheduled_actions_cancel"
-	ToolValidate               = "action_validate"
-	actionPrefix               = "action_"
-	functionPrefix             = "function_"
+	ToolDescribe                  = "ontology_describe"
+	ToolGet                       = "objects_get"
+	ToolLinks                     = "objects_links"
+	ToolSearch                    = "objects_search"
+	ToolAggregate                 = "objects_aggregate"
+	ToolContext                   = "objects_context"
+	ToolObjectSetCreate           = "object_sets_create"
+	ToolObjectSetSearch           = "object_sets_search"
+	ToolObjectSetAggregate        = "object_sets_aggregate"
+	ToolInterfaceSearch           = "interfaces_search"
+	ToolInterfaceAggregate        = "interfaces_aggregate"
+	ToolTextSearch                = "objects_text_search"
+	ToolSemanticSearch            = "objects_semantic_search"
+	ToolHybridSearch              = "objects_hybrid_search"
+	ToolScenarioCreate            = "scenario_create"
+	ToolScenarioList              = "scenario_list"
+	ToolScenarioApplyAction       = "scenario_apply_action"
+	ToolScenarioDiff              = "scenario_diff"
+	ToolScenarioPropose           = "scenario_propose"
+	ToolScenarioUpgrade           = "scenario_upgrade"
+	ToolScenarioDiscard           = "scenario_discard"
+	ToolTimeSeriesFormula         = "timeseries_formula"
+	ToolProcessFlowAnalyze        = "process_flow_analyze"
+	ToolEntityDuplicatesScan      = "entity_duplicates_scan"
+	ToolEntityDuplicateCandidates = "entity_duplicate_candidates"
+	ToolEntityDuplicateDismiss    = "entity_duplicate_dismiss"
+	ToolEntityMergePreview        = "entity_merge_preview"
+	ToolMediaReferenceMeta        = "media_reference_meta"
+	ToolWorkshopSavedViewsList    = "workshop_saved_views_list"
+	ToolScheduledActionsList      = "scheduled_actions_list"
+	ToolScheduledActionsCancel    = "scheduled_actions_cancel"
+	ToolValidate                  = "action_validate"
+	actionPrefix                  = "action_"
+	functionPrefix                = "function_"
 )
 
 func readOnly(title string) map[string]any {
@@ -358,6 +362,43 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"reason": map[string]any{"type": "string", "description": "Cancellation rationale"},
 			}, "id"),
 			Annotations: map[string]any{"title": "Cancel scheduled action", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
+		{Name: ToolEntityDuplicatesScan, Title: "Run scalable SQL-blocked duplicate scan",
+			Description: "Trigger PostgreSQL blockingKeys (EXACT, NORMALIZED_PREFIX, pg_trgm TRIGRAM) incremental duplicate discovery on main and update the candidate triage ledger with pair_fingerprint suppression/reactivation.",
+			InputSchema: schema(map[string]any{
+				"objectType": objType,
+				"maxObjects": map[string]any{"type": "integer", "minimum": 1, "maximum": 250000, "default": 100000},
+				"minScore":   map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+			}, "objectType"),
+			Annotations: map[string]any{"title": "Scan entity duplicates", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
+		{Name: ToolEntityDuplicateCandidates, Title: "List duplicate candidate triage queue",
+			Description: "List security-trimmed duplicate candidate pairs with dual-side live OpenFGA, RestrictedView, Markings, and property-redaction enforcement.",
+			InputSchema: schema(map[string]any{
+				"objectType": objType,
+				"status":     map[string]any{"type": "string", "enum": []string{"PENDING_REVIEW", "DISMISSED", "MERGED", "ALL"}, "default": "PENDING_REVIEW"},
+				"minScore":   map[string]any{"type": "number", "minimum": 0, "maximum": 1},
+				"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+				"offset":     map[string]any{"type": "integer", "minimum": 0, "default": 0},
+			}, "objectType"),
+			Annotations: readOnly("List duplicate candidates")},
+		{Name: ToolEntityDuplicateDismiss, Title: "Dismiss a duplicate candidate pair",
+			Description: "Mark a caller-visible duplicate candidate pair DISMISSED and lock its SHA-256 pair_fingerprint until matched fields change.",
+			InputSchema: schema(map[string]any{
+				"objectType": objType,
+				"leftPk":     map[string]any{"type": "string"},
+				"rightPk":    map[string]any{"type": "string"},
+				"reason":     map[string]any{"type": "string"},
+			}, "objectType", "leftPk", "rightPk"),
+			Annotations: map[string]any{"title": "Dismiss duplicate candidate", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
+		{Name: ToolEntityMergePreview, Title: "Preview entity merge survivorship",
+			Description: "Run a zero-write Dry-Run merge preview applying declarative entityResolution.survivorship rules without decrypting Cipher columns or exposing redacted properties.",
+			InputSchema: schema(map[string]any{
+				"objectType":       objType,
+				"targetPk":         map[string]any{"type": "string"},
+				"sourcePks":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 20},
+				"fieldResolutions": map[string]any{"type": "object", "additionalProperties": true},
+				"fieldWinners":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			}, "objectType", "targetPk", "sourcePks"),
+			Annotations: readOnly("Preview entity merge survivorship")},
 	}
 }
 

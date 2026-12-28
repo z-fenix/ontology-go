@@ -31,11 +31,12 @@ const notAnAction = "(merge)"
 
 // MergeObjectsRequest requests an atomic governed master-data entity merge.
 type MergeObjectsRequest struct {
-	TargetPK         string         `json:"targetPk"`
-	SourcePKs        []string       `json:"sourcePks"`
-	FieldResolutions map[string]any `json:"fieldResolutions,omitempty"`
-	Reason           string         `json:"reason"`
-	ScenarioID       string         `json:"-"` // the sandbox of the caller; a merge is refused in one
+	TargetPK         string            `json:"targetPk"`
+	SourcePKs        []string          `json:"sourcePks"`
+	FieldResolutions map[string]any    `json:"fieldResolutions,omitempty"`
+	FieldWinners     map[string]string `json:"fieldWinners,omitempty"` // property -> winning PK (for opaque Cipher or whole-object selection)
+	Reason           string            `json:"reason"`
+	ScenarioID       string            `json:"-"` // the sandbox of the caller; a merge is refused in one
 }
 
 // UnmergeObjectsRequest reverses an active entity merge with optimistic locking.
@@ -534,11 +535,98 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 	if err := m.refuseHiddenFields(ctx, actor, ot, req.FieldResolutions, objs); err != nil {
 		return nil, err
 	}
-	mergedTargetProps := make(map[string]any, len(objs[0].Props)+len(req.FieldResolutions))
+	if len(req.FieldWinners) > 0 {
+		winnerKeys := make(map[string]any, len(req.FieldWinners))
+		for k, v := range req.FieldWinners {
+			winnerKeys[k] = v
+		}
+		if err := m.refuseHiddenFields(ctx, actor, ot, winnerKeys, objs); err != nil {
+			return nil, err
+		}
+	}
+
+	objsByPK := make(map[string]*objstore.Object, len(objs))
+	for _, o := range objs {
+		objsByPK[o.Ref.PK] = o
+	}
+
+	effectiveResolutions := make(map[string]any, len(req.FieldResolutions)+len(req.FieldWinners))
+	// 1. Apply declarative survivorship defaults for caller-visible properties omitted from explicit overrides.
+	if ot.EntityResolution != nil && ot.EntityResolution.Survivorship != nil {
+		decisions, serr := m.Store.ResolveEntitySurvivorship(ctx, ont, objectType, objs[0], objs[1:])
+		if serr != nil {
+			return nil, serr
+		}
+		for _, propName := range ot.PropertyOrder {
+			if _, explicitVal := req.FieldResolutions[propName]; explicitVal {
+				continue
+			}
+			if _, explicitWin := req.FieldWinners[propName]; explicitWin {
+				continue
+			}
+			dec, ok := decisions[propName]
+			if !ok || dec.WinnerPK == req.TargetPK {
+				continue
+			}
+			prop := ot.Properties[propName]
+			if prop == nil {
+				continue
+			}
+			allVisible := true
+			for _, o := range objs {
+				canSee, cerr := m.canSeeField(ctx, actor, ot, prop, o.Ref.PK)
+				if cerr != nil {
+					return nil, cerr
+				}
+				if !canSee {
+					allVisible = false
+					break
+				}
+			}
+			if !allVisible {
+				continue // hidden properties always retain target's existing value
+			}
+			effectiveResolutions[propName] = dec.Value
+		}
+	}
+
+	// 2. Apply explicit fieldWinners (property -> PK), preserving opaque Cipher ciphertext intact.
+	for propName, winPK := range req.FieldWinners {
+		winPK = strings.TrimSpace(winPK)
+		winObj, ok := objsByPK[winPK]
+		if !ok {
+			return nil, apperr.BadRequest("INVALID_MERGE", "fieldWinners[%q] references %q which is not targetPk or a sourcePk", propName, winPK)
+		}
+		if winPK != req.TargetPK {
+			effectiveResolutions[propName] = winObj.Props[propName]
+		} else {
+			delete(effectiveResolutions, propName)
+		}
+	}
+
+	// 3. Apply explicit fieldResolutions (guarding Cipher columns against masked/corrupted strings).
+	for propName, v := range req.FieldResolutions {
+		if prop := ot.Properties[propName]; prop != nil && prop.Cipher != nil {
+			matchedOpaque := false
+			for _, o := range objs {
+				if fmt.Sprint(o.Props[propName]) == fmt.Sprint(v) && (o.Props[propName] == nil) == (v == nil) {
+					matchedOpaque = true
+					break
+				}
+			}
+			if !matchedOpaque {
+				return nil, apperr.BadRequest("CIPHER_RESOLUTION_MUST_SELECT_OBJECT",
+					"cipher property %q cannot accept arbitrary values during merge; select a participating object via fieldWinners or survivorship", propName)
+			}
+		}
+		effectiveResolutions[propName] = v
+	}
+
+	mergedTargetProps := make(map[string]any, len(objs[0].Props)+len(effectiveResolutions))
 	for k, v := range objs[0].Props {
 		mergedTargetProps[k] = v
 	}
-	for k, v := range req.FieldResolutions {
+	for k, v := range effectiveResolutions {
 		mergedTargetProps[k] = v
 	}
 	// The current properties count too: the resolutions may change the very ones that the policy depends on.
@@ -563,7 +651,7 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 			ObjectType:       objectType,
 			TargetPK:         req.TargetPK,
 			SourcePKs:        req.SourcePKs,
-			FieldResolutions: req.FieldResolutions,
+			FieldResolutions: effectiveResolutions,
 			ExpectedVersions: checked,
 			Actor:            actor.ID,
 			Reason:           req.Reason,

@@ -1076,7 +1076,7 @@
    }
   },
   "entityResolution": {
-   "description": "Master data duplicate candidate detection and governed entity merge/unmerge configuration (OT039).",
+   "description": "Master data duplicate candidate detection, SQL blocking keys, survivorship arbitration, and governed entity merge/unmerge configuration (OT039, OT045).",
    "type": "object",
    "additionalProperties": false,
    "properties": {
@@ -1087,6 +1087,42 @@
      "type": "number",
      "exclusiveMinimum": 0,
      "maximum": 1
+    },
+    "blockingKeys": {
+     "type": "array",
+     "description": "SQL-pushed candidate blocking keys for scalable duplicate discovery (OT045).",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "kind",
+       "property"
+      ],
+      "properties": {
+       "kind": {
+        "type": "string",
+        "enum": [
+         "EXACT",
+         "NORMALIZED_PREFIX",
+         "TRIGRAM"
+        ]
+       },
+       "property": {
+        "type": "string",
+        "minLength": 1
+       },
+       "prefixLength": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 32
+       },
+       "minSimilarity": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 1
+       }
+      }
+     }
     },
     "matchFields": {
      "type": "array",
@@ -1111,8 +1147,53 @@
         "enum": [
          "exact",
          "trigram",
-         "levenshtein"
+         "levenshtein",
+         "jaro_winkler"
         ]
+       }
+      }
+     }
+    },
+    "survivorship": {
+     "type": "object",
+     "description": "Declarative property-level survivorship strategy applied during merge previews and entity merges (OT045).",
+     "additionalProperties": false,
+     "properties": {
+      "defaultStrategy": {
+       "type": "string",
+       "enum": [
+        "TARGET_PREFERRED",
+        "MOST_RECENT_EDIT",
+        "SOURCE_PRIORITY",
+        "NON_NULL"
+       ]
+      },
+      "sourcePriority": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       }
+      },
+      "properties": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "strategy"
+        ],
+        "properties": {
+         "strategy": {
+          "type": "string",
+          "enum": [
+           "TARGET_PREFERRED",
+           "MOST_RECENT_EDIT",
+           "SOURCE_PRIORITY",
+           "NON_NULL"
+          ]
+         }
+        }
        }
       }
      }

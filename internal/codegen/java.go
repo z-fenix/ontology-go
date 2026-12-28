@@ -71,6 +71,8 @@ func javaClassName(apiName string) string {
 		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
 		"SecurityExplainRequest", "SecurityExplainLayer", "SecurityExplainProperty", "SecurityExplainAction", "SecurityExplainResult", "SecurityApi",
 		"ProcessAnalyzeRequest", "ProcessFlowNode", "ProcessFlowEdge", "ProcessFlowVariant", "ProcessFlowSummary", "ProcessAnalyzeResponse", "ProcessApi",
+		"DuplicateFieldScore", "DuplicateScanRequest", "DuplicateScanResult", "DuplicateCandidateListOptions", "DuplicateCandidateRecord", "DuplicateCandidateListResult",
+		"DismissDuplicateCandidateRequest", "DismissDuplicateCandidateResult", "DuplicateMergePreviewRequest", "MergePreviewField", "DuplicateMergePreviewResult", "EntityResolutionApi",
 		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
@@ -819,6 +821,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final ScheduledActionApi scheduledActions;
         public final SecurityApi security;
         public final ProcessApi process;
+        public final EntityResolutionApi entityResolution;
 `)
 	if withMedia {
 		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
@@ -844,6 +847,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.scheduledActions = new ScheduledActionApi(t);
             this.security = new SecurityApi(t);
             this.process = new ProcessApi(t);
+            this.entityResolution = new EntityResolutionApi(t);
 `)
 	if withMedia {
 		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")
@@ -878,6 +882,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Accessor for SQL-pushed state-machine process mining operations. */
         public ProcessApi process() {
             return this.process;
+        }
+
+        /** Accessor for scalable master-data entity resolution triage and survivorship preview operations. */
+        public EntityResolutionApi entityResolution() {
+            return this.entityResolution;
         }
 
         /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */

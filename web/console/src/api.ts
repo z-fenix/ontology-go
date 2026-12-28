@@ -541,11 +541,73 @@ export function getLinkedObjects(
 export function findDuplicateObjects(
   cfg: SessionConfig,
   objectType: string,
-  body: { minScore?: number; limit?: number; where?: Record<string, unknown> } = {},
+  body: { minScore?: number; maxObjects?: number; limit?: number; where?: Record<string, unknown> } = {},
 ): Promise<import("./types").DuplicateSearchResult> {
   return requestJson<import("./types").DuplicateSearchResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function scanDuplicateCandidates(
+  cfg: SessionConfig,
+  objectType: string,
+  body: { maxObjects?: number; minScore?: number } = {},
+): Promise<import("./types").DuplicateScanResult> {
+  return requestJson<import("./types").DuplicateScanResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates/scan`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function listDuplicateCandidates(
+  cfg: SessionConfig,
+  objectType: string,
+  opts: { status?: string; minScore?: number; limit?: number; offset?: number } = {},
+): Promise<import("./types").DuplicateCandidateListResult> {
+  const params = new URLSearchParams();
+  if (opts.status) params.set("status", opts.status);
+  if (opts.minScore !== undefined) params.set("minScore", String(opts.minScore));
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts.offset !== undefined) params.set("offset", String(opts.offset));
+  const qs = params.toString();
+  return requestJson<import("./types").DuplicateCandidateListResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates/candidates${qs ? `?${qs}` : ""}`,
+    cfg,
+  );
+}
+
+export function dismissDuplicateCandidate(
+  cfg: SessionConfig,
+  objectType: string,
+  body: { leftPk: string; rightPk: string; reason?: string },
+): Promise<import("./types").DismissDuplicateCandidateResult> {
+  return requestJson<import("./types").DismissDuplicateCandidateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates/candidates/dismiss`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function previewEntityMerge(
+  cfg: SessionConfig,
+  objectType: string,
+  body: {
+    targetPk: string;
+    sourcePks: string[];
+    fieldResolutions?: Record<string, unknown>;
+    fieldWinners?: Record<string, string>;
+  },
+): Promise<import("./types").DuplicateMergePreviewResult> {
+  return requestJson<import("./types").DuplicateMergePreviewResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates/preview-merge`,
     cfg,
     { method: "POST", body },
   );
@@ -571,7 +633,13 @@ export async function listEntityMerges(
 export function mergeObjects(
   cfg: SessionConfig,
   objectType: string,
-  body: { targetPk: string; sourcePks: string[]; fieldResolutions?: Record<string, unknown>; reason: string },
+  body: {
+    targetPk: string;
+    sourcePks: string[];
+    fieldResolutions?: Record<string, unknown>;
+    fieldWinners?: Record<string, string>;
+    reason: string;
+  },
 ): Promise<import("./types").MergeLedgerRecord> {
   return requestJson<import("./types").MergeLedgerRecord>(
     ACTION_URL,

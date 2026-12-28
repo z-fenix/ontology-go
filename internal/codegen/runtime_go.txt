@@ -759,6 +759,127 @@ type ProcessAnalyzeResponse struct {
 	Visibility          string               `json:"visibility"`
 }
 
+// DuplicateFieldScore reports one matched property's similarity contribution.
+type DuplicateFieldScore struct {
+	Property   string  `json:"property"`
+	Matcher    string  `json:"matcher"`
+	Weight     float64 `json:"weight"`
+	Score      float64 `json:"score"`
+	LeftValue  any     `json:"leftValue,omitempty"`
+	RightValue any     `json:"rightValue,omitempty"`
+}
+
+// DuplicateScanRequest configures a SQL-blocked incremental duplicate scan.
+type DuplicateScanRequest struct {
+	MaxObjects      int     `json:"maxObjects,omitempty"`
+	MinScore        float64 `json:"minScore,omitempty"`
+	OntologyVersion *int64  `json:"ontologyVersion,omitempty"`
+}
+
+// DuplicateScanResult summarizes a SQL-blocked incremental duplicate scan.
+type DuplicateScanResult struct {
+	ObjectType              string  `json:"objectType"`
+	OntologyVersion         int64   `json:"ontologyVersion"`
+	Threshold               float64 `json:"threshold"`
+	ScannedObjects          int     `json:"scannedObjects"`
+	CandidatePairsEvaluated int     `json:"candidatePairsEvaluated"`
+	MatchedPairs            int     `json:"matchedPairs"`
+	NewlyCreated            int     `json:"newlyCreated"`
+	UpdatedPending          int     `json:"updatedPending"`
+	Reactivated             int     `json:"reactivated"`
+	SuppressedDismissed     int     `json:"suppressedDismissed"`
+	SkippedMerged           int     `json:"skippedMerged"`
+	PrunedStale             int     `json:"prunedStale"`
+	Truncated               bool    `json:"truncated,omitempty"`
+}
+
+// DuplicateCandidateListOptions filters GET /objects/{type}/duplicates/candidates.
+type DuplicateCandidateListOptions struct {
+	Status          string
+	MinScore        float64
+	Limit           int
+	Offset          int
+	OntologyVersion *int64
+}
+
+// DuplicateCandidateRecord is one security-trimmed triage candidate pair.
+type DuplicateCandidateRecord struct {
+	Left            map[string]any        `json:"left"`
+	Right           map[string]any        `json:"right"`
+	Score           float64               `json:"score"`
+	FieldScores     []DuplicateFieldScore `json:"fieldScores"`
+	Status          string                `json:"status"`
+	PairFingerprint string                `json:"pairFingerprint"`
+	DecidedBy       string                `json:"decidedBy,omitempty"`
+	DecidedAt       string                `json:"decidedAt,omitempty"`
+	DecisionReason  string                `json:"decisionReason,omitempty"`
+	MergeID         string                `json:"mergeId,omitempty"`
+	ScannedAt       string                `json:"scannedAt"`
+	UpdatedAt       string                `json:"updatedAt"`
+}
+
+// DuplicateCandidateListResult is returned by GET /objects/{type}/duplicates/candidates.
+type DuplicateCandidateListResult struct {
+	ObjectType      string                     `json:"objectType"`
+	OntologyVersion int64                      `json:"ontologyVersion"`
+	Status          string                     `json:"status"`
+	Candidates      []DuplicateCandidateRecord `json:"candidates"`
+	NextOffset      *int                       `json:"nextOffset,omitempty"`
+}
+
+// DismissDuplicateCandidateRequest dismisses a candidate pair and locks its pair_fingerprint.
+type DismissDuplicateCandidateRequest struct {
+	LeftPK          string `json:"leftPk"`
+	RightPK         string `json:"rightPk"`
+	Reason          string `json:"reason,omitempty"`
+	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+}
+
+// DismissDuplicateCandidateResult is returned by POST /objects/{type}/duplicates/candidates/dismiss.
+type DismissDuplicateCandidateResult struct {
+	ObjectType      string `json:"objectType"`
+	OntologyVersion int64  `json:"ontologyVersion"`
+	LeftPK          string `json:"leftPk"`
+	RightPK         string `json:"rightPk"`
+	Status          string `json:"status"`
+	PairFingerprint string `json:"pairFingerprint"`
+	DecidedBy       string `json:"decidedBy"`
+	DecidedAt       string `json:"decidedAt,omitempty"`
+	DecisionReason  string `json:"decisionReason,omitempty"`
+}
+
+// DuplicateMergePreviewRequest requests a zero-write survivorship Dry-Run merge preview.
+type DuplicateMergePreviewRequest struct {
+	TargetPK         string            `json:"targetPk"`
+	SourcePKs        []string          `json:"sourcePks"`
+	FieldResolutions map[string]any    `json:"fieldResolutions,omitempty"`
+	FieldWinners     map[string]string `json:"fieldWinners,omitempty"`
+	OntologyVersion  *int64            `json:"ontologyVersion,omitempty"`
+}
+
+// MergePreviewField reports one property's survivorship winner and explanation.
+type MergePreviewField struct {
+	Property      string `json:"property"`
+	Strategy      string `json:"strategy"`
+	WinnerPK      string `json:"winnerPk,omitempty"`
+	SourceID      string `json:"sourceId,omitempty"`
+	ResolvedValue any    `json:"resolvedValue"`
+	Cipher        bool   `json:"cipher,omitempty"`
+	Redacted      bool   `json:"redacted,omitempty"`
+	Explanation   string `json:"explanation"`
+}
+
+// DuplicateMergePreviewResult is returned by POST /objects/{type}/duplicates/preview-merge.
+type DuplicateMergePreviewResult struct {
+	ObjectType      string              `json:"objectType"`
+	OntologyVersion int64               `json:"ontologyVersion"`
+	Target          map[string]any      `json:"target"`
+	Sources         []map[string]any    `json:"sources"`
+	Fields          []MergePreviewField `json:"fields"`
+	MergedMarkings  []string            `json:"mergedMarkings,omitempty"`
+	Warnings        []string            `json:"warnings,omitempty"`
+}
+
 // BatchItem is one entry returned by Action.ApplyBatch.
 type BatchItem struct {
 	Index  int            `json:"index"`
@@ -2144,6 +2265,64 @@ type ProcessClient struct{ t *Transport }
 func (c *ProcessClient) Analyze(ctx context.Context, req ProcessAnalyzeRequest) (*ProcessAnalyzeResponse, error) {
 	var out ProcessAnalyzeResponse
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/process/analyze", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EntityResolutionClient accesses scalable master-data entity resolution triage and survivorship merge preview.
+type EntityResolutionClient struct{ t *Transport }
+
+func (c *EntityResolutionClient) Scan(ctx context.Context, objectType string, req DuplicateScanRequest) (*DuplicateScanResult, error) {
+	var out DuplicateScanResult
+	p := "/objects/" + url.PathEscape(objectType) + "/duplicates/scan"
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, p, req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *EntityResolutionClient) ListCandidates(ctx context.Context, objectType string, opts DuplicateCandidateListOptions) (*DuplicateCandidateListResult, error) {
+	q := url.Values{}
+	if opts.Status != "" {
+		q.Set("status", opts.Status)
+	}
+	if opts.MinScore > 0 {
+		q.Set("minScore", strconv.FormatFloat(opts.MinScore, 'f', -1, 64))
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Offset > 0 {
+		q.Set("offset", strconv.Itoa(opts.Offset))
+	}
+	if opts.OntologyVersion != nil {
+		q.Set("ontologyVersion", strconv.FormatInt(*opts.OntologyVersion, 10))
+	}
+	p := "/objects/" + url.PathEscape(objectType) + "/duplicates/candidates"
+	if enc := q.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	var out DuplicateCandidateListResult
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, p, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *EntityResolutionClient) DismissCandidate(ctx context.Context, objectType string, req DismissDuplicateCandidateRequest) (*DismissDuplicateCandidateResult, error) {
+	var out DismissDuplicateCandidateResult
+	p := "/objects/" + url.PathEscape(objectType) + "/duplicates/candidates/dismiss"
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, p, req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *EntityResolutionClient) PreviewMerge(ctx context.Context, objectType string, req DuplicateMergePreviewRequest) (*DuplicateMergePreviewResult, error) {
+	var out DuplicateMergePreviewResult
+	p := "/objects/" + url.PathEscape(objectType) + "/duplicates/preview-merge"
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, p, req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

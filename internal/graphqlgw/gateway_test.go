@@ -212,6 +212,58 @@ func (f *fakeBackend) TimeSeriesFormula(_ context.Context, h http.Header, body m
 	}, nil
 }
 
+func (f *fakeBackend) ScanDuplicates(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "scanDuplicates", typ: typ, auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"objectType": typ, "ontologyVersion": int64(1), "threshold": 0.78,
+		"scannedObjects": 250, "candidatePairsEvaluated": 12, "matchedPairs": 2,
+		"newlyCreated": 2, "updatedPending": 0, "reactivated": 0, "suppressedDismissed": 1,
+		"skippedMerged": 0, "prunedStale": 0,
+	}, nil
+}
+
+func (f *fakeBackend) ListDuplicateCandidates(_ context.Context, h http.Header, typ, status string, minScore float64, limit, offset int) (map[string]any, error) {
+	f.record(call{op: "listDuplicateCandidates", typ: typ, auth: h.Get("Authorization"), body: map[string]any{"status": status, "minScore": minScore, "limit": limit, "offset": offset}})
+	if status == "" {
+		status = "PENDING_REVIEW"
+	}
+	return map[string]any{
+		"objectType": typ, "ontologyVersion": int64(1), "status": status,
+		"candidates": []any{
+			map[string]any{
+				"left":  map[string]any{"type": typ, "pk": "WO-1", "properties": map[string]any{"title": "Valve"}},
+				"right": map[string]any{"type": typ, "pk": "WO-2", "properties": map[string]any{"title": "Valve A"}},
+				"score": 0.89, "status": status, "pairFingerprint": "fp-123",
+				"fieldScores": []any{
+					map[string]any{"property": "title", "matcher": "jaro_winkler", "weight": 1.0, "score": 0.89, "leftValue": "Valve", "rightValue": "Valve A"},
+				},
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) DismissDuplicateCandidate(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "dismissDuplicateCandidate", typ: typ, auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"objectType": typ, "ontologyVersion": int64(1),
+		"leftPk": body["leftPk"], "rightPk": body["rightPk"],
+		"status": "DISMISSED", "pairFingerprint": "fp-123",
+		"decidedBy": "alice", "decisionReason": body["reason"],
+	}, nil
+}
+
+func (f *fakeBackend) PreviewEntityMerge(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "previewEntityMerge", typ: typ, auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"objectType": typ, "ontologyVersion": int64(1),
+		"target":  map[string]any{"type": typ, "pk": body["targetPk"]},
+		"sources": []any{map[string]any{"type": typ, "pk": "WO-2"}},
+		"fields": []any{
+			map[string]any{"property": "title", "strategy": "MOST_RECENT_EDIT", "winnerPk": "WO-2", "resolvedValue": "Valve A", "explanation": "most recent edit on WO-2"},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) AnalyzeProcessFlow(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
 	sc := scenarioID
 	if sc == "" {

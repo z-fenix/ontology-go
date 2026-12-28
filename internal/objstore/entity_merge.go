@@ -512,6 +512,9 @@ VALUES ($1, $2, $3, $4, $5, $6, true, $7)`,
 			return nil, err
 		}
 	}
+	if err := markCandidatesMergedTx(ctx, tx, orgID, ont.APIName, in.ObjectType, in.TargetPK, sourcePKs, mergeID, in.Actor, in.Reason, now); err != nil {
+		return nil, err
+	}
 
 	return &MergeLedgerRecord{
 		ID:                   mergeID,
@@ -1175,6 +1178,9 @@ UPDATE edits.object_merge_source
 SET active = false
 WHERE org_id = $1 AND ontology = $2 AND merge_id = $3`,
 		orgID, ont.APIName, rec.ID); err != nil {
+		return nil, err
+	}
+	if err := reopenCandidatesUnmergedTx(ctx, tx, orgID, ont.APIName, rec.ID, in.Actor, in.Reason, now); err != nil {
 		return nil, err
 	}
 

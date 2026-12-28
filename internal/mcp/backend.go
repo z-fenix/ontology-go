@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -243,6 +244,43 @@ func (b *Backend) SemanticSearch(ctx context.Context, h http.Header, typ string,
 // HybridSearch runs a combined BM25 + vector k-NN search fused via RRF.
 func (b *Backend) HybridSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "hybrid"), body, nil)
+}
+
+// ScanDuplicates triggers a SQL-blocked incremental duplicate scan for typ.
+func (b *Backend) ScanDuplicates(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "duplicates", "scan"), body, nil)
+}
+
+// ListDuplicateCandidates queries the security-trimmed duplicate candidate triage queue for typ.
+func (b *Backend) ListDuplicateCandidates(ctx context.Context, h http.Header, typ, status string, minScore float64, limit, offset int) (map[string]any, error) {
+	p := b.objectsPath(typ, "duplicates", "candidates")
+	vals := url.Values{}
+	if strings.TrimSpace(status) != "" {
+		vals.Set("status", strings.TrimSpace(status))
+	}
+	if minScore > 0 {
+		vals.Set("minScore", strconv.FormatFloat(minScore, 'f', -1, 64))
+	}
+	if limit > 0 {
+		vals.Set("limit", strconv.Itoa(limit))
+	}
+	if offset > 0 {
+		vals.Set("offset", strconv.Itoa(offset))
+	}
+	if enc := vals.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, p, nil, nil)
+}
+
+// DismissDuplicateCandidate marks a duplicate candidate pair DISMISSED with pair_fingerprint lock.
+func (b *Backend) DismissDuplicateCandidate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "duplicates", "candidates", "dismiss"), body, nil)
+}
+
+// PreviewEntityMerge executes a zero-write Dry-Run survivorship merge preview.
+func (b *Backend) PreviewEntityMerge(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "duplicates", "preview-merge"), body, nil)
 }
 
 // InterfaceSearch searches across every object type implementing iface.
