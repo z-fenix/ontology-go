@@ -276,23 +276,30 @@ func TestIntegrationOffboardingErasesEveryTable(t *testing.T) {
 	}
 }
 
+// refuseDeletes makes the database refuse to delete the rows of the tables that match the condition, until repair is
+// called.
+func (e erasureEnv) refuseDeletes(when string, tables ...string) (repair func()) {
+	e.t.Helper()
+	e.exec(`CREATE OR REPLACE FUNCTION public.erasure_probe_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'could not write to disk'; END $$`)
+	repair = func() {
+		for _, table := range tables {
+			e.exec(`DROP TRIGGER IF EXISTS erasure_probe_refuse ON ` + table)
+		}
+	}
+	e.t.Cleanup(func() { repair(); e.exec(`DROP FUNCTION IF EXISTS public.erasure_probe_refuse()`) })
+	for _, table := range tables {
+		e.exec(`CREATE TRIGGER erasure_probe_refuse BEFORE DELETE ON ` + table + ` FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION public.erasure_probe_refuse()`)
+	}
+	return repair
+}
+
 // When the database refuses to delete some data, the rest is erased, the organization is not offboarded, and the
 // error names what is erased and what is left. The next run erases that.
 func TestIntegrationOffboardingReportsWhatIsLeft(t *testing.T) {
 	e := newErasureEnv(t)
 	ctx := context.Background()
 	org := e.organization("refuse")
-	refuse := []string{"obj_history.link_snapshot", `iam."group"`}
-	e.exec(`CREATE OR REPLACE FUNCTION public.erasure_probe_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'could not write to disk'; END $$`)
-	repair := func() {
-		for _, table := range refuse {
-			e.exec(`DROP TRIGGER IF EXISTS erasure_probe_refuse ON ` + table)
-		}
-	}
-	t.Cleanup(func() { repair(); e.exec(`DROP FUNCTION IF EXISTS public.erasure_probe_refuse()`) })
-	for _, table := range refuse {
-		e.exec(`CREATE TRIGGER erasure_probe_refuse BEFORE DELETE ON ` + table + ` FOR EACH ROW WHEN (OLD.org_id = '` + org + `') EXECUTE FUNCTION public.erasure_probe_refuse()`)
-	}
+	repair := e.refuseDeletes(`OLD.org_id = '`+org+`'`, "obj_history.link_snapshot", `iam."group"`)
 
 	_, receipt, err := e.OffboardOrganization(ctx, org, "contract ended", "alice", "", "")
 	var incomplete *OffboardIncompleteError
@@ -342,6 +349,84 @@ func TestIntegrationOffboardingReportsWhatIsLeft(t *testing.T) {
 	}
 	if s := e.status(org); s != OrgStatusOffboarded {
 		t.Errorf("status %s after the second run", s)
+	}
+}
+
+// What other organizations gave to the users, groups and roles of the organization is found by these. While it cannot be
+// erased they are kept, so that the next run finds it. Otherwise the next one with the same ID would have those rights.
+func TestIntegrationOffboardingAgainErasesWhatOthersGave(t *testing.T) {
+	e := newErasureEnv(t)
+	for _, tc := range []struct {
+		category, table string
+		kept            []string
+	}{
+		{"grants", "iam.permission_grant", []string{"roles", "users", "groups"}},
+		{"markings", "iam.principal_marking", []string{"users", "groups"}},
+		{"roleAssignments", "iam.role_assignment", []string{"roles", "users", "groups"}},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			ctx := context.Background()
+			e := erasureEnv{e.Service, t, e.pool}
+			org, other := e.organization("leaves"), e.organization("gives")
+			grant := `INSERT INTO iam.permission_grant (org_id, id, subject_type, subject_id, object_type, object_id, relation) VALUES ($1, $1 || '-' || $2 || '-' || $3, $3, $2 || '-' || $3, 'organization', $1, 'viewer')`
+			for _, subjectType := range []string{"user", "group", "role"} {
+				e.exec(grant, other, other, subjectType)
+			}
+			others := e.rows(other)
+			for _, subjectType := range []string{"user", "group", "role"} {
+				e.exec(grant, other, org, subjectType)
+			}
+			e.exec(`INSERT INTO iam.principal_marking (org_id, marking_id, subject_type, subject_id) VALUES ($1, $1 || '-mark', 'user', $2 || '-user'), ($1, $1 || '-mark', 'group', $2 || '-group')`, other, org)
+			e.exec(`INSERT INTO iam.role_assignment (role_id, subject_type, subject_id) VALUES ($1 || '-role', 'user', $2 || '-user'), ($1 || '-role', 'group', $2 || '-group')`, other, org)
+
+			repair := e.refuseDeletes(`OLD.subject_id LIKE '`+org+`-%'`, tc.table)
+			_, _, err := e.OffboardOrganization(ctx, org, "contract ended", "alice", "", "")
+			var incomplete *OffboardIncompleteError
+			if !errors.As(err, &incomplete) {
+				t.Fatalf("error %v, want an OffboardIncompleteError", err)
+			}
+			var failed []string
+			for _, f := range incomplete.Erasure.Failed {
+				failed = append(failed, f.Category)
+				reason := "could not write to disk"
+				if f.Category != tc.category {
+					reason = tc.category
+				}
+				if !strings.Contains(f.Reason, reason) {
+					t.Errorf("%s: reason %q does not contain %q", f.Category, f.Reason, reason)
+				}
+			}
+			if want := append([]string{tc.category}, tc.kept...); !slices.Equal(failed, want) {
+				t.Errorf("failed = %v, want %v", failed, want)
+			}
+			if s := e.status(org); s != OrgStatusActive {
+				t.Errorf("status %s, want it unchanged", s)
+			}
+
+			repair()
+			if _, _, err := e.OffboardOrganization(ctx, org, "contract ended", "alice", "", ""); err != nil {
+				t.Fatalf("run again: %v", err)
+			}
+			for _, table := range []string{"iam.permission_grant", "iam.principal_marking", "iam.role_assignment"} {
+				var n int64
+				if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE subject_id LIKE $1 || '-%'`, org).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n != 0 {
+					t.Errorf("%s: %d rows are left for the users, groups and roles of the organization", table, n)
+				}
+			}
+			left := e.rows(org)
+			for _, table := range kept {
+				delete(left, table)
+			}
+			if len(left) != 0 {
+				t.Errorf("left of the organization: %v", left)
+			}
+			if got := e.rows(other); !maps.Equal(got, others) {
+				t.Errorf("of the other organization:\n%v, want\n%v", got, others)
+			}
+		})
 	}
 }
 
