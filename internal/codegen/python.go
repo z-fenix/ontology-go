@@ -185,6 +185,8 @@ func emitPyStruct(b *bytes.Buffer, ont *spec.CompiledOntology, typePrefix string
 		var st string
 		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
 			st = emitPyStruct(b, ont, tdName+upperFirst(fn), sf.Fields, sf.FieldOrder, seen)
+		} else if sf.Type.Base == spec.TArray && sf.Type.Elem != nil && sf.Type.Elem.Base == spec.TStruct && len(sf.Fields) > 0 {
+			st = "List[" + emitPyStruct(b, ont, tdName+upperFirst(fn)+"Item", sf.Fields, sf.FieldOrder, seen) + "]"
 		} else {
 			st = pyType(ont, sf.Type, sf.Constraints, sf.ValueType)
 		}
@@ -257,6 +259,9 @@ func pyFunctionDataType(b *bytes.Buffer, ont *spec.CompiledOntology, typePrefix 
 	default:
 		if dt.Value.Base == spec.TStruct && len(fields) > 0 {
 			return emitPyStruct(b, ont, typePrefix, fields, fieldOrder, seen)
+		}
+		if dt.Value.Base == spec.TArray && dt.Value.Elem != nil && dt.Value.Elem.Base == spec.TStruct && len(fields) > 0 {
+			return "List[" + emitPyStruct(b, ont, typePrefix+"Item", fields, fieldOrder, seen) + "]"
 		}
 		return pyType(ont, dt.Value, c, valueType)
 	}
@@ -334,6 +339,8 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				literalFields = appendFieldNames(literalFields, pn, p.Fields, p.FieldOrder)
 				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
 					structTypes[pn] = emitPyStruct(&b, ont, cn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					structTypes[pn] = "List[" + emitPyStruct(&b, ont, cn+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen) + "]"
 				}
 			}
 		}
@@ -551,6 +558,8 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				literalFields = appendFieldNames(literalFields, pn, p.Fields, p.FieldOrder)
 				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
 					ifStructTypes[pn] = emitPyStruct(&b, ont, icn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					ifStructTypes[pn] = "List[" + emitPyStruct(&b, ont, icn+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen) + "]"
 				}
 			}
 		}
@@ -921,6 +930,54 @@ class OntologyClient:
             include_attachments=include_attachments,
             ontology_version=ontology_version,
         )
+
+    def multi_object_hybrid_search(
+        self,
+        query: str,
+        *,
+        object_types: Sequence[str] = (),
+        mode: Optional[str] = None,
+        where: Optional[Where[Any]] = None,
+        page_size: Optional[int] = None,
+        page_token: Optional[str] = None,
+        k: Optional[int] = None,
+        text_weight: Optional[float] = None,
+        vector_weight: Optional[float] = None,
+        facets: Sequence[JSONObject] = (),
+        rerank: Optional[bool] = None,
+        rerank_top_n: Optional[int] = None,
+        highlight: Optional[bool] = None,
+        ontology_version: Optional[int] = None,
+    ) -> SearchResultPage[JSONObject]:
+        """Global cross-type hybrid search across multiple or all search-capable object types."""
+        body: JSONObject = {"query": query}
+        if object_types:
+            body["objectTypes"] = list(object_types)
+        if mode:
+            body["mode"] = mode
+        if where is not None:
+            body["where"] = where.to_json()
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if k is not None:
+            body["k"] = k
+        if text_weight is not None:
+            body["textWeight"] = text_weight
+        if vector_weight is not None:
+            body["vectorWeight"] = vector_weight
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        return _search_page(self.transport.request("query", "POST", "/objects/search/hybrid", body), _dict)
 
     def with_scenario(self, scenario_id: str) -> OntologyClient:
         """Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenario_id."""

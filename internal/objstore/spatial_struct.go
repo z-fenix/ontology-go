@@ -323,7 +323,11 @@ func validateTypedValue(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Const
 				return nil, fmt.Errorf("array element %d must not be null", i)
 			}
 			if t.Elem != nil {
-				el, err := validateTypedValue(ont, *t.Elem, spec.Constraints{}, "", nil, item)
+				var elemFields map[string]*spec.StructField
+				if t.Elem.Base == spec.TStruct {
+					elemFields = subFields
+				}
+				el, err := validateTypedValue(ont, *t.Elem, spec.Constraints{}, "", elemFields, item)
 				if err != nil {
 					return nil, fmt.Errorf("element %d: %w", i, err)
 				}
@@ -395,6 +399,39 @@ func checkScalarConstraints(c spec.Constraints, v any) error {
 	return nil
 }
 
+func (b *builder) jsonbStructFieldExpr(colSQL string, subPath []string, sf *spec.StructField) string {
+	pathArg := b.raw(subPath, "::text[]")
+	switch sf.Type.Base {
+	case spec.TString, spec.TAttachment:
+		return fmt.Sprintf("(%s #>> %s)", colSQL, pathArg)
+	case spec.TUUID:
+		return fmt.Sprintf("(%s #>> %s)::uuid", colSQL, pathArg)
+	case spec.TInteger:
+		return fmt.Sprintf("(%s #>> %s)::integer", colSQL, pathArg)
+	case spec.TLong:
+		return fmt.Sprintf("(%s #>> %s)::bigint", colSQL, pathArg)
+	case spec.TDouble:
+		return fmt.Sprintf("(%s #>> %s)::double precision", colSQL, pathArg)
+	case spec.TDecimal:
+		return fmt.Sprintf("(%s #>> %s)::numeric", colSQL, pathArg)
+	case spec.TBoolean:
+		return fmt.Sprintf("(%s #>> %s)::boolean", colSQL, pathArg)
+	case spec.TDate:
+		return fmt.Sprintf("(%s #>> %s)::date", colSQL, pathArg)
+	case spec.TTimestamp:
+		return fmt.Sprintf("(%s #>> %s)::timestamptz", colSQL, pathArg)
+	case spec.TGeoPoint:
+		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+		return fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geography(Point, 4326) ELSE ST_SetSRID(ST_MakePoint((%[1]s->>'lon')::double precision, (%[1]s->>'lat')::double precision), 4326)::geography END)", rawJSON)
+	case spec.TGeoShape:
+		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+		return fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geometry(Geometry, 4326) ELSE ST_SetSRID(ST_GeomFromGeoJSON((%[1]s)::text), 4326) END)", rawJSON)
+	default:
+		// TArray and TStruct keep JSONB extraction so contains/elemMatch/nested operators work directly.
+		return fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+	}
+}
+
 // structFieldExpr resolves a dotted struct subfield expression (e.g. "hangarInfo.zone.bay") on m.
 func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (string, *spec.Property, error) {
 	c, ok := m.byProp[rootName]
@@ -410,40 +447,15 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 		return "", nil, fmt.Errorf("%w: unknown struct field %s.%s.%s", ErrInvalidQuery, m.ot.APIName, rootName, tail)
 	}
 	// Record the parent struct property so clearance & visibleToRelation checks guard subfield access too.
-	b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: rootName})
-
-	colSQL := ident(alias, c.name)
-	pathArg := b.raw(subPath, "::text[]")
-	var expr string
-	switch sf.Type.Base {
-	case spec.TString, spec.TAttachment:
-		expr = fmt.Sprintf("(%s #>> %s)", colSQL, pathArg)
-	case spec.TUUID:
-		expr = fmt.Sprintf("(%s #>> %s)::uuid", colSQL, pathArg)
-	case spec.TInteger:
-		expr = fmt.Sprintf("(%s #>> %s)::integer", colSQL, pathArg)
-	case spec.TLong:
-		expr = fmt.Sprintf("(%s #>> %s)::bigint", colSQL, pathArg)
-	case spec.TDouble:
-		expr = fmt.Sprintf("(%s #>> %s)::double precision", colSQL, pathArg)
-	case spec.TDecimal:
-		expr = fmt.Sprintf("(%s #>> %s)::numeric", colSQL, pathArg)
-	case spec.TBoolean:
-		expr = fmt.Sprintf("(%s #>> %s)::boolean", colSQL, pathArg)
-	case spec.TDate:
-		expr = fmt.Sprintf("(%s #>> %s)::date", colSQL, pathArg)
-	case spec.TTimestamp:
-		expr = fmt.Sprintf("(%s #>> %s)::timestamptz", colSQL, pathArg)
-	case spec.TGeoPoint:
-		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
-		expr = fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geography(Point, 4326) ELSE ST_SetSRID(ST_MakePoint((%[1]s->>'lon')::double precision, (%[1]s->>'lat')::double precision), 4326)::geography END)", rawJSON)
-	case spec.TGeoShape:
-		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
-		expr = fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geometry(Geometry, 4326) ELSE ST_SetSRID(ST_GeomFromGeoJSON((%[1]s)::text), 4326) END)", rawJSON)
-	default:
-		// TArray and TStruct keep JSONB extraction so contains/nested operators work directly.
-		expr = fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+	if !b.inPolicyExpr {
+		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: rootName})
 	}
+
+	colSQL, err := b.maskedColSQL(m, alias, c.prop, ident(alias, c.name))
+	if err != nil {
+		return "", nil, err
+	}
+	expr := b.jsonbStructFieldExpr(colSQL, subPath, sf)
 	synth := &spec.Property{
 		APIName:     rootName + "." + tail,
 		Type:        sf.Type,
@@ -454,6 +466,96 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 		FieldOrder:  sf.FieldOrder,
 	}
 	return expr, synth, nil
+}
+
+func elemMetaFromStructFields(name string, fields map[string]*spec.StructField, order []string, elemCol string) *tableMeta {
+	props := make(map[string]*spec.Property, len(fields))
+	for fn, sf := range fields {
+		props[fn] = &spec.Property{
+			APIName:     fn,
+			Type:        sf.Type,
+			Required:    sf.Required,
+			ValueType:   sf.ValueType,
+			Constraints: sf.Constraints,
+			Fields:      sf.Fields,
+			FieldOrder:  sf.FieldOrder,
+		}
+	}
+	return &tableMeta{
+		ot:           &spec.ObjectType{APIName: name, Properties: props, PropertyOrder: order},
+		jsonbElemCol: elemCol,
+	}
+}
+
+func (b *builder) elemFieldExpr(m *tableMeta, field string) (string, *spec.Property, error) {
+	parts := strings.Split(strings.TrimSpace(field), ".")
+	if len(parts) == 0 || parts[0] == "" {
+		return "", nil, fmt.Errorf("%w: empty field inside elemMatch", ErrInvalidQuery)
+	}
+	root := m.ot.Properties[parts[0]]
+	if root == nil {
+		return "", nil, fmt.Errorf("%w: unknown struct element field %s.%s", ErrInvalidQuery, m.ot.APIName, field)
+	}
+	var sf *spec.StructField
+	if len(parts) == 1 {
+		sf = &spec.StructField{
+			APIName:     root.APIName,
+			Type:        root.Type,
+			Required:    root.Required,
+			ValueType:   root.ValueType,
+			Constraints: root.Constraints,
+			Fields:      root.Fields,
+			FieldOrder:  root.FieldOrder,
+		}
+	} else {
+		if root.Type.Base != spec.TStruct || len(root.Fields) == 0 {
+			return "", nil, fmt.Errorf("%w: %s.%s is not a typed struct", ErrInvalidQuery, m.ot.APIName, parts[0])
+		}
+		var ok bool
+		sf, ok = spec.LookupStructField(root.Fields, parts[1:])
+		if !ok {
+			return "", nil, fmt.Errorf("%w: unknown nested struct field %s.%s", ErrInvalidQuery, m.ot.APIName, field)
+		}
+	}
+	expr := b.jsonbStructFieldExpr(m.jsonbElemCol, parts, sf)
+	synth := &spec.Property{
+		APIName:     field,
+		Type:        sf.Type,
+		Required:    sf.Required,
+		ValueType:   sf.ValueType,
+		Constraints: sf.Constraints,
+		Fields:      sf.Fields,
+		FieldOrder:  sf.FieldOrder,
+	}
+	return expr, synth, nil
+}
+
+// elemMatchSQL compiles Where.ElemMatch against a typed array<struct> JSONB property using
+// EXISTS (SELECT 1 FROM jsonb_array_elements(...) AS tN(elem) WHERE <subCond>).
+func (b *builder) elemMatchSQL(m *tableMeta, alias string, em *ElemMatchCmp, depth int) (string, error) {
+	if depth >= spec.MaxStructDepth+2 {
+		return "", fmt.Errorf("%w: elemMatch nesting exceeds limit", ErrInvalidQuery)
+	}
+	if em == nil || strings.TrimSpace(em.Field) == "" || em.Where == nil {
+		return "", fmt.Errorf("%w: elemMatch requires non-empty field and where predicate", ErrInvalidQuery)
+	}
+	colSQL, prop, err := b.propExpr(m, alias, strings.TrimSpace(em.Field))
+	if err != nil {
+		return "", err
+	}
+	if prop.Type.Base != spec.TArray || prop.Type.Elem == nil || prop.Type.Elem.Base != spec.TStruct || len(prop.Fields) == 0 {
+		return "", fmt.Errorf("%w: elemMatch requires a typed array<struct> property; %s.%s is %s", ErrInvalidQuery, m.ot.APIName, em.Field, prop.Type)
+	}
+	elAlias := b.alias()
+	elMeta := elemMetaFromStructFields(m.ot.APIName+"."+prop.APIName, prop.Fields, prop.FieldOrder, ident(elAlias, "elem"))
+	subCond, err := b.cond(elMeta, elAlias, em.Where, depth+1)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN %[1]s IS NOT NULL AND jsonb_typeof(%[1]s) = 'array' THEN %[1]s ELSE '[]'::jsonb END) AS %[2]s(elem) WHERE (%[3]s))",
+		colSQL, ident(elAlias), subCond,
+	), nil
 }
 
 // geoWithinDistanceSQL compiles a withinDistance spatial predicate using native PostGIS GEOGRAPHY(Point, 4326)

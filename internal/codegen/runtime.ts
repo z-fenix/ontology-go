@@ -37,9 +37,29 @@ export interface Page<O> {
   scanLimited?: boolean;
 }
 
-/** One full-text, semantic, or hybrid search result: the visible object plus its relevance score. */
+/** One full-text, semantic, or hybrid search result: the visible object plus its relevance score and optional highlights. */
 export interface SearchHit<T extends string, P> extends OntologyObject<T, P> {
   score: number;
+  highlights?: Record<string, string[]>;
+}
+
+export interface PropertyProvenance {
+  source: "ACTION" | "DATASOURCE" | "PIPELINE";
+  actor?: string;
+  actionRid?: string;
+  sourceId?: string;
+  pipelineId?: string;
+  version?: number;
+  updatedAt?: string;
+}
+
+export interface ObjectProvenanceResponse {
+  ontology: string;
+  ontologyVersion: number;
+  objectType: string;
+  pk: PK;
+  version: number;
+  properties: Record<string, PropertyProvenance>;
 }
 
 export interface FacetBucket {
@@ -61,7 +81,7 @@ export interface FacetRequest<F extends string = string> {
 
 export interface GroupBucket<F extends string = string> {
   field: F;
-  kind?: "exact" | "dateHistogram" | "range" | "geohash";
+  kind?: "exact" | "dateHistogram" | "range" | "geohash" | "arrayUnnest";
   name?: string;
   interval?: "hour" | "day" | "week" | "month" | "quarter" | "year";
   timeZone?: string;
@@ -151,7 +171,8 @@ export type ScalarWhere<F extends string = string> =
   | { withinBoundingBox: { field: F; topLeft: GeoPoint; bottomRight: GeoPoint } }
   | { withinPolygon: { field: F; shape: GeoShape } }
   | { intersects: { field: F; shape: GeoShape } }
-  | { geoContains: { field: F; shape: GeoShape } };
+  | { geoContains: { field: F; shape: GeoShape } }
+  | { elemMatch: { field: F; where: Where<string> } };
 
 /** Typed spatial filter builders for geopoint and geoshape properties. */
 export const geo = {
@@ -206,6 +227,7 @@ export interface TextSearchRequest<W = Where<string>> {
   facets?: FacetRequest[];
   rerank?: boolean;
   rerankTopN?: number;
+  highlight?: boolean;
   ontologyVersion?: number;
 }
 
@@ -218,6 +240,7 @@ export interface SemanticSearchRequest<W = Where<string>> {
   facets?: FacetRequest[];
   rerank?: boolean;
   rerankTopN?: number;
+  highlight?: boolean;
   ontologyVersion?: number;
 }
 
@@ -232,6 +255,24 @@ export interface HybridSearchRequest<W = Where<string>> {
   facets?: FacetRequest[];
   rerank?: boolean;
   rerankTopN?: number;
+  highlight?: boolean;
+  ontologyVersion?: number;
+}
+
+export interface MultiObjectHybridSearchRequest {
+  query: string;
+  objectTypes?: string[];
+  mode?: "hybrid" | "text" | "semantic";
+  where?: Where<string>;
+  pageSize?: number;
+  pageToken?: string;
+  k?: number;
+  textWeight?: number;
+  vectorWeight?: number;
+  facets?: FacetRequest[];
+  rerank?: boolean;
+  rerankTopN?: number;
+  highlight?: boolean;
   ontologyVersion?: number;
 }
 
@@ -1510,6 +1551,12 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
     return this.t.request("query", "POST", this.path("search", "hybrid"), req);
   }
 
+  /** Cell-level write provenance per readable property (omits redacted, cell-masked, and Cipher fields). */
+  getProvenance(pk: PK, opts?: { ontologyVersion?: number }): Promise<ObjectProvenanceResponse> {
+    const q = opts?.ontologyVersion ? `?ontologyVersion=${encodeURIComponent(String(opts.ontologyVersion))}` : "";
+    return this.t.request("query", "GET", this.path(pk, "provenance") + q);
+  }
+
   /** Objects linked through navigation name `link`, optionally at a historical RFC 3339 `asOf` timestamp. */
   links<R = OntologyObject<string, Record<string, unknown>>>(
     pk: PK,
@@ -1554,6 +1601,21 @@ export class InterfaceSet<P, W = Where<keyof P & string>, Impl extends string = 
 
   aggregate(req: InterfaceAggregateRequest<keyof P & string, W> = {}): Promise<AggregateResult> {
     return this.t.request("query", "POST", this.path("aggregate"), req);
+  }
+
+  /** Polymorphic full-text BM25 search across all search-capable implementing types of this interface. */
+  textSearch(req: TextSearchRequest<W>): Promise<SearchResultPage<Impl, P>> {
+    return this.t.request("query", "POST", this.path("search/text"), req);
+  }
+
+  /** Polymorphic semantic vector search across all search-capable implementing types of this interface. */
+  semanticSearch(req: SemanticSearchRequest<W>): Promise<SearchResultPage<Impl, P>> {
+    return this.t.request("query", "POST", this.path("search/semantic"), req);
+  }
+
+  /** Polymorphic hybrid RRF (BM25 + vector) search across all search-capable implementing types of this interface. */
+  hybridSearch(req: HybridSearchRequest<W>): Promise<SearchResultPage<Impl, P>> {
+    return this.t.request("query", "POST", this.path("search/hybrid"), req);
   }
 
   /** Starts a composable ObjectSet expression rooted at this interface type. */

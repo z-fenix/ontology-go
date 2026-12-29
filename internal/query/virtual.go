@@ -1496,7 +1496,7 @@ func (v *VirtualTableExecutor) searchREST(ctx context.Context, ont *spec.Compile
 			continue
 		}
 		if q.Where != nil {
-			ok, err := objstore.EvalWhere(ot, o.Props, q.Where)
+			ok, err := evalWhereForActor(ctx, ot, o.Props, q.Where)
 			if err != nil {
 				return nil, false, err
 			}

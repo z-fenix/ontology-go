@@ -362,7 +362,7 @@ func (c *compiler) compileLinkProperties(f string, n *yaml.Node, p string, lt *L
 				c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 			}
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
-				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
+				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type, 1)
 			}
 		}
 		col := ToSnake(name)

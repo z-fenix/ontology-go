@@ -5687,6 +5687,73 @@ export async function explainObjectSecurity(
   );
 }
 
+export async function fetchObjectProvenance(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  ontologyOverride?: string,
+): Promise<import("./types").ObjectProvenanceResponse> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson<import("./types").ObjectProvenanceResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/objects/${enc(objectType)}/${enc(pk)}/provenance`,
+    cfg,
+    { includeScenario: true },
+  );
+}
+
+export async function multiObjectHybridSearch(
+  cfg: SessionConfig,
+  req: import("./types").MultiObjectHybridSearchRequest,
+  ontologyOverride?: string,
+): Promise<{
+  data: import("./types").ObjectView[];
+  facets?: Record<string, import("./types").FacetBucket[]>;
+  nextPageToken?: string;
+  ontologyVersion?: number;
+  visibility?: string;
+}> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/objects/search/hybrid`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
+  );
+}
+
+export async function interfaceHybridSearch(
+  cfg: SessionConfig,
+  interfaceType: string,
+  req: {
+    query: string;
+    mode?: "hybrid" | "text" | "semantic";
+    where?: unknown;
+    highlight?: boolean;
+    k?: number;
+    pageSize?: number;
+    pageToken?: string;
+    textWeight?: number;
+    vectorWeight?: number;
+  },
+  ontologyOverride?: string,
+): Promise<{
+  data: import("./types").ObjectView[];
+  facets?: Record<string, import("./types").FacetBucket[]>;
+  nextPageToken?: string;
+  ontologyVersion?: number;
+  visibility?: string;
+}> {
+  const ont = ontologyOverride || cfg.ontology;
+  const sub = req.mode === "text" ? "text" : req.mode === "semantic" ? "semantic" : "hybrid";
+  return requestJson(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/interfaces/${enc(interfaceType)}/search/${sub}`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
+  );
+}
+
 export async function getObjectWritebackStatus(
   cfg: SessionConfig,
   objectType: string,

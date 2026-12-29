@@ -83,14 +83,36 @@ type Page[O any] struct {
 
 // SearchHit is one full-text, semantic, or hybrid search result.
 type SearchHit[P any] struct {
-	Type       string   `json:"type"`
-	PK         string   `json:"pk"`
-	RID        string   `json:"rid"`
-	Version    int64    `json:"version"`
-	Markings   []string `json:"markings,omitempty"`
-	Properties P        `json:"properties"`
-	Redacted   []string `json:"__redacted,omitempty"`
-	Score      float64  `json:"score"`
+	Type       string              `json:"type"`
+	PK         string              `json:"pk"`
+	RID        string              `json:"rid"`
+	Version    int64               `json:"version"`
+	Markings   []string            `json:"markings,omitempty"`
+	Properties P                   `json:"properties"`
+	Redacted   []string            `json:"__redacted,omitempty"`
+	Score      float64             `json:"score"`
+	Highlights map[string][]string `json:"highlights,omitempty"`
+}
+
+// PropertyProvenance describes the latest write origin of one readable property on an object.
+type PropertyProvenance struct {
+	Source     string `json:"source"`
+	Actor      string `json:"actor,omitempty"`
+	ActionRID  string `json:"actionRid,omitempty"`
+	SourceID   string `json:"sourceId,omitempty"`
+	PipelineID string `json:"pipelineId,omitempty"`
+	Version    int64  `json:"version,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+}
+
+// ObjectProvenanceResponse is returned by GET /objects/{type}/{pk}/provenance.
+type ObjectProvenanceResponse struct {
+	Ontology        string                        `json:"ontology"`
+	OntologyVersion int64                         `json:"ontologyVersion"`
+	ObjectType      string                        `json:"objectType"`
+	PK              string                        `json:"pk"`
+	Version         int64                         `json:"version"`
+	Properties      map[string]PropertyProvenance `json:"properties"`
 }
 
 // FacetBucket is one value-count bucket returned by a faceted search.
@@ -239,6 +261,12 @@ func RangeGroupBucket(field, name string, ranges ...RangeBucket) GroupBucket {
 func GeohashGroupBucket(field string, precision int, name string) GroupBucket {
 	return GroupBucket{Field: field, Kind: "geohash", Precision: precision, Name: name}
 }
+func ArrayUnnestGroupBucket(field, name string) GroupBucket {
+	return GroupBucket{Field: field, Kind: "arrayUnnest", Name: name}
+}
+func ElemMatch(field string, where Where) Where {
+	return Where{"elemMatch": map[string]any{"field": field, "where": where}}
+}
 
 // SearchRequest parameterizes an object or interface search.
 type SearchRequest struct {
@@ -259,6 +287,7 @@ type TextSearchRequest struct {
 	Facets          []FacetRequest `json:"facets,omitempty"`
 	Rerank          bool           `json:"rerank,omitempty"`
 	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	Highlight       bool           `json:"highlight,omitempty"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
@@ -272,6 +301,7 @@ type SemanticSearchRequest struct {
 	Facets          []FacetRequest `json:"facets,omitempty"`
 	Rerank          bool           `json:"rerank,omitempty"`
 	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	Highlight       bool           `json:"highlight,omitempty"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
@@ -287,6 +317,25 @@ type HybridSearchRequest struct {
 	Facets          []FacetRequest `json:"facets,omitempty"`
 	Rerank          bool           `json:"rerank,omitempty"`
 	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	Highlight       bool           `json:"highlight,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
+}
+
+// MultiObjectHybridSearchRequest parameterizes cross-type hybrid search across multiple or all search-capable types.
+type MultiObjectHybridSearchRequest struct {
+	Query           string         `json:"query"`
+	ObjectTypes     []string       `json:"objectTypes,omitempty"`
+	Mode            string         `json:"mode,omitempty"`
+	Where           Where          `json:"where,omitempty"`
+	PageSize        int            `json:"pageSize,omitempty"`
+	PageToken       string         `json:"pageToken,omitempty"`
+	K               int            `json:"k,omitempty"`
+	TextWeight      *float64       `json:"textWeight,omitempty"`
+	VectorWeight    *float64       `json:"vectorWeight,omitempty"`
+	Facets          []FacetRequest `json:"facets,omitempty"`
+	Rerank          bool           `json:"rerank,omitempty"`
+	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	Highlight       bool           `json:"highlight,omitempty"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
@@ -1787,6 +1836,14 @@ func (s *ObjectSet[P]) HybridSearch(ctx context.Context, req HybridSearchRequest
 	return &out, nil
 }
 
+func (s *ObjectSet[P]) Provenance(ctx context.Context, pk string) (*ObjectProvenanceResponse, error) {
+	var out ObjectProvenanceResponse
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "provenance"), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (s *ObjectSet[P]) Links(ctx context.Context, pk, link string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {
 	return s.LinksAt(ctx, pk, link, pageSize, "")
 }
@@ -1831,6 +1888,30 @@ func (s *InterfaceSet[P]) Search(ctx context.Context, req SearchRequest) (*Page[
 func (s *InterfaceSet[P]) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
 	var out AggregateResult
 	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/aggregate", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *InterfaceSet[P]) TextSearch(ctx context.Context, req TextSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/search/text", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *InterfaceSet[P]) SemanticSearch(ctx context.Context, req SemanticSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/search/semantic", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *InterfaceSet[P]) HybridSearch(ctx context.Context, req HybridSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/search/hybrid", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -250,6 +250,31 @@ func (b *Backend) HybridSearch(ctx context.Context, h http.Header, typ string, b
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "hybrid"), body, nil)
 }
 
+// GetObjectProvenance returns cell-level write provenance per readable property (omits redacted, cell-masked, and Cipher fields).
+func (b *Backend) GetObjectProvenance(ctx context.Context, h http.Header, typ, pk string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.objectsPath(typ, pk, "provenance"), nil, nil)
+}
+
+// MultiObjectHybridSearch executes cross-type or interface-scoped polymorphic hybrid search.
+func (b *Backend) MultiObjectHybridSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("search", "hybrid"), body, nil)
+}
+
+// InterfaceTextSearch runs polymorphic BM25 text search across concrete types implementing iface.
+func (b *Backend) InterfaceTextSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.interfacesPath(iface, "search", "text"), body, nil)
+}
+
+// InterfaceSemanticSearch runs polymorphic k-NN vector search across concrete types implementing iface.
+func (b *Backend) InterfaceSemanticSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.interfacesPath(iface, "search", "semantic"), body, nil)
+}
+
+// InterfaceHybridSearch runs polymorphic BM25 + k-NN hybrid RRF search across concrete types implementing iface.
+func (b *Backend) InterfaceHybridSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.interfacesPath(iface, "search", "hybrid"), body, nil)
+}
+
 // ScanDuplicates triggers a SQL-blocked incremental duplicate scan for typ.
 func (b *Backend) ScanDuplicates(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "duplicates", "scan"), body, nil)

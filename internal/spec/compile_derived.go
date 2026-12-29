@@ -78,7 +78,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		}
 		c.validateRenderHints(f, n, p+".renderHints", tr, sp.RenderHints)
 		if fieldNode(n, "fields") != nil {
-			sp.Fields, sp.FieldOrder = c.compileStructFields(f, n, p, tr.Base, 1)
+			sp.Fields, sp.FieldOrder = c.compileStructFields(f, n, p, tr, 1)
 		}
 	}
 	c.out.SharedProperties[r.APIName] = sp

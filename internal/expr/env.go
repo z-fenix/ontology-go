@@ -29,6 +29,48 @@ type Env struct {
 	params map[string]*spec.ActionParam
 }
 
+// ConvertUnitCELOption registers the deterministic convertUnit(value, fromUnit, toUnit) function in a CEL environment.
+func ConvertUnitCELOption() cel.EnvOption {
+	convert := func(val float64, fromVal, toVal ref.Val) ref.Val {
+		fromU, ok1 := fromVal.Value().(string)
+		toU, ok2 := toVal.Value().(string)
+		if !ok1 || !ok2 {
+			return types.NewErr("convertUnit expects string unit arguments")
+		}
+		out, err := spec.ConvertUnit(val, fromU, toU)
+		if err != nil {
+			return types.NewErr("%v", err)
+		}
+		return types.Double(out)
+	}
+	return cel.Function("convertUnit",
+		cel.Overload("convertUnit_double_string_string",
+			[]*cel.Type{cel.DoubleType, cel.StringType, cel.StringType}, cel.DoubleType,
+			cel.FunctionBinding(func(args ...ref.Val) ref.Val {
+				if len(args) != 3 {
+					return types.NewErr("convertUnit expects 3 arguments")
+				}
+				f, ok := args[0].Value().(float64)
+				if !ok {
+					return types.NewErr("convertUnit expects a numeric value")
+				}
+				return convert(f, args[1], args[2])
+			})),
+		cel.Overload("convertUnit_int_string_string",
+			[]*cel.Type{cel.IntType, cel.StringType, cel.StringType}, cel.DoubleType,
+			cel.FunctionBinding(func(args ...ref.Val) ref.Val {
+				if len(args) != 3 {
+					return types.NewErr("convertUnit expects 3 arguments")
+				}
+				n, ok := args[0].Value().(int64)
+				if !ok {
+					return types.NewErr("convertUnit expects an integer value")
+				}
+				return convert(float64(n), args[1], args[2])
+			})),
+	)
+}
+
 func baseEnvOptions() []cel.EnvOption {
 	return []cel.EnvOption{
 		cel.Variable("user", cel.MapType(cel.StringType, cel.DynType)),
@@ -39,6 +81,7 @@ func baseEnvOptions() []cel.EnvOption {
 		cel.Function("uuid",
 			cel.Overload("uuid_string", nil, cel.StringType,
 				cel.FunctionBinding(func(...ref.Val) ref.Val { return types.String(uuid.NewString()) }))),
+		ConvertUnitCELOption(),
 	}
 }
 

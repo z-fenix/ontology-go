@@ -38,6 +38,7 @@ type TextSearchRequest struct {
 	Facets          []FacetRequest  `json:"facets,omitempty"`
 	Rerank          bool            `json:"rerank,omitempty"`
 	RerankTopN      int             `json:"rerankTopN,omitempty"`
+	Highlight       bool            `json:"highlight,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
@@ -51,6 +52,7 @@ type SemanticSearchRequest struct {
 	Facets          []FacetRequest  `json:"facets,omitempty"`
 	Rerank          bool            `json:"rerank,omitempty"`
 	RerankTopN      int             `json:"rerankTopN,omitempty"`
+	Highlight       bool            `json:"highlight,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
@@ -67,14 +69,16 @@ type HybridSearchRequest struct {
 	Facets          []FacetRequest  `json:"facets,omitempty"`
 	Rerank          bool            `json:"rerank,omitempty"`
 	RerankTopN      int             `json:"rerankTopN,omitempty"`
+	Highlight       bool            `json:"highlight,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
 // SearchHit is one result: the object as Service.Search would return it (so the same redaction
-// applies), plus the OpenSearch, RRF, or Reranker relevance score.
+// applies), plus the OpenSearch, RRF, or Reranker relevance score and optional redaction-safe highlights.
 type SearchHit struct {
 	ObjectView
-	Score float64 `json:"score"`
+	Score      float64             `json:"score"`
+	Highlights map[string][]string `json:"highlights,omitempty"`
 }
 
 // SearchResultPage is a text/semantic/hybrid search result.
@@ -152,6 +156,7 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 		Facets:     req.Facets,
 		Rerank:     req.Rerank,
 		RerankTopN: req.RerankTopN,
+		Highlight:  req.Highlight,
 	}
 	if s.OpenSearch == nil && s.PgVector != nil {
 		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "text", req.Query, req.Where, req.PageSize, 1.0, 0.0, opts)
@@ -182,7 +187,7 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 		cols[i] = objstore.ColumnName(ot.Properties[f])
 	}
 	baseClause := map[string]any{"multi_match": map[string]any{"query": req.Query, "fields": cols}}
-	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, whereDSL, "text", req.PageSize, opts, cur, qHash,
+	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, req.Where, whereDSL, "text", req.PageSize, opts, cur, qHash,
 		func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
 			return s.patchTextSearchHits(ctx, c, ot, typ, hits, req.Where, req.Query, vis, false)
 		})
@@ -208,6 +213,7 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 		Facets:     req.Facets,
 		Rerank:     req.Rerank,
 		RerankTopN: req.RerankTopN,
+		Highlight:  req.Highlight,
 	}
 	size := req.PageSize
 	if size <= 0 {
@@ -273,7 +279,7 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	}
 	col := objstore.ColumnName(vecs[0])
 	baseClause := map[string]any{"knn": map[string]any{col: map[string]any{"vector": vectors[0], "k": knnK}}}
-	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, whereDSL, "semantic", size, opts, cur, qHash,
+	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, req.Where, whereDSL, "semantic", size, opts, cur, qHash,
 		func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
 			return s.patchVectorSearchHits(ctx, c, ont, ot, typ, hits, req.Where, vecs[0], s.Embedder, vectors[0], vis)
 		})
@@ -298,6 +304,7 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 		Facets:     req.Facets,
 		Rerank:     req.Rerank,
 		RerankTopN: req.RerankTopN,
+		Highlight:  req.Highlight,
 	}
 	if s.OpenSearch == nil && s.PgVector != nil {
 		tw, vw := 1.0, 1.0
@@ -370,6 +377,12 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 		candK = size * 2
 	}
 	vis := s.visibilityFor(ctx, c, ot)
+	if req.Where != nil && whereTouchesMaskedProp(ot, req.Where) {
+		vis, err = s.restrictVisByMaskedWhereSQL(ctx, c, ont, ot, typ, req.Where, vis)
+		if err != nil {
+			return nil, err
+		}
+	}
 	metrics.CountQueryVisibility("hybrid", vis.strategy)
 	hasScen := hasScenarioOverlay(ctx, typ)
 	fetch := candK
@@ -474,13 +487,20 @@ func buildFilteredQuery(baseClause, whereDSL map[string]any, vis visibility, fet
 }
 
 func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ, queryText string,
-	baseClause, whereDSL map[string]any, mode string, wantSize int, opts searchPageOptions, cur *searchCursor, qHash string,
+	baseClause map[string]any, rawWhere *objstore.Where, whereDSL map[string]any, mode string, wantSize int, opts searchPageOptions, cur *searchCursor, qHash string,
 	patch func([]search.Hit, visibility) ([]search.Hit, error)) (*SearchResultPage, error) {
 	size := wantSize
 	if size <= 0 {
 		size = 10
 	}
 	vis := s.visibilityFor(ctx, c, ot)
+	if rawWhere != nil && whereTouchesMaskedProp(ot, rawWhere) {
+		var err error
+		vis, err = s.restrictVisByMaskedWhereSQL(ctx, c, ont, ot, typ, rawWhere, vis)
+		if err != nil {
+			return nil, err
+		}
+	}
 	metrics.CountQueryVisibility(mode, vis.strategy)
 	hasScen := hasScenarioOverlay(ctx, typ)
 
@@ -624,7 +644,7 @@ func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.Com
 			}
 		}
 		if page.Facets == nil {
-			page.Facets = computeFacetsFromObjects(ot, visibleObjs, opts.Facets)
+			page.Facets = computeFacetsFromObjectsForActor(ot, c.ActorContext(), true, visibleObjs, opts.Facets)
 		}
 	}
 
@@ -649,7 +669,11 @@ func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.Com
 		return nil, err
 	}
 	for _, view := range views {
-		page.Data = append(page.Data, SearchHit{ObjectView: view, Score: scores[view.PK]})
+		hit := SearchHit{ObjectView: view, Score: scores[view.PK]}
+		if opts.Highlight {
+			hit.Highlights = buildSafeSearchHighlights(ot, view, queryText)
+		}
+		page.Data = append(page.Data, hit)
 	}
 	return page, nil
 }

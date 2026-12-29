@@ -48,15 +48,18 @@ type SecurityExplainLayer struct {
 	Details     map[string]any `json:"details,omitempty"`
 }
 
-// SecurityExplainProperty captures property-level readability, redaction, and Cipher license status.
+// SecurityExplainProperty captures property-level readability, redaction, cell masking, and Cipher license status.
 type SecurityExplainProperty struct {
 	Property          string   `json:"property"`
-	Status            string   `json:"status"` // READABLE | MASKED_CIPHER | REDACTED_SENSITIVITY | REDACTED_MARKINGS
+	Status            string   `json:"status"` // READABLE | MASKED_ABAC | MASKED_CIPHER | REDACTED_SENSITIVITY | REDACTED_MARKINGS
 	Sensitivity       string   `json:"sensitivity,omitempty"`
 	RequiredMarkings  []string `json:"requiredMarkings,omitempty"`
 	MissingMarkings   []string `json:"missingMarkings,omitempty"`
 	VisibleToRelation string   `json:"visibleToRelation,omitempty"`
 	UnlockedByRel     bool     `json:"unlockedByRelation,omitempty"`
+	MaskMode          string   `json:"maskMode,omitempty"`
+	MaskedByPolicy    bool     `json:"maskedByPolicy,omitempty"`
+	MaskBypassedBy    string   `json:"maskBypassedBy,omitempty"`
 	CipherChannel     string   `json:"cipherChannel,omitempty"`
 	CanEncrypt        bool     `json:"canEncrypt,omitempty"`
 	CanDecrypt        bool     `json:"canDecrypt,omitempty"`
@@ -257,7 +260,7 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		ObjectType:       ot.APIName,
 		PK:               req.PK,
 		ObjectExists:     obj != nil,
-		Layers:           make([]SecurityExplainLayer, 0, 7),
+		Layers:           make([]SecurityExplainLayer, 0, 8),
 		Properties:       []SecurityExplainProperty{},
 		Actions:          []SecurityExplainAction{},
 	}
@@ -521,6 +524,10 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 	}
 
 	readableCount, redactedCount, cipherMaskedCount := 0, 0, 0
+	cellMaskConfigured, cellMaskUnmasked, cellMaskMasked := 0, 0, 0
+	var cellMaskBypassed []string
+	var cellMaskMaskedProps []string
+	subjectActor := subject.ActorContext()
 	for _, pn := range ot.PropertyOrder {
 		p := ot.Properties[pn]
 		if p == nil {
@@ -536,6 +543,10 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 			pe.CipherChannel = p.Cipher.Channel
 			pe.CanEncrypt = allowedEncrypt[p.Cipher.Channel]
 			pe.CanDecrypt = allowedDecrypt[p.Cipher.Channel]
+		}
+		if p.MaskingPolicy != nil && len(p.MaskingPolicy.Rules) > 0 {
+			pe.MaskMode = p.MaskingPolicy.EffectiveMaskMode()
+			cellMaskConfigured++
 		}
 
 		missingPropMarks := authz.MissingMarkings(subject.Markings, p.Markings)
@@ -588,6 +599,28 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		default:
 			pe.Status = "READABLE"
 			readableCount++
+		}
+
+		// Layer 8 cell-level dynamic ABAC masking evaluation (strict intersection; never relaxes sensitivity/markings).
+		if p.MaskingPolicy != nil && len(p.MaskingPolicy.Rules) > 0 && obj != nil {
+			unmasked, bypassed, matchedRole, merr := authz.MatchPropertyMasking(ot, p, subjectActor, obj.Props)
+			if merr == nil && unmasked {
+				cellMaskUnmasked++
+				if bypassed && matchedRole != "" {
+					pe.MaskBypassedBy = matchedRole
+					cellMaskBypassed = append(cellMaskBypassed, fmt.Sprintf("%s(%s)", pn, matchedRole))
+				}
+			} else {
+				cellMaskMasked++
+				cellMaskMaskedProps = append(cellMaskMaskedProps, pn)
+				pe.MaskedByPolicy = true
+				if pe.Status == "READABLE" {
+					readableCount--
+					pe.Status = "MASKED_ABAC"
+					pe.Reason = fmt.Sprintf("Cell masked (%s) by property maskingPolicy (%s)", pe.MaskMode, p.MaskingPolicy.EffectiveCombine())
+					pe.Remediation = fmt.Sprintf("Satisfy %s.%s maskingPolicy ABAC rules or assign a bypass role (%v)", ot.APIName, pn, p.MaskingPolicy.BypassRoles)
+				}
+			}
 		}
 		res.Properties = append(res.Properties, pe)
 	}
@@ -655,6 +688,40 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 			"evaluated": len(res.Actions),
 			"allowed":   allowedActions,
 			"blocked":   deniedActions,
+		},
+	})
+
+	// ---- Layer 8: Cell-Level Dynamic ABAC Property Masking (cellMasking) ----
+	l8Status := LayerStatusNotApplicable
+	l8Summary := "No properties declare a cell-level ABAC maskingPolicy"
+	l8Remediation := ""
+	if cellMaskConfigured > 0 {
+		switch {
+		case !res.Visible || obj == nil:
+			l8Status = LayerStatusDeny
+			l8Summary = fmt.Sprintf("Object is invisible; %d maskingPolicy property(ies) cannot be read", cellMaskConfigured)
+		case cellMaskMasked == 0:
+			l8Status = LayerStatusAllow
+			l8Summary = fmt.Sprintf("All %d cell-level maskingPolicy property(ies) are unmasked for subject", cellMaskConfigured)
+		default:
+			l8Status = LayerStatusPartial
+			l8Summary = fmt.Sprintf("%d unmasked, %d masked cell-level maskingPolicy property(ies)", cellMaskUnmasked, cellMaskMasked)
+			l8Remediation = fmt.Sprintf("Satisfy property maskingPolicy rules for %v or assign a bypass role", cellMaskMaskedProps)
+		}
+	}
+	res.Layers = append(res.Layers, SecurityExplainLayer{
+		Layer:       "L8_CELL_MASKING",
+		Name:        "Cell-Level ABAC Property Masking",
+		Status:      l8Status,
+		Summary:     l8Summary,
+		Remediation: l8Remediation,
+		Details: map[string]any{
+			"domain":               "cellMasking",
+			"configuredProperties": cellMaskConfigured,
+			"unmasked":             cellMaskUnmasked,
+			"masked":               cellMaskMasked,
+			"maskedProperties":     cellMaskMaskedProps,
+			"bypassed":             cellMaskBypassed,
 		},
 	})
 

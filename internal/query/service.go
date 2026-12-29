@@ -99,6 +99,15 @@ func callerCtx(ctx context.Context, c Caller) context.Context {
 		sqlExpr, _, _, err := authz.CompileRestrictedViewSQL(ot, actor, colFn, argFn)
 		return sqlExpr, err
 	})
+	ctx = objstore.WithPropertyMaskCompiler(ctx, func(
+		ot *spec.ObjectType,
+		prop *spec.Property,
+		colFn func(string) (string, *spec.Property, error),
+		argFn func(any, string) string,
+	) (string, error) {
+		sqlExpr, _, _, err := authz.CompilePropertyMaskingSQL(ot, prop, actor, colFn, argFn)
+		return sqlExpr, err
+	})
 	return ctx
 }
 
@@ -355,6 +364,24 @@ func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) Object
 	for _, r := range red {
 		redSet[r] = true
 	}
+	actor := c.ActorContext()
+	for _, pn := range ot.PropertyOrder {
+		p := ot.Properties[pn]
+		if p == nil || p.MaskingPolicy == nil || redSet[pn] {
+			continue
+		}
+		unmasked, _, _, err := authz.MatchPropertyMasking(ot, p, actor, o.Props)
+		if err != nil || !unmasked {
+			if _, present := props[pn]; present {
+				props[pn] = authz.ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), props[pn])
+			}
+			redSet[pn] = true
+			red = append(red, pn)
+		}
+	}
+	if len(red) > 1 {
+		sort.Strings(red)
+	}
 	cipherMeta := maskCipherViewProps(ot, props, redSet, nil)
 	return ObjectView{
 		Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version,
@@ -420,12 +447,33 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 		}
 		props, red := authz.RedactWithMarkings(ot, o.Props, level, c.Markings, unlocked)
 
-		// Security-trimmed derived properties: if any underlying source property exceeds clearance
-		// (and was not dynamically unlocked on this object) or fails CBAC Markings, redact the derived property too.
+		// Cell-level dynamic ABAC property masking (OT046): strictly intersected with sensitivity and markings.
 		redSet := make(map[string]bool, len(red))
 		for _, r := range red {
 			redSet[r] = true
 		}
+		actor := c.ActorContext()
+		for _, pn := range ot.PropertyOrder {
+			p := ot.Properties[pn]
+			if p == nil || p.MaskingPolicy == nil || redSet[pn] {
+				continue
+			}
+			unmasked, _, _, merr := authz.MatchPropertyMasking(ot, p, actor, o.Props)
+			if merr != nil {
+				return nil, apperr.New(http.StatusInternalServerError, "MASKING_POLICY_ERROR", "maskingPolicy evaluation failed").Wrap(merr)
+			}
+			if !unmasked {
+				if _, present := props[pn]; present {
+					props[pn] = authz.ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), props[pn])
+				}
+				redSet[pn] = true
+				red = append(red, pn)
+			}
+		}
+
+		// Security-trimmed derived properties: if any underlying source property exceeds clearance
+		// (and was not dynamically unlocked on this object), fails CBAC Markings, or is masked on this row,
+		// redact the derived property too.
 		for _, pn := range ot.PropertyOrder {
 			dp := ot.Properties[pn]
 			if !dp.IsDerived() || redSet[pn] {
@@ -440,7 +488,8 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 				srcProp := srcOT.Properties[ref.Field]
 				markingBlocked := !authz.ObjectTypePermittedByMarkings(srcOT, c.Markings) || !authz.PropertyPermittedByMarkings(srcProp, c.Markings)
 				clearanceBlocked := authz.NeedsRedaction(srcProp, level) && !(ref.Type == ot.APIName && unlocked[ref.Field])
-				if !markingBlocked && !clearanceBlocked {
+				sameRowMasked := ref.Type == ot.APIName && redSet[ref.Field]
+				if !markingBlocked && !clearanceBlocked && !sameRowMasked {
 					continue
 				}
 				if _, present := props[pn]; present || dp.IsFunctionDerived() {

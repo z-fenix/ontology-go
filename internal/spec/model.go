@@ -266,10 +266,12 @@ type Connector struct {
 	Pagination         *ConnectorPagination `yaml:"pagination,omitempty" json:"pagination,omitempty"`
 }
 
-// ValueType is a reusable constrained semantic type.
+// ValueType is a reusable constrained semantic type with optional physical dimension and unit (VT004).
 type ValueType struct {
 	APIName     string      `json:"apiName"`
 	BaseType    BaseType    `json:"baseType"`
+	Dimension   string      `json:"dimension,omitempty"`
+	Unit        string      `json:"unit,omitempty"`
 	Constraints Constraints `json:"constraints"`
 	Pos         SourcePos   `json:"-"`
 }
@@ -479,6 +481,7 @@ type Property struct {
 	Constraints       Constraints             `json:"constraints"`
 	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
 	Cipher            *PropertyCipherConfig   `json:"cipher,omitempty"`
+	MaskingPolicy     *PropertyMaskingPolicy  `json:"maskingPolicy,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`

@@ -140,6 +140,7 @@ const searchTokenPrefix = "s1."
 
 type searchCursor struct {
 	Score float64 `json:"s"`
+	Type  string  `json:"t,omitempty"`
 	PK    string  `json:"pk"`
 }
 

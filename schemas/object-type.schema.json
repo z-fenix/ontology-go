@@ -594,6 +594,9 @@
     "cipher": {
      "$ref": "object-type.schema.json#/$defs/propertyCipher"
     },
+    "maskingPolicy": {
+     "$ref": "object-type.schema.json#/$defs/propertyMaskingPolicy"
+    },
     "sensitivity": {
      "type": "string",
      "enum": [
@@ -671,6 +674,67 @@
       "last4",
       "email"
      ]
+    }
+   }
+  },
+  "propertyMaskingPolicy": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "rules"
+   ],
+   "description": "Cell-level dynamic ABAC property masking policy evaluated per row and pushed down to SQL to prevent side channels (OT046).",
+   "properties": {
+    "combine": {
+     "type": "string",
+     "enum": [
+      "ALL",
+      "ANY"
+     ]
+    },
+    "maskMode": {
+     "type": "string",
+     "enum": [
+      "NULL",
+      "LAST4",
+      "EMAIL",
+      "SHA256_PREFIX"
+     ]
+    },
+    "bypassRoles": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "rules": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "oneOf": [
+       {
+        "type": "string",
+        "minLength": 1
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "expr"
+        ],
+        "properties": {
+         "expr": {
+          "type": "string",
+          "minLength": 1
+         },
+         "description": {
+          "type": "string"
+         }
+        }
+       }
+      ]
+     }
     }
    }
   },

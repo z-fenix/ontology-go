@@ -223,6 +223,11 @@ func checkInterfaceWhere(ont *spec.CompiledOntology, it *spec.InterfaceType, w *
 				return err
 			}
 		}
+		if w.ElemMatch != nil {
+			if err := allowed(w.ElemMatch.Field); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	if err := checkIface(it, w, 0); err != nil {
@@ -338,6 +343,9 @@ func interfaceQueryFields(ont *spec.CompiledOntology, types []string, w *objstor
 		}
 		if w.GeoContains != nil && w.GeoContains.Field != "" {
 			add(curType, w.GeoContains.Field)
+		}
+		if w.ElemMatch != nil && w.ElemMatch.Field != "" {
+			add(curType, w.ElemMatch.Field)
 		}
 	}
 	for _, t := range types {

@@ -1,11 +1,12 @@
-import { ArrowRight, Compass, Database, FileText, Layers, Search, X } from "lucide-react";
+import { ArrowRight, Compass, Database, FileText, Layers, Search, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { searchGlobalCatalog, type SessionConfig } from "../api";
+import { multiObjectHybridSearch, searchGlobalCatalog, type SessionConfig } from "../api";
 import { getCurrentLocale } from "../i18n";
 import { resolveOntologyName } from "../i18n/ontology";
-import type { CatalogSearchItem, OntologySummary } from "../types";
+import type { CatalogSearchItem, FacetBucket, ObjectView, OntologySummary } from "../types";
 import { EmptyStateView, ModernButton, NoticeBanner } from "../primitives";
+import { renderSafeHighlightSnippet } from "../utils/safeHighlight";
 import { WORKSPACE_MODULES, type WorkspaceModuleKey } from "./navigation";
 
 export interface GlobalSearchDialogProps {
@@ -13,7 +14,10 @@ export interface GlobalSearchDialogProps {
   onClose: () => void;
   session: SessionConfig;
   ontologies: OntologySummary[];
-  onNavigateModule: (module: WorkspaceModuleKey, opts?: { ontology?: string; objectType?: string; branchMain?: boolean }) => void;
+  onNavigateModule: (
+    module: WorkspaceModuleKey,
+    opts?: { ontology?: string; objectType?: string; objectPk?: string; branchMain?: boolean },
+  ) => void;
 }
 
 const ASSET_KIND_OPTIONS: Array<{ kind: string; zh: string; en: string }> = [
@@ -78,6 +82,11 @@ export function GlobalSearchDialog({
   const [failedKinds, setFailedKinds] = useState<string[]>([]);
   const [assetError, setAssetError] = useState<string>("");
   const [loadingAssets, setLoadingAssets] = useState<boolean>(false);
+  const [hybridMode, setHybridMode] = useState<"hybrid" | "text" | "semantic">("hybrid");
+  const [selectedObjectTypeFacet, setSelectedObjectTypeFacet] = useState<string>("");
+  const [objectHits, setObjectHits] = useState<ObjectView[]>([]);
+  const [objectTypeFacets, setObjectTypeFacets] = useState<FacetBucket[]>([]);
+  const [loadingObjects, setLoadingObjects] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -123,13 +132,41 @@ export function GlobalSearchDialog({
     }
   }, [open, session, query, selectedKind, t]);
 
+  const runHybridObjectSearch = useCallback(async () => {
+    const trimmed = query.trim();
+    if (!open || !session.token || !session.ontology || trimmed.length < 2) {
+      setObjectHits([]);
+      setObjectTypeFacets([]);
+      return;
+    }
+    setLoadingObjects(true);
+    try {
+      const res = await multiObjectHybridSearch(session, {
+        query: trimmed,
+        mode: hybridMode,
+        highlight: true,
+        pageSize: 12,
+        ...(selectedObjectTypeFacet ? { objectTypes: [selectedObjectTypeFacet] } : {}),
+      });
+      setObjectHits(res.data ?? []);
+      if (!selectedObjectTypeFacet) {
+        setObjectTypeFacets(res.facets?._objectType ?? []);
+      }
+    } catch {
+      setObjectHits([]);
+    } finally {
+      setLoadingObjects(false);
+    }
+  }, [open, session, query, hybridMode, selectedObjectTypeFacet]);
+
   useEffect(() => {
     if (!open) return;
     const timer = window.setTimeout(() => {
       void runCatalogSearch();
+      void runHybridObjectSearch();
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [open, runCatalogSearch]);
+  }, [open, runCatalogSearch, runHybridObjectSearch]);
 
   const lowerQ = query.trim().toLowerCase();
 
@@ -156,7 +193,8 @@ export function GlobalSearchDialog({
   const displayedLimit = selectedKind ? FILTERED_ASSET_LIMIT : UNFILTERED_ASSET_LIMIT;
   const visibleAssets = assets.slice(0, displayedLimit);
   const remainingAssets = Math.max(0, totalAssets - visibleAssets.length);
-  const hasAnyResults = matchedPages.length > 0 || matchedOntologies.length > 0 || visibleAssets.length > 0;
+  const hasAnyResults =
+    matchedPages.length > 0 || matchedOntologies.length > 0 || visibleAssets.length > 0 || objectHits.length > 0;
 
   return (
     <div
@@ -253,13 +291,38 @@ export function GlobalSearchDialog({
           })}
         </div>
 
-        {/* Main-branch scope note */}
+        {/* Main-branch scope note + Hybrid Search Mode selector */}
         <div
-          className="px-4 py-1.5 border-b text-[12px] flex items-center justify-between shrink-0"
+          className="px-4 py-1.5 border-b text-[12px] flex items-center justify-between gap-2 shrink-0 flex-wrap"
           style={{ borderColor: "var(--er-line)", color: "var(--er-text-3)" }}
         >
           <span>{t("workspace.search.mainOnlyHint")}</span>
-          {loadingAssets && <span className="er-mono">{isEn ? "Searching..." : "搜索中..."}</span>}
+          <div className="flex items-center gap-1.5">
+            {(["hybrid", "text", "semantic"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                data-testid={`global-search-mode-${m}`}
+                onClick={() => setHybridMode(m)}
+                className="h-6 px-2 rounded-[4px] border text-[11px] cursor-pointer"
+                style={{
+                  background: hybridMode === m ? "var(--er-accent-bg)" : "var(--er-canvas)",
+                  borderColor: hybridMode === m ? "var(--er-accent)" : "var(--er-line)",
+                  color: hybridMode === m ? "var(--er-accent)" : "var(--er-text-2)",
+                  fontWeight: hybridMode === m ? 600 : 400,
+                }}
+              >
+                {m === "hybrid"
+                  ? t("workspace.search.modeHybrid")
+                  : m === "text"
+                    ? t("workspace.search.modeText")
+                    : t("workspace.search.modeSemantic")}
+              </button>
+            ))}
+            {(loadingAssets || loadingObjects) && (
+              <span className="er-mono">{isEn ? "Searching..." : "搜索中..."}</span>
+            )}
+          </div>
         </div>
 
         {/* Results */}
@@ -295,6 +358,110 @@ export function GlobalSearchDialog({
             >
               {t("workspace.search.partialFailed", { kinds: failedKinds.join(", ") })}
             </NoticeBanner>
+          )}
+
+          {(objectHits.length > 0 || objectTypeFacets.length > 0) && query.trim().length >= 2 && (
+            <section data-testid="global-search-live-objects">
+              <div className="px-2 pb-1 flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-semibold uppercase flex items-center gap-1" style={{ color: "var(--er-text-3)" }}>
+                  <Sparkles size={11} style={{ color: "var(--er-accent)" }} aria-hidden="true" />
+                  {t("workspace.search.sectionLiveObjects")} ({objectHits.length})
+                </span>
+                {objectTypeFacets.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap" data-testid="global-search-object-type-facets">
+                    <button
+                      type="button"
+                      data-testid="global-search-facet-all"
+                      onClick={() => setSelectedObjectTypeFacet("")}
+                      className="h-5 px-2 rounded-[4px] border text-[11px] cursor-pointer"
+                      style={{
+                        background: !selectedObjectTypeFacet ? "var(--er-accent-bg)" : "var(--er-canvas)",
+                        borderColor: !selectedObjectTypeFacet ? "var(--er-accent)" : "var(--er-line)",
+                        color: !selectedObjectTypeFacet ? "var(--er-accent)" : "var(--er-text-2)",
+                      }}
+                    >
+                      {t("workspace.search.allObjectTypesFacet")}
+                    </button>
+                    {objectTypeFacets.map((fb) => {
+                      const active = selectedObjectTypeFacet === fb.value;
+                      return (
+                        <button
+                          key={fb.value}
+                          type="button"
+                          data-testid={`global-search-facet-${fb.value}`}
+                          onClick={() => setSelectedObjectTypeFacet(active ? "" : fb.value)}
+                          className="h-5 px-2 rounded-[4px] border text-[11px] cursor-pointer er-mono"
+                          style={{
+                            background: active ? "var(--er-accent-bg)" : "var(--er-canvas)",
+                            borderColor: active ? "var(--er-accent)" : "var(--er-line)",
+                            color: active ? "var(--er-accent)" : "var(--er-text-2)",
+                          }}
+                        >
+                          {fb.value} ({fb.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-col gap-1">
+                {objectHits.map((hit) => {
+                  const firstHighlightEntry = hit.highlights
+                    ? Object.entries(hit.highlights).find(([, arr]) => arr && arr.length > 0)
+                    : undefined;
+                  return (
+                    <button
+                      key={`${hit.type}:${hit.pk}`}
+                      type="button"
+                      data-testid={`global-search-hit-${hit.type}-${hit.pk}`}
+                      onClick={() => {
+                        onNavigateModule("object-explorer", {
+                          ontology: hit.ontology || session.ontology,
+                          objectType: hit.type,
+                          objectPk: hit.pk,
+                        });
+                        onClose();
+                      }}
+                      className="px-2.5 py-2 rounded-[4px] border hover:bg-[var(--er-subtle)] flex flex-col gap-1 text-left cursor-pointer"
+                      style={{
+                        background: "var(--er-canvas)",
+                        borderColor: "var(--er-line)",
+                        color: "var(--er-text)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="px-1.5 py-0.5 rounded-[4px] text-[11px] er-mono shrink-0"
+                            style={{ background: "var(--er-accent-bg)", color: "var(--er-accent)" }}
+                          >
+                            {hit.type}
+                          </span>
+                          <span className="er-mono text-[12px] font-medium truncate">{hit.pk}</span>
+                        </div>
+                        {typeof hit.score === "number" && (
+                          <span className="er-mono text-[11px] shrink-0" style={{ color: "var(--er-text-3)" }}>
+                            {hit.score.toFixed(3)}
+                          </span>
+                        )}
+                      </div>
+                      {firstHighlightEntry && (
+                        <div
+                          className="text-[12px] leading-snug truncate"
+                          style={{ color: "var(--er-text-2)" }}
+                          data-testid={`global-search-highlight-${hit.type}-${hit.pk}`}
+                        >
+                          <span className="er-mono text-[11px] mr-1.5" style={{ color: "var(--er-text-3)" }}>
+                            {firstHighlightEntry[0]}:
+                          </span>
+                          {renderSafeHighlightSnippet(firstHighlightEntry[1][0])}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           )}
 
           {matchedPages.length > 0 && (

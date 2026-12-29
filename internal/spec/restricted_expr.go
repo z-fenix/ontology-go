@@ -1,17 +1,92 @@
 package spec
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"gopkg.in/yaml.v3"
 )
 
-// RestrictedViewRule is one declarative row-level ABAC predicate on an ObjectType.
+// Mask mode constants for Property.MaskingPolicy (OT046).
+const (
+	MaskModeNull         = "NULL"
+	MaskModeLast4        = "LAST4"
+	MaskModeEmail        = "EMAIL"
+	MaskModeSHA256Prefix = "SHA256_PREFIX"
+)
+
+// RestrictedViewRule is one declarative row-level ABAC predicate on an ObjectType or Property maskingPolicy.
+// Accepts both `{ expr: "...", description: "..." }` object form and string expression shorthand in YAML/JSON.
 type RestrictedViewRule struct {
 	Expr        string `yaml:"expr" json:"expr"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// UnmarshalYAML accepts either a scalar expression string or a mapping with expr/description.
+func (r *RestrictedViewRule) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		var s string
+		if err := value.Decode(&s); err != nil {
+			return err
+		}
+		r.Expr = s
+		r.Description = ""
+		return nil
+	}
+	type plain RestrictedViewRule
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*r = RestrictedViewRule(p)
+	return nil
+}
+
+// UnmarshalJSON accepts either a JSON string expression or an object with expr/description.
+func (r *RestrictedViewRule) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		r.Expr = s
+		r.Description = ""
+		return nil
+	}
+	type plain RestrictedViewRule
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*r = RestrictedViewRule(p)
+	return nil
+}
+
+// PropertyMaskingPolicy declares cell-level dynamic ABAC masking on a scalar ObjectType property (OT046).
+// When rules do not evaluate to true for the caller, the cell is masked according to MaskMode, recorded in
+// __redacted, and protected against filter/sort/aggregate side channels in SQL and in-memory evaluation.
+type PropertyMaskingPolicy struct {
+	Combine     string               `yaml:"combine,omitempty" json:"combine,omitempty"`
+	MaskMode    string               `yaml:"maskMode,omitempty" json:"maskMode,omitempty"`
+	BypassRoles []string             `yaml:"bypassRoles,omitempty" json:"bypassRoles,omitempty"`
+	Rules       []RestrictedViewRule `yaml:"rules" json:"rules"`
+}
+
+// EffectiveCombine returns "ANY" or "ALL" (default).
+func (p *PropertyMaskingPolicy) EffectiveCombine() string {
+	if p != nil && strings.EqualFold(strings.TrimSpace(p.Combine), "ANY") {
+		return "ANY"
+	}
+	return "ALL"
+}
+
+// EffectiveMaskMode returns the normalized mask mode, defaulting to "NULL".
+func (p *PropertyMaskingPolicy) EffectiveMaskMode() string {
+	if p == nil || strings.TrimSpace(p.MaskMode) == "" {
+		return MaskModeNull
+	}
+	return strings.ToUpper(strings.TrimSpace(p.MaskMode))
 }
 
 // RestrictedViewPolicy declares ABAC row-level filtering pushed down directly to SQL WHERE

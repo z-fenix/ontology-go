@@ -8,10 +8,16 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// EvalWhere evaluates a scalar/spatial/struct Where predicate in memory against an object's property map.
+// EvalWhere evaluates a scalar/spatial/struct/elemMatch Where predicate in memory against an object's property map.
 // Used for Scenario Overlay fusion in full-text / semantic / hybrid search.
 // Link predicates cannot be evaluated purely from a single row's props and return (false, ErrInvalidQuery).
 func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error) {
+	return EvalWhereWithMask(ot, props, w, nil)
+}
+
+// EvalWhereWithMask evaluates w in memory while treating any property where isMasked(rootProp) returns true
+// as inaccessible (zero filter side-channel, including isNull returning false on masked cells).
+func EvalWhereWithMask(ot *spec.ObjectType, props map[string]any, w *Where, isMasked func(propName string) (bool, error)) (bool, error) {
 	if w == nil {
 		return true, nil
 	}
@@ -19,10 +25,20 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 	if err != nil {
 		return false, err
 	}
+	checkMasked := func(field string) (bool, error) {
+		if isMasked == nil {
+			return false, nil
+		}
+		root := field
+		if head, _, dotted := strings.Cut(field, "."); dotted {
+			root = head
+		}
+		return isMasked(root)
+	}
 	switch op {
 	case "and":
 		for i := range w.And {
-			ok, err := EvalWhere(ot, props, &w.And[i])
+			ok, err := EvalWhereWithMask(ot, props, &w.And[i], isMasked)
 			if err != nil || !ok {
 				return false, err
 			}
@@ -30,7 +46,7 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 		return true, nil
 	case "or":
 		for i := range w.Or {
-			ok, err := EvalWhere(ot, props, &w.Or[i])
+			ok, err := EvalWhereWithMask(ot, props, &w.Or[i], isMasked)
 			if err != nil {
 				return false, err
 			}
@@ -40,20 +56,70 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 		}
 		return false, nil
 	case "not":
-		ok, err := EvalWhere(ot, props, w.Not)
+		ok, err := EvalWhereWithMask(ot, props, w.Not, isMasked)
 		if err != nil {
 			return false, err
 		}
 		return !ok, nil
 	case "link":
 		return false, fmt.Errorf("%w: link predicates cannot be evaluated in memory", ErrInvalidQuery)
+	case "elemMatch":
+		if w.ElemMatch == nil || strings.TrimSpace(w.ElemMatch.Field) == "" || w.ElemMatch.Where == nil {
+			return false, fmt.Errorf("%w: elemMatch requires field and where", ErrInvalidQuery)
+		}
+		if masked, merr := checkMasked(w.ElemMatch.Field); merr != nil || masked {
+			return false, merr
+		}
+		val, t, fields, err := lookupEvalPropFull(ot, props, w.ElemMatch.Field)
+		if err != nil {
+			return false, err
+		}
+		if t.Base != spec.TArray || t.Elem == nil || t.Elem.Base != spec.TStruct || len(fields) == 0 {
+			return false, fmt.Errorf("%w: elemMatch requires typed array<struct> property %s", ErrInvalidQuery, w.ElemMatch.Field)
+		}
+		list, ok := val.([]any)
+		if !ok {
+			return false, nil
+		}
+		elemOT := &spec.ObjectType{APIName: ot.APIName + "." + w.ElemMatch.Field, Properties: make(map[string]*spec.Property, len(fields))}
+		for fn, sf := range fields {
+			elemOT.Properties[fn] = &spec.Property{
+				APIName:     fn,
+				Type:        sf.Type,
+				Required:    sf.Required,
+				ValueType:   sf.ValueType,
+				Constraints: sf.Constraints,
+				Fields:      sf.Fields,
+				FieldOrder:  sf.FieldOrder,
+			}
+		}
+		for _, item := range list {
+			em, ok := item.(map[string]any)
+			if !ok || em == nil {
+				continue
+			}
+			matched, err := EvalWhereWithMask(elemOT, em, w.ElemMatch.Where, nil)
+			if err != nil {
+				return false, err
+			}
+			if matched {
+				return true, nil
+			}
+		}
+		return false, nil
 	case "isNull":
+		if masked, merr := checkMasked(w.IsNull.Field); merr != nil || masked {
+			return false, merr
+		}
 		val, _, err := lookupEvalProp(ot, props, w.IsNull.Field)
 		if err != nil {
 			return false, err
 		}
 		return val == nil, nil
 	case "in":
+		if masked, merr := checkMasked(w.In.Field); merr != nil || masked {
+			return false, merr
+		}
 		val, t, err := lookupEvalProp(ot, props, w.In.Field)
 		if err != nil || val == nil {
 			return false, err
@@ -188,6 +254,9 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 	case "startsWith":
 		cmp = w.StartsWith
 	}
+	if masked, merr := checkMasked(cmp.Field); merr != nil || masked {
+		return false, merr
+	}
 	val, t, err := lookupEvalProp(ot, props, cmp.Field)
 	if err != nil {
 		return false, err
@@ -236,31 +305,36 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 }
 
 func lookupEvalProp(ot *spec.ObjectType, props map[string]any, field string) (any, spec.TypeRef, error) {
+	v, t, _, err := lookupEvalPropFull(ot, props, field)
+	return v, t, err
+}
+
+func lookupEvalPropFull(ot *spec.ObjectType, props map[string]any, field string) (any, spec.TypeRef, map[string]*spec.StructField, error) {
 	if head, tail, dotted := strings.Cut(field, "."); dotted {
 		p := ot.Properties[head]
 		if p == nil || p.Type.Base != spec.TStruct || len(p.Fields) == 0 {
-			return nil, spec.TypeRef{}, fmt.Errorf("%w: unknown typed struct %s.%s", ErrInvalidQuery, ot.APIName, head)
+			return nil, spec.TypeRef{}, nil, fmt.Errorf("%w: unknown typed struct %s.%s", ErrInvalidQuery, ot.APIName, head)
 		}
 		subPath := strings.Split(tail, ".")
 		sf, ok := spec.LookupStructField(p.Fields, subPath)
 		if !ok {
-			return nil, spec.TypeRef{}, fmt.Errorf("%w: unknown struct field %s.%s", ErrInvalidQuery, ot.APIName, field)
+			return nil, spec.TypeRef{}, nil, fmt.Errorf("%w: unknown struct field %s.%s", ErrInvalidQuery, ot.APIName, field)
 		}
 		var cur any = props[head]
 		for _, seg := range subPath {
 			m, ok := cur.(map[string]any)
 			if !ok || m == nil {
-				return nil, sf.Type, nil
+				return nil, sf.Type, sf.Fields, nil
 			}
 			cur = m[seg]
 		}
-		return cur, sf.Type, nil
+		return cur, sf.Type, sf.Fields, nil
 	}
 	p := ot.Properties[field]
 	if p == nil {
-		return nil, spec.TypeRef{}, fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, ot.APIName, field)
+		return nil, spec.TypeRef{}, nil, fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, ot.APIName, field)
 	}
-	return props[field], p.Type, nil
+	return props[field], p.Type, p.Fields, nil
 }
 
 func cmpValues(base spec.BaseType, a, b any) int {

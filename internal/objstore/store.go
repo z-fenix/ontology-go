@@ -154,10 +154,11 @@ type column struct {
 }
 
 type tableMeta struct {
-	ot     *spec.ObjectType
-	ident  string
-	cols   []column
-	byProp map[string]column
+	ot           *spec.ObjectType
+	ident        string
+	cols         []column
+	byProp       map[string]column
+	jsonbElemCol string // non-empty inside elemMatch subqueries referencing jsonb_array_elements(...)
 }
 
 func meta(ont *spec.CompiledOntology, typ string) (*tableMeta, error) {

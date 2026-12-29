@@ -884,8 +884,10 @@ func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, dept
 
 func (b *builder) propExprAtDepth(m *tableMeta, alias, field string, depth int) (string, error) {
 	if c, ok := m.byProp[field]; ok {
-		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
-		return ident(alias, c.name), nil
+		if !b.inPolicyExpr {
+			b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		}
+		return b.maskedColSQL(m, alias, c.prop, ident(alias, c.name))
 	}
 	if p := m.ot.Properties[field]; p != nil && p.IsFunctionDerived() {
 		return "", fmt.Errorf("%w: %s.%s", ErrFunctionDerivedNotQueryable, m.ot.APIName, field)
@@ -1258,10 +1260,10 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 	for _, nn := range geohashNonNullConds(groups) {
 		where += " AND " + nn
 	}
-	from := rel + " " + ident("t0") + b.linkedJoinsSQL() + " WHERE " + where
+	from := rel + " " + ident("t0") + b.linkedJoinsSQL() + b.lateralJoinsSQL() + " WHERE " + where
 	switch {
 	case q.Scope != nil:
-		useTableSplit := rel == m.ident && len(b.linkedJoinClauses) == 0
+		useTableSplit := rel == m.ident && len(b.linkedJoinClauses) == 0 && len(b.lateralJoinClauses) == 0
 		scopes, err := b.disjointScopes(m, "t0", *q.Scope, useTableSplit)
 		if err != nil {
 			return "", nil, nil, nil, 0, err
@@ -1532,8 +1534,8 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 		}
 		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s%s%s LIMIT %d`,
-		strings.Join(sel, ", "), unionSQL, ident("u"), whereClause, clause, limit+1)
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s%s%s%s LIMIT %d`,
+		strings.Join(sel, ", "), unionSQL, ident("u"), b.lateralJoinsSQL(), whereClause, clause, limit+1)
 	return sql, b.args, groups, metrics, limit, nil
 }
 
