@@ -116,7 +116,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 			c.validateRenderHints(f, e.val, pp+".renderHints", prop.Type, prop.RenderHints)
 			c.validateMediaConstraint(f, e.val, pp+".mediaConstraint", prop.Type, prop.MediaConstraint)
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
-				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
+				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type, 1)
 			}
 		}
 		it.Properties[name] = prop

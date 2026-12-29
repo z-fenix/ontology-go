@@ -153,6 +153,8 @@ export interface QuiverCardConfig {
   formulaThresholdValue?: number;
   formulaMinDuration?: string;
   formulaMaxGap?: string;
+  formulaFromUnit?: string;
+  formulaToUnit?: string;
   // fleet timeseries rollup
   rollupPerObjectAgg?: "avg" | "min" | "max" | "sum" | "last";
   rollupGroupBy?: string;
@@ -662,6 +664,9 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0;
             } else if (op === "shift") {
               step.shift = card.formulaShift || "1h";
+            } else if (op === "convertUnit") {
+              step.fromUnit = card.formulaFromUnit || "C";
+              step.toUnit = card.formulaToUnit || "F";
             } else if (op === "binaryOp") {
               const pk2 = card.formulaSecondPk || candidates[1]?.pk || pk1;
               seriesRefs.push({
@@ -1970,6 +1975,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             <option value="cumsum">{t("quiverFormula.opCumsum")}</option>
                             <option value="shift">{t("quiverFormula.opShift")}</option>
                             <option value="binaryOp">{t("quiverFormula.opBinaryOp")}</option>
+                            <option value="convertUnit">{t("quiverFormula.opConvertUnit")}</option>
                           </Select>
                         </div>
                         {(card.formulaOp === "rollingMean" ||
@@ -2078,6 +2084,28 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               placeholder="1h / -30m / 1d"
                             />
                           </div>
+                        )}
+                        {card.formulaOp === "convertUnit" && (
+                          <>
+                            <div>
+                              <FieldLabel>{t("quiverFormula.fromUnitLabel")}</FieldLabel>
+                              <Input
+                                value={card.formulaFromUnit || "C"}
+                                onChange={(e) => updateCard(card.id, { formulaFromUnit: e.target.value })}
+                                placeholder="C / m / bar / km/h"
+                                data-testid="quiver-convert-from-unit"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("quiverFormula.toUnitLabel")}</FieldLabel>
+                              <Input
+                                value={card.formulaToUnit || "F"}
+                                onChange={(e) => updateCard(card.id, { formulaToUnit: e.target.value })}
+                                placeholder="F / km / psi / kt"
+                                data-testid="quiver-convert-to-unit"
+                              />
+                            </div>
+                          </>
                         )}
                         {card.formulaOp === "binaryOp" && (
                           <div>

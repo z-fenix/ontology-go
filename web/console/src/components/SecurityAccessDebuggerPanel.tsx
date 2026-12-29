@@ -48,6 +48,8 @@ function propStatusTone(status: string): BadgeTone {
       return "green";
     case "MASKED_CIPHER":
       return "blue";
+    case "MASKED_ABAC":
+      return "amber";
     case "REDACTED_SENSITIVITY":
     case "REDACTED_MARKINGS":
       return "amber";
@@ -113,6 +115,8 @@ export function SecurityAccessDebuggerPanel({
         return t("securityGovernance.debuggerLayerL6");
       case "L7_KINETIC_ACTION_ELIGIBILITY":
         return t("securityGovernance.debuggerLayerL7");
+      case "L8_CELL_MASKING":
+        return t("securityGovernance.debuggerLayerL8");
       default:
         return layer.name || layer.layer;
     }
@@ -137,6 +141,8 @@ export function SecurityAccessDebuggerPanel({
         return t("securityGovernance.debuggerPropReadable");
       case "MASKED_CIPHER":
         return t("securityGovernance.debuggerPropCipher");
+      case "MASKED_ABAC":
+        return t("securityGovernance.debuggerPropMaskedAbac");
       case "REDACTED_SENSITIVITY":
         return t("securityGovernance.debuggerPropRedactedSens");
       case "REDACTED_MARKINGS":
@@ -462,6 +468,21 @@ export function SecurityAccessDebuggerPanel({
                           {p.cipherChannel && (
                             <Badge tone={p.canDecrypt ? "green" : "amber"}>
                               {t("securityGovernance.cipherPermDecrypt")}: {p.canDecrypt ? "✓" : "✗"}
+                            </Badge>
+                          )}
+                          {p.maskMode && (
+                            <Badge tone="amber" mono data-testid={`debugger-mask-mode-${p.property}`}>
+                              {t("securityGovernance.debuggerMaskModeLabel")}: {p.maskMode}
+                            </Badge>
+                          )}
+                          {p.maskedByPolicy && (
+                            <Badge tone="neutral" mono>
+                              {p.maskedByPolicy}
+                            </Badge>
+                          )}
+                          {p.maskBypassedBy && (
+                            <Badge tone="green" mono>
+                              {t("securityGovernance.debuggerMaskBypassLabel")}: {p.maskBypassedBy}
                             </Badge>
                           )}
                           {p.reason && <span>{p.reason}</span>}

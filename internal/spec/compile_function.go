@@ -34,14 +34,19 @@ type rawStructField struct {
 	Constraints Constraints `yaml:"constraints"`
 }
 
-// compileStructFields parses and validates `fields:` on a struct property, parameter, or output (OT020).
-func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string, base BaseType, depth int) (map[string]*StructField, []string) {
+// allowsStructFields reports whether tr is struct or array<struct>.
+func allowsStructFields(tr TypeRef) bool {
+	return tr.Base == TStruct || (tr.Base == TArray && tr.Elem != nil && tr.Elem.Base == TStruct)
+}
+
+// compileStructFields parses and validates `fields:` on a struct or array<struct> property, parameter, or output (OT020).
+func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string, tr TypeRef, depth int) (map[string]*StructField, []string) {
 	fieldsNode := fieldNode(parentNode, "fields")
 	if fieldsNode == nil {
 		return nil, nil
 	}
-	if base != TStruct {
-		c.errf("OT020", fieldPos(f, parentNode, "fields"), p+".fields", "fields can only be declared when type is struct (got %s)", base)
+	if !allowsStructFields(tr) {
+		c.errf("OT020", fieldPos(f, parentNode, "fields"), p+".fields", "fields can only be declared when type is struct or array<struct> (got %s)", tr)
 		return nil, nil
 	}
 	if depth > MaxStructDepth {
@@ -103,7 +108,7 @@ func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string
 			Constraints: rf.Constraints,
 		}
 		if e.val.Kind == yaml.MappingNode {
-			sf.Fields, sf.FieldOrder = c.compileStructFields(f, e.val, fp, tr.Base, depth+1)
+			sf.Fields, sf.FieldOrder = c.compileStructFields(f, e.val, fp, tr, depth+1)
 		}
 		fields[name] = sf
 		order = append(order, name)
@@ -390,7 +395,7 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 						c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 					}
 					if e.val.Kind == yaml.MappingNode {
-						fp.Fields, fp.FieldOrder = c.compileStructFields(f, e.val, pp, dt.Value.Base, 1)
+						fp.Fields, fp.FieldOrder = c.compileStructFields(f, e.val, pp, dt.Value, 1)
 					}
 				} else if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 					c.errf("OT020", fieldPos(f, e.val, "fields"), pp+".fields", "fields can only be declared when type is struct")
@@ -497,9 +502,9 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 			} else {
 				ft.Output = FunctionOutput{Type: dt}
 				if dt.Kind == FKindValue {
-					ft.Output.Fields, ft.Output.FieldOrder = c.compileStructFields(f, outNode, p+".output", dt.Value.Base, 1)
+					ft.Output.Fields, ft.Output.FieldOrder = c.compileStructFields(f, outNode, p+".output", dt.Value, 1)
 				} else if fieldNode(outNode, "fields") != nil {
-					c.errf("OT020", fieldPos(f, outNode, "fields"), p+".output.fields", "fields can only be declared when output.type is struct")
+					c.errf("OT020", fieldPos(f, outNode, "fields"), p+".output.fields", "fields can only be declared when output.type is struct or array<struct>")
 				}
 			}
 		}

@@ -24,6 +24,7 @@ func NewTransformEnv() (*cel.Env, error) {
 		cel.Function("now",
 			cel.Overload("now_timestamp", nil, cel.TimestampType,
 				cel.FunctionBinding(func(...ref.Val) ref.Val { return types.Timestamp{Time: time.Now().UTC()} }))),
+		ConvertUnitCELOption(),
 	)
 }
 

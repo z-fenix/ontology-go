@@ -18,10 +18,10 @@ type RangeBucket struct {
 	To    *float64 `json:"to,omitempty"`   // exclusive upper bound (nil = +inf)
 }
 
-// GroupBucket declares one structured grouping dimension (exact value, dateHistogram, numeric range, or geohash).
+// GroupBucket declares one structured grouping dimension (exact value, dateHistogram, numeric range, geohash, or arrayUnnest).
 type GroupBucket struct {
 	Field     string        `json:"field"`
-	Kind      string        `json:"kind,omitempty"`      // exact (default) | dateHistogram | range | geohash
+	Kind      string        `json:"kind,omitempty"`      // exact (default) | dateHistogram | range | geohash | arrayUnnest
 	Name      string        `json:"name,omitempty"`      // key in AggRow.Group (defaults to Field)
 	Interval  string        `json:"interval,omitempty"`  // hour | day | week | month | quarter | year (for dateHistogram)
 	TimeZone  string        `json:"timeZone,omitempty"`  // IANA timezone, default "UTC" (for dateHistogram)
@@ -371,7 +371,24 @@ func compileGroupBucketSQL(b *builder, resolveProp func(field string) (string, *
 			nonNullSQL: fmt.Sprintf("(%s IS NOT NULL)", colSQL),
 		}, nil
 
+	case "arrayunnest", "array_unnest":
+		if prop.Type.Base != spec.TArray || prop.Type.Elem == nil || !prop.Type.Elem.Base.IsScalar() {
+			return "", groupCol{}, fmt.Errorf("%w: arrayUnnest bucket requires an array<scalar> field, %s is %s", ErrInvalidQuery, field, prop.Type)
+		}
+		elemPGType, err := PGType(*prop.Type.Elem)
+		if err != nil {
+			return "", groupCol{}, fmt.Errorf("%w: unsupported arrayUnnest element type %s", ErrInvalidQuery, prop.Type.Elem)
+		}
+		unjAlias := b.alias()
+		b.lateralJoinClauses = append(b.lateralJoinClauses, fmt.Sprintf(
+			"CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN %[1]s IS NOT NULL AND jsonb_typeof(%[1]s) = 'array' THEN %[1]s ELSE '[]'::jsonb END) AS %[2]s(val)",
+			colSQL, ident(unjAlias),
+		))
+		elemProp := &spec.Property{APIName: key, Type: *prop.Type.Elem}
+		castExpr := fmt.Sprintf("(%s)::%s", ident(unjAlias, "val"), elemPGType)
+		return exprCastForRead(castExpr, elemProp), groupCol{key: key, prop: elemProp}, nil
+
 	default:
-		return "", groupCol{}, fmt.Errorf("%w: unsupported groupByBuckets kind %q (expected exact, dateHistogram, range, geohash)", ErrInvalidQuery, gb.Kind)
+		return "", groupCol{}, fmt.Errorf("%w: unsupported groupByBuckets kind %q (expected exact, dateHistogram, range, geohash, arrayUnnest)", ErrInvalidQuery, gb.Kind)
 	}
 }

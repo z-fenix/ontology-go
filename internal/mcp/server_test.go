@@ -260,7 +260,7 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,timeseries_formula,timeseries_rollup,process_flow_analyze,media_reference_meta,workshop_saved_views_list,scheduled_actions_list,scheduled_actions_cancel,entity_duplicates_scan,entity_duplicate_candidates,entity_duplicate_dismiss,entity_merge_preview,interfaces_search,interfaces_aggregate,function_triageWorkOrderLogic,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,scenario_compose,scenario_sweep,scenario_sweep_materialize,action_validate,action_assignWorkOrder,action_rescheduleWorkOrder"
+	want := "ontology_describe,objects_get,get_object_provenance,multi_hybrid_search,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,timeseries_formula,timeseries_rollup,process_flow_analyze,media_reference_meta,workshop_saved_views_list,scheduled_actions_list,scheduled_actions_cancel,entity_duplicates_scan,entity_duplicate_candidates,entity_duplicate_dismiss,entity_merge_preview,interfaces_search,interfaces_aggregate,function_triageWorkOrderLogic,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,scenario_compose,scenario_sweep,scenario_sweep_materialize,action_validate,action_assignWorkOrder,action_rescheduleWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}

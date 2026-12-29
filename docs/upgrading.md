@@ -50,6 +50,18 @@
   - **全部服务升级完成之前，请不要发布使用 `systemReader` 的本体**：旧版服务不认识这个设置。TypeScript 和 Python 函数需要换用新版运行时文件。
 - **双人审批下可以授予密文通道许可（无需操作）**：开启双人审批后，此前申请 Cipher 许可会因数据库约束失败，已由迁移 `000104` 修复。
 
+### 服务账号按所在组和角色获得权限
+
+- **服务账号现在拥有所在组和角色的对象权限（升级前请检查服务账号的组和角色）**：
+  - 此前 `iam-service` 把服务账号的组织、组和角色以 `service_account:<用户名>` 写入 OpenFGA，而各服务检查权限时用的是 `user:<用户名>`，所以服务账号只有直接授予 `user:<用户名>` 的权限。API 调用和事件订阅都受影响。现在写入和检查都用 `user:<用户名>`。
+  - **升级后这些账号能看到、能操作的对象可能变多。** 升级前请用此语句列出它们的组和角色，去掉不需要的：`SELECT u.org_id, u.username, u.status, 'group' AS kind, g.name FROM iam."user" u JOIN iam.user_group ug ON ug.user_id = u.id JOIN iam."group" g ON g.id = ug.group_id WHERE u.kind = 'SERVICE' UNION ALL SELECT u.org_id, u.username, u.status, 'role', r.name FROM iam."user" u JOIN iam.role_assignment ra ON ra.subject_type = 'user' AND ra.subject_id = u.id JOIN iam.role r ON r.id = ra.role_id WHERE u.kind = 'SERVICE' ORDER BY 1, 2, 4, 5;` 上级组的权限和组所拥有的角色也会生效。
+  - 直接授予 `user:<用户名>` 的权限不变，授权模型也不用改。
+- **已有记录由 `iam-service` 启动时自动替换（无需迁移）**：
+  - 新记录按数据库里的组和角色写入，然后删除旧记录；以前已经取消的角色不会恢复。连不上 OpenFGA 时每 30 秒重试一次，完成后审计日志里有 `fga.replace_service_account_tuples`。
+  - 手工写入的其他 `service_account:` 记录（例如对某个本体的 `viewer`）从来没有生效，不会自动转换，`iam-service` 每次启动都会在日志里列出。需要这些权限时请改为授予 `user:<用户名>`，然后删除旧记录。
+  - **`iam-service` 新旧版本同时运行期间，请不要修改服务账号的组和角色。** 旧版本把服务账号移出组时不会删除新记录，权限会保留。如果已经移出过，请在升级完成后重新加入该组，再移出一次；如果新加过组或角色，请执行一次 `POST /api/v1/iam/fga/sync`。
+- **需要退回 1.2.0 时**：新记录会保留，服务账号继续拥有这些权限，但 1.2.0 把服务账号移出组时不会删除它们。请在移出后用 `DELETE /api/v1/iam/fga/tuples` 删除对应的 `user:<用户名>` 记录。
+
 ---
 
 ## 升级到 1.2.0（从 1.1.0 升级）

@@ -356,7 +356,7 @@ func (m *memOverlayStore) allMerged(ctx context.Context, ont *spec.CompiledOntol
 			continue
 		}
 		if w != nil && ot != nil {
-			ok, err := objstore.EvalWhere(ot, o.Props, w)
+			ok, err := evalWhereForActor(ctx, ot, o.Props, w)
 			if err != nil {
 				return nil, err
 			}
@@ -520,17 +520,67 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 		hasRowPt := false
 		skipRow := false
 		if hasGrouping {
-			grp = make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets))
-			parts := make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets))
+			type rowCombo struct {
+				grp     map[string]any
+				parts   []string
+				geohash string
+				pt      objstore.GeoPoint
+				hasPt   bool
+			}
+			combos := []rowCombo{{
+				grp:   make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets)),
+				parts: make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets)),
+			}}
 			for _, g := range q.GroupBy {
 				v := m.resolveFieldVal(ctx, ont, o, g, q.Vis)
-				grp[g] = v
-				parts = append(parts, fmt.Sprintf("%v", v))
+				for i := range combos {
+					combos[i].grp[g] = v
+					combos[i].parts = append(combos[i].parts, fmt.Sprintf("%v", v))
+				}
 			}
 			for _, gb := range q.GroupByBuckets {
 				raw := m.resolveFieldVal(ctx, ont, o, gb.Field, q.Vis)
-				var bv any
 				kind := strings.ToLower(strings.TrimSpace(gb.Kind))
+				k := objstore.GroupBucketKey(gb)
+				if kind == "arrayunnest" || kind == "array_unnest" {
+					var prop *spec.Property
+					if lf, isLinked, _ := objstore.ResolveLinkedField(ont, typ, gb.Field); isLinked && lf != nil {
+						prop = lf.TargetProp
+					} else if ot != nil {
+						prop = ot.Properties[gb.Field]
+					}
+					if prop == nil || prop.Type.Base != spec.TArray || prop.Type.Elem == nil || !prop.Type.Elem.Base.IsScalar() {
+						return nil, false, fmt.Errorf("%w: arrayUnnest bucket requires an array<scalar> field", objstore.ErrInvalidQuery)
+					}
+					var elems []any
+					switch arr := raw.(type) {
+					case []any:
+						elems = arr
+					case []string:
+						for _, s := range arr {
+							elems = append(elems, s)
+						}
+					}
+					if len(elems) == 0 {
+						combos = nil
+						break
+					}
+					next := make([]rowCombo, 0, len(combos)*len(elems))
+					for _, cb := range combos {
+						for _, el := range elems {
+							cpGrp := make(map[string]any, len(cb.grp)+1)
+							for gk, gv := range cb.grp {
+								cpGrp[gk] = gv
+							}
+							cpGrp[k] = el
+							cpParts := append(append([]string(nil), cb.parts...), fmt.Sprintf("%v", el))
+							next = append(next, rowCombo{grp: cpGrp, parts: cpParts, geohash: cb.geohash, pt: cb.pt, hasPt: cb.hasPt})
+						}
+					}
+					combos = next
+					continue
+				}
+				var bv any
 				switch kind {
 				case "", "exact":
 					bv = raw
@@ -582,14 +632,35 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 				if skipRow {
 					break
 				}
-				k := objstore.GroupBucketKey(gb)
-				grp[k] = bv
-				parts = append(parts, fmt.Sprintf("%v", bv))
+				for i := range combos {
+					combos[i].grp[k] = bv
+					combos[i].parts = append(combos[i].parts, fmt.Sprintf("%v", bv))
+					if hasRowPt && !combos[i].hasPt {
+						combos[i].geohash = rowGeohash
+						combos[i].pt = rowPt
+						combos[i].hasPt = true
+					}
+				}
 			}
-			if skipRow {
+			if skipRow || len(combos) == 0 {
 				continue
 			}
-			key = strings.Join(parts, "\x00")
+			for _, cb := range combos {
+				ck := strings.Join(cb.parts, "\x00")
+				b := buckets[ck]
+				if b == nil {
+					b = &bucket{key: ck, group: cb.grp, geohash: cb.geohash}
+					buckets[ck] = b
+					order = append(order, ck)
+				}
+				b.objs = append(b.objs, o)
+				if cb.hasPt {
+					b.sumLat += cb.pt.Lat
+					b.sumLon += cb.pt.Lon
+					b.geoCount++
+				}
+			}
+			continue
 		}
 		b := buckets[key]
 		if b == nil {
@@ -849,7 +920,7 @@ func (s *Service) patchTextSearchHits(ctx context.Context, c Caller, ot *spec.Ob
 			continue
 		}
 		if where != nil {
-			ok, err := objstore.EvalWhere(ot, item.FullProps, where)
+			ok, err := evalWhereForActor(ctx, ot, item.FullProps, where)
 			if err != nil {
 				return nil, err
 			}
@@ -896,7 +967,7 @@ func (s *Service) patchVectorSearchHits(ctx context.Context, c Caller, ont *spec
 			continue
 		}
 		if where != nil {
-			ok, err := objstore.EvalWhere(ot, item.FullProps, where)
+			ok, err := evalWhereForActor(ctx, ot, item.FullProps, where)
 			if err != nil {
 				return nil, err
 			}

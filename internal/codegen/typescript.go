@@ -149,7 +149,12 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 		return "{ " + strings.Join(parts, "; ") + " }"
 	case spec.TArray:
 		if t.Elem != nil {
-			el := tsType(ont, *t.Elem, spec.Constraints{}, "")
+			var el string
+			if t.Elem.Base == spec.TStruct && len(fields) > 0 {
+				el = tsTypeWithFields(ont, *t.Elem, spec.Constraints{}, "", fields, fieldOrder, isInput)
+			} else {
+				el = tsType(ont, *t.Elem, spec.Constraints{}, "")
+			}
 			if strings.Contains(el, "|") || strings.Contains(el, "{") {
 				el = "(" + el + ")"
 			}
@@ -602,7 +607,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "    readonly %s: Action<%sParams>;\n", key(name), an)
 	}
-	b.WriteString("  };\n  /** Reverts a previously committed action run by RID with optimistic concurrency checks. */\n  undoAction(actionRid: string, opts?: UndoActionOptions): Promise<UndoActionResult>;\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n  /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */\n  withBranch(branch: string): OntologyClient;\n  /** Returns a client scoped to the specified scenarioId and/or branch headers. */\n  withContext(ctx: RequestContext): OntologyClient;\n}\n\n")
+	b.WriteString("  };\n  /** Reverts a previously committed action run by RID with optimistic concurrency checks. */\n  undoAction(actionRid: string, opts?: UndoActionOptions): Promise<UndoActionResult>;\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Global cross-type hybrid search across multiple or all search-capable object types. */\n  multiObjectHybridSearch(req: MultiObjectHybridSearchRequest): Promise<SearchResultPage<string, Record<string, unknown>>>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n  /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */\n  withBranch(branch: string): OntologyClient;\n  /** Returns a client scoped to the specified scenarioId and/or branch headers. */\n  withContext(ctx: RequestContext): OntologyClient;\n}\n\n")
 
 	b.WriteString("function buildClient(t: Transport): OntologyClient {\n")
 	if withMedia {
@@ -639,7 +644,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "      %s: new Action<%sParams>(t, %s),\n", key(name), an, quote(name))
 	}
-	b.WriteString("    },\n    undoAction: (actionRid: string, opts?: UndoActionOptions) => actionRuns.undo(actionRid, opts),\n    objectsContext: (req: ContextRequest) => t.request(\"query\", \"POST\", \"/objects/context\", req),\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n    withBranch: (branch: string) => buildClient(t.withBranch(branch)),\n    withContext: (ctx: RequestContext) => buildClient(t.withContext(ctx)),\n  };\n}\n\n")
+	b.WriteString("    },\n    undoAction: (actionRid: string, opts?: UndoActionOptions) => actionRuns.undo(actionRid, opts),\n    objectsContext: (req: ContextRequest) => t.request(\"query\", \"POST\", \"/objects/context\", req),\n    multiObjectHybridSearch: (req: MultiObjectHybridSearchRequest) => t.request(\"query\", \"POST\", \"/objects/search/hybrid\", req),\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n    withBranch: (branch: string) => buildClient(t.withBranch(branch)),\n    withContext: (ctx: RequestContext) => buildClient(t.withContext(ctx)),\n  };\n}\n\n")
 
 	b.WriteString("/** Creates a typed client for this ontology. */\n")
 	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")

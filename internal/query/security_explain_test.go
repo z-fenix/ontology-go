@@ -220,8 +220,11 @@ func TestExplainObjectSecurityZeroSideChannelAndSevenLayerTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin explain bob: %v", err)
 	}
-	if adminRes.Mode != ExplainModeAdmin || adminRes.Visible || len(adminRes.Layers) != 7 {
+	if adminRes.Mode != ExplainModeAdmin || adminRes.Visible || len(adminRes.Layers) != 8 {
 		t.Fatalf("unexpected admin explain result: mode=%s visible=%t layers=%d", adminRes.Mode, adminRes.Visible, len(adminRes.Layers))
+	}
+	if adminRes.Layers[7].Layer != "L8_CELL_MASKING" || adminRes.Layers[7].Status != LayerStatusNotApplicable {
+		t.Fatalf("expected L8_CELL_MASKING NOT_APPLICABLE, got %+v", adminRes.Layers[7])
 	}
 	if adminRes.Layers[3].Layer != "L4_RESTRICTED_VIEW" || adminRes.Layers[3].Status != LayerStatusDeny {
 		t.Fatalf("expected L4 DENY for bob, got %+v", adminRes.Layers[3])
@@ -240,7 +243,7 @@ func TestExplainObjectSecurityZeroSideChannelAndSevenLayerTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("carol self explain: %v", err)
 	}
-	if selfRes.Mode != ExplainModeSelf || !selfRes.Visible || len(selfRes.Layers) != 7 {
+	if selfRes.Mode != ExplainModeSelf || !selfRes.Visible || len(selfRes.Layers) != 8 {
 		t.Fatalf("unexpected carol self explain: %+v", selfRes)
 	}
 	var costProp, phoneProp *SecurityExplainProperty

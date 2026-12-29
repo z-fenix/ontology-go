@@ -290,7 +290,7 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 	sortScoredObjects(visible, scores)
 	page.TotalCount = len(visible)
 	if len(opts.Facets) > 0 {
-		page.Facets = computeFacetsFromObjects(ot, visible, opts.Facets)
+		page.Facets = computeFacetsFromObjectsForActor(ot, c.ActorContext(), true, visible, opts.Facets)
 	}
 	if opts.Rerank {
 		visible, err = s.applyRerank(ctx, c, ot, queryText, visible, scores, limit, opts.RerankTopN)
@@ -313,7 +313,11 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 		return nil, err
 	}
 	for _, v := range views {
-		page.Data = append(page.Data, SearchHit{ObjectView: v, Score: scores[v.PK]})
+		hit := SearchHit{ObjectView: v, Score: scores[v.PK]}
+		if opts.Highlight {
+			hit.Highlights = buildSafeSearchHighlights(ot, v, queryText)
+		}
+		page.Data = append(page.Data, hit)
 	}
 	return page, nil
 }

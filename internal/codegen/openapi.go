@@ -164,7 +164,11 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 	case spec.TArray:
 		s["type"] = "array"
 		if t.Elem != nil {
-			s["items"] = valueSchema(ont, *t.Elem, spec.Constraints{}, "")
+			if t.Elem.Base == spec.TStruct && len(fields) > 0 {
+				s["items"] = valueSchemaWithFields(ont, *t.Elem, spec.Constraints{}, "", fields, fieldOrder)
+			} else {
+				s["items"] = valueSchema(ont, *t.Elem, spec.Constraints{}, "")
+			}
 		}
 	case spec.TVector:
 		s["type"] = "array"
@@ -354,6 +358,8 @@ func whereSchemas(schemas m, tn string) {
 			"withinBoundingBox": ref(tn + "WithinBoundingBoxCmp"),
 			"link": m{"type": "object", "required": []string{"path"}, "properties": m{
 				"path": m{"type": "string", "description": "Navigation name, or up to three joined with dots."}, "where": ref("Where")}},
+			"elemMatch": m{"type": "object", "required": []string{"field", "where"}, "properties": m{
+				"field": field, "where": ref("Where")}},
 		}}
 }
 

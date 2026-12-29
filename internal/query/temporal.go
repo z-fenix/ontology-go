@@ -376,7 +376,7 @@ func (te *temporalEvaluator) evalWhere(ctx context.Context, ot *spec.ObjectType,
 		}
 		return false, nil
 	}
-	return objstore.EvalWhere(ot, o.Props, w)
+	return evalWhereForActor(ctx, ot, o.Props, w)
 }
 
 func (te *temporalEvaluator) resolveFieldVal(ctx context.Context, o *objstore.Object, field string) any {

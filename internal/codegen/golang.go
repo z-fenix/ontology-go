@@ -163,6 +163,9 @@ func emitGoStruct(b *bytes.Buffer, typePrefix string, fields map[string]*spec.St
 			} else {
 				ft = inner
 			}
+		} else if sf.Type.Base == spec.TArray && sf.Type.Elem != nil && sf.Type.Elem.Base == spec.TStruct && len(sf.Fields) > 0 {
+			inner := emitGoStruct(b, sname+goExportedIdent(fn)+"Item", sf.Fields, sf.FieldOrder, seen, isInput)
+			ft = "[]" + inner
 		} else {
 			ft = goBaseType(sf.Type, !sf.Required)
 		}
@@ -207,6 +210,10 @@ func goFunctionDataType(b *bytes.Buffer, typePrefix string, dt spec.FunctionData
 				return "*" + st
 			}
 			return st
+		}
+		if dt.Value.Base == spec.TArray && dt.Value.Elem != nil && dt.Value.Elem.Base == spec.TStruct && len(fields) > 0 {
+			st := emitGoStruct(b, typePrefix+"Item", fields, fieldOrder, seen, isInput)
+			return "[]" + st
 		}
 		return goBaseType(dt.Value, !required)
 	}
@@ -311,7 +318,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				continue
 			}
 			if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
-				structTypes[pn] = emitGoStruct(&b, tn+goExportedIdent(pn), p.Fields, p.FieldOrder, seen, false)
+				structTypes[pn] = "*" + emitGoStruct(&b, tn+goExportedIdent(pn), p.Fields, p.FieldOrder, seen, false)
+			} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+				structTypes[pn] = "[]" + emitGoStruct(&b, tn+goExportedIdent(pn)+"Item", p.Fields, p.FieldOrder, seen, false)
 			}
 		}
 		fmt.Fprintf(&b, "\n// %sProperties holds the typed properties of %s (primary key: %s).\n", tn, name, ot.PrimaryKey)
@@ -328,7 +337,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fn := goFieldName(pn, taken)
 			var ft string
 			if st := structTypes[pn]; st != "" {
-				ft = "*" + st
+				ft = st
 			} else {
 				ft = goBaseType(p.Type, true)
 			}
@@ -405,7 +414,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "type %sSet struct {\n\t*ObjectSet[%sProperties]\n}\n", tn, tn)
 		taken := map[string]bool{
-			"Get": true, "GetAt": true, "Find": true, "History": true, "TimeSeries": true,
+			"Get": true, "GetAt": true, "Find": true, "History": true, "Provenance": true, "TimeSeries": true,
 			"WritebackStatus": true, "BatchWritebackStatus": true,
 			"Search": true, "Aggregate": true, "TextSearch": true, "SemanticSearch": true, "HybridSearch": true,
 			"Links": true, "AsExpr": true,
@@ -475,7 +484,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				continue
 			}
 			if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
-				structTypes[pn] = emitGoStruct(&b, itn+goExportedIdent(pn), p.Fields, p.FieldOrder, seen, false)
+				structTypes[pn] = "*" + emitGoStruct(&b, itn+goExportedIdent(pn), p.Fields, p.FieldOrder, seen, false)
+			} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+				structTypes[pn] = "[]" + emitGoStruct(&b, itn+goExportedIdent(pn)+"Item", p.Fields, p.FieldOrder, seen, false)
 			}
 		}
 		fmt.Fprintf(&b, "\n// %sProperties holds the shared properties of interface %s.\n", itn, iname)
@@ -492,7 +503,7 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			fn := goFieldName(pn, taken)
 			var ft string
 			if st := structTypes[pn]; st != "" {
-				ft = "*" + st
+				ft = st
 			} else {
 				ft = goBaseType(p.Type, true)
 			}
@@ -735,6 +746,15 @@ func (c *Client) UndoAction(ctx context.Context, actionRID string, opts ...UndoA
 func (c *Client) ObjectsContext(ctx context.Context, req ContextRequest) (*ContextResult, error) {
 	var out ContextResult
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objects/context", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MultiObjectHybridSearch executes a global cross-type hybrid search across multiple or all search-capable types.
+func (c *Client) MultiObjectHybridSearch(ctx context.Context, req MultiObjectHybridSearchRequest) (*SearchResultPage[map[string]any], error) {
+	var out SearchResultPage[map[string]any]
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objects/search/hybrid", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

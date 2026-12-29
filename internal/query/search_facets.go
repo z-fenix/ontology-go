@@ -43,6 +43,7 @@ type searchPageOptions struct {
 	Facets     []FacetRequest
 	Rerank     bool
 	RerankTopN int
+	Highlight  bool
 }
 
 func isRerankerConfigured(r search.Reranker) bool {
@@ -133,7 +134,7 @@ func facetRangeLabel(rb objstore.RangeBucket, idx int) string {
 }
 
 func openSearchFacetField(ot *spec.ObjectType, p *spec.Property) (string, bool) {
-	if p == nil || !p.Indexable() {
+	if p == nil || !p.Indexable() || (p.MaskingPolicy != nil && len(p.MaskingPolicy.Rules) > 0) {
 		return "", false
 	}
 	switch p.Type.Base {
@@ -230,6 +231,10 @@ func parseOpenSearchAggs(rawAggs map[string]json.RawMessage, facets []FacetReque
 }
 
 func computeFacetsFromObjects(ot *spec.ObjectType, objs []*objstore.Object, facets []FacetRequest) map[string][]FacetBucket {
+	return computeFacetsFromObjectsForActor(ot, authz.ActorContext{}, false, objs, facets)
+}
+
+func computeFacetsFromObjectsForActor(ot *spec.ObjectType, actor authz.ActorContext, enforceMask bool, objs []*objstore.Object, facets []FacetRequest) map[string][]FacetBucket {
 	if len(facets) == 0 {
 		return nil
 	}
@@ -238,6 +243,9 @@ func computeFacetsFromObjects(ot *spec.ObjectType, objs []*objstore.Object, face
 		if len(f.Ranges) > 0 {
 			counts := make([]int64, len(f.Ranges))
 			for _, o := range objs {
+				if enforceMask && isFacetCellMasked(ot, actor, o, f.Field) {
+					continue
+				}
 				v, ok := numericValue(o.Props[f.Field])
 				if !ok {
 					continue
@@ -265,6 +273,9 @@ func computeFacetsFromObjects(ot *spec.ObjectType, objs []*objstore.Object, face
 
 		counts := map[string]int64{}
 		for _, o := range objs {
+			if enforceMask && isFacetCellMasked(ot, actor, o, f.Field) {
+				continue
+			}
 			raw, exists := o.Props[f.Field]
 			if !exists || raw == nil {
 				continue
@@ -352,6 +363,21 @@ func formatFacetValue(v any) string {
 func (s *Service) objectSearchableTextForCaller(c Caller, ot *spec.ObjectType, o *objstore.Object) string {
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	redactedProps, _ := authz.RedactWithMarkings(ot, o.Props, level, c.Markings, nil)
+	actor := c.ActorContext()
+	for pn, p := range ot.Properties {
+		if p == nil {
+			continue
+		}
+		if p.Cipher != nil {
+			redactedProps[pn] = nil
+			continue
+		}
+		if p.MaskingPolicy != nil && len(p.MaskingPolicy.Rules) > 0 {
+			if unmasked, _, _, err := authz.MatchPropertyMasking(ot, p, actor, o.Props); err != nil || !unmasked {
+				redactedProps[pn] = nil
+			}
+		}
+	}
 	safeObj := &objstore.Object{Ref: o.Ref, Props: redactedProps}
 	return objectSearchableText(ot, safeObj)
 }

@@ -601,6 +601,135 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/interfaces/{iface}/search/text:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: iface
+      in: path
+      required: true
+      description: Interface type apiName.
+      schema:
+        type: string
+    post:
+      operationId: textSearchInterface
+      summary: Polymorphic full-text search across implementing object types of an interface
+      tags:
+      - interfaces
+      - search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TextSearchRequest'
+      responses:
+        '200':
+          description: Security-trimmed polymorphic full-text search hits with optional highlights.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/interfaces/{iface}/search/semantic:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: iface
+      in: path
+      required: true
+      description: Interface type apiName.
+      schema:
+        type: string
+    post:
+      operationId: semanticSearchInterface
+      summary: Polymorphic semantic vector search across implementing object types of an interface
+      tags:
+      - interfaces
+      - search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SemanticSearchRequest'
+      responses:
+        '200':
+          description: Security-trimmed polymorphic semantic search hits with optional highlights.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/interfaces/{iface}/search/hybrid:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: iface
+      in: path
+      required: true
+      description: Interface type apiName.
+      schema:
+        type: string
+    post:
+      operationId: hybridSearchInterface
+      summary: Polymorphic BM25 + semantic RRF hybrid search across implementing object types of an interface
+      tags:
+      - interfaces
+      - search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HybridSearchRequest'
+      responses:
+        '200':
+          description: Security-trimmed polymorphic hybrid search hits with optional highlights and _objectType facets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objectSets:
     parameters:
     - name: ont
@@ -1641,6 +1770,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/search/hybrid:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: multiObjectHybridSearch
+      summary: Global cross-type hybrid search across multiple or all search-capable object types
+      tags:
+      - search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MultiObjectHybridSearchRequest'
+      responses:
+        '200':
+          description: Security-trimmed multi-type hybrid search hits fused via RRF with optional highlights and _objectType facets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objects/{type}/search/hybrid:
     parameters:
     - name: ont
@@ -1820,6 +1985,46 @@ paths:
       responses:
         '200':
           description: Chronological object snapshots with property redaction enforced.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/provenance:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getObjectProvenance
+      summary: Get cell-level write provenance per readable property (strips redacted, cell-masked, and Cipher fields)
+      tags:
+      - objects
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Per-property provenance metadata for properties the caller may read in plaintext.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectProvenanceResponse'
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '404':
@@ -4413,6 +4618,7 @@ components:
           type: string
           enum:
           - READABLE
+          - MASKED_ABAC
           - MASKED_CIPHER
           - REDACTED_SENSITIVITY
           - REDACTED_MARKINGS
@@ -4430,6 +4636,12 @@ components:
           type: string
         unlockedByRelation:
           type: boolean
+        maskMode:
+          type: string
+        maskedByPolicy:
+          type: boolean
+        maskBypassedBy:
+          type: string
         cipherChannel:
           type: string
         canEncrypt:
@@ -4808,6 +5020,7 @@ components:
           - dateHistogram
           - range
           - geohash
+          - arrayUnnest
           description: Grouping bucket mode (default exact).
         name:
           type: string
@@ -4882,6 +5095,9 @@ components:
           type: integer
           minimum: 1
           maximum: 50
+        highlight:
+          type: boolean
+          description: When true, returns redaction-safe <mark>...</mark> snippet highlights over visible unmasked string fields.
         ontologyVersion:
           type: integer
           format: int64
@@ -4914,6 +5130,9 @@ components:
           type: integer
           minimum: 1
           maximum: 50
+        highlight:
+          type: boolean
+          description: When true, returns redaction-safe <mark>...</mark> snippet highlights over visible unmasked string fields.
         ontologyVersion:
           type: integer
           format: int64
@@ -4954,9 +5173,110 @@ components:
           type: integer
           minimum: 1
           maximum: 50
+        highlight:
+          type: boolean
+          description: When true, returns redaction-safe <mark>...</mark> snippet highlights over visible unmasked string fields.
         ontologyVersion:
           type: integer
           format: int64
+    MultiObjectHybridSearchRequest:
+      type: object
+      required:
+      - query
+      properties:
+        query:
+          type: string
+        objectTypes:
+          type: array
+          items:
+            type: string
+          description: Optional list of object types to search; empty searches all search-capable types in the ontology.
+        mode:
+          type: string
+          enum:
+          - hybrid
+          - text
+          - semantic
+        where:
+          $ref: '#/components/schemas/Where'
+        pageSize:
+          type: integer
+        pageToken:
+          type: string
+        k:
+          type: integer
+        textWeight:
+          type: number
+          format: double
+        vectorWeight:
+          type: number
+          format: double
+        facets:
+          type: array
+          items:
+            $ref: '#/components/schemas/FacetRequest'
+        rerank:
+          type: boolean
+        rerankTopN:
+          type: integer
+          minimum: 1
+          maximum: 50
+        highlight:
+          type: boolean
+        ontologyVersion:
+          type: integer
+          format: int64
+    PropertyProvenance:
+      type: object
+      required:
+      - source
+      properties:
+        source:
+          type: string
+          enum:
+          - ACTION
+          - DATASOURCE
+          - PIPELINE
+        actor:
+          type: string
+        actionRid:
+          type: string
+        sourceId:
+          type: string
+        pipelineId:
+          type: string
+        version:
+          type: integer
+          format: int64
+        updatedAt:
+          type: string
+          format: date-time
+    ObjectProvenanceResponse:
+      type: object
+      required:
+      - ontology
+      - ontologyVersion
+      - objectType
+      - pk
+      - version
+      - properties
+      properties:
+        ontology:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        objectType:
+          type: string
+        pk:
+          type: string
+        version:
+          type: integer
+          format: int64
+        properties:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/PropertyProvenance'
     SearchHit:
       type: object
       required:
@@ -4987,6 +5307,13 @@ components:
           type: number
           format: double
           description: OpenSearch relevance (text) or similarity (semantic) score.
+        highlights:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: Redaction-safe <mark>...</mark> highlighted snippets keyed by property apiName.
     SearchResultPage:
       type: object
       required:
@@ -5341,6 +5668,16 @@ components:
           $ref: '#/components/schemas/WithinBoundingBoxCmp'
         link:
           $ref: '#/components/schemas/LinkCmp'
+        elemMatch:
+          type: object
+          required:
+          - field
+          - where
+          properties:
+            field:
+              type: string
+            where:
+              $ref: '#/components/schemas/Where'
     OrderBy:
       type: object
       required:

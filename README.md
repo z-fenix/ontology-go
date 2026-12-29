@@ -59,6 +59,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
 | VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
 | VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
+| VT004 | 错误 | 值类型物理量纲或单位非法：valueType 的 dimension 与 unit 须成对声明在数值型 baseType（integer/long/double/decimal）上，dimension 仅支持 length/mass/temperature/pressure/speed/volume/duration，且 unit 必须属于该量纲的规范单位集合。 |
 | OT001 | 错误 | 主键非法：primaryKey 必须是已声明的 string、uuid、integer 或 long 属性，且 required。 |
 | OT002 | 错误 | titleProperty 非法：titleProperty 必须是已声明的属性。 |
 | OT003 | 错误 | valueType 引用错误：属性引用的值类型必须存在，且 baseType 与属性类型一致。 |
@@ -77,7 +78,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT017 | 错误 | search.textFields 非法：textFields 的每一项必须是本类型已声明的字符串属性，敏感度不超过 INTERNAL，且 search.enabled 为 true。 |
 | OT018 | 错误 | visibleToRelation 非法：visibleToRelation 只能声明在配置了 authz 的对象类型属性上，且关系名非空。 |
 | OT019 | 错误 | derived 派生属性非法：derived 必须恰好指定 select、aggregate 或 expr 之一，不能作为主键或 required，引用的链接与源属性类型必须匹配且无循环依赖。 |
-| OT020 | 错误 | struct 字段定义非法：fields 只能声明在 type: struct 的属性或函数参数/返回值上，字段名必须符合成员命名规则、类型合法且嵌套不超过 3 层。 |
+| OT020 | 错误 | struct 字段定义非法：fields 只能声明在 type: struct 或 array<struct> 的属性或函数参数/返回值上，字段名必须符合成员命名规则、类型合法且嵌套不超过 3 层。 |
 | OT026 | 错误 | markings 安全标签或多数据源配置非法：markings 项必须符合 CATEGORY:NAME 格式；多数据源对象类型必须拥有唯一的源 ID、至少一个 PRIMARY 源、不支持 VIRTUAL 模式，且共享属性必须指定不同 priority 或均采用 MOST_RECENT_VALUE。 |
 | OT027 | 错误 | tenantScope 非法：tenantScope 必须是 TENANT_ISOLATED（默认）或 SHARED。 |
 | LT001 | 错误 | 链接端点的对象类型不存在：链接两端的对象类型必须存在。 |
@@ -177,6 +178,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT043 | 错误 | Cipher 列级加密通道或属性配置非法：cipherChannel 的 apiName 须合法唯一且 defaultMaskPattern 仅支持 full/last4/email；属性 cipher.channel 必须指向已声明的 cipherChannel，仅允许声明在非虚拟物化对象类型的持久化 string 属性上，不可用于 primaryKey、titleProperty、派生属性、全文检索 textFields、向量 derivedFrom、stateMachine 或 authz 元组，也不能被 restrictedView 或 writePolicy 的规则，以及动作的 submissionCriteria、visibleWhen、approval.when 和 approverFromProperty 引用。 |
 | OT044 | 错误 | 函数派生属性（derived.function）配置非法：derived.function 不可与 select/aggregate/expr 共存，ref 必须绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 函数），inputProperties 必须非空、无重复且全部为同一对象类型上已声明的非派生非 Cipher 非向量持久化属性，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | OT045 | 错误 | 大规模实体解析分块与合并胜出策略非法：entityResolution.blockingKeys 与 survivorship 仅支持物化对象类型的持久化非向量属性，禁止在 blockingKeys 或 matchFields 中引用 Cipher 密文列；NORMALIZED_PREFIX 要求 prefixLength 位于 1..32，TRIGRAM 仅支持 string 属性且 minSimilarity 须位于 (0, 1]；使用 SOURCE_PRIORITY 时 sourcePriority 须非空且匹配已绑定数据源或管道标识；Cipher 属性的 survivorship 仅允许 TARGET_PREFERRED、MOST_RECENT_EDIT 或 NON_NULL。 |
+| OT046 | 错误 | 单元格级动态 ABAC 属性脱敏策略（maskingPolicy）非法：property.maskingPolicy 仅允许声明在非主键、非向量、非函数派生、非 Cipher、非全文/向量索引源的标量属性上；combine 仅支持 ALL/ANY，maskMode 仅支持 NULL/LAST4/EMAIL/SHA256_PREFIX（其中 LAST4/EMAIL 仅限 string），rules 不可为空且表达式仅允许引用同对象非主键、非派生、非向量、非 Cipher 的合法受控属性与主体属性。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
