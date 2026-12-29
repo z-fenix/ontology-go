@@ -130,7 +130,7 @@ func reallocateWarehouseStock(ctx context.Context, req *functionsdk.Request) ([]
 		},
 	}
 
-	alerts, err := req.Reader.Find(ctx, "SupplyAlert", map[string]any{"orderId": ord.PK}, 50)
+	alerts, err := req.Reader.Find(ctx, "SupplyAlert", map[string]any{"orderId": ord.PK}, 0)
 	if err != nil {
 		return nil, err
 	}

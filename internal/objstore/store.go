@@ -371,12 +371,9 @@ func (s *Store) findBySearch(ctx context.Context, ont *spec.CompiledOntology, ty
 	for _, name := range sortedKeys(f.In) {
 		conds = append(conds, Where{In: &InCmp{Field: name, Values: f.In[name]}})
 	}
+	var after *Position // not a condition on the primary key property, whose numbers are ordered differently from _pk
 	if page.Token != "" {
-		pv, err := pkToValue(ot.Properties[ot.PrimaryKey], page.Token)
-		if err != nil {
-			return nil, "", err
-		}
-		conds = append(conds, Where{Gt: &Cmp{Field: ot.PrimaryKey, Value: pv}})
+		after = &Position{PK: page.Token}
 	}
 	var w *Where
 	if len(conds) == 1 {
@@ -384,7 +381,7 @@ func (s *Store) findBySearch(ctx context.Context, ont *spec.CompiledOntology, ty
 	} else if len(conds) > 1 {
 		w = &Where{And: conds}
 	}
-	objs, more, err := s.Search(ctx, ont, typ, SearchQuery{Where: w, Limit: size})
+	objs, more, err := s.Search(ctx, ont, typ, SearchQuery{Where: w, After: after, Limit: size})
 	if err != nil {
 		return nil, "", err
 	}

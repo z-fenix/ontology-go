@@ -818,7 +818,7 @@ func impactRecheckTask(ctx context.Context, req *functionsdk.Request) ([]functio
 	invalidated, preserved := 0, 0
 
 	if taskType == "QUESTIONNAIRE" {
-		items, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 500)
+		items, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -842,7 +842,7 @@ func impactRecheckTask(ctx context.Context, req *functionsdk.Request) ([]functio
 			}
 		}
 	} else {
-		items, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 500)
+		items, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -919,7 +919,7 @@ func finalizeTaskDelivery(ctx context.Context, req *functionsdk.Request) ([]func
 	unconfirmed, unableGaps, totalItems := 0, 0, 0
 
 	if taskType == "FINANCE_RECON" {
-		items, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 500)
+		items, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -933,7 +933,7 @@ func finalizeTaskDelivery(ctx context.Context, req *functionsdk.Request) ([]func
 			}
 		}
 	} else {
-		items, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 500)
+		items, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -1125,10 +1125,12 @@ func upsertReconciliationItems(ctx context.Context, req *functionsdk.Request) ([
 	}
 	existing := map[string]*functionsdk.Object{}
 	if req.Reader != nil {
-		if rows, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 2000); err == nil {
-			for _, r := range rows {
-				existing[r.PK] = r
-			}
+		rows, err := req.Reader.Find(ctx, "ReconciliationItem", map[string]any{"taskId": task.PK}, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			existing[r.PK] = r
 		}
 	}
 
@@ -1229,10 +1231,12 @@ func upsertQuestionItems(ctx context.Context, req *functionsdk.Request) ([]funct
 	}
 	existing := map[string]*functionsdk.Object{}
 	if req.Reader != nil {
-		if rows, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 2000); err == nil {
-			for _, r := range rows {
-				existing[r.PK] = r
-			}
+		rows, err := req.Reader.Find(ctx, "QuestionItem", map[string]any{"taskId": task.PK}, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			existing[r.PK] = r
 		}
 	}
 

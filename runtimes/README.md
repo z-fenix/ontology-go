@@ -50,7 +50,10 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 
 函数需要读更多对象时，调用 `reader.url` 下的两个接口：
 - `POST /get`，请求体 `{type, pk}`。
-- `POST /find`，请求体 `{type, eq?, in?, limit?}`。
+- `POST /find`，请求体 `{type, eq?, in?, limit?}`，返回 `{data, hasMore}`。
+  - 带 `limit`（1 到 10000）时最多返回这么多个对象。`hasMore` 为 `true` 表示还有别的对象符合条件，或平台无法排除这种可能。TypeScript 读结果的 `hasMore`，Python 读 `has_more`，Go 用 `FindUpTo`。
+  - 不带 `limit` 时返回全部符合条件的对象，超过 10000 个则返回 `422 TOO_MANY_OBJECTS`，不会只给一部分。**求和、查重和批量修改请不带 `limit`**（Go 的 `Find` 传 `0`）。
+  - 个数只计调用者看得到的对象。函数无从得知有对象因权限不可见。
 
 这两个接口和 Go 函数走同样的规则：按调用者做可见性检查（看不到的对象等同于不存在），共用每次调用 10 万个对象的读取上限。读回调的令牌在调用结束后立即失效。
 

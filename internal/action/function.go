@@ -13,10 +13,20 @@ import (
 // MaxFunctionReads bounds the objects one function invocation may read (Spec §7.7).
 const MaxFunctionReads = 100000
 
+// MaxFindResults bounds the objects one search of a function returns.
+const MaxFindResults = 10000
+
+const (
+	findPageSize = 1000 // objects loaded at a time
+	findProbe    = 1000 // objects examined beyond the limit of a search to rule out that another one is visible
+)
+
 // Reader is the read-only, permission-scoped view of the ontology a function receives.
 type Reader interface {
 	Get(ctx context.Context, ref objstore.ObjectRef) (*objstore.Object, error)
-	Find(ctx context.Context, typ string, f objstore.Filter, limit int) ([]*objstore.Object, error)
+	// Find returns the first limit visible objects matching f. more says that there are others, or that this could not
+	// be ruled out.
+	Find(ctx context.Context, typ string, f objstore.Filter, limit int) (objs []*objstore.Object, more bool, err error)
 }
 
 // FuncInput is passed to a Go function implementation.
@@ -56,18 +66,26 @@ func (r *scopedReader) visible(ctx context.Context, o *objstore.Object) (bool, e
 	if ot == nil {
 		return true, nil
 	}
-	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) || !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
+	if !r.permitted(ot, o) {
 		return false, nil
-	}
-	if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
-		if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, r.actor.ActorContext(), o.Props); rerr != nil || !rvOK {
-			return false, nil
-		}
 	}
 	if ot.Authz == nil {
 		return true, nil
 	}
 	return r.e.allowed(ctx, r.actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, o.Ref.PK))
+}
+
+// permitted reports whether markings and the Restricted View let the actor see o.
+func (r *scopedReader) permitted(ot *spec.ObjectType, o *objstore.Object) bool {
+	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) || !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
+		return false
+	}
+	if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+		if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, r.actor.ActorContext(), o.Props); rerr != nil || !rvOK {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *scopedReader) redactCopy(ctx context.Context, o *objstore.Object) *objstore.Object {
@@ -97,44 +115,60 @@ func (r *scopedReader) Get(ctx context.Context, ref objstore.ObjectRef) (*objsto
 	return r.redactCopy(ctx, o), nil
 }
 
-func (r *scopedReader) Find(ctx context.Context, typ string, f objstore.Filter, limit int) ([]*objstore.Object, error) {
-	objs, _, err := r.loader.Find(ctx, r.ont, typ, f, objstore.Page{Size: limit})
-	if err != nil {
-		return nil, err
-	}
-	if err := r.count(len(objs)); err != nil {
-		return nil, err
-	}
+func (r *scopedReader) Find(ctx context.Context, typ string, f objstore.Filter, limit int) ([]*objstore.Object, bool, error) {
 	ot := r.ont.ObjectTypes[typ]
+	if ot == nil {
+		return nil, false, fmt.Errorf("%w: object type %q", objstore.ErrUnknownType, typ)
+	}
+	out := []*objstore.Object{}
 	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) {
-		return []*objstore.Object{}, nil
+		return out, false, nil
 	}
 	set := r.e.visibleSet(ctx, r.actor, ot)
-	out := make([]*objstore.Object, 0, len(objs))
-	for _, o := range objs {
-		if !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
-			continue
+	page := objstore.Page{Size: min(limit+1, findPageSize)}
+	probed := 0
+	for {
+		objs, next, err := r.loader.Find(ctx, r.ont, typ, f, page)
+		if err != nil {
+			return nil, false, err
 		}
-		if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
-			if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, r.actor.ActorContext(), o.Props); rerr != nil || !rvOK {
+		for _, o := range objs {
+			if len(out) == limit {
+				if probed++; probed > findProbe {
+					return out, true, nil
+				}
+			} else if err := r.count(1); err != nil {
+				return nil, false, err
+			}
+			ok, err := r.found(ctx, ot, set, o)
+			if err != nil {
+				return nil, false, err
+			}
+			if !ok {
 				continue
 			}
-		}
-		if set != nil {
-			if set.Has(o.Ref.PK) {
-				out = append(out, r.redactCopy(ctx, o))
+			if len(out) == limit {
+				return out, true, nil
 			}
-			continue
-		}
-		ok, err := r.visible(ctx, o)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
 			out = append(out, r.redactCopy(ctx, o))
 		}
+		if next == "" {
+			return out, false, nil
+		}
+		page = objstore.Page{Size: findPageSize, Token: next}
 	}
-	return out, nil
+}
+
+// found reports whether the actor may see an object that a search came across. set is the actor's complete visible set
+// for ot, or nil when there is none.
+func (r *scopedReader) found(ctx context.Context, ot *spec.ObjectType, set *authz.Visible, o *objstore.Object) (bool, error) {
+	if set != nil && !set.Has(o.Ref.PK) {
+		return false, nil
+	}
+	if set == nil {
+		return r.visible(ctx, o)
+	}
+	return r.permitted(ot, o), nil
 }
 
 // redactObjectForActor returns a shallow-cloned object with properties above actor's clearance
