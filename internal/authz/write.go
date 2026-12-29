@@ -81,16 +81,21 @@ func (f *OpenFGA) write(ctx context.Context, writes, deletes []Tuple) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		err := fmt.Errorf("openfga write: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
-		var reason struct {
-			Code string `json:"code"`
-		}
-		if json.Unmarshal(msg, &reason) == nil && reason.Code == "validation_error" {
-			return fmt.Errorf("%w: %w", ErrInvalidTuple, err)
-		}
-		return err
+		return failure("write", resp.Status, msg)
 	}
 	return nil
+}
+
+// failure is the error for a request that OpenFGA refused: ErrInvalidTuple if a tuple or name in it is not valid.
+func failure(request, status string, msg []byte) error {
+	err := fmt.Errorf("openfga %s: %s: %s", request, status, strings.TrimSpace(string(msg)))
+	var reason struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(msg, &reason) == nil && reason.Code == "validation_error" {
+		return fmt.Errorf("%w: %w", ErrInvalidTuple, err)
+	}
+	return err
 }
 
 // StoreOf returns the OpenFGA store that has the tuples of an ontology.
@@ -107,6 +112,18 @@ func (f *OpenFGA) EachTuple(ctx context.Context, storeID string, fn func(Tuple))
 // EachTupleOfUser calls fn with every tuple that a store has for user itself on objects of objectType.
 func (f *OpenFGA) EachTupleOfUser(ctx context.Context, storeID, user, objectType string, fn func(Tuple)) error {
 	return f.eachTuple(ctx, storeID, map[string]string{"user": user, "object": objectType + ":"}, fn)
+}
+
+// EachTupleLike calls fn with every tuple of a store that has the user, relation and object of like, as far as they are
+// set. The object may be a type alone ("base:") if the user is set.
+func (f *OpenFGA) EachTupleLike(ctx context.Context, storeID string, like Tuple, fn func(Tuple)) error {
+	filter := map[string]string{}
+	for k, v := range map[string]string{"user": like.User, "relation": like.Relation, "object": like.Object} {
+		if v != "" {
+			filter[k] = v
+		}
+	}
+	return f.eachTuple(ctx, storeID, filter, fn)
 }
 
 func (f *OpenFGA) eachTuple(ctx context.Context, storeID string, filter map[string]string, fn func(Tuple)) error {
@@ -137,7 +154,7 @@ func (f *OpenFGA) eachTuple(ctx context.Context, storeID string, filter map[stri
 		}
 		if resp.StatusCode != http.StatusOK {
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			err = fmt.Errorf("openfga read: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+			err = failure("read", resp.Status, msg)
 		} else {
 			err = json.NewDecoder(resp.Body).Decode(&page)
 		}

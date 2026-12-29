@@ -70,7 +70,7 @@ func (b *orgTokenBucket) allow(now time.Time, qps int) bool {
 }
 
 type runtimePolicySnapshot struct {
-	GroupClearances map[string]string      `json:"groupClearances"`
+	GroupClearances map[string]string      `json:"groupClearances"` // by "<organization>:<group>", see EffectiveClearance
 	UserClearances  map[string]string      `json:"userClearances"`
 	GroupMarkings   map[string][]string    `json:"groupMarkings"`
 	UserMarkings    map[string][]string    `json:"userMarkings"`
@@ -274,9 +274,10 @@ func (rp *RuntimePolicy) CheckRevoked(jti, userID, onBehalfOf string) error {
 	return nil
 }
 
-// EffectiveClearance returns the live sensitivity clearance for userID/groups from IAM runtime policy,
-// overriding stale JWT claims when live IAM clearance was changed.
-func (rp *RuntimePolicy) EffectiveClearance(userID string, groups []string, claimClearance string) string {
+// EffectiveClearance returns the live sensitivity clearance of userID and its groups in orgID from IAM runtime policy,
+// overriding stale JWT claims when live IAM clearance was changed. An iam-service up to 1.2.0 names groups without their
+// organization; such a clearance only counts in the default organization.
+func (rp *RuntimePolicy) EffectiveClearance(orgID, userID string, groups []string, claimClearance string) string {
 	if rp == nil {
 		return claimClearance
 	}
@@ -296,10 +297,15 @@ func (rp *RuntimePolicy) EffectiveClearance(userID string, groups []string, clai
 	if ucl, ok := rp.userClearances[userID]; ok {
 		promote(ucl)
 	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
 	for _, g := range groups {
-		if gcl, ok := rp.groupClearances[g]; ok {
-			promote(gcl)
+		gcl, ok := rp.groupClearances[orgID+":"+g]
+		if !ok && orgID == tenant.DefaultOrgID {
+			gcl = rp.groupClearances[g]
 		}
+		promote(gcl)
 	}
 	return best
 }

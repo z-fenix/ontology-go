@@ -68,7 +68,7 @@ func TestIntegrationNamesThatOpenFGACannotStoreAreNotAllowed(t *testing.T) {
 			{"role", http.MethodPost, rolesPath, map[string]any{"name": "night#shift"}, `"#"`},
 			{"renamed role", http.MethodPut, rolesPath + "/role-releaser", map[string]any{"name": "a b"}, "space"},
 			{"application", http.MethodPost, "/api/v1/iam/applications", map[string]any{"clientId": "my app"}, "space"},
-			{"organization", http.MethodPost, "/api/v1/iam/organizations", map[string]any{"name": "Acme Corp"}, "space"},
+			{"organization", http.MethodPost, "/api/v1/iam/organizations", map[string]any{"name": "Acme Corp"}, "lowercase"},
 			{"ontology of an organization", http.MethodPut, "/api/v1/iam/organizations/default", map[string]any{"name": "default", "allowedOntologies": []string{"mro", "my ontology"}}, "space"},
 			{"new organization with an administrator", http.MethodPost, "/api/v1/iam/organizations/onboard", map[string]any{"id": "names-1", "adminUsername": "a b", "adminPassword": "Ontology@2026"}, "space"},
 			{"new organization with an ontology", http.MethodPost, "/api/v1/iam/organizations/onboard", map[string]any{"id": "names-1", "adminUsername": "ann", "adminPassword": "Ontology@2026", "allowedOntologies": []string{"a:b"}}, `":"`},

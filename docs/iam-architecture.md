@@ -16,7 +16,7 @@
 | Organization | `iam.organization` | Multi-tenant boundary, password policy, MFA policy, token TTLs, allowed ontologies, demo quick-login toggle |
 | Group / Department | `iam.group` | Unlimited hierarchical department tree (`parent_id`, `path`), dynamic sensitivity `clearance`, recursive `group#member` in OpenFGA |
 | User | `iam.user`, `iam.user_group` | Human/Service/Agent identities, Argon2id password hash, status (`ACTIVE\|DISABLED\|LOCKED`), TOTP MFA, brute-force lockout, custom `attributes` |
-| Role | `iam.role`, `iam.role_assignment` | Named RBAC roles assignable to users or groups; synced to `role:<id>#assignee` in OpenFGA |
+| Role | `iam.role`, `iam.role_assignment` | Named RBAC roles assignable to users or groups; synced to `role:<name>#assignee` in OpenFGA, see [Group and role names](#group-and-role-names) |
 | Permission Grant | `iam.permission_grant` | Auditable platform grants (`organization`, `application`, `ontology`, `resource`) synced to OpenFGA |
 | Application | `iam.application` | OAuth 2.0 / OIDC clients (`PUBLIC` SPA PKCE, `CONFIDENTIAL` M2M, `AGENT` delegation) |
 | Signing Key | `iam.signing_key` | RS256/ES256 JWKS keypairs with `ACTIVE` + `VERIFY_ONLY` zero-downtime hot rotation |
@@ -47,11 +47,30 @@ An account is `user:<username>` in OpenFGA, whatever its kind. Only a username t
 
 Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of service accounts as `service_account:<username>`, which no check asked for. When it starts, it writes them under the present name from its database, deletes the former tuples and records `fga.replace_service_account_tuples` in the audit log. It repeats this every 30 seconds until OpenFGA can be reached. Former tuples that it did not write itself, such as a relation to an ontology, have no effect. They stay, and the log names each one at every start until an administrator deletes it.
 
+### Group and role names
+
+Every organization names its groups and roles itself, so their names in OpenFGA include the organization: `group:org~acme~ops`, `role:org~acme~org_admin`. Those of the platform organization do not: `group:ops`, `role:org_admin`. Groups and roles with the same name in two organizations have no members or rights in common, in the shared store and in the stores of `ONTO_FGA_STORES`.
+
+- **Tuples written by hand** have to use these names. `group:ops#member` is the group of the platform organization, whatever the object belongs to.
+- **Templates in `authz.tuples`** use the plain name. `group:{{dept}}#member` means the group of the organization that the object belongs to.
+- **Length**: OpenFGA takes names of up to 256 characters, including `group:org~<organization>~`. IAM refuses longer ones when a group or role is created or renamed, see "Names" below.
+
+Up to version 1.2.0 the names had no organization, so equal ones shared their members and rights. At every start, `iam-service` writes the present names and then deletes the former tuples that come from its tables. It does so again 10 minutes later, because an older `iam-service` may still have been running. It tries every 30 seconds until every store can be reached; members keep their rights in a store that is not done yet. For each store, the first start also converts the tuples written by hand (`authz.iam_store` records this):
+
+| Tuple | Becomes |
+| --- | --- |
+| Its object belongs to an organization that has the group or role (`aircraft:org~acme~B-1`, `organization:acme`) | that organization's |
+| It makes an account a member or assignee, and the account's organization has the group or role | that organization's |
+| Otherwise, only one organization has the group or role | that organization's |
+| Otherwise | unchanged, so it only counts for the platform organization |
+
+The audit log entry `fga.separate_organization_names` has the numbers and lists the unchanged ones under `unclear`; the log of `iam-service` names each one too. A tuple between a group and a role, or two groups, means the one organization that has both. Tuples that `fga-sync` derived from objects follow the first row, and `fga-sync` replaces the others in its next full sync.
+
 ### Changes and removals
 
 `iam-service` derives its tuples from its own tables: organizations with their ontologies and applications, groups, roles, grants, and the accounts in them. After every change it compares them with `authz.iam_tuple`, the record of what it has written to which store, and writes or deletes the difference before it answers. Whoever loses a membership, role or grant loses the rights that came from it with the same request, also when a group or account is renamed or deleted, or an organization is offboarded.
 
-- **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name.
+- **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name. To put an account into a group of another organization, change its groups in `iam-service`: a membership written by hand under a former name is deleted at the next start if the account is in a group of that name in its own organization.
 - **Disabled accounts** have no tuples, and get them back when they are enabled. An account that is locked after failed sign-ins keeps them.
 - **Deleted users, groups and roles** take the roles, grants and markings given to them along, also those of other organizations. A new one with the same name or ID starts without rights.
 - **Groups from a SCIM directory** get their name from the display name: letters and digits of any script in lower case, everything else as `_`. If another group has that name, or nothing is left of the display name, a hash of the display name is added. The name only changes when the display name does, so rights granted by hand, and a name that an administrator chose, survive all other updates.
@@ -64,7 +83,7 @@ Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of se
 
 ### Names
 
-OpenFGA cannot store every name: not `:`, `#`, spaces and control characters, not a name that is just `*`, no `*` in the names of groups and roles, and at most 512 bytes for a user (`user:<username>`, `group:<name>#member`) and 256 characters for an object, both with the type. `iam-service` therefore refuses to create or rename accounts, groups, roles, applications (client ID), organizations (ID and ontologies) and grants with such a name (400 `NAME_NOT_ALLOWED`; `invalidValue` in SCIM). The stores check this, so it holds for every way in. A person whose external identity has such a username cannot sign in for the first time; the audit log has the reason.
+OpenFGA cannot store every name: not `:`, `#`, spaces and control characters, not a name that is just `*`, no `*` in the names of groups and roles, and at most 512 bytes for a user (`user:<username>`, `group:<name>#member`) and 256 characters for an object, both with the type and, for groups and roles of other organizations than the platform one, with `org~<organization>~`. `iam-service` therefore refuses to create or rename accounts, groups, roles, applications (client ID), organizations (ID and ontologies) and grants with such a name (400 `NAME_NOT_ALLOWED`; `invalidValue` in SCIM). A new organization ID also has to follow stricter rules, because it becomes part of those names: up to 63 lowercase letters, digits, `-` and `_`, and a letter or digit first. The stores check this, so it holds for every way in. A person whose external identity has such a username cannot sign in for the first time; the audit log has the reason.
 
 A directory sync saves the other entries and returns the ones it did not save as `refused`, so that one bad name does not keep somebody who leaves from being disabled. Names that versions up to 1.2.0 accepted stay, and whoever has one can be changed or disabled, but has no rights in OpenFGA. `PUT /api/v1/iam/users/{id}` accepts a new `username` for such an account only and ends its sessions; every other account keeps its name there.
 
@@ -127,6 +146,9 @@ Earlier versions seeded the demo accounts by default. While seeding is off, `iam
 ## 6. Account Safety Rules
 
 - **Organizations**: administrators of the `default` organization administer every organization; administrators of any other organization only their own. Members see a directory of their own organization without login state, clearances or markings.
+- **Working in another organization**: every service lets administrators of the platform choose the organization of a request with the `X-Org-Id` header. This takes the group `sys_admin` or the role `platform_admin` and an account of the `default` organization. Other organizations name their groups and roles themselves, so the same names give nothing outside them: the answer is 403 `CROSS_TENANT_FORBIDDEN`. Tokens of an external OIDC provider belong to the organization in their `org_id` or `org` claim; those of platform administrators need `default` there, or no such claim if `ONTO_OIDC_REQUIRE_ORG` is off. The same applies to `ONTO_OMS_TOKEN`, which background services use for every organization.
+- **Writing OpenFGA tuples directly**: a tuple can grant anything in any organization, so `/api/v1/iam/fga/tuples` and the permission page of the workbench (`POST /api/workbench/admin/permissions`) are for administrators of the platform only. For the workbench these are the accounts of the `default` organization in the groups of `ONTO_WORKBENCH_ADMIN_GROUPS` (default `sys_admin`), also while they work in another organization. Administrators of other organizations grant permissions with `POST /api/v1/iam/grants`, which is limited to their organization.
+- **Clearances and markings of groups**: they count in the organization of the group only. `GET /api/v1/iam/runtime-policy` names groups `<organization>:<group>`. It also lists the clearances of the `default` organization's groups without the organization, for services up to version 1.2.0.
 - **Federated identities**: an external identity signs in to the account it is linked to, or to a new account when JIT provisioning is on. A matching username or email alone never links: the sign-in ends with `FEDERATION_LINK_REQUIRED`. The owner links it at `/account` after entering the local password again; an administrator uses `POST /api/v1/iam/providers/{id}/identities` with `userId` and the `externalSubject` from the denied `auth.federation` audit entry. Review existing links with `GET` on the same path and remove wrong ones with `DELETE ?externalSubject=`.
 - **Second factor**: when an organization sets `mfaRequired`, password and directory logins without an authenticator must enroll first. OIDC providers are expected to enforce their own second factor. Turning MFA off needs the password and a current code.
 - **Privilege elevation**: the requester can never approve their own JIT elevation.

@@ -75,12 +75,12 @@ func (f markingFixture) expect(t *testing.T, org, group, user string, want ...st
 // A group or user with the ID of a deleted one does not have its markings. Others keep theirs.
 func TestIntegrationReusedIDsHaveNoMarkings(t *testing.T) {
 	markingTables(t, func(t *testing.T, f markingFixture) {
-		marking := f.organization(t, "MARKED")
-		f.subjects(t, "MARKED", "grp-hangar", "usr-mia")
-		f.subjects(t, "MARKED", "grp-tower", "usr-noah")
-		f.assign(t, "MARKED", marking, "grp-hangar", "usr-mia")
-		f.assign(t, "MARKED", marking, "grp-tower", "usr-noah")
-		f.expect(t, "MARKED", "grp-hangar", "usr-mia", marking)
+		marking := f.organization(t, "marked")
+		f.subjects(t, "marked", "grp-hangar", "usr-mia")
+		f.subjects(t, "marked", "grp-tower", "usr-noah")
+		f.assign(t, "marked", marking, "grp-hangar", "usr-mia")
+		f.assign(t, "marked", marking, "grp-tower", "usr-noah")
+		f.expect(t, "marked", "grp-hangar", "usr-mia", marking)
 
 		if err := f.DeleteGroup(t.Context(), "grp-hangar"); err != nil {
 			t.Fatal(err)
@@ -88,9 +88,9 @@ func TestIntegrationReusedIDsHaveNoMarkings(t *testing.T) {
 		if err := f.DeleteUser(t.Context(), "usr-mia"); err != nil {
 			t.Fatal(err)
 		}
-		f.subjects(t, "MARKED", "grp-hangar", "usr-mia")
-		f.expect(t, "MARKED", "grp-hangar", "usr-mia")
-		f.expect(t, "MARKED", "grp-tower", "usr-noah", marking)
+		f.subjects(t, "marked", "grp-hangar", "usr-mia")
+		f.expect(t, "marked", "grp-hangar", "usr-mia")
+		f.expect(t, "marked", "grp-tower", "usr-noah", marking)
 	})
 }
 
@@ -98,9 +98,9 @@ func TestIntegrationReusedIDsHaveNoMarkings(t *testing.T) {
 // the group and user when their organization is deleted or its data erased, so that nobody else gets it with their ID.
 func TestIntegrationMarkingsOfOtherOrganizationsGoWithTheOrganization(t *testing.T) {
 	for name, remove := range map[string]func(context.Context, iam.Store) error{
-		"deleted": func(ctx context.Context, s iam.Store) error { return s.DeleteOrganization(ctx, "LEAVING") },
+		"deleted": func(ctx context.Context, s iam.Store) error { return s.DeleteOrganization(ctx, "leaving") },
 		"erased": func(ctx context.Context, s iam.Store) error {
-			if left := s.EraseOrganizationData(ctx, "LEAVING").Failed; len(left) > 0 {
+			if left := s.EraseOrganizationData(ctx, "leaving").Failed; len(left) > 0 {
 				return fmt.Errorf("not erased: %v", left)
 			}
 			return nil
@@ -108,19 +108,19 @@ func TestIntegrationMarkingsOfOtherOrganizationsGoWithTheOrganization(t *testing
 	} {
 		t.Run(name, func(t *testing.T) {
 			markingTables(t, func(t *testing.T, f markingFixture) {
-				marking := f.organization(t, "STAYING")
-				f.organization(t, "LEAVING")
-				f.subjects(t, "LEAVING", "grp-hangar", "usr-mia")
-				f.subjects(t, "STAYING", "grp-tower", "usr-noah")
-				f.assign(t, "STAYING", marking, "grp-hangar", "usr-mia")
-				f.assign(t, "STAYING", marking, "grp-tower", "usr-noah")
+				marking := f.organization(t, "staying")
+				f.organization(t, "leaving")
+				f.subjects(t, "leaving", "grp-hangar", "usr-mia")
+				f.subjects(t, "staying", "grp-tower", "usr-noah")
+				f.assign(t, "staying", marking, "grp-hangar", "usr-mia")
+				f.assign(t, "staying", marking, "grp-tower", "usr-noah")
 
 				if err := remove(t.Context(), f); err != nil {
 					t.Fatal(err)
 				}
-				f.subjects(t, "STAYING", "grp-hangar", "usr-mia")
-				f.expect(t, "STAYING", "grp-hangar", "usr-mia")
-				f.expect(t, "STAYING", "grp-tower", "usr-noah", marking)
+				f.subjects(t, "staying", "grp-hangar", "usr-mia")
+				f.expect(t, "staying", "grp-hangar", "usr-mia")
+				f.expect(t, "staying", "grp-tower", "usr-noah", marking)
 			})
 		})
 	}

@@ -393,7 +393,7 @@ func TestRFC8693DelegationDeviceFlowMFAPATAndSCIM(t *testing.T) {
 		t.Fatalf("SCIM sync = %+v err=%v", syncRes, err)
 	}
 	pol, err := svc.RuntimePolicy(ctx)
-	if err != nil || pol.GroupClearances["qa_lab"] != ClearanceConfidential {
+	if err != nil || pol.GroupClearances["default:qa_lab"] != ClearanceConfidential || pol.GroupClearances["qa_lab"] != ClearanceConfidential {
 		t.Fatalf("RuntimePolicy missing qa_lab CONFIDENTIAL: %+v err=%v", pol, err)
 	}
 	if len(store.Notifications) == 0 {

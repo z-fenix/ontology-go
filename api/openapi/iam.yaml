@@ -1527,6 +1527,9 @@ paths:
     post:
       operationId: createOrganization
       summary: Create or upsert a tenant organization (platform admin)
+      description: >-
+        The ID of a new organization has up to 63 lowercase letters, digits, - and _, and starts with a letter or digit (400
+        NAME_NOT_ALLOWED), because the names of its groups and roles in OpenFGA include it.
       tags:
         - organizations
       responses:

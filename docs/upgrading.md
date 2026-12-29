@@ -4,7 +4,7 @@
 
 ## 下一个版本（未发布，从 1.2.0 升级）
 
-数据库迁移为 `000104`、`000105`。
+数据库迁移为 `000104`、`000105`、`000106`。
 
 ### 函数修改对象必须带版本号
 
@@ -122,11 +122,40 @@
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
 
+### 同名的组和角色不再跨组织生效（安全修复，迁移 `000106`）
+
+1.2.0 及以前的版本都受影响。有多个组织的部署请尽快升级。只有 `default` 一个组织的部署不受影响，也没有名称变化。
+
+- **OpenFGA 里的组和角色名称带上组织（请检查手工写入的授权）**：
+  - 此前不同组织的同名组和角色在 OpenFGA 里是同一个，成员和权限互通，内置角色 `org_admin` 也是如此。
+  - 现在其他组织的名称是 `group:org~<组织>~<名称>` 和 `role:org~<组织>~<名称>`，`default` 组织的名称不变。授权模型不用改。
+  - **`iam-service` 启动时自动替换**：先按数据库写入新名称，再删除旧名称，成员在此期间保留权限。连不上 OpenFGA 时每 30 秒重试。10 分钟后再检查一次，清除升级期间旧版 `iam-service` 又写入的记录。旧版运行超过 10 分钟的，请在停掉旧版后重启一次 `iam-service`。
+  - **手工写入的记录只在含义明确时转换**：记录的对象属于某个组织（如 `aircraft:org~acme~B-1`、`organization:acme`）且该组织有这个组或角色；记录的是某个账号的成员身份，且账号所在组织有这个组或角色；或者只有一个组织有这个组或角色。其他的不变，从此只对 `default` 组织有效，**其他组织的同名组会失去这些权限**。
+  - 升级前请用此语句列出多个组织共用的名称，再检查手工授予它们的权限（每个部署都有 `org_admin`，由 `iam-service` 处理）：`SELECT 'group' AS kind, name, string_agg(org_id, ', ' ORDER BY org_id) AS orgs FROM iam."group" GROUP BY name HAVING count(*) > 1 UNION ALL SELECT 'role', name, string_agg(org_id, ', ' ORDER BY org_id) FROM iam.role GROUP BY name HAVING count(*) > 1;` 需要保留的，可以在升级前就用新名称写入。
+  - 升级后，未转换的记录在审计日志 `fga.separate_organization_names` 的 `unclear` 里，`iam-service` 的日志也会逐条列出。每个存储只转换一次；以后手工写入 `group:<名称>` 时，指的总是 `default` 组织的组。
+  - **本体里 `authz.tuples` 模板的 `group:` 和 `role:`** 现在指对象所属组织的组和角色，本体不用改。请先升级 `iam-service`，再升级 `fga-sync`，否则其他组织的成员会暂时失去这些权限。`fga-sync` 在下一次全量对账（默认 10 分钟内）或 `fga-sync --once` 时替换剩下的记录。
+- **新建组织时检查 ID**：`POST` 和 `PUT /api/v1/iam/organizations` 新建的组织，ID 只能用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 63 个字符，否则返回 `400 NAME_NOT_ALLOWED`。已有的组织仍可修改，但请用此语句检查它们的 ID，不符合的请新建组织来代替：`SELECT id, name FROM iam.organization WHERE id !~ '^[a-z0-9][a-z0-9_-]{0,62}$';`
+- **只有平台组织的管理员可以用 `X-Org-Id` 切换组织（请检查以前的操作）**：
+  - 此前切换组织时没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，否则返回 `403 CROSS_TENANT_FORBIDDEN`。在本组织内的权限不变。
+  - 用此语句列出其他组织里与平台管理员同名的组和角色。有结果时，请查看其成员在审计日志里的操作：`SELECT org_id, 'group' AS kind, name FROM iam."group" WHERE name = 'sys_admin' AND org_id <> 'default' UNION ALL SELECT org_id, 'role', name FROM iam.role WHERE name = 'platform_admin' AND org_id <> 'default';`
+  - **使用外部身份提供方时**：平台管理员的令牌里 `org_id`（或 `org`）必须是 `default`；没有设置 `ONTO_OIDC_REQUIRE_ORG=true` 时也可以不带。是其他值的，升级后不能再切换组织。
+  - **`ONTO_OMS_TOKEN`**：处理非默认组织的后台服务（如 `indexer`、`automate-service`），令牌也必须属于 `default` 组织的平台管理员。
+- **组的密级只在本组织内生效（请检查同名但密级不同的组）**：
+  - 此前各服务按组名查密级，不同组织的同名组都取其中最高的，成员可能看到本不该看到的属性。
+  - 升级后这些成员能看到的属性可能变少。用此语句列出受影响的组：`SELECT name, string_agg(org_id || '=' || clearance, ', ' ORDER BY org_id) AS clearances FROM iam."group" GROUP BY name HAVING count(DISTINCT clearance) > 1;`
+  - 请先升级 `iam-service`，再升级其他服务。升级期间，非默认组织的组密级可能暂不生效，成员只有个人密级或 `INTERNAL`；默认组织不受影响。
+- **智能体工作台的授权页只对平台管理员开放（请检查已有的授权）**：
+  - 此前这个页面（`POST /api/workbench/admin/permissions`）没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，并属于 `ONTO_WORKBENCH_ADMIN_GROUPS` 所列的组（默认 `sys_admin`），否则返回 `403 ADMIN_ONLY`。
+  - **已经写入的元组不会自动删除。** 有多个组织并使用工作台的部署，请查看谁有平台权限：`GET /api/v1/iam/fga/tuples?object=organization:default&relation=admin`、`?object=resource:iam_admin&relation=grant` 和 `?object=role:platform_admin&relation=assignee`，再用 `DELETE /api/v1/iam/fga/tuples` 删除多余的。
+  - 其他组织的管理员不能再在工作台里授权。平台管理员可以带 `X-Org-Id` 代为操作，授权写到该组织的对象上。
+
+**需要退回 1.2.0 时**：这些漏洞会重新出现。1.2.0 会重新写入旧名称，但不会更新新名称的记录：移出组的成员会继续拥有手工授予新名称的权限，请把这些授权改回旧名称，并删除新名称的记录。再次升级前执行 `DELETE FROM authz.iam_store;`，`iam-service` 就会重新转换手工写入的记录。
+
 ### OpenFGA 无法保存的名称不再接受
 
 - **新建或改名时会检查名称（请检查创建账号、组、角色和应用的程序）**：
-  - OpenFGA 不能保存含 `:`、`#`、空格或控制字符的名称，也不能保存单独的 `*`、含 `*` 的组名和角色名，以及过长的名称（用户名最长 507 字节，组名约 250 个字符且不超过 499 字节，一个汉字占 3 字节）。1.2.0 会接受这些名称，但其所有者得不到任何权限；只要有一个这样的账号，所有组织的权限变更都写不进 OpenFGA。
-  - 现在返回 `400 NAME_NOT_ALLOWED` 并说明原因，SCIM 返回 `400 invalidValue`。检查包括用户名、组名、角色名、应用的 client ID、组织 ID、组织的本体和授权的对象，适用于管理接口、SCIM、目录同步、外部身份首次登录和开通组织。中文、邮箱地址以及 `/`、`|`、`~`、`\` 仍可使用。
+  - OpenFGA 不能保存含 `:`、`#`、空格或控制字符的名称，也不能保存单独的 `*`、含 `*` 的组名和角色名，以及过长的名称（用户名最长 507 字节，`default` 组织的组名和角色名约 250 个字符且不超过 498 字节，其他组织再减去 `org~<组织>~` 的长度；一个汉字占 3 字节）。1.2.0 会接受这些名称，但其所有者得不到任何权限；只要有一个这样的账号，所有组织的权限变更都写不进 OpenFGA。
+  - 现在返回 `400 NAME_NOT_ALLOWED` 并说明原因，SCIM 返回 `400 invalidValue`。检查包括用户名、组名、角色名、应用的 client ID、组织 ID、组织的本体和授权的对象，适用于管理接口、SCIM、目录同步、外部身份首次登录和开通组织。中文、邮箱地址以及 `/`、`|`、`~`、`\` 仍可使用，新组织的 ID 除外（见[上文](#同名的组和角色不再跨组织生效安全修复迁移-000106)）。
   - **外部身份首次登录**：如果用户名映射到含空格的字段（例如显示名），新用户将无法登录，登录页会提示联系管理员，审计日志里有 `auth.federation`，结果为 `DENIED`。请把身份源的 `username` 映射改为登录名或邮箱。
 - **目录同步会保存其余条目，并列出未保存的条目（请让调用方检查 `refused`）**：`POST /api/v1/iam/scim/sync` 和 `POST /api/v1/iam/providers/{id}/sync` 遇到不接受的名称时仍返回 `200`，响应和审计日志的 `refused` 列出每个未保存的条目和原因。LDAP 同步因其他原因没能建立的账号也列在这里，此前没有任何提示。
 - **已有的名称继续保留，但仍然没有权限（升级前请检查）**：
@@ -141,13 +170,14 @@
       UNION ALL SELECT 'organization', id, id, 243, 499 FROM iam.organization
       UNION ALL SELECT 'ontology', id, unnest(allowed_ontologies), 247, 988 FROM iam.organization
     ) n
+    CROSS JOIN LATERAL (SELECT CASE WHEN kind IN ('group', 'role') AND org_id <> 'default' THEN 5 + length(org_id) ELSE 0 END AS prefix) p
     WHERE name ~ '[\u0001-\u0020\u007f-\u009f:#]' OR name IN ('', '*') OR (kind IN ('group', 'role') AND name LIKE '%*%')
-       OR char_length(name) > chars OR octet_length(name) > bytes
+       OR char_length(name) > chars - prefix OR octet_length(name) > bytes - prefix
     ORDER BY 1, 2, 3;
     ```
 
   - **账号**：升级后用 `PUT /api/v1/iam/users/{id}` 改名，请求体为 `{"username": "..."}`，也可以由 SCIM 目录改名。组、角色和授权保留，已登录的会话失效，需要重新登录。对象属性和审批记录里的旧用户名不会改变。其他账号仍不能通过这个接口改名，请求里的新用户名会被忽略，与以前相同。
-  - **组和角色**：直接改名。**应用和组织**：client ID 和组织 ID 不能修改，需要重新创建。
+  - **组和角色**：直接改名。其他组织的组和角色如果只是加上组织后才过长，在 1.2.0 里有权限，升级后会失去，请在升级前改名。**应用和组织**：client ID 和组织 ID 不能修改，需要重新创建。
 - **管理员可以看到 OpenFGA 缺少哪些权限（新功能）**：
   - 平台管理员用 `GET /api/v1/iam/fga/tuples/outstanding` 列出，控制台的 OpenFGA 页面也会显示警告和列表。状态 `REFUSED` 表示 OpenFGA 不接受，并附原因；`WAITING` 表示新权限尚未生效；`REMOVAL_WAITING` 表示已收回的权限可能仍然有效。后两种会自动重试。
   - 如果某次修改产生了被拒绝的权限，响应带有 `X-Onto-Authz-Refused: true`，审计日志里有 `fga.sync`，结果为 `FAILED`。`iam-service` 重启后会再记录一次。被拒绝的权限仍会写入日志，并计入 `onto_fga_sync_errors_total{stage="iam_refused"}`，已有的告警 `OntologyFGASyncErrors` 不变。
@@ -155,12 +185,12 @@
 ### SCIM 目录同步不再改变组名
 
 - **目录更新组时，显示名称没变，组名就不变（无需操作）**：
-  - 组名是 OpenFGA 里的 `group:<组名>`，密级配置、共享和审批组也用它。此前目录通过标准 SCIM 接口（`/scim/v2/Groups`）每次发来显示名称，即使没有改变，都会重新生成组名，而且只保留英文字母、数字和 `_`、`.`、`-`：“维修组”每次都得到新的随机名称 `group_<随机>`，手工授予旧组名的权限不再适用于新成员。
+  - 组名是 OpenFGA 里的 `group:<组名>`（其他组织是 `group:org~<组织>~<组名>`），密级配置、共享和审批组也用它。此前目录通过标准 SCIM 接口（`/scim/v2/Groups`）每次发来显示名称，即使没有改变，都会重新生成组名，而且只保留英文字母、数字和 `_`、`.`、`-`：“维修组”每次都得到新的随机名称 `group_<随机>`，手工授予旧组名的权限不再适用于新成员。
   - 现在只有目录里的显示名称改变时，组名才跟着改变。这时引用旧组名的授权和配置需要改为新名称，与其他改名相同。只改大小写不算改变。
 - **新建的组保留各种文字，不同的组不再冲突（无需操作）**：
   - “维修A组”的组名现在是 `维修a组`。此前“维修A组”和“质检A组”都得到 `a`，第二个返回 `409`，无法同步。英文名称的规则不变，例如 `Flight Ops` 仍是 `flight_ops`。
   - 不同的显示名称仍得到相同组名时，后建的组加上固定后缀，例如先有 `C++`（`c`），再建 `C#`，得到 `c_` 加 8 位十六进制数。只含符号的显示名称得到 `group_` 加 8 位十六进制数。同一显示名称总是得到同一后缀。
-  - 组名最长 250 个字符且不超过 499 字节，一个汉字占 3 字节。显示名称得到更长的组名时，目录收到 `400 invalidValue`，组不会建立或改名；在管理接口里返回 `400 NAME_NOT_ALLOWED`，见[上文](#openfga-无法保存的名称不再接受)。
+  - `default` 组织的组名最长 250 个字符且不超过 499 字节，其他组织再减去 `org~<组织>~` 的长度，一个汉字占 3 字节。显示名称得到更长的组名时，目录收到 `400 invalidValue`，组不会建立或改名；在管理接口里返回 `400 NAME_NOT_ALLOWED`，见[上文](#openfga-无法保存的名称不再接受)。
 - **同一组织里显示名称相同的组不能再由目录新建（请检查手工建立的组）**：现在按显示名称判断重复，不分大小写，返回 `409 uniqueness`。此前只比较组名，所以手工建立的组如果组名不同，目录还能再建一个显示名称相同的组。已有的重复组可以照常更新。
 - **已有的组保留现在的组名（升级后可以改名）**：
   - 用此语句列出组名没有保留显示名称全部文字的组：

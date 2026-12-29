@@ -324,11 +324,11 @@ func TestIntegrationRemovalsTakeRightsAway(t *testing.T) {
 		f.call(t, http.MethodPost, "/api/v1/iam/organizations/onboard", map[string]any{"id": "skyline", "name": "skyline", "adminUsername": "skyline.admin",
 			"adminPassword": "Skyline@2026-pass", "allowedOntologies": []string{"leasing"}})
 	}
-	ofOnboarded := append(inBothStores("user:skyline.admin", "member", "group:skyline_admins"), append(append(append(
+	ofOnboarded := append(inBothStores("user:skyline.admin", "member", "group:org~skyline~skyline_admins"), append(append(append(
 		inSharedStore("user:skyline.admin", "admin", "organization:skyline"),
-		inSharedStore("user:skyline.admin", "assignee", "role:org_admin")...),
+		inSharedStore("user:skyline.admin", "assignee", "role:org~skyline~org_admin")...),
 		inSharedStore("user:skyline.admin", "owner", "ontology:leasing")...),
-		inSharedStore("role:org_admin#assignee", "admin", "organization:skyline")...)...)
+		inSharedStore("role:org~skyline~org_admin#assignee", "admin", "organization:skyline")...)...)
 	cases := []struct {
 		name string
 		// before gives the rights in lost, remove takes them away.

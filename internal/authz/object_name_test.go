@@ -42,6 +42,20 @@ func TestObjectNames(t *testing.T) {
 }
 
 // Objects a tuple points at carry the organization as well; users and scopes outside the ontology do not.
+// Every organization has its own groups and roles, also when their names are the same.
+func TestTemplatesNameGroupsAndRolesOfTheOrganization(t *testing.T) {
+	for _, tc := range []struct{ org, target, want string }{
+		{"acme", "group:ops#member", "group:org~acme~ops#member"},
+		{"acme", "role:releaser#assignee", "role:org~acme~releaser#assignee"},
+		{"default", "group:ops#member", "group:ops#member"},
+		{"acme", "base:SHA", "base:SHA"},
+	} {
+		if got := tupleTarget(tenant.WithOrg(context.Background(), tc.org), woOntology(), tc.target); got != tc.want {
+			t.Errorf("%s in %s: %s, want %s", tc.target, tc.org, got, tc.want)
+		}
+	}
+}
+
 func TestDesiredTuplesNameTheOrganization(t *testing.T) {
 	got := DesiredTuples(tenant.WithOrg(context.Background(), "acme"), woOntology(), woType(), "WO-1",
 		map[string]any{"tailNumber": "B-1", "technicianId": "T-1"}, false)

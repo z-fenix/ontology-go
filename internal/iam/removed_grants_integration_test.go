@@ -14,12 +14,12 @@ import (
 func TestIntegrationGrantsOfOtherOrganizationsGoWithTheOrganization(t *testing.T) {
 	for name, remove := range map[string]func(*testing.T, iam.Store){
 		"deleted": func(t *testing.T, s iam.Store) {
-			if err := s.DeleteOrganization(t.Context(), "LEAVING"); err != nil {
+			if err := s.DeleteOrganization(t.Context(), "leaving"); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"erased": func(t *testing.T, s iam.Store) {
-			erasure := s.EraseOrganizationData(t.Context(), "LEAVING")
+			erasure := s.EraseOrganizationData(t.Context(), "leaving")
 			if len(erasure.Failed) > 0 {
 				t.Fatalf("not erased: %v", erasure.Failed)
 			}
@@ -30,8 +30,8 @@ func TestIntegrationGrantsOfOtherOrganizationsGoWithTheOrganization(t *testing.T
 	} {
 		t.Run(name, func(t *testing.T) {
 			markingTables(t, func(t *testing.T, f markingFixture) {
-				f.organization(t, "STAYING")
-				f.organization(t, "LEAVING")
+				f.organization(t, "staying")
+				f.organization(t, "leaving")
 				subjects := func(org, group, user, role string) {
 					t.Helper()
 					f.subjects(t, org, group, user)
@@ -46,20 +46,20 @@ func TestIntegrationGrantsOfOtherOrganizationsGoWithTheOrganization(t *testing.T
 						t.Fatal(err)
 					}
 				}
-				subjects("LEAVING", "grp-hangar", "usr-mia", "role-releaser")
-				subjects("STAYING", "grp-tower", "usr-noah", "role-planner")
-				grant("grt-hangar", "STAYING", "group", "grp-hangar")
-				grant("grt-mia", "STAYING", "user", "usr-mia")
-				grant("grt-releaser", "STAYING", "role", "role-releaser")
-				grant("grt-tower", "STAYING", "group", "grp-tower")
-				grant("grt-noah", "STAYING", "user", "usr-noah")
-				grant("grt-planner", "STAYING", "role", "role-planner")
-				grant("grt-leaving-hangar", "LEAVING", "group", "grp-hangar")
-				grant("grt-leaving-tower", "LEAVING", "group", "grp-tower")
+				subjects("leaving", "grp-hangar", "usr-mia", "role-releaser")
+				subjects("staying", "grp-tower", "usr-noah", "role-planner")
+				grant("grt-hangar", "staying", "group", "grp-hangar")
+				grant("grt-mia", "staying", "user", "usr-mia")
+				grant("grt-releaser", "staying", "role", "role-releaser")
+				grant("grt-tower", "staying", "group", "grp-tower")
+				grant("grt-noah", "staying", "user", "usr-noah")
+				grant("grt-planner", "staying", "role", "role-planner")
+				grant("grt-leaving-hangar", "leaving", "group", "grp-hangar")
+				grant("grt-leaving-tower", "leaving", "group", "grp-tower")
 
 				remove(t, f)
-				subjects("STAYING", "grp-hangar", "usr-mia", "role-releaser")
-				for org, want := range map[string][]string{"STAYING": {"grt-noah", "grt-planner", "grt-tower"}, "LEAVING": nil} {
+				subjects("staying", "grp-hangar", "usr-mia", "role-releaser")
+				for org, want := range map[string][]string{"staying": {"grt-noah", "grt-planner", "grt-tower"}, "leaving": nil} {
 					grants, err := f.ListPermissionGrants(t.Context(), org)
 					if err != nil {
 						t.Fatal(err)

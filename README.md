@@ -555,7 +555,7 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - 地址格式：PostgreSQL、MySQL 和 Kafka 与 `ONTO_SOURCE_<CONNECTOR>_DSN` 相同；S3 为 `https://<访问密钥>:<私有密钥>@<主机>/<桶>?region=<区域>`，特殊字符要做 URL 编码，桶和区域可省略，此时用连接器里的值。
 - 没有配置地址的类型跳过，原因显示在运行状态里。更换密钥或白名单后，下一轮生效。
 - `tenantScope: SHARED` 的类型所有组织都能看到，只由拥有该本体的组织同步。
-- 索引器需要 `ONTO_SECRETS_MASTER_KEY`，`ONTO_OMS_TOKEN` 的身份必须是平台管理员。
+- 索引器需要 `ONTO_SECRETS_MASTER_KEY`，`ONTO_OMS_TOKEN` 的身份必须是 `default` 组织的平台管理员。
 - `--org <组织>` 只处理一个组织。`--force` 只对默认组织或 `--org` 指定的组织生效。
 
 限制：
@@ -632,7 +632,7 @@ rules:
 - `authz.derived_tuple` 记录“由对象数据推导出的元组”，属性改变或对象删除时只删除这些元组，手工授予或其他系统维护的元组不受影响。
 - **增量**：读取 action-service 和 indexer 写入的 `ObjectEdited` outbox 事件，处理到哪里记录在 `authz.sync_cursor`；失败时游标不前进，下一轮重试。
 - **全量**：定期（默认 10 分钟）或 `fga-sync --once` 全量对账，修复遗漏。
-- **对象名**：默认组织是 `类型:主键`，其他组织是 `类型:org~<组织>~<主键>`，所以不同组织的同名主键不会共享授权。`base:`、`group:`、`user:`、`kb_space:` 由各组织共用。fga-sync 对每个启用的组织分别推导元组，各有自己的游标。
+- **对象名**：默认组织是 `类型:主键`，其他组织是 `类型:org~<组织>~<主键>`，所以不同组织的同名主键不会共享授权。模板里的 `group:` 和 `role:` 同样如此，指对象所属组织的组和角色。`base:`、`user:`、`kb_space:` 由各组织共用。fga-sync 对每个启用的组织分别推导元组，各有自己的游标。
 - **中途崩溃**：要写入和删除的元组先在 `authz.derived_tuple` 里记为未确认，OpenFGA 完成后再确认。未确认的由下一轮（或接管的副本）重新处理，即使对象已经又变了，也不会留下多余的权限。写入和删除都是幂等的（`on_duplicate`/`on_missing: ignore`）；单次请求按 OpenFGA 默认上限 100 条分批。
 - **多副本**：与索引器相同，见[上文](#数据同步管道indexer)。上次全量对账的时间存在数据库里，接管或重启后不必立刻重做。
 
@@ -1204,7 +1204,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **审批**：动作需要审批时，自动化提交审批申请，执行记为 `PENDING_APPROVAL`，通过后以该自动化的身份执行。同一事件重复投递只产生一份申请。
 - **函数步骤**：`effects` 里的 `functionCall` 以该自动化的身份 `automate:<名称>` 调用 query-service，和它的动作步骤一致。函数要读的对象和动作所需的关系需要在 OpenFGA 里授权给 `user:automate~<组织>~<名称>`（默认组织为 `default`）；它没有组、角色和标记，读不到带标记或高密级的数据。身份由内置 IAM 签发短期只读令牌，使用外部身份源的部署不能运行函数步骤（`FUNCTION_UNAVAILABLE`）。
 - **定时动作**：提交动作时带上 `scheduledAt`，由 automate-service 到时执行；需要审批的，通过后也要等到计划时间，到期前可以撤回。执行时按发起人当时的权限以及对象当时的状态和版本重新检查，账号停用或失去权限时不执行并通知发起人。iam-service 暂时连不上时稍后重试，超过计划时间 24 小时记为 `FAILED`。执行中断的动作和汇总通知在 5 分钟后由其他副本接手，不会重复执行。没有启用 automate-service（`SCHEDULED_ACTIONS_DISABLED`）或内置 IAM（`SCHEDULED_ACTIONS_NEED_IAM`）时，预约被拒绝。
-- **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。
+- **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是 `default` 组织的平台管理员。新增或停用组织约 30 秒内生效。
 - **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
 
 ## 回写目标（writebackSinks）

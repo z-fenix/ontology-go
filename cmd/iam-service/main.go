@@ -207,6 +207,15 @@ func main() {
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
 	go svc.KeepOpenFGAUpdated(ctx, 5*time.Second, time.Minute)
 	go func() {
+		svc.KeepSeparatingOrganizationNames(ctx, 30*time.Second)
+		go func() {
+			// During the upgrade an iam-service of a former version may have been running until now.
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Minute):
+				svc.KeepSeparatingOrganizationNames(ctx, 30*time.Second)
+			}
+		}()
 		svc.KeepReplacingServiceAccountTuples(ctx, 30*time.Second)
 		svc.LogUnrecordedTuples(ctx) // the former tuples of service accounts would be among them
 	}()

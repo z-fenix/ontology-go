@@ -26,8 +26,10 @@ type Principal struct {
 	Kind       string
 	OnBehalfOf string // for agents: the user the agent acts for
 	OrgID      string // active tenant/organization boundary (defaults to "default" in dev headers)
-	Groups     []string
-	Roles      []string
+	// AccountOrgID is the organization of the account while it works in another one (ApplyOrgOverride), otherwise empty.
+	AccountOrgID string
+	Groups       []string
+	Roles        []string
 	// Scopes are the OAuth scopes granted to the token ("scope" or "scp" claim); nil for
 	// development header authentication.
 	Scopes []string
@@ -213,7 +215,7 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		if p.OnBehalfOf != "" {
 			effectiveSub = p.OnBehalfOf
 		}
-		p.Clearance = b.Policy.EffectiveClearance(effectiveSub, p.Groups, p.Clearance)
+		p.Clearance = b.Policy.EffectiveClearance(p.OrgID, effectiveSub, p.Groups, p.Clearance)
 		p.Markings = b.Policy.EffectiveMarkings(p.OrgID, effectiveSub, p.Groups, p.Markings)
 	}
 	if err := checkAccess(p, r, b.EnforceScopes); err != nil {
@@ -300,13 +302,25 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	return p, ok
 }
 
-// IsPlatformAdmin reports whether p holds platform-wide administrative privileges (sys_admin group or platform_admin role).
+// IsPlatformAdmin reports whether p is in the group sys_admin or has the role platform_admin. Every organization names its
+// groups and roles itself, so it takes OfPlatformOrg as well to be an administrator of the platform.
 func IsPlatformAdmin(p Principal) bool {
 	return HasAnyGroup(p, []string{"sys_admin"}) || intersects(p.Roles, []string{"platform_admin"})
 }
 
-// ApplyOrgOverride validates an optional X-Org-Id header for cross-tenant platform_admin access.
-// Non-admin callers specifying a different organization are rejected with 403 PERMISSION_DENIED.
+// OfPlatformOrg reports whether the account belongs to the platform organization (tenant.DefaultOrgID), whichever
+// organization it works in.
+func (p Principal) OfPlatformOrg() bool {
+	org := p.AccountOrgID
+	if org == "" {
+		org = p.OrgID
+	}
+	return org == "" || org == tenant.DefaultOrgID
+}
+
+// ApplyOrgOverride lets administrators of the platform organization (tenant.DefaultOrgID) work in the organization that
+// the X-Org-Id header names. Everyone else gets 403 CROSS_TENANT_FORBIDDEN for any organization but their own, also
+// administrators of another organization, whose groups and roles may have the same names.
 func ApplyOrgOverride(p Principal, r *http.Request) (Principal, error) {
 	if p.OrgID == "" {
 		p.OrgID = tenant.DefaultOrgID
@@ -323,11 +337,11 @@ func ApplyOrgOverride(p Principal, r *http.Request) (Principal, error) {
 		return Principal{}, apperr.BadRequest("INVALID_ORG_ID", "%v", err)
 	}
 	if targetOrg != p.OrgID {
-		if !IsPlatformAdmin(p) {
+		if !p.OfPlatformOrg() || !IsPlatformAdmin(p) {
 			return Principal{}, apperr.New(http.StatusForbidden, "CROSS_TENANT_FORBIDDEN",
-				"switching target organization %q requires platform_admin privileges", targetOrg)
+				"switching to organization %q requires platform_admin privileges in the platform organization %q", targetOrg, tenant.DefaultOrgID)
 		}
-		p.OrgID = targetOrg
+		p.AccountOrgID, p.OrgID = p.OrgID, targetOrg
 	}
 	return p, nil
 }

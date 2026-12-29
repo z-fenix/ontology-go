@@ -9,11 +9,15 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ErrNameNotAllowed means that OpenFGA cannot store a name. Whoever had it would get no rights, although the change looks
 // successful.
 var ErrNameNotAllowed = errors.New("name is not allowed")
+
+// errOrganizationID is stricter than OpenFGA, see tenant.NormalizeOrgID.
+var errOrganizationID = errors.New("must have up to 63 lowercase letters, digits, - and _, and start with a letter or digit")
 
 // The stores call these checks with what they have now (nil if it is new), so that no way to create or rename something
 // gets around them. Names from before there were checks (up to version 1.2.0) stay valid until they are changed: whoever
@@ -30,7 +34,7 @@ func checkGroup(g, cur *Group) error {
 	if cur != nil && cur.Name == g.Name {
 		return nil
 	}
-	name := "group:" + g.Name
+	name := nameWithOrganization(g.OrgID, "group", g.Name)
 	return notAllowed("group name", g.Name, authz.CheckObjectName(name), authz.CheckUserName(name, "member"))
 }
 
@@ -38,7 +42,7 @@ func checkRole(r, cur *Role) error {
 	if cur != nil && cur.Name == r.Name {
 		return nil
 	}
-	name := "role:" + r.Name
+	name := nameWithOrganization(r.OrgID, "role", r.Name)
 	return notAllowed("role name", r.Name, authz.CheckObjectName(name), authz.CheckUserName(name, "assignee"))
 }
 
@@ -51,11 +55,9 @@ func checkApplication(a, cur *Application) error {
 }
 
 func checkOrganization(o, cur *Organization) error {
-	if cur == nil {
-		name := "organization:" + o.ID
-		if err := notAllowed("organization ID", o.ID, authz.CheckObjectName(name), authz.CheckUserName(name, "")); err != nil {
-			return err
-		}
+	// The names of its groups and roles include the ID. They must not be those of another organization.
+	if id, err := tenant.NormalizeOrgID(o.ID); cur == nil && (err != nil || id != o.ID) {
+		return notAllowed("organization ID", o.ID, errOrganizationID)
 	}
 	for _, ont := range o.AllowedOntologies {
 		if cur != nil && slices.Contains(cur.AllowedOntologies, ont) {
