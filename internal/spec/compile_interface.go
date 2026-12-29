@@ -443,6 +443,9 @@ func (c *compiler) narrowerLinkTarget(a, b string) (string, bool) {
 // checkInterfaceLinks validates interfaceType.links after all object types and interfaces exist.
 func (c *compiler) checkInterfaceLinks() {
 	for _, iname := range keys(c.out.InterfaceTypes) {
+		if strings.Contains(iname, ".") {
+			continue // imported upstream interface links were validated in their provider ontology
+		}
 		it := c.out.InterfaceTypes[iname]
 		seen := map[string]bool{}
 		for i, il := range it.Links {
@@ -496,6 +499,10 @@ func (c *compiler) checkImplements(f string, n *yaml.Node, p string, ot *ObjectT
 			}
 			continue
 		}
+		if strings.Contains(name, ".") && ot.IsVirtual() {
+			c.errf("FD003", pos, p+".implements", "virtual object type %q cannot implement imported cross-ontology interface %q", ot.APIName, name)
+			continue
+		}
 		for _, pname := range it.PropertyOrder {
 			ip := it.Properties[pname]
 			op, ok := ot.Properties[pname]
@@ -528,12 +535,27 @@ func (c *compiler) checkImplements(f string, n *yaml.Node, p string, ot *ObjectT
 			}
 			if strings.HasPrefix(il.Target, "@") {
 				targetIf := strings.TrimPrefix(il.Target, "@")
-				tgtOT := c.out.ObjectTypes[nav.Target]
-				if tgtOT == nil || !tgtOT.ImplementsInterface(targetIf) {
-					c.errf("IM002", pos, p+".implements", "link %s.%s targets %s, which does not implement %s required by interface %q",
-						ot.APIName, il.APIName, nav.Target, il.Target, name)
+				if nav.TargetOntology == "" {
+					tgtOT := c.out.ObjectTypes[nav.Target]
+					if tgtOT == nil || !tgtOT.ImplementsInterface(targetIf) {
+						c.errf("IM002", pos, p+".implements", "link %s.%s targets %s, which does not implement %s required by interface %q",
+							ot.APIName, il.APIName, nav.Target, il.Target, name)
+					}
+				} else {
+					alias, bareIf, hasDot := strings.Cut(targetIf, ".")
+					up := c.importByAlias[alias]
+					if !hasDot || up == nil || up.APIName != nav.TargetOntology || up.ObjectTypes[nav.Target] == nil || !up.ObjectTypes[nav.Target].ImplementsInterface(bareIf) {
+						c.errf("IM002", pos, p+".implements", "link %s.%s targets %s.%s, which does not implement %s required by interface %q",
+							ot.APIName, il.APIName, nav.TargetOntology, nav.Target, il.Target, name)
+					}
 				}
-			} else if nav.Target != il.Target {
+			} else if alias, bareOT, hasDot := strings.Cut(il.Target, "."); hasDot {
+				up := c.importByAlias[alias]
+				if up == nil || nav.TargetOntology != up.APIName || nav.Target != bareOT {
+					c.errf("IM002", pos, p+".implements", "link %s.%s targets %s (ontology %q), but imported interface %q requires target %s",
+						ot.APIName, il.APIName, nav.Target, nav.TargetOntology, name, il.Target)
+				}
+			} else if nav.TargetOntology != "" || nav.Target != il.Target {
 				c.errf("IM002", pos, p+".implements", "link %s.%s targets %s, but interface %q requires target %s",
 					ot.APIName, il.APIName, nav.Target, name, il.Target)
 			}

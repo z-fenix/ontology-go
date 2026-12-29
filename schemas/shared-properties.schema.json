@@ -40,7 +40,7 @@
           "$ref": "common.schema.json#/$defs/propertyType"
         },
         "valueType": {
-          "$ref": "common.schema.json#/$defs/typeName"
+          "$ref": "common.schema.json#/$defs/qualifiedTypeName"
         },
         "constraints": {
           "$ref": "common.schema.json#/$defs/constraints"

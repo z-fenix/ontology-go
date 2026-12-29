@@ -182,6 +182,7 @@ type compiler struct {
 	webhooks         []located[Webhook]
 	migrations       []located[Migration]
 	linkNames        map[string]map[string]string // objectType -> navigation name -> link apiName
+	reverseLinkNames map[string]map[string]string // "<providerOnt>.<targetOT>" -> reverseNavName -> link apiName
 	out              *CompiledOntology
 	// interfaceTypes holds interfaceType/interfaceTypes blocks, compiled before object types so
 	// that an object type's `implements` list can be checked against known interfaces.
@@ -213,10 +214,11 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		up = map[string]*CompiledOntology{}
 	}
 	c := &compiler{
-		upstream:      up,
-		importByAlias: map[string]*CompiledOntology{},
-		importByName:  map[string]OntologyImport{},
-		linkNames:     map[string]map[string]string{},
+		upstream:         up,
+		importByAlias:    map[string]*CompiledOntology{},
+		importByName:     map[string]OntologyImport{},
+		linkNames:        map[string]map[string]string{},
+		reverseLinkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
 			Connectors:         map[string]Connector{},
 			CipherChannels:     map[string]*CipherChannel{},
@@ -275,6 +277,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	}
 	c.resolveInterfaceInheritance()
 	c.checkInterfaceLinks()
+	c.checkExportedInterfaceContracts()
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, ot.Implements)

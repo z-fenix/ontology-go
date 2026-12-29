@@ -155,6 +155,10 @@ type column struct {
 
 type tableMeta struct {
 	ot           *spec.ObjectType
+	ont          *spec.CompiledOntology // owning ontology when referencing a federated table
+	ontName      string                 // owning ontology apiName when referencing a federated table
+	visKey       string                 // VisMap lookup key (defaults to ot.APIName; "<ont>.<type>" for federated hops)
+	overlay      *ScenarioOverlay       // optional per-table overlay for federated union queries
 	ident        string
 	cols         []column
 	byProp       map[string]column

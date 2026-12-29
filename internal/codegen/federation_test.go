@@ -96,4 +96,18 @@ func TestFiveLanguageAndOpenAPICrossOntologyFederation(t *testing.T) {
 	if !strings.Contains(string(oapiBytes), "enterprise_core.CostCenter") {
 		t.Errorf("OpenAPI spec missing enterprise_core.CostCenter federated link description")
 	}
+
+	// Verify includeFederated & ontology fields across all 5 language OSDK runtimes.
+	if !strings.Contains(string(tsBytes), "includeFederated?: boolean") || !strings.Contains(string(tsBytes), "ontology?: string") {
+		t.Errorf("TypeScript SDK missing includeFederated or ontology field")
+	}
+	if !strings.Contains(string(pyBytes), "include_federated: Optional[bool] = None") || !strings.Contains(string(pyBytes), "ontology: Optional[str] = None") {
+		t.Errorf("Python SDK missing include_federated or ontology field")
+	}
+	if !strings.Contains(string(goBytes), `IncludeFederated bool`) || !strings.Contains(string(goBytes), `Ontology       string`) {
+		t.Errorf("Go SDK missing IncludeFederated or Ontology field")
+	}
+	if !strings.Contains(string(javaBytes), "Boolean includeFederated") || !strings.Contains(string(javaBytes), "String ontology") {
+		t.Errorf("Java SDK missing includeFederated or ontology field")
+	}
 }

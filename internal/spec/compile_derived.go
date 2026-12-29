@@ -165,6 +165,7 @@ func (c *compiler) checkDerivedProperties() {
 	}
 	c.checkDerivedCycles()
 	PropagateDerivedMarkings(c.out)
+	propagateCrossOntologyDerivedMarkings(c.out, c.upstream)
 }
 
 func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
@@ -208,15 +209,23 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 	}
 
 	if d.Select != nil {
-		targetOT, ok := c.walkDerivedLink(ot, prop.Pos, pp+".select.link", d.Select.Link, true)
+		targetOT, crossOnt, ok := c.walkDerivedLink(ot, prop.Pos, pp+".select.link", d.Select.Link, true)
 		if !ok {
 			return
 		}
 		tp := targetOT.Properties[d.Select.Property]
 		switch {
 		case tp == nil:
-			c.errf("OT019", prop.Pos, pp+".select.property", "target object type %s has no property %q%s",
+			code := "OT019"
+			if crossOnt != "" {
+				code = "FD003"
+			}
+			c.errf(code, prop.Pos, pp+".select.property", "target object type %s has no property %q%s",
 				targetOT.APIName, d.Select.Property, didYouMean(d.Select.Property, targetOT.PropertyOrder))
+		case crossOnt != "" && (tp.IsDerived() || tp.DerivedFrom != "" || tp.Cipher != nil || tp.Type.Base == TVector):
+			c.errf("FD003", prop.Pos, pp+".select.property",
+				"cross-ontology derived.select %s.%s must reference a persisted non-Cipher, non-vector property on %s.%s (got %s)",
+				ot.APIName, prop.APIName, crossOnt, targetOT.APIName, tp.APIName)
 		case tp.Type.Base == TVector:
 			c.errf("OT019", prop.Pos, pp+".select.property", "cannot derive from vector property %s.%s", targetOT.APIName, tp.APIName)
 		case tp.Type.String() != prop.Type.String():
@@ -227,9 +236,17 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 	}
 
 	if d.Aggregate != nil {
-		targetOT, ok := c.walkDerivedLink(ot, prop.Pos, pp+".aggregate.link", d.Aggregate.Link, false)
+		targetOT, crossOnt, ok := c.walkDerivedLink(ot, prop.Pos, pp+".aggregate.link", d.Aggregate.Link, false)
 		if !ok {
 			return
+		}
+		if crossOnt != "" && d.Aggregate.Property != "" {
+			if tp := targetOT.Properties[d.Aggregate.Property]; tp != nil && (tp.IsDerived() || tp.DerivedFrom != "" || tp.Cipher != nil || tp.Type.Base == TVector) {
+				c.errf("FD003", prop.Pos, pp+".aggregate.property",
+					"cross-ontology derived.aggregate %s.%s must reference a persisted non-Cipher, non-vector property on %s.%s (got %s)",
+					ot.APIName, prop.APIName, crossOnt, targetOT.APIName, tp.APIName)
+				return
+			}
 		}
 		op := strings.ToLower(strings.TrimSpace(d.Aggregate.Op))
 		d.Aggregate.Op = op
@@ -240,14 +257,22 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 			}
 			if d.Aggregate.Property != "" {
 				if tp := targetOT.Properties[d.Aggregate.Property]; tp == nil || tp.Type.Base == TVector {
-					c.errf("OT019", prop.Pos, pp+".aggregate.property", "target %s has no queryable property %q", targetOT.APIName, d.Aggregate.Property)
+					code := "OT019"
+					if crossOnt != "" {
+						code = "FD003"
+					}
+					c.errf(code, prop.Pos, pp+".aggregate.property", "target %s has no queryable property %q", targetOT.APIName, d.Aggregate.Property)
 				}
 			}
 		case "sum", "avg":
 			tp := targetOT.Properties[d.Aggregate.Property]
 			switch {
 			case d.Aggregate.Property == "" || tp == nil:
-				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a valid numeric property on %s", op, targetOT.APIName)
+				code := "OT019"
+				if crossOnt != "" {
+					code = "FD003"
+				}
+				c.errf(code, prop.Pos, pp+".aggregate.property", "%s requires a valid numeric property on %s", op, targetOT.APIName)
 			case !tp.Type.Base.IsNumeric():
 				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a numeric property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
 			case !prop.Type.Base.IsNumeric():
@@ -257,7 +282,11 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 			tp := targetOT.Properties[d.Aggregate.Property]
 			switch {
 			case d.Aggregate.Property == "" || tp == nil:
-				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a valid property on %s", op, targetOT.APIName)
+				code := "OT019"
+				if crossOnt != "" {
+					code = "FD003"
+				}
+				c.errf(code, prop.Pos, pp+".aggregate.property", "%s requires a valid property on %s", op, targetOT.APIName)
 			case !tp.Type.Base.IsScalar() || tp.Type.Base == TBoolean:
 				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires an orderable scalar property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
 			case prop.Type.Base != tp.Type.Base:
@@ -269,7 +298,15 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 		if w := d.Aggregate.Where; w != nil {
 			wp := targetOT.Properties[w.Field]
 			if w.Field == "" || wp == nil || wp.Type.Base == TVector {
-				c.errf("OT019", prop.Pos, pp+".aggregate.where", "aggregate.where references unknown property %q on %s", w.Field, targetOT.APIName)
+				code := "OT019"
+				if crossOnt != "" {
+					code = "FD003"
+				}
+				c.errf(code, prop.Pos, pp+".aggregate.where", "aggregate.where references unknown property %q on %s", w.Field, targetOT.APIName)
+			} else if crossOnt != "" && (wp.IsDerived() || wp.DerivedFrom != "" || wp.Cipher != nil) {
+				c.errf("FD003", prop.Pos, pp+".aggregate.where",
+					"cross-ontology aggregate.where must reference a persisted non-Cipher, non-vector property on %s.%s (got %q)",
+					crossOnt, targetOT.APIName, w.Field)
 			}
 			if (w.Eq == nil) == (len(w.In) == 0) {
 				c.errf("OT019", prop.Pos, pp+".aggregate.where", "aggregate.where must set either eq or non-empty in")
@@ -335,38 +372,64 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 	}
 }
 
-func (c *compiler) walkDerivedLink(ot *ObjectType, pos SourcePos, path, linkPath string, requireSingle bool) (*ObjectType, bool) {
+func (c *compiler) walkDerivedLink(ot *ObjectType, pos SourcePos, path, linkPath string, requireSingle bool) (*ObjectType, string, bool) {
 	if strings.TrimSpace(linkPath) == "" {
 		c.errf("OT019", pos, path, "link path is required")
-		return nil, false
+		return nil, "", false
 	}
 	hops := strings.Split(linkPath, ".")
 	if len(hops) > MaxLinkHops {
 		c.errf("OT019", pos, path, "link path %q exceeds %d hops", linkPath, MaxLinkHops)
-		return nil, false
+		return nil, "", false
 	}
 	cur := ot
-	for _, hop := range hops {
+	crossHops := 0
+	for i, hop := range hops {
 		nav, ok := c.out.Navigate(cur.APIName, hop)
 		if !ok {
 			c.errf("OT019", pos, path, "%s has no link %q%s", cur.APIName, hop, didYouMean(hop, c.out.NavigationNames(cur.APIName)))
-			return nil, false
+			return nil, "", false
 		}
 		if nav.TargetOntology != "" {
-			c.errf("FD002", pos, path, "derived property cannot traverse cross-ontology link %s.%s targeting external ontology %q", cur.APIName, hop, nav.TargetOntology)
-			return nil, false
+			if ot.IsVirtual() || ot.IsVirtualTable() {
+				c.errf("FD003", pos, path, "virtual objectType %q cannot declare cross-ontology derived property via %s.%s", ot.APIName, cur.APIName, hop)
+				return nil, "", false
+			}
+			crossHops++
+			if crossHops > 1 || i != len(hops)-1 {
+				c.errf("FD003", pos, path, "cross-ontology derived link path %q exceeds maximum 1 cross-ontology hop (cannot traverse beyond external ontology %q)", linkPath, nav.TargetOntology)
+				return nil, "", false
+			}
+			if requireSingle && nav.Many {
+				c.errf("OT019", pos, path, "derived.select requires single-valued (ONE) links, but %s.%s has cardinality MANY", cur.APIName, hop)
+				return nil, "", false
+			}
+			up := c.upstream[nav.TargetOntology]
+			var targetOT *ObjectType
+			if up != nil {
+				targetOT = up.ObjectTypes[nav.Target]
+			}
+			if targetOT == nil {
+				c.errf("FD003", pos, path, "cross-ontology derived target %s.%s not found in imported ontology %q", nav.TargetOntology, nav.Target, nav.TargetOntology)
+				return nil, "", false
+			}
+			if targetOT.IsVirtual() || targetOT.IsVirtualTable() {
+				c.errf("FD003", pos, path, "cross-ontology derived property cannot reference virtual upstream objectType %s.%s", nav.TargetOntology, targetOT.APIName)
+				return nil, "", false
+			}
+			return targetOT, nav.TargetOntology, true
 		}
 		if requireSingle && nav.Many {
 			c.errf("OT019", pos, path, "derived.select requires single-valued (ONE) links, but %s.%s has cardinality MANY", cur.APIName, hop)
-			return nil, false
+			return nil, "", false
 		}
 		next := c.out.ObjectTypes[nav.Target]
 		if next == nil {
-			return nil, false
+			return nil, "", false
 		}
 		cur = next
 	}
-	return cur, true
+	return cur, "", true
 }
 
 type propNode struct{ typ, prop string }
@@ -384,7 +447,7 @@ func (c *compiler) derivedDeps(n propNode) []propNode {
 		cur := n.typ
 		for _, hop := range strings.Split(linkPath, ".") {
 			nav, ok := c.out.Navigate(cur, hop)
-			if !ok {
+			if !ok || nav.TargetOntology != "" {
 				return ""
 			}
 			cur = nav.Target
@@ -547,6 +610,12 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 				if !ok {
 					return ""
 				}
+				if nav.TargetOntology != "" {
+					if nav.Link != nil && nav.Link.ForeignKey != nil && nav.Link.ForeignKey.Property != "" {
+						fields = append(fields, DerivedRef{Type: cur, Field: nav.Link.ForeignKey.Property})
+					}
+					return ""
+				}
 				if nav.Link != nil && nav.Link.ViaObjectType != nil {
 					mid := nav.Link.ViaObjectType.ObjectType
 					if !seenTypes[mid] {
@@ -596,6 +665,143 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 	walk(propNode{typ, propName})
 	sort.Strings(traversedTypes)
 	return fields, traversedTypes
+}
+
+// CrossOntologyDerivedSources returns every upstream (TargetOntology, TargetType, TargetField)
+// transitively read by a derived property (FD003), including aggregate.where fields and local
+// derived expressions referencing a cross-ontology derived property.
+func (o *CompiledOntology) CrossOntologyDerivedSources(typ, propName string) []CrossOntologyDerivedRef {
+	if o == nil {
+		return nil
+	}
+	seen := map[propNode]bool{}
+	seenRef := map[string]bool{}
+	var out []CrossOntologyDerivedRef
+
+	addRef := func(ref CrossOntologyDerivedRef) {
+		key := ref.LocalType + "|" + ref.LocalProperty + "|" + ref.LocalFKField + "|" + ref.LinkName + "|" + ref.TargetOntology + "|" + ref.TargetType + "|" + ref.TargetField
+		if !seenRef[key] {
+			seenRef[key] = true
+			out = append(out, ref)
+		}
+	}
+
+	resolveCrossHop := func(startType, linkPath string) (localType, fkField, linkName, targetOnt, targetType string, ok bool) {
+		cur := startType
+		for _, hop := range strings.Split(linkPath, ".") {
+			nav, found := o.Navigate(cur, hop)
+			if !found {
+				return "", "", "", "", "", false
+			}
+			if nav.TargetOntology != "" {
+				fk := ""
+				if nav.Link != nil && nav.Link.ForeignKey != nil {
+					fk = nav.Link.ForeignKey.Property
+				}
+				return cur, fk, hop, nav.TargetOntology, nav.Target, true
+			}
+			cur = nav.Target
+		}
+		return "", "", "", "", "", false
+	}
+
+	var walk func(propNode)
+	walk = func(u propNode) {
+		if seen[u] {
+			return
+		}
+		seen[u] = true
+		ot := o.ObjectTypes[u.typ]
+		if ot == nil {
+			return
+		}
+		p := ot.Properties[u.prop]
+		if p == nil || !p.IsDerived() || p.Derived == nil {
+			return
+		}
+		d := p.Derived
+		if d.Select != nil {
+			if lt, fk, ln, tont, tt, ok := resolveCrossHop(u.typ, d.Select.Link); ok {
+				addRef(CrossOntologyDerivedRef{
+					LocalType: lt, LocalProperty: u.prop, LocalFKField: fk, LinkName: ln,
+					TargetOntology: tont, TargetType: tt, TargetField: d.Select.Property,
+				})
+			} else {
+				cur := u.typ
+				for _, hop := range strings.Split(d.Select.Link, ".") {
+					nav, ok := o.Navigate(cur, hop)
+					if !ok {
+						cur = ""
+						break
+					}
+					cur = nav.Target
+				}
+				if cur != "" {
+					walk(propNode{cur, d.Select.Property})
+				}
+			}
+		}
+		if d.Aggregate != nil {
+			if lt, fk, ln, tont, tt, ok := resolveCrossHop(u.typ, d.Aggregate.Link); ok {
+				if d.Aggregate.Property != "" {
+					addRef(CrossOntologyDerivedRef{
+						LocalType: lt, LocalProperty: u.prop, LocalFKField: fk, LinkName: ln,
+						TargetOntology: tont, TargetType: tt, TargetField: d.Aggregate.Property,
+					})
+				} else {
+					addRef(CrossOntologyDerivedRef{
+						LocalType: lt, LocalProperty: u.prop, LocalFKField: fk, LinkName: ln,
+						TargetOntology: tont, TargetType: tt, TargetField: "",
+					})
+				}
+				if d.Aggregate.Where != nil && d.Aggregate.Where.Field != "" {
+					addRef(CrossOntologyDerivedRef{
+						LocalType: lt, LocalProperty: u.prop, LocalFKField: fk, LinkName: ln,
+						TargetOntology: tont, TargetType: tt, TargetField: d.Aggregate.Where.Field,
+					})
+				}
+			} else {
+				cur := u.typ
+				for _, hop := range strings.Split(d.Aggregate.Link, ".") {
+					nav, ok := o.Navigate(cur, hop)
+					if !ok {
+						cur = ""
+						break
+					}
+					cur = nav.Target
+				}
+				if cur != "" {
+					if d.Aggregate.Property != "" {
+						walk(propNode{cur, d.Aggregate.Property})
+					}
+					if d.Aggregate.Where != nil && d.Aggregate.Where.Field != "" {
+						walk(propNode{cur, d.Aggregate.Where.Field})
+					}
+				}
+			}
+		}
+		if d.Expr != nil {
+			for _, arg := range d.Expr.Args {
+				if arg.Property != "" {
+					walk(propNode{u.typ, arg.Property})
+				}
+			}
+		}
+	}
+	walk(propNode{typ, propName})
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TargetOntology != out[j].TargetOntology {
+			return out[i].TargetOntology < out[j].TargetOntology
+		}
+		if out[i].TargetType != out[j].TargetType {
+			return out[i].TargetType < out[j].TargetType
+		}
+		if out[i].TargetField != out[j].TargetField {
+			return out[i].TargetField < out[j].TargetField
+		}
+		return out[i].LocalProperty < out[j].LocalProperty
+	})
+	return out
 }
 
 // ActionLogInterfaceName is the shared interface implemented by every synthesized [Log] ObjectType.

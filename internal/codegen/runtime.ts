@@ -12,6 +12,8 @@ export interface ObjectRef<T extends string = string> {
 
 /** An object as returned by the query service. Hidden properties are null and listed in __redacted. */
 export interface OntologyObject<T extends string, P> {
+  /** Owning ontology apiName when returned from a federated cross-ontology traversal or interface query. */
+  ontology?: string;
   type: T;
   pk: PK;
   rid: string;
@@ -217,6 +219,8 @@ export interface SearchRequest<F extends string = string, W = Where<F>> {
   ontologyVersion?: number;
   /** Optional RFC 3339 point-in-time historical slice timestamp. */
   asOf?: string;
+  /** For polymorphic interface searches: include authorized implementing types across federated ontologies. */
+  includeFederated?: boolean;
 }
 
 export interface TextSearchRequest<W = Where<string>> {
@@ -303,6 +307,8 @@ export interface InterfaceAggregateRequest<F extends string = string, W = Where<
   ontologyVersion?: number;
   /** Optional RFC 3339 point-in-time historical slice timestamp. */
   asOf?: string;
+  /** When true, aggregate across authorized implementing types in federated ontologies. */
+  includeFederated?: boolean;
 }
 
 /** Composable ObjectSet algebra AST (base, ref, filter, searchAround, spatialSearchAround, narrowTo, union, intersect, subtract). */

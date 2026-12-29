@@ -857,12 +857,16 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				Types: impls,
 				ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
 					src, _ := p.Value.(map[string]any)
+					if remoteOnt, _ := src["ontology"].(string); remoteOnt != "" && remoteOnt != ont.APIName {
+						return nil
+					}
 					typ, _ := src["type"].(string)
 					return objects[typ]
 				},
 			})
 		}
 		baseFields := gql.Fields{
+			"ontology": &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
 			"type":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 			"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 			"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
@@ -952,17 +956,19 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			}
 		}
 		searchArgs := gql.FieldConfigArgument{
-			"where":     &gql.ArgumentConfig{Type: jsonScalar},
-			"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
-			"pageToken": &gql.ArgumentConfig{Type: gql.String},
-			"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"where":            &gql.ArgumentConfig{Type: jsonScalar},
+			"pageSize":         &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+			"pageToken":        &gql.ArgumentConfig{Type: gql.String},
+			"asOf":             &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"includeFederated": &gql.ArgumentConfig{Type: gql.Boolean, Description: "Include authorized implementing types across federated ontologies."},
 		}
 		aggArgs := gql.FieldConfigArgument{
-			"where":          &gql.ArgumentConfig{Type: jsonScalar},
-			"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
-			"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
-			"limit":          &gql.ArgumentConfig{Type: gql.Int},
-			"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"where":            &gql.ArgumentConfig{Type: jsonScalar},
+			"groupByBuckets":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+			"metrics":          &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+			"limit":            &gql.ArgumentConfig{Type: gql.Int},
+			"asOf":             &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"includeFederated": &gql.ArgumentConfig{Type: gql.Boolean, Description: "Include authorized implementing types across federated ontologies."},
 		}
 		if len(fieldValues) > 0 {
 			ifieldEnum := gql.NewEnum(gql.EnumConfig{Name: itn + "Field", Values: fieldValues})
@@ -995,6 +1001,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
 					body["asOf"] = strings.TrimSpace(asOf)
 				}
+				if incFed, ok := p.Args["includeFederated"].(bool); ok && incFed {
+					body["includeFederated"] = true
+				}
 				out, err := be.InterfaceSearch(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -1026,6 +1035,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
 					body["asOf"] = strings.TrimSpace(asOf)
 				}
+				if incFed, ok := p.Args["includeFederated"].(bool); ok && incFed {
+					body["includeFederated"] = true
+				}
 				out, err := be.InterfaceAggregate(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -1051,6 +1063,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
 				src, _ := p.Value.(map[string]any)
 				typ, _ := src["type"].(string)
+				if remoteOnt, _ := src["ontology"].(string); remoteOnt != "" && remoteOnt != ont.APIName {
+					return federatedObjects[remoteOnt+"."+typ]
+				}
 				return objects[typ]
 			},
 		})
@@ -1060,6 +1075,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"direction": &gql.InputObjectFieldConfig{Type: sortDir, DefaultValue: "asc"},
 	}})
 	osObjFields := gql.Fields{
+		"ontology":   &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
 		"type":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 		"rid":        &gql.Field{Type: gql.String, Resolve: srcField("rid")},

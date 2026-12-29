@@ -100,11 +100,60 @@ func PropagateDerivedMarkings(ont *CompiledOntology) {
 func resolveLinkTarget(ont *CompiledOntology, from *ObjectType, linkName string) *ObjectType {
 	for _, lt := range ont.LinkTypes {
 		if lt.From.ObjectType == from.APIName && lt.From.APIName == linkName {
+			if lt.IsCrossOntology() {
+				return nil
+			}
 			return ont.ObjectTypes[lt.To.ObjectType]
 		}
-		if lt.To.ObjectType == from.APIName && lt.To.APIName == linkName {
+		if !lt.IsCrossOntology() && lt.To.ObjectType == from.APIName && lt.To.APIName == linkName {
 			return ont.ObjectTypes[lt.From.ObjectType]
 		}
 	}
 	return nil
+}
+
+// propagateCrossOntologyDerivedMarkings inherits static CBAC Markings from referenced upstream
+// ObjectTypes and properties onto cross-ontology derived properties (FD003).
+func propagateCrossOntologyDerivedMarkings(ont *CompiledOntology, upstream map[string]*CompiledOntology) {
+	if ont == nil || len(upstream) == 0 {
+		return
+	}
+	for _, otName := range keys(ont.ObjectTypes) {
+		ot := ont.ObjectTypes[otName]
+		for _, propName := range ot.PropertyOrder {
+			prop := ot.Properties[propName]
+			if prop == nil || !prop.IsDerived() {
+				continue
+			}
+			crefs := ont.CrossOntologyDerivedSources(otName, propName)
+			if len(crefs) == 0 {
+				continue
+			}
+			var inherited [][]string
+			if len(prop.Markings) > 0 {
+				inherited = append(inherited, prop.Markings)
+			}
+			for _, cr := range crefs {
+				up := upstream[cr.TargetOntology]
+				if up == nil {
+					continue
+				}
+				tgtOT := up.ObjectTypes[cr.TargetType]
+				if tgtOT == nil {
+					continue
+				}
+				if len(tgtOT.Markings) > 0 {
+					inherited = append(inherited, tgtOT.Markings)
+				}
+				if cr.TargetField != "" {
+					if tp := tgtOT.Properties[cr.TargetField]; tp != nil && len(tp.Markings) > 0 {
+						inherited = append(inherited, tp.Markings)
+					}
+				}
+			}
+			if len(inherited) > 0 {
+				prop.Markings = mergeMarkings(inherited...)
+			}
+		}
+	}
 }

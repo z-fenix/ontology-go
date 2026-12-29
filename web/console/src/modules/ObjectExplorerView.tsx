@@ -26,10 +26,12 @@ import {
   assembleObjectsContext,
   downloadAttachmentUrl,
   fetchObjectProvenance,
+  getFederationDependencies,
   getLinkedObjects,
   getObject,
   interfaceHybridSearch,
   searchByMode,
+  searchInterface,
   searchObjects,
   searchObjectSet,
   searchSavedObjectSet,
@@ -253,7 +255,23 @@ export function ObjectExplorerView({
   );
   const [ifaceSearchAroundLink, setIfaceSearchAroundLink] = useState<string>("");
   const [ifaceNarrowTarget, setIfaceNarrowTarget] = useState<string>("");
+  const [ifaceIncludeFederated, setIfaceIncludeFederated] = useState<boolean>(false);
   const [ifaceHybridQuery, setIfaceHybridQuery] = useState<string>("");
+  const [federationDeps, setFederationDeps] = useState<import("../types").FederationDependenciesResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getFederationDependencies(session)
+      .then((res) => {
+        if (!cancelled) setFederationDeps(res);
+      })
+      .catch(() => {
+        if (!cancelled) setFederationDeps(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.ontology, session.actor, session.token, session.branch]);
   const [ifaceHybridActive, setIfaceHybridActive] = useState<boolean>(false);
   const [ifaceHybridMode, setIfaceHybridMode] = useState<"hybrid" | "text" | "semantic">("hybrid");
   const [ifaceTypeFacets, setIfaceTypeFacets] = useState<FacetBucket[]>([]);
@@ -325,26 +343,34 @@ export function ObjectExplorerView({
     setIfaceLoading(true);
     setIfaceErr("");
     try {
-      let ast: Record<string, unknown> = { base: { interfaceType: currentInterface.apiName } };
-      if (ifaceSearchAroundLink) {
-        ast = { searchAround: { from: ast, link: ifaceSearchAroundLink } };
-      }
-      if (ifaceNarrowTarget) {
-        if (ifaceNarrowTarget.startsWith("@")) {
-          ast = { narrowTo: { from: ast, interfaceType: ifaceNarrowTarget.slice(1) } };
-        } else {
-          ast = { narrowTo: { from: ast, objectType: ifaceNarrowTarget } };
+      if (ifaceIncludeFederated && !ifaceSearchAroundLink && !ifaceNarrowTarget) {
+        const page = await searchInterface(session, currentInterface.apiName, {
+          pageSize: 50,
+          includeFederated: true,
+        });
+        setIfaceRows(page.data ?? []);
+      } else {
+        let ast: Record<string, unknown> = { base: { interfaceType: currentInterface.apiName } };
+        if (ifaceSearchAroundLink) {
+          ast = { searchAround: { from: ast, link: ifaceSearchAroundLink } };
         }
+        if (ifaceNarrowTarget) {
+          if (ifaceNarrowTarget.startsWith("@")) {
+            ast = { narrowTo: { from: ast, interfaceType: ifaceNarrowTarget.slice(1) } };
+          } else {
+            ast = { narrowTo: { from: ast, objectType: ifaceNarrowTarget } };
+          }
+        }
+        const page = await searchObjectSet(session, { objectSet: ast, pageSize: 50 });
+        setIfaceRows(page.data ?? []);
       }
-      const page = await searchObjectSet(session, { objectSet: ast, pageSize: 50 });
-      setIfaceRows(page.data ?? []);
     } catch (e) {
       setIfaceErr(translateApiError(e, t));
       setIfaceRows([]);
     } finally {
       setIfaceLoading(false);
     }
-  }, [explorerMode, currentInterface, ifaceSearchAroundLink, ifaceNarrowTarget, session, t]);
+  }, [explorerMode, currentInterface, ifaceHybridActive, ifaceIncludeFederated, ifaceSearchAroundLink, ifaceNarrowTarget, session, t]);
 
   useEffect(() => {
     void fetchInterfaceObjects();
@@ -848,10 +874,20 @@ export function ObjectExplorerView({
     const outLinks = Object.values(ontology.linkTypes ?? []).filter(
       (l) => l.from.objectType === obj.type || (!l.targetOntology && l.to.objectType === obj.type),
     );
-    if (outLinks.length > 0) {
+    const deps = federationDeps ?? (await getFederationDependencies(session).catch(() => null));
+    const reverseFedSlugs: Array<{ key: string; slug: string }> = [];
+    for (const cons of deps?.downstreamConsumers ?? []) {
+      for (const rl of cons.referencedAssets?.reverseLinks ?? []) {
+        if (rl.providerObjectType === obj.type) {
+          const qualified = `${cons.consumerOntology}.${rl.reverseNavName}`;
+          reverseFedSlugs.push({ key: qualified, slug: qualified });
+        }
+      }
+    }
+    if (outLinks.length > 0 || reverseFedSlugs.length > 0) {
       setLinksLoading(true);
       try {
-        const entries = await Promise.all(
+        const localEntries = await Promise.all(
           outLinks.map(async (l) => {
             const sideApi = l.from.objectType === obj.type ? l.from.apiName : l.to.apiName;
             const linkSlug = sideApi || l.apiName;
@@ -863,8 +899,18 @@ export function ObjectExplorerView({
             }
           }),
         );
+        const revEntries = await Promise.all(
+          reverseFedSlugs.map(async ({ key, slug }) => {
+            try {
+              const p = await getLinkedObjects(session, obj.type, obj.pk, slug, 12, asOfIso || undefined);
+              return [key, p.data ?? ([] as ObjectView[])] as [string, ObjectView[]];
+            } catch {
+              return [key, [] as ObjectView[]] as [string, ObjectView[]];
+            }
+          }),
+        );
         const map: Record<string, ObjectView[]> = {};
-        for (const [k, v] of entries) map[k] = v;
+        for (const [k, v] of [...localEntries, ...revEntries]) map[k] = v;
         setLinkedMap(map);
       } finally {
         setLinksLoading(false);
@@ -1224,6 +1270,18 @@ export function ObjectExplorerView({
               >
                 {t("workspace.search.ifaceHybridBtn")}
               </Button>
+              <Button
+                size="sm"
+                variant={ifaceIncludeFederated ? "primary" : "default"}
+                onClick={() => {
+                  setIfaceIncludeFederated((v) => !v);
+                  setIfaceSearchAroundLink("");
+                  setIfaceNarrowTarget("");
+                }}
+                data-testid="explorer-interface-include-federated"
+              >
+                {t("federation.explorerIncludeFederated")}
+              </Button>
               {ifaceHybridActive && (
                 <Button
                   size="sm"
@@ -1337,13 +1395,26 @@ export function ObjectExplorerView({
                           : currentInterface.propertyOrder;
                       return (
                         <tr
-                          key={row.rid || `${row.type}:${row.pk}`}
+                          key={`${row.ontology || ontology.apiName}:${row.rid || `${row.type}:${row.pk}`}`}
                           className="cursor-pointer"
                           data-testid={`explorer-iface-row-${row.type}-${row.pk}`}
-                          onClick={() => void open360Drawer(row)}
+                          onClick={() => {
+                            if (row.ontology && row.ontology !== ontology.apiName && onJumpToFederatedObject) {
+                              onJumpToFederatedObject(row.ontology, row.type, row.pk);
+                              return;
+                            }
+                            void open360Drawer(row);
+                          }}
                         >
                           <td>
-                            <Badge tone="blue">{resolveLabel(rowOT, locale, row.type)}</Badge>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge tone="blue">{resolveLabel(rowOT, locale, row.type)}</Badge>
+                              {row.ontology && row.ontology !== ontology.apiName && (
+                                <Badge tone="ai" mono data-testid={`explorer-iface-ont-${row.ontology}-${row.pk}`}>
+                                  {row.ontology}
+                                </Badge>
+                              )}
+                            </div>
                           </td>
                           <td className="font-mono-num text-[12px]">
                             <div>{row.pk}</div>
@@ -2541,19 +2612,30 @@ export function ObjectExplorerView({
                     const lt = Object.values(ontology.linkTypes ?? {}).find(
                       (l) => l.apiName === linkName || l.from.apiName === linkName || (!l.targetOntology && l.to.apiName === linkName),
                     );
-                    const linkLabel = lt ? resolveLabel(lt, locale, linkName) : linkName;
-                    const federatedOnt = lt?.targetOntology || items[0]?.ontology || "";
+                    const dotIdx = !lt ? linkName.indexOf(".") : -1;
+                    const revConsOnt = dotIdx > 0 ? linkName.slice(0, dotIdx) : "";
+                    const revNav = dotIdx > 0 ? linkName.slice(dotIdx + 1) : "";
+                    const linkLabel = lt ? resolveLabel(lt, locale, linkName) : revNav || linkName;
+                    const federatedOnt = lt?.targetOntology || revConsOnt || items[0]?.ontology || "";
                     return (
                       <Card key={linkName}>
                         <CardHeader
                           title={
                             <span className="flex items-center gap-1.5 flex-wrap" title={linkName}>
                               <span>{linkLabel}</span>
-                              {federatedOnt && (
+                              {revConsOnt ? (
+                                <Badge
+                                  tone="ai"
+                                  mono
+                                  data-testid={`federated-reverse-link-badge-${revConsOnt}-${revNav}`}
+                                >
+                                  {t("federation.reverseReadOnlyBadge", { ontology: revConsOnt })}
+                                </Badge>
+                              ) : federatedOnt ? (
                                 <Badge tone="ai" mono data-testid={`federated-link-badge-${linkName}`}>
                                   {t("federation.readOnlyBadge", { ontology: federatedOnt })}
                                 </Badge>
-                              )}
+                              ) : null}
                             </span>
                           }
                           action={<Badge mono>{items.length}</Badge>}

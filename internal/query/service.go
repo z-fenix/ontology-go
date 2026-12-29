@@ -213,6 +213,10 @@ type Service struct {
 	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 
+	// Federation discovers same-organization cross-ontology reverse links & polymorphic interface implementers.
+	Federation   FederationResolver
+	BranchAccess BranchAccessChecker
+
 	// Runtimes, RuntimeResolver, RuntimeSelector, Logic, Virtual, and Webhooks serve governed read-only compute & federation.
 	Runtimes        map[string]*action.RemoteRuntime
 	RuntimeResolver func(ontology, runtimeName string) *action.RemoteRuntime
@@ -509,6 +513,9 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 			Markings: authz.ObjectEffectiveMarkings(ot, o.Markings), Properties: props, Redacted: red, CipherFields: cipherMeta,
 		})
 	}
+	if err := s.redactCrossOntologyDerivedViews(ctx, c, ont, objs, out); err != nil {
+		return nil, err
+	}
 	s.evaluateFunctionDerivedViews(ctx, c, ont, out)
 	return out, nil
 }
@@ -616,7 +623,7 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 		}
 		extra[ot.APIName] = mergeTypeAccess(extra[ot.APIName], objstore.TypeAccess{PKs: fieldPKs, Scope: fieldScope})
 	}
-	return extra, nil
+	return s.checkCrossOntologyDerivedFields(ctx, c, ont, fields, extra)
 }
 
 func mergeTypeAccess(a, b objstore.TypeAccess) objstore.TypeAccess {
@@ -674,10 +681,13 @@ func (s *Service) linkedVisFor(ctx context.Context, c Caller, ont *spec.Compiled
 		}
 	}
 	if len(linked) == 0 {
-		return base, nil
+		return s.resolveCrossOntologyDerivedVis(ctx, c, ont, []string{ot.APIName}, base)
 	}
 	out, _, err := s.resolveVisibility(ctx, c, ont, linked, base)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return s.resolveCrossOntologyDerivedVis(ctx, c, ont, append([]string{ot.APIName}, linked...), out)
 }
 
 // resolveVisibility narrows base to what the caller may view of each of types, and reports the strategy used
@@ -804,6 +814,10 @@ func (s *Service) GetWithOptions(ctx context.Context, c Caller, version *int64, 
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return nil, 0, notFound(ref)
 	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, 0, err
+	}
 	visMap, err := s.linkedVisFor(ctx, c, ont, ot, nil, nil)
 	if err != nil {
 		return nil, 0, err
@@ -868,6 +882,15 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	}
 	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil && n.Link.IsCrossOntology() {
 		return s.crossOntologyLinks(ctx, c, ont, srcView, n)
+	}
+	if _, ok := ont.Navigate(typ, nav); !ok {
+		if rpage, handled, rerr := s.reverseCrossOntologyLinks(ctx, c, ont, srcView, typ, nav, limit); handled {
+			return rpage, rerr
+		}
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, err
 	}
 	if limit <= 0 || limit > MaxPageSize {
 		limit = MaxPageSize
@@ -974,12 +997,13 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 
 // SearchRequest is an object-set search.
 type SearchRequest struct {
-	Where           *objstore.Where    `json:"where,omitempty"`
-	OrderBy         []objstore.OrderBy `json:"orderBy,omitempty"`
-	PageSize        int                `json:"pageSize,omitempty"`
-	PageToken       string             `json:"pageToken,omitempty"`
-	OntologyVersion *int64             `json:"ontologyVersion,omitempty"`
-	AsOf            string             `json:"asOf,omitempty"`
+	Where            *objstore.Where    `json:"where,omitempty"`
+	OrderBy          []objstore.OrderBy `json:"orderBy,omitempty"`
+	PageSize         int                `json:"pageSize,omitempty"`
+	PageToken        string             `json:"pageToken,omitempty"`
+	OntologyVersion  *int64             `json:"ontologyVersion,omitempty"`
+	AsOf             string             `json:"asOf,omitempty"`
+	IncludeFederated bool               `json:"includeFederated,omitempty"`
 }
 
 // Search returns one page of visible objects matching the request.
@@ -999,6 +1023,10 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	}
 	if asOf != nil {
 		return s.temporalSearch(ctx, c, ont, ot, req, *asOf)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, err
 	}
 	sortFields := make([]string, 0, len(req.OrderBy))
 	for _, o := range req.OrderBy {
@@ -1132,13 +1160,14 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 
 // AggregateRequest aggregates visible objects.
 type AggregateRequest struct {
-	Where           *objstore.Where        `json:"where,omitempty"`
-	GroupBy         []string               `json:"groupBy,omitempty"`
-	GroupByBuckets  []objstore.GroupBucket `json:"groupByBuckets,omitempty"`
-	Metrics         []objstore.Metric      `json:"metrics,omitempty"`
-	Limit           int                    `json:"limit,omitempty"`
-	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
-	AsOf            string                 `json:"asOf,omitempty"`
+	Where            *objstore.Where        `json:"where,omitempty"`
+	GroupBy          []string               `json:"groupBy,omitempty"`
+	GroupByBuckets   []objstore.GroupBucket `json:"groupByBuckets,omitempty"`
+	Metrics          []objstore.Metric      `json:"metrics,omitempty"`
+	Limit            int                    `json:"limit,omitempty"`
+	OntologyVersion  *int64                 `json:"ontologyVersion,omitempty"`
+	AsOf             string                 `json:"asOf,omitempty"`
+	IncludeFederated bool                   `json:"includeFederated,omitempty"`
 }
 
 // AggregateResult is the aggregation output.
@@ -1172,6 +1201,10 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	}
 	if asOf != nil {
 		return s.temporalAggregate(ctx, c, ont, ot, req, *asOf)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, err
 	}
 	extra := objstore.GroupFields(req.GroupBy, req.GroupByBuckets)
 	for _, m := range req.Metrics {
