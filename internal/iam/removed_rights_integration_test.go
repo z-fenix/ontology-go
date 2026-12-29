@@ -729,3 +729,53 @@ func TestIntegrationLeftoversAreListedAndDeletedByHand(t *testing.T) {
 		}
 	})
 }
+
+// A directory sends its groups again and again. Rights that an administrator gave to such a group by hand stay, as long as
+// its display name does.
+func TestIntegrationDirectoryUpdatesKeepRightsWrittenByHand(t *testing.T) {
+	const scimGroups = "/scim/v2/Groups"
+	for _, display := range []string{"Night Shift", "维修组", "हिन्दी समूह", "★★★"} {
+		t.Run(display, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, f *removalFixture) {
+				f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-mia", "username": "mia", "groupIds": []string{}})
+				group := map[string]any{"displayName": display, "members": []map[string]any{{"value": "usr-mia"}}}
+				id := f.call(t, http.MethodPost, scimGroups, group)["id"].(string)
+				g, err := f.svc.Store.GetGroup(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.byHand(t, authz.Tuple{User: "group:" + g.Name + "#member", Relation: "engineer", Object: "base:SHA"})
+				right := inBothStores("user:mia", "engineer", "base:SHA")
+				f.expect(t, true, right...)
+
+				f.call(t, http.MethodPut, scimGroups+"/"+id, group)
+				f.expect(t, true, right...)
+				f.call(t, http.MethodPatch, scimGroups+"/"+id, patch(map[string]any{"op": "replace", "path": "displayName", "value": display}))
+				f.expect(t, true, right...)
+			})
+		})
+	}
+}
+
+// An administrator can give a group of the directory another name in IAM. The directory does not change it back.
+func TestIntegrationDirectoryKeepsNamesFromAdministrators(t *testing.T) {
+	eachStore(t, func(t *testing.T, f *removalFixture) {
+		f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-mia", "username": "mia", "groupIds": []string{}})
+		group := map[string]any{"displayName": "维修组", "externalId": "ext-1", "members": []map[string]any{{"value": "usr-mia"}}}
+		id := f.call(t, http.MethodPost, "/scim/v2/Groups", group)["id"]
+
+		for _, g := range f.call(t, http.MethodGet, groupsPath, nil)["groups"].([]any) {
+			if g := g.(map[string]any); g["id"] == id {
+				g["name"] = "maintenance"
+				f.call(t, http.MethodPut, fmt.Sprintf("%s/%s", groupsPath, id), g)
+			}
+		}
+		f.byHand(t, authz.Tuple{User: "group:maintenance#member", Relation: "engineer", Object: "base:SHA"})
+		f.call(t, http.MethodPut, fmt.Sprintf("/scim/v2/Groups/%s", id), group)
+		f.expect(t, true, inBothStores("user:mia", "engineer", "base:SHA")...)
+
+		if status, _, out := f.request(t, http.MethodPost, "/scim/v2/Groups", map[string]any{"displayName": "维修组"}); status != http.StatusConflict {
+			t.Errorf("create the same group again: %d %v, want 409", status, out)
+		}
+	})
+}

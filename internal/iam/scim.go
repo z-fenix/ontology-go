@@ -418,7 +418,7 @@ func (h *Handler) groupToSCIM(ctx context.Context, r *http.Request, g *Group) sc
 		Schemas:     []string{SCIMSchemaGroup},
 		ID:          g.ID,
 		ExternalID:  g.ExternalID,
-		DisplayName: firstNonEmpty(g.DisplayName, g.Name),
+		DisplayName: displayNameInSCIM(g),
 		Members:     []scimMemberRef{},
 		Meta: &scimMeta{
 			ResourceType: "Group",
@@ -716,7 +716,7 @@ func groupMatchesSCIMFilter(g *Group, terms []scimFilterTerm) bool {
 		case "id":
 			actual = g.ID
 		case "displayname", "name":
-			actual = firstNonEmpty(g.DisplayName, g.Name)
+			actual = displayNameInSCIM(g)
 		case "externalid":
 			actual = g.ExternalID
 		default:
@@ -1240,9 +1240,9 @@ func (h *Handler) handleSCIMCreateGroup(w http.ResponseWriter, r *http.Request) 
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
 		return
 	}
-	slug := slugifySCIMGroupName(display)
-	if _, err := h.Svc.Store.GetGroupByName(r.Context(), tok.OrgID, slug); err == nil {
-		writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("group %q already exists", display))
+	name, err := h.newSCIMGroupName(r.Context(), tok.OrgID, "", display)
+	if err != nil {
+		writeSCIMGroupNameError(w, err)
 		return
 	}
 	if extID := strings.TrimSpace(in.ExternalID); extID != "" {
@@ -1260,9 +1260,9 @@ func (h *Handler) handleSCIMCreateGroup(w http.ResponseWriter, r *http.Request) 
 	g := &Group{
 		ID:          "grp_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
 		OrgID:       tok.OrgID,
-		Name:        slug,
+		Name:        name,
 		DisplayName: display,
-		Path:        "/" + slug,
+		Path:        "/" + name,
 		Clearance:   ClearanceInternal,
 		ExternalID:  strings.TrimSpace(in.ExternalID),
 		CreatedAt:   time.Now().UTC(),
@@ -1322,20 +1322,15 @@ func (h *Handler) handleSCIMReplaceGroup(w http.ResponseWriter, r *http.Request)
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
 		return
 	}
-	slug := slugifySCIMGroupName(display)
-	if slug != g.Name {
-		if other, err := h.Svc.Store.GetGroupByName(r.Context(), tok.OrgID, slug); err == nil && other.ID != g.ID {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("group %q already exists", display))
-			return
-		}
+	if err := h.renameSCIMGroup(r.Context(), g, display); err != nil {
+		writeSCIMGroupNameError(w, err)
+		return
 	}
 	memberIDs, err := h.validateOrgMemberIDs(r.Context(), tok.OrgID, in.Members)
 	if err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 		return
 	}
-	g.Name = slug
-	g.DisplayName = display
 	g.ExternalID = strings.TrimSpace(in.ExternalID)
 	g.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertGroup(r.Context(), g); err != nil {
@@ -1385,6 +1380,7 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 		memberSet = append(memberSet, u.ID)
 	}
 	membersChanged := false
+	display := displayNameInSCIM(g)
 
 	for _, op := range req.Operations {
 		verb := strings.ToLower(strings.TrimSpace(op.Op))
@@ -1406,8 +1402,7 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 				case "displayname":
 					var s string
 					if err := json.Unmarshal(v, &s); err == nil && strings.TrimSpace(s) != "" {
-						g.DisplayName = strings.TrimSpace(s)
-						g.Name = slugifySCIMGroupName(g.DisplayName)
+						display = strings.TrimSpace(s)
 					}
 				case "externalid":
 					var s string
@@ -1447,8 +1442,7 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName must be non-empty")
 				return
 			}
-			g.DisplayName = strings.TrimSpace(s)
-			g.Name = slugifySCIMGroupName(g.DisplayName)
+			display = strings.TrimSpace(s)
 		case "externalid":
 			if verb == "remove" {
 				g.ExternalID = ""
@@ -1484,6 +1478,10 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := h.renameSCIMGroup(r.Context(), g, display); err != nil {
+		writeSCIMGroupNameError(w, err)
+		return
+	}
 	g.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertGroup(r.Context(), g); err != nil {
 		if isUniqueViolation(err) {
@@ -1602,18 +1600,6 @@ func applyMemberPatch(current []string, verb string, delta []string) []string {
 	default:
 		return current
 	}
-}
-
-var nonSlugSCIMRe = regexp.MustCompile(`[^a-z0-9_.-]+`)
-
-func slugifySCIMGroupName(display string) string {
-	s := strings.ToLower(strings.TrimSpace(display))
-	s = nonSlugSCIMRe.ReplaceAllString(s, "_")
-	s = strings.Trim(s, "_-.")
-	if s == "" {
-		return "group_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
-	}
-	return s
 }
 
 func isUniqueViolation(err error) bool {
