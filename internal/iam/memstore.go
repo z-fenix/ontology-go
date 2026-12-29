@@ -1318,6 +1318,7 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	}
 	user := func(id string) bool { return m.users[id].OrgID == orgID }
 	group := func(id string) bool { return m.groups[id].OrgID == orgID }
+	role := func(id string) bool { return m.roles[id].OrgID == orgID }
 	app := func(id string) bool { return m.apps[id].OrgID == orgID }
 	provider := func(id string) bool { return m.idps[id].OrgID == orgID }
 
@@ -1333,7 +1334,7 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 
 	before := len(m.roleAssigns)
 	m.roleAssigns = slices.DeleteFunc(m.roleAssigns, func(a RoleAssignment) bool {
-		return m.roles[a.RoleID].OrgID == orgID || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
+		return role(a.RoleID) || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
 	})
 	out.Erased["roleAssignments"] = int64(before - len(m.roleAssigns))
 	before = len(m.markingAssigns)
@@ -1348,7 +1349,9 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	out.Erased["pats"] = eraseEntries(m.pats, func(_ string, v PersonalAccessToken) bool { return v.OrgID == orgID })
 	out.Erased["providers"] = eraseEntries(m.idps, func(_ string, v IdentityProvider) bool { return v.OrgID == orgID })
 	out.Erased["applications"] = eraseEntries(m.apps, func(_ string, v Application) bool { return v.OrgID == orgID })
-	out.Erased["grants"] = eraseEntries(m.grants, func(_ string, v PermissionGrant) bool { return v.OrgID == orgID })
+	out.Erased["grants"] = eraseEntries(m.grants, func(_ string, v PermissionGrant) bool {
+		return v.OrgID == orgID || v.SubjectType == "user" && user(v.SubjectID) || v.SubjectType == "group" && group(v.SubjectID) || v.SubjectType == "role" && role(v.SubjectID)
+	})
 	out.Erased["roles"] = eraseEntries(m.roles, func(_ string, v Role) bool { return v.OrgID == orgID })
 	out.Erased["users"] = eraseEntries(m.users, func(_ string, v User) bool { return v.OrgID == orgID })
 	out.Erased["groups"] = eraseEntries(m.groups, func(_ string, v Group) bool { return v.OrgID == orgID })
