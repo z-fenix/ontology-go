@@ -130,7 +130,7 @@ helm template <release> <chart> -f <values> --set recovery.enabled=true --set 'r
 | :--- | :--- |
 | 主密钥不对 | 换成原来的主密钥，不要启动服务 |
 | 附件缺失或不完整 | 出事前约 2 分钟内上传的附件可能还没复制。让上传人重新上传，其余照常启动 |
-| OpenFGA 缺少权限 | 运行 `recovery rebuild`，`fga-sync` 启动后补上；很多时先执行一次 `fga-sync --once` |
+| OpenFGA 缺少权限 | 运行 `recovery rebuild`，`fga-sync` 和 `iam-service` 启动后各自补上；对象权限缺得很多时先执行一次 `fga-sync --once` |
 | `unrecorded`（不算问题） | OpenFGA 里有、但没有记录的同类权限。可能是手工授予的，也可能来自恢复时刻之后，请逐条确认 |
 | `unchecked` | 缺少配置，没有检查这一项。补上环境变量重跑 |
 

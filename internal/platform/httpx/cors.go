@@ -34,7 +34,7 @@ func CORS(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Actor, X-Actor-Kind, X-Actor-Groups, X-On-Behalf-Of, X-Onto-Scenario, X-Onto-Branch, X-Onto-Consistency, X-Justification, X-Onto-Checkpoint-Justification, Last-Event-ID")
-			w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Onto-Export-Watermark, X-Onto-Export-Id, X-Onto-Export-Row-Count, X-Onto-Export-Redacted-Columns, X-SDK-Checksum")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Onto-Export-Watermark, X-Onto-Export-Id, X-Onto-Export-Row-Count, X-Onto-Export-Redacted-Columns, X-Onto-Authz-Pending, X-SDK-Checksum")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return

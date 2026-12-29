@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -49,6 +49,7 @@ func (b *FGABridge) notify(ctx context.Context, payload string) {
 
 // WriteTuples writes/deletes tuples in the primary platform OpenFGA store, mirrors any
 // `group#member` tuples into multi-store ontology overrides (ONTO_FGA_STORES), and fires NOTIFY fga_tuples.
+// It is for the tuples of administrators: those of IAM go through Service.updateOpenFGA, which keeps a record of them.
 func (b *FGABridge) WriteTuples(ctx context.Context, writes, deletes []authz.Tuple) error {
 	if !b.enabled() {
 		return nil
@@ -60,28 +61,20 @@ func (b *FGABridge) WriteTuples(ctx context.Context, writes, deletes []authz.Tup
 		return err
 	}
 	// Mirror group#member tuples into any ontology-specific OpenFGA stores so domain ReBAC stays in sync.
-	if len(b.Client.StoreOverrides) > 0 {
-		var mw, md []authz.Tuple
-		for _, t := range writes {
-			if strings.HasPrefix(t.Object, "group:") && t.Relation == "member" {
-				mw = append(mw, t)
-			}
-		}
-		for _, t := range deletes {
-			if strings.HasPrefix(t.Object, "group:") && t.Relation == "member" {
-				md = append(md, t)
-			}
-		}
-		if len(mw) > 0 || len(md) > 0 {
-			for _, ont := range b.ontologyStores() {
-				if err := b.Client.WriteTuples(omsclient.WithOntology(ctx, ont), mw, md); err != nil {
-					slog.ErrorContext(ctx, "group members not copied to the OpenFGA store of an ontology", "ontology", ont, "err", err)
-				}
+	var failed []error
+	if mw, md := groupMembers(writes), groupMembers(deletes); len(mw) > 0 || len(md) > 0 {
+		for _, ont := range b.ontologyStores() {
+			if err := b.Client.WriteTuples(omsclient.WithOntology(ctx, ont), mw, md); err != nil {
+				failed = append(failed, fmt.Errorf("the OpenFGA store of ontology %s: %w", ont, err))
 			}
 		}
 	}
 	b.notify(ctx, "iam_sync")
-	return nil
+	return errors.Join(failed...)
+}
+
+func isGroupMember(t authz.Tuple) bool {
+	return strings.HasPrefix(t.Object, "group:") && t.Relation == "member"
 }
 
 // ontologyStores names one ontology for every store besides the primary one.

@@ -295,8 +295,13 @@ func TestIntegrationUpgradeReplacesTheFormerNamesOfServiceAccounts(t *testing.T)
 	f.fga.StoreOverrides = map[string]string{"fleet": known, "fleet_copy": known, "stock": custom, "mro": f.fga.StoreID}
 	f.fga.ModelOverrides = map[string]string{"fleet": knownModel, "fleet_copy": knownModel, "stock": customModel, "mro": f.fga.ModelID}
 
-	// What the database says: member of hangar, has the role releaser. It was an auditor once.
+	// The upgraded iam-service starts with these stores and without a record of what the former version wrote.
 	ctx := t.Context()
+	if f.svc, err = iam.NewService(ctx, f.svc.Store, f.svc.Box, &iam.FGABridge{Client: f.fga}, f.svc.Issuer, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the database says: member of hangar, has the role releaser. It was an auditor once.
 	if err := f.svc.Store.UpsertUser(ctx, &iam.User{ID: "svc-nightly", OrgID: "default", Username: "svc-nightly", Kind: "SERVICE", Status: iam.UserStatusActive}); err != nil {
 		t.Fatal(err)
 	}

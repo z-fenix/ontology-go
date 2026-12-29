@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,13 +85,13 @@ type AttachmentReport struct {
 	Examples []string `json:"examples,omitempty"`
 }
 
-// PermissionsReport compares the permissions derived from objects with OpenFGA.
+// PermissionsReport compares the permissions derived from objects, and those of groups, roles and grants, with OpenFGA.
 type PermissionsReport struct {
 	Recorded int `json:"recorded"`
-	// Missing are on record, but not in OpenFGA. Rebuild has fga-sync write them again.
+	// Missing are on record, but not in OpenFGA. Rebuild has fga-sync and iam-service write them again.
 	Missing         int      `json:"missing"`
 	MissingExamples []string `json:"missingExamples,omitempty"`
-	// Unrecorded are in OpenFGA, look like those derived from objects, but are not on record. They were granted by
+	// Unrecorded are in OpenFGA and of the same kinds as those on record, but are not on record. They were granted by
 	// hand, or are left over from a time after the one that the database was restored to.
 	Unrecorded         int      `json:"unrecorded"`
 	UnrecordedExamples []string `json:"unrecordedExamples,omitempty"`
@@ -339,9 +341,10 @@ FROM edits.attachment WHERE org_id = $1 AND status = 'BOUND' ORDER BY bound_at D
 	return nil
 }
 
-// record is a permission that fga-sync derived from an object.
+// record is a permission that fga-sync derived from an object, or that iam-service wrote for a group, role or grant.
 type record struct {
-	ontology, objectType, pk string
+	ontology, objectType, pk string // empty for iam-service
+	store                    string
 	tuple                    authz.Tuple
 	confirmed                bool
 }
@@ -355,17 +358,41 @@ FROM authz.derived_tuple WHERE org_id = $1`, org)
 		}
 		var rec record
 		_, err = pgx.ForEachRow(rows, []any{&rec.ontology, &rec.objectType, &rec.pk, &rec.tuple.User, &rec.tuple.Relation, &rec.tuple.Object, &rec.confirmed},
-			func() error { return fn(rec) })
+			func() error {
+				rec.store = p.FGA.StoreOf(rec.ontology)
+				return fn(rec)
+			})
 		return err
 	})
 }
 
+// eachIAMRecord calls fn with what iam-service has on record for the stores that are still in use.
+func (p *Platform) eachIAMRecord(ctx context.Context, fn func(record) error) error {
+	rows, err := p.DB.Query(ctx, `SELECT store_id, fga_user, relation, fga_object, confirmed FROM authz.iam_tuple WHERE store_id = ANY($1)`,
+		append(slices.Collect(maps.Values(p.FGA.StoreOverrides)), p.FGA.StoreID))
+	if err != nil {
+		return err
+	}
+	var rec record
+	_, err = pgx.ForEachRow(rows, []any{&rec.store, &rec.tuple.User, &rec.tuple.Relation, &rec.tuple.Object, &rec.confirmed}, func() error { return fn(rec) })
+	return err
+}
+
+// everyRecord calls fn with the records of all organizations and those of iam-service.
+func (p *Platform) everyRecord(ctx context.Context, orgs []string, fn func(record) error) error {
+	for _, org := range orgs {
+		if err := p.eachRecord(ctx, org, fn); err != nil {
+			return err
+		}
+	}
+	return p.eachIAMRecord(ctx, fn)
+}
+
 // recorded are the permissions on record, as hashes: there can be tens of millions.
 type recorded struct {
-	seed   maphash.Seed
-	stores func(ontology string) string
-	// inStore tells whether one was found in OpenFGA. The state of those that fga-sync has not confirmed does not
-	// matter, it settles them itself.
+	seed maphash.Seed
+	// inStore tells whether one was found in OpenFGA. The state of those that are not confirmed does not matter, the
+	// services settle them themselves.
 	inStore map[uint64]bool
 }
 
@@ -379,28 +406,25 @@ func (r *recorded) hash(store string, t authz.Tuple) uint64 {
 }
 
 func (r *recorded) missing(rec record) bool {
-	found, ok := r.inStore[r.hash(r.stores(rec.ontology), rec.tuple)]
+	found, ok := r.inStore[r.hash(rec.store, rec.tuple)]
 	return ok && !found
 }
 
 // compare reads the permissions on record and those in OpenFGA. unrecorded gets the tuples of OpenFGA that are of the
 // same kind as derived ones but not on record.
 func (p *Platform) compare(ctx context.Context, orgs []string, unrecorded func(authz.Tuple)) (*recorded, error) {
-	known := &recorded{seed: maphash.MakeSeed(), stores: p.FGA.StoreOf, inStore: map[uint64]bool{}}
+	known := &recorded{seed: maphash.MakeSeed(), inStore: map[uint64]bool{}}
 	type kind struct{ store, objectType, relation string }
 	kinds, stores := map[kind]bool{}, map[string]bool{p.FGA.StoreID: true}
-	for _, org := range orgs {
-		if err := p.eachRecord(ctx, org, func(rec record) error {
-			store := p.FGA.StoreOf(rec.ontology)
-			stores[store] = true
-			objectType, _, _ := strings.Cut(rec.tuple.Object, ":")
-			kinds[kind{store, objectType, rec.tuple.Relation}] = true
-			h := known.hash(store, rec.tuple)
-			known.inStore[h] = known.inStore[h] || !rec.confirmed
-			return nil
-		}); err != nil {
-			return nil, err
-		}
+	if err := p.everyRecord(ctx, orgs, func(rec record) error {
+		stores[rec.store] = true
+		objectType, _, _ := strings.Cut(rec.tuple.Object, ":")
+		kinds[kind{rec.store, objectType, rec.tuple.Relation}] = true
+		h := known.hash(rec.store, rec.tuple)
+		known.inStore[h] = known.inStore[h] || !rec.confirmed
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	for store := range stores {
 		if err := p.FGA.EachTuple(ctx, store, func(t authz.Tuple) {
@@ -434,27 +458,25 @@ func (p *Platform) checkPermissions(ctx context.Context, r *Report, orgs []strin
 	if err != nil {
 		return err
 	}
-	for _, org := range orgs {
-		if err := p.eachRecord(ctx, org, func(rec record) error {
-			rep.Recorded++
-			if known.missing(rec) {
-				rep.Missing++
-				example(&rep.MissingExamples, "%s %s %s", rec.tuple.User, rec.tuple.Relation, rec.tuple.Object)
-			}
-			return nil
-		}); err != nil {
-			return err
+	if err := p.everyRecord(ctx, orgs, func(rec record) error {
+		rep.Recorded++
+		if known.missing(rec) {
+			rep.Missing++
+			example(&rep.MissingExamples, "%s %s %s", rec.tuple.User, rec.tuple.Relation, rec.tuple.Object)
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if rep.Missing > 0 {
-		r.problem("%d of %d permissions derived from objects are missing in OpenFGA; `recovery rebuild` has them written again", rep.Missing, rep.Recorded)
+		r.problem("%d of %d recorded permissions are missing in OpenFGA; `recovery rebuild` has them written again", rep.Missing, rep.Recorded)
 	}
 	return nil
 }
 
 // Rebuilt is what Rebuild did.
 type Rebuilt struct {
-	// Permissions is how many fga-sync will write again.
+	// Permissions is how many fga-sync and iam-service will write again.
 	Permissions int `json:"permissions"`
 	// SearchIndexes are those that were deleted. The indexer fills new ones.
 	SearchIndexes []string `json:"searchIndexes"`
@@ -490,6 +512,10 @@ func (p *Platform) Rebuild(ctx context.Context) (*Rebuilt, error) {
 			if out.Permissions += n; err != nil {
 				return out, fmt.Errorf("permissions: %w", err)
 			}
+		}
+		n, err := p.doubtIAM(ctx, known)
+		if out.Permissions += n; err != nil {
+			return out, fmt.Errorf("permissions of groups, roles and grants: %w", err)
 		}
 	}
 	if p.Search != nil {
@@ -551,4 +577,19 @@ AND object_pk = $4 AND fga_user = $5 AND relation = $6 AND fga_object = $7`, org
 		return n, err
 	}
 	return n, flush()
+}
+
+// doubtIAM is doubt for what iam-service has on record. It settles such records within seconds.
+func (p *Platform) doubtIAM(ctx context.Context, known *recorded) (int, error) {
+	b := &pgx.Batch{}
+	if err := p.eachIAMRecord(ctx, func(rec record) error {
+		if known.missing(rec) {
+			b.Queue(`UPDATE authz.iam_tuple SET confirmed = false WHERE store_id = $1 AND fga_user = $2 AND relation = $3 AND fga_object = $4`,
+				rec.store, rec.tuple.User, rec.tuple.Relation, rec.tuple.Object)
+		}
+		return nil
+	}); err != nil || b.Len() == 0 {
+		return 0, err
+	}
+	return b.Len(), pgx.BeginFunc(ctx, p.DB, func(tx pgx.Tx) error { return tx.SendBatch(ctx, b).Close() })
 }

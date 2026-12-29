@@ -838,8 +838,8 @@ func (h *Handler) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_user_created:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.user_created", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"username":   u.Username,
 		"externalId": u.ExternalID,
@@ -911,8 +911,8 @@ func (h *Handler) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) 
 	if u.Status == UserStatusDisabled && prevStatus != UserStatusDisabled {
 		revoked = h.Svc.revokeUserCredentialsImmediately(r.Context(), u.ID, "scim_user_disabled")
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_user_updated:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.user_replaced", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"username":           u.Username,
 		"status":             u.Status,
@@ -986,8 +986,8 @@ func (h *Handler) handleSCIMPatchUser(w http.ResponseWriter, r *http.Request) {
 	if u.Status == UserStatusDisabled && prevStatus != UserStatusDisabled {
 		revoked = h.Svc.revokeUserCredentialsImmediately(r.Context(), u.ID, "scim_user_disabled")
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_user_patched:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.user_patched", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"username":           u.Username,
 		"status":             u.Status,
@@ -1175,8 +1175,8 @@ func (h *Handler) handleSCIMDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	revoked := h.Svc.revokeUserCredentialsImmediately(r.Context(), u.ID, "scim_user_deleted")
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_user_disabled:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.user_deactivated", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"username":           u.Username,
 		"revokedCredentials": revoked,
@@ -1282,8 +1282,8 @@ func (h *Handler) handleSCIMCreateGroup(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_group_created:"+g.Name)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.group_created", "group", g.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"name":        g.Name,
 		"displayName": g.DisplayName,
@@ -1346,8 +1346,8 @@ func (h *Handler) handleSCIMReplaceGroup(w http.ResponseWriter, r *http.Request)
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_group_updated:"+g.Name)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.group_replaced", "group", g.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"displayName": g.DisplayName,
 		"memberCount": len(memberIDs),
@@ -1499,8 +1499,8 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_group_patched:"+g.Name)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.group_patched", "group", g.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"displayName": g.DisplayName,
 		"memberCount": len(memberSet),
@@ -1520,8 +1520,8 @@ func (h *Handler) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Request) 
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "scim_group_deleted:"+g.Name)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), tok.OrgID, "scim:"+tok.Name, "scim.group_deleted", "group", g.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
 		"name":    g.Name,
 		"tokenId": tok.ID,

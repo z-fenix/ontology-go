@@ -17,7 +17,7 @@
 | Group / Department | `iam.group` | Unlimited hierarchical department tree (`parent_id`, `path`), dynamic sensitivity `clearance`, recursive `group#member` in OpenFGA |
 | User | `iam.user`, `iam.user_group` | Human/Service/Agent identities, Argon2id password hash, status (`ACTIVE\|DISABLED\|LOCKED`), TOTP MFA, brute-force lockout, custom `attributes` |
 | Role | `iam.role`, `iam.role_assignment` | Named RBAC roles assignable to users or groups; synced to `role:<id>#assignee` in OpenFGA |
-| Permission Grant | `iam.permission_grant` | Auditable platform grants (`organization`, `application`, `ontology`, `resource`) synced atomically to OpenFGA |
+| Permission Grant | `iam.permission_grant` | Auditable platform grants (`organization`, `application`, `ontology`, `resource`) synced to OpenFGA |
 | Application | `iam.application` | OAuth 2.0 / OIDC clients (`PUBLIC` SPA PKCE, `CONFIDENTIAL` M2M, `AGENT` delegation) |
 | Signing Key | `iam.signing_key` | RS256/ES256 JWKS keypairs with `ACTIVE` + `VERIFY_ONLY` zero-downtime hot rotation |
 | Session & Refresh | `iam.session` | Active SSO browser sessions, rotating refresh token families with reuse detection, impersonation tracking |
@@ -39,13 +39,26 @@ Platform types coexisting with ontology domain types in OpenFGA (`schema 1.1`):
 - `type ontology`: `org: [organization]`, `owner`, `editor`, `viewer`, `can_publish`, `can_approve_scenario`, `can_run_agent`
 - `type resource`: `grant: [user, service_account, group#member, role#assignee]` (menus, buttons, admin workspaces, agent permission modes)
 
-In single-store deployments, platform and domain types share the primary store so `group#member` applies everywhere with zero duplication. In multi-store deployments (`ONTO_FGA_STORES`), `iam-service` automatically mirrors `group#member` tuples into every configured ontology store.
+In single-store deployments, platform and domain types share the primary store so `group#member` applies everywhere with zero duplication. In multi-store deployments (`ONTO_FGA_STORES`), `iam-service` keeps the `group#member` tuples in every configured ontology store too.
 
 ### Account names
 
 An account is `user:<username>` in OpenFGA, whatever its kind. Only a username that starts with `automate~`, `client~` or `user~` gets another name, `user:user~<username>`, because the first two are the names of automations and applications. Usernames are unique among all kinds, and services check permissions without knowing the kind. Grants to a service account, in `iam-service` or written directly, therefore name `user:<username>`; an authorization model of your own needs no other type for it. A service account has the relations granted to it directly, those of its groups and those of its roles, and loses them when it leaves the group or role.
 
 Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of service accounts as `service_account:<username>`, which no check asked for. When it starts, it writes them under the present name from its database, deletes the former tuples and records `fga.replace_service_account_tuples` in the audit log. It repeats this every 30 seconds until OpenFGA can be reached. Former tuples that it did not write itself, such as a relation to an ontology, have no effect. They stay, and the log names each one at every start until an administrator deletes it.
+
+### Changes and removals
+
+`iam-service` derives its tuples from its own tables: organizations with their ontologies and applications, groups, roles, grants, and the accounts in them. After every change it compares them with `authz.iam_tuple`, the record of what it has written to which store, and writes or deletes the difference before it answers. Whoever loses a membership, role or grant loses the rights that came from it with the same request, also when a group or account is renamed or deleted, or an organization is offboarded.
+
+- **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name.
+- **Disabled accounts** have no tuples, and get them back when they are enabled. An account that is locked after failed sign-ins keeps them.
+- **Deleted users, groups and roles** take the roles and grants given to them along. A new one with the same name or ID starts without rights.
+- **Outages**: a change is saved even if OpenFGA cannot be reached. The request waits up to 10 seconds, the response then has the header `X-Onto-Authz-Pending: true`, and the audit log gets `fga.sync` with the outcome `FAILED`. Rights that were taken away can last until OpenFGA gets the change. `iam-service` tries again every 5 seconds, also after a restart, and records `fga.sync` as `SUCCESS` when it has caught up. Each failure counts in `onto_fga_sync_errors_total{stage="iam"}`, which the alert `OntologyFGASyncErrors` watches.
+- **Every minute** `iam-service` compares its tables with the record again. This catches changes made past its API, or by a process that stopped in between.
+- **Refused grants**: OpenFGA refuses a tuple with a relation or type that the authorization model does not have, or with a name that is not valid. The others are written nevertheless. The log names the refused one, and it counts as `stage="iam_refused"` until it is gone. After a change of the model, `POST /api/v1/iam/fga/sync` tries it again.
+- **Full sync**: `POST /api/v1/iam/fga/sync` also writes the tuples that are on record already. Use it when an OpenFGA store has lost some. It fails with `FGA_SYNC_FAILED` unless OpenFGA has all of them afterwards.
+- **Tuples from elsewhere**: `GET /api/v1/iam/fga/tuples/unrecorded` lists the tuples of the kinds above that `iam-service` did not write. They were written by hand, or are left over from removals up to version 1.2.0. Delete unwanted ones with `DELETE /api/v1/iam/fga/tuples`, which covers all stores. A deleted tuple that still follows from a group, role or grant comes back at once: change that instead.
 
 ## 4. Protocols & Endpoints (`:8087`)
 
@@ -73,7 +86,7 @@ Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of se
   - `POST /api/v1/iam/check`, `GET /api/v1/iam/my-permissions`
   - `GET|POST|PUT|DELETE` CRUD for `/organizations`, `/groups`, `/users`, `/roles`, `/grants`, `/applications`, `/keys`, `/sessions`, `/pats`, `/providers`, `/audit-logs`
   - `POST /api/v1/iam/impersonate` (audited token issuance for administrators; for everyone only while demo login is on)
-  - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `POST /api/v1/iam/fga/debug`
+  - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `GET /api/v1/iam/fga/tuples/unrecorded`, `POST /api/v1/iam/fga/sync`, `POST /api/v1/iam/fga/debug`
 
 ## 5. First Start & Demonstration Data
 

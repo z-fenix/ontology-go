@@ -81,7 +81,14 @@ func (f *OpenFGA) write(ctx context.Context, writes, deletes []Tuple) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("openfga write: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("openfga write: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		var reason struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(msg, &reason) == nil && reason.Code == "validation_error" {
+			return fmt.Errorf("%w: %w", ErrInvalidTuple, err)
+		}
+		return err
 	}
 	return nil
 }

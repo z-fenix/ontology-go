@@ -987,8 +987,8 @@ func (s *Service) EraseUser(
 	if err := s.Store.UpsertUser(ctx, target); err != nil {
 		return nil, http.StatusInternalServerError, "USER_SCRUB_FAILED", err
 	}
-	_, _ = s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "user_erased:"+target.Username)
+	s.updateOpenFGA(ctx)
 
 	domainMemoriesDeleted, err := s.Compliance.DeleteUserDomainMemories(orgCtx, target.OrgID, target.ID, target.Username)
 	if err != nil {

@@ -67,7 +67,7 @@ func database(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	clean := func() {
-		for _, sql := range []string{`TRUNCATE edits.attachment, edits.outbox, authz.derived_tuple, oms.tenant_secret, iam.signing_key, indexer.search_state`,
+		for _, sql := range []string{`TRUNCATE edits.attachment, edits.outbox, authz.derived_tuple, authz.iam_tuple, oms.tenant_secret, iam.signing_key, indexer.search_state`,
 			`DELETE FROM iam.organization WHERE id = 'recovered'`} {
 			if _, err := pool.Exec(context.Background(), sql); err != nil {
 				t.Fatal(err)
@@ -230,6 +230,69 @@ VALUES ($1, $2, 'WorkOrder', $5, $3, $4, $5, $6)`, org, ontology, tu.User, tu.Re
 	}
 	if !slices.Equal(doubtful, []string{"default " + lost.Object, "default " + unconfirmed.Object, "recovered " + want[0].Object}) {
 		t.Errorf("fga-sync will settle %q", doubtful)
+	}
+}
+
+// OpenFGA was restored to an earlier time than the database: members that iam-service has on record are missing.
+func TestIntegrationPermissionsOfGroupsThatAreMissing(t *testing.T) {
+	url := os.Getenv("ONTO_TEST_FGA_URL")
+	if url == "" {
+		t.Skip("ONTO_TEST_FGA_URL not set")
+	}
+	db, ctx := database(t), t.Context()
+	admin := &authz.Admin{APIURL: url}
+	model, err := os.ReadFile("../../deploy/openfga/model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stores [2]string
+	for i := range stores {
+		store, _, err := admin.EnsureStore(ctx, "recovery-groups-"+iam.RandomToken(6))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := admin.EnsureModel(ctx, store.ID, model); err != nil {
+			t.Fatal(err)
+		}
+		stores[i] = store.ID
+	}
+	fga := authz.NewOpenFGA(url, stores[0], "")
+	fga.StoreOverrides = map[string]string{"second": stores[1]}
+	member := func(user string) authz.Tuple {
+		return authz.Tuple{User: "user:" + user, Relation: "member", Object: "group:hangar"}
+	}
+	if err := fga.WriteTuples(ctx, []authz.Tuple{member("kept"), member("by-hand")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	record := iam.NewPGTupleRecord(db)
+	locked, err := record.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for store, tuples := range map[string][]authz.Tuple{
+		stores[0]: {member("kept"), member("lost")}, stores[1]: {member("kept")}, "former-store": {member("lost")},
+	} {
+		if err := locked.Confirm(ctx, store, tuples, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked.Release()
+
+	p := &Platform{DB: db, FGA: fga}
+	r := check(t, p)
+	if got := r.Permissions; got.Recorded != 3 || got.Missing != 2 || len(r.Problems) != 1 ||
+		!slices.Equal(got.UnrecordedExamples, []string{"user:by-hand member group:hangar"}) {
+		t.Fatalf("permissions = %+v, problems = %q", got, r.Problems)
+	}
+	if done, err := p.Rebuild(ctx); err != nil || done.Permissions != 2 {
+		t.Fatalf("rebuild = %+v, %v", done, err)
+	}
+	recorded, err := record.Load(ctx, stores[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded[stores[0]][member("lost")] || recorded[stores[1]][member("kept")] || !recorded[stores[0]][member("kept")] {
+		t.Errorf("iam-service will not write the missing ones again: %v", recorded)
 	}
 }
 

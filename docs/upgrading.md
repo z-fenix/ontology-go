@@ -4,7 +4,7 @@
 
 ## 下一个版本（未发布，从 1.2.0 升级）
 
-数据库迁移为 `000104`。
+数据库迁移为 `000104`、`000105`。
 
 ### 函数修改对象必须带版本号
 
@@ -27,7 +27,7 @@
   - 不希望补做的自动化，请在升级前停用。
 - **用户名不能再以 `automate:` 或 `client:` 开头（升级前请检查已有账号）**：
   - 这样的账号会与同名的自动化或应用共用身份和权限，新建或改名时现在返回 `400 USERNAME_RESERVED`，目录同步和外部身份首次登录也会被拒绝。
-  - 已有的账号不会自动处理，会使 `iam-service` 到 OpenFGA 的同步整体失败，所有账号的组、角色和授权变更都写不进去。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
+  - 已有的账号不会自动处理。它们的组、角色和授权写不进 OpenFGA：1.2.0 会因此使所有账号的变更都写不进去，现在只影响这些账号自己，日志里会列出被拒绝的记录。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
   - 不要改为停用：停用账号也会停用同名的自动化或应用。如果这个账号是用来给应用分配组、密级或标记的，删除后应用不再拥有这些，对象权限请改为授予 `user:client~<client ID>`。
   - 用户名以 `automate~`、`client~` 或 `user~` 开头的账号，在 OpenFGA 里的名称变为 `user:user~<用户名>`，手工写入的授权需要用新名称重写。
 
@@ -83,8 +83,27 @@
 - **已有记录由 `iam-service` 启动时自动替换（无需迁移）**：
   - 新记录按数据库里的组和角色写入，然后删除旧记录；以前已经取消的角色不会恢复。连不上 OpenFGA 时每 30 秒重试一次，完成后审计日志里有 `fga.replace_service_account_tuples`。
   - 手工写入的其他 `service_account:` 记录（例如对某个本体的 `viewer`）从来没有生效，不会自动转换，`iam-service` 每次启动都会在日志里列出。需要这些权限时请改为授予 `user:<用户名>`，然后删除旧记录。
-  - **`iam-service` 新旧版本同时运行期间，请不要修改服务账号的组和角色。** 旧版本把服务账号移出组时不会删除新记录，权限会保留。如果已经移出过，请在升级完成后重新加入该组，再移出一次；如果新加过组或角色，请执行一次 `POST /api/v1/iam/fga/sync`。
+  - `iam-service` 新旧版本同时运行期间，通过旧版本修改的组和角色最多晚一分钟由新版本写入 OpenFGA。
 - **需要退回 1.2.0 时**：新记录会保留，服务账号继续拥有这些权限，但 1.2.0 把服务账号移出组时不会删除它们。请在移出后用 `DELETE /api/v1/iam/fga/tuples` 删除对应的 `user:<用户名>` 记录。
+
+### 移除成员、角色和授权后立即收回对象权限（迁移 `000105`）
+
+- **在 IAM 里移除的权限现在会从 OpenFGA 删除（升级后请清理以前的遗留记录）**：
+  - 此前只有通过 `PUT /users` 改组、直接取消角色和删除授权时，`iam-service` 才删除 OpenFGA 里的记录。删除或改名组和角色、调整上级组、目录同步（SCIM）移除成员、删除、停用或抹除账号、双人审批后取消角色、收回组织的本体，以及删除组织和应用，都不会收回权限；删除后重建同名的组或角色还会得到原来的权限。
+  - 现在每次修改都立即写入和删除对应的记录。`iam-service` 用新表 `authz.iam_tuple` 记住自己写过哪些记录，只删除这些。请先执行迁移再更新 `iam-service`，否则修改到不了 OpenFGA。
+  - **以前遗留的记录不会自动删除**，因为无法与手工写入的区分。`iam-service` 启动时会在日志里写明条数。请平台管理员用 `GET /api/v1/iam/fga/tuples/unrecorded` 列出，核对后用 `DELETE /api/v1/iam/fga/tuples` 删除不需要的，请求体为 `{"tuples": [{"user": "...", "relation": "...", "object": "..."}]}`，会同时处理 `ONTO_FGA_STORES` 里的存储。列表里也有手工写入的记录和已停用账号以前的记录。仍来自某个组、角色或授权的记录删除后会立即恢复，请改为修改该组、角色或授权。
+- **手工写入的授权有两处变化（升级前请检查手工写给组的授权）**：
+  - 组改名后，成员不再拥有手工授予 `group:<旧名称>#member` 的权限，请改为授予新名称。此前改名后旧权限会一直保留。
+  - 手工写入的记录如果与某个组、角色或授权产生的相同，从升级起由 `iam-service` 管理，移除成员或授权时会一起删除。其他手工写入的记录不受影响。
+- **停用的账号在 OpenFGA 里没有任何组、角色和授权，重新启用后恢复（无需操作）**：登录失败被临时锁定的账号保留原有权限。
+- **OpenFGA 连不上时修改仍会保存（请让调用方留意新的响应头）**：
+  - 此前修改照常返回成功，没有任何提示：新授予的权限要等下一次修改才写入，被收回的权限则一直保留。现在响应带有 `X-Onto-Authz-Pending: true`，表示被收回的权限可能暂时有效；`iam-service` 每 5 秒重试，重启后继续。请求最多等待 10 秒。
+  - 失败计入 `onto_fga_sync_errors_total{stage="iam"}`，触发现有告警 `OntologyFGASyncErrors`，审计日志里有 `fga.sync`。
+  - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。被拒绝的记录会写入日志，并计入 `stage="iam_refused"`。
+- **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
+- **`POST /api/v1/iam/scim/sync` 返回的 `fgaTuples` 含义改变**：现在是这次写入和删除的条数，此前是全部记录的条数。
+- **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
+- **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
 
 ---
 

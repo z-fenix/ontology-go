@@ -454,8 +454,8 @@ func (s *Service) resolveFederatedUser(ctx context.Context, idp *IdentityProvide
 	if len(gids) > 0 {
 		_ = s.Store.SetUserGroups(ctx, u.ID, gids)
 	}
-	_, _ = s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "user_provisioned")
+	s.updateOpenFGA(ctx)
 	if err := s.Store.UpsertUserIdentity(ctx, &UserIdentity{
 		ProviderID:      idp.ID,
 		ExternalSubject: extSub,
@@ -572,18 +572,21 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 					gids = append(gids, g.ID)
 				}
 			}
-			_ = s.Store.SetUserGroups(ctx, u.ID, gids)
+			if err := s.Store.SetUserGroups(ctx, u.ID, gids); err != nil {
+				return nil, err
+			}
 		}
 		usersUpserted++
 	}
-	syncedTuples, _ := s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "scim_sync")
+	synced := s.updateOpenFGA(ctx)
+	changedTuples := synced.Written + synced.Deleted
 	s.audit(ctx, orgID, actorID, "scim.sync", "organization", orgID, "SUCCESS", "", "", map[string]any{
 		"groupsUpserted": groupsUpserted,
 		"usersUpserted":  usersUpserted,
-		"fgaTuples":      syncedTuples,
+		"fgaTuples":      changedTuples,
 	})
-	return map[string]int{"groupsUpserted": groupsUpserted, "usersUpserted": usersUpserted, "fgaTuples": syncedTuples}, nil
+	return map[string]int{"groupsUpserted": groupsUpserted, "usersUpserted": usersUpserted, "fgaTuples": changedTuples}, nil
 }
 
 func cfgString(m map[string]any, key string) string {
