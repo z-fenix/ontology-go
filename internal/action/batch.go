@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
@@ -37,9 +39,7 @@ func (l *batchOverlayLoader) GetMany(ctx context.Context, ont *spec.CompiledOnto
 			continue
 		}
 		if o, ok := l.live[ref]; ok {
-			cp := *o
-			cp.Props = clonePropMap(o.Props)
-			out[ref] = &cp
+			out[ref] = liveCopy(o)
 			continue
 		}
 		missing = append(missing, ref)
@@ -67,13 +67,81 @@ func (l *batchOverlayLoader) Find(ctx context.Context, ont *spec.CompiledOntolog
 			continue
 		}
 		if changed, ok := l.live[o.Ref]; ok {
-			cp := *changed
-			cp.Props = clonePropMap(changed.Props)
-			o = &cp
+			if match, err := matches(ont, changed, f); err != nil {
+				return nil, "", err
+			} else if !match {
+				continue
+			}
+			o = liveCopy(changed)
 		}
 		out = append(out, o)
 	}
-	return out, next, nil
+	if next != "" {
+		return out, next, nil
+	}
+	// The last page also has the objects that match only because of the batch: created by it, or changed to match.
+	var refs []objstore.ObjectRef
+	for ref, o := range l.live {
+		if ref.Type != typ {
+			continue
+		}
+		if match, err := matches(ont, o, f); err != nil {
+			return nil, "", err
+		} else if match {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return out, "", nil
+	}
+	before, err := l.base.GetMany(ctx, ont, refs)
+	if err != nil {
+		return nil, "", err
+	}
+	slices.SortFunc(refs, func(a, b objstore.ObjectRef) int { return strings.Compare(a.PK, b.PK) })
+	for _, ref := range refs {
+		if o := before[ref]; o != nil {
+			if match, err := matches(ont, o, f); err != nil {
+				return nil, "", err
+			} else if match {
+				continue // the base found it, on this page or an earlier one
+			}
+		}
+		out = append(out, liveCopy(l.live[ref]))
+	}
+	return out, "", nil
+}
+
+// matches reports whether o satisfies f.
+func matches(ont *spec.CompiledOntology, o *objstore.Object, f objstore.Filter) (bool, error) {
+	ot := ont.ObjectTypes[o.Ref.Type]
+	if ot == nil {
+		return false, nil
+	}
+	for prop, v := range f.Eq {
+		w := objstore.Where{Eq: &objstore.Cmp{Field: prop, Value: v}}
+		if v == nil {
+			w = objstore.Where{IsNull: &objstore.FieldRef{Field: prop}}
+		}
+		if ok, err := objstore.EvalWhere(ot, o.Props, &w); err != nil || !ok {
+			return false, err
+		}
+	}
+	for prop, vs := range f.In {
+		if len(vs) == 0 {
+			return false, nil
+		}
+		if ok, err := objstore.EvalWhere(ot, o.Props, &objstore.Where{In: &objstore.InCmp{Field: prop, Values: vs}}); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func liveCopy(o *objstore.Object) *objstore.Object {
+	cp := *o
+	cp.Props = clonePropMap(o.Props)
+	return &cp
 }
 
 func (l *batchOverlayLoader) applyEdits(ont *spec.CompiledOntology, edits []objstore.Edit, known map[objstore.ObjectRef]*objstore.Object) {

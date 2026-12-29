@@ -38,7 +38,8 @@ class FakeReader(BaseHTTPRequestHandler):
         elif "/osdk/api/v1/ontologies/mro/objectSets/aggregate" in self.path:
             out, status = {"groups": [{"metrics": {"count": 3}}]}, 200
         elif self.path.endswith("/find") and body.get("type") == "WorkOrder":
-            out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN"}}]}
+            out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN"}}],
+                   "hasMore": body.get("limit") == 1}
             status = 200
         else:
             out, status = {"message": "not visible"}, 404
@@ -68,6 +69,20 @@ class RuntimeTest(unittest.TestCase):
                 "params": {"reason": "bird strike"},
                 "objects": {"aircraft": {"type": "Aircraft", "pk": "B-1234", "version": 2, "props": {"status": status}}},
                 "reader": {"url": self.reader}}
+
+    def test_a_search_says_whether_there_are_more_matches(self):
+        seen = []
+
+        @function("searches")
+        def searches(ctx):
+            for limit in (1, None):
+                found = ctx.find("WorkOrder", limit=limit)
+                seen.append(([o.pk for o in found], found.has_more))
+            return []
+
+        status, body = invoke(dict(self.request(), ref="searches"))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(seen, [(["WO-1"], True), (["WO-1"], False)])
 
     def test_ground_aircraft(self):
         status, body = invoke(self.request())

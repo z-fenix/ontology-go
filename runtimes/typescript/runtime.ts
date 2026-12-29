@@ -20,6 +20,9 @@ export interface Obj {
   props: Record<string, unknown>;
 }
 
+/** The objects a search returned. `hasMore` says that others match, or that this could not be ruled out. */
+export type Found = Obj[] & { hasMore: boolean };
+
 export interface Edit {
   op: "CREATE" | "MODIFY" | "DELETE" | "LINK" | "UNLINK";
   type: string;
@@ -112,10 +115,14 @@ export class Context {
     return this.call("get", { type, pk });
   }
 
-  /** Finds objects by equality / membership filters (only visible objects are returned). */
-  async find(type: string, opts: { eq?: Record<string, unknown>; in?: Record<string, unknown[]>; limit?: number } = {}): Promise<Obj[]> {
-    const out = await this.call("find", { type, eq: opts.eq, in: opts.in, limit: opts.limit ?? 1000 });
-    return out.data ?? [];
+  /**
+   * Finds the visible objects that match equality / membership filters. With a limit (1 to 10000) it returns at most
+   * that many, and `hasMore` on the result says whether others match or this could not be ruled out. Without one it
+   * returns all of them, or throws a ReadError if there are more than 10000.
+   */
+  async find(type: string, opts: { eq?: Record<string, unknown>; in?: Record<string, unknown[]>; limit?: number } = {}): Promise<Found> {
+    const out = await this.call("find", { type, eq: opts.eq, in: opts.in, limit: opts.limit });
+    return Object.assign((out.data ?? []) as Obj[], { hasMore: out.hasMore === true });
   }
 
   /** Calls a declarative webhook declared in this function's `webhooks` allowlist via the host egress proxy. */

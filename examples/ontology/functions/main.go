@@ -32,7 +32,7 @@ func groundAircraft(ctx context.Context, req *functionsdk.Request) ([]functionsd
 		ExpectedVersion: functionsdk.Ptr(ac.Version),
 		Changes:         map[string]any{"status": "GROUNDED"},
 	}}
-	open, err := req.Reader.Find(ctx, "WorkOrder", map[string]any{"tailNumber": ac.PK, "status": "OPEN"}, 1000)
+	open, err := req.Reader.Find(ctx, "WorkOrder", map[string]any{"tailNumber": ac.PK, "status": "OPEN"}, 0)
 	if err != nil {
 		return nil, err
 	}

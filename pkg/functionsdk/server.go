@@ -385,10 +385,26 @@ func (r *Reader) Get(ctx context.Context, objectType, pk string) (*Object, error
 	return &obj, nil
 }
 
-// Find queries objects of objectType matching eq/in filters under the caller's OpenFGA permissions.
+// Find returns the objects of objectType whose properties equal eq and that the caller may see, at most limit of them.
+// Use FindUpTo to learn whether there are more. With a limit of 0 it returns all of them, or an error if there are more
+// than 10000: use that for totals and for changes to every match.
 func (r *Reader) Find(ctx context.Context, objectType string, eq map[string]any, limit int) ([]*Object, error) {
+	objects, _, err := r.find(ctx, objectType, eq, limit)
+	return objects, err
+}
+
+// FindUpTo is Find with a limit from 1 to 10000. hasMore says that further objects match, or that this could not be
+// ruled out.
+func (r *Reader) FindUpTo(ctx context.Context, objectType string, eq map[string]any, limit int) (objects []*Object, hasMore bool, err error) {
+	if limit < 1 {
+		return nil, false, fmt.Errorf("the limit is %d, want at least 1", limit)
+	}
+	return r.find(ctx, objectType, eq, limit)
+}
+
+func (r *Reader) find(ctx context.Context, objectType string, eq map[string]any, limit int) ([]*Object, bool, error) {
 	if r == nil {
-		return nil, fmt.Errorf("reader callback unavailable")
+		return nil, false, fmt.Errorf("reader callback unavailable")
 	}
 	payload := map[string]any{"type": objectType}
 	if len(eq) > 0 {
@@ -399,24 +415,25 @@ func (r *Reader) Find(ctx context.Context, objectType string, eq map[string]any,
 	}
 	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/find", payload)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if code != http.StatusOK {
-		return nil, fmt.Errorf("reader find HTTP %d: %s", code, string(raw))
+		return nil, false, fmt.Errorf("reader find HTTP %d: %s", code, string(raw))
 	}
 	var out struct {
 		Data    []*Object `json:"data"`
 		Objects []*Object `json:"objects"`
+		HasMore bool      `json:"hasMore"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&out); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(out.Data) > 0 {
-		return out.Data, nil
+		return out.Data, out.HasMore, nil
 	}
-	return out.Objects, nil
+	return out.Objects, out.HasMore, nil
 }
 
 // CallWebhook invokes a declarative ontology webhook through the platform's host-governed egress proxy.

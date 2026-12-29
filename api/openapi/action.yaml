@@ -1239,7 +1239,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '422':
-          description: FUNCTION_READ_FAILED.
+          description: FUNCTION_READ_FAILED, or TOO_MANY_OBJECTS when a search without a limit matches more than
+            10000 objects.
           content:
             application/json:
               schema:
@@ -2673,16 +2674,21 @@ components:
           type: integer
           minimum: 1
           maximum: 10000
-          default: 1000
+          description: Return at most this many objects. Without a limit the search returns every match, or
+            TOO_MANY_OBJECTS if there are more than 10000.
     FindResponse:
       type: object
       required:
       - data
+      - hasMore
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/WireObject'
+        hasMore:
+          type: boolean
+          description: Further visible objects match, or this could not be ruled out.
     WebhookProxyRequest:
       type: object
       additionalProperties: false

@@ -355,7 +355,7 @@ func (r *queryCallbackReader) Get(ctx context.Context, ref objstore.ObjectRef) (
 	}, nil
 }
 
-func (r *queryCallbackReader) Find(ctx context.Context, typ string, f objstore.Filter, limit int) ([]*objstore.Object, error) {
+func (r *queryCallbackReader) Find(ctx context.Context, typ string, f objstore.Filter, limit int) ([]*objstore.Object, bool, error) {
 	var conds []objstore.Where
 	for k, v := range f.Eq {
 		conds = append(conds, objstore.Where{Eq: &objstore.Cmp{Field: k, Value: v}})
@@ -369,27 +369,33 @@ func (r *queryCallbackReader) Find(ctx context.Context, typ string, f objstore.F
 	} else if len(conds) > 1 {
 		w = &objstore.Where{And: conds}
 	}
-	if limit <= 0 || limit > MaxPageSize {
-		limit = MaxPageSize
+	req := SearchRequest{Where: w, OntologyVersion: r.version}
+	out := []*objstore.Object{}
+	for {
+		req.PageSize = min(limit+1-len(out), MaxPageSize)
+		page, err := r.svc.Search(ctx, r.caller, typ, req)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, v := range page.Data {
+			if len(out) == limit {
+				return out, true, nil
+			}
+			out = append(out, &objstore.Object{
+				Ref:     objstore.ObjectRef{Type: v.Type, PK: v.PK},
+				RID:     v.RID,
+				Version: v.Version,
+				Props:   v.Properties,
+			})
+		}
+		if page.NextPageToken == "" {
+			return out, false, nil
+		}
+		if len(out) == limit && page.ScanLimited {
+			return out, true, nil
+		}
+		req.PageToken = page.NextPageToken
 	}
-	page, err := r.svc.Search(ctx, r.caller, typ, SearchRequest{
-		Where:           w,
-		PageSize:        limit,
-		OntologyVersion: r.version,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*objstore.Object, 0, len(page.Data))
-	for _, v := range page.Data {
-		out = append(out, &objstore.Object{
-			Ref:     objstore.ObjectRef{Type: v.Type, PK: v.PK},
-			RID:     v.RID,
-			Version: v.Version,
-			Props:   v.Properties,
-		})
-	}
-	return out, nil
 }
 
 func (s *Service) resolveFunctionObjectRef(ctx context.Context, c Caller, version *int64, ont *spec.CompiledOntology,

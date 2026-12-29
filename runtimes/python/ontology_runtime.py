@@ -68,6 +68,14 @@ class Obj:
         return "Obj(%s:%s v%d)" % (self.type, self.pk, self.version)
 
 
+class Found(list):
+    """The objects a search returned. has_more says that others match, or that this could not be ruled out."""
+
+    def __init__(self, objects, has_more):
+        super().__init__(objects)
+        self.has_more = has_more
+
+
 class Context:
     def __init__(self, req, timeout=10):
         self.ref = req["ref"]
@@ -101,14 +109,22 @@ class Context:
         """Reads one object; raises ReadError if it is missing or not visible to the caller."""
         return Obj(self._call("get", {"type": type_, "pk": pk}))
 
-    def find(self, type_, eq=None, in_=None, limit=1000):
-        """Finds objects by equality / membership filters (only visible objects are returned)."""
-        body = {"type": type_, "limit": limit}
+    def find(self, type_, eq=None, in_=None, limit=None):
+        """Finds the visible objects that match equality / membership filters.
+
+        With a limit (1 to 10000) it returns at most that many, and has_more on the result says whether others match
+        or this could not be ruled out. Without one it returns all of them, or raises ReadError if there are more
+        than 10000.
+        """
+        body = {"type": type_}
+        if limit is not None:
+            body["limit"] = limit
         if eq:
             body["eq"] = eq
         if in_:
             body["in"] = in_
-        return [Obj(o) for o in self._call("find", body).get("data", [])]
+        out = self._call("find", body)
+        return Found((Obj(o) for o in out.get("data") or []), out.get("hasMore", False))
 
     def webhook(self, name, path_suffix="", query=None, headers=None, body=None):
         """Calls a declarative webhook declared in this function's `webhooks` allowlist."""

@@ -337,24 +337,29 @@ func (c *FunctionCallbacks) readFind(w http.ResponseWriter, r *http.Request) {
 			f.In[k] = append(f.In[k], cv)
 		}
 	}
-	limit := req.Limit
-	if limit <= 0 || limit > 10000 {
-		limit = 1000
+	limit, everything := req.Limit, false
+	if limit <= 0 || limit > MaxFindResults {
+		limit, everything = MaxFindResults, true
 	}
 	if inv.reader == nil {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "READER_UNAVAILABLE", "legacy reader is not configured"))
 		return
 	}
-	objs, err := inv.reader.Find(inv.ctx, req.Type, f, limit)
+	objs, more, err := inv.reader.Find(inv.ctx, req.Type, f, limit)
 	if err != nil {
 		httpx.WriteError(w, r, readError(err))
+		return
+	}
+	if more && everything { // the function would take a part for the whole
+		httpx.WriteError(w, r, apperr.New(http.StatusUnprocessableEntity, "TOO_MANY_OBJECTS",
+			"more than %d objects of type %s match; narrow the search, or pass a limit of at most %d to get a part of them", MaxFindResults, req.Type, MaxFindResults))
 		return
 	}
 	out := make([]*wireObject, 0, len(objs))
 	for _, o := range objs {
 		out = append(out, toWire(o))
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": out, "hasMore": more})
 }
 
 type webhookProxyRequest struct {

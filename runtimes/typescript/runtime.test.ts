@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { edit, invoke, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
+import { edit, invoke, register, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
 import "./example_functions.ts";
 import "./isolation_fixture.ts";
 
@@ -48,7 +48,7 @@ before(async () => {
       }
       const body = raw ? JSON.parse(raw) : {};
       const ok = req.url?.endsWith("/find") && body.type === "WorkOrder";
-      const out = ok ? { data: [{ type: "WorkOrder", pk: "WO-1", version: 4, props: { status: "OPEN" } }] } : { message: "not visible" };
+      const out = ok ? { data: [{ type: "WorkOrder", pk: "WO-1", version: 4, props: { status: "OPEN" } }], hasMore: body.limit === 1 } : { message: "not visible" };
       res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
       res.end(JSON.stringify(out));
     });
@@ -78,6 +78,20 @@ test("groundAircraft returns edits", async () => {
   assert.equal(body.edits[1].expectedVersion, 4);
   assert.equal(body.edits[2].op, "CREATE");
   assert.equal(body.edits[2].changes.tailNumber, "B-1234");
+});
+
+test("a search says whether there are more matches, and has no limit unless asked", async () => {
+  const seen: unknown[] = [];
+  register("searches", async (ctx) => {
+    for (const opts of [{ limit: 1 }, {}]) {
+      const found = await ctx.find("WorkOrder", opts);
+      seen.push([found.length, found.map((o) => o.pk), found.hasMore]);
+    }
+    return [];
+  });
+  const [status] = await invoke({ ...request(), ref: "searches" });
+  assert.equal(status, 200);
+  assert.deepEqual(seen, [[1, ["WO-1"], true], [1, ["WO-1"], false]]);
 });
 
 test("links carry the versions of both objects", () => {
