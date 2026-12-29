@@ -19,6 +19,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	platformi18n "github.com/acme/ontology/internal/platform/i18n"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 //go:embed ui/*
@@ -1000,6 +1001,13 @@ func (h *Handler) handleUpsertOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	if !requireOrg(w, cc, o.ID) {
 		return
+	}
+	// Names in OpenFGA include the ID (nameWithOrganization). An organization that has another ID already can still be changed.
+	if id, err := tenant.NormalizeOrgID(o.ID); err != nil || id != o.ID {
+		if _, err := h.Svc.Store.GetOrganization(r.Context(), o.ID); err != nil {
+			writeErr(w, http.StatusBadRequest, "INVALID_ORGANIZATION_ID", "an organization ID has up to 63 lowercase letters, digits, - and _, and starts with a letter or digit")
+			return
+		}
 	}
 	if err := h.Svc.Store.UpsertOrganization(r.Context(), &o); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())

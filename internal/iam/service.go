@@ -947,6 +947,11 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 // assignments, applications and permission grants. Disabled and erased accounts have none; a locked account keeps its
 // own, because the lock ends by itself.
 func (s *Service) wantedTuples(ctx context.Context) ([]authz.Tuple, error) {
+	return s.tuplesFromTables(ctx, nameWithOrganization)
+}
+
+// tuplesFromTables returns the tuples of wantedTuples with groups and roles named by nameOf.
+func (s *Service) tuplesFromTables(ctx context.Context, nameOf nameInOpenFGA) ([]authz.Tuple, error) {
 	var tuples []authz.Tuple
 
 	orgs, err1 := s.Store.ListOrganizations(ctx)
@@ -975,14 +980,34 @@ func (s *Service) wantedTuples(ctx context.Context) ([]authz.Tuple, error) {
 	for _, r := range roles {
 		roleByID[r.ID] = r
 	}
+	group := func(g Group) string { return nameOf(g.OrgID, "group", g.Name) }
+	role := func(r Role) string { return nameOf(r.OrgID, "role", r.Name) }
+	// subject names who has a role or grant, or returns "" if there is no such account, group or role.
+	subject := func(kind, id string) string {
+		switch kind {
+		case "user":
+			if u, ok := userByID[id]; ok {
+				return AccountToFGA(u.Username)
+			}
+		case "group":
+			if g, ok := groupByID[id]; ok {
+				return group(g) + "#member"
+			}
+		case "role":
+			if r, ok := roleByID[id]; ok {
+				return role(r) + "#assignee"
+			}
+		}
+		return ""
+	}
 
 	// 1. Group hierarchy (parent + child group members inherit into parent group).
 	for _, g := range groups {
 		if g.ParentID != "" {
 			if p, ok := groupByID[g.ParentID]; ok {
 				tuples = append(tuples,
-					authz.Tuple{User: "group:" + p.Name, Relation: "parent", Object: "group:" + g.Name},
-					authz.Tuple{User: "group:" + g.Name + "#member", Relation: "member", Object: "group:" + p.Name},
+					authz.Tuple{User: group(p), Relation: "parent", Object: group(g)},
+					authz.Tuple{User: group(g) + "#member", Relation: "member", Object: group(p)},
 				)
 			}
 		}
@@ -996,30 +1021,23 @@ func (s *Service) wantedTuples(ctx context.Context) ([]authz.Tuple, error) {
 		tuples = append(tuples, authz.Tuple{User: subj, Relation: "member", Object: "organization:" + u.OrgID})
 		for _, gid := range userGroups[u.ID] {
 			if g, ok := groupByID[gid]; ok {
-				tuples = append(tuples, authz.Tuple{User: subj, Relation: "member", Object: "group:" + g.Name})
+				tuples = append(tuples, authz.Tuple{User: subj, Relation: "member", Object: group(g)})
 			}
 		}
 	}
 	// 3. Role assignments.
-	tuples = append(tuples, orgAdminRoleTuples(roles)...)
+	for _, r := range roles {
+		if r.Name == "org_admin" && r.OrgID != "" {
+			tuples = append(tuples, authz.Tuple{User: role(r) + "#assignee", Relation: "admin", Object: "organization:" + r.OrgID})
+		}
+	}
 	for _, ra := range roleAssigns {
 		r, ok := roleByID[ra.RoleID]
 		if !ok {
 			continue
 		}
-		subj := ""
-		switch ra.SubjectType {
-		case "user":
-			if u, ok := userByID[ra.SubjectID]; ok {
-				subj = AccountToFGA(u.Username)
-			}
-		case "group":
-			if g, ok := groupByID[ra.SubjectID]; ok {
-				subj = "group:" + g.Name + "#member"
-			}
-		}
-		if subj != "" {
-			tuples = append(tuples, authz.Tuple{User: subj, Relation: "assignee", Object: "role:" + r.Name})
+		if subj := subject(ra.SubjectType, ra.SubjectID); subj != "" && ra.SubjectType != "role" {
+			tuples = append(tuples, authz.Tuple{User: subj, Relation: "assignee", Object: role(r)})
 		}
 	}
 	// 4. Applications & org links.
@@ -1037,17 +1055,12 @@ func (s *Service) wantedTuples(ctx context.Context) ([]authz.Tuple, error) {
 		if g.ObjectType == "resource" {
 			tuples = append(tuples, authz.Tuple{User: "organization:" + g.OrgID, Relation: "org", Object: "resource:" + g.ObjectID})
 		}
-		subjKey := ""
-		switch g.SubjectType {
-		case "user":
-			subjKey = userByID[g.SubjectID].Username
-		case "group":
-			subjKey = groupByID[g.SubjectID].Name
-		case "role":
-			subjKey = roleByID[g.SubjectID].Name
+		object := g.ObjectType + ":" + g.ObjectID
+		if g.ObjectType == "group" || g.ObjectType == "role" {
+			object = nameOf(g.OrgID, g.ObjectType, g.ObjectID)
 		}
-		if subjKey != "" {
-			tuples = append(tuples, GrantToTuple(g.SubjectType, subjKey, g.ObjectType, g.ObjectID, g.Relation))
+		if subj := subject(g.SubjectType, g.SubjectID); subj != "" {
+			tuples = append(tuples, authz.Tuple{User: subj, Relation: g.Relation, Object: object})
 		}
 	}
 	return tuples, nil

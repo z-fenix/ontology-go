@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/audit"
-	"github.com/acme/ontology/internal/authz"
 	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -618,21 +617,6 @@ func (h *Handler) enforceOrgUserQuota(w http.ResponseWriter, r *http.Request, or
 		return false
 	}
 	return true
-}
-
-// ensureRoleOrgAdminIncluded makes sure OpenFGA tuples grant organization#admin for org_admin role.
-func orgAdminRoleTuples(roles []Role) []authz.Tuple {
-	var out []authz.Tuple
-	for _, r := range roles {
-		if r.Name == "org_admin" && r.OrgID != "" {
-			out = append(out, authz.Tuple{
-				User:     "role:" + r.Name + "#assignee",
-				Relation: "admin",
-				Object:   "organization:" + r.OrgID,
-			})
-		}
-	}
-	return out
 }
 
 // containsAnyStr reports whether any element of needles is present in haystack.

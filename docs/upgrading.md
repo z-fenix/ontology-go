@@ -4,7 +4,7 @@
 
 ## 下一个版本（未发布，从 1.2.0 升级）
 
-数据库迁移为 `000104`、`000105`。
+数据库迁移为 `000104`、`000105`、`000106`。
 
 ### 函数修改对象必须带版本号
 
@@ -121,10 +121,19 @@
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
 
-### 同名的组和角色不再跨组织生效（安全修复）
+### 同名的组和角色不再跨组织生效（安全修复，迁移 `000106`）
 
-1.2.0 及以前的版本都受影响。有多个组织的部署请尽快升级。
+1.2.0 及以前的版本都受影响。有多个组织的部署请尽快升级。只有 `default` 一个组织的部署不受影响，也没有名称变化。
 
+- **OpenFGA 里的组和角色名称带上组织（请检查手工写入的授权）**：
+  - 此前不同组织的同名组和角色在 OpenFGA 里是同一个，成员和权限互通，内置角色 `org_admin` 也是如此。
+  - 现在其他组织的名称是 `group:org~<组织>~<名称>` 和 `role:org~<组织>~<名称>`，`default` 组织的名称不变。授权模型不用改。
+  - **`iam-service` 启动时自动替换**：先按数据库写入新名称，再删除旧名称，成员在此期间保留权限。连不上 OpenFGA 时每 30 秒重试。10 分钟后再检查一次，清除升级期间旧版 `iam-service` 又写入的记录。旧版运行超过 10 分钟的，请在停掉旧版后重启一次 `iam-service`。
+  - **手工写入的记录只在含义明确时转换**：记录的对象属于某个组织（如 `aircraft:org~acme~B-1`、`organization:acme`）且该组织有这个组或角色；记录的是某个账号的成员身份，且账号所在组织有这个组或角色；或者只有一个组织有这个组或角色。其他的不变，从此只对 `default` 组织有效，**其他组织的同名组会失去这些权限**。
+  - 升级前请用此语句列出多个组织共用的名称，再检查手工授予它们的权限（每个部署都有 `org_admin`，由 `iam-service` 处理）：`SELECT 'group' AS kind, name, string_agg(org_id, ', ' ORDER BY org_id) AS orgs FROM iam."group" GROUP BY name HAVING count(*) > 1 UNION ALL SELECT 'role', name, string_agg(org_id, ', ' ORDER BY org_id) FROM iam.role GROUP BY name HAVING count(*) > 1;` 需要保留的，可以在升级前就用新名称写入。
+  - 升级后，未转换的记录在审计日志 `fga.separate_organization_names` 的 `unclear` 里，`iam-service` 的日志也会逐条列出。每个存储只转换一次；以后手工写入 `group:<名称>` 时，指的总是 `default` 组织的组。
+  - **本体里 `authz.tuples` 模板的 `group:` 和 `role:`** 现在指对象所属组织的组和角色，本体不用改。请先升级 `iam-service`，再升级 `fga-sync`，否则其他组织的成员会暂时失去这些权限。`fga-sync` 在下一次全量对账（默认 10 分钟内）或 `fga-sync --once` 时替换剩下的记录。
+- **新建组织时检查 ID**：`POST` 和 `PUT /api/v1/iam/organizations` 新建的组织，ID 只能用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 63 个字符，否则返回 `400 INVALID_ORGANIZATION_ID`。已有的组织仍可修改，但请用此语句检查它们的 ID，不符合的请新建组织来代替：`SELECT id, name FROM iam.organization WHERE id !~ '^[a-z0-9][a-z0-9_-]{0,62}$';`
 - **只有平台组织的管理员可以用 `X-Org-Id` 切换组织（请检查以前的操作）**：
   - 此前切换组织时没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，否则返回 `403 CROSS_TENANT_FORBIDDEN`。在本组织内的权限不变。
   - 用此语句列出其他组织里与平台管理员同名的组和角色。有结果时，请查看其成员在审计日志里的操作：`SELECT org_id, 'group' AS kind, name FROM iam."group" WHERE name = 'sys_admin' AND org_id <> 'default' UNION ALL SELECT org_id, 'role', name FROM iam.role WHERE name = 'platform_admin' AND org_id <> 'default';`
@@ -139,7 +148,7 @@
   - **已经写入的元组不会自动删除。** 有多个组织并使用工作台的部署，请查看谁有平台权限：`GET /api/v1/iam/fga/tuples?object=organization:default&relation=admin`、`?object=resource:iam_admin&relation=grant` 和 `?object=role:platform_admin&relation=assignee`，再用 `DELETE /api/v1/iam/fga/tuples` 删除多余的。
   - 其他组织的管理员不能再在工作台里授权。平台管理员可以带 `X-Org-Id` 代为操作，授权写到该组织的对象上。
 
-以上无需迁移数据库。退回 1.2.0 也不用处理数据，但这些漏洞会重新出现。
+**需要退回 1.2.0 时**：这些漏洞会重新出现。1.2.0 会重新写入旧名称，但不会更新新名称的记录：移出组的成员会继续拥有手工授予新名称的权限，请把这些授权改回旧名称，并删除新名称的记录。再次升级前执行 `DELETE FROM authz.iam_store;`，`iam-service` 就会重新转换手工写入的记录。
 
 ---
 

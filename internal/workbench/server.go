@@ -1201,12 +1201,12 @@ func (s *Server) notifyTupleChange(ctx context.Context, payload string) {
 	}
 }
 
-// objectName names, for the organization of ctx, the object an administrator wrote as "wb_task:TASK-1". Names of types
-// that no object type of the workbench is bound to (kb_space, base) have no organization and stay as written.
+// objectName names, for the organization of ctx, the object, group or role an administrator wrote as "wb_task:TASK-1".
+// Names of other types (kb_space, base) have no organization and stay as written.
 func objectName(ctx context.Context, name string) string {
 	typ, pk, _ := strings.Cut(name, ":")
 	switch typ {
-	case "wb_task", "recon_item", "question_item", "collab_req", "kb_entry", "task_delivery", "wb_notice":
+	case "wb_task", "recon_item", "question_item", "collab_req", "kb_entry", "task_delivery", "wb_notice", "group", "role":
 		return authz.ObjectName(ctx, typ, pk)
 	}
 	return name

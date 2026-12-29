@@ -16,7 +16,7 @@
 | Organization | `iam.organization` | Multi-tenant boundary, password policy, MFA policy, token TTLs, allowed ontologies, demo quick-login toggle |
 | Group / Department | `iam.group` | Unlimited hierarchical department tree (`parent_id`, `path`), dynamic sensitivity `clearance`, recursive `group#member` in OpenFGA |
 | User | `iam.user`, `iam.user_group` | Human/Service/Agent identities, Argon2id password hash, status (`ACTIVE\|DISABLED\|LOCKED`), TOTP MFA, brute-force lockout, custom `attributes` |
-| Role | `iam.role`, `iam.role_assignment` | Named RBAC roles assignable to users or groups; synced to `role:<id>#assignee` in OpenFGA |
+| Role | `iam.role`, `iam.role_assignment` | Named RBAC roles assignable to users or groups; synced to `role:<name>#assignee` in OpenFGA, see [Group and role names](#group-and-role-names) |
 | Permission Grant | `iam.permission_grant` | Auditable platform grants (`organization`, `application`, `ontology`, `resource`) synced to OpenFGA |
 | Application | `iam.application` | OAuth 2.0 / OIDC clients (`PUBLIC` SPA PKCE, `CONFIDENTIAL` M2M, `AGENT` delegation) |
 | Signing Key | `iam.signing_key` | RS256/ES256 JWKS keypairs with `ACTIVE` + `VERIFY_ONLY` zero-downtime hot rotation |
@@ -47,11 +47,30 @@ An account is `user:<username>` in OpenFGA, whatever its kind. Only a username t
 
 Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of service accounts as `service_account:<username>`, which no check asked for. When it starts, it writes them under the present name from its database, deletes the former tuples and records `fga.replace_service_account_tuples` in the audit log. It repeats this every 30 seconds until OpenFGA can be reached. Former tuples that it did not write itself, such as a relation to an ontology, have no effect. They stay, and the log names each one at every start until an administrator deletes it.
 
+### Group and role names
+
+Every organization names its groups and roles itself, so their names in OpenFGA include the organization: `group:org~acme~ops`, `role:org~acme~org_admin`. Those of the platform organization do not: `group:ops`, `role:org_admin`. Groups and roles with the same name in two organizations have no members or rights in common, in the shared store and in the stores of `ONTO_FGA_STORES`.
+
+- **Tuples written by hand** have to use these names. `group:ops#member` is the group of the platform organization, whatever the object belongs to.
+- **Templates in `authz.tuples`** use the plain name. `group:{{dept}}#member` means the group of the organization that the object belongs to.
+- **Length**: OpenFGA takes names of up to 256 characters, including `group:org~<organization>~`. A longer one is a refused grant, see below.
+
+Up to version 1.2.0 the names had no organization, so equal ones shared their members and rights. At every start, `iam-service` writes the present names and then deletes the former tuples that come from its tables. It does so again 10 minutes later, because an older `iam-service` may still have been running. It tries every 30 seconds until every store can be reached; members keep their rights in a store that is not done yet. For each store, the first start also converts the tuples written by hand (`authz.iam_store` records this):
+
+| Tuple | Becomes |
+| --- | --- |
+| Its object belongs to an organization that has the group or role (`aircraft:org~acme~B-1`, `organization:acme`) | that organization's |
+| It makes an account a member or assignee, and the account's organization has the group or role | that organization's |
+| Otherwise, only one organization has the group or role | that organization's |
+| Otherwise | unchanged, so it only counts for the platform organization |
+
+The audit log entry `fga.separate_organization_names` has the numbers and lists the unchanged ones under `unclear`; the log of `iam-service` names each one too. A tuple between a group and a role, or two groups, means the one organization that has both. Tuples that `fga-sync` derived from objects follow the first row, and `fga-sync` replaces the others in its next full sync.
+
 ### Changes and removals
 
 `iam-service` derives its tuples from its own tables: organizations with their ontologies and applications, groups, roles, grants, and the accounts in them. After every change it compares them with `authz.iam_tuple`, the record of what it has written to which store, and writes or deletes the difference before it answers. Whoever loses a membership, role or grant loses the rights that came from it with the same request, also when a group or account is renamed or deleted, or an organization is offboarded.
 
-- **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name.
+- **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name. To put an account into a group of another organization, change its groups in `iam-service`: a membership written by hand under a former name is deleted at the next start if the account is in a group of that name in its own organization.
 - **Disabled accounts** have no tuples, and get them back when they are enabled. An account that is locked after failed sign-ins keeps them.
 - **Deleted users, groups and roles** take the roles, grants and markings given to them along, also those of other organizations. A new one with the same name or ID starts without rights.
 - **Outages**: a change is saved even if OpenFGA cannot be reached. The request waits up to 10 seconds, the response then has the header `X-Onto-Authz-Pending: true`, and the audit log gets `fga.sync` with the outcome `FAILED`. Rights that were taken away can last until OpenFGA gets the change. `iam-service` tries again every 5 seconds, also after a restart, and records `fga.sync` as `SUCCESS` when it has caught up. Each failure counts in `onto_fga_sync_errors_total{stage="iam"}`, which the alert `OntologyFGASyncErrors` watches.

@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -23,6 +24,8 @@ type TupleRecord interface {
 	Unconfirmed(ctx context.Context, stores []string) (int, error)
 	// Doubt records that the tuples may or may not be in OpenFGA.
 	Doubt(ctx context.Context, store string, tuples []authz.Tuple) error
+	// Converted returns the stores for which SetConverted was called.
+	Converted(ctx context.Context, stores []string) (map[string]bool, error)
 }
 
 // LockedTupleRecord changes the record together with OpenFGA. A tuple is in doubt from before OpenFGA gets it until
@@ -31,6 +34,8 @@ type LockedTupleRecord interface {
 	Doubt(ctx context.Context, store string, tuples []authz.Tuple) error
 	// Confirm records that OpenFGA has the written tuples and no longer has the deleted ones.
 	Confirm(ctx context.Context, store string, written, deleted []authz.Tuple) error
+	// SetConverted records that the tuples written by hand have names with an organization (SeparateOrganizationNames).
+	SetConverted(ctx context.Context, store string) error
 	Release()
 }
 
@@ -82,6 +87,17 @@ func (r pgTupleRecord) Doubt(ctx context.Context, store string, tuples []authz.T
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error { return recordTuples(ctx, tx, store, tuples, false) })
 }
 
+func (r pgTupleRecord) Converted(ctx context.Context, stores []string) (map[string]bool, error) {
+	rows, err := r.pool.Query(ctx, `SELECT store_id FROM authz.iam_store WHERE store_id = ANY($1)`, stores)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	var store string
+	_, err = pgx.ForEachRow(rows, []any{&store}, func() error { out[store] = true; return nil })
+	return out, err
+}
+
 // lockedPGTupleRecord changes the record on the connection that has the lock. If the connection is lost, another replica
 // may have taken over, and nothing more is recorded.
 type lockedPGTupleRecord struct{ conn *pgxpool.Conn }
@@ -104,6 +120,11 @@ func (r *lockedPGTupleRecord) Confirm(ctx context.Context, store string, written
 		}
 		return tx.SendBatch(ctx, b).Close()
 	})
+}
+
+func (r *lockedPGTupleRecord) SetConverted(ctx context.Context, store string) error {
+	_, err := r.conn.Exec(ctx, `INSERT INTO authz.iam_store (store_id) VALUES ($1) ON CONFLICT DO NOTHING`, store)
+	return err
 }
 
 func (r *lockedPGTupleRecord) Release() {
@@ -141,14 +162,15 @@ ON CONFLICT (store_id, fga_user, relation, fga_object) DO UPDATE SET confirmed =
 
 // memTupleRecord is the record of a service without a database.
 type memTupleRecord struct {
-	lock   sync.Mutex
-	mu     sync.Mutex
-	tuples map[string]map[authz.Tuple]bool
+	lock      sync.Mutex
+	mu        sync.Mutex
+	tuples    map[string]map[authz.Tuple]bool
+	converted map[string]bool
 }
 
 // NewMemTupleRecord returns a record that lives as long as the process, as MemStore does.
 func NewMemTupleRecord() TupleRecord {
-	return &memTupleRecord{tuples: map[string]map[authz.Tuple]bool{}}
+	return &memTupleRecord{tuples: map[string]map[authz.Tuple]bool{}, converted: map[string]bool{}}
 }
 
 func (r *memTupleRecord) Lock(context.Context) (LockedTupleRecord, error) {
@@ -197,6 +219,12 @@ func (r *memTupleRecord) set(store string, tuples []authz.Tuple, confirmed bool)
 	}
 }
 
+func (r *memTupleRecord) Converted(context.Context, []string) (map[string]bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.converted), nil
+}
+
 type lockedMemTupleRecord struct{ *memTupleRecord }
 
 func (r lockedMemTupleRecord) Confirm(_ context.Context, store string, written, deleted []authz.Tuple) error {
@@ -206,6 +234,13 @@ func (r lockedMemTupleRecord) Confirm(_ context.Context, store string, written, 
 	for _, t := range deleted {
 		delete(r.tuples[store], t)
 	}
+	return nil
+}
+
+func (r lockedMemTupleRecord) SetConverted(_ context.Context, store string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.converted[store] = true
 	return nil
 }
 

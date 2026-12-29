@@ -216,26 +216,3 @@ func AccountToFGA(username string) string {
 func identityToFGA(ctx context.Context, u *User) string {
 	return authz.UserName(tenant.WithOrg(ctx, u.OrgID), u.Username)
 }
-
-// SubjectToFGA formats a user/group/role subject into OpenFGA user notation.
-func SubjectToFGA(subjectType, subjectKey string) string {
-	switch strings.ToLower(subjectType) {
-	case "user":
-		return AccountToFGA(subjectKey)
-	case "group":
-		return "group:" + subjectKey + "#member"
-	case "role":
-		return "role:" + subjectKey + "#assignee"
-	default:
-		return subjectType + ":" + subjectKey
-	}
-}
-
-// GrantToTuple converts a PermissionGrant (with resolved subjectKey) to an OpenFGA tuple.
-func GrantToTuple(subjectType, subjectKey, objectType, objectID, relation string) authz.Tuple {
-	return authz.Tuple{
-		User:     SubjectToFGA(subjectType, subjectKey),
-		Relation: relation,
-		Object:   objectType + ":" + objectID,
-	}
-}

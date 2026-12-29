@@ -231,7 +231,7 @@ type User struct {
 	UpdatedAt          time.Time      `json:"updatedAt"`
 }
 
-// Role is a named RBAC role synchronized to OpenFGA `role:<name>#assignee`.
+// Role is a named RBAC role synchronized to OpenFGA `role:<name>#assignee` (nameWithOrganization).
 type Role struct {
 	ID            string    `json:"id"`
 	OrgID         string    `json:"orgId"`
