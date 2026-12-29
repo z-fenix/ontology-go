@@ -337,3 +337,224 @@ func TestSCIMDiscoveryTokenLifecycleAndRFC7644UsersGroups(t *testing.T) {
 		}
 	}
 }
+
+// directory is an external directory that sends its groups with SCIM.
+type directory struct {
+	t       *testing.T
+	store   *MemStore
+	handler http.Handler
+	secret  string
+}
+
+func newDirectory(t *testing.T) *directory {
+	t.Helper()
+	svc, store, handler, _ := setupSCIMTestServer(t)
+	_, secret, err := svc.CreateSCIMToken(context.Background(), "default", "directory", "", "admin", 1, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &directory{t: t, store: store, handler: handler, secret: secret}
+}
+
+func (d *directory) send(method, path string, body any) (status int, id string) {
+	d.t.Helper()
+	rr := doSCIMReq(d.t, d.handler, method, path, d.secret, body)
+	var g scimGroupResource
+	_ = json.Unmarshal(rr.Body.Bytes(), &g)
+	return rr.Code, g.ID
+}
+
+// create sends a new group, which must be accepted, and returns its ID.
+func (d *directory) create(display string) string {
+	d.t.Helper()
+	status, id := d.send(http.MethodPost, "/scim/v2/Groups", map[string]any{"displayName": display})
+	if status != http.StatusCreated {
+		d.t.Fatalf("create %q: status %d", display, status)
+	}
+	return id
+}
+
+// update sends the display name of a group in each way that directories do, and returns the names it had afterwards.
+func (d *directory) update(id, display string) (names []string) {
+	d.t.Helper()
+	path := "/scim/v2/Groups/" + id
+	patchOp := func(op map[string]any) map[string]any {
+		return map[string]any{"schemas": []string{SCIMSchemaPatchOp}, "Operations": []map[string]any{op}}
+	}
+	for _, req := range []struct {
+		method string
+		body   any
+	}{
+		{http.MethodPut, map[string]any{"displayName": display}},
+		{http.MethodPatch, patchOp(map[string]any{"op": "replace", "path": "displayName", "value": display})},
+		{http.MethodPatch, patchOp(map[string]any{"op": "replace", "value": map[string]any{"id": id, "displayName": display}})},
+	} {
+		if status, _ := d.send(req.method, path, req.body); status != http.StatusOK {
+			d.t.Fatalf("%s %v: status %d", req.method, req.body, status)
+		}
+		names = append(names, d.name(id))
+	}
+	return names
+}
+
+// name returns the name of a group in IAM, which rights in OpenFGA and clearances refer to.
+func (d *directory) name(id string) string {
+	d.t.Helper()
+	g, err := d.store.GetGroup(context.Background(), id)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return g.Name
+}
+
+// Directories send all groups again and again. A group whose display name is still the same keeps its name.
+func TestSCIMGroupKeepsItsName(t *testing.T) {
+	for _, display := range []string{"Flight Ops", "维修组", "維修グループ", "정비팀", "Отдел ТО", "★★★"} {
+		t.Run(display, func(t *testing.T) {
+			d := newDirectory(t)
+			id := d.create(display)
+			want := d.name(id)
+			for _, got := range d.update(id, display) {
+				if got != want {
+					t.Errorf("name %q, want %q as before the update", got, want)
+				}
+			}
+		})
+	}
+}
+
+// Groups with different display names are different groups, whatever the letters.
+func TestSCIMGroupsWithDifferentDisplayNames(t *testing.T) {
+	d := newDirectory(t)
+	names := map[string]string{}
+	for _, display := range []string{"维修A组", "质检A组", "维修组", "质检组", "一号机库", "二号机库", "C++", "C#", "C", "R&D", "R D", "★★★", "☆☆☆", "\u2764\ufe0f"} {
+		id := d.create(display)
+		name := d.name(id)
+		if other, taken := names[name]; taken {
+			t.Errorf("%q and %q have the same name %q", display, other, name)
+		}
+		names[name] = display
+		for _, got := range d.update(id, display) {
+			if got != name {
+				t.Errorf("%q: name %q after an update, want %q", display, got, name)
+			}
+		}
+	}
+}
+
+func TestSCIMGroupNames(t *testing.T) {
+	for display, want := range map[string]string{
+		"Flight Ops":     "flight_ops",
+		" (Ops) EU-West": "ops_eu-west",
+		"维修组":            "维修组",
+		"维修A组（夜班）":       "维修a组_夜班",
+		"정비팀":            "정비팀",
+		"E\u0301quipe":   "\u00e9quipe", // the accent as a character of its own
+		"葛\U000e0100飾":   "葛飾",          // an invisible variant of a character
+		"हिन्दी समूह":    "हिन्दी_समूह", // marks belong to the letters
+		"★★★":            "group_597d9776",
+		"\u2764\ufe0f":   "group_16e81418", // an emoji
+	} {
+		if got := scimGroupNames(display)[0]; got != want {
+			t.Errorf("%q: name %q, want %q", display, got, want)
+		}
+	}
+}
+
+// A second group with the same display name is refused, also if the first one is called something else in IAM.
+func TestSCIMGroupsWithTheSameDisplayName(t *testing.T) {
+	d := newDirectory(t)
+	ctx := context.Background()
+	for _, g := range []*Group{
+		{ID: "grp-hangar", OrgID: "default", Name: "hangar", DisplayName: "机库组"},
+		{ID: "grp-stores", OrgID: "default", Name: "stores"},
+		{ID: "grp-beta", OrgID: "org-beta", Name: "维修组", DisplayName: "维修组"},
+	} {
+		if err := d.store.UpsertGroup(ctx, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.create("Flight Ops")
+	d.create("C++")
+	d.create("C#")
+	other := d.create("维修组")
+	for _, display := range []string{"Flight Ops", "flight ops ", "C#", "c#", "维修组", "机库组", "stores"} {
+		if status, _ := d.send(http.MethodPost, "/scim/v2/Groups", map[string]any{"displayName": display}); status != http.StatusConflict {
+			t.Errorf("create %q: status %d, want 409", display, status)
+		}
+		if display == "维修组" {
+			continue
+		}
+		for method, body := range map[string]any{
+			http.MethodPut:   map[string]any{"displayName": display},
+			http.MethodPatch: map[string]any{"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": display}}},
+		} {
+			if status, _ := d.send(method, "/scim/v2/Groups/"+other, body); status != http.StatusConflict {
+				t.Errorf("%s %q: status %d, want 409", method, display, status)
+			}
+		}
+	}
+	if got := d.name(other); got != "维修组" {
+		t.Errorf("name %q after refused updates", got)
+	}
+}
+
+// The name of a group only follows its display name when that changes. Names from before, and those that an administrator
+// chose, stay.
+func TestSCIMGroupNameFollowsTheDisplayName(t *testing.T) {
+	for _, name := range []string{"group_79b8d1ad", "a", "night-shift", "维修a组"} {
+		t.Run(name, func(t *testing.T) {
+			d := newDirectory(t)
+			if err := d.store.UpsertGroup(context.Background(), &Group{ID: "grp_1", OrgID: "default", Name: name, DisplayName: "维修A组"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, display := range []string{"维修A组", "维修a组 "} {
+				for _, got := range d.update("grp_1", display) {
+					if got != name {
+						t.Errorf("name %q after an update with %q, want %q", got, display, name)
+					}
+				}
+			}
+			for _, got := range d.update("grp_1", "检修组") {
+				if got != "检修组" {
+					t.Errorf("name %q, want the new display name", got)
+				}
+			}
+		})
+	}
+}
+
+// A new group must not get the name of a deleted one that was called something else: rights written by hand may be left.
+func TestSCIMGroupSuffixIsNotReused(t *testing.T) {
+	d := newDirectory(t)
+	d.create("C")
+	sharp := d.create("C#")
+	former := d.name(sharp)
+	if status, _ := d.send(http.MethodDelete, "/scim/v2/Groups/"+sharp, nil); status != http.StatusNoContent {
+		t.Fatalf("delete: status %d", status)
+	}
+	if got := d.name(d.create("C++")); got == former {
+		t.Errorf("C++ has the former name of C#: %q", got)
+	}
+	if got := d.name(d.create("C#")); got != former {
+		t.Errorf("C# is %q, want %q as before", got, former)
+	}
+}
+
+// OpenFGA has room for 499 bytes. The directory hears about longer names, and the group stays as it is.
+func TestSCIMGroupNameTooLong(t *testing.T) {
+	d := newDirectory(t)
+	id := d.create(strings.Repeat("修", 166))
+	name := d.name(id)
+
+	tooLong := map[string]any{"displayName": strings.Repeat("组", 167)}
+	if status, _ := d.send(http.MethodPost, "/scim/v2/Groups", tooLong); status != http.StatusBadRequest {
+		t.Errorf("create: status %d", status)
+	}
+	if status, _ := d.send(http.MethodPut, "/scim/v2/Groups/"+id, tooLong); status != http.StatusBadRequest {
+		t.Errorf("update: status %d", status)
+	}
+	if got := d.name(id); got != name {
+		t.Errorf("name after the refused update: %q", got)
+	}
+}
