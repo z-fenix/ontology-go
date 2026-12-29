@@ -164,7 +164,11 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 	case spec.TArray:
 		s["type"] = "array"
 		if t.Elem != nil {
-			s["items"] = valueSchema(ont, *t.Elem, spec.Constraints{}, "")
+			if t.Elem.Base == spec.TStruct && len(fields) > 0 {
+				s["items"] = valueSchemaWithFields(ont, *t.Elem, spec.Constraints{}, "", fields, fieldOrder)
+			} else {
+				s["items"] = valueSchema(ont, *t.Elem, spec.Constraints{}, "")
+			}
 		}
 	case spec.TVector:
 		s["type"] = "array"
@@ -354,6 +358,8 @@ func whereSchemas(schemas m, tn string) {
 			"withinBoundingBox": ref(tn + "WithinBoundingBoxCmp"),
 			"link": m{"type": "object", "required": []string{"path"}, "properties": m{
 				"path": m{"type": "string", "description": "Navigation name, or up to three joined with dots."}, "where": ref("Where")}},
+			"elemMatch": m{"type": "object", "required": []string{"field", "where"}, "properties": m{
+				"field": field, "where": ref("Where")}},
 		}}
 }
 
@@ -615,7 +621,8 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		schemas[itn+"Field"] = m{"type": "string", "enum": fields, "description": "A property of interface " + iname + "."}
 		schemas[itn+"Object"] = m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties"},
 			"properties": m{
-				"type": m{"type": "string"}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
+				"ontology": m{"type": "string", "description": "Owning ontology apiName when returned from a federated cross-ontology interface query."},
+				"type":     m{"type": "string"}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
 				"version": m{"type": "integer", "format": "int64"}, "properties": ref(itn + "Properties"),
 				"__redacted": m{"type": "array", "items": m{"type": "string"}},
 			}}
@@ -631,7 +638,8 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		schemas[itn+"SearchRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
 			"where": ref(itn + "Where"), "orderBy": m{"type": "array", "items": ref(itn + "OrderBy")},
 			"pageSize": m{"type": "integer", "minimum": 1, "maximum": 1000}, "pageToken": m{"type": "string"},
-			"ontologyVersion": m{"type": "integer", "format": "int64"},
+			"ontologyVersion":  m{"type": "integer", "format": "int64"},
+			"includeFederated": m{"type": "boolean", "description": "Include authorized implementing types across federated same-organization ontologies."},
 		}}
 		schemas[itn+"AggregateRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
 			"where":          ref(itn + "Where"),
@@ -643,8 +651,9 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				"name":       m{"type": "string"},
 				"percentile": m{"type": "number", "format": "double", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
 			}}},
-			"limit":           m{"type": "integer", "minimum": 1},
-			"ontologyVersion": m{"type": "integer", "format": "int64"},
+			"limit":            m{"type": "integer", "minimum": 1},
+			"ontologyVersion":  m{"type": "integer", "format": "int64"},
+			"includeFederated": m{"type": "boolean", "description": "Include authorized implementing types across federated same-organization ontologies."},
 		}}
 		ifBase := base + "/interfaces/" + url.PathEscape(iname)
 		ifSearchOp := m{

@@ -458,12 +458,17 @@ export function searchInterface(
   cfg: SessionConfig,
   iface: string,
   body: Record<string, unknown>,
+  opts?: { targetBranch?: string },
 ): Promise<Page<ObjectView>> {
+  const headers: Record<string, string> = {};
+  if (opts?.targetBranch?.trim()) {
+    headers["X-Onto-Target-Branch"] = opts.targetBranch.trim();
+  }
   return requestJson<Page<ObjectView>>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/interfaces/${enc(iface)}/search`,
     cfg,
-    { method: "POST", body, includeScenario: true },
+    { method: "POST", body, includeScenario: true, headers: Object.keys(headers).length ? headers : undefined },
   );
 }
 
@@ -471,12 +476,17 @@ export function aggregateInterface(
   cfg: SessionConfig,
   iface: string,
   body: Record<string, unknown>,
+  opts?: { targetBranch?: string },
 ): Promise<AggregateResult> {
+  const headers: Record<string, string> = {};
+  if (opts?.targetBranch?.trim()) {
+    headers["X-Onto-Target-Branch"] = opts.targetBranch.trim();
+  }
   return requestJson<AggregateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/interfaces/${enc(iface)}/aggregate`,
     cfg,
-    { method: "POST", body, includeScenario: true },
+    { method: "POST", body, includeScenario: true, headers: Object.keys(headers).length ? headers : undefined },
   );
 }
 
@@ -5684,6 +5694,73 @@ export async function explainObjectSecurity(
     `/api/v1/ontologies/${enc(ont)}/security/explain`,
     cfg,
     { method: "POST", body: req },
+  );
+}
+
+export async function fetchObjectProvenance(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  ontologyOverride?: string,
+): Promise<import("./types").ObjectProvenanceResponse> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson<import("./types").ObjectProvenanceResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/objects/${enc(objectType)}/${enc(pk)}/provenance`,
+    cfg,
+    { includeScenario: true },
+  );
+}
+
+export async function multiObjectHybridSearch(
+  cfg: SessionConfig,
+  req: import("./types").MultiObjectHybridSearchRequest,
+  ontologyOverride?: string,
+): Promise<{
+  data: import("./types").ObjectView[];
+  facets?: Record<string, import("./types").FacetBucket[]>;
+  nextPageToken?: string;
+  ontologyVersion?: number;
+  visibility?: string;
+}> {
+  const ont = ontologyOverride || cfg.ontology;
+  return requestJson(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/objects/search/hybrid`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
+  );
+}
+
+export async function interfaceHybridSearch(
+  cfg: SessionConfig,
+  interfaceType: string,
+  req: {
+    query: string;
+    mode?: "hybrid" | "text" | "semantic";
+    where?: unknown;
+    highlight?: boolean;
+    k?: number;
+    pageSize?: number;
+    pageToken?: string;
+    textWeight?: number;
+    vectorWeight?: number;
+  },
+  ontologyOverride?: string,
+): Promise<{
+  data: import("./types").ObjectView[];
+  facets?: Record<string, import("./types").FacetBucket[]>;
+  nextPageToken?: string;
+  ontologyVersion?: number;
+  visibility?: string;
+}> {
+  const ont = ontologyOverride || cfg.ontology;
+  const sub = req.mode === "text" ? "text" : req.mode === "semantic" ? "semantic" : "hybrid";
+  return requestJson(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(ont)}/interfaces/${enc(interfaceType)}/search/${sub}`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
   );
 }
 

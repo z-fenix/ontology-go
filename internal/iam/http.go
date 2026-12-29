@@ -739,7 +739,7 @@ func (h *Handler) handleCheckPermission(w http.ResponseWriter, r *http.Request) 
 	}
 	user := req.User
 	if user == "" || !h.isAdmin(r.Context()) {
-		user = "user:" + cc.Identity.User.Username
+		user = AccountToFGA(cc.Identity.User.Username)
 	}
 	allowed, err := h.Svc.FGA.Check(r.Context(), user, req.Relation, req.Object)
 	if err != nil {
@@ -1245,13 +1245,9 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 			newSet[gid] = true
 		}
 		var deletes []authz.Tuple
-		subj := "user:" + u.Username
-		if u.Kind == "SERVICE" {
-			subj = "service_account:" + u.Username
-		}
 		for _, og := range oldGroups {
 			if !newSet[og.ID] {
-				deletes = append(deletes, authz.Tuple{User: subj, Relation: "member", Object: "group:" + og.Name})
+				deletes = append(deletes, authz.Tuple{User: AccountToFGA(u.Username), Relation: "member", Object: "group:" + og.Name})
 			}
 		}
 		if len(deletes) > 0 {

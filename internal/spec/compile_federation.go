@@ -195,13 +195,26 @@ func (c *compiler) materializeExportedContracts(alias string, up *CompiledOntolo
 				I18n:          it.I18n,
 				Properties:    map[string]*Property{},
 				PropertyOrder: append([]string(nil), it.PropertyOrder...),
-				// Cross-ontology imported interfaces enforce property contracts; local links remain ontology-scoped.
+			}
+			for _, ext := range it.Extends {
+				if slices.Contains(up.Exports.InterfaceTypes, ext) {
+					cp.Extends = append(cp.Extends, alias+"."+ext)
+				}
 			}
 			for k, p := range it.Properties {
 				if p != nil {
 					pcp := *p
 					cp.Properties[k] = &pcp
 				}
+			}
+			for _, il := range it.Links {
+				lcp := il
+				if strings.HasPrefix(lcp.Target, "@") {
+					lcp.Target = "@" + alias + "." + strings.TrimPrefix(lcp.Target, "@")
+				} else if lcp.Target != "" && !strings.Contains(lcp.Target, ".") {
+					lcp.Target = alias + "." + lcp.Target
+				}
+				cp.Links = append(cp.Links, lcp)
 			}
 			c.out.InterfaceTypes[qname] = &cp
 		}
@@ -318,6 +331,39 @@ func (c *compiler) compileExports() {
 
 	if len(out.ValueTypes) > 0 || len(out.SharedProperties) > 0 || len(out.InterfaceTypes) > 0 || len(out.ObjectTypes) > 0 {
 		c.out.Exports = out
+	}
+}
+
+// checkExportedInterfaceContracts enforces FD003 after interface inheritance and link resolution:
+// every link target on an exported InterfaceType (including inherited links) must also be exported.
+func (c *compiler) checkExportedInterfaceContracts() {
+	if c.out.Exports == nil || len(c.out.Exports.InterfaceTypes) == 0 || len(c.ontologies) == 0 {
+		return
+	}
+	first := c.ontologies[0]
+	expNode := fieldNode(first.node, "exports")
+	pos := fieldPos(first.file, expNode, "interfaceTypes")
+	for _, ifName := range c.out.Exports.InterfaceTypes {
+		it := c.out.InterfaceTypes[ifName]
+		if it == nil {
+			continue
+		}
+		for _, il := range it.Links {
+			if strings.HasPrefix(il.Target, "@") {
+				tgtIf := strings.TrimPrefix(il.Target, "@")
+				if !slices.Contains(c.out.Exports.InterfaceTypes, tgtIf) {
+					c.errf("FD003", pos, "ontology.exports.interfaceTypes",
+						"exported interfaceType %q link %q targets interface %q which must also be listed in ontology.exports.interfaceTypes",
+						ifName, il.APIName, tgtIf)
+				}
+			} else if il.Target != "" {
+				if !slices.Contains(c.out.Exports.ObjectTypes, il.Target) {
+					c.errf("FD003", pos, "ontology.exports.interfaceTypes",
+						"exported interfaceType %q link %q targets objectType %q which must also be listed in ontology.exports.objectTypes",
+						ifName, il.APIName, il.Target)
+				}
+			}
+		}
 	}
 }
 
@@ -458,6 +504,28 @@ func (c *compiler) compileCrossOntologyLinkType(l located[rawLinkType], lt *Link
 			lt.To.ObjectType, up.APIName, up.APIName)
 		return
 	}
+	if strings.TrimSpace(r.To.APIName) != "" {
+		if _, propClash := targetOT.Properties[lt.To.APIName]; propClash {
+			c.errf("FD002", fieldPos(f, toNode, "apiName"), p+".to.apiName",
+				"reverse navigation name %q conflicts with property on upstream %s.%s", lt.To.APIName, up.APIName, targetOT.APIName)
+		} else if _, navClash := up.Navigate(targetOT.APIName, lt.To.APIName); navClash {
+			c.errf("FD002", fieldPos(f, toNode, "apiName"), p+".to.apiName",
+				"reverse navigation name %q conflicts with an existing link on upstream %s.%s", lt.To.APIName, up.APIName, targetOT.APIName)
+		}
+	}
+	revKey := up.APIName + "." + targetOT.APIName
+	if c.reverseLinkNames == nil {
+		c.reverseLinkNames = map[string]map[string]string{}
+	}
+	if c.reverseLinkNames[revKey] == nil {
+		c.reverseLinkNames[revKey] = map[string]string{}
+	}
+	if other, dup := c.reverseLinkNames[revKey][lt.To.APIName]; dup {
+		c.errf("FD002", fieldPos(f, toNode, "apiName"), p+".to.apiName",
+			"reverse navigation name %q on upstream %s is already used by cross-ontology link %q", lt.To.APIName, revKey, other)
+	} else {
+		c.reverseLinkNames[revKey][lt.To.APIName] = lt.APIName
+	}
 	if tgtPK := targetOT.Properties[targetOT.PrimaryKey]; tgtPK != nil && fkProp.Type.Base != tgtPK.Type.Base {
 		c.errf("FD002", fieldPos(f, fn, "property"), fp+".property",
 			"cross-ontology foreign key %s.%s is %s but %s.%s.%s (primary key) is %s",
@@ -471,17 +539,25 @@ func (c *compiler) compileCrossOntologyLinkType(l located[rawLinkType], lt *Link
 	}
 	key := up.APIName + "." + targetOT.APIName
 	if _, exists := c.out.ImportedObjectTypes[key]; !exists {
+		tbl := targetOT.TableName
+		if tbl == "" && !targetOT.IsVirtualTable() && !targetOT.IsVirtual() {
+			tbl = ObjectTableName(up.APIName, targetOT.APIName)
+		}
 		snap := &ImportedObjectType{
-			Ontology:      up.APIName,
-			Alias:         alias,
-			APIName:       targetOT.APIName,
-			DisplayName:   targetOT.DisplayName,
-			Description:   targetOT.Description,
-			I18n:          targetOT.I18n,
-			PrimaryKey:    targetOT.PrimaryKey,
-			TitleProperty: targetOT.TitleProperty,
-			Properties:    make(map[string]*Property, len(targetOT.Properties)),
-			PropertyOrder: append([]string(nil), targetOT.PropertyOrder...),
+			Ontology:       up.APIName,
+			Alias:          alias,
+			APIName:        targetOT.APIName,
+			DisplayName:    targetOT.DisplayName,
+			Description:    targetOT.Description,
+			I18n:           targetOT.I18n,
+			PrimaryKey:     targetOT.PrimaryKey,
+			TitleProperty:  targetOT.TitleProperty,
+			TableName:      tbl,
+			IsVirtualTable: targetOT.IsVirtualTable(),
+			Markings:       append([]string(nil), targetOT.Markings...),
+			TenantScope:    targetOT.TenantScope,
+			Properties:     make(map[string]*Property, len(targetOT.Properties)),
+			PropertyOrder:  append([]string(nil), targetOT.PropertyOrder...),
 		}
 		for pn, pr := range targetOT.Properties {
 			if pr != nil {

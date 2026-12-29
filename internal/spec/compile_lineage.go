@@ -223,6 +223,46 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 	}
 
+	// 2b. Imported cross-ontology ObjectTypes (read-only federated lineage anchors)
+	for _, impKey := range sortedMapKeys(ont.ImportedObjectTypes) {
+		imp := ont.ImportedObjectTypes[impKey]
+		if imp == nil {
+			continue
+		}
+		otKey := imp.Ontology + "." + imp.APIName
+		otID := "ot:" + otKey
+		addNode(LineageNode{
+			ID:         otID,
+			Kind:       LineageNodeObjectType,
+			Label:      firstNonEmpty(imp.DisplayName, otKey),
+			ObjectType: otKey,
+			Metadata: map[string]string{
+				"federatedOntology": imp.Ontology,
+				"alias":             imp.Alias,
+			},
+		})
+		for _, pn := range imp.PropertyOrder {
+			pr := imp.Properties[pn]
+			if pr == nil {
+				continue
+			}
+			propID := "prop:" + otKey + "." + pn
+			addNode(LineageNode{
+				ID:         propID,
+				Kind:       LineageNodeProperty,
+				Label:      firstNonEmpty(pr.DisplayName, pn),
+				ObjectType: otKey,
+				Property:   pn,
+				Metadata: map[string]string{
+					"federatedOntology": imp.Ontology,
+					"type":              pr.Type.String(),
+					"sensitivity":       string(pr.Sensitivity),
+				},
+			})
+			addEdge(otID, propID, "HAS_PROPERTY")
+		}
+	}
+
 	// 3. ObjectTypes, Datasource columns, Properties, CodeRule bindings, Interfaces
 	for _, otName := range sortedMapKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[otName]
@@ -398,7 +438,11 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			addEdge("ot:"+lt.ViaObjectType.ObjectType, ltID, "BACKS_OBJECTIFIED_LINK")
 		}
 		addEdge("ot:"+lt.From.ObjectType, ltID, "LINKS_FROM")
-		addEdge("ot:"+lt.To.ObjectType, ltID, "LINKS_TO")
+		if lt.IsCrossOntology() {
+			addEdge("ot:"+lt.TargetOntology+"."+lt.To.ObjectType, ltID, "LINKS_TO")
+		} else {
+			addEdge("ot:"+lt.To.ObjectType, ltID, "LINKS_TO")
+		}
 		if lt.ForeignKey != nil {
 			addEdge("prop:"+lt.ForeignKey.On+"."+lt.ForeignKey.Property, ltID, "FOREIGN_KEY")
 		}
@@ -1830,11 +1874,15 @@ func resolveLinkPathLineage(ont *CompiledOntology, startOT, linkPath string) (st
 			lt := ont.LinkTypes[ltName]
 			if lt.From.ObjectType == cur && lt.From.APIName == hop {
 				traversed = append(traversed, ltName)
-				cur = lt.To.ObjectType
+				if lt.IsCrossOntology() {
+					cur = lt.TargetOntology + "." + lt.To.ObjectType
+				} else {
+					cur = lt.To.ObjectType
+				}
 				matched = true
 				break
 			}
-			if lt.To.ObjectType == cur && lt.To.APIName == hop {
+			if !lt.IsCrossOntology() && lt.To.ObjectType == cur && lt.To.APIName == hop {
 				traversed = append(traversed, ltName)
 				cur = lt.From.ObjectType
 				matched = true

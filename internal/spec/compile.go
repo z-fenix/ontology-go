@@ -40,35 +40,38 @@ type rawOntology struct {
 type rawValueType struct {
 	APIName     string      `yaml:"apiName"`
 	BaseType    string      `yaml:"baseType"`
+	Dimension   string      `yaml:"dimension"`
+	Unit        string      `yaml:"unit"`
 	Constraints Constraints `yaml:"constraints"`
 }
 
 type rawProperty struct {
-	DisplayName       string                `yaml:"displayName"`
-	Description       string                `yaml:"description"`
-	I18n              I18nMap               `yaml:"i18n"`
-	Status            string                `yaml:"status"`
-	DeprecatedReason  string                `yaml:"deprecatedReason"`
-	ReplacedBy        string                `yaml:"replacedBy"`
-	SunsetAt          string                `yaml:"sunsetAt"`
-	Aliases           []string              `yaml:"aliases"`
-	AIHints           string                `yaml:"aiHints"`
-	Type              string                `yaml:"type"`
-	Required          bool                  `yaml:"required"`
-	Unique            bool                  `yaml:"unique"`
-	CodeRule          string                `yaml:"codeRule"`
-	SharedProperty    string                `yaml:"sharedProperty"`
-	ValueType         string                `yaml:"valueType"`
-	Constraints       Constraints           `yaml:"constraints"`
-	Sensitivity       string                `yaml:"sensitivity"`
-	Markings          []string              `yaml:"markings"`
-	VisibleToRelation string                `yaml:"visibleToRelation"`
-	DerivedFrom       string                `yaml:"derivedFrom"`
-	Derived           *DerivedSpec          `yaml:"derived"`
-	RenderHints       *PropertyRenderHints  `yaml:"renderHints"`
-	MediaConstraint   *MediaConstraint      `yaml:"mediaConstraint"`
-	Cipher            *PropertyCipherConfig `yaml:"cipher"`
-	TimeSeries        *TimeSeriesConfig     `yaml:"timeseries"`
+	DisplayName       string                 `yaml:"displayName"`
+	Description       string                 `yaml:"description"`
+	I18n              I18nMap                `yaml:"i18n"`
+	Status            string                 `yaml:"status"`
+	DeprecatedReason  string                 `yaml:"deprecatedReason"`
+	ReplacedBy        string                 `yaml:"replacedBy"`
+	SunsetAt          string                 `yaml:"sunsetAt"`
+	Aliases           []string               `yaml:"aliases"`
+	AIHints           string                 `yaml:"aiHints"`
+	Type              string                 `yaml:"type"`
+	Required          bool                   `yaml:"required"`
+	Unique            bool                   `yaml:"unique"`
+	CodeRule          string                 `yaml:"codeRule"`
+	SharedProperty    string                 `yaml:"sharedProperty"`
+	ValueType         string                 `yaml:"valueType"`
+	Constraints       Constraints            `yaml:"constraints"`
+	Sensitivity       string                 `yaml:"sensitivity"`
+	Markings          []string               `yaml:"markings"`
+	VisibleToRelation string                 `yaml:"visibleToRelation"`
+	DerivedFrom       string                 `yaml:"derivedFrom"`
+	Derived           *DerivedSpec           `yaml:"derived"`
+	RenderHints       *PropertyRenderHints   `yaml:"renderHints"`
+	MediaConstraint   *MediaConstraint       `yaml:"mediaConstraint"`
+	Cipher            *PropertyCipherConfig  `yaml:"cipher"`
+	MaskingPolicy     *PropertyMaskingPolicy `yaml:"maskingPolicy"`
+	TimeSeries        *TimeSeriesConfig      `yaml:"timeseries"`
 }
 
 type rawDatasource struct {
@@ -179,6 +182,7 @@ type compiler struct {
 	webhooks         []located[Webhook]
 	migrations       []located[Migration]
 	linkNames        map[string]map[string]string // objectType -> navigation name -> link apiName
+	reverseLinkNames map[string]map[string]string // "<providerOnt>.<targetOT>" -> reverseNavName -> link apiName
 	out              *CompiledOntology
 	// interfaceTypes holds interfaceType/interfaceTypes blocks, compiled before object types so
 	// that an object type's `implements` list can be checked against known interfaces.
@@ -210,10 +214,11 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		up = map[string]*CompiledOntology{}
 	}
 	c := &compiler{
-		upstream:      up,
-		importByAlias: map[string]*CompiledOntology{},
-		importByName:  map[string]OntologyImport{},
-		linkNames:     map[string]map[string]string{},
+		upstream:         up,
+		importByAlias:    map[string]*CompiledOntology{},
+		importByName:     map[string]OntologyImport{},
+		linkNames:        map[string]map[string]string{},
+		reverseLinkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
 			Connectors:         map[string]Connector{},
 			CipherChannels:     map[string]*CipherChannel{},
@@ -265,12 +270,14 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkRestrictedView(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+			c.checkPropertyMaskingPolicies(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkMarkingInheritanceAndWritePolicy(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkIndexes(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
 	}
 	c.resolveInterfaceInheritance()
 	c.checkInterfaceLinks()
+	c.checkExportedInterfaceContracts()
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, ot.Implements)
@@ -670,7 +677,7 @@ func (c *compiler) compileCodeRule(l located[CodeRule]) {
 func (c *compiler) compileValueType(l located[rawValueType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "valueTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "baseType", "constraints")
+	c.checkKeys(f, n, p, "apiName", "baseType", "dimension", "unit", "constraints")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "value type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -686,7 +693,21 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 			c.errf(is.code, fieldPos(f, n, "constraints"), p+".constraints", "%s", is.msg)
 		}
 	}
-	c.out.ValueTypes[r.APIName] = &ValueType{APIName: r.APIName, BaseType: base, Constraints: r.Constraints, Pos: posOf(f, n)}
+	dim := strings.TrimSpace(r.Dimension)
+	unit := strings.TrimSpace(r.Unit)
+	if dim != "" || unit != "" {
+		if !base.IsNumeric() {
+			c.errf("VT004", fieldPos(f, n, "dimension"), p+".dimension", "valueType physical dimension/unit is only supported on numeric baseTypes (integer, long, double, decimal); got %s", base)
+		}
+		if dim == "" || unit == "" {
+			c.errf("VT004", posOf(f, n), p, "valueType must declare both dimension and unit together")
+		} else if !ValidDimension(dim) {
+			c.errf("VT004", fieldPos(f, n, "dimension"), p+".dimension", "unsupported physical dimension %q (expected length, mass, temperature, pressure, speed, volume, or duration)", dim)
+		} else if !ValidUnitForDimension(dim, unit) {
+			c.errf("VT004", fieldPos(f, n, "unit"), p+".unit", "unit %q does not belong to physical dimension %q (allowed: %v)", unit, dim, UnitsForDimension(dim))
+		}
+	}
+	c.out.ValueTypes[r.APIName] = &ValueType{APIName: r.APIName, BaseType: base, Dimension: dim, Unit: unit, Constraints: r.Constraints, Pos: posOf(f, n)}
 }
 
 // ---------- object types ----------
@@ -827,7 +848,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "maskingPolicy", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -850,6 +871,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			Constraints:       rp.Constraints,
 			MediaConstraint:   rp.MediaConstraint,
 			Cipher:            rp.Cipher,
+			MaskingPolicy:     rp.MaskingPolicy,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
 			Markings:          c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
 			VisibleToRelation: rp.VisibleToRelation,
@@ -903,7 +925,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			c.validateRenderHints(f, e.val, pp+".renderHints", prop.Type, prop.RenderHints)
 			c.validateMediaConstraint(f, e.val, pp+".mediaConstraint", prop.Type, prop.MediaConstraint)
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
-				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
+				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type, 1)
 			}
 			if prop.CodeRule != "" {
 				if prop.IsDerived() {

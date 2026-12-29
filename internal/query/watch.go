@@ -464,7 +464,7 @@ func (s *Service) matchWatchedObject(ctx context.Context, c Caller, ont *spec.Co
 	if err != nil {
 		return nil, false, nil
 	}
-	if !evalSimpleObjectSetFilter(ot, &def, v.Properties) {
+	if !evalSimpleObjectSetFilter(callerCtx(ctx, c), ot, &def, v.Properties) {
 		return nil, false, nil
 	}
 	return v, true, nil
@@ -536,7 +536,7 @@ func (s *Service) inScope(ctx context.Context, ont *spec.CompiledOntology, o *ob
 	return false, nil
 }
 
-func evalSimpleObjectSetFilter(ot *spec.ObjectType, def *objstore.ObjectSetDef, props map[string]any) bool {
+func evalSimpleObjectSetFilter(ctx context.Context, ot *spec.ObjectType, def *objstore.ObjectSetDef, props map[string]any) bool {
 	if def == nil {
 		return true
 	}
@@ -544,11 +544,11 @@ func evalSimpleObjectSetFilter(ot *spec.ObjectType, def *objstore.ObjectSetDef, 
 		return true
 	}
 	if def.Filter != nil {
-		if !evalSimpleObjectSetFilter(ot, &def.Filter.From, props) {
+		if !evalSimpleObjectSetFilter(ctx, ot, &def.Filter.From, props) {
 			return false
 		}
 		if def.Filter.Where != nil {
-			ok, err := objstore.EvalWhere(ot, props, def.Filter.Where)
+			ok, err := evalWhereForActor(ctx, ot, props, def.Filter.Where)
 			return err == nil && ok
 		}
 		return true

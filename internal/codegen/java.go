@@ -77,6 +77,7 @@ func javaClassName(apiName string) string {
 		"DuplicateFieldScore", "DuplicateScanRequest", "DuplicateScanResult", "DuplicateCandidateListOptions", "DuplicateCandidateRecord", "DuplicateCandidateListResult",
 		"DismissDuplicateCandidateRequest", "DismissDuplicateCandidateResult", "DuplicateMergePreviewRequest", "MergePreviewField", "DuplicateMergePreviewResult", "EntityResolutionApi",
 		"FunctionResult", "QueryFunction",
+		"PropertyProvenance", "ObjectProvenanceResponse",
 		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
 		"Transport", "Conv", "ObjectSet", "InterfaceSet", "Action", "ObjectSets", "Interfaces", "Functions", "Actions", "Client",
@@ -184,8 +185,8 @@ func emitJavaStruct(b *bytes.Buffer, typePrefix string, fields map[string]*spec.
 		order = sortedKeys(fields)
 	}
 	type subF struct {
-		api, name, typ, conv string
-		required             bool
+		api, name, typ, conv, listElemConv string
+		required                           bool
 	}
 	taken := map[string]bool{}
 	var subs []subF
@@ -194,15 +195,19 @@ func emitJavaStruct(b *bytes.Buffer, typePrefix string, fields map[string]*spec.
 		if sf == nil {
 			continue
 		}
-		var st, sc string
+		var st, sc, listElem string
 		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
 			st, sc = emitJavaStruct(b, recName+upperFirst(fn), sf.Fields, sf.FieldOrder, seen)
+		} else if sf.Type.Base == spec.TArray && sf.Type.Elem != nil && sf.Type.Elem.Base == spec.TStruct && len(sf.Fields) > 0 {
+			elemTyp, _ := emitJavaStruct(b, recName+upperFirst(fn)+"Item", sf.Fields, sf.FieldOrder, seen)
+			st = "List<" + elemTyp + ">"
+			listElem = elemTyp + "::fromJson"
 		} else {
 			st, sc = javaType(sf.Type)
 		}
 		jn := javaName(fn, taken)
 		taken[jn] = true
-		subs = append(subs, subF{api: fn, name: jn, typ: st, conv: sc, required: sf.Required})
+		subs = append(subs, subF{api: fn, name: jn, typ: st, conv: sc, listElemConv: listElem, required: sf.Required})
 	}
 	fmt.Fprintf(b, "\n    /** Typed struct %s. */\n", javaDoc(recName))
 	fmt.Fprintf(b, "    public record %s(", recName)
@@ -227,7 +232,11 @@ func emitJavaStruct(b *bytes.Buffer, typePrefix string, fields map[string]*spec.
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		fmt.Fprintf(b, "%s(m.get(%s))", s.conv, javaString(s.api))
+		if s.listElemConv != "" {
+			fmt.Fprintf(b, "Json.typedList(m.get(%s), %s)", javaString(s.api), s.listElemConv)
+		} else {
+			fmt.Fprintf(b, "%s(m.get(%s))", s.conv, javaString(s.api))
+		}
 	}
 	b.WriteString(");\n        }\n    }\n")
 	return recName, recName + ".fromJson"
@@ -253,6 +262,10 @@ func javaFunctionDataType(b *bytes.Buffer, typePrefix string, dt spec.FunctionDa
 		if dt.Value.Base == spec.TStruct && len(fields) > 0 {
 			rec, _ := emitJavaStruct(b, typePrefix, fields, fieldOrder, seen)
 			return rec, rec + "::fromJson"
+		}
+		if dt.Value.Base == spec.TArray && dt.Value.Elem != nil && dt.Value.Elem.Base == spec.TStruct && len(fields) > 0 {
+			rec, _ := emitJavaStruct(b, typePrefix+"Item", fields, fieldOrder, seen)
+			return "List<" + rec + ">", "raw -> Json.typedList(raw, " + rec + "::fromJson)"
 		}
 		t, c := javaType(dt.Value)
 		return t, strings.Replace(c, ".", "::", 1)
@@ -382,7 +395,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		ot := ont.ObjectTypes[name]
 		var fields []string
 		var enumFields []string
-		structTypes := map[string][2]string{}
+		structTypes := map[string][3]string{}
 		for _, pn := range ot.PropertyOrder {
 			p := ot.Properties[pn]
 			if p.Type.Base != spec.TVector {
@@ -391,7 +404,10 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				enumFields = appendFieldNames(enumFields, pn, p.Fields, p.FieldOrder)
 				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
 					st, sc := emitJavaStruct(&b, cn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
-					structTypes[pn] = [2]string{st, sc}
+					structTypes[pn] = [3]string{st, sc, ""}
+				} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					st, _ := emitJavaStruct(&b, cn+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen)
+					structTypes[pn] = [3]string{"List<" + st + ">", "", st + "::fromJson"}
 				}
 			}
 		}
@@ -418,20 +434,20 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "    public record %sProperties(", cn)
 		taken := map[string]bool{}
 		type jf struct {
-			api, name, typ, conv, dep string
+			api, name, typ, conv, listElemConv, dep string
 		}
 		var jfs []jf
 		for _, pn := range fields {
 			p := ot.Properties[pn]
 			n := javaName(pn, taken)
 			taken[n] = true
-			var typ, conv string
+			var typ, conv, listElem string
 			if st, ok := structTypes[pn]; ok {
-				typ, conv = st[0], st[1]
+				typ, conv, listElem = st[0], st[1], st[2]
 			} else {
 				typ, conv = javaType(p.Type)
 			}
-			jfs = append(jfs, jf{pn, n, typ, conv, deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt)})
+			jfs = append(jfs, jf{pn, n, typ, conv, listElem, deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy, p.SunsetAt)})
 		}
 		for i, f := range jfs {
 			if i > 0 {
@@ -455,7 +471,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			fmt.Fprintf(&b, "\n                    %s(m.get(%s))", f.conv, javaString(f.api))
+			if f.listElemConv != "" {
+				fmt.Fprintf(&b, "\n                    Json.typedList(m.get(%s), %s)", javaString(f.api), f.listElemConv)
+			} else {
+				fmt.Fprintf(&b, "\n                    %s(m.get(%s))", f.conv, javaString(f.api))
+			}
 		}
 		b.WriteString(");\n        }\n    }\n")
 	}
@@ -471,7 +491,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink, %sOrderField> {\n", cn, cn, cn, cn, cn)
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
 		taken := map[string]bool{
-			"get": true, "getAt": true, "history": true, "timeseries": true,
+			"get": true, "getAt": true, "history": true, "timeseries": true, "provenance": true,
 			"writebackStatus": true, "batchWritebackStatus": true,
 			"find": true, "search": true, "all": true, "aggregate": true,
 			"textSearch": true, "semanticSearch": true, "hybridSearch": true,
@@ -552,7 +572,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
 		var fields []string
 		var enumFields []string
-		ifStructTypes := map[string][2]string{}
+		ifStructTypes := map[string][3]string{}
 		for _, pn := range it.PropertyOrder {
 			p := it.Properties[pn]
 			if p.Type.Base != spec.TVector {
@@ -561,7 +581,10 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				enumFields = appendFieldNames(enumFields, pn, p.Fields, p.FieldOrder)
 				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
 					st, sc := emitJavaStruct(&b, icn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
-					ifStructTypes[pn] = [2]string{st, sc}
+					ifStructTypes[pn] = [3]string{st, sc, ""}
+				} else if p.Type.Base == spec.TArray && p.Type.Elem != nil && p.Type.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					st, _ := emitJavaStruct(&b, icn+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen)
+					ifStructTypes[pn] = [3]string{"List<" + st + ">", "", st + "::fromJson"}
 				}
 			}
 		}
@@ -575,19 +598,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "    public record %sProperties(", icn)
 		taken := map[string]bool{}
-		type jf struct{ api, name, typ, conv string }
+		type jf struct{ api, name, typ, conv, listElemConv string }
 		var jfs []jf
 		for _, pn := range fields {
 			p := it.Properties[pn]
 			n := javaName(pn, taken)
 			taken[n] = true
-			var typ, conv string
+			var typ, conv, listElem string
 			if st, ok := ifStructTypes[pn]; ok {
-				typ, conv = st[0], st[1]
+				typ, conv, listElem = st[0], st[1], st[2]
 			} else {
 				typ, conv = javaType(p.Type)
 			}
-			jfs = append(jfs, jf{pn, n, typ, conv})
+			jfs = append(jfs, jf{pn, n, typ, conv, listElem})
 		}
 		for i, f := range jfs {
 			if i > 0 {
@@ -605,7 +628,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			fmt.Fprintf(&b, "\n                    %s(m.get(%s))", f.conv, javaString(f.api))
+			if f.listElemConv != "" {
+				fmt.Fprintf(&b, "\n                    Json.typedList(m.get(%s), %s)", javaString(f.api), f.listElemConv)
+			} else {
+				fmt.Fprintf(&b, "\n                    %s(m.get(%s))", f.conv, javaString(f.api))
+			}
 		}
 		b.WriteString(");\n        }\n    }\n")
 
@@ -946,7 +973,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             return this.scheduledActions;
         }
 
-        /** Accessor for seven-layer security diagnosis operations. */
+        /** Accessor for eight-layer security diagnosis operations. */
         public SecurityApi security() {
             return this.security;
         }
@@ -959,6 +986,29 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Accessor for scalable master-data entity resolution triage and survivorship preview operations. */
         public EntityResolutionApi entityResolution() {
             return this.entityResolution;
+        }
+
+        /** Cross-type or interface-scoped hybrid search with global RRF ranking and redaction-safe highlights. */
+        public SearchResultPage<Map<String, Object>> multiObjectHybridSearch(String query, List<String> objectTypes,
+                String interfaceType, String mode, Integer pageSize, Boolean highlight) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (objectTypes != null && !objectTypes.isEmpty()) {
+                body.put("objectTypes", objectTypes);
+            }
+            if (interfaceType != null && !interfaceType.isEmpty()) {
+                body.put("interfaceType", interfaceType);
+            }
+            if (mode != null && !mode.isEmpty()) {
+                body.put("mode", mode);
+            }
+            if (pageSize != null) {
+                body.put("pageSize", pageSize);
+            }
+            if (Boolean.TRUE.equals(highlight)) {
+                body.put("highlight", true);
+            }
+            return Conv.searchPage(transport.request("query", "POST", "/objects/search/hybrid", body, null), Json::obj);
         }
 
         /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */

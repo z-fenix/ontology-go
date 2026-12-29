@@ -13,10 +13,12 @@ import (
 const (
 	ToolDescribe                  = "ontology_describe"
 	ToolGet                       = "objects_get"
+	ToolObjectProvenance          = "get_object_provenance"
 	ToolLinks                     = "objects_links"
 	ToolSearch                    = "objects_search"
 	ToolAggregate                 = "objects_aggregate"
 	ToolContext                   = "objects_context"
+	ToolMultiHybridSearch         = "multi_hybrid_search"
 	ToolObjectSetCreate           = "object_sets_create"
 	ToolObjectSetSearch           = "object_sets_search"
 	ToolObjectSetAggregate        = "object_sets_aggregate"
@@ -83,6 +85,7 @@ func whereSchema() map[string]any {
 			"withinDistance ({field, center: {lat, lon}, distanceMeters}), " +
 			"withinBoundingBox ({field, topLeft: {lat, lon}, bottomRight: {lat, lon}}), " +
 			"withinPolygon/intersects/geoContains ({field, shape} GeoJSON geometry; contains with {field, shape} is also normalized to geoContains), " +
+			"elemMatch ({field, where: <condition>} matching at least one element of an array<struct> property), " +
 			"link ({path: <link name>, where: <condition>}, at most 3 levels). " +
 			"field accepts dotted paths (up to depth 3) on typed struct properties.",
 		"properties": map[string]any{
@@ -103,6 +106,9 @@ func whereSchema() map[string]any {
 			"withinPolygon": geoShapeCmp,
 			"intersects":    geoShapeCmp,
 			"geoContains":   geoShapeCmp,
+			"elemMatch": map[string]any{"type": "object", "properties": map[string]any{
+				"field": map[string]any{"type": "string"},
+				"where": map[string]any{"type": "object"}}, "required": []string{"field", "where"}},
 			"link": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"},
 				"where": map[string]any{"type": "object"}}, "required": []string{"path"}},
 		},
@@ -176,12 +182,12 @@ func metricArraySchema() map[string]any {
 func groupByBucketsSchema() map[string]any {
 	return map[string]any{
 		"type":        "array",
-		"description": "Bucketed grouping dimensions supporting exact, dateHistogram (with IANA timeZone), numeric range, and geohash (precision 1..8) spatial grid buckets.",
+		"description": "Bucketed grouping dimensions supporting exact, dateHistogram (with IANA timeZone), numeric range, geohash (precision 1..8) spatial grid, and arrayUnnest element explosion buckets.",
 		"items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"field":     map[string]any{"type": "string"},
-				"kind":      map[string]any{"type": "string", "enum": []string{"exact", "dateHistogram", "range", "geohash"}},
+				"kind":      map[string]any{"type": "string", "enum": []string{"exact", "dateHistogram", "range", "geohash", "arrayUnnest"}},
 				"name":      map[string]any{"type": "string"},
 				"interval":  map[string]any{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
 				"timeZone":  map[string]any{"type": "string", "description": "IANA timezone for dateHistogram (default UTC)"},
@@ -229,6 +235,25 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 			Description: "Read one object by primary key, optionally at a historical RFC 3339 asOf timestamp. Properties above your clearance are null and listed in __redacted.",
 			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"}, "asOf": asOfSchema()}, "objectType", "pk"),
 			Annotations: readOnly("Get an object")},
+		{Name: ToolObjectProvenance, Title: "Get cell-level property provenance",
+			Description: "Return cell-level write lineage (sourceKind, sourceId, updatedAt, actorId, actionRid, syncJobId) for every property visible to the caller, omitting redacted, cell-masked, Cipher, and vector properties.",
+			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"}}, "objectType", "pk"),
+			Annotations: readOnly("Get cell-level property provenance")},
+		{Name: ToolMultiHybridSearch, Title: "Polymorphic multi-type hybrid search",
+			Description: "Run global BM25/vector/hybrid RRF search across multiple objectTypes or all concrete implementations of an interfaceType, returning _objectType facets and redaction-safe <mark> highlights.",
+			InputSchema: schema(map[string]any{
+				"query":         map[string]any{"type": "string"},
+				"objectTypes":   map[string]any{"type": "array", "items": objType},
+				"interfaceType": map[string]any{"type": "string", "description": "Optional InterfaceType apiName to search across all implementing objectTypes"},
+				"mode":          map[string]any{"type": "string", "enum": []string{"hybrid", "text", "semantic"}, "default": "hybrid"},
+				"highlight":     map[string]any{"type": "boolean", "default": true},
+				"k":             map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				"pageSize":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+				"pageToken":     map[string]any{"type": "string"},
+				"textWeight":    map[string]any{"type": "number", "minimum": 0},
+				"vectorWeight":  map[string]any{"type": "number", "minimum": 0},
+			}, "query"),
+			Annotations: readOnly("Polymorphic multi-type hybrid search")},
 		{Name: ToolLinks, Title: "Follow a link",
 			Description: "List the objects linked to an object through a link name (see ontology_describe), optionally at a historical asOf timestamp.",
 			InputSchema: schema(map[string]any{"objectType": objType, "pk": map[string]any{"type": "string"},
@@ -328,6 +353,8 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 							"thresholdValue": map[string]any{"type": "number"},
 							"minDuration":    map[string]any{"type": "string"},
 							"maxGap":         map[string]any{"type": "string"},
+							"fromUnit":       map[string]any{"type": "string", "description": "Source physical unit when op is convertUnit"},
+							"toUnit":         map[string]any{"type": "string", "description": "Target physical unit when op is convertUnit"},
 						},
 						"required": []string{"output", "op"},
 					},
@@ -484,25 +511,27 @@ func interfaceEnum(ont *spec.CompiledOntology) []string {
 func interfaceSearchTool(ifaces []string) Tool {
 	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
 	return Tool{Name: ToolInterfaceSearch, Title: "Search by interface",
-		Description: "Find objects of any concrete type implementing an interface, filtered and sorted on the interface's shared properties.",
+		Description: "Find objects of any concrete type implementing an interface, filtered and sorted on the interface's shared properties, optionally spanning federated same-organization ontologies.",
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
-			"orderBy":   orderByArraySchema(),
-			"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-			"pageToken": map[string]any{"type": "string"},
-			"asOf":      asOfSchema()}, "interfaceType"),
+			"orderBy":          orderByArraySchema(),
+			"pageSize":         map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			"pageToken":        map[string]any{"type": "string"},
+			"asOf":             asOfSchema(),
+			"includeFederated": map[string]any{"type": "boolean", "description": "When true, include authorized implementing ObjectTypes across federated ontologies in the same organization."}}, "interfaceType"),
 		Annotations: readOnly("Search by interface")}
 }
 
 func interfaceAggregateTool(ifaces []string) Tool {
 	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
 	return Tool{Name: ToolInterfaceAggregate, Title: "Aggregate by interface",
-		Description: "Count, countDistinct, sum, avg, min, max, or percentile across every concrete type implementing an interface, optionally grouped by interface properties or buckets.",
+		Description: "Count, countDistinct, sum, avg, min, max, or percentile across every concrete type implementing an interface, optionally grouped by interface properties or buckets and spanning federated ontologies.",
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
-			"groupBy":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"groupByBuckets": groupByBucketsSchema(),
-			"metrics":        metricArraySchema(),
-			"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
-			"asOf":           asOfSchema()}, "interfaceType"),
+			"groupBy":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"groupByBuckets":   groupByBucketsSchema(),
+			"metrics":          metricArraySchema(),
+			"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+			"asOf":             asOfSchema(),
+			"includeFederated": map[string]any{"type": "boolean", "description": "When true, aggregate across authorized implementing ObjectTypes in federated ontologies within the same organization."}}, "interfaceType"),
 		Annotations: readOnly("Aggregate by interface")}
 }
 
@@ -511,8 +540,9 @@ func textSearchTool(types []string) Tool {
 	return Tool{Name: ToolTextSearch, Title: "Full-text search",
 		Description: "Match keywords against an object type's indexed text fields (BM25), with an optional scalar where filter.",
 		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
-			"where":    whereSchema(),
-			"pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
+			"where":     whereSchema(),
+			"highlight": map[string]any{"type": "boolean"},
+			"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
 		Annotations: readOnly("Full-text search")}
 }
 
@@ -521,8 +551,9 @@ func semanticSearchTool(types []string) Tool {
 	return Tool{Name: ToolSemanticSearch, Title: "Semantic search",
 		Description: "Find objects of one type by meaning rather than exact words (embeds query, then a vector/k-NN search), with an optional scalar where filter.",
 		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
-			"where": whereSchema(),
-			"k":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
+			"where":     whereSchema(),
+			"highlight": map[string]any{"type": "boolean"},
+			"k":         map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
 		Annotations: readOnly("Semantic search")}
 }
 
@@ -532,6 +563,7 @@ func hybridSearchTool(types []string) Tool {
 		Description: "Combine BM25 keyword matching and vector similarity via Reciprocal Rank Fusion (RRF), with an optional scalar where filter.",
 		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
 			"where":        whereSchema(),
+			"highlight":    map[string]any{"type": "boolean"},
 			"pageSize":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
 			"textWeight":   map[string]any{"type": "number", "minimum": 0},
 			"vectorWeight": map[string]any{"type": "number", "minimum": 0}}, "objectType", "query"),
@@ -624,7 +656,11 @@ func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string
 	case spec.TArray:
 		elem := map[string]any{}
 		if tr.Elem != nil {
-			elem = typeRefSchema(ont, *tr.Elem, "", spec.Constraints{}, nil, nil)
+			if tr.Elem.Base == spec.TStruct && len(fields) > 0 {
+				elem = typeRefSchema(ont, *tr.Elem, "", spec.Constraints{}, fields, fieldOrder)
+			} else {
+				elem = typeRefSchema(ont, *tr.Elem, "", spec.Constraints{}, nil, nil)
+			}
 		}
 		return map[string]any{"type": "array", "items": elem}
 	}

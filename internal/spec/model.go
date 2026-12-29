@@ -266,10 +266,12 @@ type Connector struct {
 	Pagination         *ConnectorPagination `yaml:"pagination,omitempty" json:"pagination,omitempty"`
 }
 
-// ValueType is a reusable constrained semantic type.
+// ValueType is a reusable constrained semantic type with optional physical dimension and unit (VT004).
 type ValueType struct {
 	APIName     string      `json:"apiName"`
 	BaseType    BaseType    `json:"baseType"`
+	Dimension   string      `json:"dimension,omitempty"`
+	Unit        string      `json:"unit,omitempty"`
 	Constraints Constraints `json:"constraints"`
 	Pos         SourcePos   `json:"-"`
 }
@@ -479,6 +481,7 @@ type Property struct {
 	Constraints       Constraints             `json:"constraints"`
 	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
 	Cipher            *PropertyCipherConfig   `json:"cipher,omitempty"`
+	MaskingPolicy     *PropertyMaskingPolicy  `json:"maskingPolicy,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
@@ -1378,16 +1381,45 @@ type OntologyImport struct {
 // ImportedObjectType captures the read-only schema snapshot of an exported upstream ObjectType
 // referenced by a cross-ontology LinkType, enabling GraphQL/MCP/OSDK/Console schema introspection.
 type ImportedObjectType struct {
-	Ontology      string               `json:"ontology"`
-	Alias         string               `json:"alias,omitempty"`
-	APIName       string               `json:"apiName"`
-	DisplayName   string               `json:"displayName,omitempty"`
-	Description   string               `json:"description,omitempty"`
-	I18n          I18nMap              `json:"i18n,omitempty"`
-	PrimaryKey    string               `json:"primaryKey"`
-	TitleProperty string               `json:"titleProperty,omitempty"`
-	Properties    map[string]*Property `json:"properties,omitempty"`
-	PropertyOrder []string             `json:"propertyOrder,omitempty"`
+	Ontology       string               `json:"ontology"`
+	Alias          string               `json:"alias,omitempty"`
+	APIName        string               `json:"apiName"`
+	DisplayName    string               `json:"displayName,omitempty"`
+	Description    string               `json:"description,omitempty"`
+	I18n           I18nMap              `json:"i18n,omitempty"`
+	PrimaryKey     string               `json:"primaryKey"`
+	TitleProperty  string               `json:"titleProperty,omitempty"`
+	TableName      string               `json:"tableName,omitempty"`
+	IsVirtualTable bool                 `json:"isVirtualTable,omitempty"`
+	Markings       []string             `json:"markings,omitempty"`
+	TenantScope    TenantScope          `json:"tenantScope,omitempty"`
+	Properties     map[string]*Property `json:"properties,omitempty"`
+	PropertyOrder  []string             `json:"propertyOrder,omitempty"`
+}
+
+// ReverseFederationLink captures inbound cross-ontology foreign-key navigation metadata registered
+// in oms.ontology_import_ref so an upstream ontology can execute read-only reverse traversal.
+type ReverseFederationLink struct {
+	LinkType           string      `json:"linkType"`
+	ConsumerOntology   string      `json:"consumerOntology,omitempty"`
+	ConsumerObjectType string      `json:"consumerObjectType"`
+	ConsumerNavName    string      `json:"consumerNavName"`
+	FKProperty         string      `json:"fkProperty"`
+	ProviderObjectType string      `json:"providerObjectType"`
+	ReverseNavName     string      `json:"reverseNavName"`
+	Cardinality        Cardinality `json:"cardinality"`
+}
+
+// CrossOntologyDerivedRef records one upstream property read by a downstream cross-ontology
+// derived property (FD003), used for dual-side security trimming and Proposal Gate #7 protection.
+type CrossOntologyDerivedRef struct {
+	LocalType      string `json:"localType"`
+	LocalProperty  string `json:"localProperty"`
+	LocalFKField   string `json:"localFkField"`
+	LinkName       string `json:"linkName"`
+	TargetOntology string `json:"targetOntology"`
+	TargetType     string `json:"targetType"`
+	TargetField    string `json:"targetField"`
 }
 
 // IsObjectified reports whether lt is backed by a first-class intermediary ObjectType.

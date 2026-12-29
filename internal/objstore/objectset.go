@@ -884,9 +884,9 @@ func compileObjectSetAggregateSQLWithOverrides(ctx context.Context, ont *spec.Co
 			}
 			clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 		}
-		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk"%s WHERE %s%s LIMIT %d`,
+		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s = %s."_pk"%s%s WHERE %s%s LIMIT %d`,
 			strings.Join(sel, ", "), keysSQL, ident("s"), rel, ident("t0"),
-			ident("t0", "_pk"), ident("s"), b.linkedJoinsSQL(), strings.Join(whereConds, " AND "), clause, limit+1)
+			ident("t0", "_pk"), ident("s"), b.linkedJoinsSQL(), b.lateralJoinsSQL(), strings.Join(whereConds, " AND "), clause, limit+1)
 		return sql, b.args, groups, metrics, limit, nil
 
 	case SetTargetInterface:
@@ -918,9 +918,9 @@ func compileObjectSetAggregateSQLWithOverrides(ctx context.Context, ont *spec.Co
 			}
 			clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 		}
-		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s."_type" = %s."_type" AND %s."_pk" = %s."_pk"%s%s LIMIT %d`,
+		sql := fmt.Sprintf(`SELECT %s FROM %s %s JOIN %s %s ON %s."_type" = %s."_type" AND %s."_pk" = %s."_pk"%s%s%s LIMIT %d`,
 			strings.Join(sel, ", "), keysSQL, ident("s"), unionSQL, ident("u"),
-			ident("u"), ident("s"), ident("u"), ident("s"), whereClause, clause, limit+1)
+			ident("u"), ident("s"), ident("u"), ident("s"), b.lateralJoinsSQL(), whereClause, clause, limit+1)
 		return sql, b.args, groups, metrics, limit, nil
 	}
 	return "", nil, nil, nil, 0, fmt.Errorf("%w: unsupported set target %v", ErrInvalidQuery, target)

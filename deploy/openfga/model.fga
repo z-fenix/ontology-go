@@ -5,6 +5,9 @@ model
 
 type user
 
+# Accounts of every kind are written and checked as user:<username>. Up to version 1.2.0 iam-service wrote service accounts
+# as service_account:<username>, which no check asked for; it replaces those tuples when it starts. The type is only
+# still here for an iam-service of that version, which runs next to the new one during an upgrade.
 type service_account
 
 type group

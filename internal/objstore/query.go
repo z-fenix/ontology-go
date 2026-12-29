@@ -53,6 +53,12 @@ type LinkCmp struct {
 	Where *Where `json:"where,omitempty"`
 }
 
+// ElemMatchCmp matches an array<struct> property where at least one element satisfies Where.
+type ElemMatchCmp struct {
+	Field string `json:"field"`
+	Where *Where `json:"where"`
+}
+
 // Where is the object-set filter DSL (Spec §8.3). Exactly one operator must be set.
 type Where struct {
 	And               []Where               `json:"and,omitempty"`
@@ -73,6 +79,7 @@ type Where struct {
 	Intersects        *GeoShapeCmp          `json:"intersects,omitempty"`
 	GeoContains       *GeoShapeCmp          `json:"geoContains,omitempty"`
 	Link              *LinkCmp              `json:"link,omitempty"`
+	ElemMatch         *ElemMatchCmp         `json:"elemMatch,omitempty"`
 }
 
 func (w *Where) op() (string, error) {
@@ -100,6 +107,7 @@ func (w *Where) op() (string, error) {
 	add(w.Intersects != nil, "intersects")
 	add(w.GeoContains != nil, "geoContains")
 	add(w.Link != nil, "link")
+	add(w.ElemMatch != nil, "elemMatch")
 	if len(ops) != 1 {
 		return "", fmt.Errorf("%w: each condition needs exactly one operator, got %v", ErrInvalidQuery, ops)
 	}
@@ -114,20 +122,25 @@ type QueryField struct {
 }
 
 type builder struct {
-	ont               *spec.CompiledOntology
-	mainOnt           *spec.CompiledOntology
-	vis               VisMap
-	overlay           *ScenarioOverlay
-	orgID             string
-	markings          []string
-	enforceMarkings   bool
-	rvCompiler        RestrictedViewCompiler
-	args              []any
-	n                 int
-	fields            []QueryField
-	linkedJoinAlias   map[string]string
-	linkedJoinClauses []string
-	spatialOverrides  map[*SpatialSearchAroundObjectSet][]string
+	ont                *spec.CompiledOntology
+	mainOnt            *spec.CompiledOntology
+	fedOnts            map[string]*spec.CompiledOntology
+	fedMainOnts        map[string]*spec.CompiledOntology
+	vis                VisMap
+	overlay            *ScenarioOverlay
+	orgID              string
+	markings           []string
+	enforceMarkings    bool
+	rvCompiler         RestrictedViewCompiler
+	maskCompiler       PropertyMaskCompiler
+	inPolicyExpr       bool
+	args               []any
+	n                  int
+	fields             []QueryField
+	linkedJoinAlias    map[string]string
+	linkedJoinClauses  []string
+	lateralJoinClauses []string
+	spatialOverrides   map[*SpatialSearchAroundObjectSet][]string
 }
 
 func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *builder {
@@ -135,13 +148,56 @@ func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *bu
 	return &builder{
 		ont:             ont,
 		mainOnt:         MainCompiledFromContext(ctx),
+		fedOnts:         FederatedOntologiesFromContext(ctx),
+		fedMainOnts:     FederatedMainOntologiesFromContext(ctx),
 		vis:             vis,
 		overlay:         ScenarioOverlayFromContext(ctx),
 		orgID:           tenant.OrgFrom(ctx),
 		markings:        markings,
 		enforceMarkings: enforce,
 		rvCompiler:      RestrictedViewCompilerFrom(ctx),
+		maskCompiler:    PropertyMaskCompilerFrom(ctx),
 	}
+}
+
+func (b *builder) lateralJoinsSQL() string {
+	if len(b.lateralJoinClauses) == 0 {
+		return ""
+	}
+	return " " + strings.Join(b.lateralJoinClauses, " ")
+}
+
+func (b *builder) unmaskPredicateSQL(m *tableMeta, alias string, p *spec.Property) (string, bool, error) {
+	if b.inPolicyExpr || b.maskCompiler == nil || m == nil || m.ot == nil || p == nil || p.MaskingPolicy == nil || len(p.MaskingPolicy.Rules) == 0 {
+		return "TRUE", false, nil
+	}
+	b.inPolicyExpr = true
+	defer func() { b.inPolicyExpr = false }()
+	pred, err := b.maskCompiler(m.ot, p, func(propName string) (string, *spec.Property, error) {
+		return b.propExpr(m, alias, propName)
+	}, b.raw)
+	if err != nil {
+		return "", false, err
+	}
+	if pred == "" || pred == "TRUE" {
+		return "TRUE", false, nil
+	}
+	return pred, true, nil
+}
+
+func (b *builder) maskedColSQL(m *tableMeta, alias string, p *spec.Property, rawExpr string) (string, error) {
+	pred, active, err := b.unmaskPredicateSQL(m, alias, p)
+	if err != nil || !active {
+		return rawExpr, err
+	}
+	pgTyp, err := PGType(p.Type)
+	if err != nil {
+		return "", err
+	}
+	if pred == "FALSE" {
+		return fmt.Sprintf("NULL::%s", pgTyp), nil
+	}
+	return fmt.Sprintf("(CASE WHEN (%s) THEN %s ELSE NULL::%s END)", pred, rawExpr, pgTyp), nil
 }
 
 func (b *builder) alias() string {
@@ -150,12 +206,21 @@ func (b *builder) alias() string {
 }
 
 func (b *builder) propExpr(m *tableMeta, alias, field string) (string, *spec.Property, error) {
+	if m.jsonbElemCol != "" {
+		return b.elemFieldExpr(m, field)
+	}
 	if head, tail, dotted := strings.Cut(field, "."); dotted {
 		return b.structFieldExpr(m, alias, head, tail)
 	}
 	if c, ok := m.byProp[field]; ok {
-		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
-		return ident(alias, c.name), c.prop, nil
+		if !b.inPolicyExpr {
+			b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		}
+		expr, err := b.maskedColSQL(m, alias, c.prop, ident(alias, c.name))
+		if err != nil {
+			return "", nil, err
+		}
+		return expr, c.prop, nil
 	}
 	if p := m.ot.Properties[field]; p != nil && p.IsFunctionDerived() {
 		return "", nil, fmt.Errorf("%w: %s.%s", ErrFunctionDerivedNotQueryable, m.ot.APIName, field)
@@ -259,6 +324,22 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		return "NOT COALESCE((" + s + "), FALSE)", nil // NULL comparisons count as "not matching"
 	case "isNull":
 		startIdx := len(b.fields)
+		if m.jsonbElemCol == "" && !b.inPolicyExpr && b.maskCompiler != nil {
+			if c, ok := m.byProp[w.IsNull.Field]; ok && c.prop.MaskingPolicy != nil && len(c.prop.MaskingPolicy.Rules) > 0 {
+				b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: w.IsNull.Field, NullCheckOnly: true})
+				pred, active, err := b.unmaskPredicateSQL(m, alias, c.prop)
+				if err != nil {
+					return "", err
+				}
+				if active {
+					if pred == "FALSE" {
+						return "FALSE", nil
+					}
+					return fmt.Sprintf("((%s) AND (%s IS NULL))", pred, ident(alias, c.name)), nil
+				}
+				return ident(alias, c.name) + " IS NULL", nil
+			}
+		}
 		col, _, err := b.propExpr(m, alias, w.IsNull.Field)
 		if err != nil {
 			return "", err
@@ -288,7 +369,12 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		}
 		return col + " IN (" + strings.Join(phs, ", ") + ")", nil
 	case "link":
+		if m.jsonbElemCol != "" {
+			return "", fmt.Errorf("%w: link predicates cannot be used inside elemMatch", ErrInvalidQuery)
+		}
 		return b.link(m, alias, w.Link, depth)
+	case "elemMatch":
+		return b.elemMatchSQL(m, alias, w.ElemMatch, depth)
 	case "withinDistance":
 		return b.geoWithinDistanceSQL(m, alias, w.WithinDistance)
 	case "withinBoundingBox":

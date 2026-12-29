@@ -325,7 +325,7 @@ export function WorkspaceRoot({
   const handleNavigateModule = useCallback(
     (
       mod: WorkspaceModuleKey,
-      opts?: { ontology?: string; objectType?: string; approvalId?: string; branchMain?: boolean },
+      opts?: { ontology?: string; objectType?: string; objectPk?: string; approvalId?: string; branchMain?: boolean },
     ) => {
       if (opts?.ontology && opts.ontology !== session.ontology) {
         setSession((prev) => ({
@@ -338,6 +338,9 @@ export function WorkspaceRoot({
         setSession((prev) => ({ ...prev, branch: "main", scenarioId: "" }));
       }
       if (opts?.objectType) setExplorerTypeHint(opts.objectType);
+      if (opts?.objectType && opts?.objectPk) {
+        setExplorerFocusHint({ type: opts.objectType, pk: opts.objectPk });
+      }
       if (opts?.approvalId) setLinkedApprovalId(opts.approvalId);
       setActiveModule(mod);
     },

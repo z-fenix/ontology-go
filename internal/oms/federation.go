@@ -21,11 +21,14 @@ import (
 
 // ReferencedExportAssets summarizes the exact exported assets of one upstream ontology referenced by a consumer.
 type ReferencedExportAssets struct {
-	ValueTypes       []string `json:"valueTypes,omitempty"`
-	SharedProperties []string `json:"sharedProperties,omitempty"`
-	InterfaceTypes   []string `json:"interfaceTypes,omitempty"`
-	ObjectTypes      []string `json:"objectTypes,omitempty"`
-	LinkTypes        []string `json:"linkTypes,omitempty"`
+	ValueTypes               []string                       `json:"valueTypes,omitempty"`
+	SharedProperties         []string                       `json:"sharedProperties,omitempty"`
+	InterfaceTypes           []string                       `json:"interfaceTypes,omitempty"`
+	ObjectTypes              []string                       `json:"objectTypes,omitempty"`
+	LinkTypes                []string                       `json:"linkTypes,omitempty"`
+	ReverseLinks             []spec.ReverseFederationLink   `json:"reverseLinks,omitempty"`
+	InterfaceImplementations map[string][]string            `json:"interfaceImplementations,omitempty"`
+	DerivedDependencies      []spec.CrossOntologyDerivedRef `json:"derivedDependencies,omitempty"`
 }
 
 // OntologyImportRef mirrors one row of oms.ontology_import_ref.
@@ -66,6 +69,9 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 	ifSet := map[string]bool{}
 	otSet := map[string]bool{}
 	ltSet := map[string]bool{}
+	ifImplSet := map[string]map[string]bool{}
+	var revLinks []spec.ReverseFederationLink
+	var derivedDeps []spec.CrossOntologyDerivedRef
 	prefix := imp.Alias + "."
 
 	if compiled != nil {
@@ -80,7 +86,12 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 			}
 			for _, impl := range ot.Implements {
 				if strings.HasPrefix(impl, prefix) {
-					ifSet[strings.TrimPrefix(impl, prefix)] = true
+					bareIf := strings.TrimPrefix(impl, prefix)
+					ifSet[bareIf] = true
+					if ifImplSet[bareIf] == nil {
+						ifImplSet[bareIf] = map[string]bool{}
+					}
+					ifImplSet[bareIf][ot.APIName] = true
 				}
 			}
 			for _, prop := range ot.Properties {
@@ -93,21 +104,75 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 				if strings.HasPrefix(prop.SharedProperty, prefix) {
 					spSet[strings.TrimPrefix(prop.SharedProperty, prefix)] = true
 				}
+				if prop.IsDerived() {
+					for _, cr := range compiled.CrossOntologyDerivedSources(ot.APIName, prop.APIName) {
+						if cr.TargetOntology == imp.Ontology {
+							derivedDeps = append(derivedDeps, cr)
+						}
+					}
+				}
 			}
 		}
 		for _, lt := range compiled.LinkTypes {
 			if lt != nil && lt.TargetOntology == imp.Ontology {
 				otSet[lt.To.ObjectType] = true
 				ltSet[lt.APIName] = true
+				fkProp := ""
+				if lt.ForeignKey != nil {
+					fkProp = lt.ForeignKey.Property
+				}
+				card := lt.To.Cardinality
+				if card == "" {
+					card = spec.CardMany
+				}
+				revNav := strings.TrimSpace(lt.To.APIName)
+				if revNav == "" {
+					revNav = "external_" + lt.APIName
+				}
+				revLinks = append(revLinks, spec.ReverseFederationLink{
+					LinkType:           lt.APIName,
+					ConsumerOntology:   compiled.APIName,
+					ConsumerObjectType: lt.From.ObjectType,
+					ConsumerNavName:    lt.From.APIName,
+					FKProperty:         fkProp,
+					ProviderObjectType: lt.To.ObjectType,
+					ReverseNavName:     revNav,
+					Cardinality:        card,
+				})
 			}
 		}
 	}
+	sort.Slice(revLinks, func(i, j int) bool {
+		return revLinks[i].LinkType < revLinks[j].LinkType
+	})
+	sort.Slice(derivedDeps, func(i, j int) bool {
+		if derivedDeps[i].LocalType != derivedDeps[j].LocalType {
+			return derivedDeps[i].LocalType < derivedDeps[j].LocalType
+		}
+		if derivedDeps[i].LocalProperty != derivedDeps[j].LocalProperty {
+			return derivedDeps[i].LocalProperty < derivedDeps[j].LocalProperty
+		}
+		if derivedDeps[i].TargetType != derivedDeps[j].TargetType {
+			return derivedDeps[i].TargetType < derivedDeps[j].TargetType
+		}
+		return derivedDeps[i].TargetField < derivedDeps[j].TargetField
+	})
+	var ifImpls map[string][]string
+	if len(ifImplSet) > 0 {
+		ifImpls = make(map[string][]string, len(ifImplSet))
+		for ifName, ots := range ifImplSet {
+			ifImpls[ifName] = sortedSetKeys(ots)
+		}
+	}
 	return ReferencedExportAssets{
-		ValueTypes:       sortedSetKeys(vtSet),
-		SharedProperties: sortedSetKeys(spSet),
-		InterfaceTypes:   sortedSetKeys(ifSet),
-		ObjectTypes:      sortedSetKeys(otSet),
-		LinkTypes:        sortedSetKeys(ltSet),
+		ValueTypes:               sortedSetKeys(vtSet),
+		SharedProperties:         sortedSetKeys(spSet),
+		InterfaceTypes:           sortedSetKeys(ifSet),
+		ObjectTypes:              sortedSetKeys(otSet),
+		LinkTypes:                sortedSetKeys(ltSet),
+		ReverseLinks:             revLinks,
+		InterfaceImplementations: ifImpls,
+		DerivedDependencies:      derivedDeps,
 	}
 }
 
@@ -470,6 +535,18 @@ func evaluateCrossOntologyImpacts(mainOnt, branchOnt *spec.CompiledOntology, dow
 						reasons = append(reasons, fmt.Sprintf("interfaceType %q property %q tightened to required", ifName, pn))
 					}
 				}
+				oldLinks := map[string]spec.InterfaceLink{}
+				for _, ol := range oldIF.Links {
+					oldLinks[ol.APIName] = ol
+				}
+				for _, nl := range newIF.Links {
+					ol, existed := oldLinks[nl.APIName]
+					if !existed {
+						reasons = append(reasons, fmt.Sprintf("interfaceType %q added new link %q breaking downstream implementers", ifName, nl.APIName))
+					} else if ol.Cardinality != nl.Cardinality || ol.Target != nl.Target {
+						reasons = append(reasons, fmt.Sprintf("interfaceType %q link %q contract changed (%s %s -> %s %s)", ifName, nl.APIName, ol.Cardinality, ol.Target, nl.Cardinality, nl.Target))
+					}
+				}
 			}
 		}
 		for _, otName := range ref.ReferencedAssets.ObjectTypes {
@@ -488,6 +565,34 @@ func evaluateCrossOntologyImpacts(mainOnt, branchOnt *spec.CompiledOntology, dow
 				newPK := newOT.Properties[newOT.PrimaryKey]
 				if oldPK != nil && newPK != nil && oldPK.Type.Base != newPK.Type.Base {
 					reasons = append(reasons, fmt.Sprintf("objectType %q primaryKey type changed %s -> %s", otName, oldPK.Type, newPK.Type))
+				}
+			}
+		}
+		for _, dep := range ref.ReferencedAssets.DerivedDependencies {
+			newOT := branchOnt.ObjectTypes[dep.TargetType]
+			if newOT == nil || !slices.Contains(expOT, dep.TargetType) {
+				reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target objectType %q removed or un-exported", dep.LocalType, dep.LocalProperty, dep.TargetType))
+				continue
+			}
+			if newOT.IsVirtual() || newOT.IsVirtualTable() {
+				reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target objectType %q became virtual", dep.LocalType, dep.LocalProperty, dep.TargetType))
+				continue
+			}
+			if dep.TargetField == "" {
+				continue
+			}
+			newProp := newOT.Properties[dep.TargetField]
+			if newProp == nil {
+				reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target property %s.%s deleted", dep.LocalType, dep.LocalProperty, dep.TargetType, dep.TargetField))
+				continue
+			}
+			if newProp.Cipher != nil || newProp.IsDerived() || newProp.Type.Base == spec.TVector {
+				reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target property %s.%s is no longer a persisted non-Cipher scalar", dep.LocalType, dep.LocalProperty, dep.TargetType, dep.TargetField))
+				continue
+			}
+			if mainOnt != nil && mainOnt.ObjectTypes[dep.TargetType] != nil {
+				if oldProp := mainOnt.ObjectTypes[dep.TargetType].Properties[dep.TargetField]; oldProp != nil && oldProp.Type.String() != newProp.Type.String() {
+					reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target property %s.%s type changed %s -> %s", dep.LocalType, dep.LocalProperty, dep.TargetType, dep.TargetField, oldProp.Type, newProp.Type))
 				}
 			}
 		}

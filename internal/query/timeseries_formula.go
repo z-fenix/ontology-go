@@ -12,6 +12,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/spec"
 )
 
 const (
@@ -38,7 +39,7 @@ type TimeSeriesFormulaRef struct {
 // TimeSeriesFormulaStep declares one stateless pure-Go transformation step in a Quiver formula pipeline.
 type TimeSeriesFormulaStep struct {
 	Output         string   `json:"output"`
-	Op             string   `json:"op"`                       // rollingMean | rollingStd | rollingMin | rollingMax | derivative | cumsum | shift | binaryOp | zscoreAnomaly | detectWindows
+	Op             string   `json:"op"`                       // rollingMean | rollingStd | rollingMin | rollingMax | derivative | cumsum | shift | binaryOp | zscoreAnomaly | detectWindows | convertUnit
 	Input          string   `json:"input,omitempty"`          // source series alias for unary operators
 	Left           string   `json:"left,omitempty"`           // left series alias for binaryOp
 	Right          string   `json:"right,omitempty"`          // right series alias for binaryOp
@@ -50,6 +51,8 @@ type TimeSeriesFormulaStep struct {
 	ThresholdValue *float64 `json:"thresholdValue,omitempty"` // detectWindows: finite threshold value when thresholdOp is set
 	MinDuration    string   `json:"minDuration,omitempty"`    // detectWindows: minimum contiguous window duration (e.g. "5m")
 	MaxGap         string   `json:"maxGap,omitempty"`         // detectWindows: merge adjacent runs separated by <= maxGap (e.g. "10m")
+	FromUnit       string   `json:"fromUnit,omitempty"`       // convertUnit: source unit (defaults to input series unit)
+	ToUnit         string   `json:"toUnit,omitempty"`         // convertUnit: target physical unit in the same dimension
 }
 
 // TimeSeriesFormulaRequest evaluates a deterministic multi-step formula over authorized timeseries inputs.
@@ -457,9 +460,54 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 			outPts, outWindows, outWindowsTruncated, anomalyCount = evalDetectWindows(src, top, tVal, minDur, maxGap, outOrigin)
 
+		case "convertUnit":
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
+			if !ok {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
+			}
+			fromU := strings.TrimSpace(step.FromUnit)
+			if fromU == "" {
+				fromU = strings.TrimSpace(units[inAlias])
+			}
+			toU := strings.TrimSpace(step.ToUnit)
+			if fromU == "" || toU == "" {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: convertUnit requires fromUnit (or input series unit) and toUnit", idx)
+			}
+			if _, cerr := spec.ConvertUnit(0, fromU, toU); cerr != nil {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: convertUnit: %v", idx, cerr)
+			}
+			outOrigin = stepOrigins[inAlias]
+			outUnit = spec.CanonicalUnit(toU)
+			outPts = make([]TimeSeriesFormulaPoint, len(src))
+			for i, pt := range src {
+				cv, cerr := spec.ConvertUnit(pt.Value, fromU, toU)
+				if cerr != nil {
+					return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: convertUnit: %v", idx, cerr)
+				}
+				cp := pt
+				cp.Value = cv
+				if pt.Mean != nil {
+					if mv, merr := spec.ConvertUnit(*pt.Mean, fromU, toU); merr == nil {
+						cp.Mean = &mv
+					}
+				}
+				if pt.UpperBand != nil {
+					if uv, uerr := spec.ConvertUnit(*pt.UpperBand, fromU, toU); uerr == nil {
+						cp.UpperBand = &uv
+					}
+				}
+				if pt.LowerBand != nil {
+					if lv, lerr := spec.ConvertUnit(*pt.LowerBand, fromU, toU); lerr == nil {
+						cp.LowerBand = &lv
+					}
+				}
+				outPts[i] = cp
+			}
+
 		default:
 			return nil, apperr.BadRequest("INVALID_FORMULA",
-				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, or detectWindows)",
+				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, or convertUnit)",
 				idx, op)
 		}
 

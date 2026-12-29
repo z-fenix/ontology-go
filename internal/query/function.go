@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -290,6 +291,7 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 func evalDeclarativeFunctionCEL(ft *spec.FunctionType, params map[string]any, objects map[string]*objstore.Object, lists map[string][]*objstore.Object, c Caller) (any, error) {
 	opts := []cel.EnvOption{
 		cel.Variable("caller", cel.MapType(cel.StringType, cel.DynType)),
+		expr.ConvertUnitCELOption(),
 	}
 	vars := map[string]any{
 		"caller": map[string]any{

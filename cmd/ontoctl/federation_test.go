@@ -140,7 +140,12 @@ func TestFederationDependenciesCommand(t *testing.T) {
 					ProviderOntology: "enterprise_core",
 					Alias:            "core",
 					MinVersion:       1,
-					ReferencedAssets: oms.ReferencedExportAssets{ObjectTypes: []string{"CostCenter"}},
+					ReferencedAssets: oms.ReferencedExportAssets{
+						ObjectTypes:              []string{"CostCenter"},
+						ReverseLinks:             []spec.ReverseFederationLink{{LinkType: "warehouseCostCenter", ConsumerOntology: "supply_ops", ConsumerObjectType: "Warehouse", ProviderObjectType: "CostCenter", ReverseNavName: "warehouses", Cardinality: spec.CardMany}},
+						InterfaceImplementations: map[string][]string{"CostBearing": {"Warehouse"}},
+						DerivedDependencies:      []spec.CrossOntologyDerivedRef{{LocalType: "Warehouse", LocalProperty: "ccName", TargetOntology: "enterprise_core", TargetType: "CostCenter", TargetField: "name"}},
+					},
 				},
 			},
 		})
@@ -151,7 +156,7 @@ func TestFederationDependenciesCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("federation dependencies table: %v\n%s", err, tableOut)
 	}
-	for _, want := range []string{"enterprise_core", "CostCenter", "supply_ops", "objects=CostCenter"} {
+	for _, want := range []string{"enterprise_core", "CostCenter", "supply_ops", "objects=CostCenter", "reverseLinks=CostCenter.warehouses->Warehouse(MANY)", "impls=CostBearing:Warehouse", "derivedDeps=1"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("expected %q in table output:\n%s", want, tableOut)
 		}
@@ -167,5 +172,35 @@ func TestFederationDependenciesCommand(t *testing.T) {
 	}
 	if parsed.Version != 3 || len(parsed.DownstreamConsumers) != 1 || parsed.DownstreamConsumers[0].ConsumerOntology != "supply_ops" {
 		t.Fatalf("unexpected parsed response: %+v", parsed)
+	}
+
+	// Verify ontoctl federation query-interface forwards includeFederated & X-Onto-Target-Branch.
+	var gotBody map[string]any
+	var gotBranch string
+	qSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ontologies/enterprise_core/interfaces/CostBearing/search" {
+			http.NotFound(w, r)
+			return
+		}
+		gotBranch = r.Header.Get("X-Onto-Target-Branch")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ontologyVersion": 3,
+			"data": []map[string]any{
+				{"ontology": "supply_ops", "type": "Warehouse", "pk": "WH-1", "properties": map[string]any{}},
+			},
+		})
+	}))
+	defer qSrv.Close()
+
+	qOut, err := run("federation", "query-interface", "--query-url", qSrv.URL, "--ontology", "enterprise_core", "--interface", "CostBearing", "--target-branch", "supply_ops=feat/v2", "--actor", "alice", "--format", "table")
+	if err != nil {
+		t.Fatalf("federation query-interface: %v\n%s", err, qOut)
+	}
+	if gotBody["includeFederated"] != true || gotBranch != "supply_ops=feat/v2" {
+		t.Fatalf("unexpected forwarded request: body=%+v branch=%q", gotBody, gotBranch)
+	}
+	if !strings.Contains(qOut, "supply_ops") || !strings.Contains(qOut, "WH-1") {
+		t.Fatalf("unexpected query-interface output:\n%s", qOut)
 	}
 }

@@ -35,6 +35,8 @@ type Backend interface {
 	TextSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	SemanticSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	HybridSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	GetObjectProvenance(ctx context.Context, h http.Header, typ, pk string) (map[string]any, error)
+	MultiObjectHybridSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	InterfaceSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error)
 	InterfaceAggregate(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error)
 	GetObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error)
@@ -243,6 +245,7 @@ var reservedTypes = map[string]bool{
 	"TimeSeriesRollupBucket": true, "TimeSeriesRollupGroup": true, "TimeSeriesRollupResult": true,
 	"ProcessFlowNode": true, "ProcessFlowEdge": true, "ProcessFlowVariant": true, "ProcessFlowSummary": true, "ProcessFlowResult": true,
 	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
+	"PropertyProvenance": true, "ObjectProvenance": true, "PolymorphicSearchHit": true, "PolymorphicSearchPage": true,
 }
 
 // built is a generated schema plus what the query analyzer needs.
@@ -315,6 +318,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"DATE_HISTOGRAM": &gql.EnumValueConfig{Value: "dateHistogram"},
 		"RANGE":          &gql.EnumValueConfig{Value: "range"},
 		"GEOHASH":        &gql.EnumValueConfig{Value: "geohash"},
+		"ARRAY_UNNEST":   &gql.EnumValueConfig{Value: "arrayUnnest"},
 	}})
 	dateHistogramInterval := gql.NewEnum(gql.EnumConfig{Name: "DateHistogramInterval", Values: gql.EnumValueConfigMap{
 		"HOUR":    &gql.EnumValueConfig{Value: "hour"},
@@ -702,8 +706,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					}
 				}
 				hitObj := gql.NewObject(gql.ObjectConfig{Name: tn + "SearchHit", Fields: gql.Fields{
-					"object": &gql.Field{Type: gql.NewNonNull(obj), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }},
-					"score":  &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+					"object":     &gql.Field{Type: gql.NewNonNull(obj), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }},
+					"score":      &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+					"highlights": &gql.Field{Type: jsonScalar, Resolve: srcField("highlights")},
 				}})
 				hitPage := gql.NewObject(gql.ObjectConfig{Name: tn + "SearchResultPage", Fields: gql.Fields{
 					"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(hitObj)))},
@@ -720,14 +725,18 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 						Type:        gql.NewNonNull(hitPage),
 						Description: "Full-text BM25 search over " + name + " textFields.",
 						Args: gql.FieldConfigArgument{
-							"query":    &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
-							"where":    &gql.ArgumentConfig{Type: jsonScalar},
-							"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
+							"query":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+							"where":     &gql.ArgumentConfig{Type: jsonScalar},
+							"highlight": &gql.ArgumentConfig{Type: gql.Boolean},
+							"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
 						},
 						Resolve: func(p gql.ResolveParams) (any, error) {
 							body := map[string]any{"query": p.Args["query"]}
 							if w := p.Args["where"]; w != nil {
 								body["where"] = w
+							}
+							if hl, ok := p.Args["highlight"].(bool); ok && hl {
+								body["highlight"] = true
 							}
 							if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
 								body["pageSize"] = n
@@ -750,14 +759,18 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 						Type:        gql.NewNonNull(hitPage),
 						Description: "Semantic vector (k-NN) search over " + name + ".",
 						Args: gql.FieldConfigArgument{
-							"query": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
-							"where": &gql.ArgumentConfig{Type: jsonScalar},
-							"k":     &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
+							"query":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+							"where":     &gql.ArgumentConfig{Type: jsonScalar},
+							"highlight": &gql.ArgumentConfig{Type: gql.Boolean},
+							"k":         &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
 						},
 						Resolve: func(p gql.ResolveParams) (any, error) {
 							body := map[string]any{"query": p.Args["query"]}
 							if w := p.Args["where"]; w != nil {
 								body["where"] = w
+							}
+							if hl, ok := p.Args["highlight"].(bool); ok && hl {
+								body["highlight"] = true
 							}
 							if k, ok := p.Args["k"].(int); ok && k > 0 {
 								body["k"] = k
@@ -782,6 +795,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 						Args: gql.FieldConfigArgument{
 							"query":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
 							"where":        &gql.ArgumentConfig{Type: jsonScalar},
+							"highlight":    &gql.ArgumentConfig{Type: gql.Boolean},
 							"pageSize":     &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
 							"k":            &gql.ArgumentConfig{Type: gql.Int},
 							"textWeight":   &gql.ArgumentConfig{Type: gql.Float},
@@ -793,6 +807,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 								if v := p.Args[k]; v != nil {
 									body[k] = v
 								}
+							}
+							if hl, ok := p.Args["highlight"].(bool); ok && hl {
+								body["highlight"] = true
 							}
 							if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
 								body["pageSize"] = n
@@ -840,12 +857,16 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				Types: impls,
 				ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
 					src, _ := p.Value.(map[string]any)
+					if remoteOnt, _ := src["ontology"].(string); remoteOnt != "" && remoteOnt != ont.APIName {
+						return nil
+					}
 					typ, _ := src["type"].(string)
 					return objects[typ]
 				},
 			})
 		}
 		baseFields := gql.Fields{
+			"ontology": &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
 			"type":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 			"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 			"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
@@ -935,17 +956,19 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			}
 		}
 		searchArgs := gql.FieldConfigArgument{
-			"where":     &gql.ArgumentConfig{Type: jsonScalar},
-			"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
-			"pageToken": &gql.ArgumentConfig{Type: gql.String},
-			"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"where":            &gql.ArgumentConfig{Type: jsonScalar},
+			"pageSize":         &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+			"pageToken":        &gql.ArgumentConfig{Type: gql.String},
+			"asOf":             &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"includeFederated": &gql.ArgumentConfig{Type: gql.Boolean, Description: "Include authorized implementing types across federated ontologies."},
 		}
 		aggArgs := gql.FieldConfigArgument{
-			"where":          &gql.ArgumentConfig{Type: jsonScalar},
-			"groupByBuckets": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
-			"metrics":        &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
-			"limit":          &gql.ArgumentConfig{Type: gql.Int},
-			"asOf":           &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"where":            &gql.ArgumentConfig{Type: jsonScalar},
+			"groupByBuckets":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(groupBucketInput))},
+			"metrics":          &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+			"limit":            &gql.ArgumentConfig{Type: gql.Int},
+			"asOf":             &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+			"includeFederated": &gql.ArgumentConfig{Type: gql.Boolean, Description: "Include authorized implementing types across federated ontologies."},
 		}
 		if len(fieldValues) > 0 {
 			ifieldEnum := gql.NewEnum(gql.EnumConfig{Name: itn + "Field", Values: fieldValues})
@@ -978,6 +1001,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
 					body["asOf"] = strings.TrimSpace(asOf)
 				}
+				if incFed, ok := p.Args["includeFederated"].(bool); ok && incFed {
+					body["includeFederated"] = true
+				}
 				out, err := be.InterfaceSearch(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -1009,6 +1035,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if asOf, ok := p.Args["asOf"].(string); ok && strings.TrimSpace(asOf) != "" {
 					body["asOf"] = strings.TrimSpace(asOf)
 				}
+				if incFed, ok := p.Args["includeFederated"].(bool); ok && incFed {
+					body["includeFederated"] = true
+				}
 				out, err := be.InterfaceAggregate(p.Context, headersFrom(p.Context), iname, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -1034,6 +1063,9 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
 				src, _ := p.Value.(map[string]any)
 				typ, _ := src["type"].(string)
+				if remoteOnt, _ := src["ontology"].(string); remoteOnt != "" && remoteOnt != ont.APIName {
+					return federatedObjects[remoteOnt+"."+typ]
+				}
 				return objects[typ]
 			},
 		})
@@ -1043,6 +1075,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"direction": &gql.InputObjectFieldConfig{Type: sortDir, DefaultValue: "asc"},
 	}})
 	osObjFields := gql.Fields{
+		"ontology":   &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
 		"type":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
 		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
 		"rid":        &gql.Field{Type: gql.String, Resolve: srcField("rid")},
@@ -1304,7 +1337,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	}})
 	tsStepInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesFormulaStepInput", Fields: gql.InputObjectConfigFieldMap{
 		"output":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
-		"op":             &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, or detectWindows."},
+		"op":             &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, or convertUnit."},
 		"input":          &gql.InputObjectFieldConfig{Type: gql.String},
 		"left":           &gql.InputObjectFieldConfig{Type: gql.String},
 		"right":          &gql.InputObjectFieldConfig{Type: gql.String},
@@ -1316,6 +1349,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"thresholdValue": &gql.InputObjectFieldConfig{Type: gql.Float},
 		"minDuration":    &gql.InputObjectFieldConfig{Type: gql.String},
 		"maxGap":         &gql.InputObjectFieldConfig{Type: gql.String},
+		"fromUnit":       &gql.InputObjectFieldConfig{Type: gql.String, Description: "Source physical unit when op is convertUnit."},
+		"toUnit":         &gql.InputObjectFieldConfig{Type: gql.String, Description: "Target physical unit when op is convertUnit."},
 	}})
 	tsFormulaPoint := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaPoint", Fields: gql.Fields{
 		"ts":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
@@ -1709,6 +1744,91 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["fieldWinners"] = fw
 				}
 				out, err := be.PreviewEntityMerge(p.Context, headersFrom(p.Context), typ, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	objectProvenanceObj := gql.NewObject(gql.ObjectConfig{Name: "ObjectProvenance", Description: "Cell-level write provenance per readable property (omits redacted, cell-masked, Cipher, and vector fields).", Fields: gql.Fields{
+		"ontology":        &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"objectType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":              &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"version":         &gql.Field{Type: longScalar, Resolve: srcField("version")},
+		"properties":      &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("properties")},
+	}})
+	if _, dup := query["objectProvenance"]; !dup {
+		query["objectProvenance"] = &gql.Field{
+			Type:        objectProvenanceObj,
+			Description: "Return cell-level write provenance for every property visible to the caller.",
+			Args: gql.FieldConfigArgument{
+				"objectType": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"pk":         &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				pk, _ := p.Args["pk"].(string)
+				out, err := be.GetObjectProvenance(p.Context, headersFrom(p.Context), typ, pk)
+				if err != nil {
+					if isNotFound(err) {
+						return nil, nil
+					}
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	polyHitObj := gql.NewObject(gql.ObjectConfig{Name: "PolymorphicSearchHit", Description: "Scored polymorphic hybrid search hit across multiple objectTypes.", Fields: gql.Fields{
+		"type":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"score":      &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+		"properties": &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("properties")},
+		"highlights": &gql.Field{Type: jsonScalar, Resolve: srcField("highlights")},
+	}})
+	polyPageObj := gql.NewObject(gql.ObjectConfig{Name: "PolymorphicSearchPage", Description: "Paginated polymorphic cross-type hybrid search results.", Fields: gql.Fields{
+		"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(polyHitObj))), Resolve: srcField("data")},
+		"facets":          &gql.Field{Type: jsonScalar, Resolve: srcField("facets")},
+		"nextPageToken":   &gql.Field{Type: gql.String, Resolve: srcField("nextPageToken")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"visibility":      &gql.Field{Type: gql.String, Resolve: srcField("visibility")},
+	}})
+	if _, dup := query["multiObjectHybridSearch"]; !dup {
+		res.listFields["multiObjectHybridSearch"] = true
+		query["multiObjectHybridSearch"] = &gql.Field{
+			Type:        gql.NewNonNull(polyPageObj),
+			Description: "Cross-type or interface-scoped polymorphic hybrid search with _objectType facets and redaction-safe highlights.",
+			Args: gql.FieldConfigArgument{
+				"query":         &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"objectTypes":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"interfaceType": &gql.ArgumentConfig{Type: gql.String},
+				"mode":          &gql.ArgumentConfig{Type: gql.String},
+				"highlight":     &gql.ArgumentConfig{Type: gql.Boolean},
+				"k":             &gql.ArgumentConfig{Type: gql.Int},
+				"pageSize":      &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+				"pageToken":     &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"query": p.Args["query"]}
+				for _, k := range []string{"objectTypes", "interfaceType", "mode", "pageToken"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				if hl, ok := p.Args["highlight"].(bool); ok && hl {
+					body["highlight"] = true
+				}
+				if k, ok := p.Args["k"].(int); ok && k > 0 {
+					body["k"] = k
+				}
+				if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+					body["pageSize"] = n
+				}
+				out, err := be.MultiObjectHybridSearch(p.Context, headersFrom(p.Context), body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}
@@ -2392,7 +2512,12 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 		return gql.String
 	case spec.TArray:
 		if tr.Elem != nil {
-			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj, mediaReferenceObj)
+			var elem gql.Output
+			if tr.Elem.Base == spec.TStruct && len(fields) > 0 {
+				elem = typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, fields, fieldOrder, names, geoPointObj, mediaReferenceObj)
+			} else {
+				elem = typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj, mediaReferenceObj)
+			}
 			return gql.NewList(elem)
 		}
 		return jsonScalar
@@ -2473,7 +2598,15 @@ func typeRefInput(typePrefix string, tr spec.TypeRef, fields map[string]*spec.St
 		return gql.NewInputObject(gql.InputObjectConfig{Name: inName, Fields: ifields}), nil
 	case spec.TArray:
 		if tr.Elem != nil {
-			elem, err := typeRefInput(typePrefix+"Item", *tr.Elem, nil, nil, names, geoPointInput)
+			var (
+				elem gql.Input
+				err  error
+			)
+			if tr.Elem.Base == spec.TStruct && len(fields) > 0 {
+				elem, err = typeRefInput(typePrefix+"Item", *tr.Elem, fields, fieldOrder, names, geoPointInput)
+			} else {
+				elem, err = typeRefInput(typePrefix+"Item", *tr.Elem, nil, nil, names, geoPointInput)
+			}
 			if err != nil {
 				return nil, err
 			}

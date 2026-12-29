@@ -223,6 +223,11 @@ func checkInterfaceWhere(ont *spec.CompiledOntology, it *spec.InterfaceType, w *
 				return err
 			}
 		}
+		if w.ElemMatch != nil {
+			if err := allowed(w.ElemMatch.Field); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	if err := checkIface(it, w, 0); err != nil {
@@ -339,6 +344,9 @@ func interfaceQueryFields(ont *spec.CompiledOntology, types []string, w *objstor
 		if w.GeoContains != nil && w.GeoContains.Field != "" {
 			add(curType, w.GeoContains.Field)
 		}
+		if w.ElemMatch != nil && w.ElemMatch.Field != "" {
+			add(curType, w.ElemMatch.Field)
+		}
 	}
 	for _, t := range types {
 		walk(t, w)
@@ -366,6 +374,10 @@ func (s *Service) resolveTypesVisMapForWhere(ctx context.Context, c Caller, ont 
 	if err != nil {
 		return nil, "", err
 	}
+	visMap, err = s.resolveCrossOntologyDerivedVis(ctx, c, ont, all, visMap)
+	if err != nil {
+		return nil, "", err
+	}
 	combined := ""
 	for _, typ := range types {
 		switch strategy := strategies[typ]; {
@@ -388,6 +400,16 @@ func (s *Service) resolveTypesVisMapForWhere(ctx context.Context, c Caller, ont 
 func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, req SearchRequest) (*Page, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+		return nil, err
+	}
+	if req.IncludeFederated {
+		return s.federatedInterfaceSearch(ctx, c, ont, iface, req)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
 	if err != nil {
 		return nil, err
 	}
@@ -479,6 +501,16 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string, req AggregateRequest) (*AggregateResult, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+		return nil, err
+	}
+	if req.IncludeFederated {
+		return s.federatedInterfaceAggregate(ctx, c, ont, iface, req)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
 	if err != nil {
 		return nil, err
 	}

@@ -198,6 +198,7 @@ class OntologyObject(Generic[P]):
     markings: Tuple[str, ...] = ()
     link_properties: Optional[JSONObject] = None
     link_redacted: Tuple[str, ...] = ()
+    ontology: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -212,7 +213,7 @@ class Page(Generic[O]):
 
 @dataclass(frozen=True)
 class SearchHit(Generic[P]):
-    """One full-text, semantic or hybrid search result: the visible object plus its relevance score."""
+    """One full-text, semantic or hybrid search result: the visible object plus its relevance score and highlights."""
 
     type: str
     pk: str
@@ -221,6 +222,28 @@ class SearchHit(Generic[P]):
     properties: P
     score: float
     redacted: Tuple[str, ...] = ()
+    highlights: Optional[Dict[str, List[str]]] = None
+
+
+@dataclass(frozen=True)
+class PropertyProvenance:
+    source: str
+    actor: Optional[str] = None
+    action_rid: Optional[str] = None
+    source_id: Optional[str] = None
+    pipeline_id: Optional[str] = None
+    version: int = 0
+    updated_at: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ObjectProvenanceResponse:
+    ontology: str
+    ontology_version: int
+    object_type: str
+    pk: str
+    version: int
+    properties: Dict[str, PropertyProvenance]
 
 
 @dataclass(frozen=True)
@@ -1159,6 +1182,7 @@ def _object(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> On
         markings=tuple(str(x) for x in _list(d.get("markings"))),
         link_properties=_dict(lp) if isinstance(lp, dict) else None,
         link_redacted=tuple(str(x) for x in _list(d.get("__linkRedacted"))),
+        ontology=_str(d.get("ontology")),
     )
 
 
@@ -1173,6 +1197,10 @@ def _page(d: Mapping[str, Any], item: Callable[[Mapping[str, Any]], O]) -> Page[
 
 
 def _search_hit(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> SearchHit[P]:
+    raw_hl = d.get("highlights")
+    highlights: Optional[Dict[str, List[str]]] = None
+    if isinstance(raw_hl, dict):
+        highlights = {str(k): [str(x) for x in _list(v)] for k, v in raw_hl.items()}
     return SearchHit(
         type=str(d.get("type", "")),
         pk=str(d.get("pk", "")),
@@ -1181,6 +1209,32 @@ def _search_hit(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -
         properties=parse(_dict(d.get("properties"))),
         score=_float(d.get("score")),
         redacted=tuple(str(x) for x in _list(d.get("__redacted"))),
+        highlights=highlights,
+    )
+
+
+def _provenance_response(d: Mapping[str, Any]) -> ObjectProvenanceResponse:
+    props: Dict[str, PropertyProvenance] = {}
+    raw_props = d.get("properties")
+    if isinstance(raw_props, dict):
+        for k, v in raw_props.items():
+            pm = _dict(v)
+            props[str(k)] = PropertyProvenance(
+                source=str(pm.get("source", "")),
+                actor=_str(pm.get("actor")),
+                action_rid=_str(pm.get("actionRid")),
+                source_id=_str(pm.get("sourceId")),
+                pipeline_id=_str(pm.get("pipelineId")),
+                version=_int(pm.get("version")),
+                updated_at=_str(pm.get("updatedAt")),
+            )
+    return ObjectProvenanceResponse(
+        ontology=str(d.get("ontology", "")),
+        ontology_version=_int(d.get("ontologyVersion")),
+        object_type=str(d.get("objectType", "")),
+        pk=str(d.get("pk", "")),
+        version=_int(d.get("version")),
+        properties=props,
     )
 
 
@@ -1648,7 +1702,8 @@ class ObjectSet(Generic[P, F, L, OF]):
     def text_search(self, query: str, where: Optional[Where[F]] = None, page_size: Optional[int] = None,
                     ontology_version: Optional[int] = None, *,
                     page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
-                    rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+                    rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None,
+                    highlight: Optional[bool] = None) -> SearchResultPage[P]:
         """Full-text BM25 search with an optional scalar pre-filter, facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
@@ -1663,6 +1718,8 @@ class ObjectSet(Generic[P, F, L, OF]):
             body["rerank"] = rerank
         if rerank_top_n is not None:
             body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "text"), body), self._parse)
@@ -1671,7 +1728,7 @@ class ObjectSet(Generic[P, F, L, OF]):
                         ontology_version: Optional[int] = None, *,
                         page_size: Optional[int] = None, page_token: Optional[str] = None,
                         facets: Sequence[JSONObject] = (), rerank: Optional[bool] = None,
-                        rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+                        rerank_top_n: Optional[int] = None, highlight: Optional[bool] = None) -> SearchResultPage[P]:
         """Vector k-NN semantic search with an optional scalar pre-filter, facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
@@ -1688,6 +1745,8 @@ class ObjectSet(Generic[P, F, L, OF]):
             body["rerank"] = rerank
         if rerank_top_n is not None:
             body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "semantic"), body), self._parse)
@@ -1697,7 +1756,8 @@ class ObjectSet(Generic[P, F, L, OF]):
                       vector_weight: Optional[float] = None,
                       ontology_version: Optional[int] = None, *,
                       page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
-                      rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+                      rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None,
+                      highlight: Optional[bool] = None) -> SearchResultPage[P]:
         """Hybrid Reciprocal Rank Fusion (BM25 + k-NN) search with facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
@@ -1718,9 +1778,16 @@ class ObjectSet(Generic[P, F, L, OF]):
             body["rerank"] = rerank
         if rerank_top_n is not None:
             body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "hybrid"), body), self._parse)
+
+    def get_provenance(self, pk: str, *, ontology_version: Optional[int] = None) -> ObjectProvenanceResponse:
+        """Cell-level write provenance per readable property (omits redacted, cell-masked, and Cipher fields)."""
+        q = f"?ontologyVersion={ontology_version}" if ontology_version is not None else ""
+        return _provenance_response(self._t.request("query", "GET", self._path(pk, "provenance") + q))
 
     def links(self, pk: str, link: L, page_size: Optional[int] = None, *,
               as_of: Optional[str] = None) -> Page[OntologyObject[JSONObject]]:
@@ -1836,8 +1903,14 @@ class ObjectSet(Generic[P, F, L, OF]):
     def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "range", name=name, ranges=ranges)
 
+    def elem_match(self, field: F, where: Where[Any]) -> Where[F]:
+        return Where({"elemMatch": {"field": field, "where": where.to_json()}})
+
     def geohash_bucket(self, field: OF, precision: int, *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "geohash", name=name, precision=precision)
+
+    def array_unnest_bucket(self, field: OF, *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "arrayUnnest", name=name)
 
 
 class InterfaceSet(Generic[P, F]):
@@ -1856,7 +1929,8 @@ class InterfaceSet(Generic[P, F]):
 
     def search(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
                page_size: Optional[int] = None, page_token: Optional[str] = None,
-               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[P]]:
+               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None,
+               include_federated: Optional[bool] = None) -> Page[OntologyObject[P]]:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -1870,14 +1944,17 @@ class InterfaceSet(Generic[P, F]):
             body["ontologyVersion"] = ontology_version
         if as_of:
             body["asOf"] = as_of
+        if include_federated is not None:
+            body["includeFederated"] = include_federated
         return _page(self._t.request("query", "POST", self._path("search"), body), self._obj)
 
     def all(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
-            page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Iterator[OntologyObject[P]]:
+            page_size: Optional[int] = None, *, as_of: Optional[str] = None,
+            include_federated: Optional[bool] = None) -> Iterator[OntologyObject[P]]:
         """Iterates over every matching object implementing this interface, following scatter page tokens."""
         token: Optional[str] = None
         while True:
-            page = self.search(where, order_by, page_size, token, as_of=as_of)
+            page = self.search(where, order_by, page_size, token, as_of=as_of, include_federated=include_federated)
             yield from page.data
             token = page.next_page_token
             if not token:
@@ -1887,7 +1964,8 @@ class InterfaceSet(Generic[P, F]):
                   group_by: Sequence[F] = (), limit: Optional[int] = None,
                   ontology_version: Optional[int] = None,
                   group_by_buckets: Sequence[Union[GroupBucket[F], JSONObject]] = (), *,
-                  as_of: Optional[str] = None) -> AggregateResult:
+                  as_of: Optional[str] = None,
+                  include_federated: Optional[bool] = None) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -1903,6 +1981,8 @@ class InterfaceSet(Generic[P, F]):
             body["ontologyVersion"] = ontology_version
         if as_of:
             body["asOf"] = as_of
+        if include_federated is not None:
+            body["includeFederated"] = include_federated
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
             groups=[_parse_agg_group(g)
@@ -1915,6 +1995,89 @@ class InterfaceSet(Generic[P, F]):
     def as_expr(self) -> ObjectSetExpr:
         """Starts a composable ObjectSet expression rooted at this interface type."""
         return ObjectSetExpr(self._t, {"base": {"interfaceType": self.api_name}})
+
+    def text_search(self, query: str, where: Optional[Where[F]] = None, page_size: Optional[int] = None,
+                    *, page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
+                    rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None,
+                    highlight: Optional[bool] = None, ontology_version: Optional[int] = None) -> SearchResultPage[P]:
+        """Polymorphic full-text BM25 search across search-capable implementing types of this interface."""
+        body: JSONObject = {"query": query}
+        if where is not None:
+            body["where"] = where.to_json()
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        return _search_page(self._t.request("query", "POST", self._path("search/text"), body), self._parse)
+
+    def semantic_search(self, query: str, where: Optional[Where[F]] = None, k: Optional[int] = None,
+                        *, page_size: Optional[int] = None, page_token: Optional[str] = None,
+                        facets: Sequence[JSONObject] = (), rerank: Optional[bool] = None,
+                        rerank_top_n: Optional[int] = None, highlight: Optional[bool] = None,
+                        ontology_version: Optional[int] = None) -> SearchResultPage[P]:
+        """Polymorphic vector semantic search across search-capable implementing types of this interface."""
+        body: JSONObject = {"query": query}
+        if where is not None:
+            body["where"] = where.to_json()
+        if k is not None:
+            body["k"] = k
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        return _search_page(self._t.request("query", "POST", self._path("search/semantic"), body), self._parse)
+
+    def hybrid_search(self, query: str, where: Optional[Where[F]] = None, page_size: Optional[int] = None,
+                      k: Optional[int] = None, text_weight: Optional[float] = None,
+                      vector_weight: Optional[float] = None, *,
+                      page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
+                      rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None,
+                      highlight: Optional[bool] = None, ontology_version: Optional[int] = None) -> SearchResultPage[P]:
+        """Polymorphic hybrid RRF (BM25 + vector) search across implementing types of this interface."""
+        body: JSONObject = {"query": query}
+        if where is not None:
+            body["where"] = where.to_json()
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if k is not None:
+            body["k"] = k
+        if text_weight is not None:
+            body["textWeight"] = text_weight
+        if vector_weight is not None:
+            body["vectorWeight"] = vector_weight
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
+        if highlight is not None:
+            body["highlight"] = highlight
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        return _search_page(self._t.request("query", "POST", self._path("search/hybrid"), body), self._parse)
 
     def search_around(self, link: str) -> ObjectSetExpr:
         """Traverses a declared interface link across all implementing object types."""
@@ -2009,8 +2172,14 @@ class InterfaceSet(Generic[P, F]):
     def range_bucket(self, field: OF, ranges: Sequence[RangeBucket], *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "range", name=name, ranges=ranges)
 
+    def elem_match(self, field: F, where: Where[Any]) -> Where[F]:
+        return Where({"elemMatch": {"field": field, "where": where.to_json()}})
+
     def geohash_bucket(self, field: OF, precision: int, *, name: Optional[str] = None) -> GroupBucket[OF]:
         return GroupBucket(field, "geohash", name=name, precision=precision)
+
+    def array_unnest_bucket(self, field: OF, *, name: Optional[str] = None) -> GroupBucket[OF]:
+        return GroupBucket(field, "arrayUnnest", name=name)
 
 
 def _object_set_handle(d: Mapping[str, Any]) -> ObjectSetHandle:

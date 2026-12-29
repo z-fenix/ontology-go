@@ -288,6 +288,40 @@ func (f *fakeBackend) PreviewEntityMerge(_ context.Context, h http.Header, typ s
 	}, nil
 }
 
+func (f *fakeBackend) GetObjectProvenance(_ context.Context, h http.Header, typ, pk string) (map[string]any, error) {
+	f.record(call{op: "provenance", typ: typ, auth: h.Get("Authorization"), body: map[string]any{"pk": pk}})
+	return map[string]any{
+		"ontology":        "mro",
+		"ontologyVersion": int64(1),
+		"objectType":      typ,
+		"pk":              pk,
+		"version":         int64(3),
+		"properties": map[string]any{
+			"title": map[string]any{"source": "ACTION", "actor": "alice", "actionRid": "ri.action.run.1", "updatedAt": "2026-04-01T12:00:00Z"},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) MultiObjectHybridSearch(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "multiObjectHybridSearch", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontologyVersion": int64(1),
+		"visibility":      "pushdown",
+		"data": []any{
+			map[string]any{
+				"type":       "WorkOrder",
+				"pk":         "WO-1",
+				"score":      0.92,
+				"properties": map[string]any{"workOrderId": "WO-1", "summary": "Hydraulic valve check"},
+				"highlights": map[string]any{"summary": []any{"<mark>Hydraulic</mark> valve check"}},
+			},
+		},
+		"facets": map[string]any{
+			"_objectType": []any{map[string]any{"value": "WorkOrder", "count": 1}},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) AnalyzeProcessFlow(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
 	sc := scenarioID
 	if sc == "" {

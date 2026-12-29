@@ -414,6 +414,10 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	if fedPage, handled, ferr := s.tryCrossOntologySearchAround(ctx, c, ont, expanded, req); handled {
 		return fedPage, ferr
 	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, err
+	}
 	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
 		return s.Search(ctx, c, vType, SearchRequest{
 			Where:           vWhere,
@@ -495,6 +499,13 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	}
 	if asOf != nil {
 		return s.temporalObjectSetAggregate(ctx, c, ont, expanded, req, *asOf)
+	}
+	if fedAgg, handled, ferr := s.tryCrossOntologyObjectSetAggregate(ctx, c, ont, expanded, req); handled {
+		return fedAgg, ferr
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
+	if err != nil {
+		return nil, err
 	}
 	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
 		return s.Aggregate(ctx, c, vType, AggregateRequest{

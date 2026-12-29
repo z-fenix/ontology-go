@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,14 +52,22 @@ func rootByKeys(ctx context.Context, db DB, ont *spec.CompiledOntology, typ stri
 	return nil
 }
 
-// visByKeys applies byParentKeys to the permissions of all types.
+// visByKeys applies byParentKeys to the permissions of all types, resolving cross-ontology
+// VisMap entries ("<ontology>.<ObjectType>") against FederatedOntologiesFromContext when present.
 func visByKeys(ctx context.Context, db DB, ont *spec.CompiledOntology, vis VisMap) (VisMap, error) {
 	out := maps.Clone(vis)
+	fedOnts := FederatedOntologiesFromContext(ctx)
 	for typ, access := range out {
 		if access.Scope == nil {
 			continue
 		}
-		sc, err := byParentKeys(ctx, db, ont, *access.Scope)
+		targetOnt := ont
+		if ontName, _, hasDot := strings.Cut(typ, "."); hasDot {
+			if f := fedOnts[ontName]; f != nil {
+				targetOnt = f
+			}
+		}
+		sc, err := byParentKeys(ctx, db, targetOnt, *access.Scope)
 		if err != nil {
 			return nil, err
 		}

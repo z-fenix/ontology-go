@@ -360,6 +360,17 @@
             return out;
         }
 
+        static <T> List<T> typedList(Object v, Function<Object, T> fn) {
+            if (!(v instanceof List<?> items)) {
+                return null;
+            }
+            List<T> out = new ArrayList<>();
+            for (Object item : items) {
+                out.add(fn.apply(item));
+            }
+            return out;
+        }
+
         static List<Object> anyList(Object v) {
             return v instanceof List ? list(v) : null;
         }
@@ -662,6 +673,13 @@
             return op("geoContains", m);
         }
 
+        public static <F extends Name> Where<F> elemMatch(F field, Where<?> where) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("where", java.util.Objects.requireNonNull(where, "where is required").toJson());
+            return op("elemMatch", m);
+        }
+
         @SafeVarargs
         public static <F extends Name> Where<F> and(Where<F>... conds) {
             List<Object> l = new ArrayList<>();
@@ -813,6 +831,11 @@
                     "geohash", name, null, null, null, Integer.valueOf(precision));
         }
 
+        public static <F extends Name> GroupBucket<F> arrayUnnest(F field, String name) {
+            return new GroupBucket<>(java.util.Objects.requireNonNull(field, "field is required"),
+                    "arrayUnnest", name, null, null, null, null);
+        }
+
         @Override
         public Map<String, Object> toJson() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -846,9 +869,15 @@
     /** An object as returned by the query service. Hidden properties are null and listed in redacted. */
     public record OntologyObject<P>(String type, String pk, String rid, long version, P properties,
             List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
-            List<String> linkRedacted) {
+            List<String> linkRedacted, String ontology) {
         public OntologyObject(String type, String pk, String rid, long version, P properties, List<String> redacted) {
-            this(type, pk, rid, version, properties, redacted, new ArrayList<>(), null, new ArrayList<>());
+            this(type, pk, rid, version, properties, redacted, new ArrayList<>(), null, new ArrayList<>(), null);
+        }
+
+        public OntologyObject(String type, String pk, String rid, long version, P properties,
+                List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
+                List<String> linkRedacted) {
+            this(type, pk, rid, version, properties, redacted, markings, linkProperties, linkRedacted, null);
         }
     }
 
@@ -856,8 +885,22 @@
     public record Page<T>(List<T> data, String nextPageToken, long ontologyVersion, String visibility, boolean scanLimited) {
     }
 
-    /** One full-text, semantic or hybrid search result: the visible object plus its relevance score. */
-    public record SearchHit<P>(String type, String pk, String rid, long version, P properties, List<String> redacted, double score) {
+    /** One full-text, semantic or hybrid search result: the visible object plus its relevance score and optional highlights. */
+    public record SearchHit<P>(String type, String pk, String rid, long version, P properties, List<String> redacted,
+            double score, Map<String, List<String>> highlights) {
+        public SearchHit(String type, String pk, String rid, long version, P properties, List<String> redacted, double score) {
+            this(type, pk, rid, version, properties, redacted, score, null);
+        }
+    }
+
+    /** Latest write provenance of one readable property. */
+    public record PropertyProvenance(String source, String actor, String actionRid, String sourceId,
+            String pipelineId, long version, String updatedAt) {
+    }
+
+    /** Cell-level property provenance returned by GET /objects/{type}/{pk}/provenance. */
+    public record ObjectProvenanceResponse(String ontology, long ontologyVersion, String objectType, String pk,
+            long version, Map<String, PropertyProvenance> properties) {
     }
 
     /** One facet value-count bucket returned by faceted search. */
@@ -1962,7 +2005,8 @@
                     redacted == null ? new ArrayList<>() : redacted,
                     markings == null ? new ArrayList<>() : markings,
                     linkProps,
-                    linkRedacted == null ? new ArrayList<>() : linkRedacted);
+                    linkRedacted == null ? new ArrayList<>() : linkRedacted,
+                    Json.str(d.get("ontology")));
         }
 
         static WatchEvent watchEvent(String event, String evId, String data) {
@@ -2027,9 +2071,39 @@
             List<String> redacted = Json.strList(d.get("__redacted"));
             Long version = Json.lng(d.get("version"));
             Double score = Json.dbl(d.get("score"));
+            Map<String, List<String>> highlights = null;
+            if (d.get("highlights") instanceof Map<?, ?> rawHl) {
+                highlights = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : rawHl.entrySet()) {
+                    List<String> frags = Json.strList(e.getValue());
+                    if (frags != null) {
+                        highlights.put(String.valueOf(e.getKey()), frags);
+                    }
+                }
+            }
             return new SearchHit<>(String.valueOf(d.get("type")), String.valueOf(d.get("pk")), Json.str(d.get("rid")),
                     version == null ? 0L : version.longValue(), parse.apply(Json.obj(d.get("properties"))),
-                    redacted == null ? new ArrayList<>() : redacted, score == null ? 0.0 : score.doubleValue());
+                    redacted == null ? new ArrayList<>() : redacted, score == null ? 0.0 : score.doubleValue(), highlights);
+        }
+
+        static ObjectProvenanceResponse provenance(Map<String, Object> d) {
+            Map<String, PropertyProvenance> props = new LinkedHashMap<>();
+            if (d.get("properties") instanceof Map<?, ?> rawProps) {
+                for (Map.Entry<?, ?> e : rawProps.entrySet()) {
+                    Map<String, Object> pm = Json.obj(e.getValue());
+                    Long ver = Json.lng(pm.get("version"));
+                    props.put(String.valueOf(e.getKey()), new PropertyProvenance(
+                            String.valueOf(pm.get("source")), Json.str(pm.get("actor")), Json.str(pm.get("actionRid")),
+                            Json.str(pm.get("sourceId")), Json.str(pm.get("pipelineId")),
+                            ver == null ? 0L : ver.longValue(), Json.str(pm.get("updatedAt"))));
+                }
+            }
+            Long ontVer = Json.lng(d.get("ontologyVersion"));
+            Long ver = Json.lng(d.get("version"));
+            return new ObjectProvenanceResponse(
+                    String.valueOf(d.get("ontology")), ontVer == null ? 0L : ontVer.longValue(),
+                    String.valueOf(d.get("objectType")), String.valueOf(d.get("pk")),
+                    ver == null ? 0L : ver.longValue(), props);
         }
 
         static <P> SearchResultPage<P> searchPage(Map<String, Object> d, Function<Map<String, Object>, P> parse) {
@@ -2468,6 +2542,11 @@
             return Conv.searchPage(transport.request("query", "POST", path("search", "hybrid"), body, null), parse);
         }
 
+        /** Cell-level write provenance per readable property (omits redacted, cell-masked, and Cipher fields). */
+        public ObjectProvenanceResponse provenance(String pk) {
+            return Conv.provenance(transport.request("query", "GET", path(pk, "provenance"), null, null));
+        }
+
         /** Objects linked through link (untyped; the generated linksXxx methods are typed). pageSize may be null. */
         public Page<OntologyObject<Map<String, Object>>> links(String pk, L link, Integer pageSize) {
             return linksOf(pk, link.apiName(), Json::obj, pageSize, null);
@@ -2533,6 +2612,12 @@
 
         /** where, orderBy, pageSize, pageToken and asOf may be null. */
         public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken, String asOf) {
+            return search(where, orderBy, pageSize, pageToken, asOf, null);
+        }
+
+        /** Polymorphic interface search with optional cross-ontology includeFederated toggle. */
+        public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken, String asOf,
+                Boolean includeFederated) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -2552,6 +2637,9 @@
             }
             if (asOf != null && !asOf.isEmpty()) {
                 body.put("asOf", asOf);
+            }
+            if (includeFederated != null) {
+                body.put("includeFederated", includeFederated);
             }
             return Conv.page(transport.request("query", "POST", path("search"), body, null), this::toObject);
         }
@@ -2594,6 +2682,12 @@
         /** Full interface aggregation supporting groupByBuckets, limit, and asOf. */
         public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<GroupBucket<F>> groupByBuckets,
                 List<Metric<F>> metrics, Integer limit, String asOf) {
+            return aggregate(where, groupBy, groupByBuckets, metrics, limit, asOf, null);
+        }
+
+        /** Full interface aggregation supporting groupByBuckets, limit, asOf, and cross-ontology includeFederated. */
+        public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<GroupBucket<F>> groupByBuckets,
+                List<Metric<F>> metrics, Integer limit, String asOf, Boolean includeFederated) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -2625,6 +2719,9 @@
             if (asOf != null && !asOf.isEmpty()) {
                 body.put("asOf", asOf);
             }
+            if (includeFederated != null) {
+                body.put("includeFederated", includeFederated);
+            }
             Map<String, Object> d = transport.request("query", "POST", path("aggregate"), body, null);
             List<AggregateGroup> groups = new ArrayList<>();
             for (Object x : Json.list(d.get("groups"))) {
@@ -2639,6 +2736,54 @@
         /** Starts a composable ObjectSet expression rooted at this interface type. */
         public ObjectSetExpr asExpr() {
             return ObjectSetExpr.baseInterface(apiName);
+        }
+
+        /** Polymorphic full-text BM25 search across implementing types of this interface. */
+        public SearchResultPage<P> textSearch(String query, Where<F> where, Integer pageSize, Boolean highlight) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (where != null) {
+                body.put("where", where.toJson());
+            }
+            if (pageSize != null) {
+                body.put("pageSize", pageSize);
+            }
+            if (highlight != null) {
+                body.put("highlight", highlight);
+            }
+            return Conv.searchPage(transport.request("query", "POST", path("search/text"), body, null), parse);
+        }
+
+        /** Polymorphic semantic vector search across implementing types of this interface. */
+        public SearchResultPage<P> semanticSearch(String query, Where<F> where, Integer k, Boolean highlight) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (where != null) {
+                body.put("where", where.toJson());
+            }
+            if (k != null) {
+                body.put("k", k);
+            }
+            if (highlight != null) {
+                body.put("highlight", highlight);
+            }
+            return Conv.searchPage(transport.request("query", "POST", path("search/semantic"), body, null), parse);
+        }
+
+        /** Polymorphic hybrid RRF (BM25 + vector) search across implementing types of this interface. */
+        public SearchResultPage<P> hybridSearch(String query, Where<F> where, Integer pageSize, Boolean highlight) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (where != null) {
+                body.put("where", where.toJson());
+            }
+            if (pageSize != null) {
+                body.put("pageSize", pageSize);
+            }
+            if (highlight != null) {
+                body.put("highlight", highlight);
+            }
+            return Conv.searchPage(transport.request("query", "POST", path("search/hybrid"), body, null), parse);
         }
 
         public ObjectSetExpr searchAround(String link) {

@@ -25,9 +25,13 @@ import {
   aggregateObjects,
   assembleObjectsContext,
   downloadAttachmentUrl,
+  fetchObjectProvenance,
+  getFederationDependencies,
   getLinkedObjects,
   getObject,
+  interfaceHybridSearch,
   searchByMode,
+  searchInterface,
   searchObjects,
   searchObjectSet,
   searchSavedObjectSet,
@@ -44,6 +48,8 @@ import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { renderSafeHighlightSnippet } from "../utils/safeHighlight";
+import { convertUnit, formatConvertedNumber, unitsForDimension } from "../utils/units";
 import { useRepeatableApply } from "../utils/repeatableApply";
 import { MediaReferenceBadge, isMediaReferenceValue } from "../components/MediaReferencePreview";
 import { MarkdownContent } from "../components/MarkdownContent";
@@ -249,6 +255,26 @@ export function ObjectExplorerView({
   );
   const [ifaceSearchAroundLink, setIfaceSearchAroundLink] = useState<string>("");
   const [ifaceNarrowTarget, setIfaceNarrowTarget] = useState<string>("");
+  const [ifaceIncludeFederated, setIfaceIncludeFederated] = useState<boolean>(false);
+  const [ifaceHybridQuery, setIfaceHybridQuery] = useState<string>("");
+  const [federationDeps, setFederationDeps] = useState<import("../types").FederationDependenciesResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getFederationDependencies(session)
+      .then((res) => {
+        if (!cancelled) setFederationDeps(res);
+      })
+      .catch(() => {
+        if (!cancelled) setFederationDeps(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.ontology, session.actor, session.token, session.branch]);
+  const [ifaceHybridActive, setIfaceHybridActive] = useState<boolean>(false);
+  const [ifaceHybridMode, setIfaceHybridMode] = useState<"hybrid" | "text" | "semantic">("hybrid");
+  const [ifaceTypeFacets, setIfaceTypeFacets] = useState<FacetBucket[]>([]);
   const [ifaceRows, setIfaceRows] = useState<ObjectView[]>([]);
   const [ifaceLoading, setIfaceLoading] = useState<boolean>(false);
   const [ifaceErr, setIfaceErr] = useState<string>("");
@@ -284,33 +310,67 @@ export function ObjectExplorerView({
   useEffect(() => {
     setIfaceSearchAroundLink("");
     setIfaceNarrowTarget("");
+    setIfaceHybridQuery("");
+    setIfaceHybridActive(false);
+    setIfaceTypeFacets([]);
   }, [selectedInterfaceName]);
 
+  const runInterfaceHybridSearch = useCallback(async () => {
+    if (!currentInterface || !ifaceHybridQuery.trim()) return;
+    setIfaceLoading(true);
+    setIfaceErr("");
+    setIfaceHybridActive(true);
+    try {
+      const res = await interfaceHybridSearch(session, currentInterface.apiName, {
+        query: ifaceHybridQuery.trim(),
+        mode: ifaceHybridMode,
+        highlight: true,
+        pageSize: 50,
+      });
+      setIfaceRows(res.data ?? []);
+      setIfaceTypeFacets(res.facets?._objectType ?? []);
+    } catch (e) {
+      setIfaceErr(translateApiError(e, t));
+      setIfaceRows([]);
+      setIfaceTypeFacets([]);
+    } finally {
+      setIfaceLoading(false);
+    }
+  }, [currentInterface, ifaceHybridQuery, ifaceHybridMode, session, t]);
+
   const fetchInterfaceObjects = useCallback(async () => {
-    if (explorerMode !== "interfaces" || !currentInterface) return;
+    if (explorerMode !== "interfaces" || !currentInterface || ifaceHybridActive) return;
     setIfaceLoading(true);
     setIfaceErr("");
     try {
-      let ast: Record<string, unknown> = { base: { interfaceType: currentInterface.apiName } };
-      if (ifaceSearchAroundLink) {
-        ast = { searchAround: { from: ast, link: ifaceSearchAroundLink } };
-      }
-      if (ifaceNarrowTarget) {
-        if (ifaceNarrowTarget.startsWith("@")) {
-          ast = { narrowTo: { from: ast, interfaceType: ifaceNarrowTarget.slice(1) } };
-        } else {
-          ast = { narrowTo: { from: ast, objectType: ifaceNarrowTarget } };
+      if (ifaceIncludeFederated && !ifaceSearchAroundLink && !ifaceNarrowTarget) {
+        const page = await searchInterface(session, currentInterface.apiName, {
+          pageSize: 50,
+          includeFederated: true,
+        });
+        setIfaceRows(page.data ?? []);
+      } else {
+        let ast: Record<string, unknown> = { base: { interfaceType: currentInterface.apiName } };
+        if (ifaceSearchAroundLink) {
+          ast = { searchAround: { from: ast, link: ifaceSearchAroundLink } };
         }
+        if (ifaceNarrowTarget) {
+          if (ifaceNarrowTarget.startsWith("@")) {
+            ast = { narrowTo: { from: ast, interfaceType: ifaceNarrowTarget.slice(1) } };
+          } else {
+            ast = { narrowTo: { from: ast, objectType: ifaceNarrowTarget } };
+          }
+        }
+        const page = await searchObjectSet(session, { objectSet: ast, pageSize: 50 });
+        setIfaceRows(page.data ?? []);
       }
-      const page = await searchObjectSet(session, { objectSet: ast, pageSize: 50 });
-      setIfaceRows(page.data ?? []);
     } catch (e) {
       setIfaceErr(translateApiError(e, t));
       setIfaceRows([]);
     } finally {
       setIfaceLoading(false);
     }
-  }, [explorerMode, currentInterface, ifaceSearchAroundLink, ifaceNarrowTarget, session, t]);
+  }, [explorerMode, currentInterface, ifaceHybridActive, ifaceIncludeFederated, ifaceSearchAroundLink, ifaceNarrowTarget, session, t]);
 
   useEffect(() => {
     void fetchInterfaceObjects();
@@ -418,7 +478,13 @@ export function ObjectExplorerView({
   const [aggMetricField, setAggMetricField] = useState<string>("");
 
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "comments" | "history" | "context">("props");
+  const [drawerTab, setDrawerTab] = useState<
+    "view" | "props" | "provenance" | "links" | "actions" | "comments" | "history" | "context"
+  >("props");
+  const [provenanceRes, setProvenanceRes] = useState<import("../types").ObjectProvenanceResponse | null>(null);
+  const [provenanceLoading, setProvenanceLoading] = useState(false);
+  const [provenanceErr, setProvenanceErr] = useState("");
+  const [unitOverrides, setUnitOverrides] = useState<Record<string, string>>({});
   const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
@@ -767,11 +833,17 @@ export function ObjectExplorerView({
     })();
   }, [viewMode, currentOT, aggField, aggDateInterval, aggMetricOp, aggMetricField, numericAggProps, nonVectorAggProps, asOfIso, session, ontology, locale, i18n.language, t]);
 
-  const open360Drawer = async (obj: ObjectView, initialTab?: "view" | "props" | "links" | "actions" | "comments" | "history" | "context") => {
+  const open360Drawer = async (
+    obj: ObjectView,
+    initialTab?: "view" | "props" | "provenance" | "links" | "actions" | "comments" | "history" | "context",
+  ) => {
     setSelectedObj(obj);
     const matchedView = resolveObjectViewForObject(ontology, obj.type);
     setDrawerTab(initialTab ?? (matchedView ? "view" : "props"));
     setContextRes(null);
+    setProvenanceRes(null);
+    setProvenanceErr("");
+    setUnitOverrides({});
     setLinkedMap({});
 
     const objOT = ontology.objectTypes[obj.type];
@@ -802,10 +874,20 @@ export function ObjectExplorerView({
     const outLinks = Object.values(ontology.linkTypes ?? []).filter(
       (l) => l.from.objectType === obj.type || (!l.targetOntology && l.to.objectType === obj.type),
     );
-    if (outLinks.length > 0) {
+    const deps = federationDeps ?? (await getFederationDependencies(session).catch(() => null));
+    const reverseFedSlugs: Array<{ key: string; slug: string }> = [];
+    for (const cons of deps?.downstreamConsumers ?? []) {
+      for (const rl of cons.referencedAssets?.reverseLinks ?? []) {
+        if (rl.providerObjectType === obj.type) {
+          const qualified = `${cons.consumerOntology}.${rl.reverseNavName}`;
+          reverseFedSlugs.push({ key: qualified, slug: qualified });
+        }
+      }
+    }
+    if (outLinks.length > 0 || reverseFedSlugs.length > 0) {
       setLinksLoading(true);
       try {
-        const entries = await Promise.all(
+        const localEntries = await Promise.all(
           outLinks.map(async (l) => {
             const sideApi = l.from.objectType === obj.type ? l.from.apiName : l.to.apiName;
             const linkSlug = sideApi || l.apiName;
@@ -817,8 +899,18 @@ export function ObjectExplorerView({
             }
           }),
         );
+        const revEntries = await Promise.all(
+          reverseFedSlugs.map(async ({ key, slug }) => {
+            try {
+              const p = await getLinkedObjects(session, obj.type, obj.pk, slug, 12, asOfIso || undefined);
+              return [key, p.data ?? ([] as ObjectView[])] as [string, ObjectView[]];
+            } catch {
+              return [key, [] as ObjectView[]] as [string, ObjectView[]];
+            }
+          }),
+        );
         const map: Record<string, ObjectView[]> = {};
-        for (const [k, v] of entries) map[k] = v;
+        for (const [k, v] of [...localEntries, ...revEntries]) map[k] = v;
         setLinkedMap(map);
       } finally {
         setLinksLoading(false);
@@ -1145,6 +1237,75 @@ export function ObjectExplorerView({
             action={<Badge mono>{ifaceRows.length}</Badge>}
           />
           <CardBody className="flex flex-col gap-3">
+            {/* Polymorphic Interface Hybrid Search bar */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <Input
+                className="flex-1 min-w-[220px]"
+                value={ifaceHybridQuery}
+                onChange={(e) => setIfaceHybridQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && ifaceHybridQuery.trim()) {
+                    void runInterfaceHybridSearch();
+                  }
+                }}
+                placeholder={t("workspace.search.ifaceHybridPlaceholder")}
+                data-testid="explorer-iface-hybrid-input"
+              />
+              <Select
+                value={ifaceHybridMode}
+                onChange={(e) => setIfaceHybridMode(e.target.value as "hybrid" | "text" | "semantic")}
+                data-testid="explorer-iface-hybrid-mode"
+              >
+                <option value="hybrid">{t("workspace.search.modeHybrid")}</option>
+                <option value="text">{t("workspace.search.modeText")}</option>
+                <option value="semantic">{t("workspace.search.modeSemantic")}</option>
+              </Select>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Sparkles size={13} />}
+                disabled={!ifaceHybridQuery.trim()}
+                onClick={() => void runInterfaceHybridSearch()}
+                data-testid="explorer-iface-hybrid-btn"
+              >
+                {t("workspace.search.ifaceHybridBtn")}
+              </Button>
+              <Button
+                size="sm"
+                variant={ifaceIncludeFederated ? "primary" : "default"}
+                onClick={() => {
+                  setIfaceIncludeFederated((v) => !v);
+                  setIfaceSearchAroundLink("");
+                  setIfaceNarrowTarget("");
+                }}
+                data-testid="explorer-interface-include-federated"
+              >
+                {t("federation.explorerIncludeFederated")}
+              </Button>
+              {ifaceHybridActive && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setIfaceHybridActive(false);
+                    setIfaceHybridQuery("");
+                    setIfaceTypeFacets([]);
+                  }}
+                  data-testid="explorer-iface-hybrid-clear"
+                >
+                  {t("workspace.search.ifaceHybridClear")}
+                </Button>
+              )}
+            </div>
+            {ifaceTypeFacets.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap" data-testid="explorer-iface-type-facets">
+                {ifaceTypeFacets.map((fb) => (
+                  <Badge key={fb.value} tone="blue" mono>
+                    {fb.value}: {fb.count}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel>{t("polymorphic.searchAroundLabel")}</FieldLabel>
@@ -1234,15 +1395,39 @@ export function ObjectExplorerView({
                           : currentInterface.propertyOrder;
                       return (
                         <tr
-                          key={row.rid || `${row.type}:${row.pk}`}
+                          key={`${row.ontology || ontology.apiName}:${row.rid || `${row.type}:${row.pk}`}`}
                           className="cursor-pointer"
                           data-testid={`explorer-iface-row-${row.type}-${row.pk}`}
-                          onClick={() => void open360Drawer(row)}
+                          onClick={() => {
+                            if (row.ontology && row.ontology !== ontology.apiName && onJumpToFederatedObject) {
+                              onJumpToFederatedObject(row.ontology, row.type, row.pk);
+                              return;
+                            }
+                            void open360Drawer(row);
+                          }}
                         >
                           <td>
-                            <Badge tone="blue">{resolveLabel(rowOT, locale, row.type)}</Badge>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge tone="blue">{resolveLabel(rowOT, locale, row.type)}</Badge>
+                              {row.ontology && row.ontology !== ontology.apiName && (
+                                <Badge tone="ai" mono data-testid={`explorer-iface-ont-${row.ontology}-${row.pk}`}>
+                                  {row.ontology}
+                                </Badge>
+                              )}
+                            </div>
                           </td>
-                          <td className="font-mono-num text-[12px]">{row.pk}</td>
+                          <td className="font-mono-num text-[12px]">
+                            <div>{row.pk}</div>
+                            {row.highlights && Object.keys(row.highlights).length > 0 && (
+                              <div
+                                className="text-[11px] mt-0.5 truncate max-w-[260px]"
+                                style={{ color: "var(--text-secondary)" }}
+                                data-testid={`explorer-iface-highlight-${row.type}-${row.pk}`}
+                              >
+                                {renderSafeHighlightSnippet(Object.values(row.highlights)[0]?.[0] ?? "")}
+                              </div>
+                            )}
+                          </td>
                           {displayCols.map((col) => {
                             const propMeta = rowOT?.properties?.[col] ?? currentInterface.properties[col];
                             const val = col === rowOT?.primaryKey ? row.pk : row.properties?.[col];
@@ -2127,12 +2312,21 @@ export function ObjectExplorerView({
                 onChange={(tab) => {
                   setDrawerTab(tab);
                   if (tab === "context" && !contextRes) void loadObjectContext();
+                  if (tab === "provenance" && selectedObj && !provenanceRes && !provenanceLoading) {
+                    setProvenanceLoading(true);
+                    setProvenanceErr("");
+                    void fetchObjectProvenance(session, selectedObj.type, selectedObj.pk)
+                      .then((res) => setProvenanceRes(res))
+                      .catch((e) => setProvenanceErr(translateApiError(e, t)))
+                      .finally(() => setProvenanceLoading(false));
+                  }
                 }}
                 options={[
                   ...(declaredObjectView
                     ? [{ value: "view" as const, label: locale === "en-US" ? "360° View" : "声明式视图" }]
                     : []),
                   { value: "props" as const, label: t("explorer.tabProps") },
+                  { value: "provenance" as const, label: t("workspace.search.tabProvenance") },
                   { value: "links" as const, label: t("explorer.tabLinks") },
                   { value: "actions" as const, label: t("explorer.tabActions", { count: applicableActions.length }) },
                   { value: "comments" as const, label: t("comments.tabLabel") },
@@ -2141,6 +2335,66 @@ export function ObjectExplorerView({
                 ]}
               />
             </div>
+
+            {drawerTab === "provenance" && (
+              <Card className="overflow-hidden" data-testid="object-provenance-panel">
+                <CardHeader
+                  title={t("workspace.search.provenanceTitle")}
+                  action={
+                    provenanceRes ? (
+                      <Badge mono>{Object.keys(provenanceRes.properties ?? {}).length}</Badge>
+                    ) : null
+                  }
+                />
+                <CardBody className="p-0 overflow-x-auto">
+                  {provenanceLoading ? (
+                    <div className="py-8 text-center">
+                      <Spinner label={t("common.loading")} />
+                    </div>
+                  ) : provenanceErr ? (
+                    <div className="p-3">
+                      <Callout tone="danger">{provenanceErr}</Callout>
+                    </div>
+                  ) : !provenanceRes || Object.keys(provenanceRes.properties ?? {}).length === 0 ? (
+                    <div className="p-4">
+                      <EmptyState title={t("workspace.search.provenanceEmpty")} />
+                    </div>
+                  ) : (
+                    <table className="console-table compact">
+                      <thead>
+                        <tr>
+                          <th>{t("workspace.search.provenanceColField")}</th>
+                          <th>{t("workspace.search.provenanceColSource")}</th>
+                          <th>{t("workspace.search.provenanceColActor")}</th>
+                          <th>{t("workspace.search.provenanceColUpdated")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(provenanceRes.properties)
+                          .sort(([a], [b]) => a.localeCompare(b))
+                          .map(([propName, meta]) => (
+                            <tr key={propName} data-testid={`provenance-row-${propName}`}>
+                              <td className="font-mono-num text-[12px]">{propName}</td>
+                              <td className="text-[12px]">
+                                <Badge tone="blue" mono>
+                                  {meta.source}
+                                  {meta.sourceId ? `:${meta.sourceId}` : meta.pipelineId ? `:${meta.pipelineId}` : ""}
+                                </Badge>
+                              </td>
+                              <td className="font-mono-num text-[11.5px]">
+                                {meta.actor || meta.actionRid || meta.pipelineId || "—"}
+                              </td>
+                              <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                                {meta.updatedAt || "—"}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  )}
+                </CardBody>
+              </Card>
+            )}
 
             {drawerTab === "comments" && (
               <ObjectCommentsPanel session={session} objectType={selectedObj.type} objectPk={selectedObj.pk} />
@@ -2206,8 +2460,11 @@ export function ObjectExplorerView({
                           </td>
                           <td>
                             {isRedacted ? (
-                              <Badge tone="amber">
-                                <Lock size={10} /> {t("explorer.redactedLabel")} · {resolveSensitivityLabel(prop?.sensitivity, locale)}
+                              <Badge tone="amber" data-testid={`abac-masked-badge-${k}`}>
+                                <Lock size={10} />{" "}
+                                {prop?.maskingPolicy
+                                  ? `${t("workspace.search.abacMaskedBadge")}${prop.maskingPolicy.maskMode ? ` · ${prop.maskingPolicy.maskMode}` : ""}`
+                                  : `${t("explorer.redactedLabel")} · ${resolveSensitivityLabel(prop?.sensitivity, locale)}`}
                               </Badge>
                             ) : cipherMeta ? (
                               <CipherFieldBadgeAndModal
@@ -2255,7 +2512,54 @@ export function ObjectExplorerView({
                                     {(val as Record<string, unknown>).unit ? ` · ${String((val as Record<string, unknown>).unit)}` : ""}
                                   </Badge>
                                 ) : (
-                                  <span className="font-mono-num">{formatCellValue(val)}</span>
+                                  (() => {
+                                    const vt = prop?.valueType ? ontology.valueTypes?.[prop.valueType] : undefined;
+                                    const dimUnits =
+                                      vt?.dimension && vt?.unit ? unitsForDimension(vt.dimension) : [];
+                                    const numVal =
+                                      typeof val === "number"
+                                        ? val
+                                        : typeof val === "string" && val.trim() !== "" && Number.isFinite(Number(val))
+                                          ? Number(val)
+                                          : null;
+                                    if (vt?.unit && dimUnits.length > 1 && numVal !== null) {
+                                      const activeUnit = unitOverrides[k] || vt.unit;
+                                      let displayNum = numVal;
+                                      try {
+                                        displayNum = convertUnit(numVal, vt.unit, activeUnit);
+                                      } catch {
+                                        displayNum = numVal;
+                                      }
+                                      return (
+                                        <span className="inline-flex items-center gap-1.5">
+                                          <span className="font-mono-num" data-testid={`unit-value-${k}`}>
+                                            {formatConvertedNumber(displayNum)} {activeUnit}
+                                          </span>
+                                          <select
+                                            aria-label={`${t("workspace.search.unitSwitcherLabel")} ${k}`}
+                                            data-testid={`unit-switcher-${k}`}
+                                            value={activeUnit}
+                                            onChange={(e) =>
+                                              setUnitOverrides((prev) => ({ ...prev, [k]: e.target.value }))
+                                            }
+                                            className="h-6 px-1.5 rounded-[4px] border text-[11px] font-mono-num cursor-pointer"
+                                            style={{
+                                              background: "var(--er-subtle, var(--bg-surface-muted))",
+                                              borderColor: "var(--er-line, var(--border-subtle))",
+                                              color: "var(--er-text, var(--text-primary))",
+                                            }}
+                                          >
+                                            {dimUnits.map((u) => (
+                                              <option key={u} value={u}>
+                                                {u}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </span>
+                                      );
+                                    }
+                                    return <span className="font-mono-num">{formatCellValue(val)}</span>;
+                                  })()
                                 )}
                                 {prop?.sensitivity && prop.sensitivity !== "PUBLIC" && (
                                   <Badge tone={prop.sensitivity === "RESTRICTED" ? "red" : "amber"} className="text-[9.5px] px-1.5 py-0">
@@ -2308,19 +2612,30 @@ export function ObjectExplorerView({
                     const lt = Object.values(ontology.linkTypes ?? {}).find(
                       (l) => l.apiName === linkName || l.from.apiName === linkName || (!l.targetOntology && l.to.apiName === linkName),
                     );
-                    const linkLabel = lt ? resolveLabel(lt, locale, linkName) : linkName;
-                    const federatedOnt = lt?.targetOntology || items[0]?.ontology || "";
+                    const dotIdx = !lt ? linkName.indexOf(".") : -1;
+                    const revConsOnt = dotIdx > 0 ? linkName.slice(0, dotIdx) : "";
+                    const revNav = dotIdx > 0 ? linkName.slice(dotIdx + 1) : "";
+                    const linkLabel = lt ? resolveLabel(lt, locale, linkName) : revNav || linkName;
+                    const federatedOnt = lt?.targetOntology || revConsOnt || items[0]?.ontology || "";
                     return (
                       <Card key={linkName}>
                         <CardHeader
                           title={
                             <span className="flex items-center gap-1.5 flex-wrap" title={linkName}>
                               <span>{linkLabel}</span>
-                              {federatedOnt && (
+                              {revConsOnt ? (
+                                <Badge
+                                  tone="ai"
+                                  mono
+                                  data-testid={`federated-reverse-link-badge-${revConsOnt}-${revNav}`}
+                                >
+                                  {t("federation.reverseReadOnlyBadge", { ontology: revConsOnt })}
+                                </Badge>
+                              ) : federatedOnt ? (
                                 <Badge tone="ai" mono data-testid={`federated-link-badge-${linkName}`}>
                                   {t("federation.readOnlyBadge", { ontology: federatedOnt })}
                                 </Badge>
-                              )}
+                              ) : null}
                             </span>
                           }
                           action={<Badge mono>{items.length}</Badge>}

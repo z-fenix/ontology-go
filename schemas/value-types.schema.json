@@ -29,6 +29,24 @@
         "baseType": {
           "$ref": "common.schema.json#/$defs/scalarType"
         },
+        "dimension": {
+          "type": "string",
+          "enum": [
+            "length",
+            "mass",
+            "temperature",
+            "pressure",
+            "speed",
+            "volume",
+            "duration"
+          ],
+          "description": "Physical measurement dimension for numeric value types (VT004)."
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical physical unit belonging to dimension (VT004)."
+        },
         "constraints": {
           "$ref": "common.schema.json#/$defs/constraints"
         }

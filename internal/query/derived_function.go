@@ -161,13 +161,24 @@ func (s *Service) evaluateFunctionDerivedViews(ctx context.Context, c Caller, on
 				continue
 			}
 			inputs := make(map[string]any, len(p.Derived.Function.InputProperties))
+			inputRedacted := false
 			for _, inp := range p.Derived.Function.InputProperties {
 				if slices.Contains(v.Redacted, inp) {
-					continue
+					inputRedacted = true
+					break
 				}
 				if val, ok := v.Properties[inp]; ok {
 					inputs[inp] = val
 				}
+			}
+			if inputRedacted {
+				if v.Properties == nil {
+					v.Properties = map[string]any{}
+				}
+				v.Properties[pn] = nil
+				v.Redacted = append(v.Redacted, pn)
+				slices.Sort(v.Redacted)
+				continue
 			}
 			row := map[string]any{"pk": v.PK, "version": v.Version, "properties": inputs}
 			ck := derivedFnCacheKey(ctx, ont, actor, scenarioID, p.Derived.Function.Ref, ot.APIName, pn, row)

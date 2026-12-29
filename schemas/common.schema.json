@@ -8,10 +8,20 @@
       "pattern": "^[A-Z][A-Za-z0-9]{1,63}$",
       "description": "Object or value type apiName (PascalCase, G003)."
     },
+    "qualifiedTypeName": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_]{0,31}\\.)?[A-Z][A-Za-z0-9]{1,63}$",
+      "description": "Local PascalCase type apiName or imported <alias>.<TypeName> reference (G003, FD001, FD003)."
+    },
     "memberName": {
       "type": "string",
       "pattern": "^[a-z][A-Za-z0-9]{1,63}$",
       "description": "Property, link, parameter or action apiName (camelCase, G003)."
+    },
+    "qualifiedMemberName": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_]{0,31}\\.)?[a-z][A-Za-z0-9]{1,63}$",
+      "description": "Local camelCase member apiName or imported <alias>.<memberName> reference (G003, FD001)."
     },
     "codeRuleName": {
       "type": "string",

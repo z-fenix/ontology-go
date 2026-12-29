@@ -271,7 +271,7 @@ export interface SecurityExplainLayer {
 
 export interface SecurityExplainProperty {
   property: string;
-  status: "READABLE" | "MASKED_CIPHER" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
+  status: "READABLE" | "MASKED_CIPHER" | "MASKED_ABAC" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
   sensitivity?: string;
   requiredMarkings?: string[];
   missingMarkings?: string[];
@@ -280,8 +280,50 @@ export interface SecurityExplainProperty {
   cipherChannel?: string;
   canEncrypt?: boolean;
   canDecrypt?: boolean;
+  maskMode?: "NULL" | "LAST4" | "EMAIL" | "SHA256_PREFIX" | string;
+  maskedByPolicy?: string;
+  maskBypassedBy?: string;
   reason?: string;
   remediation?: string;
+}
+
+export interface PropertyMaskingPolicy {
+  combine?: "ANY" | "ALL" | string;
+  maskMode?: "NULL" | "LAST4" | "EMAIL" | "SHA256_PREFIX" | string;
+  bypassRoles?: string[];
+  rules?: Array<string | { expr?: string; when?: string; description?: string }>;
+}
+
+export interface PropertyProvenance {
+  source: "ACTION" | "DATASOURCE" | "PIPELINE" | string;
+  actor?: string;
+  actionRid?: string;
+  sourceId?: string;
+  pipelineId?: string;
+  version?: number;
+  updatedAt?: string;
+}
+
+export interface ObjectProvenanceResponse {
+  ontology: string;
+  ontologyVersion: number;
+  objectType: string;
+  pk: string;
+  version: number;
+  properties: Record<string, PropertyProvenance>;
+}
+
+export interface MultiObjectHybridSearchRequest {
+  query: string;
+  objectTypes?: string[];
+  interfaceType?: string;
+  mode?: "hybrid" | "text" | "semantic";
+  highlight?: boolean;
+  k?: number;
+  pageSize?: number;
+  pageToken?: string;
+  textWeight?: number;
+  vectorWeight?: number;
 }
 
 export interface SecurityExplainAction {
@@ -331,6 +373,7 @@ export interface Property {
   constraints?: Constraints;
   mediaConstraint?: MediaConstraint;
   cipher?: PropertyCipherConfig;
+  maskingPolicy?: PropertyMaskingPolicy;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
@@ -636,6 +679,8 @@ export interface InterfaceType {
 export interface ValueType {
   apiName: string;
   baseType: BaseType;
+  dimension?: string;
+  unit?: string;
   constraints?: Constraints;
 }
 
@@ -997,11 +1042,36 @@ export interface ImportedObjectType {
   propertyOrder?: string[];
 }
 
+export interface ReverseFederationLink {
+  linkType: string;
+  consumerOntology?: string;
+  consumerObjectType: string;
+  consumerNavName: string;
+  fkProperty: string;
+  providerObjectType: string;
+  reverseNavName: string;
+  cardinality: "ONE" | "MANY";
+}
+
+export interface CrossOntologyDerivedRef {
+  localType: string;
+  localProperty: string;
+  localFkField: string;
+  linkName: string;
+  targetOntology: string;
+  targetType: string;
+  targetField: string;
+}
+
 export interface ReferencedExportAssets {
   valueTypes?: string[];
   sharedProperties?: string[];
   interfaceTypes?: string[];
   objectTypes?: string[];
+  linkTypes?: string[];
+  reverseLinks?: ReverseFederationLink[];
+  interfaceImplementations?: Record<string, string[]>;
+  derivedDependencies?: CrossOntologyDerivedRef[];
 }
 
 export interface OntologyImportRef {
@@ -1019,6 +1089,7 @@ export interface FederationDependenciesResponse {
   version: number;
   exports?: OntologyExports | null;
   imports?: OntologyImport[];
+  importedObjectTypes?: Record<string, ImportedObjectType>;
   upstreamProviders: OntologyImportRef[];
   downstreamConsumers: OntologyImportRef[];
 }
@@ -1155,6 +1226,7 @@ export interface ObjectView {
   __linkRedacted?: string[];
   mergedFromPk?: string;
   score?: number;
+  highlights?: Record<string, string[]>;
 }
 
 export interface FacetBucket {
@@ -5938,7 +6010,8 @@ export interface TimeSeriesFormulaStep {
     | "shift"
     | "binaryOp"
     | "zscoreAnomaly"
-    | "detectWindows";
+    | "detectWindows"
+    | "convertUnit";
   input?: string;
   left?: string;
   right?: string;
@@ -5950,6 +6023,8 @@ export interface TimeSeriesFormulaStep {
   thresholdValue?: number;
   minDuration?: string;
   maxGap?: string;
+  fromUnit?: string;
+  toUnit?: string;
 }
 
 export interface TimeSeriesFormulaPoint {

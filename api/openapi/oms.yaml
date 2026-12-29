@@ -6055,6 +6055,61 @@ components:
         referencedAssets:
           type: object
           additionalProperties: true
+          properties:
+            valueTypes:
+              type: array
+              items:
+                type: string
+            sharedProperties:
+              type: array
+              items:
+                type: string
+            interfaceTypes:
+              type: array
+              items:
+                type: string
+            objectTypes:
+              type: array
+              items:
+                type: string
+            linkTypes:
+              type: array
+              items:
+                type: string
+            reverseLinks:
+              type: array
+              description: Inbound cross-ontology foreignKey navigation entries registered for reverse read-only traversal.
+              items:
+                type: object
+                properties:
+                  linkType: { type: string }
+                  consumerOntology: { type: string }
+                  consumerObjectType: { type: string }
+                  consumerNavName: { type: string }
+                  fkProperty: { type: string }
+                  providerObjectType: { type: string }
+                  reverseNavName: { type: string }
+                  cardinality: { type: string, enum: [ONE, MANY] }
+            interfaceImplementations:
+              type: object
+              description: Map of exported upstream interfaceType apiName to downstream implementing objectType apiNames.
+              additionalProperties:
+                type: array
+                items:
+                  type: string
+            derivedDependencies:
+              type: array
+              description: Upstream objectType properties referenced by downstream cross-ontology derived properties (FD003).
+              items:
+                type: object
+                properties:
+                  localType: { type: string }
+                  localProperty: { type: string }
+                  localFkField: { type: string }
+                  linkName: { type: string }
+                  targetOntology: { type: string }
+                  targetType: { type: string }
+                  targetField: { type: string }
         updatedAt:
           type: string
           format: date-time

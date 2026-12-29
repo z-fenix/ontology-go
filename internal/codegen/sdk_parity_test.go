@@ -256,7 +256,7 @@ func TestFiveLanguageSDKParityLinkedAggAsOfSavedSetsFormulaUndoAndAgents(t *test
 	for _, want := range []string{
 		"AircraftBaseAirport",
 		`"aircraft.baseAirport"`,
-		`AsOf            string`,
+		`AsOf             string`,
 		"SavedObjectSets  *SavedObjectSetsClient",
 		"TimeSeries       *TimeSeriesClient",
 		"func (a *Action[A]) ApplyBatch(ctx context.Context, items []A, opts ...BatchOptions)",

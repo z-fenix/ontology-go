@@ -46,6 +46,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Route("/objects", func(r chi.Router) {
 			r.Post("/context", wrap(h.objectsContext))
+			r.Post("/search/hybrid", wrap(h.multiObjectHybridSearch))
 			r.Route("/{type}", func(r chi.Router) {
 				r.Post("/search", wrap(h.search))
 				r.Post("/aggregate", wrap(h.aggregate))
@@ -60,6 +61,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/search/hybrid", wrap(h.hybridSearch))
 				r.Get("/{pk}", wrap(h.get))
 				r.Get("/{pk}/history", wrap(h.getHistory))
+				r.Get("/{pk}/provenance", wrap(h.getObjectProvenance))
 				r.Get("/{pk}/comments", wrap(h.listObjectComments))
 				r.Post("/{pk}/comments", wrap(h.createObjectComment))
 				r.Patch("/{pk}/comments/{commentId}", wrap(h.updateObjectComment))
@@ -76,6 +78,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Route("/interfaces/{iface}", func(r chi.Router) {
 			r.Post("/search", wrap(h.interfaceSearch))
 			r.Post("/aggregate", wrap(h.interfaceAggregate))
+			r.Post("/search/text", wrap(h.interfaceTextSearch))
+			r.Post("/search/semantic", wrap(h.interfaceSemanticSearch))
+			r.Post("/search/hybrid", wrap(h.interfaceHybridSearch))
 		})
 		r.Route("/objectSets", func(r chi.Router) {
 			r.Post("/", wrap(h.createObjectSet))
@@ -702,6 +707,177 @@ func (h *Handler) interfaceSearch(w http.ResponseWriter, r *http.Request) {
 		ifaceProps = collectInterfaceSearchProps(ont.InterfaceTypes[iface], req)
 	}
 	h.emitAndRecordInterfaceRead(w, r, page.OntologyVersion, iface, ifaceProps)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) getObjectProvenance(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	typ, pk := chi.URLParam(r, "type"), chi.URLParam(r, "pk")
+	res, err := h.Service.GetObjectProvenance(r.Context(), c, v, typ, pk)
+	if err != nil {
+		h.recordDeniedRead(r, c, "PROVENANCE", typ, pk, err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "PROVENANCE",
+		ObjectType:    typ,
+		ObjectPK:      pk,
+		ReturnedCount: 1,
+		SamplePKs:     []string{pk},
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"channel": "object_provenance"},
+	}) {
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) multiObjectHybridSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req MultiObjectHybridSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.MultiObjectHybridSearch(r.Context(), c, req)
+	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", "*", "", err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     "*",
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "multi_hybrid"},
+	}) {
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) interfaceTextSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req TextSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	iface := chi.URLParam(r, "iface")
+	page, err := h.Service.InterfaceTextSearch(r.Context(), c, iface, req)
+	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", iface, "", err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     iface,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "interface_text"},
+	}) {
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) interfaceSemanticSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req SemanticSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	iface := chi.URLParam(r, "iface")
+	page, err := h.Service.InterfaceSemanticSearch(r.Context(), c, iface, req)
+	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", iface, "", err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     iface,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "interface_semantic"},
+	}) {
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) interfaceHybridSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req HybridSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	iface := chi.URLParam(r, "iface")
+	page, err := h.Service.InterfaceHybridSearch(r.Context(), c, iface, req)
+	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", iface, "", err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     iface,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "interface_hybrid"},
+	}) {
+		return
+	}
+	setVersion(w, page.OntologyVersion)
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 

@@ -651,6 +651,51 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, e
 		}
 		return backendResult(backend.GetObjectAt(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "asOf"))), nil
+	case ToolObjectProvenance:
+		if e := need("objectType", "pk"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		return backendResult(backend.GetObjectProvenance(ctx, h, str(args, "objectType"), str(args, "pk"))), nil
+	case ToolMultiHybridSearch:
+		if e := need("query"); e != nil {
+			return nil, e
+		}
+		body := map[string]any{"query": str(args, "query")}
+		if iface := str(args, "interfaceType"); iface != "" {
+			if ont.InterfaceTypes[iface] == nil {
+				return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown interfaceType %q", iface)}
+			}
+			body["interfaceType"] = iface
+		}
+		if rawTypes, ok := args["objectTypes"].([]any); ok && len(rawTypes) > 0 {
+			types := make([]string, 0, len(rawTypes))
+			for _, rt := range rawTypes {
+				tn, _ := rt.(string)
+				if ont.ObjectTypes[tn] == nil {
+					return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown objectType %q", tn)}
+				}
+				types = append(types, tn)
+			}
+			body["objectTypes"] = types
+		}
+		for _, k := range []string{"mode", "highlight", "pageToken", "textWeight", "vectorWeight"} {
+			if v, ok := args[k]; ok && v != nil {
+				body[k] = v
+			}
+		}
+		if n := intArg(args, "pageSize"); n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			body["pageSize"] = n
+		}
+		if k := intArg(args, "k"); k > 0 {
+			body["k"] = k
+		}
+		return backendResult(backend.MultiObjectHybridSearch(ctx, h, body)), nil
 	case ToolLinks:
 		if e := need("objectType", "pk", "link"); e != nil {
 			return nil, e
@@ -969,6 +1014,9 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		body := map[string]any{"query": str(args, "query")}
 		if w, ok := args["where"].(map[string]any); ok && w != nil {
 			body["where"] = normalizeWhereMap(w)
+		}
+		if hl, ok := args["highlight"].(bool); ok && hl {
+			body["highlight"] = true
 		}
 		switch name {
 		case ToolTextSearch:
@@ -1299,7 +1347,7 @@ func normalizeWhereMap(w map[string]any) map[string]any {
 			} else {
 				out[k] = v
 			}
-		case "link":
+		case "link", "elemMatch":
 			if lm, ok := v.(map[string]any); ok {
 				cp := make(map[string]any, len(lm))
 				for lk, lv := range lm {
