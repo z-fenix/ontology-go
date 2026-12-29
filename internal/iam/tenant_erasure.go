@@ -44,8 +44,8 @@ func (e *OffboardIncompleteError) Error() string {
 		e.OrgID, strings.Join(left, ", "))
 }
 
-// erasureCategory is data of an organization that is erased in one transaction: its rows in tables, those that refer
-// to others first, or what erase does instead.
+// erasureCategory is data of an organization that is erased in one transaction: what erase removes, then its rows in
+// tables, those that refer to others first.
 type erasureCategory struct {
 	name   string
 	tables []string
@@ -114,8 +114,9 @@ var erasureCategories = []erasureCategory{
 	{name: "providers", tables: []string{"iam.identity_provider"}},
 	{name: "applications", tables: []string{"iam.application"}},
 	{name: "grants", tables: []string{"iam.permission_grant"}},
-	{name: "markings", tables: []string{"iam.principal_marking", "iam.marking"}},
-	{name: "roleAssignments", erase: eraseRoleAssignments}, // before the roles, users and groups that they are found by
+	// before the roles, users and groups that the assignments are found by
+	{name: "markings", erase: eraseMarkingAssignments, tables: []string{"iam.principal_marking", "iam.marking"}},
+	{name: "roleAssignments", erase: eraseRoleAssignments},
 	{name: "roles", tables: []string{"iam.role"}},
 	{name: "users", tables: []string{`iam."user"`}},
 	{name: "groups", tables: []string{`iam."group"`}},
@@ -166,10 +167,13 @@ func (c *erasureCategory) run(ctx context.Context, tx pgx.Tx, orgID string) (int
 			return 0, err
 		}
 	}
-	if c.erase != nil {
-		return c.erase(ctx, tx, orgID)
-	}
 	var n int64
+	if c.erase != nil {
+		var err error
+		if n, err = c.erase(ctx, tx, orgID); err != nil {
+			return 0, err
+		}
+	}
 	for _, table := range c.tables {
 		tag, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE org_id = $1`, orgID)
 		if err != nil {
@@ -213,6 +217,16 @@ func eraseRoleAssignments(ctx context.Context, tx pgx.Tx, orgID string) (int64, 
 DELETE FROM iam.role_assignment
 WHERE role_id IN (SELECT id FROM iam.role WHERE org_id = $1)
    OR subject_type = 'user' AND subject_id IN (SELECT id FROM iam."user" WHERE org_id = $1)
+   OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam."group" WHERE org_id = $1)`, orgID)
+	return tag.RowsAffected(), err
+}
+
+// eraseMarkingAssignments takes all markings from the organization's users and groups, also those of other
+// organizations: no foreign key removes these together with the user.
+func eraseMarkingAssignments(ctx context.Context, tx pgx.Tx, orgID string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+DELETE FROM iam.principal_marking
+WHERE subject_type = 'user' AND subject_id IN (SELECT id FROM iam."user" WHERE org_id = $1)
    OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam."group" WHERE org_id = $1)`, orgID)
 	return tag.RowsAffected(), err
 }

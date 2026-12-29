@@ -101,6 +101,22 @@
   - 失败计入 `onto_fga_sync_errors_total{stage="iam"}`，触发现有告警 `OntologyFGASyncErrors`，审计日志里有 `fga.sync`。
   - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。查看方法见[下文](#openfga-无法保存的名称不再接受)。
 - **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
+- **删除用户和组时，分配给它们的安全标记也一起删除（升级前请检查）**：
+  - 此前这些分配留在数据库里。组的 ID 默认是 `grp-<组名>`，删除后重建同名的组会得到原来的标记，成员因此能看到带这些标记的数据。删除或清退组织时，它的用户和组在其他组织的标记分配也会留下，现在一起删除。
+  - 升级不会清理以前留下的分配，请用此语句列出：
+
+    ```sql
+    SELECT p.org_id, p.marking_id, p.subject_type, p.subject_id, p.created_at AS assigned_at,
+           COALESCE(u.created_at, g.created_at) AS recreated_at
+    FROM iam.principal_marking p
+    LEFT JOIN iam."user" u ON p.subject_type = 'user' AND u.id = p.subject_id
+    LEFT JOIN iam."group" g ON p.subject_type = 'group' AND g.id = p.subject_id
+    WHERE COALESCE(u.id, g.id) IS NULL OR p.created_at < COALESCE(u.created_at, g.created_at)
+    ORDER BY 1, 2, 3, 4;
+    ```
+
+  - `recreated_at` 为空的，用户或组已不存在。有值的，用户或组在分配之后才创建，标记很可能来自以前同一 ID 的用户或组，现在就在生效，请优先核对。
+  - 不需要的用 `DELETE /api/v1/iam/markings/{id}/assignments?subjectType=<user 或 group>&subjectId=<ID>` 取消；开启双人审批后需要另一位管理员批准。
 - **`POST /api/v1/iam/scim/sync` 返回的 `fgaTuples` 含义改变**：现在是这次写入和删除的条数，此前是全部记录的条数。
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。

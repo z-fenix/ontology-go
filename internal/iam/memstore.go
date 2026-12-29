@@ -144,12 +144,13 @@ func (m *MemStore) DeleteOrganization(_ context.Context, id string) error {
 	return nil
 }
 
-// deleteAssigned deletes the roles and grants given to a user, group or role.
+// deleteAssigned deletes the roles, grants and markings given to a user, group or role.
 func (m *MemStore) deleteAssigned(subjectType, id string) {
 	m.roleAssigns = slices.DeleteFunc(m.roleAssigns, func(a RoleAssignment) bool {
 		return a.SubjectType == subjectType && a.SubjectID == id || subjectType == "role" && a.RoleID == id
 	})
 	maps.DeleteFunc(m.grants, func(_ string, g PermissionGrant) bool { return g.SubjectType == subjectType && g.SubjectID == id })
+	m.markingAssigns = slices.DeleteFunc(m.markingAssigns, func(a MarkingAssignment) bool { return a.SubjectType == subjectType && a.SubjectID == id })
 }
 
 func (m *MemStore) ListGroups(_ context.Context, orgID string) ([]Group, error) {
@@ -1360,7 +1361,7 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	out.Erased["roleAssignments"] = int64(before - len(m.roleAssigns))
 	before = len(m.markingAssigns)
 	m.markingAssigns = slices.DeleteFunc(m.markingAssigns, func(a MarkingAssignment) bool {
-		return a.OrgID == orgID || m.markings[a.MarkingID].OrgID == orgID
+		return a.OrgID == orgID || m.markings[a.MarkingID].OrgID == orgID || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
 	})
 	out.Erased["markings"] = int64(before-len(m.markingAssigns)) + eraseEntries(m.markings, func(_ string, v Marking) bool { return v.OrgID == orgID })
 	out.Erased["quotas"] = eraseEntries(m.orgQuotas, func(id string, _ OrganizationQuota) bool { return id == orgID })

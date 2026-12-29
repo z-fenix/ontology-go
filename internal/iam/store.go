@@ -275,6 +275,9 @@ func (s *PGStore) DeleteOrganization(ctx context.Context, id string) error {
 		if _, err := eraseRoleAssignments(ctx, tx, id); err != nil {
 			return err
 		}
+		if _, err := eraseMarkingAssignments(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM iam.permission_grant
 			WHERE subject_type = 'user' AND subject_id IN (SELECT id FROM iam.user WHERE org_id = $1)
@@ -290,8 +293,8 @@ func (s *PGStore) DeleteOrganization(ctx context.Context, id string) error {
 	})
 }
 
-// deleteSubject deletes a user, group or role with sql, and the roles and grants given to it. These have no foreign key,
-// and the next one with the same ID would have them.
+// deleteSubject deletes a user, group or role with sql, and the roles, grants and markings given to it. These have no
+// foreign key, and the next one with the same ID would have them.
 func (s *PGStore) deleteSubject(ctx context.Context, subjectType, id, sql string) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		ct, err := tx.Exec(ctx, sql, id)
@@ -304,7 +307,10 @@ func (s *PGStore) deleteSubject(ctx context.Context, subjectType, id, sql string
 		if _, err := tx.Exec(ctx, `DELETE FROM iam.role_assignment WHERE subject_type=$1 AND subject_id=$2`, subjectType, id); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM iam.permission_grant WHERE subject_type=$1 AND subject_id=$2`, subjectType, id)
+		if _, err := tx.Exec(ctx, `DELETE FROM iam.permission_grant WHERE subject_type=$1 AND subject_id=$2`, subjectType, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM iam.principal_marking WHERE subject_type=$1 AND subject_id=$2`, subjectType, id)
 		return err
 	})
 }
