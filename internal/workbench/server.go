@@ -1227,7 +1227,7 @@ func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	tup := authz.Tuple{User: "user:" + req.UserID, Relation: req.Relation, Object: objectName(r.Context(), req.Object)}
+	tup := authz.Tuple{User: authz.UserName(r.Context(), req.UserID), Relation: req.Relation, Object: objectName(r.Context(), req.Object)}
 	var err error
 	if req.Op == "revoke" {
 		err = s.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{tup})
@@ -1239,7 +1239,7 @@ func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Publish invalidation on authz.TuplesChannel ("fga_tuples") so query-service & action-service drop cached VisibleSets immediately.
-	s.notifyTupleChange(r.Context(), "user:"+req.UserID)
+	s.notifyTupleChange(r.Context(), tup.User)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "OK", "op": req.Op, "tuple": tup})
 }
 
@@ -1273,7 +1273,7 @@ func (s *Server) checkPermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]checkRes, 0, len(targets))
 	for _, tg := range targets {
-		ok, _ := s.FGA.Check(r.Context(), "user:"+userID, tg.Relation, objectName(r.Context(), tg.Object))
+		ok, _ := s.FGA.Check(r.Context(), authz.UserName(r.Context(), userID), tg.Relation, objectName(r.Context(), tg.Object))
 		out = append(out, checkRes{Label: tg.Label, Relation: tg.Relation, Object: tg.Object, Allowed: ok})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"fgaEnabled": true, "userId": userID, "checks": out})

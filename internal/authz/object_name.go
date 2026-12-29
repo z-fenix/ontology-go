@@ -57,16 +57,22 @@ func NamesOwnObject(ctx context.Context, name string) bool {
 }
 
 // tupleTarget names what an authz tuple of ont points at. Types that object types are bound to are objects of the
-// organization of ctx; others (user, group, base) are kept outside the ontology and have no organization in their name.
+// organization of ctx, and users are named by the ID of the actor. Others (group, base) are kept outside the ontology and
+// stay as written.
 func tupleTarget(ctx context.Context, ont *spec.CompiledOntology, target string) string {
 	typ, id, ok := strings.Cut(target, ":")
-	if !ok || ont == nil {
+	if !ok {
 		return target
 	}
-	for _, ot := range ont.ObjectTypes {
-		if ot.Authz != nil && ot.Authz.FGAType == typ {
-			return ObjectName(ctx, typ, id)
+	if ont != nil {
+		for _, ot := range ont.ObjectTypes {
+			if ot.Authz != nil && ot.Authz.FGAType == typ {
+				return ObjectName(ctx, typ, id)
+			}
 		}
+	}
+	if typ == "user" {
+		return UserName(ctx, id)
 	}
 	return target
 }

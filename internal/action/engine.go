@@ -252,7 +252,7 @@ func (e *Engine) visibleSet(ctx context.Context, actor Actor, ot *spec.ObjectTyp
 	if !ok {
 		return authz.NewVisible(nil)
 	}
-	set, err := e.Visible.For(ctx, []string{"user:" + user}, "viewer", ot.Authz.FGAType)
+	set, err := e.Visible.For(ctx, []string{authz.UserName(ctx, user)}, "viewer", ot.Authz.FGAType)
 	if err != nil || !set.Complete {
 		return nil
 	}
@@ -266,7 +266,7 @@ func (e *Engine) allowed(ctx context.Context, actor Actor, relation, object stri
 	if !ok {
 		return false, nil
 	}
-	ok, err := e.Authz.Check(ctx, "user:"+user, relation, object)
+	ok, err := e.Authz.Check(ctx, authz.UserName(ctx, user), relation, object)
 	if err != nil {
 		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
 	}

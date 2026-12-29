@@ -1066,7 +1066,7 @@ func (s *Service) EvaluateMyPermissions(ctx context.Context, res *ResolvedIdenti
 		Ontologies:   map[string][]string{},
 		Resources:    []string{},
 	}
-	subj := AccountToFGA(res.User.Username)
+	subj := identityToFGA(ctx, res.User)
 	if s.FGA != nil && s.FGA.enabled() {
 		if ok, err := s.FGA.Check(ctx, subj, "admin", "organization:"+res.User.OrgID); err == nil {
 			mp.IsOrgAdmin = ok
@@ -1102,7 +1102,7 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 		return true
 	}
 	if s.FGA != nil && s.FGA.enabled() {
-		subj := AccountToFGA(res.User.Username)
+		subj := identityToFGA(ctx, res.User)
 		if ok, err := s.FGA.Check(ctx, subj, "admin", "organization:"+res.User.OrgID); err == nil && ok {
 			return true
 		}

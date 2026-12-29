@@ -491,7 +491,7 @@ func (s *Service) checkCrossOntologyDerivedFields(
 		return extra, nil
 	}
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
-	users, usersOK := callerUsers(c)
+	users, usersOK := callerUsers(ctx, c)
 	_, hasSetStore := s.Store.(SetStore)
 	fedOnts := objstore.FederatedOntologiesFromContext(ctx)
 
@@ -591,7 +591,7 @@ func (s *Service) redactCrossOntologyDerivedViews(
 		}
 	}
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
-	users, usersOK := callerUsers(c)
+	users, usersOK := callerUsers(ctx, c)
 	actor := c.ActorContext()
 
 	type upRefKey struct {

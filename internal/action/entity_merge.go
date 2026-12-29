@@ -163,7 +163,7 @@ func (m *PGEntityMerger) holds(ctx context.Context, a Actor, relation string, ot
 	if !ok {
 		return false, nil
 	}
-	ok, err := authz.CheckWith(ctx, m.Authz, "user:"+user, relation, authz.ObjectName(ctx, ot.Authz.FGAType, pk), extra)
+	ok, err := authz.CheckWith(ctx, m.Authz, authz.UserName(ctx, user), relation, authz.ObjectName(ctx, ot.Authz.FGAType, pk), extra)
 	if err != nil {
 		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed: %v", err)
 	}
@@ -336,7 +336,7 @@ func (m *PGEntityMerger) visibleObjects(ctx context.Context, a Actor, ont *spec.
 		check[ref.Type] = append(check[ref.Type], ref.PK)
 	}
 	for typ, pks := range check {
-		allowed, err := authz.BatchAllowed(ctx, m.Authz, m.Visible, []string{"user:" + user}, "viewer", ont.ObjectTypes[typ].Authz.FGAType, pks)
+		allowed, err := authz.BatchAllowed(ctx, m.Authz, m.Visible, []string{authz.UserName(ctx, user)}, "viewer", ont.ObjectTypes[typ].Authz.FGAType, pks)
 		if err != nil {
 			return nil, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed: %v", err)
 		}

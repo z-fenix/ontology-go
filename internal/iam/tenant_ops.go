@@ -101,6 +101,9 @@ func (s *Service) OnboardOrganization(ctx context.Context, req OnboardOrganizati
 	if adminUser == "" {
 		return nil, errors.New("adminUsername is required to onboard an organization")
 	}
+	if err := checkUsername(adminUser); err != nil {
+		return nil, err
+	}
 	if len(strings.TrimSpace(req.AdminPassword)) < 8 {
 		return nil, errors.New("adminPassword must be at least 8 characters")
 	}
