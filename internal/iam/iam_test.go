@@ -389,7 +389,7 @@ func TestRFC8693DelegationDeviceFlowMFAPATAndSCIM(t *testing.T) {
 			Attributes  map[string]any `json:"attributes"`
 		}{{Username: "qa_zhou", Email: "zhou@meijia.local", DisplayName: "周检", Groups: []string{"qa_lab"}}},
 	}, "sys_admin")
-	if err != nil || syncRes["usersUpserted"] != 1 {
+	if err != nil || syncRes.UsersUpserted != 1 {
 		t.Fatalf("SCIM sync = %+v err=%v", syncRes, err)
 	}
 	pol, err := svc.RuntimePolicy(ctx)

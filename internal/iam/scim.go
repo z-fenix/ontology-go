@@ -827,7 +827,7 @@ func (h *Handler) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	applySCIMUserFields(u, &in)
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		if errors.Is(err, ErrUsernameReserved) {
+		if refusedNameCode(err) != "" {
 			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return
 		}
@@ -896,7 +896,7 @@ func (h *Handler) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) 
 	applySCIMUserFields(u, &in)
 	u.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		if errors.Is(err, ErrUsernameReserved) {
+		if refusedNameCode(err) != "" {
 			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return
 		}
@@ -970,7 +970,7 @@ func (h *Handler) handleSCIMPatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 	u.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		if errors.Is(err, ErrUsernameReserved) {
+		if refusedNameCode(err) != "" {
 			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return
 		}
@@ -1269,6 +1269,10 @@ func (h *Handler) handleSCIMCreateGroup(w http.ResponseWriter, r *http.Request) 
 		UpdatedAt:   time.Now().UTC(),
 	}
 	if err := h.Svc.Store.UpsertGroup(r.Context(), g); err != nil {
+		if refusedNameCode(err) != "" {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
 			return
@@ -1339,6 +1343,10 @@ func (h *Handler) handleSCIMReplaceGroup(w http.ResponseWriter, r *http.Request)
 	g.ExternalID = strings.TrimSpace(in.ExternalID)
 	g.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertGroup(r.Context(), g); err != nil {
+		if refusedNameCode(err) != "" {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
@@ -1486,6 +1494,10 @@ func (h *Handler) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Request) {
 
 	g.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertGroup(r.Context(), g); err != nil {
+		if refusedNameCode(err) != "" {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
 			return
