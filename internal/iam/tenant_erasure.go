@@ -47,10 +47,11 @@ func (e *OffboardIncompleteError) Error() string {
 // erasureCategory is data of an organization that is erased in one transaction: what erase removes, then its rows in
 // tables, those that refer to others first.
 type erasureCategory struct {
-	name   string
-	tables []string
-	check  func(ctx context.Context, tx pgx.Tx, orgID string) error
-	erase  func(ctx context.Context, tx pgx.Tx, orgID string) (int64, error)
+	name    string
+	tables  []string
+	check   func(ctx context.Context, tx pgx.Tx, orgID string) error
+	erase   func(ctx context.Context, tx pgx.Tx, orgID string) (int64, error)
+	foundBy []string // later categories whose rows erase needs; they are kept while this one cannot be erased
 }
 
 // erasureCategories is what offboarding erases, in this order. Every table with an org_id column belongs either here
@@ -113,10 +114,9 @@ var erasureCategories = []erasureCategory{
 	{name: "pats", tables: []string{"iam.personal_access_token"}},
 	{name: "providers", tables: []string{"iam.identity_provider"}},
 	{name: "applications", tables: []string{"iam.application"}},
-	// before the roles, users and groups that the grants and assignments are found by
-	{name: "grants", erase: eraseGrants, tables: []string{"iam.permission_grant"}},
-	{name: "markings", erase: eraseMarkingAssignments, tables: []string{"iam.principal_marking", "iam.marking"}},
-	{name: "roleAssignments", erase: eraseRoleAssignments},
+	{name: "grants", erase: eraseGrants, foundBy: []string{"roles", "users", "groups"}, tables: []string{"iam.permission_grant"}},
+	{name: "markings", erase: eraseMarkingAssignments, foundBy: []string{"users", "groups"}, tables: []string{"iam.principal_marking", "iam.marking"}},
+	{name: "roleAssignments", erase: eraseRoleAssignments, foundBy: []string{"roles", "users", "groups"}},
 	{name: "roles", tables: []string{"iam.role"}},
 	{name: "users", tables: []string{`iam."user"`}},
 	{name: "groups", tables: []string{`iam."group"`}},
@@ -141,19 +141,28 @@ var retainedTables = map[string]string{
 }
 
 // EraseOrganizationData erases every category of the organization's data. One that fails does not keep the others
-// from being erased.
+// from being erased, except those that the next run finds its rows by.
 func (s *PGStore) EraseOrganizationData(ctx context.Context, orgID string) OrganizationErasure {
 	out := OrganizationErasure{Erased: map[string]int64{}, Failed: []ErasureFailure{}}
 	ctx = tenant.WithOrg(ctx, orgID)
+	neededFor := map[string][]string{} // category -> the failed ones that are found by it
 	for _, c := range erasureCategories {
 		var n int64
-		err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) (err error) {
-			n, err = c.run(ctx, tx, orgID)
-			return err
-		})
+		var err error
+		if failed := neededFor[c.name]; len(failed) > 0 {
+			err = fmt.Errorf("kept, because it is needed to find what is left in: %s", strings.Join(failed, ", "))
+		} else {
+			err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+				n, err = c.run(ctx, tx, orgID)
+				return err
+			})
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "iam: cannot erase organization data", "org", orgID, "category", c.name, "err", err)
 			out.Failed = append(out.Failed, ErasureFailure{Category: c.name, Reason: err.Error()})
+			for _, name := range c.foundBy {
+				neededFor[name] = append(neededFor[name], c.name)
+			}
 			continue
 		}
 		out.Erased[c.name] = n
