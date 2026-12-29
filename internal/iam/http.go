@@ -257,6 +257,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))
 		r.Get("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAReadTuples))
 		r.Get("/fga/tuples/unrecorded", h.requirePlatformOrgAdmin(h.handleFGAUnrecordedTuples))
+		r.Get("/fga/tuples/outstanding", h.requirePlatformOrgAdmin(h.handleFGAOutstandingTuples))
 		r.Post("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAWriteTuples))
 		r.Delete("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGADeleteTuples))
 		r.Post("/fga/debug", h.requirePlatformOrgAdmin(h.handleFGADebug))
@@ -409,6 +410,8 @@ func writeSignInErr(w http.ResponseWriter, err error) bool {
 		writeErr(w, http.StatusForbidden, "ORGANIZATION_SUSPENDED", err.Error())
 	case errors.Is(err, ErrFederationLinkRequired):
 		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
+	case refusedNameCode(err) != "":
+		writeErr(w, http.StatusForbidden, refusedNameCode(err), err.Error())
 	default:
 		return false
 	}
@@ -944,6 +947,10 @@ func (h *Handler) handleFederationCallback(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, "/login?error=FEDERATION_LINK_REQUIRED", http.StatusFound)
 		return
 	}
+	if code := refusedNameCode(err); code != "" {
+		http.Redirect(w, r, "/login?error="+code, http.StatusFound)
+		return
+	}
 	if errors.Is(err, ErrIdentityAlreadyLinked) {
 		http.Redirect(w, r, "/account?error=IDENTITY_ALREADY_LINKED", http.StatusFound)
 		return
@@ -1002,7 +1009,7 @@ func (h *Handler) handleUpsertOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Svc.Store.UpsertOrganization(r.Context(), &o); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	h.Svc.updateOpenFGA(r.Context())
@@ -1078,7 +1085,7 @@ func (h *Handler) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	g.Path = ComputeGroupPath(parentPath, g.Name)
 	if err := h.Svc.Store.UpsertGroup(r.Context(), &g); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	h.Svc.notifyIAM(r.Context(), "group_updated:"+g.Name)
@@ -1167,6 +1174,19 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 	if !isNew && !requireOrg(w, cc, u.OrgID) {
 		return
 	}
+	// Accounts keep their name, because rights and data refer to it. A name from before there were checks has no rights in
+	// OpenFGA, so it may be replaced.
+	formerName := ""
+	if name := strings.TrimSpace(req.Username); !isNew && name != "" && name != u.Username && checkStorableUsername(u.Username) != nil {
+		if other, err := h.Svc.Store.GetUserByUsername(r.Context(), name); err == nil && other.ID != u.ID {
+			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", fmt.Sprintf("another account has the username or email address %q", name))
+			return
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			writeStoreErr(w, err)
+			return
+		}
+		formerName, u.Username = u.Username, name
+	}
 	if isNew {
 		if strings.TrimSpace(req.Username) == "" {
 			writeErr(w, http.StatusBadRequest, "USERNAME_REQUIRED", "username is required")
@@ -1232,11 +1252,8 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 		}
 		u.PasswordHash = hash
 	}
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); errors.Is(err, ErrUsernameReserved) {
-		writeErr(w, http.StatusBadRequest, "USERNAME_RESERVED", err.Error())
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		writeStoreErr(w, err)
 		return
 	}
 	if req.GroupIDs != nil {
@@ -1245,12 +1262,16 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if u.Status == UserStatusDisabled && prevStatus != UserStatusDisabled {
-		_ = h.Svc.Store.RevokeAllUserSessions(r.Context(), u.ID)
+	detail := map[string]any{"status": u.Status, "clearance": u.Clearance}
+	if formerName != "" {
+		detail["formerUsername"] = formerName
+	}
+	if formerName != "" || u.Status == UserStatusDisabled && prevStatus != UserStatusDisabled {
+		_ = h.Svc.Store.RevokeAllUserSessions(r.Context(), u.ID) // tokens contain the username
 	}
 	h.Svc.notifyIAM(r.Context(), "user_updated:"+u.Username)
 	h.Svc.updateOpenFGA(r.Context())
-	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.upsert", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"status": u.Status, "clearance": u.Clearance})
+	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.upsert", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), detail)
 	res, err := h.Svc.ResolveIdentity(r.Context(), u.ID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, u)
@@ -1417,7 +1438,7 @@ func (h *Handler) handleUpsertRole(w http.ResponseWriter, r *http.Request) {
 		role.DisplayName = role.Name
 	}
 	if err := h.Svc.Store.UpsertRole(r.Context(), &role); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	h.Svc.updateOpenFGA(r.Context())
@@ -1545,7 +1566,7 @@ func (h *Handler) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	g.CreatedBy = cc.Identity.User.Username
 	if err := h.Svc.Store.CreatePermissionGrant(r.Context(), &g); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	h.Svc.updateOpenFGA(r.Context())
@@ -1641,7 +1662,7 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 		req.ClientSecretHash = hash
 	}
 	if err := h.Svc.Store.UpsertApplication(r.Context(), &req.Application); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	h.Svc.updateOpenFGA(r.Context())
@@ -1886,10 +1907,6 @@ func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "USER_IN_OTHER_ORGANIZATION", err.Error())
 		return
 	}
-	if errors.Is(err, ErrUsernameReserved) {
-		writeErr(w, http.StatusBadRequest, "USERNAME_RESERVED", err.Error())
-		return
-	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "SCIM_SYNC_FAILED", err.Error())
 		return
@@ -1955,6 +1972,16 @@ func (h *Handler) handleFGAUnrecordedTuples(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tuples": tuples})
+}
+
+// handleFGAOutstandingTuples lists the rights that OpenFGA lacks or should no longer have.
+func (h *Handler) handleFGAOutstandingTuples(w http.ResponseWriter, r *http.Request) {
+	out, err := h.Svc.OutstandingTuples(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) handleFGAWriteTuples(w http.ResponseWriter, r *http.Request) {

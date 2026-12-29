@@ -20,6 +20,9 @@ import (
 var ErrNotFound = errors.New("not found")
 
 // Store persists all IAM entities, OIDC codes, sessions, PATs, revocations, IdPs, and audit logs.
+//
+// Whatever creates or renames something returns ErrNameNotAllowed for a name that OpenFGA cannot store, and UpsertUser
+// also ErrUsernameReserved.
 type Store interface {
 	// Organizations
 	ListOrganizations(ctx context.Context) ([]Organization, error)
@@ -42,7 +45,6 @@ type Store interface {
 	GetUser(ctx context.Context, id string) (*User, error)
 	GetUserByUsername(ctx context.Context, username string) (*User, error)
 	GetUserByExternalID(ctx context.Context, orgID, externalID string) (*User, error)
-	// UpsertUser returns ErrUsernameReserved when u would get a name that checkUsername refuses.
 	UpsertUser(ctx context.Context, u *User) error
 	DeleteUser(ctx context.Context, id string) error
 	SetUserGroups(ctx context.Context, userID string, groupIDs []string) error
@@ -233,6 +235,10 @@ func scanOrg(r pgx.Row) (*Organization, error) {
 }
 
 func (s *PGStore) UpsertOrganization(ctx context.Context, o *Organization) error {
+	if err := checkAgainstStored(func(cur *Organization) error { return checkOrganization(o, cur) },
+		func() (*Organization, error) { return s.GetOrganization(ctx, o.ID) }); err != nil {
+		return err
+	}
 	polRaw, _ := json.Marshal(o.PasswordPolicy)
 	if o.AllowedOntologies == nil {
 		o.AllowedOntologies = []string{}
@@ -374,6 +380,10 @@ func (s *PGStore) GetGroupByExternalID(ctx context.Context, orgID, externalID st
 }
 
 func (s *PGStore) UpsertGroup(ctx context.Context, g *Group) error {
+	if err := checkAgainstStored(func(cur *Group) error { return checkGroup(g, cur) },
+		func() (*Group, error) { return s.GetGroup(ctx, g.ID) }); err != nil {
+		return err
+	}
 	if g.Clearance == "" {
 		g.Clearance = ClearanceInternal
 	}
@@ -541,15 +551,9 @@ func (s *PGStore) UpsertUser(ctx context.Context, u *User) error {
 	if u.Status == "" {
 		u.Status = UserStatusActive
 	}
-	if err := checkUsername(u.Username); err != nil {
-		// Accounts that had such a name before it was refused can still be changed, for example disabled.
-		cur, gerr := s.GetUser(ctx, u.ID)
-		if gerr != nil && !errors.Is(gerr, ErrNotFound) {
-			return gerr
-		}
-		if gerr != nil || cur.Username != u.Username {
-			return err
-		}
+	if err := checkAgainstStored(func(cur *User) error { return checkUser(u, cur) },
+		func() (*User, error) { return s.GetUser(ctx, u.ID) }); err != nil {
+		return err
 	}
 	attrsRaw, _ := json.Marshal(u.Attributes)
 	if len(attrsRaw) == 0 || string(attrsRaw) == "null" {
@@ -688,6 +692,10 @@ func (s *PGStore) GetRole(ctx context.Context, id string) (*Role, error) {
 }
 
 func (s *PGStore) UpsertRole(ctx context.Context, r *Role) error {
+	if err := checkAgainstStored(func(cur *Role) error { return checkRole(r, cur) },
+		func() (*Role, error) { return s.GetRole(ctx, r.ID) }); err != nil {
+		return err
+	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO iam.role (id, org_id, name, display_name, description, system_builtin, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,now())
@@ -795,6 +803,9 @@ func (s *PGStore) ListPermissionGrants(ctx context.Context, orgID string) ([]Per
 }
 
 func (s *PGStore) CreatePermissionGrant(ctx context.Context, g *PermissionGrant) error {
+	if err := checkGrant(g); err != nil {
+		return err
+	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO iam.permission_grant (id, org_id, subject_type, subject_id, object_type, object_id, relation, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -888,6 +899,10 @@ func scanApp(r pgx.Row) (*Application, error) {
 }
 
 func (s *PGStore) UpsertApplication(ctx context.Context, a *Application) error {
+	if err := checkAgainstStored(func(cur *Application) error { return checkApplication(a, cur) },
+		func() (*Application, error) { return s.GetApplication(ctx, a.ClientID) }); err != nil {
+		return err
+	}
 	if a.AccessTokenTTLS <= 0 {
 		a.AccessTokenTTLS = 900
 	}

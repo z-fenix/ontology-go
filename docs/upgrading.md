@@ -27,7 +27,7 @@
   - 不希望补做的自动化，请在升级前停用。
 - **用户名不能再以 `automate:` 或 `client:` 开头（升级前请检查已有账号）**：
   - 这样的账号会与同名的自动化或应用共用身份和权限，新建或改名时现在返回 `400 USERNAME_RESERVED`，目录同步和外部身份首次登录也会被拒绝。
-  - 已有的账号不会自动处理。它们的组、角色和授权写不进 OpenFGA：1.2.0 会因此使所有账号的变更都写不进去，现在只影响这些账号自己，日志里会列出被拒绝的记录。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
+  - 已有的账号不会自动处理。它们的组、角色和授权写不进 OpenFGA：1.2.0 会因此使所有账号的变更都写不进去，现在只影响这些账号自己，见[下文](#openfga-无法保存的名称不再接受)。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
   - 不要改为停用：停用账号也会停用同名的自动化或应用。如果这个账号是用来给应用分配组、密级或标记的，删除后应用不再拥有这些，对象权限请改为授予 `user:client~<client ID>`。
   - 用户名以 `automate~`、`client~` 或 `user~` 开头的账号，在 OpenFGA 里的名称变为 `user:user~<用户名>`，手工写入的授权需要用新名称重写。
 
@@ -99,11 +99,41 @@
 - **OpenFGA 连不上时修改仍会保存（请让调用方留意新的响应头）**：
   - 此前修改照常返回成功，没有任何提示：新授予的权限要等下一次修改才写入，被收回的权限则一直保留。现在响应带有 `X-Onto-Authz-Pending: true`，表示被收回的权限可能暂时有效；`iam-service` 每 5 秒重试，重启后继续。请求最多等待 10 秒。
   - 失败计入 `onto_fga_sync_errors_total{stage="iam"}`，触发现有告警 `OntologyFGASyncErrors`，审计日志里有 `fga.sync`。
-  - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。被拒绝的记录会写入日志，并计入 `stage="iam_refused"`。
+  - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。查看方法见[下文](#openfga-无法保存的名称不再接受)。
 - **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
 - **`POST /api/v1/iam/scim/sync` 返回的 `fgaTuples` 含义改变**：现在是这次写入和删除的条数，此前是全部记录的条数。
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
+
+### OpenFGA 无法保存的名称不再接受
+
+- **新建或改名时会检查名称（请检查创建账号、组、角色和应用的程序）**：
+  - OpenFGA 不能保存含 `:`、`#`、空格或控制字符的名称，也不能保存单独的 `*`、含 `*` 的组名和角色名，以及过长的名称（用户名最长 507 字节，组名约 250 个字符且不超过 499 字节，一个汉字占 3 字节）。1.2.0 会接受这些名称，但其所有者得不到任何权限；只要有一个这样的账号，所有组织的权限变更都写不进 OpenFGA。
+  - 现在返回 `400 NAME_NOT_ALLOWED` 并说明原因，SCIM 返回 `400 invalidValue`。检查包括用户名、组名、角色名、应用的 client ID、组织 ID、组织的本体和授权的对象，适用于管理接口、SCIM、目录同步、外部身份首次登录和开通组织。中文、邮箱地址以及 `/`、`|`、`~`、`\` 仍可使用。
+  - **外部身份首次登录**：如果用户名映射到含空格的字段（例如显示名），新用户将无法登录，登录页会提示联系管理员，审计日志里有 `auth.federation`，结果为 `DENIED`。请把身份源的 `username` 映射改为登录名或邮箱。
+- **目录同步会保存其余条目，并列出未保存的条目（请让调用方检查 `refused`）**：`POST /api/v1/iam/scim/sync` 和 `POST /api/v1/iam/providers/{id}/sync` 遇到不接受的名称时仍返回 `200`，响应和审计日志的 `refused` 列出每个未保存的条目和原因。LDAP 同步因其他原因没能建立的账号也列在这里，此前没有任何提示。
+- **已有的名称继续保留，但仍然没有权限（升级前请检查）**：
+  - 账号、组和角色可以照常修改和停用，只要不改成另一个不接受的名称。请用此语句列出：
+
+    ```sql
+    SELECT kind, org_id, name FROM (
+      SELECT 'user' AS kind, org_id, username AS name, 507 AS chars, 507 AS bytes FROM iam."user"
+      UNION ALL SELECT 'group', org_id, name, 250, 499 FROM iam."group"
+      UNION ALL SELECT 'role', org_id, name, 251, 498 FROM iam.role
+      UNION ALL SELECT 'application', org_id, client_id, 244, 500 FROM iam.application
+      UNION ALL SELECT 'organization', id, id, 243, 499 FROM iam.organization
+      UNION ALL SELECT 'ontology', id, unnest(allowed_ontologies), 247, 988 FROM iam.organization
+    ) n
+    WHERE name ~ '[\u0001-\u0020\u007f-\u009f:#]' OR name IN ('', '*') OR (kind IN ('group', 'role') AND name LIKE '%*%')
+       OR char_length(name) > chars OR octet_length(name) > bytes
+    ORDER BY 1, 2, 3;
+    ```
+
+  - **账号**：升级后用 `PUT /api/v1/iam/users/{id}` 改名，请求体为 `{"username": "..."}`，也可以由 SCIM 目录改名。组、角色和授权保留，已登录的会话失效，需要重新登录。对象属性和审批记录里的旧用户名不会改变。其他账号仍不能通过这个接口改名，请求里的新用户名会被忽略，与以前相同。
+  - **组和角色**：直接改名。**应用和组织**：client ID 和组织 ID 不能修改，需要重新创建。
+- **管理员可以看到 OpenFGA 缺少哪些权限（新功能）**：
+  - 平台管理员用 `GET /api/v1/iam/fga/tuples/outstanding` 列出，控制台的 OpenFGA 页面也会显示警告和列表。状态 `REFUSED` 表示 OpenFGA 不接受，并附原因；`WAITING` 表示新权限尚未生效；`REMOVAL_WAITING` 表示已收回的权限可能仍然有效。后两种会自动重试。
+  - 如果某次修改产生了被拒绝的权限，响应带有 `X-Onto-Authz-Refused: true`，审计日志里有 `fga.sync`，结果为 `FAILED`。`iam-service` 重启后会再记录一次。已有的告警 `OntologyFGASyncErrors` 不变。
 
 ---
 

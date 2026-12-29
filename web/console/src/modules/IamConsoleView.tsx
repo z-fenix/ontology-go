@@ -19,11 +19,13 @@ import {
   discoverIdentityProviders,
   iamRequest,
   importSAMLMetadata,
+  isForbidden,
   listOntologies,
   listSCIMTokens,
   samlMetadataUrl,
   type SessionConfig,
 } from "../api";
+import { countOutstanding, OutstandingRightsCard, type OutstandingRights } from "../components/OutstandingRightsCard";
 import { ScimDirectorySyncPanel } from "../components/ScimDirectorySyncPanel";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
 import { TenantGovernancePanel } from "../components/TenantGovernancePanel";
@@ -266,6 +268,9 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
   const [audits, setAudits] = useState<IamAudit[]>([]);
   const [fgaModel, setFgaModel] = useState<{ modelId: string; model: unknown } | null>(null);
   const [fgaTuples, setFgaTuples] = useState<FgaTuple[]>([]);
+  const [outstanding, setOutstanding] = useState<OutstandingRights | null>(null);
+  const [outstandingError, setOutstandingError] = useState("");
+  const [directoryRefused, setDirectoryRefused] = useState<Array<{ kind: string; name: string; reason: string }>>([]);
   const [markings, setMarkings] = useState<IamMarking[]>([]);
   const [selectedMarkingId, setSelectedMarkingId] = useState<string>("");
   const [markingAssignments, setMarkingAssignments] = useState<IamMarkingAssignment[]>([]);
@@ -380,12 +385,25 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
       setTemplates(tplRes.templates || []);
       setAudits(audRes.logs || []);
 
+      let lacking: OutstandingRights | null = null;
+      let lackingError = "";
       const [mdl, tups, mks, scimRes] = await Promise.all([
         iamRequest<{ modelId: string; model: unknown }>(session, "/fga/model").catch(() => null),
         iamRequest<{ tuples: FgaTuple[] }>(session, "/fga/tuples").catch(() => ({ tuples: [] })),
         iamRequest<{ markings: IamMarking[] }>(session, "/markings").catch(() => ({ markings: [] })),
         listSCIMTokens(session).catch(() => ({ orgId: "default", endpoint: "", tokens: [] })),
+        iamRequest<OutstandingRights>(session, "/fga/tuples/outstanding").then(
+          (res) => {
+            lacking = res;
+          },
+          (e) => {
+            // Administrators of one organization may not see it. Any other failure must not look like "nothing is missing".
+            if (!isForbidden(e)) lackingError = translateApiError(e, t);
+          },
+        ),
       ]);
+      setOutstanding(lacking);
+      setOutstandingError(lackingError);
       if (mdl) setFgaModel(mdl);
       setFgaTuples(tups.tuples || []);
       const mkList = mks.markings || [];
@@ -462,7 +480,11 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
         }
       >
         <span className="truncate">{label}</span>
-        {liveBadge ? (
+        {id === "openfga" && countOutstanding(outstanding) > 0 ? (
+          <Badge tone="red" className="px-1.5 py-0 text-[9.5px]" title={t("iam.outstandingTitle", { count: countOutstanding(outstanding) })}>
+            {countOutstanding(outstanding)}
+          </Badge>
+        ) : liveBadge ? (
           <Badge tone="green" className="px-1.5 py-0 text-[9.5px]">{t("iam.navLiveBadge")}</Badge>
         ) : count !== undefined ? (
           <span className="font-mono-num text-[11px] opacity-80">{count}</span>
@@ -762,6 +784,8 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                     </div>
                     <Badge tone="green" mono>{t("iam.fgaActiveTuples", { count: fgaTuples.length })}</Badge>
                   </Card>
+
+                  <OutstandingRightsCard rights={outstanding} loadError={outstandingError} />
 
                   <div className="grid grid-cols-1 lg:grid-cols-[0.84fr_1.16fr] gap-4 items-start">
                     {/* Live Check Tester */}
@@ -1845,9 +1869,16 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                           variant="primary"
                           onClick={async () => {
                             try {
-                              const res = await iamRequest<Record<string, number>>(session, "/scim/sync", { method: "POST", body: JSON.parse(scimJson) });
-                              toast(t("iam.toastScimDone"), {
-                                tone: "success",
+                              const res = await iamRequest<{
+                                groupsUpserted: number;
+                                usersUpserted: number;
+                                fgaTuples: number;
+                                refused?: Array<{ kind: string; name: string; reason: string }>;
+                              }>(session, "/scim/sync", { method: "POST", body: JSON.parse(scimJson) });
+                              const refused = res.refused ?? [];
+                              setDirectoryRefused(refused);
+                              toast(refused.length ? t("iam.scimRefused", { count: refused.length }) : t("iam.toastScimDone"), {
+                                tone: refused.length ? "warning" : "success",
                                 detail: t("iam.toastScimDetail", {
                                   groups: res.groupsUpserted,
                                   users: res.usersUpserted,
@@ -1863,6 +1894,17 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                           {t("iam.btnRunScim")}
                         </Button>
                       </div>
+                      {directoryRefused.length > 0 && (
+                        <Callout tone="warning" title={t("iam.scimRefused", { count: directoryRefused.length })}>
+                          <ul className="m-0 pl-4" data-testid="directory-refused">
+                            {directoryRefused.map((r, i) => (
+                              <li key={`${r.kind}|${r.name}|${i}`}>
+                                {t(r.kind === "group" ? "iam.scimRefusedGroup" : "iam.scimRefusedUser", { name: r.name })}: {r.reason}
+                              </li>
+                            ))}
+                          </ul>
+                        </Callout>
+                      )}
                     </CardBody>
                   </Card>
                 </>

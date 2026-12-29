@@ -103,9 +103,20 @@ func (m *MemStore) GetOrganization(_ context.Context, id string) (*Organization,
 	return nil, ErrNotFound
 }
 
+// stored returns a copy of the row with the ID, or nil.
+func stored[T any](rows map[string]T, id string) *T {
+	if row, ok := rows[id]; ok {
+		return &row
+	}
+	return nil
+}
+
 func (m *MemStore) UpsertOrganization(_ context.Context, o *Organization) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkOrganization(o, stored(m.orgs, o.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *o
 	if c.CreatedAt.IsZero() {
@@ -187,6 +198,9 @@ func (m *MemStore) GetGroupByName(_ context.Context, orgID, name string) (*Group
 func (m *MemStore) UpsertGroup(_ context.Context, g *Group) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkGroup(g, stored(m.groups, g.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *g
 	if c.Clearance == "" {
@@ -332,7 +346,7 @@ func (m *MemStore) GetUserByUsername(_ context.Context, username string) (*User,
 func (m *MemStore) UpsertUser(_ context.Context, u *User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := checkUsername(u.Username); err != nil && m.users[u.ID].Username != u.Username {
+	if err := checkUser(u, stored(m.users, u.ID)); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -423,6 +437,9 @@ func (m *MemStore) GetRole(_ context.Context, id string) (*Role, error) {
 func (m *MemStore) UpsertRole(_ context.Context, r *Role) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkRole(r, stored(m.roles, r.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *r
 	if c.CreatedAt.IsZero() {
@@ -523,6 +540,9 @@ func (m *MemStore) ListPermissionGrants(_ context.Context, orgID string) ([]Perm
 }
 
 func (m *MemStore) CreatePermissionGrant(_ context.Context, g *PermissionGrant) error {
+	if err := checkGrant(g); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, cur := range m.grants {
@@ -577,6 +597,9 @@ func (m *MemStore) GetApplication(_ context.Context, clientID string) (*Applicat
 func (m *MemStore) UpsertApplication(_ context.Context, a *Application) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkApplication(a, stored(m.apps, a.ClientID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *a
 	if c.AccessTokenTTLS <= 0 {
