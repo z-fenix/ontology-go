@@ -126,6 +126,7 @@ VALUES ($1, $2, $3, 'piiVault', 'USER', 'alice', '{ENCRYPT}', 'admin')`, "lic-"+
 		}
 		return rec
 	}
+	// The values are searched for as text, so they are long enough not to turn up in a random identifier or a digest.
 	for name, tc := range map[string]struct {
 		action   string
 		at       *time.Time
@@ -165,7 +166,7 @@ VALUES ($1, $2, $3, 'piiVault', 'USER', 'alice', '{ENCRYPT}', 'admin')`, "lic-"+
 				t.Fatal(err)
 			}
 			req := ApplyRequest{ActionType: tc.action, Actor: alice, ScheduledAt: tc.at, IdempotencyKey: "key-" + pk,
-				Parameters: map[string]any{"customer": pk, "phone": "13800135678", "badge": 40417, "reason": "moved"}}
+				Parameters: map[string]any{"customer": pk, "phone": "13800135678", "badge": 1904041738, "reason": "moved"}}
 			if tc.scenario {
 				sc, err := eng.CreateScenario(ctx, alice, CreateScenarioRequest{Name: "contacts"})
 				if err != nil {
@@ -195,7 +196,7 @@ VALUES ($1, $2, $3, 'piiVault', 'USER', 'alice', '{ENCRYPT}', 'admin')`, "lic-"+
 					t.Errorf("the API should show %s, got %s", want, answer)
 				}
 			}
-			if strings.Contains(string(answer), "13800135678") || strings.Contains(string(answer), "40417") || strings.Contains(string(answer), secrets.CipherEnvelopePrefix+parameterChannel) {
+			if strings.Contains(string(answer), "13800135678") || strings.Contains(string(answer), "1904041738") || strings.Contains(string(answer), secrets.CipherEnvelopePrefix+parameterChannel) {
 				t.Errorf("the API shows a secret: %s", answer)
 			}
 
@@ -204,7 +205,7 @@ VALUES ($1, $2, $3, 'piiVault', 'USER', 'alice', '{ENCRYPT}', 'admin')`, "lic-"+
 			if err != nil || objs[ref] == nil {
 				t.Fatalf("read %s: %v", ref, err)
 			}
-			for prop, want := range map[string]string{"phone": "+8613800135678", "badge": "40417"} {
+			for prop, want := range map[string]string{"phone": "+8613800135678", "badge": "1904041738"} {
 				stored, _ := objs[ref].Props[prop].(string)
 				if got, _, err := vault.OpenCipherValue(ctx, "piiVault", stored); err != nil || got != want {
 					t.Errorf("%s holds %q (%v), want %q", prop, got, err, want)
@@ -236,7 +237,7 @@ WHERE table_schema IN ('edits', 'obj', 'obj_history', 'audit') AND column_name I
 	waiting := 0
 	for _, table := range tables {
 		var n, leaks int
-		if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE r::text ~ '13800135678|40417') FROM `+table+` r WHERE r::text LIKE '%' || $1 || '%'`, org).Scan(&n, &leaks); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE r::text ~ '13800135678|1904041738') FROM `+table+` r WHERE r::text LIKE '%' || $1 || '%'`, org).Scan(&n, &leaks); err != nil {
 			t.Fatalf("%s: %v", table, err)
 		}
 		if leaks > 0 {

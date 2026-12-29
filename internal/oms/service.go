@@ -41,79 +41,66 @@ type Service struct {
 	ungrantedPrincipals  func(ctx context.Context, ontology string, principalIDs []string) ([]string, error)
 }
 
-// ServicePrincipalChecker validates that eventSubscription principalIds exist as ACTIVE SERVICE principals in iam.user.
+// ServicePrincipalChecker returns those of the service accounts that are not active in the organization.
 type ServicePrincipalChecker func(ctx context.Context, principalIDs []string) (missing []string, err error)
 
-// SetServicePrincipalChecker attaches the publish-time IAM Service Principal validator (Rule ES001).
+// SetServicePrincipalChecker attaches the check that service accounts are active (rules AT017 and ES001).
 func (s *Service) SetServicePrincipalChecker(fn ServicePrincipalChecker) { s.servicePrincipals = fn }
 
-// SetServicePrincipalGrants attaches the check that service accounts are granted to an ontology (rule AT017). It returns
-// those that are not.
+// SetServicePrincipalGrants attaches the check that service accounts are granted to an ontology (rules AT017 and ES001).
+// It returns those that are not.
 func (s *Service) SetServicePrincipalGrants(ungranted func(ctx context.Context, ontology string, principalIDs []string) ([]string, error)) {
 	s.ungrantedPrincipals = ungranted
 }
 
-// checkSystemReaders refuses functions that read as a service account which is not active or not granted to ont.
-func (s *Service) checkSystemReaders(ctx context.Context, ont *spec.CompiledOntology) error {
-	users := map[string][]string{} // account -> action types
+// checkServiceAccounts refuses an ontology that reads as a service account which is not active or not granted to it.
+func (s *Service) checkServiceAccounts(ctx context.Context, ont *spec.CompiledOntology) error {
+	readers := map[string][]string{} // account -> action types
 	for name, at := range ont.ActionTypes {
 		if at.Function != nil && at.Function.SystemReader != nil {
 			id := at.Function.SystemReader.PrincipalID
-			users[id] = append(users[id], name)
+			readers[id] = append(readers[id], name)
 		}
 	}
+	if err := s.checkAccountsOf(ctx, ont.APIName, "AT017", "function.systemReader", readers); err != nil {
+		return err
+	}
+	subscribers := map[string][]string{} // account -> subscriptions
+	for name, sub := range ont.EventSubscriptions {
+		subscribers[sub.PrincipalID] = append(subscribers[sub.PrincipalID], name)
+	}
+	return s.checkAccountsOf(ctx, ont.APIName, "ES001", "eventSubscriptions", subscribers)
+}
+
+// checkAccountsOf checks the accounts that setting names. users has the members of the ontology that use each account.
+func (s *Service) checkAccountsOf(ctx context.Context, ontology, rule, setting string, users map[string][]string) error {
 	if len(users) == 0 {
 		return nil
 	}
 	if s.servicePrincipals == nil || s.ungrantedPrincipals == nil {
-		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "the service accounts of function.systemReader cannot be checked")
+		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "the service accounts of %s cannot be checked", setting)
 	}
 	ids := slices.Sorted(maps.Keys(users))
 	inactive, err := s.servicePrincipals(ctx, ids)
 	if err != nil {
-		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to check the service accounts of function.systemReader").Wrap(err)
+		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to check the service accounts of %s", setting).Wrap(err)
 	}
-	ungranted, err := s.ungrantedPrincipals(ctx, ont.APIName, ids)
+	ungranted, err := s.ungrantedPrincipals(ctx, ontology, ids)
 	if err != nil {
-		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to check the grants of the service accounts of function.systemReader").Wrap(err)
+		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to check the grants of the service accounts of %s", setting).Wrap(err)
 	}
 	var problems []string
 	for _, id := range ids {
-		actions := strings.Join(slices.Sorted(slices.Values(users[id])), ", ")
+		usedBy := strings.Join(slices.Sorted(slices.Values(users[id])), ", ")
 		switch {
 		case slices.Contains(inactive, id):
-			problems = append(problems, fmt.Sprintf("%q (used by %s) is not an active service account of the organization", id, actions))
+			problems = append(problems, fmt.Sprintf("%q (used by %s) is not an active service account of the organization", id, usedBy))
 		case slices.Contains(ungranted, id):
-			problems = append(problems, fmt.Sprintf("%q (used by %s) is not granted to ontology %s; an administrator has to grant it in IAM", id, actions, ont.APIName))
+			problems = append(problems, fmt.Sprintf("%q (used by %s) is not granted to ontology %s; an administrator has to grant it in IAM", id, usedBy, ontology))
 		}
 	}
 	if len(problems) > 0 {
-		return apperr.New(http.StatusUnprocessableEntity, "AT017", "function.systemReader: %s", strings.Join(problems, "; "))
-	}
-	return nil
-}
-
-func (s *Service) checkEventSubscriptionPrincipals(ctx context.Context, ont *spec.CompiledOntology) error {
-	if s.servicePrincipals == nil || ont == nil || len(ont.EventSubscriptions) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(ont.EventSubscriptions))
-	for _, sub := range ont.EventSubscriptions {
-		if sub != nil && strings.TrimSpace(sub.PrincipalID) != "" {
-			ids = append(ids, strings.TrimSpace(sub.PrincipalID))
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	missing, err := s.servicePrincipals(ctx, ids)
-	if err != nil {
-		return apperr.New(http.StatusServiceUnavailable, "IAM_UNAVAILABLE", "failed to verify eventSubscription service principals").Wrap(err)
-	}
-	if len(missing) > 0 {
-		return apperr.New(http.StatusUnprocessableEntity, "ES001",
-			"eventSubscription principalId(s) must be ACTIVE SERVICE principals in the current organization: %s",
-			strings.Join(missing, ", "))
+		return apperr.New(http.StatusUnprocessableEntity, rule, "%s: %s", setting, strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -199,10 +186,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	if in.Ontology != "" && ont.APIName != in.Ontology {
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH", "request ontology %q does not match compiled apiName %q", in.Ontology, ont.APIName)
 	}
-	if err := s.checkEventSubscriptionPrincipals(ctx, ont); err != nil {
-		return &PublishResult{Status: StatusFailed}, err
-	}
-	if err := s.checkSystemReaders(ctx, ont); err != nil {
+	if err := s.checkServiceAccounts(ctx, ont); err != nil {
 		return &PublishResult{Status: StatusFailed}, err
 	}
 	ont.GitCommit = in.GitCommit

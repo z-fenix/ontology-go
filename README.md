@@ -201,7 +201,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FD001 | 错误 | 跨本体联邦导出或导入契约非法：ontology.exports 列出的 valueTypes、sharedProperties、interfaceTypes 或 objectTypes 必须在当前本体存在且非自动生成日志类型；ontology.imports 的 alias 与 ontology 须合法唯一、禁止自导入或跨本体导入环，目标本体须在同组织内已发布且版本不低于 minVersion，跨本体引用必须命中上游 exports 白名单。 |
 | FD002 | 错误 | 跨本体只读关联配置非法：声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE，可选声明无冲突的反向 to.apiName 与 ONE/MANY 基数供上游双向只读透视），严禁跨本体 joinTable、viaObjectType、边属性、写策略或动作写编辑。 |
 | FD003 | 错误 | 跨本体派生属性或跨本体接口实现契约非法：跨本体 derived 仅允许在物化非虚拟对象上通过单跳（最大跨本体跳数 1）跨本体链接使用 select 或 aggregate 引用上游导出物化对象的持久化非 Cipher、非向量属性（禁止多跳或循环跨本体派生链）；导出接口的 links 目标必须同步列入 ontology.exports 白名单，且下游跨本体接口实现必须完整满足属性与关系契约。 |
-| ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。 |
+| ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。发布时该服务主体须启用，且已由管理员授权给本体。 |
 
 规则说明：
 - 字段名写错（G005）会直接报错，不会被静默忽略。

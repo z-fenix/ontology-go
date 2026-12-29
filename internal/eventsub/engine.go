@@ -165,7 +165,8 @@ type outboxRow struct {
 	createdAt time.Time
 }
 
-// FlushOntology advances every enabled eventSubscription in ont over its leased virtual partitions.
+// FlushOntology advances every enabled eventSubscription in ont over its leased virtual partitions. A subscription whose
+// account is not granted to ont keeps its position, and the error is serviceprincipal.ErrNotGranted.
 func (e *Engine) FlushOntology(ctx context.Context, ont *spec.CompiledOntology) (FlushResult, error) {
 	var res FlushResult
 	if e == nil || e.Pool == nil || ont == nil || len(ont.EventSubscriptions) == 0 {
@@ -176,7 +177,7 @@ func (e *Engine) FlushOntology(ctx context.Context, ont *spec.CompiledOntology) 
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	var firstErr error
+	var errs []error
 	for _, name := range names {
 		sub := ont.EventSubscriptions[name]
 		if sub == nil || !sub.Enabled {
@@ -186,11 +187,11 @@ func (e *Engine) FlushOntology(ctx context.Context, ont *spec.CompiledOntology) 
 		res.Delivered += subRes.Delivered
 		res.Dropped += subRes.Dropped
 		res.DeadLet += subRes.DeadLet
-		if err != nil && firstErr == nil {
-			firstErr = err
+		if err != nil {
+			errs = append(errs, fmt.Errorf("event subscription %s: %w", name, err))
 		}
 	}
-	return res, firstErr
+	return res, errors.Join(errs...)
 }
 
 func (e *Engine) flushSubscription(ctx context.Context, ont *spec.CompiledOntology, sub *spec.EventSubscription) (FlushResult, error) {
@@ -250,19 +251,19 @@ func (e *Engine) flushSubscription(ctx context.Context, ont *spec.CompiledOntolo
 			continue
 		}
 
-		// Resolve principal once per batch (live IAM check).
-		var principal *serviceprincipal.Profile
-		if e.Principals != nil {
-			principal, err = e.Principals.ResolveActive(ctx, sub.PrincipalID)
-			if err != nil {
-				_ = e.recordCursorError(ctx, orgID, ont.APIName, sub.APIName, part, owner, err.Error())
-				return res, err
-			}
-		}
-
 		var advancedID int64 = lastID
 		var dDelivered, dDropped, dDLQ int64
 		var lastErrMsg string
+
+		// Resolve the principal once per batch (live IAM check). The events of an account that is not active are dropped.
+		// Those of one that is not granted wait for the grant.
+		principal, err := e.resolvePrincipal(ctx, ont, sub)
+		if errors.Is(err, serviceprincipal.ErrNotActive) {
+			lastErrMsg = err.Error()
+		} else if err != nil {
+			_ = e.recordCursorError(ctx, orgID, ont.APIName, sub.APIName, part, owner, err.Error())
+			return res, err
+		}
 
 		for _, row := range rows {
 			if partitionForPK(row.pk, partitions) != part {
@@ -326,6 +327,14 @@ func (e *Engine) flushSubscription(ctx context.Context, ont *spec.CompiledOntolo
 		res.DeadLet += dDLQ
 	}
 	return res, nil
+}
+
+// resolvePrincipal returns the account that sub reads as, if it is active and granted to ont.
+func (e *Engine) resolvePrincipal(ctx context.Context, ont *spec.CompiledOntology, sub *spec.EventSubscription) (*serviceprincipal.Profile, error) {
+	if e.Principals == nil {
+		return nil, errors.New("event subscription service principal resolver is not configured")
+	}
+	return e.Principals.ResolveGranted(ctx, ont.APIName, sub.PrincipalID)
 }
 
 func (e *Engine) hydrateTransition(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, row outboxRow) (RawObjectTransition, error) {
@@ -496,7 +505,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 1, $10, $11)`,
 
 // ReplayDLQ re-evaluates one DLQ row against the subscription's service principal's LIVE permissions
 // at replay time. If permissions were revoked or the event is no longer visible/matched, it marks
-// the entry DROPPED_UNAUTHORIZED without pushing externally.
+// the entry DROPPED_UNAUTHORIZED without pushing externally. While the principal is not granted to ont, the entry
+// stays PENDING.
 func (e *Engine) ReplayDLQ(ctx context.Context, ont *spec.CompiledOntology, id int64) (*DLQEntry, error) {
 	if e == nil || e.Pool == nil || ont == nil {
 		return nil, errors.New("eventsub engine not configured")
@@ -571,18 +581,17 @@ func (e *Engine) executeReplay(ctx context.Context, ont *spec.CompiledOntology, 
 			fmt.Sprintf("invalid stored raw_event: %v", err), false)
 	}
 
-	var principal *serviceprincipal.Profile
-	var err error
-	if e.Principals != nil {
-		principal, err = e.Principals.ResolveActive(ctx, sub.PrincipalID)
-		if err != nil {
-			return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusPending,
-				fmt.Sprintf("IAM resolution unavailable: %v", err), false)
-		}
-	}
-	if principal == nil {
+	principal, err := e.resolvePrincipal(ctx, ont, sub)
+	switch {
+	case errors.Is(err, serviceprincipal.ErrNotActive):
 		return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusDroppedUnauthorized,
-			fmt.Sprintf("service principal %q is inactive or missing at replay time", sub.PrincipalID), true)
+			fmt.Sprintf("dropped on replay: %v", err), true)
+	case errors.Is(err, serviceprincipal.ErrNotGranted):
+		return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusPending,
+			fmt.Sprintf("not replayed: %v", err), false)
+	case err != nil:
+		return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusPending,
+			fmt.Sprintf("IAM resolution unavailable: %v", err), false)
 	}
 
 	ev, err := e.Evaluator.Evaluate(ctx, ont, sub, principal, tr)

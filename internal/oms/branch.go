@@ -260,10 +260,7 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	if ontology != "" && ont.APIName != ontology {
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH", "request ontology %q does not match compiled apiName %q", ontology, ont.APIName)
 	}
-	if err := s.checkEventSubscriptionPrincipals(ctx, ont); err != nil {
-		return &PublishResult{Status: StatusFailed}, err
-	}
-	if err := s.checkSystemReaders(ctx, ont); err != nil {
+	if err := s.checkServiceAccounts(ctx, ont); err != nil {
 		return &PublishResult{Status: StatusFailed}, err
 	}
 	headCompiled, err := s.branchCompiled(ctx, ontology, branch, b.HeadVersion)

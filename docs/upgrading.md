@@ -48,6 +48,30 @@
   - 读取以该账号自己的权限为上限，读不全时动作失败，每次读取都写入读审计。用法和限制见[函数运行时说明](../runtimes/README.md)。
   - 没有声明的函数不受影响，仍按调用者的权限读取。
   - **全部服务升级完成之前，请不要发布使用 `systemReader` 的本体**：旧版服务不认识这个设置。TypeScript 和 Python 函数需要换用新版运行时文件。
+
+### 事件订阅的服务账号须先授权（规则 `ES001`）
+
+- **没有授权的事件订阅升级后不能发布，也不再投递（使用 `eventSubscriptions` 的本体请在升级时授权）**：
+  - 此前只检查 `principalId` 是启用的服务账号，能发布本体的人写上任意一个账号，就能借用它的权限把数据推送出去。现在账号须由管理员授权给该本体，与 `function.systemReader` 使用同一份授权：授权一次，该本体的函数和事件订阅都可以使用这个账号。
+  - 发布主干和分支时，没有授权的返回 `422 ES001`，提示未授权；账号不存在或已停用的也是 `ES001`，提示不是启用的服务账号。停用的订阅（`enabled: false`）同样检查。
+  - 投递在每批事件之前检查。没有授权时事件不丢弃，订阅停在原位置，订阅状态的 `lastError` 写明原因，授权后自动补投；死信重放时没有授权则保持 `PENDING`，授权后可再次重放。撤销授权从下一批事件起生效。账号停用时仍和以前一样丢弃事件，现在 `lastError` 也会写明。
+  - **升级步骤**：执行迁移 `000104` 后，用不受行级安全限制的数据库账号（如超级用户）列出需要授权的账号：
+
+    ```sql
+    SELECT v.org_id, v.ontology, s.key AS subscription, s.value->>'principalId' AS principal_id
+    FROM oms.ontology o
+    JOIN oms.ontology_version v ON v.org_id = o.org_id AND v.ontology = o.api_name AND v.branch = 'main' AND v.version = o.active_version
+    CROSS JOIN LATERAL jsonb_each(v.compiled->'eventSubscriptions') s
+    WHERE NOT EXISTS (
+      SELECT 1 FROM iam.service_principal_grant g JOIN iam."user" u ON u.id = g.principal_id AND u.org_id = g.org_id
+      WHERE g.org_id = v.org_id AND g.ontology = v.ontology AND s.value->>'principalId' IN (u.id, u.username))
+    ORDER BY 1, 2, 3;
+    ```
+
+  - 逐个确认这些账号确实应由该本体使用，再由管理员调用 `POST /api/v1/iam/service-principal-grants`，请求体为 `{"ontology": "...", "principalId": "..."}`；开启双人审批后需要另一位管理员批准。先升级 `iam-service` 并完成授权，再升级 `oms` 和 `automate-service`，投递就不会中断。
+
+### 双人审批修正
+
 - **双人审批下可以授予密文通道许可（无需操作）**：开启双人审批后，此前申请 Cipher 许可会因数据库约束失败，已由迁移 `000104` 修复。
 
 ### 服务账号按所在组和角色获得权限

@@ -2946,7 +2946,7 @@ export const enUS = {
     kindRetention: "Audit Retention",
     kindRoleBinding: "Role Binding",
     kindCipherLicense: "Cipher Channel License",
-    kindServicePrincipalGrant: "Service Account for Functions",
+    kindServicePrincipalGrant: "Service Account for an Ontology",
     statusPending: "Pending Approval",
     statusExecuted: "Approved & Executed",
     statusRejected: "Rejected",

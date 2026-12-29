@@ -72,6 +72,7 @@ func TestIntegrationEventSubscriptionFlushAuditAndDLQReplayRevocation(t *testing
 		`INSERT INTO iam.organization (id, name, display_name) VALUES ('default', 'default', 'Default') ON CONFLICT (id) DO NOTHING`,
 		`INSERT INTO iam."user" (id, org_id, username, display_name, kind, status, clearance, attributes)
 		 VALUES ('usr_svc_eventsub_it', 'default', 'svc-apac-ops-it', 'APAC Ops Event Consumer', 'SERVICE', 'ACTIVE', 'INTERNAL', '{"department":"ops-apac"}'::jsonb)`,
+		`INSERT INTO iam.service_principal_grant (id, org_id, ontology, principal_id) VALUES ('spg_eventsub_it', 'default', 'supply', 'usr_svc_eventsub_it')`,
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%v\n%s", err, stmt)

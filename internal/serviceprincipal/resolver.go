@@ -30,10 +30,9 @@ type Profile struct {
 	Attributes map[string]any
 }
 
-// Resolver resolves an ACTIVE IAM Service Principal in the active tenant org.
-// Returns (nil, nil) when the principal does not exist, is not kind=SERVICE, or is DISABLED/LOCKED.
+// Resolver returns the service accounts that ontologies read as, or ErrNotActive or ErrNotGranted if they may not.
 type Resolver interface {
-	ResolveActive(ctx context.Context, principalID string) (*Profile, error)
+	ResolveGranted(ctx context.Context, ontology, principalID string) (*Profile, error)
 }
 
 // PGResolver queries live iam.* PostgreSQL tables under strict PG 19 RLS.
@@ -64,9 +63,9 @@ func sensitivityRank(s string) int {
 	}
 }
 
-// ResolveActive resolves live groups, roles, clearance, markings, and attributes
-// for an ACTIVE SERVICE principal in the caller's organization.
-func (r *PGResolver) ResolveActive(ctx context.Context, principalID string) (*Profile, error) {
+// resolveActive resolves live groups, roles, clearance, markings, and attributes
+// for an ACTIVE SERVICE principal in the caller's organization. It returns nil if there is none.
+func (r *PGResolver) resolveActive(ctx context.Context, principalID string) (*Profile, error) {
 	if r == nil || r.Pool == nil {
 		return nil, nil
 	}
@@ -204,9 +203,9 @@ var (
 	ErrNotGranted = errors.New("the service account is not granted to the ontology")
 )
 
-// ResolveGranted is ResolveActive for an account that ontology reads as: an administrator must have granted it.
+// ResolveGranted returns the live rights of an account that ontology reads as: an administrator must have granted it.
 func (r *PGResolver) ResolveGranted(ctx context.Context, ontology, principalID string) (*Profile, error) {
-	prof, err := r.ResolveActive(ctx, principalID)
+	prof, err := r.resolveActive(ctx, principalID)
 	if err != nil {
 		return nil, err
 	}

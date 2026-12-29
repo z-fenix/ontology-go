@@ -19,7 +19,7 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-// ServicePrincipalGrant lets the functions of an ontology read as a service account.
+// ServicePrincipalGrant lets the functions and event subscriptions of an ontology read as a service account.
 type ServicePrincipalGrant struct {
 	ID          string    `json:"id"`
 	OrgID       string    `json:"orgId"`

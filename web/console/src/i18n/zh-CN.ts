@@ -2946,7 +2946,7 @@ export const zhCN = {
     kindRetention: "审计留存策略",
     kindRoleBinding: "角色权限绑定",
     kindCipherLicense: "密文通道加密许可",
-    kindServicePrincipalGrant: "函数服务账号授权",
+    kindServicePrincipalGrant: "本体服务账号授权",
     statusPending: "待第二人审批",
     statusExecuted: "已批准并执行",
     statusRejected: "已驳回",
