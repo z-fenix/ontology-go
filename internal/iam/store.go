@@ -278,11 +278,7 @@ func (s *PGStore) DeleteOrganization(ctx context.Context, id string) error {
 		if _, err := eraseMarkingAssignments(ctx, tx, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM iam.permission_grant
-			WHERE subject_type = 'user' AND subject_id IN (SELECT id FROM iam.user WHERE org_id = $1)
-			   OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam.group WHERE org_id = $1)
-			   OR subject_type = 'role' AND subject_id IN (SELECT id FROM iam.role WHERE org_id = $1)`, id); err != nil {
+		if _, err := eraseGrants(ctx, tx, id); err != nil {
 			return err
 		}
 		ct, err := tx.Exec(ctx, `DELETE FROM iam.organization WHERE id=$1`, id)

@@ -100,7 +100,7 @@
   - 此前修改照常返回成功，没有任何提示：新授予的权限要等下一次修改才写入，被收回的权限则一直保留。现在响应带有 `X-Onto-Authz-Pending: true`，表示被收回的权限可能暂时有效；`iam-service` 每 5 秒重试，重启后继续。请求最多等待 10 秒。
   - 失败计入 `onto_fga_sync_errors_total{stage="iam"}`，触发现有告警 `OntologyFGASyncErrors`，审计日志里有 `fga.sync`。
   - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。查看方法见[下文](#openfga-无法保存的名称不再接受)。
-- **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
+- **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。删除组织时，它的用户、组和角色在其他组织的角色和授权也会留下，清退组织时会留下授权，现在一起删除。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
 - **删除用户和组时，分配给它们的安全标记也一起删除（升级前请检查）**：
   - 此前这些分配留在数据库里。组的 ID 默认是 `grp-<组名>`，删除后重建同名的组会得到原来的标记，成员因此能看到带这些标记的数据。删除或清退组织时，它的用户和组在其他组织的标记分配也会留下，现在一起删除。
   - 升级不会清理以前留下的分配，请用此语句列出：
@@ -149,7 +149,7 @@
   - **组和角色**：直接改名。**应用和组织**：client ID 和组织 ID 不能修改，需要重新创建。
 - **管理员可以看到 OpenFGA 缺少哪些权限（新功能）**：
   - 平台管理员用 `GET /api/v1/iam/fga/tuples/outstanding` 列出，控制台的 OpenFGA 页面也会显示警告和列表。状态 `REFUSED` 表示 OpenFGA 不接受，并附原因；`WAITING` 表示新权限尚未生效；`REMOVAL_WAITING` 表示已收回的权限可能仍然有效。后两种会自动重试。
-  - 如果某次修改产生了被拒绝的权限，响应带有 `X-Onto-Authz-Refused: true`，审计日志里有 `fga.sync`，结果为 `FAILED`。`iam-service` 重启后会再记录一次。已有的告警 `OntologyFGASyncErrors` 不变。
+  - 如果某次修改产生了被拒绝的权限，响应带有 `X-Onto-Authz-Refused: true`，审计日志里有 `fga.sync`，结果为 `FAILED`。`iam-service` 重启后会再记录一次。被拒绝的权限仍会写入日志，并计入 `onto_fga_sync_errors_total{stage="iam_refused"}`，已有的告警 `OntologyFGASyncErrors` 不变。
 
 ---
 
