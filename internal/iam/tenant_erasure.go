@@ -113,8 +113,8 @@ var erasureCategories = []erasureCategory{
 	{name: "pats", tables: []string{"iam.personal_access_token"}},
 	{name: "providers", tables: []string{"iam.identity_provider"}},
 	{name: "applications", tables: []string{"iam.application"}},
-	{name: "grants", tables: []string{"iam.permission_grant"}},
-	// before the roles, users and groups that the assignments are found by
+	// before the roles, users and groups that the grants and assignments are found by
+	{name: "grants", erase: eraseGrants, tables: []string{"iam.permission_grant"}},
 	{name: "markings", erase: eraseMarkingAssignments, tables: []string{"iam.principal_marking", "iam.marking"}},
 	{name: "roleAssignments", erase: eraseRoleAssignments},
 	{name: "roles", tables: []string{"iam.role"}},
@@ -218,6 +218,17 @@ DELETE FROM iam.role_assignment
 WHERE role_id IN (SELECT id FROM iam.role WHERE org_id = $1)
    OR subject_type = 'user' AND subject_id IN (SELECT id FROM iam."user" WHERE org_id = $1)
    OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam."group" WHERE org_id = $1)`, orgID)
+	return tag.RowsAffected(), err
+}
+
+// eraseGrants takes all grants from the organization's users, groups and roles, also those of other organizations: no
+// foreign key removes these together with the user.
+func eraseGrants(ctx context.Context, tx pgx.Tx, orgID string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+DELETE FROM iam.permission_grant
+WHERE subject_type = 'user' AND subject_id IN (SELECT id FROM iam."user" WHERE org_id = $1)
+   OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam."group" WHERE org_id = $1)
+   OR subject_type = 'role' AND subject_id IN (SELECT id FROM iam.role WHERE org_id = $1)`, orgID)
 	return tag.RowsAffected(), err
 }
 
