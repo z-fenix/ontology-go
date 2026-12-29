@@ -3341,6 +3341,7 @@ paths:
       description: >-
         Returns all declared security-trimmed outbound eventSubscriptions along with their partition cursors,
         outbox lag, and pending dead-letter counts. Error details (`lastError`) are redacted for non-owner callers.
+        While the service account of a subscription is not granted to the ontology, its events wait and `lastError` says so.
       tags:
       - automations
       responses:

@@ -3711,7 +3711,7 @@ paths:
   /api/v1/iam/service-principal-grants:
     get:
       operationId: listServicePrincipalGrants
-      summary: List the service accounts that functions of ontologies may read as
+      summary: List the service accounts that ontologies may read as
       tags:
         - security-governance
       parameters:
@@ -3738,8 +3738,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
     post:
       operationId: grantServicePrincipal
-      summary: Let the functions of an ontology read as a service account (queues Four-Eyes approval when enabled)
-      description: The action type declares what is read, in function.systemReader. The account's own rights are the upper limit.
+      summary: Let an ontology read as a service account (queues Four-Eyes approval when enabled)
+      description: >-
+        The grant covers the functions of action types, which declare what they read in function.systemReader, and the
+        eventSubscriptions of the ontology, which read as their principalId. The account's own rights are the upper limit.
       tags:
         - security-governance
       requestBody:
