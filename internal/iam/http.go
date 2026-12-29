@@ -40,6 +40,7 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(h.behindTrustedProxies)
 	r.Use(localeMiddleware)
+	r.Use(responseHeaderMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "issuer": h.Svc.Issuer})
 	})
@@ -255,6 +256,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
 		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))
 		r.Get("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAReadTuples))
+		r.Get("/fga/tuples/unrecorded", h.requirePlatformOrgAdmin(h.handleFGAUnrecordedTuples))
 		r.Post("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAWriteTuples))
 		r.Delete("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGADeleteTuples))
 		r.Post("/fga/debug", h.requirePlatformOrgAdmin(h.handleFGADebug))
@@ -1003,7 +1005,7 @@ func (h *Handler) handleUpsertOrg(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), o.ID, cc.Identity.User.Username, "org.upsert", "organization", o.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, o)
 }
@@ -1018,6 +1020,7 @@ func (h *Handler) handleDeleteOrg(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "ORG_NOT_FOUND", err.Error())
 		return
 	}
+	h.Svc.updateOpenFGA(r.Context())
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
 
@@ -1078,8 +1081,8 @@ func (h *Handler) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "group_updated:"+g.Name)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), g.OrgID, cc.Identity.User.Username, "group.upsert", "group", g.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clearance": g.Clearance, "path": g.Path})
 	writeJSON(w, http.StatusOK, g)
 }
@@ -1099,8 +1102,8 @@ func (h *Handler) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "GROUP_NOT_FOUND", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "group_deleted:"+id)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), g.OrgID, cc.Identity.User.Username, "group.delete", "group", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
@@ -1237,31 +1240,16 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.GroupIDs != nil {
-		// Sync diff to OpenFGA so removed groups are cleanly deleted too.
-		oldGroups, _ := h.Svc.Store.GetUserGroups(r.Context(), u.ID)
 		if err := h.Svc.Store.SetUserGroups(r.Context(), u.ID, req.GroupIDs); err != nil {
 			writeErr(w, http.StatusInternalServerError, "GROUP_SET_ERROR", err.Error())
 			return
-		}
-		newSet := map[string]bool{}
-		for _, gid := range req.GroupIDs {
-			newSet[gid] = true
-		}
-		var deletes []authz.Tuple
-		for _, og := range oldGroups {
-			if !newSet[og.ID] {
-				deletes = append(deletes, authz.Tuple{User: AccountToFGA(u.Username), Relation: "member", Object: "group:" + og.Name})
-			}
-		}
-		if len(deletes) > 0 {
-			_ = h.Svc.FGA.WriteTuples(r.Context(), nil, deletes)
 		}
 	}
 	if u.Status == UserStatusDisabled && prevStatus != UserStatusDisabled {
 		_ = h.Svc.Store.RevokeAllUserSessions(r.Context(), u.ID)
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "user_updated:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.upsert", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"status": u.Status, "clearance": u.Clearance})
 	res, err := h.Svc.ResolveIdentity(r.Context(), u.ID)
 	if err != nil {
@@ -1292,6 +1280,7 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Svc.notifyIAM(r.Context(), "user_deleted:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.delete", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
@@ -1361,8 +1350,12 @@ func (h *Handler) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) 
 	u.FailedLoginCount = 0
 	u.LockedUntil = nil
 	u.Status = UserStatusActive
-	_ = h.Svc.Store.UpsertUser(r.Context(), u)
+	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
 	h.Svc.notifyIAM(r.Context(), "user_unlocked:"+u.Username)
+	h.Svc.updateOpenFGA(r.Context()) // a disabled account gets its rights back
 	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.unlock", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ACTIVE"})
 }
@@ -1427,6 +1420,7 @@ func (h *Handler) handleUpsertRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), role.OrgID, cc.Identity.User.Username, "role.upsert", "role", role.Name, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, role)
 }
@@ -1440,6 +1434,7 @@ func (h *Handler) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "DELETE_FAILED", "role not found or is system_builtin")
 		return
 	}
+	h.Svc.updateOpenFGA(r.Context())
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
 
@@ -1481,7 +1476,7 @@ func (h *Handler) handleAddRoleAssignment(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), role.OrgID, cc.Identity.User.Username, "role.assign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ASSIGNED"})
 }
@@ -1508,22 +1503,11 @@ func (h *Handler) handleRemoveRoleAssignment(w http.ResponseWriter, r *http.Requ
 	}, fmt.Sprintf("Remove role %s from %s:%s", role.Name, req.SubjectType, req.SubjectID)) {
 		return
 	}
-	_ = h.Svc.Store.RemoveRoleAssignment(r.Context(), roleID, req.SubjectType, req.SubjectID)
-	subjKey := req.SubjectID
-	if req.SubjectType == "user" {
-		if u, err := h.Svc.Store.GetUser(r.Context(), req.SubjectID); err == nil {
-			subjKey = u.Username
-		}
-	} else if req.SubjectType == "group" {
-		if g, err := h.Svc.Store.GetGroup(r.Context(), req.SubjectID); err == nil {
-			subjKey = g.Name
-		}
+	if err := h.Svc.Store.RemoveRoleAssignment(r.Context(), roleID, req.SubjectType, req.SubjectID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
 	}
-	_ = h.Svc.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{{
-		User:     SubjectToFGA(req.SubjectType, subjKey),
-		Relation: "assignee",
-		Object:   "role:" + role.Name,
-	}})
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), role.OrgID, cc.Identity.User.Username, "role.unassign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "REMOVED"})
 }
@@ -1564,7 +1548,7 @@ func (h *Handler) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), g.OrgID, cc.Identity.User.Username, "grant.create", g.ObjectType, g.ObjectID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": g.SubjectType + ":" + g.SubjectID, "relation": g.Relation})
 	writeJSON(w, http.StatusCreated, g)
 }
@@ -1586,22 +1570,7 @@ func (h *Handler) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "GRANT_NOT_FOUND", err.Error())
 		return
 	}
-	subjKey := g.SubjectID
-	switch g.SubjectType {
-	case "user":
-		if u, err := h.Svc.Store.GetUser(r.Context(), g.SubjectID); err == nil {
-			subjKey = u.Username
-		}
-	case "group":
-		if grp, err := h.Svc.Store.GetGroup(r.Context(), g.SubjectID); err == nil {
-			subjKey = grp.Name
-		}
-	case "role":
-		if role, err := h.Svc.Store.GetRole(r.Context(), g.SubjectID); err == nil {
-			subjKey = role.Name
-		}
-	}
-	_ = h.Svc.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{GrantToTuple(g.SubjectType, subjKey, g.ObjectType, g.ObjectID, g.Relation)})
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), g.OrgID, cc.Identity.User.Username, "grant.delete", g.ObjectType, g.ObjectID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"relation": g.Relation})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
@@ -1675,7 +1644,7 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
+	h.Svc.updateOpenFGA(r.Context())
 	h.Svc.audit(r.Context(), req.OrgID, cc.Identity.User.Username, "application.upsert", "application", req.ClientID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientType": req.ClientType, "allowedOntologies": req.AllowedOntologies})
 	out := map[string]any{"application": req.Application}
 	if plainSecret != "" {
@@ -1697,6 +1666,7 @@ func (h *Handler) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "APP_NOT_FOUND", err.Error())
 		return
 	}
+	h.Svc.updateOpenFGA(r.Context())
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
 
@@ -1977,6 +1947,16 @@ func (h *Handler) handleFGAReadTuples(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tuples": tuples})
 }
 
+// handleFGAUnrecordedTuples lists the tuples that an administrator may have to delete after an upgrade.
+func (h *Handler) handleFGAUnrecordedTuples(w http.ResponseWriter, r *http.Request) {
+	tuples, err := h.Svc.UnrecordedTuples(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "FGA_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tuples": tuples})
+}
+
 func (h *Handler) handleFGAWriteTuples(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	var req struct {
@@ -2003,7 +1983,7 @@ func (h *Handler) handleFGADeleteTuples(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "TUPLES_REQUIRED", "tuples array is required")
 		return
 	}
-	if err := h.Svc.FGA.WriteTuples(r.Context(), nil, req.Tuples); err != nil {
+	if err := h.Svc.DeleteTuples(r.Context(), req.Tuples); err != nil {
 		writeErr(w, http.StatusBadGateway, "FGA_DELETE_FAILED", err.Error())
 		return
 	}

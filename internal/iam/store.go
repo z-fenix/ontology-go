@@ -265,14 +265,42 @@ func (s *PGStore) UpsertOrganization(ctx context.Context, o *Organization) error
 }
 
 func (s *PGStore) DeleteOrganization(ctx context.Context, id string) error {
-	ct, err := s.Pool.Exec(ctx, `DELETE FROM iam.organization WHERE id=$1`, id)
-	if err != nil {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := eraseRoleAssignments(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM iam.permission_grant
+			WHERE subject_type = 'user' AND subject_id IN (SELECT id FROM iam.user WHERE org_id = $1)
+			   OR subject_type = 'group' AND subject_id IN (SELECT id FROM iam.group WHERE org_id = $1)
+			   OR subject_type = 'role' AND subject_id IN (SELECT id FROM iam.role WHERE org_id = $1)`, id); err != nil {
+			return err
+		}
+		ct, err := tx.Exec(ctx, `DELETE FROM iam.organization WHERE id=$1`, id)
+		if err == nil && ct.RowsAffected() == 0 {
+			err = ErrNotFound
+		}
 		return err
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
+}
+
+// deleteSubject deletes a user, group or role with sql, and the roles and grants given to it. These have no foreign key,
+// and the next one with the same ID would have them.
+func (s *PGStore) deleteSubject(ctx context.Context, subjectType, id, sql string) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx, sql, id)
+		if err != nil {
+			return err
+		}
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM iam.role_assignment WHERE subject_type=$1 AND subject_id=$2`, subjectType, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM iam.permission_grant WHERE subject_type=$1 AND subject_id=$2`, subjectType, id)
+		return err
+	})
 }
 
 // ---------- Groups ----------
@@ -365,14 +393,7 @@ func (s *PGStore) UpsertGroup(ctx context.Context, g *Group) error {
 }
 
 func (s *PGStore) DeleteGroup(ctx context.Context, id string) error {
-	ct, err := s.Pool.Exec(ctx, `DELETE FROM iam.group WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.deleteSubject(ctx, "group", id, `DELETE FROM iam.group WHERE id=$1`)
 }
 
 func (s *PGStore) ListGroupMembers(ctx context.Context, groupID string) ([]User, error) {
@@ -561,14 +582,7 @@ func (s *PGStore) UpsertUser(ctx context.Context, u *User) error {
 }
 
 func (s *PGStore) DeleteUser(ctx context.Context, id string) error {
-	ct, err := s.Pool.Exec(ctx, `DELETE FROM iam.user WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.deleteSubject(ctx, "user", id, `DELETE FROM iam.user WHERE id=$1`)
 }
 
 func (s *PGStore) SetUserGroups(ctx context.Context, userID string, groupIDs []string) error {
@@ -684,14 +698,7 @@ func (s *PGStore) UpsertRole(ctx context.Context, r *Role) error {
 }
 
 func (s *PGStore) DeleteRole(ctx context.Context, id string) error {
-	ct, err := s.Pool.Exec(ctx, `DELETE FROM iam.role WHERE id=$1 AND NOT system_builtin`, id)
-	if err != nil {
-		return err
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.deleteSubject(ctx, "role", id, `DELETE FROM iam.role WHERE id=$1 AND NOT system_builtin`)
 }
 
 func (s *PGStore) ListRoleAssignments(ctx context.Context, roleID string) ([]RoleAssignment, error) {

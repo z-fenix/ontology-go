@@ -128,8 +128,17 @@ func (m *MemStore) DeleteOrganization(_ context.Context, id string) error {
 	if _, ok := m.orgs[id]; !ok {
 		return ErrNotFound
 	}
+	m.eraseOrganizationData(id)
 	delete(m.orgs, id)
 	return nil
+}
+
+// deleteAssigned deletes the roles and grants given to a user, group or role.
+func (m *MemStore) deleteAssigned(subjectType, id string) {
+	m.roleAssigns = slices.DeleteFunc(m.roleAssigns, func(a RoleAssignment) bool {
+		return a.SubjectType == subjectType && a.SubjectID == id || subjectType == "role" && a.RoleID == id
+	})
+	maps.DeleteFunc(m.grants, func(_ string, g PermissionGrant) bool { return g.SubjectType == subjectType && g.SubjectID == id })
 }
 
 func (m *MemStore) ListGroups(_ context.Context, orgID string) ([]Group, error) {
@@ -198,6 +207,7 @@ func (m *MemStore) DeleteGroup(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.groups, id)
+	m.deleteAssigned("group", id)
 	for uid, gids := range m.userGroups {
 		var kept []string
 		for _, gid := range gids {
@@ -349,6 +359,7 @@ func (m *MemStore) DeleteUser(_ context.Context, id string) error {
 	}
 	delete(m.users, id)
 	delete(m.userGroups, id)
+	m.deleteAssigned("user", id)
 	return nil
 }
 
@@ -430,6 +441,7 @@ func (m *MemStore) DeleteRole(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.roles, id)
+	m.deleteAssigned("role", id)
 	return nil
 }
 
@@ -1295,6 +1307,10 @@ func (m *MemStore) CountOrganizationUsers(ctx context.Context, orgID string) (in
 func (m *MemStore) EraseOrganizationData(_ context.Context, orgID string) OrganizationErasure {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.eraseOrganizationData(orgID)
+}
+
+func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	out := OrganizationErasure{Erased: map[string]int64{}, Failed: []ErasureFailure{}}
 	for _, c := range erasureCategories {
 		out.Erased[c.name] = 0 // also for the data of other services, of which there is none in memory

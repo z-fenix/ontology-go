@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 )
@@ -123,10 +122,7 @@ func (s *Service) BootstrapAdmin(ctx context.Context, o BootstrapOptions) (creat
 			return false, err
 		}
 	}
-	if _, err := s.SyncAllToOpenFGA(ctx); err != nil {
-		// The administrator can sign in without the tuples and repeat the sync from the console.
-		slog.Error("administrator created, but its OpenFGA tuples are missing; run POST /api/v1/iam/fga/sync", "err", err)
-	}
+	s.updateOpenFGA(ctx) // the administrator can sign in without the tuples, which follow when OpenFGA can be reached
 	s.audit(ctx, platformOrgID, username, "user.bootstrap_admin", "user", username, "SUCCESS", "", "", nil)
 	s.notifyIAM(ctx, "administrator_bootstrapped")
 	return true, nil

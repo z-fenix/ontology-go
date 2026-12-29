@@ -47,6 +47,9 @@ type Service struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client. Empty: none.
 	TrustedProxies []netip.Prefix
 
+	tuplesOnce sync.Once
+	tuples     *tupleSync // use tupleSync()
+
 	keyMu      sync.RWMutex
 	activeKey  *SigningKey
 	activeSign crypto.Signer
@@ -933,12 +936,10 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 
 // ---------- OpenFGA Synchronization ----------
 
-// SyncAllToOpenFGA pushes all IAM organizations, group hierarchy, user memberships,
-// role assignments, applications, and permission grants into OpenFGA.
-func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
-	if s.FGA == nil || !s.FGA.enabled() {
-		return 0, nil
-	}
+// wantedTuples returns the tuples that follow from the tables: organizations, group hierarchy, memberships, role
+// assignments, applications and permission grants. Disabled and erased accounts have none; a locked account keeps its
+// own, because the lock ends by itself.
+func (s *Service) wantedTuples(ctx context.Context) ([]authz.Tuple, error) {
 	var tuples []authz.Tuple
 
 	orgs, err1 := s.Store.ListOrganizations(ctx)
@@ -950,16 +951,18 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 	grants, err7 := s.Store.ListPermissionGrants(ctx, "")
 	apps, err8 := s.Store.ListApplications(ctx, "")
 	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
-		return 0, err // half of the tuples must not pass for all of them
+		return nil, err // half of the tuples must not pass for all of them
 	}
 
 	groupByID := map[string]Group{}
 	for _, g := range groups {
 		groupByID[g.ID] = g
 	}
-	userByID := map[string]User{}
+	userByID := map[string]User{} // without those that have no rights
 	for _, u := range users {
-		userByID[u.ID] = u
+		if u.Status == UserStatusActive || u.Status == UserStatusLocked {
+			userByID[u.ID] = u
+		}
 	}
 	roleByID := map[string]Role{}
 	for _, r := range roles {
@@ -979,7 +982,7 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 	}
 	// 2. Users in organizations & groups.
 	for _, u := range users {
-		if u.Status == UserStatusErased {
+		if _, ok := userByID[u.ID]; !ok {
 			continue
 		}
 		subj := AccountToFGA(u.Username)
@@ -1024,31 +1027,23 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 	}
 	// 6. Platform permission grants.
 	for _, g := range grants {
-		subjKey := g.SubjectID
-		switch g.SubjectType {
-		case "user":
-			if u, ok := userByID[g.SubjectID]; ok {
-				subjKey = u.Username
-			}
-		case "group":
-			if grp, ok := groupByID[g.SubjectID]; ok {
-				subjKey = grp.Name
-			}
-		case "role":
-			if r, ok := roleByID[g.SubjectID]; ok {
-				subjKey = r.Name
-			}
-		}
 		if g.ObjectType == "resource" {
 			tuples = append(tuples, authz.Tuple{User: "organization:" + g.OrgID, Relation: "org", Object: "resource:" + g.ObjectID})
 		}
-		tuples = append(tuples, GrantToTuple(g.SubjectType, subjKey, g.ObjectType, g.ObjectID, g.Relation))
+		subjKey := ""
+		switch g.SubjectType {
+		case "user":
+			subjKey = userByID[g.SubjectID].Username
+		case "group":
+			subjKey = groupByID[g.SubjectID].Name
+		case "role":
+			subjKey = roleByID[g.SubjectID].Name
+		}
+		if subjKey != "" {
+			tuples = append(tuples, GrantToTuple(g.SubjectType, subjKey, g.ObjectType, g.ObjectID, g.Relation))
+		}
 	}
-
-	if err := s.FGA.WriteTuples(ctx, tuples, nil); err != nil {
-		return 0, err
-	}
-	return len(tuples), nil
+	return tuples, nil
 }
 
 // EvaluateMyPermissions queries OpenFGA for all apps, ontologies, and platform resources accessible to res.
@@ -1432,7 +1427,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 		_ = s.Store.CreatePermissionGrant(ctx, &grants[i])
 	}
 
-	_, _ = s.SyncAllToOpenFGA(ctx)
+	s.updateOpenFGA(ctx)
 	s.notifyIAM(ctx, "seed_complete")
 	return nil
 }

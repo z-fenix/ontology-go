@@ -46,7 +46,7 @@ tags:
   - name: security-governance
     description: Four-eyes security change requests and zero-side-effect access What-If simulation.
   - name: openfga
-    description: OpenFGA authorization model, tuple inspection/mutation, sync, and permission debugging.
+    description: OpenFGA authorization model, tuple inspection/mutation, sync, and permission debugging. A change of accounts, groups, roles, grants, applications or organizations that is saved while OpenFGA cannot be reached is answered with the header X-Onto-Authz-Pending set to true, and iam-service tries again.
 paths:
   /healthz:
     get:
@@ -3935,6 +3935,10 @@ paths:
     post:
       operationId: syncOpenFGAModelAndTuples
       summary: Trigger full OpenFGA synchronization from IAM directory state
+      description: >-
+        Writes every tuple that follows from groups, roles and grants, also those that OpenFGA should have already, and
+        deletes those that iam-service wrote earlier and that no longer follow. Fails with FGA_SYNC_FAILED (502) unless
+        OpenFGA has all of them afterwards.
       tags:
         - openfga
       responses:
@@ -4027,6 +4031,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/fga/tuples/unrecorded:
+    get:
+      operationId: listUnrecordedOpenFGATuples
+      summary: List OpenFGA tuples that do not come from groups, roles and grants
+      description: >-
+        Tuples of the kinds that iam-service writes, but that it did not write: an administrator wrote them by hand, or
+        they are left over from a removal before iam-service kept a record. Delete the unwanted ones with DELETE /api/v1/iam/fga/tuples.
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/iam/fga/debug:
     post:
       operationId: debugOpenFGACheck

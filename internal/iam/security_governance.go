@@ -792,13 +792,13 @@ func (s *Service) executeSecurityChange(ctx context.Context, approver *ResolvedI
 			if err := s.Store.RemoveRoleAssignment(ctx, req.TargetID, st, sid); err != nil {
 				return nil, err
 			}
-			_, _ = s.SyncAllToOpenFGA(ctx)
+			s.updateOpenFGA(ctx)
 			return map[string]any{"status": "REMOVED", "roleId": req.TargetID, "subject": st + ":" + sid}, nil
 		}
 		if err := s.Store.AddRoleAssignment(ctx, RoleAssignment{RoleID: req.TargetID, SubjectType: st, SubjectID: sid}); err != nil {
 			return nil, err
 		}
-		_, _ = s.SyncAllToOpenFGA(ctx)
+		s.updateOpenFGA(ctx)
 		return map[string]any{"status": "ASSIGNED", "roleId": req.TargetID, "subject": st + ":" + sid}, nil
 
 	case SecChangeSCIMToken:

@@ -241,8 +241,8 @@ func (s *Service) OnboardOrganization(ctx context.Context, req OnboardOrganizati
 		return nil, err
 	}
 
-	_, _ = s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "org_onboarded:"+orgID)
+	s.updateOpenFGA(ctx)
 	s.audit(ctx, orgID, actorID, "org.onboard", "organization", orgID, "SUCCESS", ip, ua, map[string]any{
 		"adminUsername":     admin.Username,
 		"allowedOntologies": org.AllowedOntologies,
@@ -363,6 +363,7 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 	erasure := s.Store.EraseOrganizationData(ctx, org.ID)
 	if !erasure.Complete() {
 		s.notifyIAM(ctx, "org_erasure_incomplete:"+org.ID)
+		s.updateOpenFGA(ctx)
 		s.audit(ctx, org.ID, actorID, "org.offboard", "organization", org.ID, "FAILED", ip, ua, map[string]any{
 			"justification": justification,
 			"erased":        erasure.Erased,
@@ -392,8 +393,8 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
 		return nil, nil, err
 	}
-	_, _ = s.SyncAllToOpenFGA(ctx)
 	s.notifyIAM(ctx, "org_offboarded:"+org.ID)
+	s.updateOpenFGA(ctx)
 	s.audit(ctx, org.ID, actorID, "org.offboard", "organization", org.ID, "SUCCESS", ip, ua, map[string]any{
 		"justification": justification,
 		"erasedSummary": erasure.Erased,

@@ -317,10 +317,11 @@ var (
 		Help: "Downstream pipeline or materialization dispatches blocked by an open Data Health circuit breaker, by org, ontology, target_kind, target, and object_type.",
 	}, []string{"org", "ontology", "target_kind", "target", "object_type"})
 
-	// FGASyncErrors counts permission sync failures by stage (settle|full|outbox|ontology).
+	// FGASyncErrors counts permission sync failures by stage: those of fga-sync (settle|full|outbox|ontology) and those
+	// of iam-service (iam: OpenFGA did not get a change yet; iam_refused: OpenFGA refuses a grant).
 	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "onto_fga_sync_errors_total",
-		Help: "OpenFGA synchronization errors, by stage (settle|full|outbox|ontology).",
+		Help: "OpenFGA synchronization errors, by stage (settle|full|outbox|ontology of fga-sync, iam|iam_refused of iam-service).",
 	}, []string{"stage"})
 
 	// FGASyncUnconfirmed reports unconfirmed derived tuples awaiting OpenFGA confirmation.
