@@ -116,6 +116,8 @@ type Request struct {
 
 	// Reader calls back to the platform's per-invocation scoped read endpoint (/get, /find).
 	Reader *Reader `json:"-"`
+	// SystemReader reads as a service account. It is nil unless the action type declares function.systemReader.
+	SystemReader *SystemReader `json:"-"`
 	// OSDK calls back to the platform's per-invocation read-only query API (/objects/*/search, /aggregate).
 	OSDK *OSDKClient `json:"-"`
 }
@@ -262,8 +264,9 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 		Lists      map[string][]*Object `json:"lists"`
 		ObjectSets map[string]any       `json:"objectSets"`
 		Reader     *struct {
-			URL     string `json:"url"`
-			OSDKURL string `json:"osdkUrl"`
+			URL       string `json:"url"`
+			OSDKURL   string `json:"osdkUrl"`
+			SystemURL string `json:"systemUrl"`
 		} `json:"reader"`
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<20))
@@ -307,6 +310,9 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 	if wire.Reader != nil {
 		if wire.Reader.URL != "" {
 			req.Reader = &Reader{baseURL: strings.TrimRight(wire.Reader.URL, "/"), http: s.client}
+		}
+		if wire.Reader.SystemURL != "" {
+			req.SystemReader = &SystemReader{reader: Reader{baseURL: strings.TrimRight(wire.Reader.SystemURL, "/"), http: s.client}}
 		}
 		if wire.Reader.OSDKURL != "" {
 			req.OSDK = &OSDKClient{baseURL: strings.TrimRight(wire.Reader.OSDKURL, "/"), ontology: wire.Ontology, http: s.client}
@@ -435,6 +441,31 @@ func (r *Reader) find(ctx context.Context, objectType string, eq map[string]any,
 	}
 	return out.Objects, out.HasMore, nil
 }
+
+// SystemReader reads the properties that the action type lists in function.systemReader, as the service account named
+// there and whatever the caller may see. If a read is not complete, or fails for another reason, the whole action fails,
+// whatever the function returns. Take care what of it ends up in edits and rejections: the caller sees those.
+type SystemReader struct {
+	reader Reader
+}
+
+// Get loads one object by type and primary key. It returns nil if there is none.
+func (r *SystemReader) Get(ctx context.Context, objectType, pk string) (*Object, error) {
+	if r == nil {
+		return nil, errNoSystemReader
+	}
+	return r.reader.Get(ctx, objectType, pk)
+}
+
+// Find returns every object of objectType whose properties equal eq. More than 10000 are an error.
+func (r *SystemReader) Find(ctx context.Context, objectType string, eq map[string]any) ([]*Object, error) {
+	if r == nil {
+		return nil, errNoSystemReader
+	}
+	return r.reader.Find(ctx, objectType, eq, 0)
+}
+
+var errNoSystemReader = errors.New("the action type declares no function.systemReader")
 
 // CallWebhook invokes a declarative ontology webhook through the platform's host-governed egress proxy.
 func (r *Reader) CallWebhook(ctx context.Context, webhookName string, payload map[string]any) (map[string]any, error) {

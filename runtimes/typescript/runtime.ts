@@ -56,7 +56,7 @@ export interface InvocationRequest {
   objects: Record<string, Obj | null>;
   lists: Record<string, Obj[]>;
   objectSets?: Record<string, unknown>;
-  reader: { url: string; osdkUrl?: string };
+  reader: { url: string; osdkUrl?: string; systemUrl?: string };
 }
 
 export class Rejected extends Error {
@@ -69,6 +69,18 @@ export class Rejected extends Error {
 
 export class ReadError extends Error {}
 
+/**
+ * Reads the properties that the action type lists in function.systemReader, as the service account named there and
+ * whatever the caller may see. If a read is not complete, or fails for another reason than a missing object, the whole
+ * action fails, whatever the function returns. The caller sees what ends up in edits and rejections.
+ */
+export interface SystemReader {
+  /** Reads one object; throws ReadError if there is none. */
+  get(type: string, pk: string): Promise<Obj>;
+  /** Finds every object that matches; more than 10000 are an error. */
+  find(type: string, opts?: { eq?: Record<string, unknown>; in?: Record<string, unknown[]> }): Promise<Obj[]>;
+}
+
 export class Context {
   ref: string;
   ontology: string;
@@ -80,6 +92,8 @@ export class Context {
   objectSets: Record<string, unknown>;
   /** Base URL for passing directly into generated OSDK clients (`new MroClient({ baseUrl: ctx.osdkUrl })`). */
   osdkUrl: string;
+  /** Reads as a service account; undefined unless the action type declares function.systemReader. */
+  systemReader?: SystemReader;
   private readerURL: string;
 
   constructor(req: InvocationRequest) {
@@ -95,11 +109,18 @@ export class Context {
     this.lists = req.lists ?? {};
     this.objectSets = req.objectSets ?? {};
     this.readerURL = req.reader?.url ?? "";
+    const systemUrl = req.reader?.systemUrl;
+    if (systemUrl) {
+      this.systemReader = {
+        get: (type, pk) => this.call("get", { type, pk }, systemUrl),
+        find: async (type, opts = {}) => (await this.call("find", { type, eq: opts.eq, in: opts.in }, systemUrl)).data ?? [],
+      };
+    }
     this.osdkUrl = req.reader?.osdkUrl ?? (this.readerURL ? `${this.readerURL}/osdk` : "");
   }
 
-  private async call(op: string, body: unknown): Promise<any> {
-    const resp = await fetch(`${this.readerURL}/${op}`, {
+  private async call(op: string, body: unknown, base = this.readerURL): Promise<any> {
+    const resp = await fetch(`${base}/${op}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

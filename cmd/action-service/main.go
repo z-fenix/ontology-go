@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/compassguard"
@@ -41,6 +42,7 @@ import (
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -211,6 +213,8 @@ func main() {
 				Visible:           visible,
 				Attachments:       attMgr,
 				MediaRefs:         &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
+				SystemAccounts:    serviceprincipal.NewPGResolver(pool),
+				ReadAudit:         audit.NewPGReadAuditStore(pool),
 				Scenarios:         &objstore.PGScenarioStore{DB: pool},
 				Approvals:         &action.PGApprovalStore{DB: pool},
 				Delegations:       &action.PGApprovalDelegationStore{DB: pool},

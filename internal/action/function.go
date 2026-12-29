@@ -35,7 +35,9 @@ type FuncInput struct {
 	Objects map[string]*objstore.Object   // objectRef parameters, loaded
 	Lists   map[string][]*objstore.Object // objectRefList parameters, loaded
 	Reader  Reader
-	Actor   Actor
+	// SystemReader reads as the service account of the action type's function.systemReader; nil without one.
+	SystemReader SystemReader
+	Actor        Actor
 }
 
 // Func returns the edits an action should make. It must not write anything itself.

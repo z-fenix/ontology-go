@@ -353,6 +353,8 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
         return t("securityGovernance.kindRoleBinding");
       case "CIPHER_LICENSE":
         return t("securityGovernance.kindCipherLicense");
+      case "SERVICE_PRINCIPAL_GRANT":
+        return t("securityGovernance.kindServicePrincipalGrant");
       default:
         return k;
     }
@@ -555,6 +557,7 @@ export function SecurityFourEyesPanel({ session }: SecurityFourEyesPanelProps) {
                 <option value="AUDIT_RETENTION">{t("securityGovernance.kindRetention")}</option>
                 <option value="ROLE_BINDING">{t("securityGovernance.kindRoleBinding")}</option>
                 <option value="CIPHER_LICENSE">{t("securityGovernance.kindCipherLicense")}</option>
+                <option value="SERVICE_PRINCIPAL_GRANT">{t("securityGovernance.kindServicePrincipalGrant")}</option>
               </Select>
             </div>
           }

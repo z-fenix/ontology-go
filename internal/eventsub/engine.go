@@ -21,6 +21,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/exactjson"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -100,7 +101,7 @@ type FlushResult struct {
 // Engine consumes edits.outbox for governed eventSubscriptions and executes replay-time re-auth DLQ replays.
 type Engine struct {
 	Pool       *pgxpool.Pool
-	Principals ServicePrincipalResolver
+	Principals serviceprincipal.Resolver
 	Evaluator  Evaluator
 	Targets    TargetOpener
 	ReadAudit  audit.ReadAuditStore
@@ -120,7 +121,7 @@ func NewEngine(pool *pgxpool.Pool, az authz.Authorizer, clearances authz.Clearan
 	}
 	return &Engine{
 		Pool:       pool,
-		Principals: NewPGIAMServicePrincipalResolver(pool),
+		Principals: serviceprincipal.NewPGResolver(pool),
 		Evaluator: Evaluator{
 			Authorizer: az,
 			Clearances: clearances,
@@ -250,9 +251,9 @@ func (e *Engine) flushSubscription(ctx context.Context, ont *spec.CompiledOntolo
 		}
 
 		// Resolve principal once per batch (live IAM check).
-		var principal *ServicePrincipalProfile
+		var principal *serviceprincipal.Profile
 		if e.Principals != nil {
-			principal, err = e.Principals.ResolveActiveServicePrincipal(ctx, sub.PrincipalID)
+			principal, err = e.Principals.ResolveActive(ctx, sub.PrincipalID)
 			if err != nil {
 				_ = e.recordCursorError(ctx, orgID, ont.APIName, sub.APIName, part, owner, err.Error())
 				return res, err
@@ -359,7 +360,7 @@ func (e *Engine) hydrateTransition(ctx context.Context, ont *spec.CompiledOntolo
 }
 
 func (e *Engine) recordReadAudit(ctx context.Context, orgID, ontology string, sub *spec.EventSubscription,
-	principal *ServicePrincipalProfile, ev *DeliveredEvent, operation string) error {
+	principal *serviceprincipal.Profile, ev *DeliveredEvent, operation string) error {
 	if e.ReadAudit == nil {
 		return errors.New("fail-closed read audit store is not configured for event_subscription delivery")
 	}
@@ -570,10 +571,10 @@ func (e *Engine) executeReplay(ctx context.Context, ont *spec.CompiledOntology, 
 			fmt.Sprintf("invalid stored raw_event: %v", err), false)
 	}
 
-	var principal *ServicePrincipalProfile
+	var principal *serviceprincipal.Profile
 	var err error
 	if e.Principals != nil {
-		principal, err = e.Principals.ResolveActiveServicePrincipal(ctx, sub.PrincipalID)
+		principal, err = e.Principals.ResolveActive(ctx, sub.PrincipalID)
 		if err != nil {
 			return updateDLQOutcome(ctx, e.Pool, orgID, ont.APIName, entry.ID, DLQStatusPending,
 				fmt.Sprintf("IAM resolution unavailable: %v", err), false)

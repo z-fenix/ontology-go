@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 import example_functions  # noqa: E402,F401  (registers groundAircraft)
-from ontology_runtime import _Handler, Obj, Rejected, edit, function, invoke, invoke_transform, query_function, transform  # noqa: E402
+from ontology_runtime import ReadError, _Handler, Obj, Rejected, edit, function, invoke, invoke_transform, query_function, transform  # noqa: E402
 
 
 @query_function("estimateTurnaround")
@@ -37,6 +37,14 @@ class FakeReader(BaseHTTPRequestHandler):
             out, status = {"status": 200, "body": '{"windKnots":28}', "json": {"windKnots": 28}}, 200
         elif "/osdk/api/v1/ontologies/mro/objectSets/aggregate" in self.path:
             out, status = {"groups": [{"metrics": {"count": 3}}]}, 200
+        elif "/system/" in self.path:
+            invoice = {"type": "Invoice", "pk": "I-1", "version": 2, "props": {"number": "100"}}
+            if body.get("type") != "Invoice":
+                out, status = {"message": "not listed"}, 422
+            elif self.path.endswith("/get"):
+                out, status = invoice, 200
+            else:
+                out, status = {"data": [invoice] if body["eq"] == {"number": "100"} else []}, 200
         elif self.path.endswith("/find") and body.get("type") == "WorkOrder":
             out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN"}}],
                    "hasMore": body.get("limit") == 1}
@@ -83,6 +91,27 @@ class RuntimeTest(unittest.TestCase):
         status, body = invoke(dict(self.request(), ref="searches"))
         self.assertEqual(status, 200, body)
         self.assertEqual(seen, [(["WO-1"], True), (["WO-1"], False)])
+
+    def test_reads_as_a_service_account_go_to_their_own_address(self):
+        seen = []
+
+        @function("system_reads")
+        def system_reads(ctx):
+            if ctx.system_reader is None:
+                seen.append(None)
+                return []
+            seen.append([o.pk for o in ctx.system_reader.find("Invoice", eq={"number": "100"})])
+            seen.append(ctx.system_reader.get("Invoice", "I-1").props)
+            with self.assertRaisesRegex(ReadError, "not listed"):
+                ctx.system_reader.find("Payment")
+            return []
+
+        req = dict(self.request(), ref="system_reads")
+        invoke(req)
+        req["reader"] = {"url": self.reader, "systemUrl": self.reader + "/system"}
+        status, body = invoke(req)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(seen, [None, ["I-1"], {"number": "100"}])
 
     def test_ground_aircraft(self):
         status, body = invoke(self.request())

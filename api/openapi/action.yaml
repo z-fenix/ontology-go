@@ -1245,6 +1245,122 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/system/get:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.systemUrl.
+      schema:
+        type: string
+    post:
+      operationId: functionSystemGet
+      summary: 'Function read callback: get one object as a service account'
+      description: Only for action types that declare function.systemReader. Returns the declared properties of the object
+        with the rights of the service account, and records the read in the audit log. Any error but OBJECT_NOT_FOUND fails
+        the action, whatever the function answers.
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WireRef'
+      responses:
+        '200':
+          description: The object, with the declared properties.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WireObject'
+        '400':
+          description: INVALID_BODY.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/SystemReadForbidden'
+        '404':
+          description: INVOCATION_NOT_FOUND or OBJECT_NOT_FOUND.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/SystemReadFailed'
+        '503':
+          $ref: '#/components/responses/SystemReadUnavailable'
+  /internal/function-reads/{token}/system/find:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.systemUrl.
+      schema:
+        type: string
+    post:
+      operationId: functionSystemFind
+      summary: 'Function read callback: find objects as a service account'
+      description: As functionSystemGet, for every object that matches. The filter may use declared properties and the primary
+        key. There is no limit; more than 10000 matches are an error.
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - type
+              properties:
+                type:
+                  type: string
+                eq:
+                  type: object
+                  additionalProperties: true
+                in:
+                  type: object
+                  additionalProperties:
+                    type: array
+                    items: {}
+      responses:
+        '200':
+          description: Every matching object, with the declared properties.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WireObject'
+        '400':
+          description: INVALID_BODY, UNKNOWN_OBJECT_TYPE, UNKNOWN_PROPERTY, FIELD_NOT_FILTERABLE or INVALID_FILTER.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/SystemReadForbidden'
+        '404':
+          description: INVOCATION_NOT_FOUND.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/SystemReadFailed'
+        '503':
+          $ref: '#/components/responses/SystemReadUnavailable'
   /internal/function-reads/{token}/webhooks/{webhook}:
     parameters:
     - name: token
@@ -3130,6 +3246,27 @@ components:
           items:
             type: string
   responses:
+    SystemReadForbidden:
+      description: SYSTEM_READ_NOT_GRANTED (the account is not active, or not granted to the ontology), SYSTEM_READ_NOT_PUBLISHED
+        (a branch, an older version that allowed more, or a function version picked by the request) or SYSTEM_READ_NOT_DECLARED
+        (the action type has no function.systemReader).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    SystemReadFailed:
+      description: SYSTEM_READ_INCOMPLETE (the account may not see an object or a declared property), SYSTEM_READ_NOT_DECLARED
+        (an object type or property is not listed), TOO_MANY_OBJECTS or FUNCTION_READ_FAILED.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    SystemReadUnavailable:
+      description: IAM_UNAVAILABLE, AUTHZ_UNAVAILABLE or READ_AUDIT_UNAVAILABLE.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).
       content:

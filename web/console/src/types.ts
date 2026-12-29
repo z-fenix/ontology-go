@@ -717,7 +717,7 @@ export interface ActionType {
     message?: string;
   }>;
   rules?: unknown[];
-  function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string> };
+  function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string>; systemReader?: { principalId: string; objectTypes: Record<string, string[]> } };
   sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
   ai?: { exposeToAgents?: boolean; requireHumanConfirmation?: boolean; agentHint?: string };
 }
@@ -5527,7 +5527,8 @@ export type SecurityChangeKind =
   | "SCIM_TOKEN"
   | "AUDIT_RETENTION"
   | "ROLE_BINDING"
-  | "CIPHER_LICENSE";
+  | "CIPHER_LICENSE"
+  | "SERVICE_PRINCIPAL_GRANT";
 
 export interface SecurityChangeRequest {
   id: string;
