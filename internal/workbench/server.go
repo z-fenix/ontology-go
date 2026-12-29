@@ -36,7 +36,7 @@ type Server struct {
 	FGA       *authz.OpenFGA
 	HTTP      *http.Client
 
-	// AdminGroups lists groups permitted to manage live OpenFGA tuples (defaults to ["sys_admin"]).
+	// AdminGroups lists groups of the platform organization permitted to manage live OpenFGA tuples (defaults to ["sys_admin"]).
 	AdminGroups []string
 	// NotifyInvalidation optionally publishes a cache invalidation event to authz.TuplesChannel ("fga_tuples").
 	NotifyInvalidation func(ctx context.Context, payload string)
@@ -79,7 +79,12 @@ func principalFrom(ctx context.Context) auth.Principal {
 	return p
 }
 
+// isAdmin reports whether p may write OpenFGA tuples. They can grant anything in any organization, and groups of other
+// organizations may have the same names as those of the platform's administrators.
 func (s *Server) isAdmin(p auth.Principal) bool {
+	if !p.OfPlatformOrg() {
+		return false
+	}
 	groups := s.AdminGroups
 	if len(groups) == 0 {
 		groups = []string{"sys_admin"}
@@ -1210,7 +1215,7 @@ func objectName(ctx context.Context, name string) string {
 func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
 	if !s.isAdmin(p) {
-		writeErr(w, http.StatusForbidden, "ADMIN_ONLY", "P01 权限隔离：仅系统管理员角色组（sys_admin）可执行组织角色授权与撤权操作")
+		writeErr(w, http.StatusForbidden, "ADMIN_ONLY", "P01 权限隔离：仅平台组织（default）的系统管理员角色组（sys_admin）可执行组织角色授权与撤权操作")
 		return
 	}
 	if s.FGA == nil {

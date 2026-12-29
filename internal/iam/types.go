@@ -461,6 +461,7 @@ type AuditLog struct {
 // on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances
 // and <1s revocation enforcement.
 type RuntimePolicy struct {
+	// Clearances and markings of groups are named "<organization>:<group>", as organizations may have equal group names.
 	GroupClearances map[string]string            `json:"groupClearances"`
 	UserClearances  map[string]string            `json:"userClearances"`
 	GroupMarkings   map[string][]string          `json:"groupMarkings"`

@@ -870,9 +870,16 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 		GeneratedAt:     time.Now().UTC(),
 	}
 	groupByID := make(map[string]Group, len(groups))
+	// Services up to 1.2.0 look for the group's name alone, whatever the caller's organization. During an upgrade they
+	// get the default organization's groups that way, but none of the others.
+	for _, g := range groups {
+		if g.OrgID == platformOrgID {
+			pol.GroupClearances[g.Name] = g.Clearance
+		}
+	}
 	for _, g := range groups {
 		groupByID[g.ID] = g
-		pol.GroupClearances[g.Name] = higherClearance(pol.GroupClearances[g.Name], g.Clearance)
+		pol.GroupClearances[g.OrgID+":"+g.Name] = g.Clearance
 	}
 	userByID := make(map[string]User, len(users))
 	for _, u := range users {

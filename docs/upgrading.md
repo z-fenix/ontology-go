@@ -121,6 +121,26 @@
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
 
+### 同名的组和角色不再跨组织生效（安全修复）
+
+1.2.0 及以前的版本都受影响。有多个组织的部署请尽快升级。
+
+- **只有平台组织的管理员可以用 `X-Org-Id` 切换组织（请检查以前的操作）**：
+  - 此前切换组织时没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，否则返回 `403 CROSS_TENANT_FORBIDDEN`。在本组织内的权限不变。
+  - 用此语句列出其他组织里与平台管理员同名的组和角色。有结果时，请查看其成员在审计日志里的操作：`SELECT org_id, 'group' AS kind, name FROM iam."group" WHERE name = 'sys_admin' AND org_id <> 'default' UNION ALL SELECT org_id, 'role', name FROM iam.role WHERE name = 'platform_admin' AND org_id <> 'default';`
+  - **使用外部身份提供方时**：平台管理员的令牌里 `org_id`（或 `org`）必须是 `default`；没有设置 `ONTO_OIDC_REQUIRE_ORG=true` 时也可以不带。是其他值的，升级后不能再切换组织。
+  - **`ONTO_OMS_TOKEN`**：处理非默认组织的后台服务（如 `indexer`、`automate-service`），令牌也必须属于 `default` 组织的平台管理员。
+- **组的密级只在本组织内生效（请检查同名但密级不同的组）**：
+  - 此前各服务按组名查密级，不同组织的同名组都取其中最高的，成员可能看到本不该看到的属性。
+  - 升级后这些成员能看到的属性可能变少。用此语句列出受影响的组：`SELECT name, string_agg(org_id || '=' || clearance, ', ' ORDER BY org_id) AS clearances FROM iam."group" GROUP BY name HAVING count(DISTINCT clearance) > 1;`
+  - 请先升级 `iam-service`，再升级其他服务。升级期间，非默认组织的组密级可能暂不生效，成员只有个人密级或 `INTERNAL`；默认组织不受影响。
+- **智能体工作台的授权页只对平台管理员开放（请检查已有的授权）**：
+  - 此前这个页面（`POST /api/workbench/admin/permissions`）没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，并属于 `ONTO_WORKBENCH_ADMIN_GROUPS` 所列的组（默认 `sys_admin`），否则返回 `403 ADMIN_ONLY`。
+  - **已经写入的元组不会自动删除。** 有多个组织并使用工作台的部署，请查看谁有平台权限：`GET /api/v1/iam/fga/tuples?object=organization:default&relation=admin`、`?object=resource:iam_admin&relation=grant` 和 `?object=role:platform_admin&relation=assignee`，再用 `DELETE /api/v1/iam/fga/tuples` 删除多余的。
+  - 其他组织的管理员不能再在工作台里授权。平台管理员可以带 `X-Org-Id` 代为操作，授权写到该组织的对象上。
+
+以上无需迁移数据库。退回 1.2.0 也不用处理数据，但这些漏洞会重新出现。
+
 ---
 
 ## 升级到 1.2.0（从 1.1.0 升级）

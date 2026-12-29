@@ -25,7 +25,7 @@ func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
 				dis = append(dis, "finance_zhang")
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"groupClearances": map[string]string{"finance": clearance.Load().(string)},
+				"groupClearances": map[string]string{"default:finance": clearance.Load().(string)},
 				"userClearances":  map[string]string{},
 				"disabledUsers":   dis,
 				"revokedJtis":     rev,
@@ -67,7 +67,7 @@ func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
 	}
 
 	// 2. Dynamic clearance downgrade overrides stale JWT claim after refresh.
-	if got := rp.EffectiveClearance("finance_zhang", []string{"finance"}, "RESTRICTED"); got != "CONFIDENTIAL" {
+	if got := rp.EffectiveClearance("default", "finance_zhang", []string{"finance"}, "RESTRICTED"); got != "CONFIDENTIAL" {
 		t.Fatalf("live clearance = %q, want CONFIDENTIAL", got)
 	}
 	clearance.Store("INTERNAL")
@@ -78,7 +78,7 @@ func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
 	if err := rp.CheckRevoked("valid-jti", "finance_zhang", ""); err == nil {
 		t.Fatal("disabled user must be rejected immediately")
 	}
-	if got := rp.EffectiveClearance("finance_zhang", []string{"finance"}, "CONFIDENTIAL"); got != "INTERNAL" {
+	if got := rp.EffectiveClearance("default", "finance_zhang", []string{"finance"}, "CONFIDENTIAL"); got != "INTERNAL" {
 		t.Fatalf("downgraded live clearance = %q, want INTERNAL", got)
 	}
 

@@ -357,11 +357,50 @@ func TestOrgClaimEnforcementAndCrossTenantOverride(t *testing.T) {
 		t.Fatalf("expected 403 apperr, got %T %v", err, err)
 	}
 
-	// platform_admin can switch target tenant via X-Org-Id.
-	p.Roles = []string{"platform_admin"}
-	switched, err := ApplyOrgOverride(p, req)
-	if err != nil || switched.OrgID != "other-tenant" {
-		t.Fatalf("platform_admin switch = %+v, err=%v", switched, err)
+	// Only administrators of the platform organization can switch the organization with X-Org-Id. Another organization
+	// may have a group or role with the same name.
+	for _, tc := range []struct {
+		org     string
+		groups  []string
+		roles   []string
+		allowed bool
+	}{
+		{"default", nil, []string{"platform_admin"}, true},
+		{"default", []string{"sys_admin"}, nil, true},
+		{"", nil, []string{"platform_admin"}, true},
+		{"default", []string{"finance"}, []string{"org_admin"}, false},
+		{"acme", nil, []string{"platform_admin"}, false},
+		{"acme", []string{"sys_admin"}, nil, false},
+	} {
+		p, err := ApplyOrgOverride(Principal{ID: "alice", OrgID: tc.org, Groups: tc.groups, Roles: tc.roles}, req)
+		if tc.allowed && (err != nil || p.OrgID != "other-tenant" || !p.OfPlatformOrg()) {
+			t.Errorf("%s %v %v: organization %q, of the platform %t, %v, want other-tenant and true", tc.org, tc.groups, tc.roles, p.OrgID, p.OfPlatformOrg(), err)
+		}
+		if !tc.allowed && (err == nil || apperr.As(err).Code != "CROSS_TENANT_FORBIDDEN") {
+			t.Errorf("%s %v %v: organization %q, %v, want CROSS_TENANT_FORBIDDEN", tc.org, tc.groups, tc.roles, p.OrgID, err)
+		}
+	}
+}
+
+func TestClearancesOfGroupsBelongToTheirOrganization(t *testing.T) {
+	present := &RuntimePolicy{groupClearances: map[string]string{"default:ops": "CONFIDENTIAL", "ops": "CONFIDENTIAL", "acme:ops": "RESTRICTED"},
+		userClearances: map[string]string{"carol": "CONFIDENTIAL"}}
+	former := &RuntimePolicy{groupClearances: map[string]string{"ops": "RESTRICTED"}} // from an iam-service up to 1.2.0
+	for _, tc := range []struct {
+		name, org, user, want string
+		policy                *RuntimePolicy
+	}{
+		{"default organization", "default", "bob", "CONFIDENTIAL", present},
+		{"no organization", "", "bob", "CONFIDENTIAL", present},
+		{"group of acme", "acme", "bob", "RESTRICTED", present},
+		{"globex without a clearance for its group", "globex", "bob", "INTERNAL", present},
+		{"clearance of the user", "globex", "carol", "CONFIDENTIAL", present},
+		{"former names, default organization", "default", "bob", "RESTRICTED", former},
+		{"former names, acme", "acme", "bob", "INTERNAL", former},
+	} {
+		if got := tc.policy.EffectiveClearance(tc.org, tc.user, []string{"ops"}, "PUBLIC"); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
 
