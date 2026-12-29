@@ -109,6 +109,54 @@ type rawActionType struct {
 	Undoable           *bool                      `yaml:"undoable"`
 }
 
+// checkSystemReader checks what the function of an action type reads as a service account (AT017). fn is the node of
+// the function.
+func (c *compiler) checkSystemReader(f string, fn *yaml.Node, p string, sr *SystemReader) {
+	if sr == nil {
+		return
+	}
+	pos := fieldPos(f, fn, "systemReader")
+	c.checkKeys(f, fieldNode(fn, "systemReader"), p, "principalId", "objectTypes")
+	if sr.PrincipalID = strings.TrimSpace(sr.PrincipalID); sr.PrincipalID == "" {
+		c.errf("AT017", pos, p+".principalId", "the ID or username of an IAM service account is required")
+	}
+	if len(sr.ObjectTypes) == 0 {
+		c.errf("AT017", pos, p+".objectTypes", "at least one object type is required")
+	}
+	for _, typ := range keys(sr.ObjectTypes) {
+		path := p + ".objectTypes." + typ
+		ot := c.out.ObjectTypes[typ]
+		if ot == nil {
+			c.errf("AT017", pos, path, "unknown object type %q%s", typ, didYouMean(typ, keys(c.out.ObjectTypes)))
+			continue
+		}
+		if !ot.HasMaterializedTable() {
+			c.errf("AT017", pos, path, "object type %q is virtual; only stored objects can be read as a service account", typ)
+			continue
+		}
+		if len(sr.ObjectTypes[typ]) == 0 {
+			c.errf("AT017", pos, path, "list the properties that the function needs")
+		}
+		seen := map[string]bool{}
+		for _, name := range sr.ObjectTypes[typ] {
+			prop := ot.Properties[name]
+			switch {
+			case prop == nil:
+				c.errf("AT017", pos, path, "%s has no property %q%s", typ, name, didYouMean(name, keys(ot.Properties)))
+			case seen[name]:
+				c.errf("AT017", pos, path, "property %q is listed twice", name)
+			case prop.Cipher != nil:
+				c.errf("AT017", pos, path, "property %q is encrypted; a function cannot read its plaintext", name)
+			case prop.IsDerived():
+				c.errf("AT017", pos, path, "property %q is computed by queries and not stored", name)
+			case prop.Type.Base == TVector:
+				c.errf("AT017", pos, path, "property %q is a vector, which functions do not receive", name)
+			}
+			seen[name] = true
+		}
+	}
+}
+
 // ParamRef returns the parameter name in a bare "{{param}}" reference, or "" otherwise.
 // Used at runtime by the action engine to resolve rule targets.
 func ParamRef(s string) string { return paramRef(s) }
@@ -178,6 +226,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 				c.errf("AT014", fieldPos(f, n, "function"), path, "a relation is required")
 			}
 		}
+		c.checkSystemReader(f, fieldNode(n, "function"), p+".function.systemReader", at.Function.SystemReader)
 	}
 
 	// AT003 / AT016: submission criteria must declare either a boolean CEL expr or a hosted validation FunctionType.

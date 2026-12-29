@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
@@ -89,6 +90,11 @@ type Engine struct {
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
 	// objects as the requester (auth.RequesterTokens). Nil passes none.
 	RequesterToken func(ctx context.Context, approvalID string) (string, error)
+	// SystemAccounts resolves the service accounts that functions read as (function.systemReader). Without it, or
+	// without ReadAudit, such reads fail.
+	SystemAccounts SystemAccounts
+	// ReadAudit records what functions read as a service account.
+	ReadAudit audit.ReadAuditStore
 	// Now overrides time.Now for deterministic approval timeout tests.
 	Now func() time.Time
 
@@ -180,6 +186,8 @@ func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 		ScheduledActions: e.ScheduledActions,
 		Notify:           e.Notify,
 		RequesterToken:   e.RequesterToken,
+		SystemAccounts:   e.SystemAccounts,
+		ReadAudit:        e.ReadAudit,
 		Now:              e.Now,
 	}
 }
@@ -712,6 +720,11 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		Params: rp.values, Objects: map[string]*objstore.Object{}, Lists: map[string][]*objstore.Object{},
 		Reader: &scopedReader{ont: ont, loader: e.loader(ctx), e: e, actor: actor}, Actor: actor,
 	}
+	var system *systemReader
+	if at.Function.SystemReader != nil {
+		system = &systemReader{e: e, ont: ont, at: at, loader: e.loader(ctx), caller: actor}
+		in.SystemReader = system
+	}
 	for name, ref := range rp.refs {
 		in.Objects[name] = e.redactObjectForActor(ctx, ont, actor, objs[ref])
 	}
@@ -721,6 +734,11 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		}
 	}
 	edits, err := fn(ctx, in)
+	if system != nil {
+		if failed := system.failure(); failed != nil { // whatever the function made of it
+			return nil, failed
+		}
+	}
 	if err != nil {
 		var ae *apperr.Error
 		if errors.As(err, &ae) {

@@ -138,3 +138,25 @@ func TestIntegrationSecurityGovernanceRLSAndEgressExecution(t *testing.T) {
 		t.Fatalf("expected approved egress policy persisted, got %+v", egPol)
 	}
 }
+
+// The database restricts the kinds of change requests as well; it has to know each kind that the service accepts.
+func TestIntegrationEveryKindOfSecurityChangeCanBeStored(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	org := "org_seckinds_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM iam.security_change_request WHERE org_id = $1`, org) }()
+	for kind := range validSecurityChangeKinds {
+		if _, err := NewPGSecurityGovernanceStore(pool).CreateChangeRequest(ctx, SecurityChangeRequest{
+			OrgID: org, ChangeKind: kind, RequestedBy: "alice", Justification: "every kind", Status: SecStatusPending}); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+}

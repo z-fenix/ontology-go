@@ -107,6 +107,8 @@ type wireActor struct {
 type wireReader struct {
 	URL     string `json:"url"`
 	OSDKURL string `json:"osdkUrl,omitempty"`
+	// SystemURL serves reads as a service account; empty unless the action type declares function.systemReader.
+	SystemURL string `json:"systemUrl,omitempty"`
 }
 
 type functionRequest struct {
@@ -206,6 +208,7 @@ type invocation struct {
 	ctx             context.Context
 	ont             *spec.CompiledOntology
 	reader          Reader
+	system          SystemReader // nil unless the action type declares function.systemReader
 	actor           QueryActor
 	scenarioID      string
 	allowedWebhooks map[string]bool
@@ -240,12 +243,14 @@ func (c *FunctionCallbacks) get(token string) *invocation {
 	return c.live[token]
 }
 
-// Handler serves POST /{token}/get, POST /{token}/find, POST /{token}/webhooks/{webhook},
-// and GET/POST /{token}/osdk/*; mount it at /internal/function-reads.
+// Handler serves POST /{token}/get, POST /{token}/find, the same two under /{token}/system for reads as a service
+// account, POST /{token}/webhooks/{webhook}, and GET/POST /{token}/osdk/*; mount it at /internal/function-reads.
 func (c *FunctionCallbacks) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/{token}/get", c.readGet)
 	r.Post("/{token}/find", c.readFind)
+	r.Post("/{token}/system/get", c.systemGet)
+	r.Post("/{token}/system/find", c.systemFind)
 	r.Post("/{token}/webhooks/{webhook}", c.callWebhook)
 	r.Get("/{token}/osdk/*", c.proxyOSDK)
 	r.Post("/{token}/osdk/*", c.proxyOSDK)
@@ -305,37 +310,10 @@ func (c *FunctionCallbacks) readFind(w http.ResponseWriter, r *http.Request) {
 	if inv == nil {
 		return
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	dec.DisallowUnknownFields()
-	var req findRequest
-	if err := dec.Decode(&req); err != nil {
-		httpx.WriteError(w, r, apperr.BadRequest("INVALID_BODY", "invalid request body: %v", err))
+	req, f, err := decodeFind(inv.ont, r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
-	}
-	ot := inv.ont.ObjectTypes[req.Type]
-	if ot == nil {
-		httpx.WriteError(w, r, apperr.BadRequest("UNKNOWN_OBJECT_TYPE", "unknown object type %q", req.Type))
-		return
-	}
-	f := objstore.Filter{Eq: map[string]any{}, In: map[string][]any{}}
-	for k, v := range req.Eq {
-		cv, err := filterValue(ot, k, v)
-		if err != nil {
-			httpx.WriteError(w, r, err)
-			return
-		}
-		f.Eq[k] = cv
-	}
-	for k, vs := range req.In {
-		for _, v := range vs {
-			cv, err := filterValue(ot, k, v)
-			if err != nil {
-				httpx.WriteError(w, r, err)
-				return
-			}
-			f.In[k] = append(f.In[k], cv)
-		}
 	}
 	limit, everything := req.Limit, false
 	if limit <= 0 || limit > MaxFindResults {
@@ -360,6 +338,93 @@ func (c *FunctionCallbacks) readFind(w http.ResponseWriter, r *http.Request) {
 		out = append(out, toWire(o))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": out, "hasMore": more})
+}
+
+// decodeFind reads the request of a search and converts its values to the types of the properties.
+func decodeFind(ont *spec.CompiledOntology, r *http.Request) (findRequest, objstore.Filter, error) {
+	f := objstore.Filter{Eq: map[string]any{}, In: map[string][]any{}}
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+	var req findRequest
+	if err := dec.Decode(&req); err != nil {
+		return req, f, apperr.BadRequest("INVALID_BODY", "invalid request body: %v", err)
+	}
+	ot := ont.ObjectTypes[req.Type]
+	if ot == nil {
+		return req, f, apperr.BadRequest("UNKNOWN_OBJECT_TYPE", "unknown object type %q", req.Type)
+	}
+	for k, v := range req.Eq {
+		cv, err := filterValue(ot, k, v)
+		if err != nil {
+			return req, f, err
+		}
+		f.Eq[k] = cv
+	}
+	for k, vs := range req.In {
+		f.In[k] = []any{}
+		for _, v := range vs {
+			cv, err := filterValue(ot, k, v)
+			if err != nil {
+				return req, f, err
+			}
+			f.In[k] = append(f.In[k], cv)
+		}
+	}
+	return req, f, nil
+}
+
+// systemInvocation returns the invocation if its function may read as a service account.
+func (c *FunctionCallbacks) systemInvocation(w http.ResponseWriter, r *http.Request) *invocation {
+	inv := c.lookup(w, r)
+	if inv != nil && inv.system == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "SYSTEM_READ_NOT_DECLARED", "the action type declares no function.systemReader"))
+		return nil
+	}
+	return inv
+}
+
+func (c *FunctionCallbacks) systemGet(w http.ResponseWriter, r *http.Request) {
+	inv := c.systemInvocation(w, r)
+	if inv == nil {
+		return
+	}
+	var ref wireRef
+	if err := httpx.DecodeJSON(r, &ref); err != nil {
+		httpx.WriteError(w, r, inv.system.Fail(err))
+		return
+	}
+	o, err := inv.system.Get(inv.ctx, objstore.ObjectRef{Type: ref.Type, PK: ref.PK})
+	if err != nil {
+		httpx.WriteError(w, r, readError(err))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, toWire(o))
+}
+
+func (c *FunctionCallbacks) systemFind(w http.ResponseWriter, r *http.Request) {
+	inv := c.systemInvocation(w, r)
+	if inv == nil {
+		return
+	}
+	req, f, err := decodeFind(inv.ont, r)
+	if err == nil && req.Limit != 0 {
+		err = apperr.BadRequest("INVALID_BODY", "a search as a service account has no limit: it returns every match")
+	}
+	if err != nil {
+		httpx.WriteError(w, r, inv.system.Fail(err))
+		return
+	}
+	objs, err := inv.system.Find(inv.ctx, req.Type, f)
+	if err != nil {
+		httpx.WriteError(w, r, readError(err))
+		return
+	}
+	out := make([]*wireObject, 0, len(objs))
+	for _, o := range objs {
+		out = append(out, toWire(o))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
 }
 
 type webhookProxyRequest struct {
@@ -727,6 +792,7 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 	inv := &invocation{
 		ont:    ont,
 		reader: in.Reader,
+		system: in.SystemReader,
 		actor: QueryActor{
 			ID:            in.Actor.ID,
 			OrgID:         in.Actor.OrgID,
@@ -836,6 +902,9 @@ func (rt *RemoteRuntime) doInvoke(ctx context.Context, ref string, inv *invocati
 
 	cbBase := strings.TrimRight(rt.CallbackURL, "/") + "/internal/function-reads/" + token
 	req.Reader = wireReader{URL: cbBase, OSDKURL: cbBase + "/osdk"}
+	if inv.system != nil {
+		req.Reader.SystemURL = cbBase + "/system"
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err

@@ -25,6 +25,7 @@ const (
 	AddActionType         ChangeKind = "add_action_type"
 	DropActionType        ChangeKind = "drop_action_type"
 	ChangeActionParams    ChangeKind = "change_action_params"
+	ChangeSystemReader    ChangeKind = "change_system_reader"
 	AddFunctionType       ChangeKind = "add_function_type"
 	DropFunctionType      ChangeKind = "drop_function_type"
 	ChangeFunctionSig     ChangeKind = "change_function_signature"
@@ -198,6 +199,14 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 			if !sameParams(o, no) {
 				add(ChangeActionParams, path, false, "action parameters changed")
 			}
+		}
+		// Reviewers have to see what a function may read as a service account.
+		before, after := o.systemReader(), no.systemReader()
+		switch {
+		case after == nil && before != nil:
+			add(ChangeSystemReader, path+".function.systemReader", false, "the function no longer reads as a service account")
+		case !before.Covers(after) || !after.Covers(before):
+			add(ChangeSystemReader, path+".function.systemReader", false, "the function reads as service account "+after.String())
 		}
 	}
 	// Function types: read-only compute functions hold no stored data, so changes are non-breaking.

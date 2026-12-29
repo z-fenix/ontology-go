@@ -31,6 +31,8 @@ const (
 	SecChangeAuditRetention = "AUDIT_RETENTION"
 	SecChangeRoleBinding    = "ROLE_BINDING"
 	SecChangeCipherLicense  = "CIPHER_LICENSE"
+	// SecChangeServicePrincipalGrant lets the functions of an ontology read as a service account.
+	SecChangeServicePrincipalGrant = "SERVICE_PRINCIPAL_GRANT"
 
 	SecStatusPending   = "PENDING"
 	SecStatusApproved  = "APPROVED"
@@ -43,13 +45,14 @@ const (
 )
 
 var validSecurityChangeKinds = map[string]bool{
-	SecChangeMarkingPolicy:  true,
-	SecChangeRestrictedView: true,
-	SecChangeEgressPolicy:   true,
-	SecChangeSCIMToken:      true,
-	SecChangeAuditRetention: true,
-	SecChangeRoleBinding:    true,
-	SecChangeCipherLicense:  true,
+	SecChangeMarkingPolicy:         true,
+	SecChangeRestrictedView:        true,
+	SecChangeEgressPolicy:          true,
+	SecChangeSCIMToken:             true,
+	SecChangeAuditRetention:        true,
+	SecChangeRoleBinding:           true,
+	SecChangeCipherLicense:         true,
+	SecChangeServicePrincipalGrant: true,
 }
 
 // SecurityGovernancePolicy controls organization-wide Four-Eyes approval for high-risk
@@ -859,6 +862,8 @@ func (s *Service) executeSecurityChange(ctx context.Context, approver *ResolvedI
 		return map[string]any{"status": "APPROVED", "targetId": req.TargetID, "policy": req.Payload}, nil
 	case SecChangeCipherLicense:
 		return s.executeCipherLicenseSecurityChange(ctx, approver, req)
+	case SecChangeServicePrincipalGrant:
+		return s.executeServicePrincipalGrant(ctx, approver, req)
 	default:
 		return nil, fmt.Errorf("unsupported change kind %q", req.ChangeKind)
 	}

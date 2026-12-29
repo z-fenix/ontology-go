@@ -2,6 +2,8 @@ package spec
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -208,6 +210,54 @@ type ActionFunction struct {
 	// EditRelations names, per object type with an authz block, the OpenFGA relation the caller needs on an object
 	// the function edits or links without it being a parameter. Types that are missing here may not be touched.
 	EditRelations map[string]string `yaml:"editRelations,omitempty" json:"editRelations,omitempty"`
+	// SystemReader lets the function of an action type read declared data as a service account.
+	SystemReader *SystemReader `yaml:"systemReader,omitempty" json:"systemReader,omitempty"`
+}
+
+// SystemReader names a service account and the only properties that a function may read as it (AT017). An administrator
+// has to grant the account to the ontology. Everything else is still read as the caller.
+type SystemReader struct {
+	PrincipalID string              `yaml:"principalId" json:"principalId"`
+	ObjectTypes map[string][]string `yaml:"objectTypes" json:"objectTypes"` // object type -> properties
+}
+
+// systemReader is nil when at or its function reads only as the caller.
+func (at *ActionType) systemReader() *SystemReader {
+	if at == nil || at.Function == nil {
+		return nil
+	}
+	return at.Function.SystemReader
+}
+
+// String names the account and what is read as it, for example "svc-check: Invoice(number, unitId)".
+func (sr *SystemReader) String() string {
+	var types []string
+	for _, typ := range slices.Sorted(maps.Keys(sr.ObjectTypes)) {
+		types = append(types, typ+"("+strings.Join(sr.ObjectTypes[typ], ", ")+")")
+	}
+	return sr.PrincipalID + ": " + strings.Join(types, ", ")
+}
+
+// Covers reports whether sr allows everything that other does. Nil allows nothing.
+func (sr *SystemReader) Covers(other *SystemReader) bool {
+	if other == nil {
+		return true
+	}
+	if sr == nil || sr.PrincipalID != other.PrincipalID {
+		return false
+	}
+	for typ, props := range other.ObjectTypes {
+		allowed, ok := sr.ObjectTypes[typ]
+		if !ok {
+			return false
+		}
+		for _, p := range props {
+			if !slices.Contains(allowed, p) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ActionType is a governed write operation.

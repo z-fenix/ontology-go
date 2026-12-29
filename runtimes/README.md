@@ -57,6 +57,48 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 
 这两个接口和 Go 函数走同样的规则：按调用者做可见性检查（看不到的对象等同于不存在），共用每次调用 10 万个对象的读取上限。读回调的令牌在调用结束后立即失效。
 
+### 以服务账号读取
+
+有些校验需要调用者看不到的数据，例如发票号是否已被别的单位录入。动作类型可以声明让函数以一个 IAM 服务账号读取指定的属性：
+
+```yaml
+actionType:
+  apiName: registerInvoice
+  function:
+    runtime: finance_fn
+    ref: registerInvoice
+    systemReader:
+      principalId: svc-invoice-check        # 服务账号的 ID 或用户名
+      objectTypes:
+        Invoice: [invoiceNo, unitId, status] # 只能读这些属性，不支持“全部”
+```
+
+使用前由管理员把账号授权给本体，否则发布返回 `422 AT017`：
+
+```bash
+curl -X POST "$IAM_URL/api/v1/iam/service-principal-grants" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"ontology": "finance", "principalId": "svc-invoice-check", "description": "发票查重"}'
+```
+
+函数用单独的接口读取，原来的 `get`、`find` 不变，仍按调用者的权限：
+
+| | 读一个对象 | 查询 |
+|---|---|---|
+| Go | `req.SystemReader.Get(ctx, "Invoice", pk)` | `req.SystemReader.Find(ctx, "Invoice", map[string]any{"invoiceNo": no})` |
+| TypeScript | `ctx.systemReader.get("Invoice", pk)` | `ctx.systemReader.find("Invoice", { eq: { invoiceNo: no } })` |
+| Python | `ctx.system_reader.get("Invoice", pk)` | `ctx.system_reader.find("Invoice", eq={"invoiceNo": no})` |
+
+自行实现协议的服务向 `reader.systemUrl` 下的 `POST /get` 和 `POST /find` 发请求，格式与上面相同，但 `/find` 不接受 `limit`。动作类型没有声明时，请求里没有 `systemUrl`。
+
+- **以账号自己的权限为上限。** 对象按 OpenFGA 里 `user:<用户名>` 的 `viewer` 关系、密级、标记和行级规则检查。权限在每次函数调用时查询，停用账号或撤销授权后，下一次调用就读不到。
+- **读不全就失败。** 有对象或声明的属性对该账号不可见、符合条件的对象超过 10000 个，或读取出错时，整个动作失败，即使函数忽略了这个错误。对象不存在不算失败。
+- **查询条件**只能用声明过的属性和主键。
+- **每次读取都写入 `audit.read_log`**，渠道是 `function_system_read`，操作者是服务账号，`metadata` 里有实际调用者、动作和函数。写不进审计就不返回数据。
+- **只对主干上生效的版本有效。** 在分支上执行、请求指定了函数版本，或指定的旧本体版本允许读取的更多时，返回 `403 SYSTEM_READ_NOT_PUBLISHED`。
+- **函数读到的内容可能被调用者看到。** 平台不检查函数把什么写进编辑、拒绝信息和 webhook 请求。请只声明必需的属性，并评审函数代码。例如拒绝时只说“发票号已存在”，不要说是哪个单位录入的。
+- **写权限不变。** 函数修改的对象仍须调用者看得见并有权修改。
+- **不能防并发。** 查完“没有重复”之后，别人仍可能同时新建一条。查重请让主键由发票号决定，余额类校验请同时修改同一个账户对象。
+- 只读函数和提交校验函数不支持 `systemReader`。
+
 **运行时只计算编辑，不直接写库。** 返回的编辑由 Action Service 做类型转换和约束校验，再和规则产生的编辑一样，在一个事务里提交。
 
 ## 运行时内部的单次调用隔离

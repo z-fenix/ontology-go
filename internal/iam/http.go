@@ -246,6 +246,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/cipher/licenses", h.requireAdmin(h.handleGrantCipherLicense))
 		r.Delete("/cipher/licenses/{id}", h.requireAdmin(h.handleRevokeCipherLicense))
 
+		// Service accounts that the functions of an ontology may read as
+		r.Get("/service-principal-grants", h.requireAdmin(h.handleListServicePrincipalGrants))
+		r.Post("/service-principal-grants", h.requireAdmin(h.handleGrantServicePrincipal))
+		r.Delete("/service-principal-grants/{id}", h.requireAdmin(h.handleRevokeServicePrincipalGrant))
+
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
 		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
 		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))

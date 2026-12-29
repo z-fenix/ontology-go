@@ -9,6 +9,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -96,7 +97,7 @@ func compileEventSubOntology(t *testing.T) *spec.CompiledOntology {
 func TestEvaluatorZeroLeakageEdgeMatrixCipherMaskAndRedaction(t *testing.T) {
 	ont := compileEventSubOntology(t)
 	sub := ont.EventSubscriptions["apacCriticalAlertStream"]
-	principal := &ServicePrincipalProfile{
+	principal := &serviceprincipal.Profile{
 		ID:         "usr_svc_1",
 		Username:   "svc-apac-ops",
 		OrgID:      "default",

@@ -18,6 +18,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -127,7 +128,7 @@ func TestIntegrationEventSubscriptionFlushAuditAndDLQReplayRevocation(t *testing
 	readAudit := audit.NewPGReadAuditStore(pool)
 	eng := &Engine{
 		Pool:       pool,
-		Principals: NewPGIAMServicePrincipalResolver(pool),
+		Principals: serviceprincipal.NewPGResolver(pool),
 		Evaluator:  Evaluator{Authorizer: authz.AllowAll{}},
 		Targets:    tgt,
 		ReadAudit:  readAudit,

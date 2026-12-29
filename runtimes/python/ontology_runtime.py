@@ -76,6 +76,26 @@ class Found(list):
         self.has_more = has_more
 
 
+class SystemReader:
+    """Reads the properties that the action type lists in function.systemReader, as the service account named there and
+    whatever the caller may see.
+
+    If a read is not complete, or fails for another reason than a missing object, the whole action fails, whatever the
+    function returns. The caller sees what ends up in edits and rejections.
+    """
+
+    def __init__(self, call):
+        self._call = call
+
+    def get(self, type_, pk):
+        """Reads one object; raises ReadError if there is none."""
+        return Obj(self._call("get", {"type": type_, "pk": pk}))
+
+    def find(self, type_, eq=None, in_=None):
+        """Finds every object that matches; more than 10000 are an error."""
+        return [Obj(o) for o in self._call("find", {"type": type_, "eq": eq or {}, "in": in_ or {}}).get("data") or []]
+
+
 class Context:
     def __init__(self, req, timeout=10):
         self.ref = req["ref"]
@@ -90,10 +110,14 @@ class Context:
         self._reader = reader.get("url", "")
         self.osdk_url = reader.get("osdkUrl") or ((self._reader + "/osdk") if self._reader else "")
         self._timeout = timeout
+        # None unless the action type declares function.systemReader.
+        self.system_reader = None
+        if reader.get("systemUrl"):
+            self.system_reader = SystemReader(lambda op, body: self._call(op, body, reader["systemUrl"]))
 
-    def _call(self, op, body):
+    def _call(self, op, body, base=None):
         data = json.dumps(body).encode()
-        r = urllib.request.Request(self._reader + "/" + op, data=data, method="POST",
+        r = urllib.request.Request((base or self._reader) + "/" + op, data=data, method="POST",
                                    headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(r, timeout=self._timeout) as resp:

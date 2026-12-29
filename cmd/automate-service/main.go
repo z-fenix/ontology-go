@@ -66,6 +66,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 	"github.com/acme/ontology/internal/writeback"
@@ -369,6 +370,8 @@ func run() error {
 			RuntimeSelector:  rtReg.Select,
 			Dispatcher:       dispatcher,
 			Approvals:        &action.PGApprovalStore{DB: pool},
+			SystemAccounts:   serviceprincipal.NewPGResolver(pool),
+			ReadAudit:        audit.NewPGReadAuditStore(pool),
 			ScheduledActions: &action.PGScheduledActionStore{DB: pool},
 			Notify:           notifySvc,
 			SyncWait:         envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
