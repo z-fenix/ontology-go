@@ -75,6 +75,7 @@ var organizationSeed = []string{
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,
 	`INSERT INTO iam."group" (org_id, id, name, display_name, path) VALUES ($1, $1 || '-group', $1 || '-group', 'G', '/g')`,
 	`INSERT INTO iam."user" (org_id, id, username, display_name, primary_group_id) VALUES ($1, $1 || '-user', $1 || '-user', 'Jane Doe', $1 || '-group')`,
+	`INSERT INTO iam.service_principal_grant (org_id, id, ontology, principal_id) VALUES ($1, $1 || '-spg', 'probe', $1 || '-user')`,
 	`INSERT INTO iam.role (org_id, id, name, display_name) VALUES ($1, $1 || '-role', 'r', 'R')`,
 	`INSERT INTO iam.role_assignment (role_id, subject_type, subject_id) VALUES ($1 || '-role', 'group', $1 || '-group'), ('erasure-probe-shared-role', 'user', $1 || '-user')`,
 	`INSERT INTO iam.identity_provider (org_id, id, name, display_name, provider_type) VALUES ($1, $1 || '-idp', $1 || '-idp', 'I', 'SAML')`,

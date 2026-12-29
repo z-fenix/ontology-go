@@ -31,6 +31,9 @@ const (
 	// HeaderChannel identifies the upstream access channel forwarded to query-service (rest|graphql|mcp|workbench).
 	HeaderChannel = "X-Onto-Channel"
 
+	// ChannelFunctionSystemRead marks reads of functions as a service account.
+	ChannelFunctionSystemRead = "function_system_read"
+
 	ModeSensitive = "sensitive"
 	ModeAllSync   = "all_sync"
 
@@ -185,7 +188,7 @@ func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
-	case "media_reference", "virtual_table", "aip_multimodal", "event_subscription":
+	case "media_reference", "virtual_table", "aip_multimodal", "event_subscription", ChannelFunctionSystemRead:
 		return true
 	}
 	return IsSensitiveRead(evt.Operation, evt.Sensitivity, evt.Markings)

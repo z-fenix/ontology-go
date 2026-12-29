@@ -168,6 +168,35 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "systemReader": {
+              "type": "object",
+              "description": "Lets the function read the listed properties as an IAM service account, whatever the caller may see. An administrator has to grant the account to the ontology (AT017).",
+              "additionalProperties": false,
+              "required": [
+                "principalId",
+                "objectTypes"
+              ],
+              "properties": {
+                "principalId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "objectTypes": {
+                  "type": "object",
+                  "description": "Object type -> the properties the function may read as the service account.",
+                  "minProperties": 1,
+                  "additionalProperties": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
             }
           }
         },

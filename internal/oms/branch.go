@@ -263,6 +263,9 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	if err := s.checkEventSubscriptionPrincipals(ctx, ont); err != nil {
 		return &PublishResult{Status: StatusFailed}, err
 	}
+	if err := s.checkSystemReaders(ctx, ont); err != nil {
+		return &PublishResult{Status: StatusFailed}, err
+	}
 	headCompiled, err := s.branchCompiled(ctx, ontology, branch, b.HeadVersion)
 	if err != nil {
 		return nil, err

@@ -12,198 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/spec"
-	"github.com/acme/ontology/internal/tenant"
 )
-
-// ServicePrincipalProfile captures the live IAM authorization state of one ACTIVE SERVICE principal.
-type ServicePrincipalProfile struct {
-	ID         string
-	Username   string
-	OrgID      string
-	Email      string
-	Department string
-	Groups     []string
-	Roles      []string
-	Clearance  string
-	Markings   []string
-	Attributes map[string]any
-}
-
-// ServicePrincipalResolver resolves an ACTIVE IAM Service Principal in the active tenant org.
-// Returns (nil, nil) when the principal does not exist, is not kind=SERVICE, or is DISABLED/LOCKED.
-type ServicePrincipalResolver interface {
-	ResolveActiveServicePrincipal(ctx context.Context, principalID string) (*ServicePrincipalProfile, error)
-}
-
-// PGIAMServicePrincipalResolver queries live iam.* PostgreSQL tables under strict PG 19 RLS.
-type PGIAMServicePrincipalResolver struct {
-	Pool *pgxpool.Pool
-}
-
-// NewPGIAMServicePrincipalResolver builds a PostgreSQL-backed ServicePrincipalResolver.
-func NewPGIAMServicePrincipalResolver(pool *pgxpool.Pool) *PGIAMServicePrincipalResolver {
-	if pool == nil {
-		return nil
-	}
-	return &PGIAMServicePrincipalResolver{Pool: pool}
-}
-
-func sensitivityRankStr(s string) int {
-	switch strings.ToUpper(strings.TrimSpace(s)) {
-	case "PUBLIC":
-		return 0
-	case "INTERNAL":
-		return 1
-	case "CONFIDENTIAL":
-		return 2
-	case "RESTRICTED":
-		return 3
-	default:
-		return -1
-	}
-}
-
-// ResolveActiveServicePrincipal resolves live groups, roles, clearance, markings, and attributes
-// for an ACTIVE SERVICE principal in the caller's organization.
-func (r *PGIAMServicePrincipalResolver) ResolveActiveServicePrincipal(ctx context.Context, principalID string) (*ServicePrincipalProfile, error) {
-	if r == nil || r.Pool == nil {
-		return nil, nil
-	}
-	pid := strings.TrimSpace(principalID)
-	if pid == "" {
-		return nil, nil
-	}
-	orgID := tenant.OrgFrom(ctx)
-	var prof *ServicePrincipalProfile
-	err := tenant.WithReadTx(ctx, r.Pool, func(tx pgx.Tx) error {
-		var id, username, email, clearance, primaryGroupID string
-		var attrsRaw []byte
-		err := tx.QueryRow(ctx, `
-SELECT id, username, email, clearance, COALESCE(primary_group_id, ''), attributes
-FROM iam."user"
-WHERE org_id = $1 AND kind = 'SERVICE' AND status = 'ACTIVE' AND (username = $2 OR id = $2)
-LIMIT 1`, orgID, pid).Scan(&id, &username, &email, &clearance, &primaryGroupID, &attrsRaw)
-		if err == pgx.ErrNoRows {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		groupIDs := map[string]bool{}
-		groupNames := map[string]bool{}
-		effClearance := strings.ToUpper(strings.TrimSpace(clearance))
-		grows, err := tx.Query(ctx, `
-SELECT g.id, g.name, g.clearance
-FROM iam."group" g
-LEFT JOIN iam.user_group ug ON ug.group_id = g.id AND ug.user_id = $2
-WHERE g.org_id = $1 AND (ug.user_id IS NOT NULL OR g.id = $3)`, orgID, id, primaryGroupID)
-		if err != nil {
-			return err
-		}
-		for grows.Next() {
-			var gid, gname, gcl string
-			if err := grows.Scan(&gid, &gname, &gcl); err != nil {
-				grows.Close()
-				return err
-			}
-			groupIDs[gid] = true
-			groupNames[gname] = true
-			if sensitivityRankStr(gcl) > sensitivityRankStr(effClearance) {
-				effClearance = strings.ToUpper(strings.TrimSpace(gcl))
-			}
-		}
-		grows.Close()
-		if err := grows.Err(); err != nil {
-			return err
-		}
-		if effClearance == "" {
-			effClearance = "INTERNAL"
-		}
-
-		gIDList := make([]string, 0, len(groupIDs))
-		for gid := range groupIDs {
-			gIDList = append(gIDList, gid)
-		}
-
-		roleSet := map[string]bool{}
-		rrows, err := tx.Query(ctx, `
-SELECT DISTINCT r.name
-FROM iam.role r
-JOIN iam.role_assignment ra ON ra.role_id = r.id
-WHERE r.org_id = $1
-  AND ((ra.subject_type = 'user' AND ra.subject_id = $2)
-    OR (ra.subject_type = 'group' AND ra.subject_id = ANY($3)))`, orgID, id, gIDList)
-		if err != nil {
-			return err
-		}
-		for rrows.Next() {
-			var rname string
-			if err := rrows.Scan(&rname); err != nil {
-				rrows.Close()
-				return err
-			}
-			roleSet[rname] = true
-		}
-		rrows.Close()
-		if err := rrows.Err(); err != nil {
-			return err
-		}
-
-		markingSet := map[string]bool{}
-		mrows, err := tx.Query(ctx, `
-SELECT DISTINCT m.category || ':' || m.name
-FROM iam.marking m
-JOIN iam.principal_marking pm ON pm.marking_id = m.id AND pm.org_id = m.org_id
-WHERE m.org_id = $1
-  AND ((pm.subject_type = 'user' AND pm.subject_id = $2)
-    OR (pm.subject_type = 'group' AND pm.subject_id = ANY($3)))`, orgID, id, gIDList)
-		if err != nil {
-			return err
-		}
-		for mrows.Next() {
-			var mk string
-			if err := mrows.Scan(&mk); err != nil {
-				mrows.Close()
-				return err
-			}
-			markingSet[mk] = true
-		}
-		mrows.Close()
-		if err := mrows.Err(); err != nil {
-			return err
-		}
-
-		attrs := map[string]any{}
-		if len(attrsRaw) > 0 {
-			_ = json.Unmarshal(attrsRaw, &attrs)
-		}
-		dept, _ := attrs["department"].(string)
-
-		prof = &ServicePrincipalProfile{
-			ID:         id,
-			Username:   username,
-			OrgID:      orgID,
-			Email:      email,
-			Department: dept,
-			Groups:     sortedMapKeys(groupNames),
-			Roles:      sortedMapKeys(roleSet),
-			Clearance:  effClearance,
-			Markings:   authz.NormalizeMarkings(sortedMapKeys(markingSet)),
-			Attributes: attrs,
-		}
-		return nil
-	})
-	return prof, err
-}
 
 // RawObjectTransition captures the internal before/after state of one edits.outbox event
 // evaluated (and re-evaluated on DLQ replay) against a subscription's service principal.
@@ -273,7 +88,7 @@ func parseSubWhere(raw map[string]any) (*objstore.Where, error) {
 }
 
 func (ev *Evaluator) checkFGA(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType,
-	principal *ServicePrincipalProfile, pk, relation string, props map[string]any) (bool, error) {
+	principal *serviceprincipal.Profile, pk, relation string, props map[string]any) (bool, error) {
 	if ot.Authz == nil || ev.Authorizer == nil {
 		return true, nil
 	}
@@ -295,7 +110,7 @@ func (ev *Evaluator) checkFGA(ctx context.Context, ont *spec.CompiledOntology, o
 	return false, nil
 }
 
-func principalUserRefs(p *ServicePrincipalProfile) []string {
+func principalUserRefs(p *serviceprincipal.Profile) []string {
 	if p == nil {
 		return nil
 	}
@@ -311,7 +126,7 @@ func principalUserRefs(p *ServicePrincipalProfile) []string {
 
 func (ev *Evaluator) evalState(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType,
 	sub *spec.EventSubscription, parsedFilter *objstore.Where, filterFields []string,
-	principal *ServicePrincipalProfile, pk string, props map[string]any, markings []string) (evaluatedState, error) {
+	principal *serviceprincipal.Profile, pk string, props map[string]any, markings []string) (evaluatedState, error) {
 	if props == nil || principal == nil {
 		return evaluatedState{}, nil
 	}
@@ -439,7 +254,7 @@ func (ev *Evaluator) evalState(ctx context.Context, ont *spec.CompiledOntology, 
 // under principal's live permissions. Returns (nil, nil) when the event must be silently dropped
 // or suppressed (invisible->invisible, event type not subscribed, or only unauthorized columns changed).
 func (ev *Evaluator) Evaluate(ctx context.Context, ont *spec.CompiledOntology, sub *spec.EventSubscription,
-	principal *ServicePrincipalProfile, tr RawObjectTransition) (*DeliveredEvent, error) {
+	principal *serviceprincipal.Profile, tr RawObjectTransition) (*DeliveredEvent, error) {
 	if ont == nil || sub == nil || !sub.Enabled || principal == nil {
 		return nil, nil
 	}

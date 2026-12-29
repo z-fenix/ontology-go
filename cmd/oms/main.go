@@ -28,6 +28,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -74,6 +75,7 @@ func main() {
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
 	svc.SetServicePrincipalChecker(store.MissingActiveServicePrincipals)
+	svc.SetServicePrincipalGrants(serviceprincipal.NewPGResolver(pool).Ungranted)
 	pkgPolicy, err := pkgbundle.VerifyPolicyFromEnv()
 	if err != nil {
 		slog.Error("package signature verification configuration", "err", err)

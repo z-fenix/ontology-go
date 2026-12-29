@@ -47,6 +47,13 @@ before(async () => {
         return;
       }
       const body = raw ? JSON.parse(raw) : {};
+      if (req.url?.includes("/system/")) {
+        const known = body.type === "Invoice" && (body.eq?.number === "100" || body.pk === "I-1");
+        const invoice = { type: "Invoice", pk: "I-1", version: 2, props: { number: "100" } };
+        res.writeHead(known ? 200 : 422, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(!known ? { errorCode: "SYSTEM_READ_NOT_DECLARED", message: "not listed" } : req.url.endsWith("/get") ? invoice : { data: [invoice] }));
+        return;
+      }
       const ok = req.url?.endsWith("/find") && body.type === "WorkOrder";
       const out = ok ? { data: [{ type: "WorkOrder", pk: "WO-1", version: 4, props: { status: "OPEN" } }], hasMore: body.limit === 1 } : { message: "not visible" };
       res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
@@ -92,6 +99,27 @@ test("a search says whether there are more matches, and has no limit unless aske
   const [status] = await invoke({ ...request(), ref: "searches" });
   assert.equal(status, 200);
   assert.deepEqual(seen, [[1, ["WO-1"], true], [1, ["WO-1"], false]]);
+});
+
+test("reads as a service account go to their own address", async () => {
+  const seen: unknown[] = [];
+  register("systemReads", async (ctx) => {
+    if (!ctx.systemReader) {
+      seen.push("none");
+      return [];
+    }
+    seen.push((await ctx.systemReader.find("Invoice", { eq: { number: "100" } })).map((o) => o.pk));
+    seen.push((await ctx.systemReader.get("Invoice", "I-1")).props);
+    await assert.rejects(ctx.systemReader.find("Payment"), /not listed/);
+    return [];
+  });
+  const req = request();
+  req.ref = "systemReads";
+  await invoke(req);
+  req.reader.systemUrl = `${readerURL}/system`;
+  const [status, body] = await invoke(req);
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(seen, ["none", ["I-1"], { number: "100" }]);
 });
 
 test("links carry the versions of both objects", () => {

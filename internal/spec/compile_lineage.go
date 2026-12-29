@@ -745,6 +745,13 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			for _, wh := range at.Function.Webhooks {
 				addEdge(actID, "webhook:"+wh, "SIDE_EFFECT")
 			}
+			if sr := at.Function.SystemReader; sr != nil {
+				for _, typ := range sortedMapKeys(sr.ObjectTypes) {
+					for _, prop := range sr.ObjectTypes[typ] {
+						addEdge("prop:"+typ+"."+prop, actID, "SYSTEM_READ")
+					}
+				}
+			}
 		}
 	}
 
