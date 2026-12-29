@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // FGABridge synchronizes IAM entities (Organizations, tree Groups, Roles, PermissionGrants)
@@ -215,7 +216,12 @@ func (b *FGABridge) doFGA(ctx context.Context, method, path string, in any) (jso
 // AccountToFGA names an account in OpenFGA. The name is the same for people, services and agents, because usernames are
 // unique among all of them and the services that check permissions ask for user:<username> without knowing the kind.
 func AccountToFGA(username string) string {
-	return "user:" + username
+	return authz.AccountName(username)
+}
+
+// identityToFGA names whoever signed in: an account, or an application or automation, which have none.
+func identityToFGA(ctx context.Context, u *User) string {
+	return authz.UserName(tenant.WithOrg(ctx, u.OrgID), u.Username)
 }
 
 // SubjectToFGA formats a user/group/role subject into OpenFGA user notation.

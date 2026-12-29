@@ -739,7 +739,7 @@ func (h *Handler) handleCheckPermission(w http.ResponseWriter, r *http.Request) 
 	}
 	user := req.User
 	if user == "" || !h.isAdmin(r.Context()) {
-		user = AccountToFGA(cc.Identity.User.Username)
+		user = identityToFGA(r.Context(), cc.Identity.User)
 	}
 	allowed, err := h.Svc.FGA.Check(r.Context(), user, req.Relation, req.Object)
 	if err != nil {
