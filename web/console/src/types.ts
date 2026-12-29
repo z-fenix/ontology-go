@@ -1042,11 +1042,36 @@ export interface ImportedObjectType {
   propertyOrder?: string[];
 }
 
+export interface ReverseFederationLink {
+  linkType: string;
+  consumerOntology?: string;
+  consumerObjectType: string;
+  consumerNavName: string;
+  fkProperty: string;
+  providerObjectType: string;
+  reverseNavName: string;
+  cardinality: "ONE" | "MANY";
+}
+
+export interface CrossOntologyDerivedRef {
+  localType: string;
+  localProperty: string;
+  localFkField: string;
+  linkName: string;
+  targetOntology: string;
+  targetType: string;
+  targetField: string;
+}
+
 export interface ReferencedExportAssets {
   valueTypes?: string[];
   sharedProperties?: string[];
   interfaceTypes?: string[];
   objectTypes?: string[];
+  linkTypes?: string[];
+  reverseLinks?: ReverseFederationLink[];
+  interfaceImplementations?: Record<string, string[]>;
+  derivedDependencies?: CrossOntologyDerivedRef[];
 }
 
 export interface OntologyImportRef {
@@ -1064,6 +1089,7 @@ export interface FederationDependenciesResponse {
   version: number;
   exports?: OntologyExports | null;
   imports?: OntologyImport[];
+  importedObjectTypes?: Record<string, ImportedObjectType>;
   upstreamProviders: OntologyImportRef[];
   downstreamConsumers: OntologyImportRef[];
 }

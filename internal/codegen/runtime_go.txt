@@ -61,6 +61,7 @@ func (e *OntologyError) Error() string {
 
 // OntologyObject is one object returned by query-service.
 type OntologyObject[P any] struct {
+	Ontology       string         `json:"ontology,omitempty"`
 	Type           string         `json:"type"`
 	PK             string         `json:"pk"`
 	RID            string         `json:"rid"`
@@ -270,12 +271,13 @@ func ElemMatch(field string, where Where) Where {
 
 // SearchRequest parameterizes an object or interface search.
 type SearchRequest struct {
-	Where           Where     `json:"where,omitempty"`
-	OrderBy         []OrderBy `json:"orderBy,omitempty"`
-	PageSize        int       `json:"pageSize,omitempty"`
-	PageToken       string    `json:"pageToken,omitempty"`
-	OntologyVersion *int64    `json:"ontologyVersion,omitempty"`
-	AsOf            string    `json:"asOf,omitempty"`
+	Where            Where     `json:"where,omitempty"`
+	OrderBy          []OrderBy `json:"orderBy,omitempty"`
+	PageSize         int       `json:"pageSize,omitempty"`
+	PageToken        string    `json:"pageToken,omitempty"`
+	OntologyVersion  *int64    `json:"ontologyVersion,omitempty"`
+	AsOf             string    `json:"asOf,omitempty"`
+	IncludeFederated bool      `json:"includeFederated,omitempty"`
 }
 
 // TextSearchRequest parameterizes full-text BM25 search.
@@ -341,13 +343,14 @@ type MultiObjectHybridSearchRequest struct {
 
 // AggregateRequest parameterizes a GROUP BY aggregation.
 type AggregateRequest struct {
-	Where           Where         `json:"where,omitempty"`
-	GroupBy         []string      `json:"groupBy,omitempty"`
-	GroupByBuckets  []GroupBucket `json:"groupByBuckets,omitempty"`
-	Metrics         []Metric      `json:"metrics,omitempty"`
-	Limit           int           `json:"limit,omitempty"`
-	OntologyVersion *int64        `json:"ontologyVersion,omitempty"`
-	AsOf            string        `json:"asOf,omitempty"`
+	Where            Where         `json:"where,omitempty"`
+	GroupBy          []string      `json:"groupBy,omitempty"`
+	GroupByBuckets   []GroupBucket `json:"groupByBuckets,omitempty"`
+	Metrics          []Metric      `json:"metrics,omitempty"`
+	Limit            int           `json:"limit,omitempty"`
+	OntologyVersion  *int64        `json:"ontologyVersion,omitempty"`
+	AsOf             string        `json:"asOf,omitempty"`
+	IncludeFederated bool          `json:"includeFederated,omitempty"`
 }
 
 // AggregateGroup is one grouped aggregation bucket.

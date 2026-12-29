@@ -458,12 +458,17 @@ export function searchInterface(
   cfg: SessionConfig,
   iface: string,
   body: Record<string, unknown>,
+  opts?: { targetBranch?: string },
 ): Promise<Page<ObjectView>> {
+  const headers: Record<string, string> = {};
+  if (opts?.targetBranch?.trim()) {
+    headers["X-Onto-Target-Branch"] = opts.targetBranch.trim();
+  }
   return requestJson<Page<ObjectView>>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/interfaces/${enc(iface)}/search`,
     cfg,
-    { method: "POST", body, includeScenario: true },
+    { method: "POST", body, includeScenario: true, headers: Object.keys(headers).length ? headers : undefined },
   );
 }
 
@@ -471,12 +476,17 @@ export function aggregateInterface(
   cfg: SessionConfig,
   iface: string,
   body: Record<string, unknown>,
+  opts?: { targetBranch?: string },
 ): Promise<AggregateResult> {
+  const headers: Record<string, string> = {};
+  if (opts?.targetBranch?.trim()) {
+    headers["X-Onto-Target-Branch"] = opts.targetBranch.trim();
+  }
   return requestJson<AggregateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/interfaces/${enc(iface)}/aggregate`,
     cfg,
-    { method: "POST", body, includeScenario: true },
+    { method: "POST", body, includeScenario: true, headers: Object.keys(headers).length ? headers : undefined },
   );
 }
 

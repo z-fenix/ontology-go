@@ -544,7 +544,7 @@ paths:
         '409':
           $ref: '#/components/responses/PageTokenExpired'
         '422':
-          description: 'INTERFACE_NOT_IMPLEMENTED: the interface has no implementing object type.'
+          description: 'INTERFACE_NOT_IMPLEMENTED or FEDERATION_VIRTUAL_LIMIT_EXCEEDED (>5,000 keys on virtual table federation).'
           content:
             application/json:
               schema:
@@ -599,6 +599,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          description: 'INTERFACE_NOT_IMPLEMENTED or FEDERATION_VIRTUAL_LIMIT_EXCEEDED (>5,000 rows on virtual table federation).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/interfaces/{iface}/search/text:
@@ -5710,6 +5716,10 @@ components:
           type: integer
           format: int64
           description: 'Pin an ontology version (default: active).'
+        includeFederated:
+          type: boolean
+          default: false
+          description: 'For interface searches: when true, include authorized implementing ObjectTypes across federated ontologies in the same organization.'
     Metric:
       type: object
       required:
@@ -5765,6 +5775,10 @@ components:
         ontologyVersion:
           type: integer
           format: int64
+        includeFederated:
+          type: boolean
+          default: false
+          description: 'For interface aggregations: when true, aggregate across authorized implementing ObjectTypes in federated ontologies within the same organization.'
     AggregateResult:
       type: object
       required:

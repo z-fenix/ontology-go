@@ -92,12 +92,16 @@ func TestIntegrationCrossOntologyFederationRLSAndProposalGate(t *testing.T) {
       name: { type: string, required: true }
       costCenterId: { type: string, required: true, valueType: core.CostCenterCode }
       unitCode: { sharedProperty: core.orgUnitCode }
+      costCenterName:
+        type: string
+        derived:
+          select: { link: costCenter, property: name }
 `
 	opsLinkYAML := `linkTypes:
   - apiName: warehouseCostCenter
     targetOntology: core
     from: { objectType: Warehouse, apiName: costCenter, cardinality: ONE }
-    to: { objectType: CostCenter }
+    to: { objectType: CostCenter, apiName: warehouses, cardinality: MANY }
     foreignKey: { on: from, property: costCenterId }
 `
 
@@ -166,6 +170,16 @@ func TestIntegrationCrossOntologyFederationRLSAndProposalGate(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || len(fedResp.DownstreamConsumers) != 1 || fedResp.DownstreamConsumers[0].ConsumerOntology != "fed_ops" {
 		t.Fatalf("unexpected federation dependencies response (%d): %+v", resp.StatusCode, fedResp)
+	}
+	assets := fedResp.DownstreamConsumers[0].ReferencedAssets
+	if len(assets.ReverseLinks) != 1 || assets.ReverseLinks[0].ReverseNavName != "warehouses" || assets.ReverseLinks[0].ConsumerObjectType != "Warehouse" {
+		t.Fatalf("expected reverseLinks persisted in oms.ontology_import_ref, got %+v", assets.ReverseLinks)
+	}
+	if len(assets.InterfaceImplementations["CostBearing"]) != 1 || assets.InterfaceImplementations["CostBearing"][0] != "Warehouse" {
+		t.Fatalf("expected interfaceImplementations[CostBearing]=[Warehouse], got %+v", assets.InterfaceImplementations)
+	}
+	if len(assets.DerivedDependencies) != 1 || assets.DerivedDependencies[0].TargetField != "name" {
+		t.Fatalf("expected derivedDependencies referencing CostCenter.name, got %+v", assets.DerivedDependencies)
 	}
 
 	respOrgB := doReq(http.MethodGet, "/api/v1/ontologies/fed_core/federation", "bob", "sys_admin", "org_isolated", nil)
@@ -248,6 +262,59 @@ func TestIntegrationCrossOntologyFederationRLSAndProposalGate(t *testing.T) {
 	}
 	if gate7 == nil || gate7.Status != CheckPass {
 		t.Fatalf("expected cross_ontology_consumers PASS after restore, got %+v", gate7)
+	}
+
+	// 5b. Breaking derived dependency (changing CostCenter.name from string -> integer) OR adding a new link on exported CostBearing MUST FAIL Gate 7.
+	breakingDerivedObjYAML := strings.Replace(coreObjYAML, "      name: { type: string, required: true }\n", "      name: { type: integer, required: true }\n", 1)
+	if _, err := svc.PublishBranch(ctxDefault, "fed_core", "feat/unexport-costcenter", []SourceFile{
+		{Path: "ontology.yaml", Content: restoredCoreYAML},
+		{Path: "value-types.yaml", Content: coreVTYAML},
+		{Path: "shared-properties.yaml", Content: coreSPYAML},
+		{Path: "interfaces.yaml", Content: coreIfaceYAML},
+		{Path: "objects.yaml", Content: breakingDerivedObjYAML},
+	}, "alice"); err != nil {
+		t.Fatalf("publish breaking derived type branch: %v", err)
+	}
+	detailDerivedBroken, err := svc.GetProposalDetail(ctxDefault, "fed_core", prop.ID)
+	if err != nil {
+		t.Fatalf("get derived broken proposal detail: %v", err)
+	}
+	gate7 = nil
+	for i := range detailDerivedBroken.Checks {
+		if detailDerivedBroken.Checks[i].Name == "cross_ontology_consumers" {
+			gate7 = &detailDerivedBroken.Checks[i]
+		}
+	}
+	if gate7 == nil || gate7.Status != CheckFail {
+		t.Fatalf("expected cross_ontology_consumers FAIL when CostCenter.name type changed, got %+v", gate7)
+	}
+
+	breakingIfaceLinkYAML := coreIfaceYAML + `    links:
+      - apiName: parentCenter
+        cardinality: ONE
+        target: CostCenter
+`
+	if _, err := svc.PublishBranch(ctxDefault, "fed_core", "feat/unexport-costcenter", []SourceFile{
+		{Path: "ontology.yaml", Content: restoredCoreYAML},
+		{Path: "value-types.yaml", Content: coreVTYAML},
+		{Path: "shared-properties.yaml", Content: coreSPYAML},
+		{Path: "interfaces.yaml", Content: breakingIfaceLinkYAML},
+		{Path: "objects.yaml", Content: coreObjYAML},
+	}, "alice"); err != nil {
+		t.Fatalf("publish breaking iface link branch: %v", err)
+	}
+	detailIfaceBroken, err := svc.GetProposalDetail(ctxDefault, "fed_core", prop.ID)
+	if err != nil {
+		t.Fatalf("get iface broken proposal detail: %v", err)
+	}
+	gate7 = nil
+	for i := range detailIfaceBroken.Checks {
+		if detailIfaceBroken.Checks[i].Name == "cross_ontology_consumers" {
+			gate7 = &detailIfaceBroken.Checks[i]
+		}
+	}
+	if gate7 == nil || gate7.Status != CheckFail {
+		t.Fatalf("expected cross_ontology_consumers FAIL when exported interface added breaking link, got %+v", gate7)
 	}
 
 	// 6. Deleting fed_ops first unblocks deleting fed_core.

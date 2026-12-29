@@ -374,6 +374,10 @@ func (s *Service) resolveTypesVisMapForWhere(ctx context.Context, c Caller, ont 
 	if err != nil {
 		return nil, "", err
 	}
+	visMap, err = s.resolveCrossOntologyDerivedVis(ctx, c, ont, all, visMap)
+	if err != nil {
+		return nil, "", err
+	}
 	combined := ""
 	for _, typ := range types {
 		switch strategy := strategies[typ]; {
@@ -396,6 +400,16 @@ func (s *Service) resolveTypesVisMapForWhere(ctx context.Context, c Caller, ont 
 func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, req SearchRequest) (*Page, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+		return nil, err
+	}
+	if req.IncludeFederated {
+		return s.federatedInterfaceSearch(ctx, c, ont, iface, req)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
 	if err != nil {
 		return nil, err
 	}
@@ -487,6 +501,16 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string, req AggregateRequest) (*AggregateResult, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+		return nil, err
+	}
+	if req.IncludeFederated {
+		return s.federatedInterfaceAggregate(ctx, c, ont, iface, req)
+	}
+	ctx, _, _, err = s.attachFederatedContext(ctx, c, ont)
 	if err != nil {
 		return nil, err
 	}

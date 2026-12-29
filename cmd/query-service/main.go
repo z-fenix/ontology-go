@@ -188,6 +188,7 @@ func main() {
 
 	usageRec := usage.NewRecorder(pool)
 	go usageRec.Run(ctx)
+	fedResolver := query.NewPGFederationResolver(pool)
 
 	h := &query.Handler{
 		Service: &query.Service{
@@ -195,6 +196,8 @@ func main() {
 			Store:            store,
 			Authz:            az,
 			Clearances:       clearances,
+			Federation:       fedResolver,
+			BranchAccess:     fedResolver,
 			CipherStore:      secProvider.BuiltIn,
 			CipherLicenses:   &query.PGCipherLicenseResolver{Pool: pool},
 			WritebackStatus:  query.NewPGWritebackStatusStore(pool),

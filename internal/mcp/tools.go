@@ -511,25 +511,27 @@ func interfaceEnum(ont *spec.CompiledOntology) []string {
 func interfaceSearchTool(ifaces []string) Tool {
 	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
 	return Tool{Name: ToolInterfaceSearch, Title: "Search by interface",
-		Description: "Find objects of any concrete type implementing an interface, filtered and sorted on the interface's shared properties.",
+		Description: "Find objects of any concrete type implementing an interface, filtered and sorted on the interface's shared properties, optionally spanning federated same-organization ontologies.",
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
-			"orderBy":   orderByArraySchema(),
-			"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-			"pageToken": map[string]any{"type": "string"},
-			"asOf":      asOfSchema()}, "interfaceType"),
+			"orderBy":          orderByArraySchema(),
+			"pageSize":         map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			"pageToken":        map[string]any{"type": "string"},
+			"asOf":             asOfSchema(),
+			"includeFederated": map[string]any{"type": "boolean", "description": "When true, include authorized implementing ObjectTypes across federated ontologies in the same organization."}}, "interfaceType"),
 		Annotations: readOnly("Search by interface")}
 }
 
 func interfaceAggregateTool(ifaces []string) Tool {
 	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
 	return Tool{Name: ToolInterfaceAggregate, Title: "Aggregate by interface",
-		Description: "Count, countDistinct, sum, avg, min, max, or percentile across every concrete type implementing an interface, optionally grouped by interface properties or buckets.",
+		Description: "Count, countDistinct, sum, avg, min, max, or percentile across every concrete type implementing an interface, optionally grouped by interface properties or buckets and spanning federated ontologies.",
 		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
-			"groupBy":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"groupByBuckets": groupByBucketsSchema(),
-			"metrics":        metricArraySchema(),
-			"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
-			"asOf":           asOfSchema()}, "interfaceType"),
+			"groupBy":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"groupByBuckets":   groupByBucketsSchema(),
+			"metrics":          metricArraySchema(),
+			"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+			"asOf":             asOfSchema(),
+			"includeFederated": map[string]any{"type": "boolean", "description": "When true, aggregate across authorized implementing ObjectTypes in federated ontologies within the same organization."}}, "interfaceType"),
 		Annotations: readOnly("Aggregate by interface")}
 }
 

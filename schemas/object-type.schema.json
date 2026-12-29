@@ -210,10 +210,10 @@
      }
     },
     "implements": {
-     "description": "Interface types (Spec 7.2) this object type satisfies; every interface property must exist here with the same type, and required if the interface requires it (IM001, IM002).",
+     "description": "Interface types (Spec 7.2) this object type satisfies, including imported <alias>.<InterfaceType> contracts; every interface property and link must be satisfied (IM001, IM002, FD003).",
      "type": "array",
      "items": {
-      "$ref": "common.schema.json#/$defs/typeName"
+      "$ref": "common.schema.json#/$defs/qualifiedTypeName"
      }
     }
    }
@@ -580,10 +580,10 @@
      "$ref": "common.schema.json#/$defs/codeRuleName"
     },
     "sharedProperty": {
-     "$ref": "common.schema.json#/$defs/memberName"
+     "$ref": "common.schema.json#/$defs/qualifiedMemberName"
     },
     "valueType": {
-     "$ref": "common.schema.json#/$defs/typeName"
+     "$ref": "common.schema.json#/$defs/qualifiedTypeName"
     },
     "constraints": {
      "$ref": "common.schema.json#/$defs/constraints"

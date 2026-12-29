@@ -27,6 +27,9 @@ vi.mock("@xyflow/react", async () => {
 
 const mockGetFederationDependencies = vi.fn<() => Promise<FederationDependenciesResponse>>();
 const mockSearchObjects = vi.fn();
+const mockSearchInterface = vi.fn();
+const mockAggregateInterface = vi.fn();
+const mockSearchObjectSet = vi.fn();
 const mockGetObject = vi.fn();
 const mockGetLinkedObjects = vi.fn();
 const mockListProposals = vi.fn();
@@ -42,6 +45,9 @@ vi.mock("./api", async (importOriginal) => {
     listCodeRules: () => Promise.resolve({ codeRules: [], watermarks: [] }),
     getFederationDependencies: () => mockGetFederationDependencies(),
     searchObjects: (...args: unknown[]) => mockSearchObjects(...args),
+    searchInterface: (...args: unknown[]) => mockSearchInterface(...args),
+    aggregateInterface: (...args: unknown[]) => mockAggregateInterface(...args),
+    searchObjectSet: (...args: unknown[]) => mockSearchObjectSet(...args),
     getObject: (...args: unknown[]) => mockGetObject(...args),
     getLinkedObjects: (...args: unknown[]) => mockGetLinkedObjects(...args),
     listSavedObjectSets: () => Promise.resolve({ data: [] }),
@@ -68,7 +74,17 @@ const opsOntology: CompiledOntology = {
   displayName: "Supply Ops",
   version: 2,
   imports: [{ alias: "core", ontology: "enterprise_core", minVersion: 1 }],
-  exports: { objectTypes: ["Warehouse"] },
+  exports: { objectTypes: ["Warehouse"], interfaceTypes: ["CostBearing"] },
+  interfaceTypes: {
+    CostBearing: {
+      apiName: "CostBearing",
+      displayName: "Cost Bearing",
+      propertyOrder: ["costCenterId"],
+      properties: {
+        costCenterId: { apiName: "costCenterId", type: { base: "string" }, required: true },
+      },
+    },
+  },
   importedObjectTypes: {
     "enterprise_core.CostCenter": {
       ontology: "enterprise_core",
@@ -309,6 +325,221 @@ describe("Cross-Ontology Federation Console UI", () => {
     await waitFor(() => {
       expect(screen.getByTestId("proposal-check-cross_ontology_consumers").textContent).toContain("Cross-Ontology Consumer Protection");
       expect(screen.getByTestId("proposal-federation-impact-panel").textContent).toContain("Impacted Downstream Ontologies (1)");
+    });
+  });
+
+  it("renders reverse links, interface implementations, derived deps, and runs Federated Polymorphic Interface Explorer bilingually", async () => {
+    mockGetFederationDependencies.mockResolvedValue({
+      ontology: "supply_ops",
+      version: 2,
+      exports: { objectTypes: ["Warehouse"], interfaceTypes: ["CostBearing"] },
+      imports: [{ alias: "core", ontology: "enterprise_core", minVersion: 1 }],
+      upstreamProviders: [
+        {
+          consumerOntology: "supply_ops",
+          consumerVersion: 2,
+          providerOntology: "enterprise_core",
+          alias: "core",
+          minVersion: 1,
+          referencedAssets: {
+            objectTypes: ["CostCenter"],
+            derivedDependencies: [
+              {
+                localType: "Warehouse",
+                localProperty: "costCenterName",
+                localFkField: "costCenterId",
+                linkName: "costCenter",
+                targetOntology: "enterprise_core",
+                targetType: "CostCenter",
+                targetField: "name",
+              },
+            ],
+          },
+        },
+      ],
+      downstreamConsumers: [
+        {
+          consumerOntology: "fleet_billing",
+          consumerVersion: 3,
+          providerOntology: "supply_ops",
+          alias: "ops",
+          minVersion: 1,
+          referencedAssets: {
+            objectTypes: ["Warehouse"],
+            interfaceTypes: ["CostBearing"],
+            reverseLinks: [
+              {
+                linkType: "invoiceWarehouse",
+                consumerOntology: "fleet_billing",
+                consumerObjectType: "BillingInvoice",
+                consumerNavName: "warehouse",
+                fkProperty: "warehouseId",
+                providerObjectType: "Warehouse",
+                reverseNavName: "billingInvoices",
+                cardinality: "MANY",
+              },
+            ],
+            interfaceImplementations: { CostBearing: ["BillingInvoice"] },
+          },
+        },
+      ],
+    });
+    mockSearchInterface.mockResolvedValue({
+      data: [
+        {
+          ontology: "fleet_billing",
+          type: "BillingInvoice",
+          pk: "INV-900",
+          rid: "ri.fleet_billing.BillingInvoice.INV-900",
+          version: 1,
+          properties: { costCenterId: "CC-1001" },
+        },
+      ],
+      ontologyVersion: 2,
+    });
+    mockAggregateInterface.mockResolvedValue({
+      groups: [{ metrics: { count: 1 } }],
+      truncated: false,
+      ontologyVersion: 2,
+      visibility: "scatter",
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <OntologyManagerView ontology={opsOntology} session={session} />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("ontology-view-federation"));
+    expect(await screen.findByTestId("federation-downstream-reverse-links-fleet_billing")).toBeTruthy();
+    expect(screen.getByTestId("federation-downstream-impls-fleet_billing").textContent).toContain("@CostBearing ← BillingInvoice");
+
+    fireEvent.change(screen.getByTestId("federation-target-branch-input"), { target: { value: "fleet_billing=feat/v2" } });
+    fireEvent.click(screen.getByTestId("federation-interface-run-btn"));
+
+    await waitFor(() => {
+      expect(mockSearchInterface).toHaveBeenCalledWith(
+        session,
+        "CostBearing",
+        { pageSize: 20, includeFederated: true },
+        { targetBranch: "fleet_billing=feat/v2" },
+      );
+      expect(screen.getByTestId("federation-poly-row-fleet_billing-BillingInvoice-INV-900")).toBeTruthy();
+      expect(screen.getByTestId("federation-poly-matched-count").textContent).toContain("1");
+    });
+
+    // Switch to en-US and verify English headings with zero Chinese leakage.
+    setAppLocale("en-US");
+    await i18n.changeLanguage("en-US");
+    rerender(
+      <ToastProvider>
+        <OntologyManagerView ontology={opsOntology} session={session} />
+      </ToastProvider>,
+    );
+    await waitFor(() => {
+      const polyCard = screen.getByTestId("federation-polymorphic-explorer");
+      expect(polyCard.textContent).toContain("Federated Polymorphic Interface Explorer");
+      expect(polyCard.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+  });
+
+  it("supports includeFederated toggle and reverse cross-ontology links in ObjectExplorerView", async () => {
+    const whObj = {
+      type: "Warehouse",
+      pk: "WH-1",
+      rid: "ri.supply_ops.Warehouse.WH-1",
+      version: 1,
+      properties: { id: "WH-1", name: "Shanghai Hub", costCenterId: "CC-1001" },
+    };
+    mockGetFederationDependencies.mockResolvedValue({
+      ontology: "supply_ops",
+      version: 2,
+      exports: { objectTypes: ["Warehouse"], interfaceTypes: ["CostBearing"] },
+      upstreamProviders: [],
+      downstreamConsumers: [
+        {
+          consumerOntology: "fleet_billing",
+          consumerVersion: 3,
+          providerOntology: "supply_ops",
+          alias: "ops",
+          referencedAssets: {
+            reverseLinks: [
+              {
+                linkType: "invoiceWarehouse",
+                consumerOntology: "fleet_billing",
+                consumerObjectType: "BillingInvoice",
+                consumerNavName: "warehouse",
+                fkProperty: "warehouseId",
+                providerObjectType: "Warehouse",
+                reverseNavName: "billingInvoices",
+                cardinality: "MANY",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    mockSearchObjects.mockResolvedValue({ data: [whObj], ontologyVersion: 2 });
+    mockGetObject.mockResolvedValue(whObj);
+    mockSearchObjectSet.mockResolvedValue({ data: [whObj], ontologyVersion: 2 });
+    mockSearchInterface.mockResolvedValue({
+      data: [
+        {
+          ontology: "fleet_billing",
+          type: "BillingInvoice",
+          pk: "INV-900",
+          rid: "ri.fleet_billing.BillingInvoice.INV-900",
+          version: 1,
+          properties: { costCenterId: "CC-1001" },
+        },
+      ],
+      ontologyVersion: 2,
+    });
+    mockGetLinkedObjects.mockImplementation(async (_cfg: unknown, _t: unknown, _pk: unknown, linkSlug: string) => {
+      if (linkSlug === "fleet_billing.billingInvoices") {
+        return {
+          data: [
+            {
+              ontology: "fleet_billing",
+              type: "BillingInvoice",
+              pk: "INV-900",
+              rid: "ri.fleet_billing.BillingInvoice.INV-900",
+              version: 1,
+              properties: { costCenterId: "CC-1001" },
+            },
+          ],
+          ontologyVersion: 2,
+        };
+      }
+      return { data: [], ontologyVersion: 2 };
+    });
+
+    render(
+      <ToastProvider>
+        <ObjectExplorerView
+          ontology={opsOntology}
+          session={session}
+          initialObjectType="Warehouse"
+          initialFocusObject={{ type: "Warehouse", pk: "WH-1", tab: "links" }}
+          onJumpToFederatedObject={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    // Reverse cross-ontology link card renders in Object 360° Links drawer.
+    expect(await screen.findByTestId("federated-reverse-link-badge-fleet_billing-billingInvoices")).toBeTruthy();
+
+    // Switch to Interface Explorer mode and toggle Include Federated.
+    const modeBtns = screen.getByTestId("explorer-mode-switch").querySelectorAll("button");
+    fireEvent.click(modeBtns[1]);
+    const fedToggle = await screen.findByTestId("explorer-interface-include-federated");
+    fireEvent.click(fedToggle);
+    await waitFor(() => {
+      expect(mockSearchInterface).toHaveBeenCalledWith(session, "CostBearing", {
+        pageSize: 50,
+        includeFederated: true,
+      });
+      expect(screen.getByTestId("explorer-iface-ont-fleet_billing-INV-900")).toBeTruthy();
     });
   });
 });

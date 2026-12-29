@@ -198,6 +198,7 @@ class OntologyObject(Generic[P]):
     markings: Tuple[str, ...] = ()
     link_properties: Optional[JSONObject] = None
     link_redacted: Tuple[str, ...] = ()
+    ontology: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1181,6 +1182,7 @@ def _object(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> On
         markings=tuple(str(x) for x in _list(d.get("markings"))),
         link_properties=_dict(lp) if isinstance(lp, dict) else None,
         link_redacted=tuple(str(x) for x in _list(d.get("__linkRedacted"))),
+        ontology=_str(d.get("ontology")),
     )
 
 
@@ -1927,7 +1929,8 @@ class InterfaceSet(Generic[P, F]):
 
     def search(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
                page_size: Optional[int] = None, page_token: Optional[str] = None,
-               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None) -> Page[OntologyObject[P]]:
+               ontology_version: Optional[int] = None, *, as_of: Optional[str] = None,
+               include_federated: Optional[bool] = None) -> Page[OntologyObject[P]]:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -1941,14 +1944,17 @@ class InterfaceSet(Generic[P, F]):
             body["ontologyVersion"] = ontology_version
         if as_of:
             body["asOf"] = as_of
+        if include_federated is not None:
+            body["includeFederated"] = include_federated
         return _page(self._t.request("query", "POST", self._path("search"), body), self._obj)
 
     def all(self, where: Optional[Where[F]] = None, order_by: Sequence[OrderBy[F]] = (),
-            page_size: Optional[int] = None, *, as_of: Optional[str] = None) -> Iterator[OntologyObject[P]]:
+            page_size: Optional[int] = None, *, as_of: Optional[str] = None,
+            include_federated: Optional[bool] = None) -> Iterator[OntologyObject[P]]:
         """Iterates over every matching object implementing this interface, following scatter page tokens."""
         token: Optional[str] = None
         while True:
-            page = self.search(where, order_by, page_size, token, as_of=as_of)
+            page = self.search(where, order_by, page_size, token, as_of=as_of, include_federated=include_federated)
             yield from page.data
             token = page.next_page_token
             if not token:
@@ -1958,7 +1964,8 @@ class InterfaceSet(Generic[P, F]):
                   group_by: Sequence[F] = (), limit: Optional[int] = None,
                   ontology_version: Optional[int] = None,
                   group_by_buckets: Sequence[Union[GroupBucket[F], JSONObject]] = (), *,
-                  as_of: Optional[str] = None) -> AggregateResult:
+                  as_of: Optional[str] = None,
+                  include_federated: Optional[bool] = None) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
@@ -1974,6 +1981,8 @@ class InterfaceSet(Generic[P, F]):
             body["ontologyVersion"] = ontology_version
         if as_of:
             body["asOf"] = as_of
+        if include_federated is not None:
+            body["includeFederated"] = include_federated
         d = self._t.request("query", "POST", self._path("aggregate"), body)
         return AggregateResult(
             groups=[_parse_agg_group(g)

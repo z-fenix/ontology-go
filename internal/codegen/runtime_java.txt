@@ -869,9 +869,15 @@
     /** An object as returned by the query service. Hidden properties are null and listed in redacted. */
     public record OntologyObject<P>(String type, String pk, String rid, long version, P properties,
             List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
-            List<String> linkRedacted) {
+            List<String> linkRedacted, String ontology) {
         public OntologyObject(String type, String pk, String rid, long version, P properties, List<String> redacted) {
-            this(type, pk, rid, version, properties, redacted, new ArrayList<>(), null, new ArrayList<>());
+            this(type, pk, rid, version, properties, redacted, new ArrayList<>(), null, new ArrayList<>(), null);
+        }
+
+        public OntologyObject(String type, String pk, String rid, long version, P properties,
+                List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
+                List<String> linkRedacted) {
+            this(type, pk, rid, version, properties, redacted, markings, linkProperties, linkRedacted, null);
         }
     }
 
@@ -1999,7 +2005,8 @@
                     redacted == null ? new ArrayList<>() : redacted,
                     markings == null ? new ArrayList<>() : markings,
                     linkProps,
-                    linkRedacted == null ? new ArrayList<>() : linkRedacted);
+                    linkRedacted == null ? new ArrayList<>() : linkRedacted,
+                    Json.str(d.get("ontology")));
         }
 
         static WatchEvent watchEvent(String event, String evId, String data) {
@@ -2605,6 +2612,12 @@
 
         /** where, orderBy, pageSize, pageToken and asOf may be null. */
         public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken, String asOf) {
+            return search(where, orderBy, pageSize, pageToken, asOf, null);
+        }
+
+        /** Polymorphic interface search with optional cross-ontology includeFederated toggle. */
+        public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken, String asOf,
+                Boolean includeFederated) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -2624,6 +2637,9 @@
             }
             if (asOf != null && !asOf.isEmpty()) {
                 body.put("asOf", asOf);
+            }
+            if (includeFederated != null) {
+                body.put("includeFederated", includeFederated);
             }
             return Conv.page(transport.request("query", "POST", path("search"), body, null), this::toObject);
         }
@@ -2666,6 +2682,12 @@
         /** Full interface aggregation supporting groupByBuckets, limit, and asOf. */
         public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<GroupBucket<F>> groupByBuckets,
                 List<Metric<F>> metrics, Integer limit, String asOf) {
+            return aggregate(where, groupBy, groupByBuckets, metrics, limit, asOf, null);
+        }
+
+        /** Full interface aggregation supporting groupByBuckets, limit, asOf, and cross-ontology includeFederated. */
+        public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<GroupBucket<F>> groupByBuckets,
+                List<Metric<F>> metrics, Integer limit, String asOf, Boolean includeFederated) {
             Map<String, Object> body = new LinkedHashMap<>();
             if (where != null) {
                 body.put("where", where.toJson());
@@ -2696,6 +2718,9 @@
             }
             if (asOf != null && !asOf.isEmpty()) {
                 body.put("asOf", asOf);
+            }
+            if (includeFederated != null) {
+                body.put("includeFederated", includeFederated);
             }
             Map<String, Object> d = transport.request("query", "POST", path("aggregate"), body, null);
             List<AggregateGroup> groups = new ArrayList<>();

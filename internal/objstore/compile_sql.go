@@ -13,6 +13,9 @@ import (
 )
 
 func (b *builder) relationFrom(m *tableMeta) (string, error) {
+	if m.ontName != "" && (b.ont == nil || m.ontName != b.ont.APIName) {
+		return b.relationFromForMeta(m)
+	}
 	if m.ot.IsVirtualTable() {
 		return "", fmt.Errorf("%w: %s is a virtual table, so it cannot be combined with other objects in link filters, derived properties, interfaces or object sets; search it on its own or follow its links",
 			ErrUnsupported, m.ot.APIName)
@@ -377,7 +380,10 @@ func (b *builder) visCond(m *tableMeta, alias string) (string, error) {
 	if len(b.vis) == 0 {
 		return "TRUE", nil
 	}
-	ta, ok := b.vis[m.ot.APIName]
+	ta, ok := b.vis[m.effectiveVisKey()]
+	if !ok && m.visKey != "" && m.visKey != m.ot.APIName && (b.ont != nil && m.ontName == b.ont.APIName) {
+		ta, ok = b.vis[m.ot.APIName]
+	}
 	if !ok || ta.All {
 		return "TRUE", nil
 	}
@@ -552,7 +558,13 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 		if !ok {
 			return "", fmt.Errorf("%w: scope foreign key %s.%s is not stored", ErrInvalidQuery, m.ot.APIName, sc.Parent.FKProperty)
 		}
-		pm, err := meta(b.ont, sc.Parent.ParentType)
+		var pm *tableMeta
+		var err error
+		if m.ontName != "" && m.ont != nil && (b.ont == nil || m.ontName != b.ont.APIName) {
+			pm, err = metaForOntology(m.ont, m.ontName, sc.Parent.ParentType, FederatedVisKey(m.ontName, sc.Parent.ParentType), nil)
+		} else {
+			pm, err = meta(m.effectiveOnt(b.ont), sc.Parent.ParentType)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -717,13 +729,29 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 		if !ok {
 			return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, srcMeta.ot.APIName, fk.Property)
 		}
-		return "", fmt.Sprintf("%s = %s::text", ident(tgtAlias, "_pk"), ident(srcAlias, fc.name)), nil
+		rawCol := ident(srcAlias, fc.name)
+		fkExpr, merr := b.maskedColSQL(srcMeta, srcAlias, fc.prop, rawCol)
+		if merr != nil {
+			return "", "", merr
+		}
+		if fkExpr == rawCol {
+			return "", fmt.Sprintf("%s = %s::text", ident(tgtAlias, "_pk"), rawCol), nil
+		}
+		return "", fmt.Sprintf("%s = (%s)::text", ident(tgtAlias, "_pk"), fkExpr), nil
 	}
 	fc, ok := tgtMeta.byProp[fk.Property]
 	if !ok {
 		return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, tgtMeta.ot.APIName, fk.Property)
 	}
-	return "", fmt.Sprintf("%s::text = %s", ident(tgtAlias, fc.name), ident(srcAlias, "_pk")), nil
+	rawCol := ident(tgtAlias, fc.name)
+	fkExpr, merr := b.maskedColSQL(tgtMeta, tgtAlias, fc.prop, rawCol)
+	if merr != nil {
+		return "", "", merr
+	}
+	if fkExpr == rawCol {
+		return "", fmt.Sprintf("%s::text = %s", rawCol, ident(srcAlias, "_pk")), nil
+	}
+	return "", fmt.Sprintf("(%s)::text = %s", fkExpr, ident(srcAlias, "_pk")), nil
 }
 
 func (b *builder) linkExistsSQL(m *tableMeta, alias string, rl *resolvedLink, tm *tableMeta, t string, sub string) (string, error) {
@@ -924,7 +952,13 @@ func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string
 		if rerr != nil {
 			return "", "", nil, "", rerr
 		}
-		tm, merr := meta(b.ont, rl.target)
+		var tm *tableMeta
+		var merr error
+		if rl.lt != nil && rl.lt.IsCrossOntology() {
+			tm, merr = b.resolveFederatedMeta(rl.lt.TargetOntology, rl.target)
+		} else {
+			tm, merr = meta(b.ont, rl.target)
+		}
 		if merr != nil {
 			return "", "", nil, "", merr
 		}

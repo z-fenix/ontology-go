@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  aggregateInterface,
   diffBranch,
   diffVersions,
   getFederationDependencies,
@@ -25,6 +26,7 @@ import {
   listCodeRules,
   listMigrations,
   listVersions,
+  searchInterface,
   type SessionConfig,
 } from "../api";
 import { AssetUsageAndSunsetPanel } from "../components/AssetUsageAndSunsetPanel";
@@ -62,6 +64,7 @@ import type {
   CodeRuleView,
   CompiledOntology,
   FederationDependenciesResponse,
+  ObjectView,
   Property,
   SpecChange,
   VersionDiffResult,
@@ -136,6 +139,54 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation" | "usage">("contract");
   const [federationDeps, setFederationDeps] = useState<FederationDependenciesResponse | null>(null);
   const [federationLoading, setFederationLoading] = useState(false);
+  const [fedIfaceName, setFedIfaceName] = useState("");
+  const [fedIncludeFederated, setFedIncludeFederated] = useState(true);
+  const [fedTargetBranch, setFedTargetBranch] = useState("");
+  const [fedPolyRows, setFedPolyRows] = useState<ObjectView[]>([]);
+  const [fedPolyCount, setFedPolyCount] = useState<number | null>(null);
+  const [fedPolyLoading, setFedPolyLoading] = useState(false);
+  const [fedPolyErr, setFedPolyErr] = useState("");
+  const [fedPolyRan, setFedPolyRan] = useState(false);
+
+  const availableFedIfaces = useMemo(() => {
+    const names = new Set<string>(Object.keys(ontology.interfaceTypes ?? {}));
+    for (const n of federationDeps?.exports?.interfaceTypes ?? []) names.add(n);
+    return Array.from(names).sort();
+  }, [ontology.interfaceTypes, federationDeps?.exports?.interfaceTypes]);
+
+  useEffect(() => {
+    if (availableFedIfaces.length > 0 && (!fedIfaceName || !availableFedIfaces.includes(fedIfaceName))) {
+      setFedIfaceName(availableFedIfaces[0]);
+    }
+  }, [availableFedIfaces, fedIfaceName]);
+
+  const runFederatedInterfaceQuery = useCallback(async () => {
+    if (!fedIfaceName) return;
+    setFedPolyLoading(true);
+    setFedPolyErr("");
+    setFedPolyRan(true);
+    try {
+      const opts = fedTargetBranch.trim() ? { targetBranch: fedTargetBranch.trim() } : undefined;
+      const [page, agg] = await Promise.all([
+        searchInterface(session, fedIfaceName, { pageSize: 20, includeFederated: fedIncludeFederated }, opts),
+        aggregateInterface(
+          session,
+          fedIfaceName,
+          { metrics: [{ op: "count", name: "count" }], includeFederated: fedIncludeFederated },
+          opts,
+        ).catch(() => null),
+      ]);
+      setFedPolyRows(page.data ?? []);
+      const rawCnt = agg?.groups?.[0]?.metrics?.count;
+      setFedPolyCount(typeof rawCnt === "number" ? rawCnt : (page.data ?? []).length);
+    } catch (e) {
+      setFedPolyErr(translateApiError(e, t));
+      setFedPolyRows([]);
+      setFedPolyCount(null);
+    } finally {
+      setFedPolyLoading(false);
+    }
+  }, [fedIfaceName, fedIncludeFederated, fedTargetBranch, session, t]);
 
   const [codeRules, setCodeRules] = useState<CodeRuleView[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -695,6 +746,34 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                           {(ref.referencedAssets?.sharedProperties ?? []).map((n) => <Badge key={`sp:${n}`} tone="amber" mono>{n}</Badge>)}
                           {(ref.referencedAssets?.valueTypes ?? []).map((n) => <Badge key={`vt:${n}`} mono>{n}</Badge>)}
                         </div>
+                        {(ref.referencedAssets?.reverseLinks ?? []).length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1">
+                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                              {t("federation.reverseLinksLabel")}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {(ref.referencedAssets?.reverseLinks ?? []).map((rl) => (
+                                <Badge key={`up-rl:${rl.linkType}`} tone="ai" mono>
+                                  {rl.providerObjectType}.{rl.reverseNavName} → {rl.consumerObjectType} [{rl.cardinality}]
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {(ref.referencedAssets?.derivedDependencies ?? []).length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1">
+                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                              {t("federation.derivedDepsLabel")}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {(ref.referencedAssets?.derivedDependencies ?? []).map((dep) => (
+                                <Badge key={`up-dd:${dep.localType}.${dep.localProperty}:${dep.targetType}.${dep.targetField}`} tone="amber" mono>
+                                  {dep.localType}.{dep.localProperty} ← {dep.targetType}.{dep.targetField}
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
@@ -730,12 +809,160 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                           {(ref.referencedAssets?.sharedProperties ?? []).map((n) => <Badge key={`sp:${n}`} tone="amber" mono>{n}</Badge>)}
                           {(ref.referencedAssets?.valueTypes ?? []).map((n) => <Badge key={`vt:${n}`} mono>{n}</Badge>)}
                         </div>
+                        {(ref.referencedAssets?.reverseLinks ?? []).length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1" data-testid={`federation-downstream-reverse-links-${ref.consumerOntology}`}>
+                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                              {t("federation.reverseLinksLabel")}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {(ref.referencedAssets?.reverseLinks ?? []).map((rl) => (
+                                <Badge key={`dn-rl:${rl.linkType}`} tone="ai" mono>
+                                  {rl.providerObjectType}.{rl.reverseNavName} → {rl.consumerObjectType} ({rl.fkProperty}) [{rl.cardinality}]
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {ref.referencedAssets?.interfaceImplementations && Object.keys(ref.referencedAssets.interfaceImplementations).length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1" data-testid={`federation-downstream-impls-${ref.consumerOntology}`}>
+                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                              {t("federation.interfaceImplsLabel")}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {Object.entries(ref.referencedAssets.interfaceImplementations).map(([ifName, ots]) => (
+                                <Badge key={`dn-impl:${ifName}`} tone="green" mono>
+                                  @{ifName} ← {ots.join(", ")}
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {(ref.referencedAssets?.derivedDependencies ?? []).length > 0 && (
+                          <div className="flex flex-col gap-1 pt-1" data-testid={`federation-downstream-derived-${ref.consumerOntology}`}>
+                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                              {t("federation.derivedDepsLabel")}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {(ref.referencedAssets?.derivedDependencies ?? []).map((dep) => (
+                                <Badge key={`dn-dd:${dep.localType}.${dep.localProperty}:${dep.targetType}.${dep.targetField}`} tone="amber" mono>
+                                  {dep.localType}.{dep.localProperty} ← {dep.targetType}.{dep.targetField}
+                                </Badge>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
                 </CardBody>
               </Card>
             </div>
+
+            {availableFedIfaces.length > 0 && (
+              <Card data-testid="federation-polymorphic-explorer">
+                <CardHeader
+                  title={
+                    <>
+                      <Sparkles size={15} style={{ color: "var(--ai, var(--accent))" }} />
+                      {t("federation.polyExplorerTitle")}
+                    </>
+                  }
+                  action={
+                    fedPolyCount !== null ? (
+                      <Badge tone="green" mono data-testid="federation-poly-matched-count">
+                        {t("federation.polyTotalMatched", { count: fedPolyCount })}
+                      </Badge>
+                    ) : undefined
+                  }
+                />
+                <CardBody className="flex flex-col gap-3 text-[12px]">
+                  <div style={{ color: "var(--text-muted)" }}>{t("federation.polyExplorerDesc")}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={fedIfaceName}
+                      onChange={(e) => setFedIfaceName(e.target.value)}
+                      data-testid="federation-interface-select"
+                    >
+                      {availableFedIfaces.map((name) => (
+                        <option key={name} value={name}>@{name}</option>
+                      ))}
+                    </Select>
+                    <label
+                      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 cursor-pointer select-none"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={fedIncludeFederated}
+                        onChange={(e) => setFedIncludeFederated(e.target.checked)}
+                        data-testid="federation-include-federated-checkbox"
+                      />
+                      <span>{t("federation.polyIncludeFederated")}</span>
+                    </label>
+                    <Input
+                      className="flex-1 min-w-[220px]"
+                      value={fedTargetBranch}
+                      onChange={(e) => setFedTargetBranch(e.target.value)}
+                      placeholder={t("federation.polyTargetBranchPlaceholder")}
+                      data-testid="federation-target-branch-input"
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Search size={13} />}
+                      disabled={!fedIfaceName || fedPolyLoading}
+                      onClick={() => void runFederatedInterfaceQuery()}
+                      data-testid="federation-interface-run-btn"
+                    >
+                      {t("federation.polyRunBtn")}
+                    </Button>
+                  </div>
+                  {fedPolyErr && <Callout tone="danger">{fedPolyErr}</Callout>}
+                  {fedPolyRan && !fedPolyLoading && !fedPolyErr && fedPolyRows.length === 0 && (
+                    <div style={{ color: "var(--text-muted)" }}>{t("federation.polyEmpty")}</div>
+                  )}
+                  {fedPolyRows.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="console-table compact" data-testid="federation-poly-results-table">
+                        <thead>
+                          <tr>
+                            <th>{t("federation.polyColOntology")}</th>
+                            <th>{t("federation.polyColType")}</th>
+                            <th>{t("federation.polyColPk")}</th>
+                            {(ontology.interfaceTypes?.[fedIfaceName]?.propertyOrder ?? []).slice(0, 4).map((col) => (
+                              <th key={col}>{col}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {fedPolyRows.map((row) => {
+                            const rowOnt = row.ontology || ontology.apiName;
+                            return (
+                              <tr key={`${rowOnt}:${row.type}:${row.pk}`} data-testid={`federation-poly-row-${rowOnt}-${row.type}-${row.pk}`}>
+                                <td>
+                                  <Badge tone={rowOnt !== ontology.apiName ? "ai" : "blue"} mono>{rowOnt}</Badge>
+                                </td>
+                                <td>
+                                  <Badge mono>{row.type}</Badge>
+                                </td>
+                                <td className="font-mono-num">{row.pk}</td>
+                                {(ontology.interfaceTypes?.[fedIfaceName]?.propertyOrder ?? []).slice(0, 4).map((col) => (
+                                  <td key={col} className="font-mono-num">
+                                    {row.properties?.[col] === null || row.properties?.[col] === undefined
+                                      ? "—"
+                                      : String(row.properties[col])}
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+            )}
           </div>
         ) : viewMode === "usage" ? (
           <AssetUsageAndSunsetPanel session={session} />
