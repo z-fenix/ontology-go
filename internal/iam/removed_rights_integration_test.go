@@ -38,6 +38,7 @@ type removalFixture struct {
 	// fail makes OpenFGA unreachable for writes to the stores in it.
 	fail    *failingStores
 	started time.Time
+	header  http.Header // of the last response
 }
 
 // failingStores refuses to write to some OpenFGA stores, as if they could not be reached.
@@ -216,6 +217,7 @@ func (f *removalFixture) request(t *testing.T, method, path string, body any) (s
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	f.header = resp.Header
 	raw, _ := io.ReadAll(resp.Body)
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, resp.Header.Get(iam.HeaderAuthzPending) == "true", out
@@ -645,27 +647,32 @@ func TestIntegrationGrantsThatOpenFGARefuses(t *testing.T) {
 	})
 }
 
-// OpenFGA does not accept every name. An account, group or role with such a name has no rights, but the others get and lose
-// theirs as usual.
+// Versions up to 1.2.0 accepted names that OpenFGA does not. An account, group or role with such a name has no rights, but the
+// others get and lose theirs as usual.
 func TestIntegrationNamesThatOpenFGARefuses(t *testing.T) {
 	for name, create := range map[string]func(*testing.T, *removalFixture){
 		"account": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "night:shift", "groupIds": []string{"grp-hangar"}})
+			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-hangar"}})
+			f.setFormerName(t, "user", "usr-odd", "night:shift")
 		},
 		"account with a space": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "night shift", "groupIds": []string{"grp-hangar"}})
+			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-hangar"}})
+			f.setFormerName(t, "user", "usr-odd", "night shift")
 		},
 		"group": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "night shift"})
+			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "odd"})
 			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-odd"}})
+			f.setFormerName(t, "group", "grp-odd", "night shift")
 		},
 		"role": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, rolesPath, map[string]any{"id": "role-odd", "name": "night#shift"})
+			f.call(t, http.MethodPost, rolesPath, map[string]any{"id": "role-odd", "name": "odd"})
 			f.call(t, http.MethodPost, rolesPath+"/role-odd/assignments", map[string]any{"subjectType": "user", "subjectId": "usr-mia"})
+			f.setFormerName(t, "role", "role-odd", "night#shift")
 		},
 		"group with a very long name": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": strings.Repeat("x", 600)})
+			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "odd"})
 			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-odd"}})
+			f.setFormerName(t, "group", "grp-odd", strings.Repeat("x", 600))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

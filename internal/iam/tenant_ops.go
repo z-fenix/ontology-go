@@ -104,6 +104,9 @@ func (s *Service) OnboardOrganization(ctx context.Context, req OnboardOrganizati
 	if err := checkUsername(adminUser); err != nil {
 		return nil, err
 	}
+	if err := checkOrganization(&Organization{ID: orgID, AllowedOntologies: req.AllowedOntologies}, nil); err != nil {
+		return nil, err
+	}
 	if len(strings.TrimSpace(req.AdminPassword)) < 8 {
 		return nil, errors.New("adminPassword must be at least 8 characters")
 	}
@@ -415,7 +418,7 @@ func (h *Handler) handleOnboardOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.Svc.OnboardOrganization(r.Context(), req, cc.Identity.User.Username, clientIP(r), r.UserAgent())
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "ORG_ONBOARD_FAILED", err.Error())
+		writeErr(w, http.StatusBadRequest, firstNonEmpty(refusedNameCode(err), "ORG_ONBOARD_FAILED"), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)

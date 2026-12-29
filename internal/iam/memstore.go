@@ -103,9 +103,20 @@ func (m *MemStore) GetOrganization(_ context.Context, id string) (*Organization,
 	return nil, ErrNotFound
 }
 
+// stored returns a copy of the row with the ID, or nil.
+func stored[T any](rows map[string]T, id string) *T {
+	if row, ok := rows[id]; ok {
+		return &row
+	}
+	return nil
+}
+
 func (m *MemStore) UpsertOrganization(_ context.Context, o *Organization) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkOrganization(o, stored(m.orgs, o.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *o
 	if c.CreatedAt.IsZero() {
@@ -188,6 +199,9 @@ func (m *MemStore) GetGroupByName(_ context.Context, orgID, name string) (*Group
 func (m *MemStore) UpsertGroup(_ context.Context, g *Group) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkGroup(g, stored(m.groups, g.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *g
 	if c.Clearance == "" {
@@ -333,7 +347,7 @@ func (m *MemStore) GetUserByUsername(_ context.Context, username string) (*User,
 func (m *MemStore) UpsertUser(_ context.Context, u *User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := checkUsername(u.Username); err != nil && m.users[u.ID].Username != u.Username {
+	if err := checkUser(u, stored(m.users, u.ID)); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -424,6 +438,9 @@ func (m *MemStore) GetRole(_ context.Context, id string) (*Role, error) {
 func (m *MemStore) UpsertRole(_ context.Context, r *Role) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkRole(r, stored(m.roles, r.ID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *r
 	if c.CreatedAt.IsZero() {
@@ -524,6 +541,9 @@ func (m *MemStore) ListPermissionGrants(_ context.Context, orgID string) ([]Perm
 }
 
 func (m *MemStore) CreatePermissionGrant(_ context.Context, g *PermissionGrant) error {
+	if err := checkGrant(g); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, cur := range m.grants {
@@ -578,6 +598,9 @@ func (m *MemStore) GetApplication(_ context.Context, clientID string) (*Applicat
 func (m *MemStore) UpsertApplication(_ context.Context, a *Application) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkApplication(a, stored(m.apps, a.ClientID)); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *a
 	if c.AccessTokenTTLS <= 0 {
@@ -1318,6 +1341,7 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	}
 	user := func(id string) bool { return m.users[id].OrgID == orgID }
 	group := func(id string) bool { return m.groups[id].OrgID == orgID }
+	role := func(id string) bool { return m.roles[id].OrgID == orgID }
 	app := func(id string) bool { return m.apps[id].OrgID == orgID }
 	provider := func(id string) bool { return m.idps[id].OrgID == orgID }
 
@@ -1333,7 +1357,7 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 
 	before := len(m.roleAssigns)
 	m.roleAssigns = slices.DeleteFunc(m.roleAssigns, func(a RoleAssignment) bool {
-		return m.roles[a.RoleID].OrgID == orgID || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
+		return role(a.RoleID) || a.SubjectType == "user" && user(a.SubjectID) || a.SubjectType == "group" && group(a.SubjectID)
 	})
 	out.Erased["roleAssignments"] = int64(before - len(m.roleAssigns))
 	before = len(m.markingAssigns)
@@ -1348,7 +1372,9 @@ func (m *MemStore) eraseOrganizationData(orgID string) OrganizationErasure {
 	out.Erased["pats"] = eraseEntries(m.pats, func(_ string, v PersonalAccessToken) bool { return v.OrgID == orgID })
 	out.Erased["providers"] = eraseEntries(m.idps, func(_ string, v IdentityProvider) bool { return v.OrgID == orgID })
 	out.Erased["applications"] = eraseEntries(m.apps, func(_ string, v Application) bool { return v.OrgID == orgID })
-	out.Erased["grants"] = eraseEntries(m.grants, func(_ string, v PermissionGrant) bool { return v.OrgID == orgID })
+	out.Erased["grants"] = eraseEntries(m.grants, func(_ string, v PermissionGrant) bool {
+		return v.OrgID == orgID || v.SubjectType == "user" && user(v.SubjectID) || v.SubjectType == "group" && group(v.SubjectID) || v.SubjectType == "role" && role(v.SubjectID)
+	})
 	out.Erased["roles"] = eraseEntries(m.roles, func(_ string, v Role) bool { return v.OrgID == orgID })
 	out.Erased["users"] = eraseEntries(m.users, func(_ string, v User) bool { return v.OrgID == orgID })
 	out.Erased["groups"] = eraseEntries(m.groups, func(_ string, v Group) bool { return v.OrgID == orgID })

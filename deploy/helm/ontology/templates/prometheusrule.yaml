@@ -220,7 +220,7 @@ spec:
             domain: authz
           annotations:
             summary: "OpenFGA tuple synchronization errors ({{ `{{ $labels.stage }}` }})"
-            description: "OpenFGA lacks permission changes, stage {{ `{{ $labels.stage }}` }}. Stage iam: iam-service cannot carry over changes of groups, roles and grants, so removed rights may still work. Stage iam_refused: the authorization model does not have the relation of a grant that the log of iam-service names. Other stages: see the log of fga-sync."
+            description: "OpenFGA lacks permission changes, stage {{ `{{ $labels.stage }}` }}. Stage iam: iam-service cannot carry over changes of groups, roles and grants, so removed rights may still work. Stage iam_refused: OpenFGA refuses rights, because of a name or because the authorization model does not have the relation. For both, GET /api/v1/iam/fga/tuples/outstanding lists the rights. Other stages: see the log of fga-sync."
 
         - alert: OntologyFGASyncUnconfirmedBacklog
           expr: max by (org, ontology) (onto_fga_sync_unconfirmed_backlog{namespace="{{ .Release.Namespace }}"}) > 0

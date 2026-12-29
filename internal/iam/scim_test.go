@@ -540,3 +540,21 @@ func TestSCIMGroupSuffixIsNotReused(t *testing.T) {
 		t.Errorf("C# is %q, want %q as before", got, former)
 	}
 }
+
+// OpenFGA has room for 499 bytes. The directory hears about longer names, and the group stays as it is.
+func TestSCIMGroupNameTooLong(t *testing.T) {
+	d := newDirectory(t)
+	id := d.create(strings.Repeat("修", 166))
+	name := d.name(id)
+
+	tooLong := map[string]any{"displayName": strings.Repeat("组", 167)}
+	if status, _ := d.send(http.MethodPost, "/scim/v2/Groups", tooLong); status != http.StatusBadRequest {
+		t.Errorf("create: status %d", status)
+	}
+	if status, _ := d.send(http.MethodPut, "/scim/v2/Groups/"+id, tooLong); status != http.StatusBadRequest {
+		t.Errorf("update: status %d", status)
+	}
+	if got := d.name(id); got != name {
+		t.Errorf("name after the refused update: %q", got)
+	}
+}

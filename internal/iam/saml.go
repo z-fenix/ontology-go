@@ -762,6 +762,8 @@ func (h *Handler) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "ORGANIZATION_SUSPENDED", err.Error())
 		case errors.Is(err, ErrFederationLinkRequired):
 			writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
+		case refusedNameCode(err) != "":
+			writeErr(w, http.StatusForbidden, refusedNameCode(err), err.Error())
 		default:
 			writeErr(w, http.StatusUnauthorized, "SAML_ACS_FAILED", err.Error())
 		}
