@@ -232,6 +232,7 @@
         errFederationLinkRequired: "该外部身份的用户名或邮箱已属于一个本地账号。请先用本地账号密码登录，在账号页面关联此身份源；或联系管理员关联。",
         errIdentityAlreadyLinked: "该外部身份已关联到另一个账号。",
         errFederationFailed: "外部身份源登录未完成，请重试。",
+        errNameNotAllowed: "无法为你创建账号：外部身份源提供的用户名含有平台不支持的字符，或者是保留名称。请联系管理员。",
         mfaLabel: "双因素验证码（6 位 TOTP 或恢复码）",
         signInBtn: "登录并签发 OIDC 令牌",
         ldapDivider: "企业 LDAP / AD 认证",
@@ -332,6 +333,7 @@
         errFederationLinkRequired: "The username or email of this external identity belongs to a local account. Sign in with that account's password and link the provider on the account page, or ask an administrator to link it.",
         errIdentityAlreadyLinked: "This external identity is already linked to another account.",
         errFederationFailed: "Sign-in with the external provider was not completed. Try again.",
+        errNameNotAllowed: "No account could be created for you: the username from the external provider is reserved or has characters that the platform does not support. Contact an administrator.",
         mfaLabel: "Two-Factor Code (6-digit TOTP or recovery code)",
         signInBtn: "Sign In & Issue OIDC Token",
         ldapDivider: "Enterprise LDAP / AD",
@@ -476,6 +478,8 @@
       FEDERATION_LINK_REQUIRED: "errFederationLinkRequired",
       IDENTITY_ALREADY_LINKED: "errIdentityAlreadyLinked",
       FEDERATION_FAILED: "errFederationFailed",
+      NAME_NOT_ALLOWED: "errNameNotAllowed",
+      USERNAME_RESERVED: "errNameNotAllowed",
     };
     function pageError() {
       const key = PAGE_ERRORS[qs.get("error") || ""];

@@ -17,6 +17,13 @@ import (
 // the change takes away may last until iam-service reaches OpenFGA again.
 const HeaderAuthzPending = "X-Onto-Authz-Pending"
 
+// HeaderAuthzRefused is set on the response to a change that is saved, but that has a right which OpenFGA refuses. Nobody
+// gets it, and trying again does not help. OutstandingTuples lists the refused rights with the reasons.
+const HeaderAuthzRefused = "X-Onto-Authz-Refused"
+
+// maxRefusedAudited limits how many refused tuples one entry of the audit log names.
+const maxRefusedAudited = 100
+
 // openFGAPatience is how long a request waits for OpenFGA before it reports its change as pending.
 const openFGAPatience = 10 * time.Second
 
@@ -54,7 +61,8 @@ func (s *Service) tupleSync() *tupleSync {
 			write: func(ctx context.Context, store string, writes, deletes []authz.Tuple) error {
 				return fga.Client.WriteTuples(omsclient.WithOntology(ctx, ontologies[store]), writes, deletes)
 			},
-			changed: func(ctx context.Context) { fga.notify(ctx, "iam_sync") },
+			changed:    func(ctx context.Context) { fga.notify(ctx, "iam_sync") },
+			nowRefused: s.reportRefusedTuples,
 		}
 	})
 	return s.tuples
@@ -76,18 +84,33 @@ func (s *Service) updateOpenFGA(ctx context.Context) syncedTuples {
 	if err != nil {
 		metrics.CountFGASyncError("iam")
 		slog.ErrorContext(ctx, "iam: the change is saved, but OpenFGA does not have it yet; trying again", "err", err)
-		if h, ok := ctx.Value(responseHeaderKey{}).(http.Header); ok {
-			h.Set(HeaderAuthzPending, "true")
-		}
-		org, actor := platformOrgID, "system"
-		if cc := callerFrom(ctx); cc != nil {
-			org, actor = cc.Identity.User.OrgID, cc.Identity.User.Username
-		} else if tok := scimCallerFrom(ctx); tok != nil {
-			org, actor = tok.OrgID, "scim:"+tok.Name
-		}
-		s.audit(context.WithoutCancel(ctx), org, actor, "fga.sync", "openfga", "platform", "FAILED", "", "", map[string]any{"reason": err.Error()})
+		s.reportSyncProblem(ctx, HeaderAuthzPending, map[string]any{"reason": err.Error()})
 	}
 	return done
+}
+
+// reportRefusedTuples reports tuples that OpenFGA refuses.
+func (s *Service) reportRefusedTuples(ctx context.Context, store string, tuples []authz.Tuple) {
+	list := make([]map[string]any, 0, min(len(tuples), maxRefusedAudited))
+	for _, t := range tuples[:cap(list)] {
+		list = append(list, map[string]any{"user": t.User, "relation": t.Relation, "object": t.Object, "reason": refusalReason(t)})
+	}
+	s.reportSyncProblem(ctx, HeaderAuthzRefused, map[string]any{"reason": "OpenFGA refuses rights", "store": store, "refused": len(tuples), "tuples": list})
+}
+
+// reportSyncProblem sets a header on the response to the change that led to the problem, if there is one, and writes the
+// problem to the audit log.
+func (s *Service) reportSyncProblem(ctx context.Context, header string, detail map[string]any) {
+	if h, ok := ctx.Value(responseHeaderKey{}).(http.Header); ok {
+		h.Set(header, "true")
+	}
+	org, actor := platformOrgID, "system"
+	if cc := callerFrom(ctx); cc != nil {
+		org, actor = cc.Identity.User.OrgID, cc.Identity.User.Username
+	} else if tok := scimCallerFrom(ctx); tok != nil {
+		org, actor = tok.OrgID, "scim:"+tok.Name
+	}
+	s.audit(context.WithoutCancel(ctx), org, actor, "fga.sync", "openfga", "platform", "FAILED", "", "", detail)
 }
 
 type responseHeaderKey struct{}
@@ -108,7 +131,7 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (written int, err error)
 	}
 	done, err := sync.run(ctx, true)
 	if err == nil && done.Refused > 0 {
-		err = fmt.Errorf("OpenFGA refuses %d tuples, which the log of iam-service names: the name is not valid, or the authorization model has no such type or relation", done.Refused)
+		err = fmt.Errorf("OpenFGA refuses %d tuples, because it cannot store the name, or because the authorization model has no such type or relation; GET /api/v1/iam/fga/tuples/outstanding lists them", done.Refused)
 	}
 	return done.Written, err
 }

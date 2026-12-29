@@ -34,7 +34,7 @@ tags:
   - name: organizations
     description: Multi-tenant organization onboarding, suspension, offboarding, quotas, and lifecycle receipts.
   - name: directory
-    description: Users, groups, OAuth applications, sessions, and personal access tokens.
+    description: Users, groups, OAuth applications, sessions, and personal access tokens. Names that OpenFGA cannot store are refused with 400 NAME_NOT_ALLOWED when something is created or renamed, also client IDs, organization IDs, ontologies of organizations and objects of grants.
   - name: rbac-markings
     description: Roles, permission grants, and multi-dimensional CBAC security markings.
   - name: keys
@@ -46,7 +46,7 @@ tags:
   - name: security-governance
     description: Four-eyes security change requests and zero-side-effect access What-If simulation.
   - name: openfga
-    description: OpenFGA authorization model, tuple inspection/mutation, sync, and permission debugging. A change of accounts, groups, roles, grants, applications or organizations that is saved while OpenFGA cannot be reached is answered with the header X-Onto-Authz-Pending set to true, and iam-service tries again.
+    description: OpenFGA authorization model, tuple inspection/mutation, sync, and permission debugging. A change of accounts, groups, roles, grants, applications or organizations that is saved while OpenFGA cannot be reached is answered with the header X-Onto-Authz-Pending set to true, and iam-service tries again. If OpenFGA refuses a right that the change gives, the answer has the header X-Onto-Authz-Refused set to true.
 paths:
   /healthz:
     get:
@@ -1527,6 +1527,9 @@ paths:
     post:
       operationId: createOrganization
       summary: Create or upsert a tenant organization (platform admin)
+      description: >-
+        The ID of a new organization has up to 63 lowercase letters, digits, - and _, and starts with a letter or digit (400
+        NAME_NOT_ALLOWED), because the names of its groups and roles in OpenFGA include it.
       tags:
         - organizations
       responses:
@@ -1536,6 +1539,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1559,6 +1564,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1606,6 +1613,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1838,6 +1847,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1868,6 +1879,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1914,7 +1927,7 @@ paths:
     post:
       operationId: createUser
       summary: Create a user account
-      description: "A username must not start with automate: or client: (400 USERNAME_RESERVED); these are the IDs of automations and applications."
+      description: "A username must not start with automate: or client: (400 USERNAME_RESERVED); these are the IDs of automations and applications. It must not contain colons, number signs, spaces or control characters, be just an asterisk, or be longer than 507 bytes (400 NAME_NOT_ALLOWED), because OpenFGA cannot store such names."
       tags:
         - directory
       responses:
@@ -1947,6 +1960,10 @@ paths:
     put:
       operationId: updateUser
       summary: Update a user account
+      description: >-
+        The username stays as it is, and another one in the request is ignored. Only an account whose present username OpenFGA
+        cannot store gets the new one: its groups, roles and grants stay, and its sessions end. 409 USERNAME_TAKEN if another
+        account has that username or email address.
       tags:
         - directory
       responses:
@@ -1956,6 +1973,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2065,6 +2084,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2095,6 +2116,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2218,6 +2241,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2434,6 +2459,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2464,6 +2491,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2817,6 +2846,9 @@ paths:
     post:
       operationId: syncIdentityProvider
       summary: Synchronize users and groups from an external identity provider
+      description: >-
+        Creates accounts for the users of an LDAP directory. needLink lists those whose name or email address belongs to an
+        account they are not linked to, and refused those that got no account, each with the reason.
       tags:
         - federation
       responses:
@@ -2864,6 +2896,9 @@ paths:
     post:
       operationId: triggerSCIMSync
       summary: Trigger administrative SCIM reconciliation
+      description: >-
+        Saves the groups and users of the batch. Entries whose name is not allowed are not saved; the answer is 200 nevertheless
+        and lists each with the reason under refused (kind, name, reason).
       tags:
         - scim
       responses:
@@ -4038,6 +4073,28 @@ paths:
       description: >-
         Tuples of the kinds that iam-service writes, but that it did not write: an administrator wrote them by hand, or
         they are left over from a removal before iam-service kept a record. Delete the unwanted ones with DELETE /api/v1/iam/fga/tuples.
+      tags:
+        - openfga
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/fga/tuples/outstanding:
+    get:
+      operationId: listOutstandingOpenFGATuples
+      summary: List permission changes that OpenFGA does not have
+      description: >-
+        Differences between accounts, groups, roles and grants and the tuples in OpenFGA. The state is REFUSED (OpenFGA does
+        not accept the tuple, see reason), WAITING (a right that is not written yet) or REMOVAL_WAITING (a right that was taken
+        away but may still work). iam-service retries the last two by itself. refused, waiting and removalWaiting count all;
+        tuples has at most 1000 of them, the refused ones first.
       tags:
         - openfga
       responses:

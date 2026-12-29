@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,12 +32,15 @@ type tupleSync struct {
 	stores []string
 	// changed is called after OpenFGA has got something.
 	changed func(context.Context)
+	// nowRefused is called with wanted tuples that OpenFGA refused for the first time since this process started.
+	nowRefused func(ctx context.Context, store string, tuples []authz.Tuple)
 
 	turn chan struct{} // held by the one that syncs, so that a process never waits with more than one connection
 	// behind is set while the tables may have changes that the last sync did not see.
 	behind atomic.Bool
-	// refused are the wanted tuples that OpenFGA refused, by store.
-	refused map[string]map[authz.Tuple]bool
+	// refused are the wanted tuples that OpenFGA refused, by store. The maps in it are never changed, only replaced.
+	refused   map[string]map[authz.Tuple]bool
+	refusedMu sync.Mutex
 }
 
 // syncedTuples is what a sync changed. OpenFGA has all other wanted tuples too, except for the refused ones: they do not
@@ -85,10 +90,10 @@ func (s *tupleSync) run(ctx context.Context, all bool) (done syncedTuples, err e
 	var failed []error
 	for _, store := range s.stores {
 		writes, deletes := compareTuples(wanted[store], recorded[store], all)
-		refused := map[authz.Tuple]bool{}
+		refused, known := map[authz.Tuple]bool{}, s.refusedBy(store)
 		if !all {
 			writes = slices.DeleteFunc(writes, func(t authz.Tuple) bool {
-				if s.refused[store][t] {
+				if known[t] {
 					refused[t] = true
 				}
 				return refused[t]
@@ -187,17 +192,35 @@ func (s *tupleSync) writeValid(ctx context.Context, store string, tuples []authz
 	return written, refused, nil
 }
 
-// reportRefused remembers and counts the refused tuples of a store, and logs the new ones.
+// refusedBy returns the wanted tuples that a store has refused.
+func (s *tupleSync) refusedBy(store string) map[authz.Tuple]bool {
+	s.refusedMu.Lock()
+	defer s.refusedMu.Unlock()
+	return s.refused[store]
+}
+
+// reportRefused remembers and counts the refused tuples of a store, and reports the new ones.
 func (s *tupleSync) reportRefused(ctx context.Context, store string, refused map[authz.Tuple]bool) {
 	if len(refused) > 0 {
 		metrics.CountFGASyncError("iam_refused")
 	}
+	var added []authz.Tuple
+	known := s.refusedBy(store)
 	for t := range refused {
-		if !s.refused[store][t] {
-			slog.ErrorContext(ctx, "iam: OpenFGA refuses this right, the name is not valid or the authorization model has no such type or relation; after a change of the model, run POST /api/v1/iam/fga/sync",
-				"store", store, "user", t.User, "relation", t.Relation, "object", t.Object)
+		if !known[t] {
+			added = append(added, t)
 		}
 	}
+	slices.SortFunc(added, compareTuple)
+	for _, t := range added {
+		slog.ErrorContext(ctx, "iam: OpenFGA refuses this right; after a change of the authorization model, run POST /api/v1/iam/fga/sync",
+			"store", store, "user", t.User, "relation", t.Relation, "object", t.Object, "reason", refusalReason(t))
+	}
+	if len(added) > 0 && s.nowRefused != nil {
+		s.nowRefused(ctx, store, added)
+	}
+	s.refusedMu.Lock()
+	defer s.refusedMu.Unlock()
 	if s.refused == nil {
 		s.refused = map[string]map[authz.Tuple]bool{}
 	}
@@ -310,7 +333,7 @@ func (s *tupleSync) unrecorded(ctx context.Context, primary string, each func(ct
 		}
 	}
 	slices.SortFunc(out, func(a, b UnrecordedTuple) int {
-		return strings.Compare(a.Store+" "+a.Object+" "+a.Relation+" "+a.User, b.Store+" "+b.Object+" "+b.Relation+" "+b.User)
+		return cmp.Or(strings.Compare(a.Store, b.Store), compareTuple(a.Tuple, b.Tuple))
 	})
 	return out, nil
 }

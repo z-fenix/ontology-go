@@ -272,6 +272,15 @@ type LDAPSyncResult struct {
 	Synced int `json:"syncedUsers"`
 	// NeedLink are directory users whose name or email belongs to an existing account they are not linked to.
 	NeedLink []string `json:"needLink"`
+	// Refused are directory users that got no account.
+	Refused []RefusedEntry `json:"refused"`
+}
+
+// RefusedEntry is an entry of a directory that was not saved.
+type RefusedEntry struct {
+	Kind   string `json:"kind"` // group or user
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 // SyncLDAPUsers pulls directory users from an LDAP provider and upserts them into IAM + OpenFGA.
@@ -297,8 +306,15 @@ func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string)
 	if err != nil {
 		return nil, err
 	}
-	out := &LDAPSyncResult{NeedLink: []string{}}
-	for _, entry := range sr.Entries {
+	out := s.saveDirectoryUsers(ctx, idp, sr.Entries)
+	s.audit(ctx, idp.OrgID, actorID, "provider.sync", "provider", idp.ID, "SUCCESS", "", "", map[string]any{"syncedUsers": out.Synced, "needLink": out.NeedLink, "refused": out.Refused})
+	return out, nil
+}
+
+// saveDirectoryUsers creates accounts for the entries of a directory that have none yet.
+func (s *Service) saveDirectoryUsers(ctx context.Context, idp *IdentityProvider, entries []*ldap.Entry) *LDAPSyncResult {
+	out := &LDAPSyncResult{NeedLink: []string{}, Refused: []RefusedEntry{}}
+	for _, entry := range entries {
 		uname := firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"))
 		if uname == "" {
 			continue
@@ -315,10 +331,11 @@ func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string)
 			out.Synced++
 		case errors.Is(err, ErrFederationLinkRequired):
 			out.NeedLink = append(out.NeedLink, uname)
+		case !errors.Is(err, ErrAccountDisabled): // there is nothing to do for an account that is disabled here
+			out.Refused = append(out.Refused, RefusedEntry{Kind: "user", Name: uname, Reason: err.Error()})
 		}
 	}
-	s.audit(ctx, idp.OrgID, actorID, "provider.sync", "provider", idp.ID, "SUCCESS", "", "", map[string]any{"syncedUsers": out.Synced, "needLink": out.NeedLink})
-	return out, nil
+	return out
 }
 
 func (s *Service) dialLDAP(idp *IdentityProvider) (*ldap.Conn, error) {
@@ -440,6 +457,10 @@ func (s *Service) resolveFederatedUser(ctx context.Context, idp *IdentityProvide
 		Attributes:     map[string]any{"federatedProvider": idp.Name},
 	}
 	if err := s.Store.UpsertUser(ctx, u); err != nil {
+		if code := refusedNameCode(err); code != "" {
+			// The person cannot change the name, so the administrator has to find the reason.
+			s.audit(ctx, idp.OrgID, uname, "auth.federation", "provider", idp.ID, "DENIED", ip, ua, map[string]any{"reason": code, "message": err.Error(), "externalSubject": extSub})
+		}
 		return nil, err
 	}
 	var gids []string
@@ -491,13 +512,24 @@ type SCIMSyncRequest struct {
 // ErrUserInOtherOrganization reports a directory entry whose username belongs to another organization.
 var ErrUserInOtherOrganization = errors.New("the username belongs to an account of another organization")
 
+// DirectorySyncResult summarizes a batch of a directory.
+type DirectorySyncResult struct {
+	GroupsUpserted int `json:"groupsUpserted"`
+	UsersUpserted  int `json:"usersUpserted"`
+	// FGATuples counts what was written to and deleted from OpenFGA.
+	FGATuples int `json:"fgaTuples"`
+	// Refused are the entries whose name is not allowed. The others are saved nevertheless, so that a new entry with a bad
+	// name does not keep somebody who leaves from being disabled.
+	Refused []RefusedEntry `json:"refused"`
+}
+
 // SyncSCIM performs batch idempotent HR/OA upsert and pushes updates to OpenFGA + NOTIFY iam_events.
-func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID string) (map[string]int, error) {
+func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID string) (*DirectorySyncResult, error) {
 	orgID := req.OrgID
 	if orgID == "" {
 		orgID = "default"
 	}
-	groupsUpserted := 0
+	out := &DirectorySyncResult{Refused: []RefusedEntry{}}
 	for _, g := range req.Groups {
 		if strings.TrimSpace(g.Name) == "" {
 			continue
@@ -525,12 +557,14 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 			Clearance:   firstNonEmpty(g.Clearance, ClearanceInternal),
 			ExternalID:  g.ExternalID,
 		}
-		if err := s.Store.UpsertGroup(ctx, grp); err != nil {
+		if err := s.Store.UpsertGroup(ctx, grp); refusedNameCode(err) != "" {
+			out.Refused = append(out.Refused, RefusedEntry{Kind: "group", Name: g.Name, Reason: err.Error()})
+			continue
+		} else if err != nil {
 			return nil, err
 		}
-		groupsUpserted++
+		out.GroupsUpserted++
 	}
-	usersUpserted := 0
 	for _, uin := range req.Users {
 		if strings.TrimSpace(uin.Username) == "" {
 			continue
@@ -562,7 +596,10 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 				Attributes:  uin.Attributes,
 			}
 		}
-		if err := s.Store.UpsertUser(ctx, u); err != nil {
+		if err := s.Store.UpsertUser(ctx, u); refusedNameCode(err) != "" {
+			out.Refused = append(out.Refused, RefusedEntry{Kind: "user", Name: uin.Username, Reason: err.Error()})
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		if len(uin.Groups) > 0 {
@@ -576,17 +613,18 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 				return nil, err
 			}
 		}
-		usersUpserted++
+		out.UsersUpserted++
 	}
 	s.notifyIAM(ctx, "scim_sync")
 	synced := s.updateOpenFGA(ctx)
-	changedTuples := synced.Written + synced.Deleted
+	out.FGATuples = synced.Written + synced.Deleted
 	s.audit(ctx, orgID, actorID, "scim.sync", "organization", orgID, "SUCCESS", "", "", map[string]any{
-		"groupsUpserted": groupsUpserted,
-		"usersUpserted":  usersUpserted,
-		"fgaTuples":      changedTuples,
+		"groupsUpserted": out.GroupsUpserted,
+		"usersUpserted":  out.UsersUpserted,
+		"fgaTuples":      out.FGATuples,
+		"refused":        out.Refused,
 	})
-	return map[string]int{"groupsUpserted": groupsUpserted, "usersUpserted": usersUpserted, "fgaTuples": changedTuples}, nil
+	return out, nil
 }
 
 func cfgString(m map[string]any, key string) string {

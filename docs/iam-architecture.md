@@ -53,7 +53,7 @@ Every organization names its groups and roles itself, so their names in OpenFGA 
 
 - **Tuples written by hand** have to use these names. `group:ops#member` is the group of the platform organization, whatever the object belongs to.
 - **Templates in `authz.tuples`** use the plain name. `group:{{dept}}#member` means the group of the organization that the object belongs to.
-- **Length**: OpenFGA takes names of up to 256 characters, including `group:org~<organization>~`. A longer one is a refused grant, see below.
+- **Length**: OpenFGA takes names of up to 256 characters, including `group:org~<organization>~`. IAM refuses longer ones when a group or role is created or renamed, see "Names" below.
 
 Up to version 1.2.0 the names had no organization, so equal ones shared their members and rights. At every start, `iam-service` writes the present names and then deletes the former tuples that come from its tables. It does so again 10 minutes later, because an older `iam-service` may still have been running. It tries every 30 seconds until every store can be reached; members keep their rights in a store that is not done yet. For each store, the first start also converts the tuples written by hand (`authz.iam_store` records this):
 
@@ -73,11 +73,19 @@ The audit log entry `fga.separate_organization_names` has the numbers and lists 
 - **Tuples written by hand** are not on record and are never deleted. A tuple that also follows from a group, role or grant belongs to `iam-service`, whoever wrote it first, and goes away with the membership. Rights granted by hand to `group:<name>#member` no longer reach the members once the group has another name. To put an account into a group of another organization, change its groups in `iam-service`: a membership written by hand under a former name is deleted at the next start if the account is in a group of that name in its own organization.
 - **Disabled accounts** have no tuples, and get them back when they are enabled. An account that is locked after failed sign-ins keeps them.
 - **Deleted users, groups and roles** take the roles, grants and markings given to them along, also those of other organizations. A new one with the same name or ID starts without rights.
+- **Groups from a SCIM directory** get their name from the display name: letters and digits of any script in lower case, everything else as `_`. If another group has that name, or nothing is left of the display name, a hash of the display name is added. The name only changes when the display name does, so rights granted by hand, and a name that an administrator chose, survive all other updates.
 - **Outages**: a change is saved even if OpenFGA cannot be reached. The request waits up to 10 seconds, the response then has the header `X-Onto-Authz-Pending: true`, and the audit log gets `fga.sync` with the outcome `FAILED`. Rights that were taken away can last until OpenFGA gets the change. `iam-service` tries again every 5 seconds, also after a restart, and records `fga.sync` as `SUCCESS` when it has caught up. Each failure counts in `onto_fga_sync_errors_total{stage="iam"}`, which the alert `OntologyFGASyncErrors` watches.
 - **Every minute** `iam-service` compares its tables with the record again. This catches changes made past its API, or by a process that stopped in between.
-- **Refused grants**: OpenFGA refuses a tuple with a relation or type that the authorization model does not have, or with a name that is not valid. The others are written nevertheless. The log names the refused one, and it counts as `stage="iam_refused"` until it is gone. After a change of the model, `POST /api/v1/iam/fga/sync` tries it again.
+- **Refused rights**: OpenFGA refuses a tuple with a relation or type that the authorization model does not have, or with a name from before names were checked (see "Names" below). The others are written nevertheless. The response to the change has the header `X-Onto-Authz-Refused: true`, the log and the audit log (`fga.sync`, outcome `FAILED`) name the refused right, again after a restart, and it counts as `stage="iam_refused"` until it is gone. After a change of the model, `POST /api/v1/iam/fga/sync` tries it again.
+- **What OpenFGA lacks**: `GET /api/v1/iam/fga/tuples/outstanding` lists every difference between the tables and OpenFGA, and also works while OpenFGA cannot be reached. `REFUSED` rights come with the reason, `WAITING` ones are not written yet, and `REMOVAL_WAITING` ones may still work although they were taken away. The OpenFGA page of the console warns about them.
 - **Full sync**: `POST /api/v1/iam/fga/sync` also writes the tuples that are on record already. Use it when an OpenFGA store has lost some. It fails with `FGA_SYNC_FAILED` unless OpenFGA has all of them afterwards.
 - **Tuples from elsewhere**: `GET /api/v1/iam/fga/tuples/unrecorded` lists the tuples of the kinds above that `iam-service` did not write. They were written by hand, or are left over from removals up to version 1.2.0. Delete unwanted ones with `DELETE /api/v1/iam/fga/tuples`, which covers all stores. A deleted tuple that still follows from a group, role or grant comes back at once: change that instead.
+
+### Names
+
+OpenFGA cannot store every name: not `:`, `#`, spaces and control characters, not a name that is just `*`, no `*` in the names of groups and roles, and at most 512 bytes for a user (`user:<username>`, `group:<name>#member`) and 256 characters for an object, both with the type and, for groups and roles of other organizations than the platform one, with `org~<organization>~`. `iam-service` therefore refuses to create or rename accounts, groups, roles, applications (client ID), organizations (ID and ontologies) and grants with such a name (400 `NAME_NOT_ALLOWED`; `invalidValue` in SCIM). A new organization ID also has to follow stricter rules, because it becomes part of those names: up to 63 lowercase letters, digits, `-` and `_`, and a letter or digit first. The stores check this, so it holds for every way in. A person whose external identity has such a username cannot sign in for the first time; the audit log has the reason.
+
+A directory sync saves the other entries and returns the ones it did not save as `refused`, so that one bad name does not keep somebody who leaves from being disabled. Names that versions up to 1.2.0 accepted stay, and whoever has one can be changed or disabled, but has no rights in OpenFGA. `PUT /api/v1/iam/users/{id}` accepts a new `username` for such an account only and ends its sessions; every other account keeps its name there.
 
 ## 4. Protocols & Endpoints (`:8087`)
 
@@ -105,7 +113,7 @@ The audit log entry `fga.separate_organization_names` has the numbers and lists 
   - `POST /api/v1/iam/check`, `GET /api/v1/iam/my-permissions`
   - `GET|POST|PUT|DELETE` CRUD for `/organizations`, `/groups`, `/users`, `/roles`, `/grants`, `/applications`, `/keys`, `/sessions`, `/pats`, `/providers`, `/audit-logs`
   - `POST /api/v1/iam/impersonate` (audited token issuance for administrators; for everyone only while demo login is on)
-  - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `GET /api/v1/iam/fga/tuples/unrecorded`, `POST /api/v1/iam/fga/sync`, `POST /api/v1/iam/fga/debug`
+  - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `GET /api/v1/iam/fga/tuples/unrecorded`, `GET /api/v1/iam/fga/tuples/outstanding`, `POST /api/v1/iam/fga/sync`, `POST /api/v1/iam/fga/debug`
 
 ## 5. First Start & Demonstration Data
 

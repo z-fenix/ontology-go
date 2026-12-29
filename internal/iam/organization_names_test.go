@@ -1,6 +1,8 @@
 package iam
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/acme/ontology/internal/authz"
@@ -69,9 +71,7 @@ func TestOrganizationsThatTuplesWrittenByHandMean(t *testing.T) {
 // Two organizations whose IDs differ only in case, or one with "~" in its ID, could have the same names in OpenFGA.
 func TestIDsOfNewOrganizations(t *testing.T) {
 	svc, url, store := orgScopeFixture(t)
-	if err := store.UpsertOrganization(t.Context(), &Organization{ID: "Skyline", Name: "Skyline", DisplayName: "Skyline"}); err != nil {
-		t.Fatal(err)
-	}
+	store.orgs["Skyline"] = Organization{ID: "Skyline", Name: "Skyline", DisplayName: "Skyline"} // from before IDs were checked
 	admin := tokenFor(t, svc, "sys_admin")
 	for _, tc := range []struct {
 		method, path, body string
@@ -85,11 +85,37 @@ func TestIDsOfNewOrganizations(t *testing.T) {
 		{"PUT", "/organizations/Skyline", `{"name":"Skyline Air"}`, 200}, // it exists already
 	} {
 		reply := callAPI(t, tc.method, url+"/api/v1/iam"+tc.path, admin, tc.body)
-		if reply.Status != tc.want || tc.want == 400 && reply.Body["errorCode"] != "INVALID_ORGANIZATION_ID" {
+		if reply.Status != tc.want || tc.want == 400 && reply.Body["errorCode"] != "NAME_NOT_ALLOWED" {
 			t.Errorf("%s %s %s: HTTP %d %v, want %d", tc.method, tc.path, tc.body, reply.Status, reply.Body, tc.want)
 		}
 	}
 	if _, err := store.GetOrganization(t.Context(), "a~b"); err == nil {
 		t.Error("the refused organization was created")
+	}
+}
+
+// The organization is part of the name in OpenFGA, so it leaves less room for that of the group or role.
+func TestLongestNamesOfGroupsAndRoles(t *testing.T) {
+	store := NewMemStore()
+	for _, tc := range []struct{ org, kind, allowed, refused string }{
+		{"default", "group", strings.Repeat("x", 250), strings.Repeat("x", 251)},
+		{"default", "group", strings.Repeat("修", 166), strings.Repeat("修", 167)},
+		{"default", "role", strings.Repeat("x", 251), strings.Repeat("x", 252)},
+		{"acme", "group", strings.Repeat("x", 241), strings.Repeat("x", 242)},
+		{"acme", "group", strings.Repeat("修", 163), strings.Repeat("修", 164)},
+		{"acme", "role", strings.Repeat("x", 242), strings.Repeat("x", 243)},
+	} {
+		save := func(id, name string) error {
+			if tc.kind == "role" {
+				return store.UpsertRole(t.Context(), &Role{ID: id, OrgID: tc.org, Name: name})
+			}
+			return store.UpsertGroup(t.Context(), &Group{ID: id, OrgID: tc.org, Name: name})
+		}
+		if err := save("ok-"+tc.org+tc.kind, tc.allowed); err != nil {
+			t.Errorf("%s of %s with %d characters: %v", tc.kind, tc.org, len([]rune(tc.allowed)), err)
+		}
+		if err := save("long-"+tc.org+tc.kind, tc.refused); !errors.Is(err, ErrNameNotAllowed) {
+			t.Errorf("%s of %s with %d characters: %v, want ErrNameNotAllowed", tc.kind, tc.org, len([]rune(tc.refused)), err)
+		}
 	}
 }

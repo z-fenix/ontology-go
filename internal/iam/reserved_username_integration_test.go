@@ -27,6 +27,7 @@ func TestIntegrationReservedUsernamesAreRefused(t *testing.T) {
 	}
 	store := NewPGStore(pool)
 	reservedStoreContract(t, store, org)
+	formerNamesStoreContract(t, store, org)
 
 	// An account from before the names were refused can still be disabled.
 	if _, err := pool.Exec(t.Context(), `INSERT INTO iam."user" (id, org_id, username, display_name, kind) VALUES ($1, $2, $1, $1, 'SERVICE')`, "client:old-"+org, org); err != nil {

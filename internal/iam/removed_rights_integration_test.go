@@ -38,6 +38,7 @@ type removalFixture struct {
 	// fail makes OpenFGA unreachable for writes to the stores in it.
 	fail    *failingStores
 	started time.Time
+	header  http.Header // of the last response
 }
 
 // failingStores refuses to write to some OpenFGA stores, as if they could not be reached.
@@ -216,6 +217,7 @@ func (f *removalFixture) request(t *testing.T, method, path string, body any) (s
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	f.header = resp.Header
 	raw, _ := io.ReadAll(resp.Body)
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, resp.Header.Get(iam.HeaderAuthzPending) == "true", out
@@ -645,27 +647,32 @@ func TestIntegrationGrantsThatOpenFGARefuses(t *testing.T) {
 	})
 }
 
-// OpenFGA does not accept every name. An account, group or role with such a name has no rights, but the others get and lose
-// theirs as usual.
+// Versions up to 1.2.0 accepted names that OpenFGA does not. An account, group or role with such a name has no rights, but the
+// others get and lose theirs as usual.
 func TestIntegrationNamesThatOpenFGARefuses(t *testing.T) {
 	for name, create := range map[string]func(*testing.T, *removalFixture){
 		"account": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "night:shift", "groupIds": []string{"grp-hangar"}})
+			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-hangar"}})
+			f.setFormerName(t, "user", "usr-odd", "night:shift")
 		},
 		"account with a space": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "night shift", "groupIds": []string{"grp-hangar"}})
+			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-hangar"}})
+			f.setFormerName(t, "user", "usr-odd", "night shift")
 		},
 		"group": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "night shift"})
+			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "odd"})
 			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-odd"}})
+			f.setFormerName(t, "group", "grp-odd", "night shift")
 		},
 		"role": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, rolesPath, map[string]any{"id": "role-odd", "name": "night#shift"})
+			f.call(t, http.MethodPost, rolesPath, map[string]any{"id": "role-odd", "name": "odd"})
 			f.call(t, http.MethodPost, rolesPath+"/role-odd/assignments", map[string]any{"subjectType": "user", "subjectId": "usr-mia"})
+			f.setFormerName(t, "role", "role-odd", "night#shift")
 		},
 		"group with a very long name": func(t *testing.T, f *removalFixture) {
-			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": strings.Repeat("x", 600)})
+			f.call(t, http.MethodPost, groupsPath, map[string]any{"id": "grp-odd", "name": "odd"})
 			f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-odd", "username": "odd", "groupIds": []string{"grp-odd"}})
+			f.setFormerName(t, "group", "grp-odd", strings.Repeat("x", 600))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -726,6 +733,56 @@ func TestIntegrationLeftoversAreListedAndDeletedByHand(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("status for somebody who is no administrator: %d", resp.StatusCode)
+		}
+	})
+}
+
+// A directory sends its groups again and again. Rights that an administrator gave to such a group by hand stay, as long as
+// its display name does.
+func TestIntegrationDirectoryUpdatesKeepRightsWrittenByHand(t *testing.T) {
+	const scimGroups = "/scim/v2/Groups"
+	for _, display := range []string{"Night Shift", "维修组", "हिन्दी समूह", "★★★"} {
+		t.Run(display, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, f *removalFixture) {
+				f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-mia", "username": "mia", "groupIds": []string{}})
+				group := map[string]any{"displayName": display, "members": []map[string]any{{"value": "usr-mia"}}}
+				id := f.call(t, http.MethodPost, scimGroups, group)["id"].(string)
+				g, err := f.svc.Store.GetGroup(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.byHand(t, authz.Tuple{User: "group:" + g.Name + "#member", Relation: "engineer", Object: "base:SHA"})
+				right := inBothStores("user:mia", "engineer", "base:SHA")
+				f.expect(t, true, right...)
+
+				f.call(t, http.MethodPut, scimGroups+"/"+id, group)
+				f.expect(t, true, right...)
+				f.call(t, http.MethodPatch, scimGroups+"/"+id, patch(map[string]any{"op": "replace", "path": "displayName", "value": display}))
+				f.expect(t, true, right...)
+			})
+		})
+	}
+}
+
+// An administrator can give a group of the directory another name in IAM. The directory does not change it back.
+func TestIntegrationDirectoryKeepsNamesFromAdministrators(t *testing.T) {
+	eachStore(t, func(t *testing.T, f *removalFixture) {
+		f.call(t, http.MethodPost, usersPath, map[string]any{"id": "usr-mia", "username": "mia", "groupIds": []string{}})
+		group := map[string]any{"displayName": "维修组", "externalId": "ext-1", "members": []map[string]any{{"value": "usr-mia"}}}
+		id := f.call(t, http.MethodPost, "/scim/v2/Groups", group)["id"]
+
+		for _, g := range f.call(t, http.MethodGet, groupsPath, nil)["groups"].([]any) {
+			if g := g.(map[string]any); g["id"] == id {
+				g["name"] = "maintenance"
+				f.call(t, http.MethodPut, fmt.Sprintf("%s/%s", groupsPath, id), g)
+			}
+		}
+		f.byHand(t, authz.Tuple{User: "group:maintenance#member", Relation: "engineer", Object: "base:SHA"})
+		f.call(t, http.MethodPut, fmt.Sprintf("/scim/v2/Groups/%s", id), group)
+		f.expect(t, true, inBothStores("user:mia", "engineer", "base:SHA")...)
+
+		if status, _, out := f.request(t, http.MethodPost, "/scim/v2/Groups", map[string]any{"displayName": "维修组"}); status != http.StatusConflict {
+			t.Errorf("create the same group again: %d %v, want 409", status, out)
 		}
 	})
 }

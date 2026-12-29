@@ -229,7 +229,10 @@ func TestIntegrationUpgradeWithNamesThatOpenFGARefuses(t *testing.T) {
 	acme, long := f.tokenOf(t, "acme_admin"), strings.Repeat("x", 246)
 	groups := []string{"grp-acme-shift", "grp-acme-hangar"}
 	for id, name := range map[string]string{"grp-acme-space": "night shift", "grp-acme-long": long} {
-		f.must(t, acme, "POST", "/groups", map[string]any{"id": id, "orgId": "acme", "name": name})
+		f.must(t, acme, "POST", "/groups", map[string]any{"id": id, "orgId": "acme", "name": id})
+		if err := iam.SetNameUnchecked(t.Context(), f.svc.Store, "group", id, name); err != nil {
+			t.Fatal(err)
+		}
 		groups = append(groups, id)
 	}
 	f.must(t, acme, "PUT", "/users/usr-acme", map[string]any{"groupIds": groups})
@@ -336,4 +339,24 @@ func TestIntegrationUpgradeOfNamesAfterAnOutage(t *testing.T) {
 	if n := f.sharedMembers(t, separateOntology); n != 0 {
 		t.Errorf("%d groups in the store that was away have members of both organizations", n)
 	}
+}
+
+// IAM must not accept a name that OpenFGA refuses once the organization is part of it.
+func TestIntegrationLongestNamesInAnOrganization(t *testing.T) {
+	eachTables(t, func(t *testing.T, f *organizationsFixture) {
+		admin := f.tokenOf(t, "acme_admin")
+		for path, longest := range map[string]int{"/groups": 241, "/roles": 242} {
+			f.must(t, admin, "POST", path, map[string]any{"name": strings.Repeat("x", longest)})
+			if status, out := f.call(t, admin, "POST", path, map[string]any{"name": strings.Repeat("y", longest+1)}); status != http.StatusBadRequest || out["errorCode"] != "NAME_NOT_ALLOWED" {
+				t.Errorf("%s with a name that is too long: %d %v", path, status, out)
+			}
+		}
+		f.addGroup(t, admin, "acme", strings.Repeat("z", 241), "usr-acme")
+		for _, ontology := range []string{"", separateOntology} {
+			f.expect(t, true, rightInStore{ontology, "acme_member", "member", "group:org~acme~" + strings.Repeat("z", 241)})
+		}
+		if out := f.must(t, f.admin, "GET", "/fga/tuples/outstanding", nil); out["refused"] != 0.0 || out["waiting"] != 0.0 {
+			t.Errorf("OpenFGA lacks rights: %v", out)
+		}
+	})
 }

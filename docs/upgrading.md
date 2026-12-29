@@ -27,7 +27,7 @@
   - 不希望补做的自动化，请在升级前停用。
 - **用户名不能再以 `automate:` 或 `client:` 开头（升级前请检查已有账号）**：
   - 这样的账号会与同名的自动化或应用共用身份和权限，新建或改名时现在返回 `400 USERNAME_RESERVED`，目录同步和外部身份首次登录也会被拒绝。
-  - 已有的账号不会自动处理。它们的组、角色和授权写不进 OpenFGA：1.2.0 会因此使所有账号的变更都写不进去，现在只影响这些账号自己，日志里会列出被拒绝的记录。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
+  - 已有的账号不会自动处理。它们的组、角色和授权写不进 OpenFGA：1.2.0 会因此使所有账号的变更都写不进去，现在只影响这些账号自己，见[下文](#openfga-无法保存的名称不再接受)。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
   - 不要改为停用：停用账号也会停用同名的自动化或应用。如果这个账号是用来给应用分配组、密级或标记的，删除后应用不再拥有这些，对象权限请改为授予 `user:client~<client ID>`。
   - 用户名以 `automate~`、`client~` 或 `user~` 开头的账号，在 OpenFGA 里的名称变为 `user:user~<用户名>`，手工写入的授权需要用新名称重写。
 
@@ -99,8 +99,8 @@
 - **OpenFGA 连不上时修改仍会保存（请让调用方留意新的响应头）**：
   - 此前修改照常返回成功，没有任何提示：新授予的权限要等下一次修改才写入，被收回的权限则一直保留。现在响应带有 `X-Onto-Authz-Pending: true`，表示被收回的权限可能暂时有效；`iam-service` 每 5 秒重试，重启后继续。请求最多等待 10 秒。
   - 失败计入 `onto_fga_sync_errors_total{stage="iam"}`，触发现有告警 `OntologyFGASyncErrors`，审计日志里有 `fga.sync`。
-  - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。被拒绝的记录会写入日志，并计入 `stage="iam_refused"`。
-- **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
+  - 授权模型里没有的关系或类型，以及 OpenFGA 不接受的名称（例如含空格的组名），只影响相关的授权，不再使所有修改都写不进去。查看方法见[下文](#openfga-无法保存的名称不再接受)。
+- **删除用户、组和角色时，授予它们的角色和授权也一起删除（升级前请检查）**：此前这些行留在数据库里，用同一 ID 重建后会重新生效。删除组织时，它的用户、组和角色在其他组织的角色和授权也会留下，清退组织时会留下授权，现在一起删除。升级不会清理以前留下的行，请用此语句列出：`SELECT 'grant' AS kind, id, org_id, subject_type, subject_id, relation, object_type || ':' || object_id AS object FROM iam.permission_grant g WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE g.subject_type = 'user' AND u.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE g.subject_type = 'group' AND x.id = g.subject_id) AND NOT EXISTS (SELECT 1 FROM iam.role r WHERE g.subject_type = 'role' AND r.id = g.subject_id) UNION ALL SELECT 'role', a.role_id, r.org_id, a.subject_type, a.subject_id, 'assignee', r.name FROM iam.role_assignment a JOIN iam.role r ON r.id = a.role_id WHERE NOT EXISTS (SELECT 1 FROM iam."user" u WHERE a.subject_type = 'user' AND u.id = a.subject_id) AND NOT EXISTS (SELECT 1 FROM iam."group" x WHERE a.subject_type = 'group' AND x.id = a.subject_id);` 授权用 `DELETE /api/v1/iam/grants/{id}` 删除，角色用 `DELETE /api/v1/iam/roles/{id}/assignments` 取消。
 - **删除用户和组时，分配给它们的安全标记也一起删除（升级前请检查）**：
   - 此前这些分配留在数据库里。组的 ID 默认是 `grp-<组名>`，删除后重建同名的组会得到原来的标记，成员因此能看到带这些标记的数据。删除或清退组织时，它的用户和组在其他组织的标记分配也会留下，现在一起删除。
   - 升级不会清理以前留下的分配，请用此语句列出：
@@ -117,6 +117,7 @@
 
   - `recreated_at` 为空的，用户或组已不存在。有值的，用户或组在分配之后才创建，标记很可能来自以前同一 ID 的用户或组，现在就在生效，请优先核对。
   - 不需要的用 `DELETE /api/v1/iam/markings/{id}/assignments?subjectType=<user 或 group>&subjectId=<ID>` 取消；开启双人审批后需要另一位管理员批准。
+- **清退组织中途失败时，用户、组和角色可能保留到下一次清退（清退曾经失败过的请检查）**：授予它们的授权、安全标记或角色没有删完时，现在先不删除它们，`details.failed` 会注明原因，处理后再次清退即可全部删除。此前它们会先被删除，再次清退找不到其他组织分配给它们的角色，仍会标记为已清退。留下的行可用上面的语句列出。
 - **`POST /api/v1/iam/scim/sync` 返回的 `fgaTuples` 含义改变**：现在是这次写入和删除的条数，此前是全部记录的条数。
 - **`recovery check` 和 `recovery rebuild` 也包括 `iam-service` 写入的记录（无需操作）**。
 - **需要退回 1.2.0 时**：1.2.0 不会删除被收回的权限，还会重新写入已停用账号的记录。再次升级后请重新核对上面的列表。
@@ -133,7 +134,7 @@
   - 升级前请用此语句列出多个组织共用的名称，再检查手工授予它们的权限（每个部署都有 `org_admin`，由 `iam-service` 处理）：`SELECT 'group' AS kind, name, string_agg(org_id, ', ' ORDER BY org_id) AS orgs FROM iam."group" GROUP BY name HAVING count(*) > 1 UNION ALL SELECT 'role', name, string_agg(org_id, ', ' ORDER BY org_id) FROM iam.role GROUP BY name HAVING count(*) > 1;` 需要保留的，可以在升级前就用新名称写入。
   - 升级后，未转换的记录在审计日志 `fga.separate_organization_names` 的 `unclear` 里，`iam-service` 的日志也会逐条列出。每个存储只转换一次；以后手工写入 `group:<名称>` 时，指的总是 `default` 组织的组。
   - **本体里 `authz.tuples` 模板的 `group:` 和 `role:`** 现在指对象所属组织的组和角色，本体不用改。请先升级 `iam-service`，再升级 `fga-sync`，否则其他组织的成员会暂时失去这些权限。`fga-sync` 在下一次全量对账（默认 10 分钟内）或 `fga-sync --once` 时替换剩下的记录。
-- **新建组织时检查 ID**：`POST` 和 `PUT /api/v1/iam/organizations` 新建的组织，ID 只能用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 63 个字符，否则返回 `400 INVALID_ORGANIZATION_ID`。已有的组织仍可修改，但请用此语句检查它们的 ID，不符合的请新建组织来代替：`SELECT id, name FROM iam.organization WHERE id !~ '^[a-z0-9][a-z0-9_-]{0,62}$';`
+- **新建组织时检查 ID**：`POST` 和 `PUT /api/v1/iam/organizations` 新建的组织，ID 只能用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 63 个字符，否则返回 `400 NAME_NOT_ALLOWED`。已有的组织仍可修改，但请用此语句检查它们的 ID，不符合的请新建组织来代替：`SELECT id, name FROM iam.organization WHERE id !~ '^[a-z0-9][a-z0-9_-]{0,62}$';`
 - **只有平台组织的管理员可以用 `X-Org-Id` 切换组织（请检查以前的操作）**：
   - 此前切换组织时没有检查账号属于哪个组织。现在必须是 `default` 组织的账号，否则返回 `403 CROSS_TENANT_FORBIDDEN`。在本组织内的权限不变。
   - 用此语句列出其他组织里与平台管理员同名的组和角色。有结果时，请查看其成员在审计日志里的操作：`SELECT org_id, 'group' AS kind, name FROM iam."group" WHERE name = 'sys_admin' AND org_id <> 'default' UNION ALL SELECT org_id, 'role', name FROM iam.role WHERE name = 'platform_admin' AND org_id <> 'default';`
@@ -149,6 +150,60 @@
   - 其他组织的管理员不能再在工作台里授权。平台管理员可以带 `X-Org-Id` 代为操作，授权写到该组织的对象上。
 
 **需要退回 1.2.0 时**：这些漏洞会重新出现。1.2.0 会重新写入旧名称，但不会更新新名称的记录：移出组的成员会继续拥有手工授予新名称的权限，请把这些授权改回旧名称，并删除新名称的记录。再次升级前执行 `DELETE FROM authz.iam_store;`，`iam-service` 就会重新转换手工写入的记录。
+
+### OpenFGA 无法保存的名称不再接受
+
+- **新建或改名时会检查名称（请检查创建账号、组、角色和应用的程序）**：
+  - OpenFGA 不能保存含 `:`、`#`、空格或控制字符的名称，也不能保存单独的 `*`、含 `*` 的组名和角色名，以及过长的名称（用户名最长 507 字节，`default` 组织的组名和角色名约 250 个字符且不超过 498 字节，其他组织再减去 `org~<组织>~` 的长度；一个汉字占 3 字节）。1.2.0 会接受这些名称，但其所有者得不到任何权限；只要有一个这样的账号，所有组织的权限变更都写不进 OpenFGA。
+  - 现在返回 `400 NAME_NOT_ALLOWED` 并说明原因，SCIM 返回 `400 invalidValue`。检查包括用户名、组名、角色名、应用的 client ID、组织 ID、组织的本体和授权的对象，适用于管理接口、SCIM、目录同步、外部身份首次登录和开通组织。中文、邮箱地址以及 `/`、`|`、`~`、`\` 仍可使用，新组织的 ID 除外（见[上文](#同名的组和角色不再跨组织生效安全修复迁移-000106)）。
+  - **外部身份首次登录**：如果用户名映射到含空格的字段（例如显示名），新用户将无法登录，登录页会提示联系管理员，审计日志里有 `auth.federation`，结果为 `DENIED`。请把身份源的 `username` 映射改为登录名或邮箱。
+- **目录同步会保存其余条目，并列出未保存的条目（请让调用方检查 `refused`）**：`POST /api/v1/iam/scim/sync` 和 `POST /api/v1/iam/providers/{id}/sync` 遇到不接受的名称时仍返回 `200`，响应和审计日志的 `refused` 列出每个未保存的条目和原因。LDAP 同步因其他原因没能建立的账号也列在这里，此前没有任何提示。
+- **已有的名称继续保留，但仍然没有权限（升级前请检查）**：
+  - 账号、组和角色可以照常修改和停用，只要不改成另一个不接受的名称。请用此语句列出：
+
+    ```sql
+    SELECT kind, org_id, name FROM (
+      SELECT 'user' AS kind, org_id, username AS name, 507 AS chars, 507 AS bytes FROM iam."user"
+      UNION ALL SELECT 'group', org_id, name, 250, 499 FROM iam."group"
+      UNION ALL SELECT 'role', org_id, name, 251, 498 FROM iam.role
+      UNION ALL SELECT 'application', org_id, client_id, 244, 500 FROM iam.application
+      UNION ALL SELECT 'organization', id, id, 243, 499 FROM iam.organization
+      UNION ALL SELECT 'ontology', id, unnest(allowed_ontologies), 247, 988 FROM iam.organization
+    ) n
+    CROSS JOIN LATERAL (SELECT CASE WHEN kind IN ('group', 'role') AND org_id <> 'default' THEN 5 + length(org_id) ELSE 0 END AS prefix) p
+    WHERE name ~ '[\u0001-\u0020\u007f-\u009f:#]' OR name IN ('', '*') OR (kind IN ('group', 'role') AND name LIKE '%*%')
+       OR char_length(name) > chars - prefix OR octet_length(name) > bytes - prefix
+    ORDER BY 1, 2, 3;
+    ```
+
+  - **账号**：升级后用 `PUT /api/v1/iam/users/{id}` 改名，请求体为 `{"username": "..."}`，也可以由 SCIM 目录改名。组、角色和授权保留，已登录的会话失效，需要重新登录。对象属性和审批记录里的旧用户名不会改变。其他账号仍不能通过这个接口改名，请求里的新用户名会被忽略，与以前相同。
+  - **组和角色**：直接改名。其他组织的组和角色如果只是加上组织后才过长，在 1.2.0 里有权限，升级后会失去，请在升级前改名。**应用和组织**：client ID 和组织 ID 不能修改，需要重新创建。
+- **管理员可以看到 OpenFGA 缺少哪些权限（新功能）**：
+  - 平台管理员用 `GET /api/v1/iam/fga/tuples/outstanding` 列出，控制台的 OpenFGA 页面也会显示警告和列表。状态 `REFUSED` 表示 OpenFGA 不接受，并附原因；`WAITING` 表示新权限尚未生效；`REMOVAL_WAITING` 表示已收回的权限可能仍然有效。后两种会自动重试。
+  - 如果某次修改产生了被拒绝的权限，响应带有 `X-Onto-Authz-Refused: true`，审计日志里有 `fga.sync`，结果为 `FAILED`。`iam-service` 重启后会再记录一次。被拒绝的权限仍会写入日志，并计入 `onto_fga_sync_errors_total{stage="iam_refused"}`，已有的告警 `OntologyFGASyncErrors` 不变。
+
+### SCIM 目录同步不再改变组名
+
+- **目录更新组时，显示名称没变，组名就不变（无需操作）**：
+  - 组名是 OpenFGA 里的 `group:<组名>`（其他组织是 `group:org~<组织>~<组名>`），密级配置、共享和审批组也用它。此前目录通过标准 SCIM 接口（`/scim/v2/Groups`）每次发来显示名称，即使没有改变，都会重新生成组名，而且只保留英文字母、数字和 `_`、`.`、`-`：“维修组”每次都得到新的随机名称 `group_<随机>`，手工授予旧组名的权限不再适用于新成员。
+  - 现在只有目录里的显示名称改变时，组名才跟着改变。这时引用旧组名的授权和配置需要改为新名称，与其他改名相同。只改大小写不算改变。
+- **新建的组保留各种文字，不同的组不再冲突（无需操作）**：
+  - “维修A组”的组名现在是 `维修a组`。此前“维修A组”和“质检A组”都得到 `a`，第二个返回 `409`，无法同步。英文名称的规则不变，例如 `Flight Ops` 仍是 `flight_ops`。
+  - 不同的显示名称仍得到相同组名时，后建的组加上固定后缀，例如先有 `C++`（`c`），再建 `C#`，得到 `c_` 加 8 位十六进制数。只含符号的显示名称得到 `group_` 加 8 位十六进制数。同一显示名称总是得到同一后缀。
+  - `default` 组织的组名最长 250 个字符且不超过 499 字节，其他组织再减去 `org~<组织>~` 的长度，一个汉字占 3 字节。显示名称得到更长的组名时，目录收到 `400 invalidValue`，组不会建立或改名；在管理接口里返回 `400 NAME_NOT_ALLOWED`，见[上文](#openfga-无法保存的名称不再接受)。
+- **同一组织里显示名称相同的组不能再由目录新建（请检查手工建立的组）**：现在按显示名称判断重复，不分大小写，返回 `409 uniqueness`。此前只比较组名，所以手工建立的组如果组名不同，目录还能再建一个显示名称相同的组。已有的重复组可以照常更新。
+- **已有的组保留现在的组名（升级后可以改名）**：
+  - 用此语句列出组名没有保留显示名称全部文字的组：
+
+    ```sql
+    SELECT org_id, id, name, display_name FROM iam."group"
+    WHERE id ~ '^grp_[0-9a-f]{16}$' AND octet_length(name) = char_length(name) AND octet_length(display_name) > char_length(display_name)
+    ORDER BY 1, 4;
+    ```
+
+  - 需要可读的组名时，从 `GET /api/v1/iam/groups` 取出这个组，只改 `name`，把整个对象提交到 `PUT /api/v1/iam/groups/{id}`，没有提交的字段会被清空。然后把手工授予旧组名的权限改为授予新组名。目录以后的更新不会覆盖这个名称，除非显示名称改变。
+  - 1.2.0 每次改变组名都会在 OpenFGA 里留下旧组名的成员记录，`GET /api/v1/iam/fga/tuples/unrecorded` 会列出它们（`group:group_<随机>` 的 `member`）。原有成员可能仍靠这些记录拥有手工授予旧组名的权限：请先把权限改为授予现在的组名，再删除记录。通过接口手工授予过哪些权限，可以在审计日志的 `fga.write_tuples` 里查到。
+- **请先更新全部 `iam-service` 实例，再修改组名或补授权限**：旧版本处理目录更新时仍会改变组名。
 
 ---
 

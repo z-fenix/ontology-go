@@ -42,9 +42,9 @@ func TestReservedUsernamesAreRefused(t *testing.T) {
 	}
 	for _, name := range []string{"client:billing", "automate:nightly"} {
 		expect("administrator creates "+name, http.MethodPost, "/api/v1/iam/users", admin, map[string]any{"username": name, "kind": "SERVICE"}, 400, "USERNAME_RESERVED")
-		expect("directory sync with "+name, http.MethodPost, "/api/v1/iam/scim/sync", admin, map[string]any{"users": []map[string]any{{"username": name}}}, 400, "USERNAME_RESERVED")
+		expect("directory sync with "+name, http.MethodPost, "/api/v1/iam/scim/sync", admin, map[string]any{"users": []map[string]any{{"username": name}}}, 200, `"usersUpserted":0,"fgaTuples":0,"refused":[{"kind":"user","name":"`+name+`"`)
 		expect("new organization with administrator "+name, http.MethodPost, "/api/v1/iam/organizations/onboard", admin,
-			map[string]any{"id": "gamma", "name": "gamma", "adminUsername": name, "adminPassword": "Ontology@2026"}, 400, "username is reserved")
+			map[string]any{"id": "gamma", "name": "gamma", "adminUsername": name, "adminPassword": "Ontology@2026"}, 400, "USERNAME_RESERVED")
 	}
 	if _, err := store.GetOrganization(t.Context(), "gamma"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the organization was created without its administrator: %v", err)
