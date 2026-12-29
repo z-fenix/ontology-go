@@ -827,6 +827,10 @@ func (h *Handler) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	applySCIMUserFields(u, &in)
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		if errors.Is(err, ErrUsernameReserved) {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
 			return
@@ -892,6 +896,10 @@ func (h *Handler) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) 
 	applySCIMUserFields(u, &in)
 	u.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		if errors.Is(err, ErrUsernameReserved) {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
 			return
@@ -962,6 +970,10 @@ func (h *Handler) handleSCIMPatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 	u.UpdatedAt = time.Now().UTC()
 	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		if errors.Is(err, ErrUsernameReserved) {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
 			return

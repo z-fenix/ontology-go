@@ -282,7 +282,7 @@ func (ev *Evaluator) checkFGA(ctx context.Context, ont *spec.CompiledOntology, o
 	}
 	objName := authz.ObjectName(ctx, ot.Authz.FGAType, pk)
 	extra := authz.DesiredTuples(ctx, ont, ot, pk, props, false)
-	candidates := principalUserRefs(principal)
+	candidates := principalUserRefs(ctx, principal)
 	for _, userRef := range candidates {
 		ok, err := authz.CheckWith(ctx, ev.Authorizer, userRef, relation, objName, extra)
 		if err != nil {
@@ -295,16 +295,16 @@ func (ev *Evaluator) checkFGA(ctx context.Context, ont *spec.CompiledOntology, o
 	return false, nil
 }
 
-func principalUserRefs(p *ServicePrincipalProfile) []string {
+func principalUserRefs(ctx context.Context, p *ServicePrincipalProfile) []string {
 	if p == nil {
 		return nil
 	}
 	var out []string
 	if u := strings.TrimSpace(p.Username); u != "" {
-		out = append(out, "user:"+u)
+		out = append(out, authz.UserName(ctx, u))
 	}
 	if id := strings.TrimSpace(p.ID); id != "" && id != strings.TrimSpace(p.Username) {
-		out = append(out, "user:"+id)
+		out = append(out, authz.UserName(ctx, id))
 	}
 	return out
 }

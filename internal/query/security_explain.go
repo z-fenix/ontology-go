@@ -370,7 +370,7 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		allowed := false
 		if hasPerson {
 			var aerr error
-			allowed, aerr = s.Authz.Check(ctx, "user:"+subjectPerson, "viewer", fgaObj)
+			allowed, aerr = s.Authz.Check(ctx, authz.UserName(ctx, subjectPerson), "viewer", fgaObj)
 			if aerr != nil {
 				return nil, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "OpenFGA viewer check failed").Wrap(aerr)
 			}
@@ -381,7 +381,7 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 				Layer:   "L3_OPENFGA_RELATION",
 				Name:    "OpenFGA ReBAC Relation",
 				Status:  LayerStatusAllow,
-				Summary: fmt.Sprintf("OpenFGA grants user:%s viewer on %s", subjectPerson, fgaObj),
+				Summary: fmt.Sprintf("OpenFGA grants %s viewer on %s", authz.UserName(ctx, subjectPerson), fgaObj),
 				Details: map[string]any{
 					"fgaType":        ot.Authz.FGAType,
 					"fgaObject":      fgaObj,
@@ -394,8 +394,8 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 				Layer:       "L3_OPENFGA_RELATION",
 				Name:        "OpenFGA ReBAC Relation",
 				Status:      LayerStatusDeny,
-				Summary:     fmt.Sprintf("OpenFGA denies user:%s viewer on %s", subjectPerson, fgaObj),
-				Remediation: fmt.Sprintf("Add OpenFGA tuple (user:%s, viewer, %s) or grant access through a parent scope", subjectPerson, fgaObj),
+				Summary:     fmt.Sprintf("OpenFGA denies %s viewer on %s", authz.UserName(ctx, subjectPerson), fgaObj),
+				Remediation: fmt.Sprintf("Add OpenFGA tuple (%s, viewer, %s) or grant access through a parent scope", authz.UserName(ctx, subjectPerson), fgaObj),
 				Details: map[string]any{
 					"fgaType":   ot.Authz.FGAType,
 					"fgaObject": fgaObj,
@@ -550,7 +550,7 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 			unlocked := false
 			if p.VisibleToRelation != "" && ot.Authz != nil && hasPerson {
 				fgaObj := authz.ObjectName(ctx, ot.Authz.FGAType, req.PK)
-				if ok, aerr := s.Authz.Check(ctx, "user:"+subjectPerson, p.VisibleToRelation, fgaObj); aerr == nil && ok {
+				if ok, aerr := s.Authz.Check(ctx, authz.UserName(ctx, subjectPerson), p.VisibleToRelation, fgaObj); aerr == nil && ok {
 					unlocked = true
 				}
 			}
@@ -757,7 +757,7 @@ func (s *Service) explainActionForObject(
 			ok := false
 			if hasPerson {
 				var err error
-				ok, err = s.Authz.Check(ctx, "user:"+subjectPerson, at.Permission.Relation, fgaObj)
+				ok, err = s.Authz.Check(ctx, authz.UserName(ctx, subjectPerson), at.Permission.Relation, fgaObj)
 				if err != nil {
 					ok = false
 				}
@@ -765,7 +765,7 @@ func (s *Service) explainActionForObject(
 			if !ok {
 				ae.PermissionOK = false
 				ae.Reasons = append(ae.Reasons, fmt.Sprintf("Missing OpenFGA relation %q on %s", at.Permission.Relation, fgaObj))
-				remediations = append(remediations, fmt.Sprintf("Grant OpenFGA relation %q on %s to user:%s", at.Permission.Relation, fgaObj, subjectPerson))
+				remediations = append(remediations, fmt.Sprintf("Grant OpenFGA relation %q on %s to %s", at.Permission.Relation, fgaObj, authz.UserName(ctx, subjectPerson)))
 			}
 		}
 	}

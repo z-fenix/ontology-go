@@ -299,7 +299,7 @@ func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk
 	if !ok {
 		return false, nil
 	}
-	ok, err := s.Authz.Check(ctx, "user:"+person, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, pk))
+	ok, err := s.Authz.Check(ctx, authz.UserName(ctx, person), "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, pk))
 	if err != nil {
 		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
 	}
@@ -370,7 +370,7 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 		return []ObjectView{}, nil
 	}
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
-	users, usersOK := callerUsers(c)
+	users, usersOK := callerUsers(ctx, c)
 
 	type relKey struct{ typ, rel string }
 	needCheck := map[relKey][]string{}
@@ -507,7 +507,7 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 // a SQL row-scope restriction (ANDed into the returned VisMap to prevent filter/sort/aggregate side channels).
 func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) (objstore.VisMap, error) {
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
-	users, usersOK := callerUsers(c)
+	users, usersOK := callerUsers(ctx, c)
 	_, hasSetStore := s.Store.(SetStore)
 	var extra objstore.VisMap
 

@@ -360,8 +360,8 @@ func (r *ScopeResolver) evalThis(ctx context.Context, ot *spec.ObjectType, relat
 			return ScopePred{}, false, nil
 		}
 	}
-	userID, hasPrefix := strings.CutPrefix(user, "user:")
-	if !hasPrefix || userID == "" {
+	userID, ok := actorID(ctx, user) // properties hold the actor's ID
+	if !ok || userID == "" {
 		return ScopePred{}, false, nil
 	}
 

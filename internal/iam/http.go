@@ -1224,7 +1224,10 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 		}
 		u.PasswordHash = hash
 	}
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+	if err := h.Svc.Store.UpsertUser(r.Context(), u); errors.Is(err, ErrUsernameReserved) {
+		writeErr(w, http.StatusBadRequest, "USERNAME_RESERVED", err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
@@ -1910,6 +1913,10 @@ func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {
 	res, err := h.Svc.SyncSCIM(r.Context(), req, cc.Identity.User.Username)
 	if errors.Is(err, ErrUserInOtherOrganization) {
 		writeErr(w, http.StatusConflict, "USER_IN_OTHER_ORGANIZATION", err.Error())
+		return
+	}
+	if errors.Is(err, ErrUsernameReserved) {
+		writeErr(w, http.StatusBadRequest, "USERNAME_RESERVED", err.Error())
 		return
 	}
 	if err != nil {

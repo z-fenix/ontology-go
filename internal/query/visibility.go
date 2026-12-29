@@ -65,12 +65,13 @@ func (c Caller) person() (id string, ok bool) {
 	return c.ID, true
 }
 
-func callerUsers(c Caller) ([]string, bool) {
+// callerUsers names the person of c in OpenFGA.
+func callerUsers(ctx context.Context, c Caller) ([]string, bool) {
 	id, ok := c.person()
 	if !ok {
 		return nil, false
 	}
-	return []string{"user:" + id}, true
+	return []string{authz.UserName(ctx, id)}, true
 }
 
 func (s *Service) isAuditor(c Caller) bool {
@@ -112,7 +113,7 @@ func (s *Service) sqlVisibilityFor(ctx context.Context, c Caller, ont *spec.Comp
 		return visibility{strategy: VisibilityNone}
 	}
 	if s.Visible != nil && s.FGAModel != nil && !ot.IsVirtualTable() { // federated tables take key lists only
-		users, ok := callerUsers(c)
+		users, ok := callerUsers(ctx, c)
 		if !ok {
 			none := objstore.RowScope{None: true}
 			return visibility{strategy: VisibilityPushdown, scope: &none}
@@ -140,7 +141,7 @@ func (s *Service) visibilityFor(ctx context.Context, c Caller, ot *spec.ObjectTy
 	if s.Visible == nil {
 		return visibility{strategy: VisibilityPerObject}
 	}
-	users, ok := callerUsers(c)
+	users, ok := callerUsers(ctx, c)
 	if !ok {
 		return visibility{strategy: VisibilityPushdown, set: authz.NewVisible(nil)}
 	}
