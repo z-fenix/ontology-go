@@ -205,6 +205,7 @@ func main() {
 		os.Exit(1)
 	}
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
+	go svc.KeepReplacingServiceAccountTuples(ctx, 30*time.Second)
 
 	h := iam.NewHandler(svc)
 	h.Rollout = rollout

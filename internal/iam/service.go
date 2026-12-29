@@ -941,14 +941,17 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 	}
 	var tuples []authz.Tuple
 
-	orgs, _ := s.Store.ListOrganizations(ctx)
-	groups, _ := s.Store.ListGroups(ctx, "")
-	users, _ := s.Store.ListUsers(ctx, "")
-	userGroups, _ := s.Store.ListAllUserGroups(ctx)
-	roles, _ := s.Store.ListRoles(ctx, "")
-	roleAssigns, _ := s.Store.ListRoleAssignments(ctx, "")
-	grants, _ := s.Store.ListPermissionGrants(ctx, "")
-	apps, _ := s.Store.ListApplications(ctx, "")
+	orgs, err1 := s.Store.ListOrganizations(ctx)
+	groups, err2 := s.Store.ListGroups(ctx, "")
+	users, err3 := s.Store.ListUsers(ctx, "")
+	userGroups, err4 := s.Store.ListAllUserGroups(ctx)
+	roles, err5 := s.Store.ListRoles(ctx, "")
+	roleAssigns, err6 := s.Store.ListRoleAssignments(ctx, "")
+	grants, err7 := s.Store.ListPermissionGrants(ctx, "")
+	apps, err8 := s.Store.ListApplications(ctx, "")
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
+		return 0, err // half of the tuples must not pass for all of them
+	}
 
 	groupByID := map[string]Group{}
 	for _, g := range groups {
@@ -979,10 +982,7 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 		if u.Status == UserStatusErased {
 			continue
 		}
-		subj := "user:" + u.Username
-		if u.Kind == "SERVICE" {
-			subj = "service_account:" + u.Username
-		}
+		subj := AccountToFGA(u.Username)
 		tuples = append(tuples, authz.Tuple{User: subj, Relation: "member", Object: "organization:" + u.OrgID})
 		for _, gid := range userGroups[u.ID] {
 			if g, ok := groupByID[gid]; ok {
@@ -1001,10 +1001,7 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 		switch ra.SubjectType {
 		case "user":
 			if u, ok := userByID[ra.SubjectID]; ok {
-				subj = "user:" + u.Username
-				if u.Kind == "SERVICE" {
-					subj = "service_account:" + u.Username
-				}
+				subj = AccountToFGA(u.Username)
 			}
 		case "group":
 			if g, ok := groupByID[ra.SubjectID]; ok {
@@ -1069,10 +1066,7 @@ func (s *Service) EvaluateMyPermissions(ctx context.Context, res *ResolvedIdenti
 		Ontologies:   map[string][]string{},
 		Resources:    []string{},
 	}
-	subj := "user:" + res.User.Username
-	if res.User.Kind == "SERVICE" {
-		subj = "service_account:" + res.User.Username
-	}
+	subj := AccountToFGA(res.User.Username)
 	if s.FGA != nil && s.FGA.enabled() {
 		if ok, err := s.FGA.Check(ctx, subj, "admin", "organization:"+res.User.OrgID); err == nil {
 			mp.IsOrgAdmin = ok
@@ -1108,7 +1102,7 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 		return true
 	}
 	if s.FGA != nil && s.FGA.enabled() {
-		subj := "user:" + res.User.Username
+		subj := AccountToFGA(res.User.Username)
 		if ok, err := s.FGA.Check(ctx, subj, "admin", "organization:"+res.User.OrgID); err == nil && ok {
 			return true
 		}
