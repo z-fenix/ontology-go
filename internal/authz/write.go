@@ -94,8 +94,21 @@ func (f *OpenFGA) StoreOf(ontology string) string {
 
 // EachTuple calls fn with every tuple of a store.
 func (f *OpenFGA) EachTuple(ctx context.Context, storeID string, fn func(Tuple)) error {
+	return f.eachTuple(ctx, storeID, nil, fn)
+}
+
+// EachTupleOfUser calls fn with every tuple that a store has for user itself on objects of objectType.
+func (f *OpenFGA) EachTupleOfUser(ctx context.Context, storeID, user, objectType string, fn func(Tuple)) error {
+	return f.eachTuple(ctx, storeID, map[string]string{"user": user, "object": objectType + ":"}, fn)
+}
+
+func (f *OpenFGA) eachTuple(ctx context.Context, storeID string, filter map[string]string, fn func(Tuple)) error {
 	for token := ""; ; {
-		body, err := json.Marshal(map[string]any{"page_size": 100, "continuation_token": token})
+		in := map[string]any{"page_size": 100, "continuation_token": token}
+		if filter != nil {
+			in["tuple_key"] = filter
+		}
+		body, err := json.Marshal(in)
 		if err != nil {
 			return err
 		}

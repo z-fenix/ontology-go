@@ -30,7 +30,8 @@
 
 Platform types coexisting with ontology domain types in OpenFGA (`schema 1.1`):
 
-- `type user` / `type service_account`
+- `type user`: accounts of every kind, people, services and agents, as `user:<username>`; see [Account names](#account-names)
+- `type service_account`: no longer used, only accepted so that versions up to 1.2.0 can run during an upgrade
 - `type organization`: `admin`, `member` (computed union with `admin`)
 - `type group`: `parent: [group]`, `member: [user, service_account, group#member]`
 - `type role`: `assignee: [user, service_account, group#member]`
@@ -39,6 +40,12 @@ Platform types coexisting with ontology domain types in OpenFGA (`schema 1.1`):
 - `type resource`: `grant: [user, service_account, group#member, role#assignee]` (menus, buttons, admin workspaces, agent permission modes)
 
 In single-store deployments, platform and domain types share the primary store so `group#member` applies everywhere with zero duplication. In multi-store deployments (`ONTO_FGA_STORES`), `iam-service` automatically mirrors `group#member` tuples into every configured ontology store.
+
+### Account names
+
+An account is `user:<username>` in OpenFGA, whatever its kind. Usernames are unique among all kinds, and services check permissions without knowing the kind. Grants to a service account, in `iam-service` or written directly, therefore name `user:<username>`; an authorization model of your own needs no other type for it. A service account has the relations granted to it directly, those of its groups and those of its roles, and loses them when it leaves the group or role.
+
+Up to version 1.2.0 `iam-service` wrote the organization, groups and roles of service accounts as `service_account:<username>`, which no check asked for. When it starts, it writes them under the present name from its database, deletes the former tuples and records `fga.replace_service_account_tuples` in the audit log. It repeats this every 30 seconds until OpenFGA can be reached. Former tuples that it did not write itself, such as a relation to an ontology, have no effect. They stay, and the log names each one at every start until an administrator deletes it.
 
 ## 4. Protocols & Endpoints (`:8087`)
 

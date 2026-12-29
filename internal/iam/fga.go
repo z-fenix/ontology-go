@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,19 +72,28 @@ func (b *FGABridge) WriteTuples(ctx context.Context, writes, deletes []authz.Tup
 			}
 		}
 		if len(mw) > 0 || len(md) > 0 {
-			seen := map[string]bool{b.Client.StoreID: true}
-			for ont, sid := range b.Client.StoreOverrides {
-				if sid == "" || seen[sid] {
-					continue
+			for _, ont := range b.ontologyStores() {
+				if err := b.Client.WriteTuples(omsclient.WithOntology(ctx, ont), mw, md); err != nil {
+					slog.ErrorContext(ctx, "group members not copied to the OpenFGA store of an ontology", "ontology", ont, "err", err)
 				}
-				seen[sid] = true
-				ontCtx := omsclient.WithOntology(ctx, ont)
-				_ = b.Client.WriteTuples(ontCtx, mw, md)
 			}
 		}
 	}
 	b.notify(ctx, "iam_sync")
 	return nil
+}
+
+// ontologyStores names one ontology for every store besides the primary one.
+func (b *FGABridge) ontologyStores() []string {
+	seen := map[string]bool{"": true, b.Client.StoreID: true}
+	var out []string
+	for _, ont := range slices.Sorted(maps.Keys(b.Client.StoreOverrides)) {
+		if sid := b.Client.StoreOverrides[ont]; !seen[sid] {
+			seen[sid] = true
+			out = append(out, ont)
+		}
+	}
+	return out
 }
 
 // Check asks OpenFGA whether user has relation on object.
@@ -200,13 +212,17 @@ func (b *FGABridge) doFGA(ctx context.Context, method, path string, in any) (jso
 	return json.RawMessage(raw), nil
 }
 
+// AccountToFGA names an account in OpenFGA. The name is the same for people, services and agents, because usernames are
+// unique among all of them and the services that check permissions ask for user:<username> without knowing the kind.
+func AccountToFGA(username string) string {
+	return "user:" + username
+}
+
 // SubjectToFGA formats a user/group/role subject into OpenFGA user notation.
 func SubjectToFGA(subjectType, subjectKey string) string {
 	switch strings.ToLower(subjectType) {
 	case "user":
-		return "user:" + subjectKey
-	case "service_account", "service":
-		return "service_account:" + subjectKey
+		return AccountToFGA(subjectKey)
 	case "group":
 		return "group:" + subjectKey + "#member"
 	case "role":

@@ -71,6 +71,20 @@ func (m *Model) directTypes(typ, relation string) []string {
 	return out
 }
 
+// TypesAccepting lists the types with a relation that can be written directly for users of userType.
+func (m *Model) TypesAccepting(userType string) []string {
+	var out []string
+	for _, td := range m.TypeDefinitions {
+		for relation := range td.Relations {
+			if contains(m.directTypes(td.Type, relation), userType) {
+				out = append(out, td.Type)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // Problem is one mismatch between the ontology and the authorization model.
 type Problem struct {
 	Path    string `json:"path"`
