@@ -1017,7 +1017,7 @@ func (s *Service) authorizedViewsByPK(
 	}
 	var fgaAllowed map[string]bool
 	if ot.Authz != nil && s.Authz != nil {
-		users, ok := callerUsers(c)
+		users, ok := callerUsers(ctx, c)
 		if !ok {
 			return out, nil
 		}
@@ -1089,9 +1089,9 @@ func (s *Service) authorizeMergedCandidatePair(
 				if cw, hasCW := s.Authz.(interface {
 					CheckWith(ctx context.Context, user, relation, object string, extra []authz.Tuple) (bool, error)
 				}); hasCW {
-					allowed, err = cw.CheckWith(ctx, "user:"+person, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, snapObj.Ref.PK), derived)
+					allowed, err = cw.CheckWith(ctx, authz.UserName(ctx, person), "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, snapObj.Ref.PK), derived)
 				} else {
-					allowed, err = s.Authz.Check(ctx, "user:"+person, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, snapObj.Ref.PK))
+					allowed, err = s.Authz.Check(ctx, authz.UserName(ctx, person), "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, snapObj.Ref.PK))
 				}
 				if err != nil {
 					return ObjectView{}, false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)

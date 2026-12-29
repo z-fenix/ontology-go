@@ -110,7 +110,7 @@ func (s *Service) IssueForApproval(ctx context.Context, kind, id string) (*Token
 	if time.Since(ar.DecidedAt) > approvalTokenWindow {
 		return nil, ar, fmt.Errorf("%w: it was approved more than %s ago", errApprovalToken, approvalTokenWindow)
 	}
-	if clientID, ok := strings.CutPrefix(ar.Requester, clientIDPrefix); ok && kind == auth.ScheduledExecution {
+	if clientID, ok := strings.CutPrefix(ar.Requester, auth.ApplicationIDPrefix); ok && kind == auth.ScheduledExecution {
 		tok, err := s.issueForClient(ctx, clientID, ar.Ontology)
 		return tok, ar, err
 	}

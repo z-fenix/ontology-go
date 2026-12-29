@@ -1131,7 +1131,7 @@ paths:
     post:
       operationId: issueAutomationToken
       summary: Issue the short-lived token with which an automation reads the ontology
-      description: Signs the automation in as the service automate:<name>, without groups, roles, clearance or markings. The token has the scope ontology:read and covers the given ontology only.
+      description: Signs the automation in as the service automate:<name>, without groups, roles, clearance or markings. Its grants in OpenFGA belong to user:automate~<organization>~<name>. The token has the scope ontology:read and covers the given ontology only.
       tags:
         - service-internal
       responses:
@@ -1914,6 +1914,7 @@ paths:
     post:
       operationId: createUser
       summary: Create a user account
+      description: "A username must not start with automate: or client: (400 USERNAME_RESERVED); these are the IDs of automations and applications."
       tags:
         - directory
       responses:
@@ -1923,6 +1924,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -3980,6 +3983,7 @@ paths:
     post:
       operationId: writeOpenFGATuples
       summary: Write OpenFGA relationship tuples (platform admin)
+      description: "Accounts are user:<username>, automations user:automate~<organization>~<name>, and applications that sign in as themselves user:client~<client ID>."
       tags:
         - openfga
       responses:

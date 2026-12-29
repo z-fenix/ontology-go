@@ -90,7 +90,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		unlocked := false
 		if prop.VisibleToRelation != "" && ot.Authz != nil {
 			if person, acts := c.person(); acts {
-				ok, cerr := s.Authz.Check(ctx, "user:"+person, prop.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, pk))
+				ok, cerr := s.Authz.Check(ctx, authz.UserName(ctx, person), prop.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, pk))
 				unlocked = cerr == nil && ok
 			}
 		}

@@ -42,6 +42,7 @@ type Store interface {
 	GetUser(ctx context.Context, id string) (*User, error)
 	GetUserByUsername(ctx context.Context, username string) (*User, error)
 	GetUserByExternalID(ctx context.Context, orgID, externalID string) (*User, error)
+	// UpsertUser returns ErrUsernameReserved when u would get a name that checkUsername refuses.
 	UpsertUser(ctx context.Context, u *User) error
 	DeleteUser(ctx context.Context, id string) error
 	SetUserGroups(ctx context.Context, userID string, groupIDs []string) error
@@ -518,6 +519,16 @@ func (s *PGStore) UpsertUser(ctx context.Context, u *User) error {
 	}
 	if u.Status == "" {
 		u.Status = UserStatusActive
+	}
+	if err := checkUsername(u.Username); err != nil {
+		// Accounts that had such a name before it was refused can still be changed, for example disabled.
+		cur, gerr := s.GetUser(ctx, u.ID)
+		if gerr != nil && !errors.Is(gerr, ErrNotFound) {
+			return gerr
+		}
+		if gerr != nil || cur.Username != u.Username {
+			return err
+		}
 	}
 	attrsRaw, _ := json.Marshal(u.Attributes)
 	if len(attrsRaw) == 0 || string(attrsRaw) == "null" {

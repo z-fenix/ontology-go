@@ -300,16 +300,13 @@ func (h *Handler) grantRefreshToken(w http.ResponseWriter, r *http.Request, para
 	writeJSON(w, http.StatusOK, tok)
 }
 
-// clientIDPrefix starts the username of an application that signs in as itself: client:<client ID>.
-const clientIDPrefix = "client:"
-
 // identity is who an application is when it signs in as itself.
 func (a *Application) identity() *ResolvedIdentity {
 	return &ResolvedIdentity{
 		User: &User{
 			ID:          "svc-" + a.ClientID,
 			OrgID:       a.OrgID,
-			Username:    clientIDPrefix + a.ClientID,
+			Username:    auth.ApplicationIDPrefix + a.ClientID,
 			DisplayName: a.DisplayName,
 			Kind:        "SERVICE",
 			Status:      UserStatusActive,

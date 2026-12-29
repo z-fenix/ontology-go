@@ -175,7 +175,7 @@ func (s *Service) DecryptCipherProperty(
 		unlocked := false
 		if p.VisibleToRelation != "" && ot.Authz != nil {
 			if person, ok := c.person(); ok {
-				allowed, aerr := s.Authz.Check(ctx, "user:"+person, p.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, pk))
+				allowed, aerr := s.Authz.Check(ctx, authz.UserName(ctx, person), p.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, pk))
 				if aerr != nil {
 					return nil, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(aerr)
 				}

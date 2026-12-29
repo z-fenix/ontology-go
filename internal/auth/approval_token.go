@@ -35,6 +35,9 @@ var ErrRequesterRefused = errors.New("the requester may not act any more")
 // AutomationIDPrefix starts the ID of an automation, which acts as a service of its own: automate:<name>.
 const AutomationIDPrefix = "automate:"
 
+// ApplicationIDPrefix starts the ID of an application that signs in as itself: client:<client ID>.
+const ApplicationIDPrefix = "client:"
+
 // RequesterTokens obtains the credentials with which a service carries out an approved request as its requester,
 // whose own token has usually expired by then, and those of automations, which have no token of their own.
 type RequesterTokens struct {

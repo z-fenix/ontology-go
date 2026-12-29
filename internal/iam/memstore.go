@@ -322,6 +322,9 @@ func (m *MemStore) GetUserByUsername(_ context.Context, username string) (*User,
 func (m *MemStore) UpsertUser(_ context.Context, u *User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := checkUsername(u.Username); err != nil && m.users[u.ID].Username != u.Username {
+		return err
+	}
 	now := time.Now().UTC()
 	c := *u
 	if c.Kind == "" {

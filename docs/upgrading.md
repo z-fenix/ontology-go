@@ -16,6 +16,21 @@
 - **关系规则按外键所在的对象校验版本（无需操作）**：`addLink`、`removeLink` 规则的外键在 `to` 一端时，此前误用 `from` 对象的版本号，两个对象版本不同就会返回 `409 STALE_OBJECT`。
 - **原子批量执行（无需操作）**：同一批里后面的函数现在能查到前面已修改的对象和关系，不会再用旧值覆盖它们。
 
+### 自动化和应用可以获得对象权限
+
+- **自动化和以自己身份登录的应用现在可以在 OpenFGA 里授权（请在升级前授权）**：
+  - 此前自动化（`automate:<名称>`）和用 `client_credentials` 登录的应用（`client:<client ID>`）在 OpenFGA 里的名称不合格式：授权写不进去，每次检查都返回 `503 AUTHZ_UNAVAILABLE`。因此自动化不能执行带 `permission` 的动作，两者都不能读取带 `authz` 的对象。
+  - 现在自动化在 OpenFGA 里是 `user:automate~<组织>~<名称>`，默认组织为 `user:automate~default~<名称>`；应用是 `user:client~<client ID>`。平台管理员用 `POST /api/v1/iam/fga/tuples` 授权，例如 `{"tuples": [{"user": "user:automate~default~nightly", "relation": "engineer", "object": "base:SHA"}]}`。1.2.0 已经可以写入这些名称，授权模型不用改。规则见 [IAM 说明](iam-architecture.md#6-account-safety-rules)。
+  - 没有授权时，受保护的对象返回 `404 OBJECT_NOT_FOUND`；看得到对象但没有动作所需的关系时返回 `403 PERMISSION_DENIED`。
+- **积压的自动化事件会在升级后执行（升级前请检查）**：
+  - 自动化遇到 `AUTHZ_UNAVAILABLE` 时事件留在原位等待，同一分区里后面的事件也一起等待，其他自动化的事件也包括在内。`automate-service` 升级后会依次处理这些事件：已授权的会执行动作，没有授权的记为 `FAILED` 并进入死信队列。
+  - 不希望补做的自动化，请在升级前停用。
+- **用户名不能再以 `automate:` 或 `client:` 开头（升级前请检查已有账号）**：
+  - 这样的账号会与同名的自动化或应用共用身份和权限，新建或改名时现在返回 `400 USERNAME_RESERVED`，目录同步和外部身份首次登录也会被拒绝。
+  - 已有的账号不会自动处理，会使 `iam-service` 到 OpenFGA 的同步整体失败，所有账号的组、角色和授权变更都写不进去。请用此语句列出，并在升级前删除：`SELECT org_id, username, kind, status FROM iam."user" WHERE username LIKE 'automate:%' OR username LIKE 'client:%';`
+  - 不要改为停用：停用账号也会停用同名的自动化或应用。如果这个账号是用来给应用分配组、密级或标记的，删除后应用不再拥有这些，对象权限请改为授予 `user:client~<client ID>`。
+  - 用户名以 `automate~`、`client~` 或 `user~` 开头的账号，在 OpenFGA 里的名称变为 `user:user~<用户名>`，手工写入的授权需要用新名称重写。
+
 ### 函数查询不再悄悄少返回对象
 
 - **函数的 `find` 按 `limit` 返回，并说明是否还有更多（请检查用查询结果求和、查重或批量修改的函数）**：
