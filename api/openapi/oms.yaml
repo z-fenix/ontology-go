@@ -155,7 +155,9 @@ paths:
         and lists the migrations. A dropAllEdits needs confirmDropAllEdits (409 MIGRATION_CONFIRMATION_REQUIRED
         otherwise; 403 when ONTO_OMS_DROP_EDITS_GROUPS is set and the caller is not a member). A transformProperty
         runs once per id; one that has run is refused with another expression (409 MIGRATION_CHANGED), unless its
-        backfill has FAILED, which then goes on with the new expression.
+        backfill has FAILED, which then goes on with the new expression. A new property whose storage column already
+        exists with a different type is refused (409 COLUMN_TYPE_CONFLICT) and the version is FAILED; dryRun does not
+        check this.
       requestBody:
         required: true
         content:
