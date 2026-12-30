@@ -264,17 +264,20 @@ func TestFiveLanguageSDKArrayStructProvenanceAndPolymorphicHybridSearch(t *testi
 		t.Fatalf("generated Go SDK `go build` failed: %v\n%s", err, out)
 	}
 
-	// Strictly compile generated Java 17 SDK when javac 17+ is available.
-	javacBin := ""
-	for _, cand := range []string{"/opt/homebrew/opt/openjdk@17/bin/javac", "javac"} {
-		if p, err := exec.LookPath(cand); err == nil {
-			if vOut, vErr := exec.Command(p, "-version").CombinedOutput(); vErr == nil && strings.Contains(string(vOut), "javac ") {
-				javacBin = p
-				break
+	// The strict checks below are subtests, so that a missing compiler or type checker shows as a skip.
+	t.Run("JavaStrictCompile", func(t *testing.T) {
+		javacBin := ""
+		for _, cand := range []string{"/opt/homebrew/opt/openjdk@17/bin/javac", "javac"} {
+			if p, err := exec.LookPath(cand); err == nil {
+				if vOut, vErr := exec.Command(p, "-version").CombinedOutput(); vErr == nil && strings.Contains(string(vOut), "javac ") {
+					javacBin = p
+					break
+				}
 			}
 		}
-	}
-	if javacBin != "" {
+		if javacBin == "" {
+			t.Skip("javac is not on PATH; skipping strict Java compile check")
+		}
 		javaDir := t.TempDir()
 		pkgDir := filepath.Join(javaDir, "com", "acme", "ontology", "supply")
 		if err := os.MkdirAll(pkgDir, 0o755); err != nil {
@@ -288,24 +291,22 @@ func TestFiveLanguageSDKArrayStructProvenanceAndPolymorphicHybridSearch(t *testi
 		if out, err := jcmd.CombinedOutput(); err != nil {
 			t.Fatalf("generated Java SDK `javac -Xlint:all -Werror` failed: %v\n%s", err, out)
 		}
-	}
+	})
 
-	// Strictly check generated TypeScript SDK when tsc is available.
-	tscBin := ""
-	for _, cand := range []string{
-		filepath.Join("..", "..", "web", "console", "node_modules", ".bin", "tsc"),
-		"tsc",
-	} {
-		if _, err := os.Stat(cand); err == nil {
-			tscBin = cand
-			break
+	t.Run("TypeScriptStrictCompile", func(t *testing.T) {
+		tscBin := ""
+		for _, cand := range []string{
+			filepath.Join("..", "..", "web", "console", "node_modules", ".bin", "tsc"),
+			"tsc",
+		} {
+			if p, err := exec.LookPath(cand); err == nil {
+				tscBin = p
+				break
+			}
 		}
-		if p, err := exec.LookPath(cand); err == nil {
-			tscBin = p
-			break
+		if tscBin == "" {
+			t.Skip("tsc is neither installed in web/console nor on PATH; skipping strict TS compile check")
 		}
-	}
-	if tscBin != "" {
 		tsDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(tsDir, "client.ts"), ts, 0o600); err != nil {
 			t.Fatal(err)
@@ -314,28 +315,24 @@ func TestFiveLanguageSDKArrayStructProvenanceAndPolymorphicHybridSearch(t *testi
 		if out, err := tcmd.CombinedOutput(); err != nil {
 			t.Fatalf("generated TypeScript SDK `tsc --strict` failed: %v\n%s", err, out)
 		}
-	}
+	})
 
-	// Strictly check generated Python SDK when mypy or uvx is available.
-	if mypyBin, err := exec.LookPath("mypy"); err == nil {
-		pyDir := t.TempDir()
-		pyFile := filepath.Join(pyDir, "supply.py")
+	t.Run("PythonStrictTypeCheck", func(t *testing.T) {
+		var mypy []string
+		if mypyBin, err := exec.LookPath("mypy"); err == nil {
+			mypy = []string{mypyBin}
+		} else if uvxBin, err := exec.LookPath("uvx"); err == nil {
+			mypy = []string{uvxBin, "mypy"}
+		} else {
+			t.Skip("neither mypy nor uvx is on PATH; skipping strict Python type check")
+		}
+		pyFile := filepath.Join(t.TempDir(), "supply.py")
 		if err := os.WriteFile(pyFile, py, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pcmd := exec.Command(mypyBin, "--strict", pyFile)
+		pcmd := exec.Command(mypy[0], append(mypy[1:], "--strict", pyFile)...)
 		if out, err := pcmd.CombinedOutput(); err != nil {
-			t.Fatalf("generated Python SDK `mypy --strict` failed: %v\n%s", err, out)
+			t.Fatalf("generated Python SDK `%s --strict` failed: %v\n%s", strings.Join(mypy, " "), err, out)
 		}
-	} else if uvxBin, err := exec.LookPath("uvx"); err == nil {
-		pyDir := t.TempDir()
-		pyFile := filepath.Join(pyDir, "supply.py")
-		if err := os.WriteFile(pyFile, py, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		pcmd := exec.Command(uvxBin, "mypy", "--strict", pyFile)
-		if out, err := pcmd.CombinedOutput(); err != nil {
-			t.Fatalf("generated Python SDK `uvx mypy --strict` failed: %v\n%s", err, out)
-		}
-	}
+	})
 }

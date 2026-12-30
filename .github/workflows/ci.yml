@@ -167,6 +167,17 @@ jobs:
           ./bin/ontoctl sdk generate examples/ontology --lang java --out examples/sdk/java/MroOntology.java --header "commit ${GITHUB_SHA}"
           javac -encoding UTF-8 -Xlint:all -d build/java-sdk examples/sdk/java/MroOntology.java examples/sdk/java/Usage.java
 
+      # The tests of generated code check it with tsc and vitest of web/console, mypy and javac, which the steps above install.
+      # Without them these tests skip themselves and check nothing, so here every skip is an error.
+      - name: Strict checks of generated SDKs
+        shell: bash # with pipefail
+        run: |
+          go test -v -count=1 ./internal/codegen/ 2>&1 | tee codegen.log
+          if grep -E '^\s*--- SKIP' codegen.log; then
+            echo "::error::these tests were skipped; install what they need before this step"
+            exit 1
+          fi
+
       - name: Go SDK
         run: |
           ./bin/ontoctl sdk generate examples/ontology --lang go --out examples/sdk/go/mro.go --header "commit ${GITHUB_SHA}"
