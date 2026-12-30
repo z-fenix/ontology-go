@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -479,6 +480,63 @@ func firstNonEmptyClarify(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// closeOpenQuestions ends the questions of a session whose user sent a message instead of filling in the form, which
+// may be all their client offers. Model APIs refuse a history in which a tool call has no result, so each question gets
+// one. The history decides what is open: a forked session has the question without being the one that waits for it, and
+// a compacted session no longer has the call.
+func (rt *Runtime) closeOpenQuestions(ctx context.Context, sess *Session) error {
+	msgs, err := rt.Store.ListMessages(ctx, sess.SessionID)
+	if err != nil {
+		return err
+	}
+	result := string(mustJSON(map[string]any{
+		"status":  "SKIPPED",
+		"message": "The user did not fill in the form and sent the next message instead. It may contain the answer.",
+	}))
+	var open []ContentBlock
+	var turnID string
+	for _, m := range EffectiveHistory(msgs) {
+		for _, b := range m.Content {
+			switch {
+			case b.Type == "tool_use" && b.ToolName == ToolAskClarification:
+				open = append(open, ContentBlock{Type: "tool_result", ToolUseID: b.ToolUseID, ToolName: b.ToolName, ToolOutput: result})
+				turnID = m.TurnID
+			case b.Type == "tool_result":
+				open = slices.DeleteFunc(open, func(q ContentBlock) bool { return q.ToolUseID == b.ToolUseID })
+			}
+		}
+	}
+	if len(open) > 0 {
+		if err := rt.Store.AppendMessage(ctx, &Message{SessionID: sess.SessionID, TurnID: turnID, Role: "tool", Content: open}); err != nil {
+			return err
+		}
+	}
+
+	pc := sess.PendingClarification
+	if pc == nil {
+		return nil
+	}
+	sess.PendingClarification = nil
+	if err := rt.Store.SaveToolCall(ctx, &ToolCallRecord{
+		CallID:        pc.CallID,
+		SessionID:     sess.SessionID,
+		TurnID:        pc.TurnID,
+		ToolName:      ToolAskClarification,
+		Arguments:     map[string]any{"question": pc.Question, "targetActionType": pc.TargetActionType},
+		Decision:      "DENIED",
+		Status:        "DENIED",
+		ResultSummary: truncateStr(result, 240),
+	}); err != nil {
+		return err
+	}
+	sess.Status = SessionRunning
+	if err := rt.Store.UpdateSession(ctx, sess); err != nil {
+		return err
+	}
+	rt.emit(ctx, sess.SessionID, "clarification.skipped", map[string]any{"clarificationId": pc.ClarificationID})
+	return nil
 }
 
 // AnswerClarification validates structured clarification answers, feeds the tool_result back into

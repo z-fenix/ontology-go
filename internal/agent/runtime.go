@@ -479,6 +479,9 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 		}
 	}
 
+	if err := rt.closeOpenQuestions(ctx, sess); err != nil {
+		return nil, err
+	}
 	userMsg := &Message{
 		SessionID: sess.SessionID,
 		Role:      "user",
@@ -1300,8 +1303,9 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		// Execute mutating / interactive-gate tools SEQUENTIALLY with Clarification, PermissionMode, CoW Scenario & Approval gates.
 		pausedForApproval := false
 		pausedForClarification := false
-		for _, call := range writeBatch {
-			if call.ToolName == ToolAskClarification {
+		for i, call := range writeBatch {
+			td, exists := toolMap[call.ToolName]
+			if exists && call.ToolName == ToolAskClarification {
 				pc := buildPendingClarification(ctx, rt, ont, sess, caller, turn.TurnID, call)
 				sess.PendingClarification = pc
 				_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
@@ -1309,14 +1313,16 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 					ToolName: call.ToolName, Arguments: call.ToolInput,
 					Decision: "PENDING_CLARIFICATION", Status: "PENDING", ResultSummary: truncateStr(pc.Question, 240),
 				})
-				rt.emit(ctx, sess.SessionID, "clarification.requested", map[string]any{
-					"turnId":        turn.TurnID,
-					"clarification": pc,
-				})
+				for _, later := range writeBatch[i+1:] { // they may depend on the answer, and model APIs want a result for every call
+					resultsByID[later.ToolUseID] = ContentBlock{
+						Type: "tool_result", ToolUseID: later.ToolUseID, ToolName: later.ToolName,
+						ToolOutput: fmt.Sprintf("NOT_EXECUTED: %s was called together with %s, which waits for the user; call it again once the user has answered", later.ToolName, ToolAskClarification),
+						IsError:    true,
+					}
+				}
 				pausedForClarification = true
 				break
 			}
-			td, exists := toolMap[call.ToolName]
 			if !exists {
 				resultsByID[call.ToolUseID] = ContentBlock{
 					Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName,
@@ -1393,6 +1399,10 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			_ = rt.Store.UpdateTurn(ctx, turn)
 			sess.Status = SessionWaitingClarification
 			_ = rt.Store.UpdateSession(ctx, sess)
+			rt.emit(ctx, sess.SessionID, "clarification.requested", map[string]any{
+				"turnId":        turn.TurnID,
+				"clarification": sess.PendingClarification,
+			})
 			return nil
 		}
 

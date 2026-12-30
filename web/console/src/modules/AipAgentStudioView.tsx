@@ -198,13 +198,15 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           ev.type === "session.completed" ||
           ev.type === "approval.requested" ||
           ev.type === "approval.resolved" ||
+          ev.type === "clarification.requested" ||
+          ev.type === "clarification.skipped" ||
           ev.type === "session.aborted" ||
           ev.type === "session.error" ||
           ev.type === "turn.completed" ||
           ev.type === "tool.finished" ||
           ev.type === "subagent.finished"
         ) {
-          if (ev.type !== "turn.completed" && ev.type !== "tool.finished" && ev.type !== "subagent.finished") {
+          if (!["turn.completed", "tool.finished", "subagent.finished", "clarification.skipped"].includes(ev.type)) {
             setStreaming("");
             setBusy(false);
           }

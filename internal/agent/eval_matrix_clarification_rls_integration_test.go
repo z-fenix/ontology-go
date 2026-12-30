@@ -145,4 +145,59 @@ WHERE n.nspname = 'agent' AND c.relname = 'eval_matrix_run'`).Scan(&rlsEnabled, 
 	if (resumed.Status != SessionCompleted && resumed.Status != SessionIdle) || resumed.PendingClarification != nil {
 		t.Fatalf("expected resumed COMPLETED/IDLE session in PG, got status=%s pending=%+v", resumed.Status, resumed.PendingClarification)
 	}
+
+	// 4. A message closes the question, and a fork does not take it over.
+	if _, err := rt.SendMessage(ctxAlpha, alice, sess.SessionID, promptThatNeedsDetails, "", "", "", false); err != nil {
+		t.Fatalf("SendMessage clarify again PG: %v", err)
+	}
+	fork, err := pgStore.ForkSession(ctxAlpha, sess.SessionID, "ags-fork-of-waiting", alice.ID, 0)
+	if err != nil {
+		t.Fatalf("ForkSession PG: %v", err)
+	}
+	if fork, err = pgStore.GetSession(ctxAlpha, fork.SessionID); err != nil || fork.PendingClarification != nil {
+		t.Fatalf("the fork has question %+v (%v), want none", fork.PendingClarification, err)
+	}
+	for _, id := range []string{fork.SessionID, sess.SessionID} {
+		closed, err := rt.SendMessage(ctxAlpha, alice, id, "List current work orders", "", "", "", false)
+		if err != nil || closed.Status != SessionCompleted || closed.PendingClarification != nil {
+			t.Fatalf("after the message, %s = %+v, %v, want it completed without a question", id, closed, err)
+		}
+		if open := callsWithoutResult(t, rt, ctxAlpha, id); len(open) > 0 {
+			t.Errorf("%s has calls without a result: %v", id, open)
+		}
+	}
+	calls, err := pgStore.ListToolCalls(ctxAlpha, sess.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := map[string]int{}
+	for _, c := range calls {
+		if c.ToolName == ToolAskClarification {
+			statuses[c.Status]++
+		}
+	}
+	if statuses["SUCCEEDED"] != 1 || statuses["DENIED"] != 1 || len(statuses) != 2 {
+		t.Errorf("questions by status: %v, want one answered and one skipped", statuses)
+	}
+
+	// 5. Autonomous runs keep their surface, so that they ask nothing after an approval either.
+	run, err := rt.ExecuteAutonomousTask(ctxAlpha, alice, AutonomousRunRequest{Ontology: "mro", Prompt: promptThatNeedsDetails})
+	if err != nil || run.Status != "SUCCEEDED" || run.Answer == "" {
+		t.Fatalf("autonomous run = %+v, %v, want an answer", run, err)
+	}
+	unattended, err := pgStore.GetSession(ctxAlpha, run.SessionID)
+	if err != nil || unattended.Surface != SurfaceAutomation || unattended.Status != SessionCompleted {
+		t.Fatalf("autonomous session = %+v, %v, want a completed one of surface %s", unattended, err, SurfaceAutomation)
+	}
+	evaluated, err := rt.CreateSession(ctxAlpha, alice, CreateSessionInput{Ontology: "mro", Surface: SurfaceEvaluation})
+	if err != nil {
+		t.Fatalf("CreateSession for an evaluation PG: %v", err)
+	}
+	for _, s := range []*Session{unattended, evaluated} {
+		for _, tool := range rt.BuildToolsForSession(ont, s) {
+			if tool.Name == ToolAskClarification {
+				t.Errorf("a session of surface %s is offered %s", s.Surface, tool.Name)
+			}
+		}
+	}
 }

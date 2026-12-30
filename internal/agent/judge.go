@@ -426,6 +426,7 @@ func (rt *Runtime) executeAgentEvalCase(
 	sess, serr := rt.CreateSession(ctx, caller, CreateSessionInput{
 		Ontology:       suite.Ontology,
 		AgentType:      ag.APIName,
+		Surface:        SurfaceEvaluation,
 		PermissionMode: permMode,
 		Model:          modelOverride,
 		Title:          fmt.Sprintf("Eval %s/%s", suite.Name, tc.ID),
