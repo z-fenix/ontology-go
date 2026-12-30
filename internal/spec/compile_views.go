@@ -661,11 +661,11 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 
 	seenWidgets := map[string]bool{}
 	for i, w := range app.Widgets {
-		c.validateWorkshopWidget(f, n, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), app.APIName, w, vars, pageIDs, seenWidgets)
+		c.validateWorkshopWidget(f, n, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), &app, w, vars, pageIDs, seenWidgets)
 	}
 	for pi, pg := range app.Pages {
 		for wi, w := range pg.Widgets {
-			c.validateWorkshopWidget(f, n, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), app.APIName, w, vars, pageIDs, seenWidgets)
+			c.validateWorkshopWidget(f, n, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), &app, w, vars, pageIDs, seenWidgets)
 		}
 	}
 
@@ -682,7 +682,7 @@ func (c *compiler) validateWorkshopWidget(
 	n *yaml.Node,
 	field string,
 	wp string,
-	appName string,
+	app *WorkshopApp,
 	w WorkshopWidget,
 	vars map[string]WorkshopVariable,
 	pageIDs map[string]bool,
@@ -691,7 +691,7 @@ func (c *compiler) validateWorkshopWidget(
 	if strings.TrimSpace(w.ID) == "" {
 		c.errf("VW004", fieldPos(f, n, field), wp+".id", "widget id is required")
 	} else if seenWidgets[w.ID] {
-		c.errf("VW004", fieldPos(f, n, field), wp+".id", "duplicate widget id %q in workshopApp %q", w.ID, appName)
+		c.errf("VW004", fieldPos(f, n, field), wp+".id", "duplicate widget id %q in workshopApp %q", w.ID, app.APIName)
 	} else {
 		seenWidgets[w.ID] = true
 	}
@@ -981,9 +981,9 @@ func (c *compiler) validateWorkshopWidget(
 	// VW007: declarative event action pipeline validation (no arbitrary JS eval).
 	if w.Events != nil {
 		owner := fmt.Sprintf("widget %q", w.ID)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rowSources, vars, pageIDs)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rowSources, vars, pageIDs)
-		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rowSources, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, owner, w.Events.OnRowClick, rowSources, vars, pageIDs, app)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, owner, w.Events.OnChartClick, rowSources, vars, pageIDs, app)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, owner, w.Events.OnCardClick, rowSources, vars, pageIDs, app)
 		if w.Kind != "process_flow" {
 			if len(w.Events.OnNodeClick) > 0 {
 				c.errf("VW016", fieldPos(f, n, field), wp+".events.onNodeClick",
@@ -994,12 +994,12 @@ func (c *compiler) validateWorkshopWidget(
 					"widget %q of kind %q does not support events.onEdgeClick (only process_flow)", w.ID, w.Kind)
 			}
 		}
-		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rowSources, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, owner, w.Events.OnActionSuccess, rowSources, vars, pageIDs, app)
 	}
 	for li, layer := range w.Layers {
 		if layer.Events != nil {
 			rows := c.workshopLayerSources(layer, vars, "the row")
-			c.validateWorkshopEvents(f, n, field, fmt.Sprintf("%s.layers[%d].events.onRowClick", wp, li), w.ID, workshopLayerOwner(layer, w), layer.Events.OnRowClick, rows, vars, pageIDs)
+			c.validateWorkshopEvents(f, n, field, fmt.Sprintf("%s.layers[%d].events.onRowClick", wp, li), w.ID, workshopLayerOwner(layer, w), layer.Events.OnRowClick, rows, vars, pageIDs, app)
 		}
 	}
 	if w.Kind == "button_group" && len(w.Buttons) == 0 {
@@ -1014,7 +1014,7 @@ func (c *compiler) validateWorkshopWidget(
 		if len(btn.Events) == 0 {
 			c.errf("VW007", fieldPos(f, n, field), bp+".events", "button %q in widget %q must declare at least one event action", btn.ID, w.ID)
 		}
-		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, fmt.Sprintf("button %q in widget %q", btn.ID, w.ID), btn.Events, nil, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, fmt.Sprintf("button %q in widget %q", btn.ID, w.ID), btn.Events, nil, vars, pageIDs, app)
 	}
 
 	// VW011: multi-select bulk actions and action-governed inline cell editing.
@@ -1180,7 +1180,7 @@ func (c *compiler) validateWorkshopWidget(
 			"widget %q of kind %q does not support processFlow config (only process_flow)", w.ID, w.Kind)
 	}
 	if w.Kind == "process_flow" {
-		c.validateWorkshopProcessFlow(f, n, field, wp, w, ot, rowSources, vars, pageIDs)
+		c.validateWorkshopProcessFlow(f, n, field, wp, w, ot, rowSources, vars, pageIDs, app)
 	}
 
 	// VW018: embedded_module single-widget structure validation (cross-app targets, bindings, cycles, and depth > 3 checked in checkWorkshopEmbeddedModules).
@@ -1206,6 +1206,7 @@ func (c *compiler) validateWorkshopProcessFlow(
 	rowSources []workshopObjectSource,
 	vars map[string]WorkshopVariable,
 	pageIDs map[string]bool,
+	app *WorkshopApp,
 ) {
 	if strings.TrimSpace(w.InputVariable) == "" {
 		c.errf("VW016", fieldPos(f, n, field), wp+".inputVariable",
@@ -1294,7 +1295,7 @@ func (c *compiler) validateWorkshopProcessFlow(
 				}
 				validOnly = append(validOnly, ev)
 			}
-			c.validateWorkshopEvents(f, n, field, ep, w.ID, owner, validOnly, rowSources, vars, pageIDs)
+			c.validateWorkshopEvents(f, n, field, ep, w.ID, owner, validOnly, rowSources, vars, pageIDs, app)
 		}
 		validateProcessEvents("onNodeClick", w.Events.OnNodeClick)
 		validateProcessEvents("onEdgeClick", w.Events.OnEdgeClick)
@@ -1881,6 +1882,7 @@ func (c *compiler) validateWorkshopEvents(
 	rows []workshopObjectSource,
 	vars map[string]WorkshopVariable,
 	pageIDs map[string]bool,
+	app *WorkshopApp,
 ) {
 	for i, ev := range actions {
 		p := fmt.Sprintf("%s[%d]", ep, i)
@@ -1953,6 +1955,11 @@ func (c *compiler) validateWorkshopEvents(
 				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, at, ev.ParamBindings, rows, vars)
 			}
 		case "runAction", "stageAction":
+			if ev.Kind == "stageAction" && !app.EnableActionCart {
+				c.errf("VW007", fieldPos(f, n, field), p+".kind",
+					"%s uses stageAction, but workshopApp %q does not set enableActionCart: true, so the staged action could be neither seen nor submitted",
+					owner, app.APIName)
+			}
 			at := c.out.ActionTypes[ev.ActionType]
 			if at == nil {
 				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
