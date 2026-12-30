@@ -216,6 +216,10 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 		}
 	}
 
+	if ev.PersonalOnly {
+		return res, nil
+	}
+
 	// 5. Queue deduplicated group-bot deliveries (Feishu / DingTalk) once per channel per event.
 	for _, ch := range matchedChannels {
 		switch ch.Kind {
@@ -440,6 +444,7 @@ func (s *Service) EmitReportSnapshotRecipient(ctx context.Context, in ReportSnap
 
 // EmitReportSubscriptionGroupNotice enqueues a strictly redacted summary card (report title,
 // generation timestamp, and authenticated Console URL only) to Feishu and DingTalk group webhooks.
+// Everybody in the group reads the title, so it must not hold data of the report.
 func (s *Service) EmitReportSubscriptionGroupNotice(ctx context.Context, in ReportSubscriptionGroupInput) (EmitResult, error) {
 	var res EmitResult
 	if s == nil || s.Store == nil {

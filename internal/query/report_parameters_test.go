@@ -414,6 +414,7 @@ func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
 	inbox := notify.NewMemStore()
 	svc.Notify = notify.NewService(inbox, nil, nil, nil)
 	ctx := tenant.WithOrg(context.Background(), "default")
+	addGroupChannel(t, ctx, svc.Notify)
 	create := CreateLiveReportSubscriptionRequest{Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"bob"}}
 	_, err := svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, create)
 	wantMissingParams(t, err, "aircraft", "period")
@@ -451,6 +452,9 @@ func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
 	if err != nil || len(items) != 1 || !strings.Contains(items[0].Body, "region") {
 		t.Errorf("inbox of the subscription's creator %+v, error %v; want one message that names the missing parameter", items, err)
 	}
+	if msgs := groupMessages(t, ctx, inbox); len(msgs) != 0 {
+		t.Errorf("the message to the creator went to a group, too: %+v", msgs)
+	}
 	stored, err := svc.reportSubStore().GetReportSubscription(ctx, "mro", sub.ID)
 	if err != nil || !stored.NextRunAt.After(now) {
 		t.Errorf("next run %v is not after %v (error %v)", stored.NextRunAt, now, err)
@@ -458,5 +462,72 @@ func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
 	disabled := false
 	if _, err := svc.UpdateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, sub.ID, UpdateLiveReportSubscriptionRequest{Enabled: &disabled}); err != nil {
 		t.Errorf("an incomplete subscription cannot be disabled: %v", err)
+	}
+}
+
+// groupMessages returns what was queued for the group channels of the organization.
+func groupMessages(t *testing.T, ctx context.Context, store *notify.MemStore) []notify.Delivery {
+	t.Helper()
+	all, err := store.ListDeliveries(ctx, notify.DeliveryFilter{Limit: 100})
+	if err != nil {
+		t.Fatalf("ListDeliveries: %v", err)
+	}
+	return slices.DeleteFunc(all, func(d notify.Delivery) bool { return d.ChannelKind != notify.ChannelFeishu })
+}
+
+func addGroupChannel(t *testing.T, ctx context.Context, svc *notify.Service) {
+	t.Helper()
+	if _, err := svc.CreateChannel(ctx, "admin", notify.ChannelInput{
+		Name: "ops-group", Kind: notify.ChannelFeishu, Config: map[string]any{"webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+	}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+}
+
+func TestGroupMessageHoldsNoReportData(t *testing.T) {
+	for name, tc := range map[string]struct {
+		title, want string
+		recipients  []string
+	}{
+		"privileged recipient last":  {"Budget {{params.aircraft.secretBudget}} of {{params.aircraft}}", "[Scheduled Report] Budget … of …", []string{"bob", "alice"}},
+		"privileged recipient first": {"Budget {{params.aircraft.secretBudget}} of {{params.aircraft}}", "[Scheduled Report] Budget … of …", []string{"alice", "bob"}},
+		"nothing but data":           {"{{params.aircraft.secretBudget}}", "[Scheduled Report] Weekly", []string{"alice"}},
+		"no data":                    {"Fleet budget", "[Scheduled Report] Fleet budget", []string{"alice"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDossierDelivery(t)
+			addGroupChannel(t, f.ctx, f.svc.Notify)
+			if _, err := f.svc.UpdateLiveReport(f.ctx, reportParamCaller, f.report.ID, UpdateLiveReportRequest{Title: &tc.title}); err != nil {
+				t.Fatalf("UpdateLiveReport: %v", err)
+			}
+			sub, err := f.svc.CreateLiveReportSubscription(f.ctx, reportParamCaller, f.report.ID, CreateLiveReportSubscriptionRequest{
+				Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: tc.recipients, Parameters: map[string]any{"aircraft": "B-1001"},
+			})
+			if err != nil {
+				t.Fatalf("CreateLiveReportSubscription: %v", err)
+			}
+			res, err := f.svc.TriggerLiveReportSubscriptionNow(f.ctx, reportParamCaller, f.report.ID, sub.ID)
+			if err != nil || res.SnapshotsCreated != len(tc.recipients) {
+				t.Fatalf("run %+v, error %v", res, err)
+			}
+			msgs := groupMessages(t, f.ctx, f.inbox)
+			if len(msgs) != 1 || msgs[0].Subject != tc.want {
+				t.Fatalf("group messages %+v, want one with the subject %q", msgs, tc.want)
+			}
+			payload, err := json.Marshal(msgs[0].Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, data := range []string{"990000", "9.9e", "B-1001", "REDACTED"} {
+				if strings.Contains(string(payload), data) {
+					t.Errorf("the group message holds %q: %s", data, payload)
+				}
+			}
+			if tc.title != "Fleet budget" {
+				if own := f.messages(t, "alice"); len(own) != 1 || !strings.Contains(own[0].Title, "990000") {
+					t.Errorf("alice is told %+v, want the title with the budget she may see", own)
+				}
+			}
+		})
 	}
 }

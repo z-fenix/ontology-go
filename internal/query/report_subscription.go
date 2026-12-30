@@ -1208,7 +1208,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 	}
 
-	reportTitle := sub.Name
+	sharedTitle := sub.Name
 	if rawReport, _, rerr := s.liveReportStore().GetLiveReport(ctx, sub.Ontology, sub.ReportID); rerr == nil && rawReport != nil {
 		if perr := checkReportParams(rawReport.Parameters, sub.Parameters); perr != nil {
 			if !forceManual {
@@ -1216,9 +1216,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 			}
 			return nil, perr
 		}
-		if strings.TrimSpace(rawReport.Title) != "" {
-			reportTitle = rawReport.Title
-		}
+		sharedTitle = titleWithoutData(rawReport.Title, sub.Name)
 	}
 
 	recipients, err := s.activeRecipients(ctx, sub.RecipientUsers, sub.RecipientGroups)
@@ -1247,8 +1245,10 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 			res.SkippedUnauthorized++
 			continue
 		}
-		if strings.TrimSpace(evaluated.Title) != "" {
-			reportTitle = evaluated.Title
+		// The title can hold data that only this recipient may see.
+		ownTitle := evaluated.Title
+		if strings.TrimSpace(ownTitle) == "" {
+			ownTitle = sharedTitle
 		}
 
 		snap := LiveReportSnapshot{
@@ -1302,7 +1302,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 			_, _ = s.Notify.EmitReportSnapshotRecipient(ctx, notify.ReportSnapshotRecipientInput{
 				Ontology:         sub.Ontology,
 				ReportID:         sub.ReportID,
-				ReportTitle:      reportTitle,
+				ReportTitle:      ownTitle,
 				SubscriptionID:   sub.ID,
 				SubscriptionName: sub.Name,
 				SnapshotID:       snap.ID,
@@ -1329,7 +1329,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		if gres, err := s.Notify.EmitReportSubscriptionGroupNotice(ctx, notify.ReportSubscriptionGroupInput{
 			Ontology:         sub.Ontology,
 			ReportID:         sub.ReportID,
-			ReportTitle:      reportTitle,
+			ReportTitle:      sharedTitle,
 			SubscriptionID:   sub.ID,
 			SubscriptionName: sub.Name,
 			DeepLink:         groupLink,
@@ -1425,6 +1425,15 @@ func (s *Service) scheduleNextRun(ctx context.Context, sub LiveReportSubscriptio
 	_ = s.reportSubStore().UpdateReportSubscription(ctx, sub)
 }
 
+// titleWithoutData is the title of a report for readers whose rights are not known, such as the members of a chat group:
+// an ellipsis stands for each parameter. It is fallback if the title is nothing but parameters.
+func titleWithoutData(title, fallback string) string {
+	if strings.TrimSpace(reReportParamExpr.ReplaceAllString(title, "")) == "" {
+		return fallback
+	}
+	return reReportParamExpr.ReplaceAllString(title, "…")
+}
+
 // refuseScheduledRun skips a scheduled run whose report cannot be rendered with the parameters of sub, and tells the
 // creator of sub why nothing was sent.
 func (s *Service) refuseScheduledRun(ctx context.Context, sub LiveReportSubscription, now time.Time, reason error) {
@@ -1441,6 +1450,7 @@ func (s *Service) refuseScheduledRun(ctx context.Context, sub LiveReportSubscrip
 			ResourceKind:   "LIVE_REPORT",
 			ResourceID:     sub.ReportID,
 			RecipientUsers: []string{sub.CreatedBy},
+			PersonalOnly:   true,
 			DedupeKey:      fmt.Sprintf("rsub:%s:refused:%s", sub.ID, now.Truncate(time.Minute).Format(time.RFC3339)),
 		})
 		if err != nil {
