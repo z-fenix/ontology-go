@@ -2,8 +2,11 @@ package oms
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -149,9 +152,17 @@ func (h *Handler) reclaimStorageColumns(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	candidates, err := h.svc.scanReclaimableColumns(r.Context(), pool, active, filterOT, retainVersions)
+	var candidates []ReclaimColumnCandidate
+	err = tenant.WithReadTx(r.Context(), pool, func(tx pgx.Tx) error {
+		orgs, err := organizationsWithOntology(r.Context(), tx, ontName, false)
+		if err != nil {
+			return err
+		}
+		candidates, err = scanReclaimableColumns(r.Context(), tx, orgs, ontName, filterOT, retainVersions)
+		return err
+	})
 	if err != nil {
-		httpx.WriteError(w, r, err)
+		httpx.WriteError(w, r, columnUseUnknown(err))
 		return
 	}
 
@@ -206,48 +217,324 @@ func (h *Handler) reclaimStorageColumns(w http.ResponseWriter, r *http.Request) 
 	}
 	resp.CheckpointID = checkpointID
 
-	// Execute DROP COLUMN IF EXISTS under a strict short lock_timeout guard.
+	// Drop the eligible columns table by table under a strict short lock_timeout guard.
+	var tables []string
+	eligible := map[string][]*ReclaimColumnCandidate{}
 	for i := range resp.Candidates {
 		cand := &resp.Candidates[i]
 		if cand.Status != "ELIGIBLE" {
 			continue
 		}
-		derr := pgx.BeginFunc(r.Context(), pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(r.Context(), fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeoutMs)); err != nil {
-				return err
-			}
-			schemaName, bareTable := splitObjTableName(cand.TableName)
-			stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s",
-				pgx.Identifier{schemaName, bareTable}.Sanitize(),
-				pgx.Identifier{cand.ColumnName}.Sanitize())
-			_, err := tx.Exec(r.Context(), stmt)
-			return err
-		})
-		if derr != nil {
-			cand.Status = "BLOCKED"
-			cand.Reason = "ddl_lock_or_exec_error: " + derr.Error()
-			resp.BlockedCount++
-			continue
+		if eligible[cand.TableName] == nil {
+			tables = append(tables, cand.TableName)
 		}
-		cand.Status = "RECLAIMED"
-		cand.Reason = "dropped_under_lock_timeout"
-		resp.ReclaimedCount++
+		eligible[cand.TableName] = append(eligible[cand.TableName], cand)
+	}
+	for _, table := range tables {
+		reclaimTableColumns(r.Context(), pool, ontName, retainVersions, lockTimeoutMs, eligible[table])
+		for _, cand := range eligible[table] {
+			if cand.Status == "RECLAIMED" {
+				resp.ReclaimedCount++
+			} else {
+				resp.BlockedCount++
+			}
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (s *Service) scanReclaimableColumns(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	active *spec.CompiledOntology,
-	filterOT string,
-	retainVersions int,
-) ([]ReclaimColumnCandidate, error) {
-	ontName := active.APIName
-	orgID := tenant.OrgFrom(ctx)
+const columnUseUnknownCode = "COLUMN_USE_UNKNOWN"
+
+// columnUseUnknown is the answer when a check of who uses the columns failed. The cause may name another organization,
+// so it goes to the log only.
+func columnUseUnknown(err error) error {
+	return apperr.New(http.StatusServiceUnavailable, columnUseUnknownCode,
+		"cannot check whether the columns are still in use, so none was dropped").Wrap(err)
+}
+
+// reclaimTableColumns drops columns, which are eligible and belong to one table, and sets their status. Since they were
+// scanned, any organization may have published, so it checks them again while nobody can publish or activate a version.
+func reclaimTableColumns(ctx context.Context, pool *pgxpool.Pool, ontName string, retainVersions, lockTimeoutMs int, columns []*ReclaimColumnCandidate) {
+	ctx = tenant.WithStrictRLS(ctx, false) // only the owner of a table may change it
+	type outcome struct{ status, reason string }
+	outcomes := make([]outcome, len(columns))
+	err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeoutMs)); err != nil {
+			return err
+		}
+		orgs, err := organizationsWithOntology(ctx, tx, ontName, true)
+		if err != nil {
+			return columnUseUnknown(err)
+		}
+		scanned, err := scanReclaimableColumns(ctx, tx, orgs, ontName, columns[0].ObjectType, retainVersions)
+		if err != nil {
+			return columnUseUnknown(err)
+		}
+		now := map[string]ReclaimColumnCandidate{}
+		for _, c := range scanned {
+			now[c.ColumnName] = c
+		}
+		schemaName, bareTable := splitObjTableName(columns[0].TableName)
+		table := pgx.Identifier{schemaName, bareTable}.Sanitize()
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		// An ontology that is new since then was not locked. One that comes later finds the table without the columns.
+		switch again, err := organizationsWithOntology(ctx, tx, ontName, false); {
+		case err != nil:
+			return columnUseUnknown(err)
+		case !slices.Equal(orgs, again):
+			return columnUseUnknown(errors.New("another organization has just published the ontology for the first time"))
+		}
+		for i, cand := range columns {
+			c, found := now[cand.ColumnName]
+			if !found || c.TableName != cand.TableName {
+				outcomes[i] = outcome{"BLOCKED", "changed_since_scan"}
+				continue
+			}
+			if c.Status != "ELIGIBLE" {
+				outcomes[i] = outcome{c.Status, c.Reason}
+				continue
+			}
+			err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "ALTER TABLE "+table+" DROP COLUMN IF EXISTS "+pgx.Identifier{cand.ColumnName}.Sanitize())
+				return err
+			})
+			if err != nil {
+				outcomes[i] = outcome{"BLOCKED", "ddl_lock_or_exec_error: " + err.Error()}
+				continue
+			}
+			outcomes[i] = outcome{"RECLAIMED", "dropped_under_lock_timeout"}
+		}
+		return nil
+	})
+	for i, cand := range columns {
+		switch {
+		case err == nil:
+			cand.Status, cand.Reason = outcomes[i].status, outcomes[i].reason
+		case apperr.As(err).Code == columnUseUnknownCode:
+			cand.Status, cand.Reason = "BLOCKED", "column_use_check_failed"
+		default:
+			cand.Status, cand.Reason = "BLOCKED", "ddl_lock_or_exec_error: "+err.Error()
+		}
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "storage reclaim: columns kept", "ontology", ontName, "table", columns[0].TableName, "err", err)
+	}
+}
+
+// inOrganization runs fn with tx scoped to org, and scopes tx to the organization of ctx again.
+func inOrganization(ctx context.Context, tx pgx.Tx, org string, fn func(context.Context) error) error {
+	octx := tenant.WithOrg(ctx, org)
+	if err := tenant.ApplyTx(octx, tx); err != nil {
+		return err
+	}
+	if err := fn(octx); err != nil {
+		return fmt.Errorf("organization %s: %w", org, err)
+	}
+	return tenant.ApplyTx(ctx, tx)
+}
+
+// organizationsWithOntology returns the organizations that have an ontology of that name, sorted. They share its object
+// tables, whose names do not contain the organization. Suspended ones count: they keep their data. With lock, none of
+// them can publish or activate a version of it before tx ends.
+func organizationsWithOntology(ctx context.Context, tx pgx.Tx, ontName string, lock bool) ([]string, error) {
+	// Row-level security shows the ontologies of one organization at a time, unless the login is exempt from it.
+	rows, err := tx.Query(ctx, `
+SELECT id FROM iam.organization UNION SELECT $1 UNION SELECT org_id FROM oms.ontology WHERE api_name = $2`, tenant.DefaultOrgID, ontName)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	for _, id := range ids {
+		if org, err := tenant.NormalizeOrgID(id); err == nil { // nobody can work in an organization with an invalid ID
+			candidates = append(candidates, org)
+		}
+	}
+	slices.Sort(candidates)
+	query := `SELECT org_id FROM oms.ontology WHERE org_id = $1 AND api_name = $2`
+	if lock {
+		// Publish and Activate need the row for themselves. FOR UPDATE would also hold off the foreign key checks of a
+		// publish that is changing the table, which is a deadlock.
+		query += ` FOR SHARE`
+	}
+	var orgs []string
+	for _, org := range slices.Compact(candidates) {
+		if err := inOrganization(ctx, tx, org, func(ctx context.Context) error {
+			rows, err := tx.Query(ctx, query, org, ontName)
+			if err != nil {
+				return err
+			}
+			orgs, err = pgx.AppendRows(orgs, rows, pgx.RowTo[string])
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return orgs, nil
+}
+
+// columnsInUse are the columns that one organization needs, by what needs them.
+type columnsInUse struct {
+	active, publishing, proposals, branches, retained map[string]bool // "table|column", in lower case
+	backfilling                                       map[string]bool // tables
+}
+
+// named tells whether a definition of the organization has the column.
+func (u *columnsInUse) named(table, column string) bool {
+	key := table + "|" + column
+	return u.active[key] || u.publishing[key] || u.proposals[key] || u.branches[key] || u.retained[key]
+}
+
+// blockedBy returns why the column must stay, or "".
+func (u *columnsInUse) blockedBy(table, column string) string {
+	key := table + "|" + column
+	switch {
+	case u.active[key]:
+		return "used_by_active_version"
+	case u.backfilling[table]:
+		return "active_migration_backfill"
+	case u.publishing[key]:
+		return "publish_in_progress"
+	case u.proposals[key]:
+		return "referenced_by_active_proposal"
+	case u.branches[key]:
+		return "referenced_by_open_branch"
+	case u.retained[key]:
+		return "within_retention_window"
+	}
+	return ""
+}
+
+// columnsInUse collects the columns that the organization of ctx needs. A definition that cannot be read is an error:
+// its columns must not pass for unused.
+func (s *Service) columnsInUse(ctx context.Context, ontName string, retainVersions int) (*columnsInUse, error) {
+	orgID, db := tenant.OrgFrom(ctx), s.store.db
+	use := &columnsInUse{active: map[string]bool{}, publishing: map[string]bool{}, proposals: map[string]bool{},
+		branches: map[string]bool{}, retained: map[string]bool{}, backfilling: map[string]bool{}}
+	compiled := func(version int64) (*spec.CompiledOntology, error) {
+		comp, err := s.store.GetCompiled(ctx, ontName, version)
+		if err == nil && comp == nil {
+			err = errors.New("not found")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("version %d: %w", version, err)
+		}
+		return comp, nil
+	}
+
+	var activeVersion int64
+	err := db.QueryRow(ctx, `SELECT COALESCE(active_version, 0) FROM oms.ontology WHERE org_id = $1 AND api_name = $2`, orgID, ontName).Scan(&activeVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return use, nil // it works with an ontology that another organization shares
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(ctx, `SELECT version, status FROM oms.ontology_version
+WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND status <> $4 ORDER BY version DESC`, orgID, ontName, MainBranch, StatusFailed)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (v Version, err error) {
+		return v, row.Scan(&v.Version, &v.Status)
+	})
+	if err != nil {
+		return nil, err
+	}
+	retained := 0
+	for _, v := range versions {
+		var columns map[string]bool
+		switch {
+		case v.Version == activeVersion:
+			columns = use.active
+		case v.Status == StatusPending && v.Version > activeVersion:
+			columns = use.publishing
+		case v.Status != StatusPending && retained < retainVersions:
+			columns = use.retained
+			retained++
+		default:
+			continue
+		}
+		comp, err := compiled(v.Version)
+		if err != nil {
+			return nil, err
+		}
+		markReferencedColumns(columns, comp)
+	}
+
+	rows, err = db.Query(ctx, `SELECT source_branch FROM oms.change_proposal WHERE org_id = $1 AND ontology = $2 AND status = ANY($3)`,
+		orgID, ontName, []string{ProposalDraft, ProposalInReview, ProposalChangesRequested, ProposalApproved})
+	if err != nil {
+		return nil, err
+	}
+	proposed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	branches, err := s.store.ListBranches(ctx, ontName)
+	if err != nil {
+		return nil, err
+	}
+	for _, br := range branches {
+		if br.Status != "OPEN" {
+			continue
+		}
+		comp, err := s.branchCompiled(ctx, ontName, br.Name, br.HeadVersion)
+		if err != nil {
+			return nil, fmt.Errorf("branch %s: %w", br.Name, err)
+		}
+		markReferencedColumns(use.branches, comp)
+		if slices.Contains(proposed, br.Name) {
+			markReferencedColumns(use.proposals, comp)
+		}
+	}
+
+	rows, err = db.Query(ctx, `SELECT DISTINCT ontology_version, object_type FROM oms.migration_backfill_job
+WHERE org_id = $1 AND ontology = $2 AND status IN ('PENDING', 'RUNNING')`, orgID, ontName)
+	if err != nil {
+		return nil, err
+	}
+	type backfill struct {
+		version    int64
+		objectType string
+	}
+	backfills, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (b backfill, err error) {
+		return b, row.Scan(&b.version, &b.objectType)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range backfills {
+		comp, err := compiled(b.version)
+		if err != nil {
+			return nil, err
+		}
+		ot := comp.ObjectTypes[b.objectType]
+		if ot == nil {
+			return nil, fmt.Errorf("backfill of version %d: object type %s not found", b.version, b.objectType)
+		}
+		_, table := splitObjTableName(ot.TableName)
+		use.backfilling[table] = true
+	}
+	return use, nil
+}
+
+// scanReclaimableColumns evaluates the columns of the caller's object tables that its active version does not have.
+// orgs are the organizations that share these tables.
+func scanReclaimableColumns(ctx context.Context, tx pgx.Tx, orgs []string, ontName, filterOT string, retainVersions int) ([]ReclaimColumnCandidate, error) {
+	svc := NewService(NewStore(tx))
+	active, err := svc.store.GetActiveCompiled(ctx, ontName)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Collect soft-deleted columns from oms.applied_migration (kind = dropProperty).
-	migs, err := s.store.ListMigrations(ctx, ontName, 0)
+	migs, err := svc.store.ListMigrations(ctx, ontName, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -265,78 +552,27 @@ func (s *Service) scanReclaimableColumns(
 		}
 	}
 
-	// 2. Collect columns referenced by the retention buffer of recent published versions.
-	versions, err := s.store.ListVersions(ctx, ontName, retainVersions+2)
+	// 2. Collect the columns that the caller's organization and the others still need. The caller decides how many
+	// versions its own organization can go back to, but not to leave the others with fewer than the default.
+	own, err := svc.columnsInUse(ctx, ontName, retainVersions)
 	if err != nil {
 		return nil, err
 	}
-	retainedCols := map[string]bool{} // "table|colLower"
-	var retainedVersions []int64
-	if retainVersions > 0 {
-		for _, v := range versions {
-			if v.Version == active.Version {
-				continue
-			}
-			retainedVersions = append(retainedVersions, v.Version)
-			if len(retainedVersions) >= retainVersions {
-				break
-			}
-		}
-	}
-	for _, vNum := range retainedVersions {
-		comp, cerr := s.store.GetCompiled(ctx, ontName, vNum)
-		if cerr != nil || comp == nil {
+	var others []*columnsInUse
+	for _, org := range orgs {
+		if org == tenant.OrgFrom(ctx) {
 			continue
 		}
-		markReferencedColumns(retainedCols, comp)
-	}
-
-	// 3. Collect columns referenced by OPEN draft branches & active Change Proposals.
-	openBranchCols := map[string]bool{}
-	openProposalCols := map[string]bool{}
-	branches, _ := s.store.ListBranches(ctx, ontName)
-	proposalBranches := map[string]bool{}
-	if props, perr := s.store.ListProposals(ctx, ontName, ProposalFilter{Limit: 200}); perr == nil {
-		for _, pr := range props {
-			if isProposalActive(pr.Status) {
-				proposalBranches[pr.SourceBranch] = true
-			}
-		}
-	}
-	for _, br := range branches {
-		if br.Status != "OPEN" {
-			continue
-		}
-		comp, berr := s.branchCompiled(ctx, ontName, br.Name, br.HeadVersion)
-		if berr != nil || comp == nil {
-			continue
-		}
-		markReferencedColumns(openBranchCols, comp)
-		if proposalBranches[br.Name] {
-			markReferencedColumns(openProposalCols, comp)
+		if err := inOrganization(ctx, tx, org, func(ctx context.Context) error {
+			use, err := svc.columnsInUse(ctx, ontName, max(retainVersions, defaultReclaimRetainVersions))
+			others = append(others, use)
+			return err
+		}); err != nil {
+			return nil, err
 		}
 	}
 
-	// 4. Check running/pending migration backfill jobs on any ObjectType in this ontology.
-	busyBackfillOTs := map[string]bool{}
-	_ = tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
-		rows, qerr := tx.Query(ctx, `
-SELECT DISTINCT object_type FROM oms.migration_backfill_job
-WHERE org_id = $1 AND ontology = $2 AND status IN ('PENDING', 'RUNNING')`, orgID, ontName)
-		if qerr != nil {
-			return qerr
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var ot string
-			if rows.Scan(&ot) == nil && ot != "" {
-				busyBackfillOTs[ot] = true
-			}
-		}
-		return rows.Err()
-	})
-
-	// 5. Inspect physical columns in obj.* tables for every materialized ObjectType.
+	// 3. Inspect physical columns in obj.* tables for every materialized ObjectType.
 	otNames := make([]string, 0, len(active.ObjectTypes))
 	for name := range active.ObjectTypes {
 		if filterOT != "" && name != filterOT {
@@ -360,31 +596,31 @@ WHERE org_id = $1 AND ontology = $2 AND status IN ('PENDING', 'RUNNING')`, orgID
 		}
 
 		schemaName, bareTable := splitObjTableName(ot.TableName)
-		rows, qerr := pool.Query(ctx, `
+		rows, err := tx.Query(ctx, `
 SELECT column_name, data_type
 FROM information_schema.columns
 WHERE table_schema = $1 AND table_name = $2
 ORDER BY ordinal_position`, schemaName, bareTable)
-		if qerr != nil {
-			return nil, fmt.Errorf("inspect physical columns of %s.%s: %w", schemaName, bareTable, qerr)
+		if err != nil {
+			return nil, fmt.Errorf("inspect physical columns of %s.%s: %w", schemaName, bareTable, err)
 		}
 		type physCol struct{ name, dtype string }
-		var phys []physCol
-		for rows.Next() {
-			var pc physCol
-			if rows.Scan(&pc.name, &pc.dtype) == nil {
-				phys = append(phys, pc)
-			}
+		phys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pc physCol, err error) {
+			return pc, row.Scan(&pc.name, &pc.dtype)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("inspect physical columns of %s.%s: %w", schemaName, bareTable, err)
 		}
-		rows.Close()
 
 		for _, pc := range phys {
 			lc := strings.ToLower(pc.name)
 			if isSystemObjectColumn(lc) || activeCols[lc] {
 				continue
 			}
-			tableColKey := bareTable + "|" + lc
 			dropVer := droppedAtVersion[otName+"|"+lc]
+			if dropVer == 0 && len(others) > 0 && !own.named(bareTable, lc) {
+				continue // it may be a column of another organization, which the caller must not learn about
+			}
 			cand := ReclaimColumnCandidate{
 				ObjectType:       otName,
 				TableName:        schemaName + "." + bareTable,
@@ -392,23 +628,16 @@ ORDER BY ordinal_position`, schemaName, bareTable)
 				DataType:         pc.dtype,
 				DroppedAtVersion: dropVer,
 				Status:           "ELIGIBLE",
+				Reason:           own.blockedBy(bareTable, lc),
 			}
-			switch {
-			case busyBackfillOTs[otName]:
-				cand.Status = "BLOCKED"
-				cand.Reason = "active_migration_backfill"
-			case openProposalCols[tableColKey]:
-				cand.Status = "BLOCKED"
-				cand.Reason = "referenced_by_active_proposal"
-			case openBranchCols[tableColKey]:
-				cand.Status = "BLOCKED"
-				cand.Reason = "referenced_by_open_branch"
-			case retainedCols[tableColKey]:
-				cand.Status = "BLOCKED"
-				cand.Reason = "within_retention_window"
-			case dropVer == 0:
-				cand.Status = "BLOCKED"
+			if cand.Reason == "" && dropVer == 0 {
 				cand.Reason = "not_soft_deleted_via_drop_property"
+			}
+			if cand.Reason == "" && slices.ContainsFunc(others, func(use *columnsInUse) bool { return use.blockedBy(bareTable, lc) != "" }) {
+				cand.Reason = "used_by_another_organization"
+			}
+			if cand.Reason != "" {
+				cand.Status = "BLOCKED"
 			}
 			candidates = append(candidates, cand)
 		}

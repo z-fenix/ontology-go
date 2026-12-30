@@ -2425,6 +2425,10 @@ paths:
     post:
       operationId: reclaimStorageColumns
       summary: Preview or physically drop soft-deleted physical columns in obj.* tables under lock_timeout and HTTP 428 checkpoint governance
+      description: >-
+        Organizations with an ontology of the same name share its obj.* tables. A column that another organization
+        needs is reported as BLOCKED with the reason used_by_another_organization, without naming the organization.
+        Columns that the caller's organization has not had itself are not listed when the tables are shared.
       tags:
       - operations
       requestBody:
@@ -2434,17 +2438,28 @@ paths:
               type: object
               properties:
                 objectType: { type: string }
-                retainVersions: { type: integer, minimum: 0, maximum: 100, default: 5 }
+                retainVersions:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  default: 5
+                  description: >-
+                    Number of earlier versions of the caller's organization whose columns are kept. For other
+                    organizations at least 5 versions are kept, whatever the value.
                 dryRun: { type: boolean, default: true }
                 lockTimeoutMs: { type: integer, minimum: 100, maximum: 10000, default: 2000 }
                 justification: { type: string }
       responses:
         '200':
-          description: Column reclamation preview or execution report.
+          description: >-
+            Column reclamation preview or execution report. Before a column is dropped its use is checked again; if
+            that is not possible, or a publish is under way, it is BLOCKED with the reason column_use_check_failed.
         '403':
           $ref: '#/components/responses/Forbidden'
         '428':
           description: Mandatory compliance justification required when dryRun=false.
+        '503':
+          description: 'COLUMN_USE_UNKNOWN: the use of the columns could not be checked, so none was dropped.'
   /api/v1/ontologies/{ont}/functions/tests/run:
     parameters:
     - name: ont
