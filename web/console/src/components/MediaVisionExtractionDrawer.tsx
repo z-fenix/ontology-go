@@ -1071,18 +1071,16 @@ export function MediaVisionExtractionDrawer({
                       </Button>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      {isSubgraphDraft && (
-                        <Button
-                          size="sm"
-                          icon={<GitBranch size={13} />}
-                          loading={stagingScenario}
-                          disabled={committing || saving}
-                          onClick={() => void handleCommitDraft(true)}
-                          data-testid="vision-stage-scenario-btn"
-                        >
-                          {t("aipSubgraphMatrix.stageInScenario")}
-                        </Button>
-                      )}
+                      <Button
+                        size="sm"
+                        icon={<GitBranch size={13} />}
+                        loading={stagingScenario}
+                        disabled={committing || saving}
+                        onClick={() => void handleCommitDraft(true)}
+                        data-testid="vision-stage-scenario-btn"
+                      >
+                        {t("aipSubgraphMatrix.stageInScenario")}
+                      </Button>
                       <Button
                         size="sm"
                         variant="primary"

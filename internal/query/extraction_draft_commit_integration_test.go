@@ -4,6 +4,7 @@ package query
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -205,5 +206,136 @@ func TestIntegrationStagingThatStagesNothingFails(t *testing.T) {
 	}
 	if after := env.draft(draft["id"]); after["status"] != "PENDING_REVIEW" {
 		t.Errorf("draft status = %v, want PENDING_REVIEW", after["status"])
+	}
+}
+
+func TestIntegrationSingleDraftIsStagedInScenario(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	draft := env.extract(env.ingest("po.md", purchaseOrderText("PO-1", 0)), media.ExtractionModeSingle)
+
+	resp, out := env.commit(draft["id"], map[string]any{"stageInScenario": true, "scenarioName": "Dry run"})
+	if orders, _ := env.productionRows(); orders != 0 {
+		t.Errorf("stageInScenario wrote %d orders to production", orders)
+	}
+	if resp.StatusCode != http.StatusOK || out["stagedInScenario"] != true || out["stagingStatus"] != "SUCCEEDED" {
+		t.Fatalf("status=%d body=%+v, want the order staged", resp.StatusCode, out)
+	}
+	if got := env.scenarioSteps(fmt.Sprint(out["scenarioId"])); got != 1 {
+		t.Errorf("the scenario holds %d actions, want 1", got)
+	}
+	if after := env.draft(draft["id"]); after["status"] != "PENDING_REVIEW" {
+		t.Errorf("draft status = %v, want PENDING_REVIEW so that it can still be committed", after["status"])
+	}
+	if resp, out := env.commit(draft["id"], map[string]any{}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("commit after staging: status=%d body=%+v", resp.StatusCode, out)
+	}
+	if orders, _ := env.productionRows(); orders != 1 {
+		t.Errorf("production has %d orders after the commit, want 1", orders)
+	}
+}
+
+func TestIntegrationStagedDraftKeepsItsSourceAttachment(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	draft := env.extract(env.ingest("po.md", purchaseOrderText("PO-1", 0)), media.ExtractionModeSingle)
+	fields, _ := draft["extractedFields"].(map[string]any)
+	if _, err := env.media.SaveDraftScenarioStaged(env.ctx, env.ontName, fmt.Sprint(draft["id"]), "alice", "", "att_source", fields, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if resp, out := env.commit(draft["id"], map[string]any{}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("commit: status=%d body=%+v", resp.StatusCode, out)
+	}
+	if after := env.draft(draft["id"]); after["boundAttachmentId"] != "att_source" {
+		t.Errorf("boundAttachmentId = %v, want the attachment that was made when the draft was staged", after["boundAttachmentId"])
+	}
+}
+
+// A client that streams the body sends no Content-Length.
+func TestIntegrationStagingIsReadFromABodyOfUnknownLength(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	for _, mode := range []string{media.ExtractionModeSingle, media.ExtractionModeSubgraph} {
+		draft := env.extract(env.ingest("po-"+mode+".md", purchaseOrderText("PO-"+mode, 1)), mode)
+		body := io.MultiReader(strings.NewReader(`{"stageInScenario":`), strings.NewReader(`true}`))
+		req, _ := http.NewRequestWithContext(env.ctx, http.MethodPost,
+			fmt.Sprintf("%s/api/v1/ontologies/%s/media-sets/drafts/%v/commit", env.queryURL, env.ontName, draft["id"]), body)
+		req.Header.Set("X-Actor", "alice")
+		req.Header.Set("X-Org-Id", env.orgID)
+		req.Header.Set("X-Actor-Groups", "sys_admin")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"stagedInScenario":true`) {
+			t.Errorf("%s: status=%d body=%s, want the draft staged", mode, resp.StatusCode, raw)
+		}
+	}
+	if orders, lines := env.productionRows(); orders != 0 || lines != 0 {
+		t.Errorf("production has po=%d lines=%d, want none", orders, lines)
+	}
+}
+
+func TestIntegrationDraftsAreStagedInAnExistingScenario(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	create := func(actor string) string {
+		t.Helper()
+		resp, out := env.send(http.MethodPost, env.actionURL, "/scenarios", actor, "", map[string]any{"name": actor + "'s plan"})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create scenario: status=%d body=%+v", resp.StatusCode, out)
+		}
+		return fmt.Sprint(out["scenarioId"])
+	}
+	commitAsAlice := func(draft map[string]any, body map[string]any) (*http.Response, map[string]any) {
+		t.Helper()
+		return env.send(http.MethodPost, env.queryURL, fmt.Sprintf("/media-sets/drafts/%v/commit", draft["id"]), "alice", "", body)
+	}
+	docID := env.ingest("po.md", purchaseOrderText("PO-1", 1))
+	mine := create("alice")
+
+	resp, out := commitAsAlice(env.extract(docID, media.ExtractionModeSubgraph), map[string]any{"stageInScenario": true, "scenarioId": mine})
+	if resp.StatusCode != http.StatusOK || out["scenarioId"] != mine {
+		t.Fatalf("status=%d body=%+v, want the draft staged in %s", resp.StatusCode, out, mine)
+	}
+	second := env.extract(env.ingest("po2.md", purchaseOrderText("PO-2", 0)), media.ExtractionModeSingle)
+	if resp, out := commitAsAlice(second, map[string]any{"stageInScenario": true, "scenarioId": mine}); resp.StatusCode != http.StatusOK || out["scenarioId"] != mine {
+		t.Fatalf("status=%d body=%+v, want the second draft staged in %s", resp.StatusCode, out, mine)
+	}
+	if got := env.scenarioSteps(mine); got != 3 {
+		t.Errorf("the scenario holds %d actions, want 3", got)
+	}
+	if got := env.openScenarios(); len(got) != 1 {
+		t.Errorf("open scenarios = %+v, want only the one that was named", got)
+	}
+
+	theirs, viewOnly, closed := create("bob"), create("bob"), create("alice")
+	if resp, out := env.send(http.MethodPost, env.actionURL, "/scenarios/"+viewOnly+"/shares", "bob", "", map[string]any{"subjectType": "USER", "subjectId": "alice", "role": "VIEWER"}); resp.StatusCode >= 400 {
+		t.Fatalf("share: status=%d body=%+v", resp.StatusCode, out)
+	}
+	if resp, out := env.send(http.MethodPost, env.actionURL, "/scenarios/"+closed+"/discard", "alice", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("discard: status=%d body=%+v", resp.StatusCode, out)
+	}
+	for name, tc := range map[string]struct {
+		body   map[string]any
+		status int
+		code   string
+	}{
+		"someone else's":       {map[string]any{"stageInScenario": true, "scenarioId": theirs}, http.StatusNotFound, "SCENARIO_NOT_FOUND"},
+		"only shared to view":  {map[string]any{"stageInScenario": true, "scenarioId": viewOnly}, http.StatusForbidden, "SCENARIO_PERMISSION_DENIED"},
+		"discarded":            {map[string]any{"stageInScenario": true, "scenarioId": closed}, http.StatusConflict, "SCENARIO_NOT_OPEN"},
+		"without staging":      {map[string]any{"scenarioId": mine}, http.StatusBadRequest, "INVALID_SCENARIO_STAGING"},
+		"with a scenario name": {map[string]any{"stageInScenario": true, "scenarioId": mine, "scenarioName": "x"}, http.StatusBadRequest, "INVALID_SCENARIO_STAGING"},
+	} {
+		for _, mode := range []string{media.ExtractionModeSingle, media.ExtractionModeSubgraph} {
+			resp, out := commitAsAlice(env.extract(docID, mode), tc.body)
+			if resp.StatusCode != tc.status || out["errorCode"] != tc.code {
+				t.Errorf("%s, %s: status=%d body=%+v, want %d %s", name, mode, resp.StatusCode, out, tc.status, tc.code)
+			}
+		}
+	}
+	if got := env.scenarioSteps(mine) + env.scenarioSteps(theirs) + env.scenarioSteps(viewOnly); got != 3 {
+		t.Errorf("the refused commits changed a scenario: %d actions, want 3", got)
+	}
+	if orders, lines := env.productionRows(); orders != 0 || lines != 0 {
+		t.Errorf("production has po=%d lines=%d, want none", orders, lines)
 	}
 }

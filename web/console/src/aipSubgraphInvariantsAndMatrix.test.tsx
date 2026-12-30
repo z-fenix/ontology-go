@@ -238,6 +238,70 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
     expect(screen.getAllByText(/Only partly staged: 1 action/).length).toBeGreaterThan(0);
   });
 
+  it("stages a SINGLE draft into a CoW Scenario", async () => {
+    const doc: MediaDocument = {
+      id: "doc_po_2",
+      orgId: "default",
+      ontology: "procurement",
+      mediaSetId: "ms_po",
+      filename: "po-9002.txt",
+      contentType: "text/plain",
+      fileExt: ".txt",
+      byteSize: 64,
+      pageCount: 1,
+      chunkCount: 1,
+      versionNum: 1,
+      status: "INDEXED",
+      sha256: "deadbeef",
+      embeddingMode: "deterministic",
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+    const draft: MediaExtractionDraft = {
+      id: "draft_single_1",
+      orgId: "default",
+      ontology: "procurement",
+      mediaSetId: "ms_po",
+      documentId: "doc_po_2",
+      documentVersion: 1,
+      targetObjectType: "PurchaseOrder",
+      targetActionType: "createPO",
+      extractionMode: "SINGLE",
+      providerMode: "replay",
+      extractedFields: { poId: "PO-9002", vendor: "AeroParts", totalAmount: 10 },
+      fieldCitations: [],
+      warnings: [],
+      status: "PENDING_REVIEW",
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+    mockApi.fetchMediaDocumentContent.mockResolvedValue({ blobUrl: "blob:po-9002", contentType: "text/plain", text: "poId: PO-9002" });
+    mockApi.listMediaChunks.mockResolvedValue([]);
+    mockApi.listMediaDrafts.mockResolvedValue([draft]);
+    mockApi.commitMediaDraft.mockResolvedValue({
+      draft,
+      stagedInScenario: true,
+      stagingStatus: "SUCCEEDED",
+      scenarioId: "scn_cow_9003",
+    });
+
+    render(
+      <ToastProvider>
+        <MediaVisionExtractionDrawer open onClose={vi.fn()} ontology={ontology} session={session} document={doc} />
+      </ToastProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("vision-stage-scenario-btn"));
+
+    await waitFor(() => {
+      expect(mockApi.commitMediaDraft).toHaveBeenCalledWith(
+        session,
+        "draft_single_1",
+        expect.objectContaining({ stageInScenario: true, subgraphPayload: undefined }),
+      );
+      expect(screen.getByTestId("vision-commit-success").textContent).toContain("scn_cow_9003");
+    });
+  });
+
   it("renders CROSS_OBJECT_INVARIANT health check card with violation count and admin samplePKs", async () => {
     mockApi.getOntologyHealth.mockResolvedValue({
       ontology: "procurement",

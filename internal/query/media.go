@@ -676,13 +676,25 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 		SubgraphPayload *media.SubgraphExtractionPayload `json:"subgraphPayload,omitempty"`
 		ReviewNotes     string                           `json:"reviewNotes,omitempty"`
 		StageInScenario bool                             `json:"stageInScenario,omitempty"`
+		ScenarioID      string                           `json:"scenarioId,omitempty"`
 		ScenarioName    string                           `json:"scenarioName,omitempty"`
 	}
-	if r.ContentLength > 0 {
+	if r.ContentLength != 0 { // -1 when the length is not known: skipping such a body would lose stageInScenario
 		if err := httpx.DecodeJSON(r, &body); err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
+	}
+	scenarioID, scenarioName := strings.TrimSpace(body.ScenarioID), strings.TrimSpace(body.ScenarioName)
+	if scenarioID != "" && !body.StageInScenario {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
+			"scenarioId needs stageInScenario: true; without it the draft is committed to production"))
+		return
+	}
+	if scenarioID != "" && scenarioName != "" {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
+			"scenarioName names a new scenario and cannot be combined with scenarioId"))
+		return
 	}
 	params := map[string]any{}
 	for k, v := range draft.ExtractedFields {
@@ -732,27 +744,27 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if draft.ExtractionMode == media.ExtractionModeSubgraph {
-		batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload)
-		if body.StageInScenario {
-			scenarioName := strings.TrimSpace(body.ScenarioName)
-			if scenarioName == "" {
-				scenarioName = fmt.Sprintf("Subgraph Draft %s", draft.ID)
-			}
-			staged, serr := h.stageDraftActions(ctx, r, actionBase, ont, draft.ID, scenarioName,
-				fmt.Sprintf("Staged multi-entity document extraction draft %s (%d child items)", draft.ID, len(batchReqs)-1), batchReqs)
-			if serr != nil {
-				httpx.WriteError(w, r, serr)
-				return
-			}
-			updated, uerr := h.Service.Media.SaveDraftScenarioStaged(ctx, ont, draft.ID, c.ID, body.ReviewNotes, params, subgraphPayload, staged.draftResponse())
-			if uerr != nil {
-				httpx.WriteError(w, r, uerr)
-				return
-			}
-			httpx.WriteJSON(w, http.StatusOK, staged.commitResponse(updated))
+	if draft.ExtractionMode != media.ExtractionModeSubgraph {
+		subgraphPayload = nil
+	}
+	if body.StageInScenario {
+		staged, serr := h.stageDraftActions(ctx, r, actionBase, ont, draft.ID, scenarioID, scenarioName,
+			buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload))
+		if serr != nil {
+			httpx.WriteError(w, r, serr)
 			return
 		}
+		updated, uerr := h.Service.Media.SaveDraftScenarioStaged(ctx, ont, draft.ID, c.ID, body.ReviewNotes, boundAttachmentID, params, subgraphPayload, staged.draftResponse())
+		if uerr != nil {
+			httpx.WriteError(w, r, uerr)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, staged.commitResponse(updated))
+		return
+	}
+
+	if draft.ExtractionMode == media.ExtractionModeSubgraph {
+		batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload)
 		if body.SubgraphPayload != nil {
 			_, _ = h.Service.Media.UpdateExtractionDraft(ctx, ont, draft.ID, c.ID, media.UpdateDraftRequest{
 				ExtractedFields: params,

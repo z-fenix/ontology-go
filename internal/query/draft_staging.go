@@ -3,9 +3,11 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -30,56 +32,59 @@ type failedStep struct {
 // stagedDraft is a draft of which at least one action is in a scenario.
 type stagedDraft struct {
 	scenarioID string
-	scenario   map[string]any
+	scenario   map[string]any // only of a new scenario
 	batch      map[string]any
 	failed     []failedStep
 }
 
-func (s *stagedDraft) status() string {
+// result adds the outcome to out.
+func (s *stagedDraft) result(out map[string]any) map[string]any {
+	out["stagingStatus"] = stagingSucceeded
 	if len(s.failed) > 0 {
-		return stagingPartialFailed
+		out["stagingStatus"] = stagingPartialFailed
+		out["failedSteps"] = s.failed
 	}
-	return stagingSucceeded
+	if s.scenario != nil {
+		out["scenario"] = s.scenario
+	}
+	return out
 }
 
 // draftResponse is kept with the draft.
 func (s *stagedDraft) draftResponse() map[string]any {
-	out := map[string]any{
-		"stagedScenarioId": s.scenarioID,
-		"scenario":         s.scenario,
-		"batch":            s.batch,
-		"stagingStatus":    s.status(),
-	}
-	if len(s.failed) > 0 {
-		out["failedSteps"] = s.failed
-	}
-	return out
+	return s.result(map[string]any{"stagedScenarioId": s.scenarioID, "batch": s.batch})
 }
 
 func (s *stagedDraft) commitResponse(draft *media.ExtractionDraft) map[string]any {
-	out := map[string]any{
+	return s.result(map[string]any{
 		"draft":            draft,
 		"stagedInScenario": true,
-		"stagingStatus":    s.status(),
 		"scenarioId":       s.scenarioID,
-		"scenario":         s.scenario,
 		"actionResult":     s.batch,
-	}
-	if len(s.failed) > 0 {
-		out["failedSteps"] = s.failed
-	}
-	return out
+	})
 }
 
-// stageDraftActions runs the actions of a draft in a new scenario. When the scenario takes none of them, it is
-// discarded and the call fails.
+// stageDraftActions runs the actions of a draft in the scenario with the given ID, or in a new one when the ID is empty.
+// It fails when the scenario takes none of them; a new scenario is then discarded.
 func (h *Handler) stageDraftActions(
 	ctx context.Context,
 	r *http.Request,
-	actionBase, ont, draftID, scenarioName, description string,
+	actionBase, ont, draftID, scenarioID, newName string,
 	requests []map[string]any,
 ) (*stagedDraft, error) {
-	scenarioID, scenario, err := h.createActionServiceScenario(ctx, r, actionBase, ont, scenarioName, description)
+	if scenarioID != "" {
+		batch, failed, err := h.runInScenario(ctx, r, actionBase, ont, draftID, scenarioID, requests)
+		if err != nil {
+			return nil, err
+		}
+		return &stagedDraft{scenarioID: scenarioID, batch: batch, failed: failed}, nil
+	}
+
+	if newName == "" {
+		newName = "Draft " + draftID
+	}
+	scenarioID, scenario, err := h.createActionServiceScenario(ctx, r, actionBase, ont, newName,
+		fmt.Sprintf("Staged document extraction draft %s (%d actions)", draftID, len(requests)))
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +97,7 @@ func (h *Handler) stageDraftActions(
 }
 
 // runInScenario returns the answer of action-service and the actions that failed. It fails when all of them did.
+// action-service decides whether the caller may write to the scenario.
 func (h *Handler) runInScenario(
 	ctx context.Context,
 	r *http.Request,
@@ -110,11 +116,32 @@ func (h *Handler) runInScenario(
 		return nil, nil, err
 	}
 	if len(failed) == len(requests) {
-		return nil, nil, apperr.New(http.StatusUnprocessableEntity, "SCENARIO_STAGING_FAILED",
-			"no action of extraction draft %q could be staged: %s", draftID, failed[0].Message).
-			WithDetails(map[string]any{"failedSteps": failed})
+		return nil, nil, nothingStagedError(draftID, failed)
 	}
 	return batch, failed, nil
+}
+
+// nothingStagedError explains why a scenario took no action of a draft. When the scenario itself is the reason, every
+// action fails with it, and the error is the one that applying a single action returns.
+func nothingStagedError(draftID string, failed []failedStep) error {
+	first := failed[0]
+	if strings.HasPrefix(first.ErrorCode, "SCENARIO_") {
+		status := http.StatusConflict
+		switch first.ErrorCode {
+		case "SCENARIO_NOT_FOUND":
+			status = http.StatusNotFound
+		case "SCENARIO_PERMISSION_DENIED":
+			status = http.StatusForbidden
+		}
+		err := apperr.New(status, first.ErrorCode, "%s", first.Message)
+		if len(first.Details) > 0 {
+			err = err.WithDetails(first.Details)
+		}
+		return err
+	}
+	return apperr.New(http.StatusUnprocessableEntity, "SCENARIO_STAGING_FAILED",
+		"no action of extraction draft %q could be staged: %s", draftID, first.Message).
+		WithDetails(map[string]any{"failedSteps": failed})
 }
 
 // failedBatchSteps reads the failures from the answer to a batch of want requests that is not atomic.

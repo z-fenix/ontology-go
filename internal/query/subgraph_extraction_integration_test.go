@@ -47,6 +47,7 @@ type draftCommitEnv struct {
 	queryURL   string
 	actionURL  string
 	scenarios  *objstore.PGScenarioStore
+	media      *media.Store
 }
 
 func newDraftCommitEnv(t *testing.T) *draftCommitEnv {
@@ -195,6 +196,7 @@ func newDraftCommitEnv(t *testing.T) *draftCommitEnv {
 		Authz:            authz.AllowAll{},
 		Media:            mediaStore,
 		Vision:           &media.VisionExtractor{},
+		Scenarios:        scenarios,
 		ActionServiceURL: actSrv.URL,
 	}
 	qh := &Handler{
@@ -208,7 +210,7 @@ func newDraftCommitEnv(t *testing.T) *draftCommitEnv {
 	env := &draftCommitEnv{
 		t: t, ctx: ctx, pool: pool, orgID: orgID, ontName: ontName,
 		poTbl: poTbl, lnTbl: lnTbl, poIDCol: poIDCol, lnPoCol: lnPoCol,
-		queryURL: qSrv.URL, actionURL: actSrv.URL, scenarios: scenarios,
+		queryURL: qSrv.URL, actionURL: actSrv.URL, scenarios: scenarios, media: mediaStore,
 	}
 	resp, msOut := env.doJSON(http.MethodPost, "/media-sets", map[string]any{
 		"apiName":     "po_docs",

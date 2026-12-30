@@ -3692,12 +3692,15 @@ paths:
                   additionalProperties: true
                 stageInScenario:
                   type: boolean
-                  description: When true, stages the root and child actions inside an isolated Copy-on-Write Scenario instead of committing directly to production.
+                  description: When true, stages the actions of a SINGLE or SUBGRAPH draft inside an isolated Copy-on-Write Scenario instead of committing directly to production. The draft stays in review and can still be committed.
                 scenarioId:
                   type: string
-                  description: Optional existing CoW Scenario ID to reuse when stageInScenario is true.
+                  description: |
+                    An existing open CoW Scenario to stage in; without it a new one is created. Needs stageInScenario: true
+                    and the CONTRIBUTOR role on the scenario. Cannot be combined with scenarioName.
                 scenarioName:
                   type: string
+                  description: Name of the new scenario.
                 reviewNotes:
                   type: string
       responses:
@@ -3722,6 +3725,7 @@ paths:
                     type: string
                   scenario:
                     type: object
+                    description: The new scenario. Absent when scenarioId was given.
                     additionalProperties: true
                   stagingStatus:
                     type: string
@@ -3751,7 +3755,25 @@ paths:
                           additionalProperties: true
                 additionalProperties: true
         '400':
-          description: The draft has more than 99 child rows (SUBGRAPH_TOO_MANY_ROWS), or action-service refused the actions. No action was applied.
+          description: The draft has more than 99 child rows (SUBGRAPH_TOO_MANY_ROWS), scenarioId is used without stageInScenario or with scenarioName (INVALID_SCENARIO_STAGING), or action-service refused the actions. No action was applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The caller may only view the scenario (SCENARIO_PERMISSION_DENIED), or may not run the action.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: The draft or the scenario does not exist, or the caller may not see it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The draft was already committed or rejected, or the scenario does not accept actions, for example SCENARIO_NOT_OPEN or SCENARIO_VERSION_CHANGED.
           content:
             application/json:
               schema:
