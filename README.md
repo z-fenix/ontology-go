@@ -171,7 +171,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
-| OT033 | 错误 | 逻辑复制同步配置非法：datasource.syncMode 必须为 polling 或 logical_replication；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。 |
+| OT033 | 错误 | 数据源同步方式配置非法：datasource.syncMode 必须为 polling、logical_replication 或 incremental_files；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，incremental_files 仅支持 s3_parquet 和 sftp 连接器，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。 |
 | OT034 | 错误 | 语义生命周期状态非法：对象类型或属性的 status 必须为 EXPERIMENTAL、ACTIVE 或 DEPRECATED。 |
 | OT035 | 错误 | 对象 TTL 自动归档策略非法：retention 仅支持物化对象类型，ttlDays 须大于 0，archiveDataset 必须为合法非空数据集标识，mode 仅支持 SOFT_DELETE 或 HARD_DELETE。 |
 | OT036 | 错误 | 连接器安全配置非法：sftp 连接器必须提供 hostKeyFingerprint（防中间人攻击），webhook_push 连接器必须提供合法的 hmacSecretRef（vault:// 或 env://）。 |
@@ -544,6 +544,11 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - **增量**：对象类型配了 `timestampColumn` 时，按 (时间戳, 主键) 游标分页读取变化的行。一批的数据全部提交后游标才前移，进程中途崩溃也不会丢数据；这一批会重读一遍，已写入的行不会产生新版本或重复事件。
 - **并发写入**：每批默认分成 4 个事务同时写，同一对象的行总在同一个事务里；连续多批读不完时自动加到 8 个，追上后恢复；一批不到 200 行时只用 1 个事务。用 `ONTO_INDEXER_WRITE_CONCURRENCY` 和 `ONTO_INDEXER_MAX_WRITE_CONCURRENCY` 调整，实际并发不会超过对象库连接池的大小。设为 1 时，数据和游标在同一个事务里提交。Debezium 和 WAL 实时同步不分事务。
 - **全量快照**：没有时间戳列的类型每轮都做全量；有时间戳列的类型每 `ONTO_INDEXER_FULL_INTERVAL`（默认 1 小时）做一次，用来发现源系统里被硬删除的行。快照每 5,000 行（`ONTO_INDEXER_FULL_BATCH_SIZE`）提交一次，中断后接着上次的位置读；全部读完后，才在最后一个事务里标记被删除的对象。
+- **按文件增量**：S3 Parquet 和 SFTP 数据源可以设置 `syncMode: incremental_files`，每轮只读取新增或变化的文件，逐个文件提交。首次同步是全量快照，之后每 `ONTO_INDEXER_FULL_INTERVAL` 做一次；从文件里消失的行和被移走的文件，要到下一次全量快照才会删除对应的对象。
+  - 设置 `fullReconcileEveryRuns: N` 后，该数据源每 N 轮做一次全量快照，不再按时间间隔；不设置或设为 0 时仍按时间间隔。N 越大，已删除的行保留得越久。
+  - 一个文件的数据全部提交后才记为已读，中断后会重读这个文件，不会跳过。`columnMapping` 或属性变化后，所有文件会重读一遍。
+  - 同一对象出现在多个文件里时，时间戳较新的行有效；没有 `timestampColumn` 时，SFTP 按文件修改时间，S3 以最后读取的文件为准。
+  - 全量快照会把全部文件的数据读入内存，请按数据量配置 `indexer` 的内存。
 - **防误删保护**：全量快照要删除超过一半的对象（至少 10 个时才检查）会被拒绝，避免源查询出错时清空数据；确认源数据没问题后用 `--force` 执行。
 - **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。`joinTable.columnMapping` 列出的边属性一起同步，Action 改过的边属性保留修改值；没有列出的边属性不同步。每对链接在关联表里应只有一行。
 - **Debezium**：Kafka 连接器读取 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。位点与数据在同一事务提交，只越过已读到的记录，或代理确认为空的区间；未结束的事务要等它提交后才读。

@@ -6,8 +6,8 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/tenant"
@@ -25,28 +25,32 @@ func TestIntegrationFileSyncManifestStrictRLS(t *testing.T) {
 	}
 	defer pool.Close()
 
-	store := NewFileSyncManifestStore(pool)
 	orgA := "org_manifest_a"
 	orgB := "org_manifest_b"
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM indexer.file_sync_manifest WHERE org_id IN ($1, $2)`, orgA, orgB)
 	})
-
-	ctxA := tenant.WithStrictRLS(tenant.WithOrg(ctx, orgA), true)
-	ctxB := tenant.WithStrictRLS(tenant.WithOrg(ctx, orgB), true)
-
-	if err := store.UpsertSyncedFiles(ctxA, "lake_ont", "Shipment", "s3_lake", []SyncedFileEntry{
-		{FileKey: "shipments/part-001.parquet", FileSize: 4096, Fingerprint: "sha256:aaa", RowCount: 120, SyncedAt: time.Now().UTC()},
-	}); err != nil {
-		t.Fatalf("UpsertSyncedFiles orgA: %v", err)
+	manifest := fileManifest{ontology: "lake_ont", objectType: "Shipment", connector: "s3_lake"}
+	in := func(org string, fn func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		ctx := tenant.WithStrictRLS(tenant.WithOrg(ctx, org), true)
+		if err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	gotA, err := store.ListManifest(ctxA, "lake_ont", "Shipment", "s3_lake")
-	if err != nil || len(gotA) != 1 || gotA["shipments/part-001.parquet"].RowCount != 120 {
-		t.Fatalf("orgA manifest mismatch: err=%v got=%#v", err, gotA)
+	files := func(ctx context.Context, tx pgx.Tx) (n int, err error) { // without naming the organization
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM indexer.file_sync_manifest WHERE ontology = 'lake_ont'`).Scan(&n)
+		return n, err
 	}
-	gotB, err := store.ListManifest(ctxB, "lake_ont", "Shipment", "s3_lake")
-	if err != nil || len(gotB) != 0 {
-		t.Fatalf("strict RLS leak: orgB saw %d manifest rows (err=%v)", len(gotB), err)
+	in(orgA, func(ctx context.Context, tx pgx.Tx) error {
+		return manifest.add(ctx, tx, sourceFile{key: "shipments/part-001.parquet", size: 4096, fingerprint: "sha256:aaa", rows: 120})
+	})
+	for org, want := range map[string]int{orgA: 1, orgB: 0} {
+		in(org, func(ctx context.Context, tx pgx.Tx) error {
+			if n, err := files(ctx, tx); err != nil || n != want {
+				t.Errorf("%s sees %d files, %v; want %d", org, n, err, want)
+			}
+			return nil
+		})
 	}
 }

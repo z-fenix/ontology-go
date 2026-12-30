@@ -177,6 +177,18 @@ func planForDatasource(ot *spec.ObjectType, ds *spec.Datasource, idx int) (*sour
 	return p, nil
 }
 
+// fileColumns names the columns that are read from the files of the datasource.
+func (p *sourcePlan) fileColumns() []string {
+	out := make([]string, 0, len(p.columns)+1)
+	for _, c := range p.columns {
+		out = append(out, c.col)
+	}
+	if p.tsCol != "" {
+		out = append(out, p.tsCol)
+	}
+	return out
+}
+
 func (p *sourcePlan) fromClause() string {
 	if p.transformSQL != "" {
 		return "(" + p.transformSQL + ") AS _onto_transform"

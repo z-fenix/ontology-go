@@ -44,6 +44,11 @@ type SyncOptions struct {
 	// SourceID identifies which datasource entry in ObjectType.Datasources produced these rows.
 	// Empty defaults to the single datasource binding.
 	SourceID string
+	// TrackSourceTS notes the timestamp of a row even when no value differs, which SkipOlder relies on.
+	TrackSourceTS bool
+	// SkipOlder leaves an object alone when the row is older than the one that the datasource supplied last. It is for
+	// sources whose rows do not arrive in the order of their timestamps.
+	SkipOlder bool
 }
 
 // origin names the source and actor that the history of an object shows for a synced row.
@@ -82,6 +87,8 @@ type currentState struct {
 	props   map[string]any
 	deleted bool
 	sourced bool // the datasource supplies this object, or did until it deleted it
+	// sourceTS is the timestamp of the row that it supplied last, if sourced.
+	sourceTS *time.Time
 	// unsourced are the properties that it does not supply, sorted.
 	unsourced []string
 }
@@ -149,7 +156,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 	}
 	orgID := tenant.OrgFrom(ctx)
 	if !withProps {
-		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted", "_source_ts" IS NOT NULL, "_unsourced_props" FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted", "_source_ts", "_unsourced_props" FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
 		if err != nil {
 			return nil, err
 		}
@@ -157,30 +164,31 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		for rows.Next() {
 			var pk, rawEdited string
 			st := &currentState{}
-			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted, &st.sourced, &st.unsourced); err != nil {
+			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted, &st.sourceTS, &st.unsourced); err != nil {
 				return nil, err
 			}
+			st.sourced = st.sourceTS != nil
 			_, st.edited = decodeEditedProps(rawEdited)
 			out[pk] = st
 		}
 		return out, rows.Err()
 	}
 
-	q := fmt.Sprintf(`SELECT "_edit_ts", "_source_ts" IS NOT NULL, "_unsourced_props", %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
+	q := fmt.Sprintf(`SELECT "_edit_ts", "_source_ts", "_unsourced_props", %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
 	rows, err := tx.Query(ctx, q, orgID, pks)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var editTS *time.Time
+		var editTS, sourceTS *time.Time
 		vals := make([]any, len(m.cols))
 		var rowOrg, pk, rid, rawEdited string
 		var rowMarkings []string
 		var ver int64
-		var deleted, sourced bool
+		var deleted bool
 		var unsourced []string
-		dest := []any{&editTS, &sourced, &unsourced, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
+		dest := []any{&editTS, &sourceTS, &unsourced, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
 		for i := range vals {
 			dest = append(dest, &vals[i])
 		}
@@ -197,7 +205,8 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 			editTS:    editTS,
 			props:     props,
 			deleted:   deleted,
-			sourced:   sourced,
+			sourced:   sourceTS != nil,
+			sourceTS:  sourceTS,
 			unsourced: unsourced,
 		}
 	}
@@ -359,6 +368,10 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				}
 				w, err = insertSource(ctx, m, next.row, !fromPipeline)
 			} else {
+				if opts.SkipOlder && !state.deleted && state.sourced && r.TS.Before(*state.sourceTS) {
+					st.Skipped++
+					continue
+				}
 				next.plan = planMerge(strategy, next.row, state)
 				if next.plan.skip {
 					st.Skipped++
@@ -392,7 +405,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 					st.StateMachineDrifts++
 				}
 				note(r.PK, props, state.unsourced)
-				next.trackTS = !fromPipeline && (strategy == spec.MostRecentValue || !state.sourced)
+				next.trackTS = !fromPipeline && (strategy == spec.MostRecentValue || !state.sourced || opts.TrackSourceTS)
 				w, err = updateSource(ctx, m, next.row, next.plan, fromPipeline)
 			}
 			if err != nil {
@@ -432,7 +445,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				st.Inserted++
 				snap.AfterProps, snap.ChangedFields = props, ChangedFields(nil, props)
 				event.After, event.ChangedFields = props, snap.ChangedFields
-				cur[pk] = &currentState{edited: map[string]time.Time{}, props: props, sourced: !fromPipeline}
+				cur[pk] = &currentState{edited: map[string]time.Time{}, props: props, sourced: !fromPipeline, sourceTS: &w.row.TS}
 				note(pk, props, nil)
 			} else {
 				st.Updated++

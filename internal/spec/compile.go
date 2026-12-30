@@ -1215,6 +1215,9 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 					c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication only supports postgres connectors; got %q", conn.Kind)
 				}
 			}
+			if ds.SyncMode == DatasourceSyncModeIncrementalFiles && kind != "s3_parquet" && kind != "sftp" {
+				c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode incremental_files only supports s3_parquet and sftp connectors; got %q", conn.Kind)
+			}
 		}
 		if ds.Table == "" && ds.Endpoint == "" {
 			c.errf("G005", posOf(f, dn), dp+".table", "datasource.table is required")

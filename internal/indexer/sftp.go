@@ -314,50 +314,55 @@ func (s *SFTPSource) loadTableBatches(ctx context.Context, table string, wantCol
 	if err != nil {
 		return nil, err
 	}
-	limit := s.maxBytes()
 	batches := make([]sftpRecordBatch, 0, len(files))
 	for _, entry := range files {
-		if err := ctx.Err(); err != nil {
+		rows, err := s.readFile(ctx, client, entry.fullPath, wantCols)
+		if err != nil {
 			return nil, err
-		}
-		f, err := client.Open(entry.fullPath)
-		if err != nil {
-			return nil, fmt.Errorf("sftp open %q: %w", entry.fullPath, err)
-		}
-		data, rerr := io.ReadAll(io.LimitReader(f, limit+1))
-		_ = f.Close()
-		if rerr != nil {
-			return nil, fmt.Errorf("sftp read %q: %w", entry.fullPath, rerr)
-		}
-		if int64(len(data)) > limit {
-			return nil, fmt.Errorf("sftp file %q exceeds maxBytes %d", entry.fullPath, limit)
-		}
-		var rows []map[string]any
-		if strings.HasSuffix(strings.ToLower(entry.fullPath), ".parquet") {
-			rows, err = ReadParquetBytes(data, wantCols)
-		} else {
-			rows, err = ReadCSVBytes(data, wantCols)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode sftp file %q: %w", entry.fullPath, err)
 		}
 		batches = append(batches, sftpRecordBatch{modTime: entry.modTime, rows: rows})
 	}
 	return batches, nil
 }
 
+func (s *SFTPSource) readFile(ctx context.Context, client *sftp.Client, name string, wantCols []string) ([]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := client.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("sftp open %q: %w", name, err)
+	}
+	limit := s.maxBytes()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("sftp read %q: %w", name, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("sftp file %q exceeds maxBytes %d", name, limit)
+	}
+	decode := ReadCSVBytes
+	if strings.HasSuffix(strings.ToLower(name), ".parquet") {
+		decode = ReadParquetBytes
+	}
+	rows, err := decode(data, wantCols)
+	if err != nil {
+		return nil, fmt.Errorf("decode sftp file %q: %w", name, err)
+	}
+	return rows, nil
+}
+
 func (s *SFTPSource) loadPlanRows(ctx context.Context, p *sourcePlan) ([]objstore.SourceRow, error) {
-	want := make([]string, 0, len(p.columns)+1)
-	for _, c := range p.columns {
-		want = append(want, c.col)
-	}
-	if p.tsCol != "" {
-		want = append(want, p.tsCol)
-	}
-	batches, err := s.loadTableBatches(ctx, p.table, want)
+	batches, err := s.loadTableBatches(ctx, p.table, p.fileColumns())
 	if err != nil {
 		return nil, err
 	}
+	return sftpPlanRows(p, batches...)
+}
+
+// sftpPlanRows returns one row for each object: the latest by its timestamp, or else by the modification time of its file.
+func sftpPlanRows(p *sourcePlan, batches ...sftpRecordBatch) ([]objstore.SourceRow, error) {
 	byPK := make(map[string]objstore.SourceRow)
 	for _, batch := range batches {
 		for _, rec := range batch.rows {
@@ -472,103 +477,35 @@ func (s *SFTPSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.Lin
 	return out, nil
 }
 
-// ReadIncrementalFiles implements IncrementalFileSource for SFTP CSV/Parquet directories,
-// skipping remote files whose (file_key, file_size, mtime+size fingerprint) already exist in manifest.
-func (s *SFTPSource) ReadIncrementalFiles(
-	ctx context.Context,
-	p *sourcePlan,
-	manifest map[string]SyncedFileEntry,
-) ([]objstore.SourceRow, []SyncedFileEntry, int, error) {
-	want := make([]string, 0, len(p.columns)+1)
-	for _, c := range p.columns {
-		want = append(want, c.col)
-	}
-	if p.tsCol != "" {
-		want = append(want, p.tsCol)
-	}
+// openFiles keeps a connection open until the set is closed.
+func (s *SFTPSource) openFiles(ctx context.Context, p *sourcePlan) (*fileSet, error) {
 	client, cleanup, err := s.openClient(ctx)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, err
 	}
-	defer cleanup()
-
-	files, err := s.resolveFiles(client, p.table)
+	entries, err := s.resolveFiles(client, p.table)
 	if err != nil {
-		return nil, nil, 0, err
+		cleanup()
+		return nil, err
 	}
-	limit := s.maxBytes()
-	byPK := make(map[string]objstore.SourceRow)
-	var synced []SyncedFileEntry
-	skipped := 0
-	now := time.Now().UTC()
-
-	for _, entry := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, skipped, err
-		}
-		metaFP := computeFileFingerprint(entry.size, []byte(fmt.Sprintf("%s:%d", entry.fullPath, entry.modTime.UnixNano())))
-		if prev, ok := manifest[entry.fullPath]; ok && prev.FileSize == entry.size && prev.Fingerprint == metaFP {
-			skipped++
-			continue
-		}
-
-		f, oerr := client.Open(entry.fullPath)
-		if oerr != nil {
-			return nil, nil, skipped, fmt.Errorf("sftp open %q: %w", entry.fullPath, oerr)
-		}
-		data, rerr := io.ReadAll(io.LimitReader(f, limit+1))
-		_ = f.Close()
-		if rerr != nil {
-			return nil, nil, skipped, fmt.Errorf("sftp read %q: %w", entry.fullPath, rerr)
-		}
-		if int64(len(data)) > limit {
-			return nil, nil, skipped, fmt.Errorf("sftp file %q exceeds maxBytes %d", entry.fullPath, limit)
-		}
-		var recs []map[string]any
-		if strings.HasSuffix(strings.ToLower(entry.fullPath), ".parquet") {
-			recs, err = ReadParquetBytes(data, want)
-		} else {
-			recs, err = ReadCSVBytes(data, want)
-		}
+	modTimes := make(map[string]time.Time, len(entries))
+	set := &fileSet{close: cleanup, load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
+		recs, err := s.readFile(ctx, client, f.key, p.fileColumns())
 		if err != nil {
-			return nil, nil, skipped, fmt.Errorf("decode sftp file %q: %w", entry.fullPath, err)
+			return nil, err
 		}
-		for _, rec := range recs {
-			ts := entry.modTime
-			if ts.IsZero() {
-				ts = now
-			}
-			if p.tsCol != "" && rec[p.tsCol] != nil {
-				tv, nerr := normalize(spec.TTimestamp, rec[p.tsCol])
-				if nerr != nil {
-					return nil, nil, skipped, fmt.Errorf("sftp column %s: %w", p.tsCol, nerr)
-				}
-				ts = tv.(time.Time)
-			}
-			sr, rerr := rowFromColumns(p, rec, ts)
-			if rerr != nil {
-				return nil, nil, skipped, rerr
-			}
-			if prev, exists := byPK[sr.PK]; !exists || !sr.TS.Before(prev.TS) {
-				byPK[sr.PK] = sr
-			}
-		}
-		synced = append(synced, SyncedFileEntry{
-			FileKey:     entry.fullPath,
-			FileSize:    entry.size,
-			Fingerprint: metaFP,
-			RowCount:    int64(len(recs)),
-			SyncedAt:    now,
-		})
+		return sftpPlanRows(p, sftpRecordBatch{modTime: modTimes[f.key], rows: recs})
+	}}
+	for _, e := range entries {
+		modTimes[e.fullPath] = e.modTime
+		version := e.modTime.Format(time.RFC3339Nano)
+		set.files = append(set.files, sourceFile{key: e.fullPath, size: e.size, fingerprint: fileFingerprint(p, e.size, version)})
 	}
-
-	out := make([]objstore.SourceRow, 0, len(byPK))
-	for _, sr := range byPK {
-		out = append(out, sr)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PK < out[j].PK })
-	return out, synced, skipped, nil
+	return set, nil
 }
+
+// rowsAreDated is always true: a row without a timestamp is as old as its file.
+func (s *SFTPSource) rowsAreDated(*sourcePlan) bool { return true }
 
 // ReadCSVBytes decodes a UTF-8 (with optional BOM) CSV payload into row maps, projecting only
 // wantCols when non-empty. Empty CSV cells map to nil so optional numeric/boolean/date columns decode cleanly.

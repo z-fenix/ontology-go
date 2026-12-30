@@ -133,7 +133,7 @@ var DiagRules = []DiagRule{
 	{Code: "OT030", Severity: SevError, Title: "管道变换 SQL 或 Schema Drift 策略非法", Description: "datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。"},
 	{Code: "OT031", Severity: SevError, Title: "索引声明非法", Description: "indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。"},
 	{Code: "OT032", Severity: SevWarning, Title: "索引字段可能过长", Description: "PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。"},
-	{Code: "OT033", Severity: SevError, Title: "逻辑复制同步配置非法", Description: "datasource.syncMode 必须为 polling 或 logical_replication；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。"},
+	{Code: "OT033", Severity: SevError, Title: "数据源同步方式配置非法", Description: "datasource.syncMode 必须为 polling、logical_replication 或 incremental_files；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，incremental_files 仅支持 s3_parquet 和 sftp 连接器，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。"},
 	{Code: "OT034", Severity: SevError, Title: "语义生命周期状态非法", Description: "对象类型或属性的 status 必须为 EXPERIMENTAL、ACTIVE 或 DEPRECATED。"},
 	{Code: "OT035", Severity: SevError, Title: "对象 TTL 自动归档策略非法", Description: "retention 仅支持物化对象类型，ttlDays 须大于 0，archiveDataset 必须为合法非空数据集标识，mode 仅支持 SOFT_DELETE 或 HARD_DELETE。"},
 	{Code: "OT036", Severity: SevError, Title: "连接器安全配置非法", Description: "sftp 连接器必须提供 hostKeyFingerprint（防中间人攻击），webhook_push 连接器必须提供合法的 hmacSecretRef（vault:// 或 env://）。"},

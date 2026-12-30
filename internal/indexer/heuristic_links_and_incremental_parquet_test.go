@@ -2,7 +2,6 @@ package indexer
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,12 +84,11 @@ func writeIncrementalParquetFixture(t *testing.T, path string, rows []sampleParq
 	}
 }
 
-func TestParquetReadIncrementalFilesSkipsUnchangedManifestEntries(t *testing.T) {
+func TestParquetFileFingerprintFollowsContentAndMapping(t *testing.T) {
 	dir := t.TempDir()
-	writeIncrementalParquetFixture(t, filepath.Join(dir, "orders", "part-001.parquet"), []sampleParquetOrder{
-		{OrderID: "O-1", Title: "Alpha"},
-		{OrderID: "O-2", Title: "Beta"},
-	})
+	path := filepath.Join(dir, "orders", "part-001.parquet")
+	writeIncrementalParquetFixture(t, path, []sampleParquetOrder{{OrderID: "O-1", Title: "Alpha"}, {OrderID: "O-2", Title: "Beta"}})
+	writeIncrementalParquetFixture(t, filepath.Join(dir, "orders_archive", "part-001.parquet"), []sampleParquetOrder{{OrderID: "O-9"}})
 
 	ot := &spec.ObjectType{
 		APIName:       "Order",
@@ -101,44 +99,32 @@ func TestParquetReadIncrementalFilesSkipsUnchangedManifestEntries(t *testing.T) 
 			"title":   {APIName: "title", Type: spec.TypeRef{Base: spec.TString}},
 		},
 	}
-	ds := &spec.Datasource{
-		Connector: "lake",
-		Table:     "orders",
-		SyncMode:  spec.DatasourceSyncModeIncrementalFiles,
-		ColumnMapping: map[string]string{
-			"orderId": "order_id",
-			"title":   "title",
-		},
-	}
-	plan, err := planForDatasource(ot, ds, 0)
-	if err != nil {
-		t.Fatalf("planForDatasource: %v", err)
-	}
-
 	src := &ParquetSource{Storage: LocalParquetDir{Root: dir}}
-	manifest := map[string]SyncedFileEntry{}
-
-	// First pass: reads part-001.parquet (2 rows, 0 skipped).
-	rows1, synced1, skipped1, err := src.ReadIncrementalFiles(context.Background(), plan, manifest)
-	if err != nil {
-		t.Fatalf("ReadIncrementalFiles pass 1: %v", err)
+	fingerprint := func(titleColumn string) string {
+		t.Helper()
+		plan, err := planForDatasource(ot, &spec.Datasource{Connector: "lake", Table: "orders",
+			ColumnMapping: map[string]string{"orderId": "order_id", "title": titleColumn}}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set, err := src.openFiles(t.Context(), plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(set.files) != 1 || set.files[0].key != "orders/part-001.parquet" {
+			t.Fatalf("files = %+v, want orders/part-001.parquet", set.files)
+		}
+		return set.files[0].fingerprint
 	}
-	if len(rows1) != 2 || len(synced1) != 1 || skipped1 != 0 {
-		t.Fatalf("pass 1 got rows=%d synced=%d skipped=%d, want 2/1/0", len(rows1), len(synced1), skipped1)
+	first := fingerprint("title")
+	if again := fingerprint("title"); again != first {
+		t.Error("the fingerprint of an unchanged file has changed")
 	}
-	for _, e := range synced1 {
-		manifest[e.FileKey] = e
+	if fingerprint("subtitle") == first {
+		t.Error("the fingerprint does not change with the mapping of the columns")
 	}
-
-	// Second pass with new partition part-002.parquet: skips part-001.parquet (O(delta files)), ingests only part-002!
-	writeIncrementalParquetFixture(t, filepath.Join(dir, "orders", "part-002.parquet"), []sampleParquetOrder{
-		{OrderID: "O-3", Title: "Gamma"},
-	})
-	rows2, synced2, skipped2, err := src.ReadIncrementalFiles(context.Background(), plan, manifest)
-	if err != nil {
-		t.Fatalf("ReadIncrementalFiles pass 2: %v", err)
-	}
-	if len(rows2) != 1 || rows2[0].PK != "O-3" || len(synced2) != 1 || skipped2 != 1 {
-		t.Fatalf("pass 2 got rows=%d (pk=%v) synced=%d skipped=%d, want 1(O-3)/1/1", len(rows2), rows2, len(synced2), skipped2)
+	writeIncrementalParquetFixture(t, path, []sampleParquetOrder{{OrderID: "O-1", Title: "Alpha"}, {OrderID: "O-2", Title: "Zeta"}})
+	if fingerprint("title") == first {
+		t.Error("the fingerprint does not change with the content")
 	}
 }
