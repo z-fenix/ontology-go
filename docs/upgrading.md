@@ -6,16 +6,25 @@
 
 **1.3.0 修复了 1.2.0 及以前版本的权限漏洞，有多个组织的部署请尽快升级**：[同名的组和角色跨组织共用权限](#同名的组和角色不再跨组织生效安全修复迁移-000106)，以及[移除成员、角色或授权后对象权限没有收回](#移除成员角色和授权后立即收回对象权限迁移-000105)。同时完整补齐企业级本体全量能力：函数以服务账号读取、单元格级脱敏、属性写入来源、跨类型混合检索、双向跨本体关系、提交前 Webhook、异步批量动作、外部写回对账、图拓扑/流程根因/时序预测分析、文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000104`–`000113`。
 
+除权限修复外，下面的变化不使用新功能也会遇到：
+
+- 分支里修改过已有流水线的，升级后[合并会冲突](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)；
+- 智能体会话有[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)，提案的[检查项从 8 项变为 9 项](#函数可以声明契约测试规则-ft010)，自行开发的客户端请适配；
+- 批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作) 会被当作引用，[MCP 通知](#mcp-客户端可以订阅资源变化)的发送方式有变化；
+- 选中推演沙箱时提交的提取草稿，[不再标为已提交](#从一份文档提取主对象和多行明细迁移-000109)；
+- 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里。
+
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
 2. 完成下面各节标有“升级前”的检查，主要是：
    - 函数返回的修改要[带版本号](#函数修改对象必须带版本号)，用查询结果求和、查重的函数要[读全数据](#函数查询不再悄悄少返回对象)；
    - 服务账号[所在的组和角色](#服务账号按所在组和角色获得权限)、多个组织[共用的组名和角色名](#同名的组和角色不再跨组织生效安全修复迁移-000106)；
-   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)。
-3. 执行数据库迁移 `000104`–`000113`（Helm 升级会自动按序执行）。十项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `iam.service_principal_grant`、`edits.action_job`、`edits.writeback_drift_report`、`agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `iam.security_change_request`、`edits.side_effect_run`、`agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成迁移，再更新 `agent-service`**：缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
-4. 滚动更新全部平台服务与控制台：请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`pipeline-runner`，最后重启 `web-console`。
-5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`、`HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及 `array<struct>` 的 `fields` 和跨本体的反向关系）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
+   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)；
+   - 修改或删除过已有流水线的分支，请[在升级前合并](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
+3. 执行数据库迁移 `000104`–`000113`（Helm 升级会自动按序执行）。十项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `iam.service_principal_grant`、`edits.action_job`、`edits.writeback_drift_report`、`agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `iam.security_change_request`、`edits.side_effect_run`、`agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
+4. 滚动更新全部平台服务与控制台：请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `pipeline-runner`，再升级 `oms`：旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集。接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
+5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`、`HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及 `array<struct>` 的 `fields`、跨本体的反向关系，和自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
 6. 升级后[清理以前遗留的授权](#移除成员角色和授权后立即收回对象权限迁移-000105)：升级不会自动删除它们。
 
 ### 1.3.0 核心新能力与变更说明
@@ -38,12 +47,13 @@
   - 时序公式新增 `forecast`（线性或 Holt-Winters）；`/timeseries/correlate` 计算两条时序的领先滞后相关，`/timeseries/events-overlay` 返回同一时段的对象变更和动作。
 - **ObjectView 360° 多页签、参数化档案模板与 Workshop 子模块/动作购物车（迁移 `000110`，规则 `VW017`、`VW018`）**：
   - `ObjectView` 支持受控 `tabs[]`（服务端按 `access` 剥离无权页签并按权限指纹隔离 `ETag`），可组合渲染 `propertyGroups`、`linkedTables`、`spatial_map`、`process_flow`、`media_preview` 与 `quiver_card`。
-  - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。
+  - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。使用前请看[已知限制](#报告可以带参数按对象生成档案迁移-000110规则-au010vw007)。
   - `WorkshopWidget` 新增 `embedded_module`（`VW018` 校验参数类型、环引用与最大深度 3）及 `enableActionCart: true` 暂存动作购物车（支持 `ModeValidate` 预检、原子批量提交或一键转存 CoW Scenario）。
 - **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`，规则 `FT010`）**：
-  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）；S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`）。
-  - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。
-  - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。
+  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
+  - S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`），但[目前会使 `indexer` 崩溃，请勿使用](#按文件增量同步暂时不能使用迁移-000111)。
+  - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。**多个组织共用一套部署时，回收可能删除其他组织的数据，[请勿执行](#回收已删除属性占用的物理列)。**
+  - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。函数契约测试和回测都有已知限制，见[函数契约测试](#函数可以声明契约测试规则-ft010)和[历史回测](#自动化可以用历史事件回测)。
 - **定期权限复核战役、到期授权回收、企微/签名 Webhook、FinOps 归因、双向 GitOps 与 `.ontopkg` 推广预检（迁移 `000113`）**：
   - `iam.user_group`、`iam.role_assignment`、`iam.principal_marking`、`iam.cipher_license` 均支持可选 `expiresAt` 与后台定时清扫回收（`POST /api/v1/iam/grants/sweep-expired`），同步刷新 OpenFGA 并记录 `grant.expired_revoked` 审计日志。
   - 新增定期权限复核战役接口 `/api/v1/iam/access-reviews/campaigns*`：按 `MARKING | ROLE | GROUP | CIPHER_LICENSE | ALL_HIGH_SENSITIVITY` 快照活跃授权，严禁自我复核（`403 SELF_REVIEW_FORBIDDEN`），封存时原子撤权并生成 `SHA-256` / 国密 `SM3` 哈希链存证回执。
@@ -130,13 +140,14 @@
 
 ### Workshop 可以嵌入其他应用、暂存动作后一起提交（规则 `VW007`、`VW018`）
 
-- **组件 `embedded_module` 嵌入另一个 Workshop 应用或它的一页（新功能，无需操作）**：用 `inputBindings` 和 `outputBindings` 在两个应用之间传递变量，最多嵌套 3 层，不能循环嵌套。没有目标应用权限的用户看到的是提示。
+- **组件 `embedded_module` 嵌入另一个 Workshop 应用或它的一页（新功能，无需操作）**：用 `inputBindings` 和 `outputBindings` 在两个应用之间传递变量，最多嵌套 3 层，不能循环嵌套。没有目标应用权限的用户看到的是提示。在嵌入的应用里选择推演沙箱，对整个页面生效。
 - **应用设置 `enableActionCart: true` 后，可以先暂存多个动作再一起提交（新功能，无需操作）**：
-  - 动作表单里多出“加入待办方案”按钮，按钮事件 `stageAction` 也可以加入。每个动作加入时立即预检，有动作未通过时不能提交。
-  - 提交使用[一批里提交不同类型的动作](#一批里提交不同类型的动作)的接口，全部成功或全部不提交，最多 100 个动作；带 `WRITEBACK` Webhook 的动作不能这样提交。也可以改为写入新的推演沙箱，这时每个动作各自提交，失败后已写入的部分会留在沙箱里。已经选中沙箱时，提交同样是逐个写入该沙箱。
-- **已知限制**：
-  - 暂存的动作只保存在当前页面，刷新或离开后丢失。
-  - 没有设置 `enableActionCart` 的应用使用 `stageAction` 时，以及在嵌入的应用里暂存时，控制台会提示已加入，但不显示清单，动作无法提交。编译不会检查这种情况。
+  - 动作表单里多出“加入待办方案”按钮，按钮事件 `stageAction` 也可以加入。使用 `stageAction` 的应用必须设置 `enableActionCart: true`，否则编译报错 `VW007`。每个动作加入时立即预检，有动作未通过时不能提交。
+  - 在嵌入的应用里暂存的动作进入最外层应用的清单。只要有一个嵌入的应用设置了 `enableActionCart: true`，最外层应用就显示清单，自己不必设置。
+  - 提交使用[一批里提交不同类型的动作](#一批里提交不同类型的动作)的接口，全部成功或全部不提交，最多 100 个动作；带 `WRITEBACK` Webhook 的动作不能这样提交。
+  - 也可以改为写入新的推演沙箱，这时每个动作各自提交。只写入了一部分时，清单列出已写入的动作，未写入的留在清单里并注明原因；可以在同一沙箱中继续，也可以丢弃沙箱，已写入的动作会放回清单。一个都没有写入时，新建的沙箱会被丢弃。
+  - 已经选中沙箱时，提交同样是逐个写入该沙箱，已写入的动作不会再次提交。
+- **已知限制**：暂存的动作只保存在当前页面，刷新或离开后丢失。
 
 ### 流水线可以按主键合并、保留历史版本，并由上游触发（迁移 `000111`）
 
