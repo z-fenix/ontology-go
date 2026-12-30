@@ -383,3 +383,34 @@ func TestChartHasTheAlertsOfTheRuleFile(t *testing.T) {
 		}
 	}
 }
+
+// Subscriptions stay open while nothing happens, so the console of the chart passes them on like the development proxy.
+func TestConsoleStreamsSubscriptionsLikeTheDevelopmentProxy(t *testing.T) {
+	directives := func(file, location string) []string {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?s)location ` + regexp.QuoteMeta(location) + ` \{\n(.*?)\n\s*\}\n`).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s has no location %s", file, location)
+		}
+		var found []string
+		for _, line := range strings.Split(string(m[1]), "\n") {
+			if line = strings.TrimSpace(line); !strings.HasPrefix(line, "proxy_pass ") { // the services have other names
+				found = append(found, line)
+			}
+		}
+		return sorted(found)
+	}
+	for _, location := range []string{"= /graphql", "/graphql/"} {
+		want := directives("../dev/nginx/console.conf", location)
+		if !slices.Contains(want, "proxy_read_timeout 3600s;") {
+			t.Fatalf("the development proxy does not keep %s open: %v", location, want)
+		}
+		if got := directives("ontology/templates/frontends.yaml", location); !slices.Equal(got, want) {
+			t.Errorf("location %s has\n  %v\nin the chart, but\n  %v\nin the development proxy", location, got, want)
+		}
+	}
+}

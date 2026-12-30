@@ -244,3 +244,64 @@ func TestGraphQLSubscriptionClosesOnTokenExpiry(t *testing.T) {
 		t.Fatalf("expected TOKEN_EXPIRED and event: complete when JWT expires mid-stream, got:\n%s", body)
 	}
 }
+
+// Proxies close a connection on which nothing arrives, so a quiet subscription sends comments, which clients ignore.
+func TestGraphQLSubscriptionSendsCommentsWhileQuiet(t *testing.T) {
+	ont := loadOntology(t)
+	be := &sseMockBackend{fakeBackend: &fakeBackend{}}
+
+	// Upstream has no event until the test has seen the comments.
+	change := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: ready\nid: 1\ndata: {\"cursor\":1}\n\n")
+		flusher.Flush()
+		select {
+		case <-change:
+			_, _ = io.WriteString(w, "event: UPDATED\nid: 2\ndata: {\"seq\":2,\"op\":\"UPDATED\",\"pk\":\"WO-1\"}\n\n")
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+
+	realProxy := &mcp.Backend{QueryURL: upstream.URL, ActionURL: upstream.URL, Ontology: ont.APIName}
+	be.watchFn = func(ctx context.Context, h http.Header, body map[string]any, lastEventID string) (*http.Response, error) {
+		return realProxy.WatchObjectSet(ctx, h, body, lastEventID)
+	}
+	gw := &Gateway{Ontologies: fixedOnt{ont}, Backend: be, Limits: Limits{SubscriptionKeepAlive: 20 * time.Millisecond}}
+	srv := httptest.NewServer(gw.Routes())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subPayload, _ := json.Marshal(map[string]any{
+		"query": `subscription { watchObjectSet(objectType: "WorkOrder") { seq op pk } }`,
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/graphql", bytes.NewReader(subPayload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("subscription POST: %v", err)
+	}
+	defer resp.Body.Close()
+
+	comments := 0
+	var after strings.Builder
+	for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
+		if sc.Text() == ": keepalive" {
+			if comments++; comments == 3 {
+				close(change)
+			}
+		} else if comments >= 3 {
+			after.WriteString(sc.Text() + "\n")
+		}
+	}
+	if comments < 3 {
+		t.Fatalf("got %d comments while nothing happened, want at least 3", comments)
+	}
+	if got := after.String(); !strings.Contains(got, `"UPDATED"`) || !strings.Contains(got, "event: complete") {
+		t.Fatalf("the change after the comments did not arrive, got:\n%s", got)
+	}
+}

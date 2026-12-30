@@ -45,6 +45,8 @@ type Limits struct {
 	// SubscriptionReauthInterval controls how often active GraphQL SSE subscriptions
 	// re-verify the caller's token via Gateway.Auth (default 5s).
 	SubscriptionReauthInterval time.Duration
+	// SubscriptionKeepAlive is the interval of SSE comment lines on active subscriptions (default 20s).
+	SubscriptionKeepAlive time.Duration
 }
 
 func (l Limits) withDefaults() Limits {
@@ -432,12 +434,23 @@ func (g *Gateway) serveSubscriptionSSE(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 	}
-	for res := range resCh {
-		if res == nil {
-			continue
-		}
-		if !writeNext(res) {
-			return
+	interval := g.Limits.SubscriptionKeepAlive
+	if interval <= 0 {
+		interval = 20 * time.Second
+	}
+	keepAlive := time.NewTicker(interval)
+	defer keepAlive.Stop()
+	for open := true; open; {
+		select {
+		case res, more := <-resCh:
+			if open = more; res != nil && !writeNext(res) {
+				return
+			}
+		case <-keepAlive.C: // proxies close a connection on which nothing arrives, often after 60 seconds
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		}
 	}
 	authCloseMu.Lock()
