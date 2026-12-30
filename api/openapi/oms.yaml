@@ -733,8 +733,11 @@ paths:
       summary: Activate (or roll back to) a version
       tags:
       - versions
-      description: Notifies the services (NOTIFY oms_version). Rolling back is refused when the target is incompatible
-        with the current data.
+      description: >-
+        Notifies the services (NOTIFY oms_version). Rolling back is refused with 409 ROLLBACK_INCOMPATIBLE when the
+        target is incompatible with the current data, for example because reclaim-columns has dropped columns that it
+        uses. Then details.missingColumns lists the objectType, property, table and column of each. Dropped columns are
+        not created again.
       responses:
         '200':
           description: Activated.

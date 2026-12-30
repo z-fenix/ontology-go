@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/connector"
@@ -340,7 +341,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	_ = s.store.MarkDDLApplied(ctx, ont.APIName, version)
 
 	// [8] activate
-	if err := s.activate(ctx, ont.APIName, version); err != nil {
+	if err := s.activate(ctx, ont.APIName, version, nil); err != nil {
 		return nil, err
 	}
 	// [9] sync spec-declared code rules into oms.code_rule
@@ -351,7 +352,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 		Migrations: applied}, nil
 }
 
-func (s *Service) activate(ctx context.Context, apiName string, version int64) error {
+// activate makes version the active one. check may refuse that: it runs in the same transaction once the row of the
+// ontology is locked, so that no storage reclamation can drop columns between the check and the commit.
+func (s *Service) activate(ctx context.Context, apiName string, version int64, check func(pgx.Tx) error) error {
 	tx, err := s.store.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -362,6 +365,11 @@ func (s *Service) activate(ctx context.Context, apiName string, version int64) e
 	}
 	if err := s.store.Activate(ctx, tx, apiName, version); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
 	}
 	if compiled, cerr := s.store.GetCompiled(ctx, apiName, version); cerr == nil && compiled != nil {
 		if err := s.store.SyncOntologyImportsTx(ctx, tx, apiName, version, compiled); err != nil {
@@ -375,8 +383,8 @@ func (s *Service) activate(ctx context.Context, apiName string, version int64) e
 	return nil
 }
 
-// ActivateVersion is used by the :activate endpoint for rollback. It refuses an activation
-// that would require dropping columns (DDL is additive-only in MVP).
+// ActivateVersion is used by the :activate endpoint for rollback. It changes no tables, so it refuses a version that
+// does not fit them as they are.
 func (s *Service) ActivateVersion(ctx context.Context, apiName string, version int64) error {
 	target, err := s.store.GetCompiled(ctx, apiName, version)
 	if err != nil {
@@ -405,7 +413,28 @@ func (s *Service) ActivateVersion(ctx context.Context, apiName string, version i
 				WithDetails(map[string]any{"migration": m})
 		}
 	}
-	return s.activate(ctx, apiName, version)
+	return s.activate(ctx, apiName, version, func(tx pgx.Tx) error { return requireColumns(ctx, tx, target) })
+}
+
+// requireColumns refuses a rollback to target when the object tables lack columns that it reads. Creating them again
+// here would hide that their values are lost.
+func requireColumns(ctx context.Context, tx pgx.Tx, target *spec.CompiledOntology) error {
+	missing, err := objstore.MissingColumns(ctx, tx, target)
+	if err != nil {
+		return fmt.Errorf("check the columns of version %d: %w", target.Version, err)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	names := make([]string, len(missing))
+	for i, m := range missing {
+		names[i] = fmt.Sprintf("%s.%s (%s.%s)", m.Table, m.Column, m.ObjectType, m.Property)
+	}
+	return apperr.Conflict("ROLLBACK_INCOMPATIBLE",
+		"cannot activate version %d: these columns do not exist, for example because storage reclamation dropped them: %s; "+
+			"to use the properties again, publish a new version that has them and differs from version %d",
+		target.Version, strings.Join(names, ", "), target.Version).
+		WithDetails(map[string]any{"missingColumns": missing})
 }
 
 func ridItems(o *spec.CompiledOntology) []RIDItem {
