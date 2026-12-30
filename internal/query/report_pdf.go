@@ -24,9 +24,15 @@ import (
 
 const ReportPDFAuditChannel = "report_pdf"
 
-// ExportLiveReportPDFRequest holds optional governance justification for PDF export.
+// ExportLiveReportPDFRequest holds optional runtime parameters and governance justification for PDF export.
 type ExportLiveReportPDFRequest struct {
-	Justification string `json:"justification,omitempty"`
+	Parameters    map[string]any `json:"parameters,omitempty"`
+	Justification string         `json:"justification,omitempty"`
+}
+
+// RenderLiveReportRequest holds optional runtime parameters for POST /reports/{reportId}/render.
+type RenderLiveReportRequest struct {
+	Parameters map[string]any `json:"parameters,omitempty"`
 }
 
 // LiveReportPDFOutcome carries the generated PDF bytes plus governance metadata.
@@ -42,7 +48,12 @@ type LiveReportPDFOutcome struct {
 // ExportLiveReportPDF evaluates a LiveReport live under the caller's permissions, enforces
 // HTTP 428 justification on sensitive content, and renders a multi-page CJK watermarked PDF in pure Go.
 func (s *Service) ExportLiveReportPDF(ctx context.Context, c Caller, reportID, justification string) (*LiveReportPDFOutcome, error) {
-	evaluated, err := s.EvaluateLiveReport(ctx, c, reportID)
+	return s.ExportLiveReportPDFWithParams(ctx, c, reportID, nil, justification)
+}
+
+// ExportLiveReportPDFWithParams evaluates a parameterized LiveReport live and renders a watermarked PDF.
+func (s *Service) ExportLiveReportPDFWithParams(ctx context.Context, c Caller, reportID string, params map[string]any, justification string) (*LiveReportPDFOutcome, error) {
+	evaluated, err := s.EvaluateLiveReportWithParams(ctx, c, reportID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -359,6 +370,157 @@ func renderLiveReportPDF(ev *EvaluatedLiveReport, watermark, digestHex string) (
 			}
 			curY += 8
 
+		case "chart":
+			if len(sec.Buckets) == 0 {
+				writeWrapped("(No matching records)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			ct := strings.ToLower(strings.TrimSpace(sec.ChartType))
+			if ct == "" {
+				ct = "bar"
+			}
+			palette := [][3]uint8{
+				{16, 185, 129}, {59, 130, 246}, {245, 158, 11}, {139, 92, 246}, {239, 68, 68}, {6, 182, 212},
+			}
+			maxVal := 0.0
+			sumVal := 0.0
+			for _, b := range sec.Buckets {
+				if b.Value > maxVal {
+					maxVal = b.Value
+				}
+				if b.Value > 0 {
+					sumVal += b.Value
+				}
+			}
+			switch ct {
+			case "line":
+				ensureSpace(110)
+				boxX, boxY, boxW, boxH := marginL+24, curY+8, bodyW-44, 72.0
+				pdf.SetStrokeColor(203, 213, 225)
+				pdf.SetLineWidth(0.7)
+				pdf.Line(boxX, boxY, boxX, boxY+boxH)
+				pdf.Line(boxX, boxY+boxH, boxX+boxW, boxY+boxH)
+				n := len(sec.Buckets)
+				stepX := boxW
+				if n > 1 {
+					stepX = boxW / float64(n-1)
+				}
+				pdf.SetStrokeColor(16, 185, 129)
+				pdf.SetLineWidth(1.5)
+				var prevX, prevY float64
+				for bi, b := range sec.Buckets {
+					px := boxX + float64(bi)*stepX
+					ratio := 0.0
+					if maxVal > 0 {
+						ratio = b.Value / maxVal
+					}
+					py := boxY + boxH - ratio*(boxH-8)
+					if bi > 0 {
+						pdf.Line(prevX, prevY, px, py)
+					}
+					pdf.SetFillColor(16, 185, 129)
+					pdf.RectFromUpperLeftWithStyle(px-2.2, py-2.2, 4.4, 4.4, "F")
+					prevX, prevY = px, py
+				}
+				_ = pdf.SetFont("cjk", "", 7.5)
+				pdf.SetTextColor(71, 85, 105)
+				for bi, b := range sec.Buckets {
+					if bi >= 6 {
+						break
+					}
+					px := boxX + float64(bi)*stepX
+					pdf.SetXY(px-14, boxY+boxH+4)
+					_ = pdf.Cell(nil, clipRunes(b.Key, 10))
+				}
+				curY += 102
+			case "pie":
+				ensureSpace(40 + float64(len(sec.Buckets))*14)
+				barX := marginL
+				for bi, b := range sec.Buckets {
+					if sumVal <= 0 || b.Value <= 0 {
+						continue
+					}
+					segW := (b.Value / sumVal) * bodyW
+					col := palette[bi%len(palette)]
+					pdf.SetFillColor(col[0], col[1], col[2])
+					pdf.RectFromUpperLeftWithStyle(barX, curY+2, segW, 14, "F")
+					barX += segW
+				}
+				curY += 22
+				for bi, b := range sec.Buckets {
+					ensureSpace(14)
+					col := palette[bi%len(palette)]
+					pdf.SetFillColor(col[0], col[1], col[2])
+					pdf.RectFromUpperLeftWithStyle(marginL+4, curY+3, 7, 7, "F")
+					pct := 0.0
+					if sumVal > 0 {
+						pct = (b.Value / sumVal) * 100
+					}
+					_ = pdf.SetFont("cjk", "", 8.5)
+					pdf.SetTextColor(30, 41, 59)
+					pdf.SetXY(marginL+16, curY+1)
+					_ = pdf.Cell(nil, fmt.Sprintf("%s: %.2f (%.1f%%)", clipRunes(b.Key, 28), b.Value, pct))
+					curY += 14
+				}
+			default: // bar
+				for bi, b := range sec.Buckets {
+					ensureSpace(18)
+					_ = pdf.SetFont("cjk", "", 9)
+					pdf.SetTextColor(30, 41, 59)
+					pdf.SetXY(marginL+4, curY+2)
+					_ = pdf.Cell(nil, clipRunes(b.Key, 24))
+					barW := 0.0
+					if maxVal > 0 {
+						barW = (b.Value / maxVal) * 230.0
+					}
+					if barW < 2 && b.Value > 0 {
+						barW = 2
+					}
+					col := palette[bi%len(palette)]
+					pdf.SetFillColor(col[0], col[1], col[2])
+					pdf.RectFromUpperLeftWithStyle(marginL+175, curY+3, barW, 9, "F")
+					valText := fmt.Sprintf("%.2f", b.Value)
+					if math.Mod(b.Value, 1) == 0 {
+						valText = fmt.Sprintf("%.0f", b.Value)
+					}
+					if sec.Unit != "" {
+						valText += " " + sec.Unit
+					}
+					pdf.SetXY(marginL+415, curY+2)
+					_ = pdf.Cell(nil, valText)
+					curY += 17
+				}
+			}
+			curY += 8
+
+		case "process_summary":
+			if sec.ProcessSummary == nil {
+				writeWrapped("(No process mining summary available)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			ps := sec.ProcessSummary
+			ensureSpace(44)
+			pdf.SetFillColor(236, 253, 245)
+			pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 34, "F")
+			_ = pdf.SetFont("cjk", "", 9.5)
+			pdf.SetTextColor(6, 95, 70)
+			pdf.SetXY(marginL+10, curY+11)
+			_ = pdf.Cell(nil, fmt.Sprintf("Cases: %d  |  SLA Breaches: %d  |  Avg Cycle: %.1fs  |  State: %s",
+				ps.TotalCases, ps.SLABreachCases, ps.AvgCycleSeconds, ps.StateProperty))
+			curY += 42
+			for _, edge := range ps.Bottlenecks {
+				ensureSpace(16)
+				_ = pdf.SetFont("cjk", "", 8.5)
+				pdf.SetTextColor(30, 41, 59)
+				pdf.SetXY(marginL+6, curY+2)
+				_ = pdf.Cell(nil, clipRunes(fmt.Sprintf("%s -> %s  (%d transitions · P90 %.1fs · SLA breaches: %d)",
+					edge.From, edge.To, edge.TransitionCount, edge.P90Seconds, edge.SLABreachCount), 92))
+				curY += 15
+			}
+			curY += 8
+
 		case "graph_summary":
 			summary := fmt.Sprintf("Graph View: %s  |  Nodes: %d  |  Edges: %d",
 				sec.GraphViewName, sec.GraphNodeCount, sec.GraphEdgeCount)
@@ -505,7 +667,11 @@ func (h *Handler) renderLiveReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reportID := chi.URLParam(r, "reportId")
-	ev, err := h.Service.EvaluateLiveReport(r.Context(), c, reportID)
+	var req RenderLiveReportRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decode(w, r, &req)
+	}
+	ev, err := h.Service.EvaluateLiveReportWithParams(r.Context(), c, reportID, req.Parameters)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -539,7 +705,7 @@ func (h *Handler) exportLiveReportPDF(w http.ResponseWriter, r *http.Request) {
 	if just == "" {
 		just = audit.JustificationFromHeaders(r.Header)
 	}
-	outcome, err := h.Service.ExportLiveReportPDF(r.Context(), c, reportID, just)
+	outcome, err := h.Service.ExportLiveReportPDFWithParams(r.Context(), c, reportID, req.Parameters, just)
 	if err != nil {
 		h.recordDeniedRead(r, c, "EXPORT_REPORT_PDF", "", reportID, err)
 		httpx.WriteError(w, r, err)

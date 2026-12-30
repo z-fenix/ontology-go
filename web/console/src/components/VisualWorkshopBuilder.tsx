@@ -72,7 +72,28 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "operational_queue", zh: "运营 SLA 分诊队列 (operational_queue)", en: "Operational SLA Queue (operational_queue)" },
   { value: "markdown_card", zh: "动态简报卡片 (markdown_card)", en: "Dynamic Markdown Card (markdown_card)" },
   { value: "object_diff", zh: "对象属性对比 (object_diff)", en: "Object Property Diff (object_diff)" },
+  { value: "embedded_module", zh: "嵌入子模块 (embedded_module)", en: "Embedded Sub-Module (embedded_module)" },
 ];
+
+function parseBindingsText(raw: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0 && eq < trimmed.length - 1) {
+      out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function formatBindingsText(map?: Record<string, string>): string {
+  if (!map) return "";
+  return Object.entries(map)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
 
 function parseCsvList(raw: string): string[] | undefined {
   const list = raw
@@ -239,14 +260,15 @@ export function VisualWorkshopBuilder({
         kind === "kanban_board" ||
         kind === "gantt_timeline" ||
         kind === "button_group" ||
-        kind === "process_flow"
+        kind === "process_flow" ||
+        kind === "embedded_module"
           ? 12
           : 6,
       objectType: kind === "semantic_search" ? firstOT : undefined,
       inputVariable:
         kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview" || kind === "object_diff"
           ? firstSelVar || firstSetVar
-          : kind === "button_group" || kind === "markdown_card" || kind === "aip_agent" || kind === "quiver_card"
+          : kind === "button_group" || kind === "markdown_card" || kind === "aip_agent" || kind === "quiver_card" || kind === "embedded_module"
             ? undefined
             : firstSetVar,
       markdownTemplate:
@@ -295,6 +317,13 @@ export function VisualWorkshopBuilder({
               windowDays: 90,
               topVariantsLimit: 8,
               targetVariable: firstSetVar,
+            }
+          : undefined,
+      embeddedModule:
+        kind === "embedded_module"
+          ? {
+              targetApp:
+                Object.keys(ontology.workshopApps ?? {}).find((k) => k !== app.apiName) || "",
             }
           : undefined,
       pivot:
@@ -459,6 +488,17 @@ export function VisualWorkshopBuilder({
                     access: cleanAccess({ ...(app.access ?? {}), allowedGroups: parseCsvList(e.target.value) }),
                   })
                 }
+              />
+            </div>
+            <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1" data-testid="builder-enable-action-cart">
+              <span className="text-[12px] font-medium" style={{ color: "var(--text-primary)" }}>
+                {t("viewsDossiersWorkshop.builderEnableActionCart")}
+              </span>
+              <Switch
+                checked={Boolean(app.enableActionCart)}
+                onChange={(checked) => {
+                  if (!readOnly) updateMeta({ enableActionCart: checked || undefined });
+                }}
               />
             </div>
           </CardBody>
@@ -1798,6 +1838,103 @@ export function VisualWorkshopBuilder({
                             }
                           />
                         </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {activeWidget.kind === "embedded_module" && (() => {
+                  const otherApps = Object.values(ontology.workshopApps ?? {})
+                    .filter((cand) => cand.apiName !== app.apiName)
+                    .sort((a, b) => a.apiName.localeCompare(b.apiName));
+                  const targetSpec = activeWidget.embeddedModule?.targetApp
+                    ? ontology.workshopApps?.[activeWidget.embeddedModule.targetApp]
+                    : undefined;
+                  return (
+                    <div className="flex flex-col gap-2" data-testid="inspector-embedded-module">
+                      <div>
+                        <FieldLabel required>{t("viewsDossiersWorkshop.builderEmbeddedTargetApp")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          data-testid="inspector-embedded-target-app"
+                          value={activeWidget.embeddedModule?.targetApp || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              embeddedModule: {
+                                ...(activeWidget.embeddedModule ?? { targetApp: "" }),
+                                targetApp: e.target.value,
+                                pageId: undefined,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {otherApps.map((oa) => (
+                            <option key={oa.apiName} value={oa.apiName}>
+                              {oa.displayName || oa.apiName} ({oa.apiName})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      {(targetSpec?.pages?.length ?? 0) > 0 && (
+                        <div>
+                          <FieldLabel>{t("viewsDossiersWorkshop.builderEmbeddedPageId")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={activeWidget.embeddedModule?.pageId || ""}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateWidget(safeIdx, {
+                                embeddedModule: {
+                                  ...(activeWidget.embeddedModule ?? { targetApp: "" }),
+                                  pageId: e.target.value || undefined,
+                                },
+                              })
+                            }
+                          >
+                            <option value="">--</option>
+                            {(targetSpec?.pages ?? []).map((pg) => (
+                              <option key={pg.id} value={pg.id}>
+                                {pg.title} ({pg.id})
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                      )}
+                      <div>
+                        <FieldLabel>{t("viewsDossiersWorkshop.builderEmbeddedInputs")}</FieldLabel>
+                        <Textarea
+                          rows={2}
+                          disabled={readOnly}
+                          value={formatBindingsText(activeWidget.embeddedModule?.inputBindings)}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              embeddedModule: {
+                                ...(activeWidget.embeddedModule ?? { targetApp: "" }),
+                                inputBindings: parseBindingsText(e.target.value),
+                              },
+                            })
+                          }
+                          placeholder="childVar=parentVar"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>{t("viewsDossiersWorkshop.builderEmbeddedOutputs")}</FieldLabel>
+                        <Textarea
+                          rows={2}
+                          disabled={readOnly}
+                          value={formatBindingsText(activeWidget.embeddedModule?.outputBindings)}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              embeddedModule: {
+                                ...(activeWidget.embeddedModule ?? { targetApp: "" }),
+                                outputBindings: parseBindingsText(e.target.value),
+                              },
+                            })
+                          }
+                          placeholder="childVar=parentVar"
+                        />
                       </div>
                     </div>
                   );

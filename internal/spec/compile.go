@@ -319,6 +319,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		c.compileWorkshopApp(l)
 	}
 	c.checkWorkshopCrossAppNavigation()
+	c.checkWorkshopEmbeddedModules()
 	for _, l := range c.writebackSinks {
 		c.compileWritebackSink(l)
 	}

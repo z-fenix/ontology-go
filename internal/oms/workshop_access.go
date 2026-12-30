@@ -77,21 +77,41 @@ func FilterWorkshopAppForPrincipal(p auth.Principal, app *spec.WorkshopApp) (*sp
 	return &cp, true
 }
 
-// FilterCompiledWorkshopApps returns a shallow clone of ont whose WorkshopApps map contains
-// only apps and pages visible to p, plus a short deterministic fingerprint for ETag isolation.
+// FilterObjectViewForPrincipal clones ov and strips any ObjectViewTab whose access policy
+// the principal does not satisfy. Top-level legacy blocks remain untouched.
+func FilterObjectViewForPrincipal(p auth.Principal, ov *spec.ObjectView) *spec.ObjectView {
+	if ov == nil {
+		return nil
+	}
+	cp := *ov
+	if len(ov.Tabs) > 0 {
+		visible := make([]spec.ObjectViewTab, 0, len(ov.Tabs))
+		for _, tab := range ov.Tabs {
+			if PrincipalSatisfiesWorkshopAccess(p, tab.Access) {
+				visible = append(visible, tab)
+			}
+		}
+		cp.Tabs = visible
+	}
+	return &cp
+}
+
+// FilterCompiledWorkshopApps returns a shallow clone of ont whose WorkshopApps and ObjectViews
+// contain only apps, pages, and ObjectView tabs visible to p, plus a short deterministic
+// fingerprint for ETag isolation.
 func FilterCompiledWorkshopApps(p auth.Principal, ont *spec.CompiledOntology) (*spec.CompiledOntology, string) {
 	return FilterCompiledWorkshopAppsWithCompass(p, ont, nil, compassguard.Subject{})
 }
 
-// FilterCompiledWorkshopAppsWithCompass applies both WorkshopApp access policies and Compass folder
-// effectiveMarkings / trash enforcement (when snap is non-nil).
+// FilterCompiledWorkshopAppsWithCompass applies WorkshopApp/ObjectViewTab access policies and
+// Compass folder effectiveMarkings / trash enforcement (when snap is non-nil).
 func FilterCompiledWorkshopAppsWithCompass(
 	p auth.Principal,
 	ont *spec.CompiledOntology,
 	snap *compassguard.Snapshot,
 	subj compassguard.Subject,
 ) (*spec.CompiledOntology, string) {
-	if ont == nil || len(ont.WorkshopApps) == 0 {
+	if ont == nil || (len(ont.WorkshopApps) == 0 && len(ont.ObjectViews) == 0) {
 		return ont, "all"
 	}
 	names := make([]string, 0, len(ont.WorkshopApps))
@@ -119,8 +139,38 @@ func FilterCompiledWorkshopAppsWithCompass(
 			_, _ = h.Write([]byte{';'})
 		}
 	}
+
+	viewNames := make([]string, 0, len(ont.ObjectViews))
+	for vn := range ont.ObjectViews {
+		viewNames = append(viewNames, vn)
+	}
+	sort.Strings(viewNames)
+	filteredViews := make(map[string]*spec.ObjectView, len(ont.ObjectViews))
+	for _, vn := range viewNames {
+		fv := FilterObjectViewForPrincipal(p, ont.ObjectViews[vn])
+		if fv == nil {
+			continue
+		}
+		filteredViews[vn] = fv
+		if len(ont.ObjectViews[vn].Tabs) > 0 {
+			_, _ = h.Write([]byte("ov:"))
+			_, _ = h.Write([]byte(vn))
+			_, _ = h.Write([]byte{':'})
+			for _, tab := range fv.Tabs {
+				_, _ = h.Write([]byte(tab.ID))
+				_, _ = h.Write([]byte{','})
+			}
+			_, _ = h.Write([]byte{';'})
+		}
+	}
+
 	cp := *ont
-	cp.WorkshopApps = filtered
+	if len(ont.WorkshopApps) > 0 {
+		cp.WorkshopApps = filtered
+	}
+	if len(ont.ObjectViews) > 0 {
+		cp.ObjectViews = filteredViews
+	}
 	return &cp, hex.EncodeToString(h.Sum(nil))[:12]
 }
 

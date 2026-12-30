@@ -1716,16 +1716,28 @@ type AutomationNotifyStep struct {
 	Body       string   `yaml:"body,omitempty" json:"body,omitempty"`
 }
 
+// AutomationDossierStep generates a watermarked PDF dossier from a parameterized LiveReport inside effects[].
+type AutomationDossierStep struct {
+	ReportID      string            `yaml:"reportId" json:"reportId"`
+	ParameterName string            `yaml:"parameterName,omitempty" json:"parameterName,omitempty"`
+	ObjectPK      string            `yaml:"objectPk,omitempty" json:"objectPk,omitempty"`
+	ObjectType    string            `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	Parameters    map[string]string `yaml:"parameters,omitempty" json:"parameters,omitempty"`
+	Justification string            `yaml:"justification,omitempty" json:"justification,omitempty"`
+	Recipients    []string          `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+}
+
 // AutomationEffectStep is one ordered step inside an AutomationType.Effects pipeline.
 type AutomationEffectStep struct {
-	ID           string                  `yaml:"id" json:"id"`
-	Kind         string                  `yaml:"kind" json:"kind"`                           // functionCall | action | notify | agentTask
-	When         string                  `yaml:"when,omitempty" json:"when,omitempty"`       // optional CEL predicate with `steps` context
-	OnError      string                  `yaml:"onError,omitempty" json:"onError,omitempty"` // ABORT (default) | CONTINUE
-	FunctionCall *AutomationFunctionStep `yaml:"functionCall,omitempty" json:"functionCall,omitempty"`
-	Action       *AutomationAction       `yaml:"action,omitempty" json:"action,omitempty"`
-	Notify       *AutomationNotifyStep   `yaml:"notify,omitempty" json:"notify,omitempty"`
-	AgentTask    *AutomationAgentTask    `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
+	ID              string                  `yaml:"id" json:"id"`
+	Kind            string                  `yaml:"kind" json:"kind"`                           // functionCall | action | notify | agentTask | generateDossier
+	When            string                  `yaml:"when,omitempty" json:"when,omitempty"`       // optional CEL predicate with `steps` context
+	OnError         string                  `yaml:"onError,omitempty" json:"onError,omitempty"` // ABORT (default) | CONTINUE
+	FunctionCall    *AutomationFunctionStep `yaml:"functionCall,omitempty" json:"functionCall,omitempty"`
+	Action          *AutomationAction       `yaml:"action,omitempty" json:"action,omitempty"`
+	Notify          *AutomationNotifyStep   `yaml:"notify,omitempty" json:"notify,omitempty"`
+	AgentTask       *AutomationAgentTask    `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
+	GenerateDossier *AutomationDossierStep  `yaml:"generateDossier,omitempty" json:"generateDossier,omitempty"`
 }
 
 // AutomationRetryPolicy configures exponential-backoff automatic retries for transient action failures.

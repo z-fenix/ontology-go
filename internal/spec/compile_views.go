@@ -42,6 +42,7 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"object_diff":       true,
 	"quiver_card":       true,
 	"process_flow":      true,
+	"embedded_module":   true,
 	"custom":            true,
 }
 
@@ -96,6 +97,8 @@ var validWorkshopEventKinds = map[string]bool{
 	"openActionDrawer": true,
 	"closeDrawer":      true,
 	"runAction":        true,
+	"stageAction":      true,
+	"generateDossier":  true,
 	"refreshObjectSet": true,
 	"resetFilters":     true,
 }
@@ -117,7 +120,7 @@ func (c *compiler) addWorkshopApp(f *File, n *yaml.Node) {
 func (c *compiler) compileObjectView(l located[ObjectView]) {
 	ov, f, n := l.v, l.file, l.node
 	p := "objectViews." + ov.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "objectType", "interfaceType", "isDefault", "headerKpis", "propertyGroups", "linkedTables", "actions", "includeActionLogs", "timeseriesCharts")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "objectType", "interfaceType", "isDefault", "headerKpis", "propertyGroups", "linkedTables", "actions", "includeActionLogs", "timeseriesCharts", "tabs")
 	if !reMemberName.MatchString(ov.APIName) {
 		c.errf("VW001", fieldPos(f, n, "apiName"), p+".apiName", "objectView apiName %q must match %s", ov.APIName, reMemberName)
 	}
@@ -248,12 +251,204 @@ func (c *compiler) compileObjectView(l located[ObjectView]) {
 		}
 	}
 
+	if len(ov.Tabs) > 0 {
+		c.validateObjectViewTabs(f, n, p, ov, ot, it)
+	}
+
 	if ov.DisplayName == "" {
 		ov.DisplayName = ov.APIName
 	}
 	ov.Pos = posOf(f, n)
 	cp := ov
 	c.out.ObjectViews[ov.APIName] = &cp
+}
+
+func (c *compiler) validateObjectViewTabs(f string, n *yaml.Node, p string, ov ObjectView, ot *ObjectType, it *InterfaceType) {
+	lookupProp := func(name string) (*Property, string) {
+		if ot != nil {
+			return ot.Properties[name], ot.APIName
+		}
+		return it.Properties[name], "@" + it.APIName
+	}
+
+	seenTabIDs := map[string]bool{}
+	for ti, tab := range ov.Tabs {
+		tp := fmt.Sprintf("%s.tabs[%d]", p, ti)
+		if !reMemberName.MatchString(tab.ID) {
+			c.errf("VW017", fieldPos(f, n, "tabs"), tp+".id",
+				"objectView %q tab id %q must match %s", ov.APIName, tab.ID, reMemberName)
+		} else if seenTabIDs[tab.ID] {
+			c.errf("VW017", fieldPos(f, n, "tabs"), tp+".id",
+				"objectView %q declares duplicate tab id %q", ov.APIName, tab.ID)
+		} else {
+			seenTabIDs[tab.ID] = true
+		}
+		if strings.TrimSpace(tab.Title) == "" {
+			c.errf("VW017", fieldPos(f, n, "tabs"), tp+".title",
+				"objectView %q tab %q title is required", ov.APIName, tab.ID)
+		}
+		if tab.Access != nil {
+			for _, mk := range tab.Access.RequiredMarkings {
+				parts := strings.SplitN(strings.TrimSpace(mk), ":", 2)
+				if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+					c.errf("VW017", fieldPos(f, n, "tabs"), tp+".access.requiredMarkings",
+						"objectView %q tab %q requiredMarking %q must follow CATEGORY:NAME format", ov.APIName, tab.ID, mk)
+				}
+			}
+		}
+		if tab.VisibleWhen != nil {
+			if strings.TrimSpace(tab.VisibleWhen.Property) == "" {
+				c.errf("VW017", fieldPos(f, n, "tabs"), tp+".visibleWhen.property",
+					"objectView %q tab %q visibleWhen.property is required", ov.APIName, tab.ID)
+			} else if pr, owner := lookupProp(tab.VisibleWhen.Property); pr == nil {
+				c.errf("VW017", fieldPos(f, n, "tabs"), tp+".visibleWhen.property",
+					"objectView %q tab %q visibleWhen references unknown property %q on %s", ov.APIName, tab.ID, tab.VisibleWhen.Property, owner)
+			}
+			if !validWorkshopVisibilityOps[tab.VisibleWhen.Op] {
+				c.errf("VW017", fieldPos(f, n, "tabs"), tp+".visibleWhen.op",
+					"objectView %q tab %q visibleWhen has invalid op %q", ov.APIName, tab.ID, tab.VisibleWhen.Op)
+			}
+		}
+
+		blockCount := len(tab.PropertyGroups) + len(tab.LinkedTables) + len(tab.TimeSeriesCharts) +
+			len(tab.SpatialMaps) + len(tab.ProcessFlows) + len(tab.MediaPreviews) + len(tab.QuiverCards)
+		if blockCount == 0 && !tab.IncludeActionLogs {
+			c.errf("VW017", fieldPos(f, n, "tabs"), tp,
+				"objectView %q tab %q must declare at least one content block or includeActionLogs", ov.APIName, tab.ID)
+		}
+
+		for gi, grp := range tab.PropertyGroups {
+			for _, propName := range grp.Properties {
+				if pr, owner := lookupProp(propName); pr == nil {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.propertyGroups[%d].properties", tp, gi),
+						"objectView %q tab %q references unknown property %q on %s", ov.APIName, tab.ID, propName, owner)
+				}
+			}
+		}
+		for li, lt := range tab.LinkedTables {
+			if ot != nil {
+				nav, ok := c.out.Navigate(ot.APIName, lt.Link)
+				if !ok {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.linkedTables[%d].link", tp, li),
+						"objectView %q tab %q references unknown link navigation %q on %s", ov.APIName, tab.ID, lt.Link, ot.APIName)
+					continue
+				}
+				if tgt := c.out.ObjectTypes[nav.Target]; tgt != nil {
+					for _, col := range lt.Columns {
+						if tgt.Properties[col] == nil {
+							c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.linkedTables[%d].columns", tp, li),
+								"objectView %q tab %q linkedTable %q references unknown property %q on target %s", ov.APIName, tab.ID, lt.Link, col, tgt.APIName)
+						}
+					}
+				}
+			} else if it != nil {
+				var found *InterfaceLink
+				for idx := range it.Links {
+					if it.Links[idx].APIName == lt.Link {
+						found = &it.Links[idx]
+						break
+					}
+				}
+				if found == nil {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.linkedTables[%d].link", tp, li),
+						"objectView %q tab %q references unknown interface link %q on @%s", ov.APIName, tab.ID, lt.Link, it.APIName)
+				}
+			}
+		}
+		for tsi, ts := range tab.TimeSeriesCharts {
+			pr, owner := lookupProp(ts.Property)
+			if pr == nil || pr.Type.Base != TTimeSeries {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.timeseriesCharts[%d].property", tp, tsi),
+					"objectView %q tab %q timeseries slot %q must reference a timeseries property on %s", ov.APIName, tab.ID, ts.Property, owner)
+			}
+		}
+		for si, sm := range tab.SpatialMaps {
+			pr, owner := lookupProp(sm.GeoProperty)
+			if pr == nil || (pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape) {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.spatialMaps[%d].geoProperty", tp, si),
+					"objectView %q tab %q spatialMap geoProperty %q must be a geopoint or geoshape property on %s", ov.APIName, tab.ID, sm.GeoProperty, owner)
+			}
+			if sm.FenceProperty != "" {
+				fpr, owner := lookupProp(sm.FenceProperty)
+				if fpr == nil || fpr.Type.Base != TGeoShape {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.spatialMaps[%d].fenceProperty", tp, si),
+						"objectView %q tab %q spatialMap fenceProperty %q must be a geoshape property on %s", ov.APIName, tab.ID, sm.FenceProperty, owner)
+				}
+			}
+		}
+		for pi, pf := range tab.ProcessFlows {
+			if ot == nil || !ot.HasMaterializedTable() {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.processFlows[%d]", tp, pi),
+					"objectView %q tab %q process_flow requires a materialized concrete objectType", ov.APIName, tab.ID)
+				continue
+			}
+			if pf.SLAThresholdSeconds < 0 {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.processFlows[%d].slaThresholdSeconds", tp, pi),
+					"objectView %q tab %q process_flow slaThresholdSeconds must be >= 0", ov.APIName, tab.ID)
+			}
+			if pf.WindowDays < 0 {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.processFlows[%d].windowDays", tp, pi),
+					"objectView %q tab %q process_flow windowDays must be >= 0", ov.APIName, tab.ID)
+			}
+			sp := strings.TrimSpace(pf.StateProperty)
+			if sp == "" {
+				if ot.StateMachine == nil || strings.TrimSpace(ot.StateMachine.Property) == "" {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.processFlows[%d].stateProperty", tp, pi),
+						"objectView %q tab %q process_flow requires stateMachine on %s or an explicit stateProperty", ov.APIName, tab.ID, ot.APIName)
+				}
+			} else {
+				pr := ot.Properties[sp]
+				if pr == nil || pr.IsDerived() || pr.Cipher != nil || pr.Type.Base != TString {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.processFlows[%d].stateProperty", tp, pi),
+						"objectView %q tab %q process_flow stateProperty %q must be a stored non-cipher string property on %s", ov.APIName, tab.ID, sp, ot.APIName)
+				}
+			}
+		}
+		for mi, mp := range tab.MediaPreviews {
+			hasProp := strings.TrimSpace(mp.Property) != ""
+			hasSet := strings.TrimSpace(mp.MediaSet) != ""
+			if !hasProp && !hasSet {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.mediaPreviews[%d]", tp, mi),
+					"objectView %q tab %q media_preview must specify property or mediaSet", ov.APIName, tab.ID)
+				continue
+			}
+			if hasProp {
+				pr, owner := lookupProp(mp.Property)
+				isMedia := pr != nil && (pr.Type.Base == TAttachment || pr.Type.Base == TMediaReference ||
+					(pr.Type.Base == TArray && pr.Type.Elem != nil && (pr.Type.Elem.Base == TMediaReference || pr.Type.Elem.Base == TAttachment)))
+				if !isMedia {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.mediaPreviews[%d].property", tp, mi),
+						"objectView %q tab %q media_preview property %q must be an attachment or mediaReference property on %s", ov.APIName, tab.ID, mp.Property, owner)
+				}
+			}
+		}
+		for qi, qc := range tab.QuiverCards {
+			if strings.TrimSpace(qc.BoardID) == "" && strings.TrimSpace(qc.CardKind) == "" {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.quiverCards[%d]", tp, qi),
+					"objectView %q tab %q quiver_card must specify boardId or inline cardKind", ov.APIName, tab.ID)
+			}
+			if qc.CardKind != "" && qc.CardKind != "aggregate_chart" && qc.CardKind != "metric" && qc.CardKind != "timeseries_formula" {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.quiverCards[%d].cardKind", tp, qi),
+					"objectView %q tab %q quiver_card has invalid cardKind %q", ov.APIName, tab.ID, qc.CardKind)
+			}
+			if qc.ChartType != "" && !validWorkshopChartTypes[qc.ChartType] {
+				c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.quiverCards[%d].chartType", tp, qi),
+					"objectView %q tab %q quiver_card has invalid chartType %q", ov.APIName, tab.ID, qc.ChartType)
+			}
+			if qc.Link != "" && ot != nil {
+				if _, ok := c.out.Navigate(ot.APIName, qc.Link); !ok {
+					c.errf("VW017", fieldPos(f, n, "tabs"), fmt.Sprintf("%s.quiverCards[%d].link", tp, qi),
+						"objectView %q tab %q quiver_card references unknown link %q on %s", ov.APIName, tab.ID, qc.Link, ot.APIName)
+				}
+			}
+		}
+		for _, act := range tab.Actions {
+			if c.out.ActionTypes[act] == nil {
+				c.errf("VW017", fieldPos(f, n, "tabs"), tp+".actions",
+					"objectView %q tab %q references unknown actionType %q%s", ov.APIName, tab.ID, act, didYouMean(act, keys(c.out.ActionTypes)))
+			}
+		}
+	}
 }
 
 func (c *compiler) validateWorkshopAccess(f string, n *yaml.Node, field, path string, access *WorkshopAccessPolicy) {
@@ -272,7 +467,7 @@ func (c *compiler) validateWorkshopAccess(f string, n *yaml.Node, field, path st
 func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 	app, f, n := l.v, l.file, l.node
 	p := "workshopApps." + app.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "icon", "navigation", "access", "variables", "pages", "widgets")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "icon", "navigation", "enableActionCart", "access", "variables", "pages", "widgets")
 	if !reMemberName.MatchString(app.APIName) {
 		c.errf("VW001", fieldPos(f, n, "apiName"), p+".apiName", "workshopApp apiName %q must match %s", app.APIName, reMemberName)
 	}
@@ -986,6 +1181,18 @@ func (c *compiler) validateWorkshopWidget(
 	}
 	if w.Kind == "process_flow" {
 		c.validateWorkshopProcessFlow(f, n, field, wp, w, ot, rowSources, vars, pageIDs)
+	}
+
+	// VW018: embedded_module single-widget structure validation (cross-app targets, bindings, cycles, and depth > 3 checked in checkWorkshopEmbeddedModules).
+	if w.EmbeddedModule != nil && w.Kind != "embedded_module" {
+		c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule",
+			"widget %q of kind %q does not support embeddedModule config (only embedded_module)", w.ID, w.Kind)
+	}
+	if w.Kind == "embedded_module" {
+		if w.EmbeddedModule == nil || strings.TrimSpace(w.EmbeddedModule.TargetApp) == "" {
+			c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.targetApp",
+				"embedded_module widget %q must declare embeddedModule.targetApp", w.ID)
+		}
 	}
 }
 
@@ -1745,19 +1952,33 @@ func (c *compiler) validateWorkshopEvents(
 				}
 				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, at, ev.ParamBindings, rows, vars)
 			}
-		case "runAction":
+		case "runAction", "stageAction":
 			at := c.out.ActionTypes[ev.ActionType]
 			if at == nil {
 				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
-					"widget %q runAction references unknown actionType %q", widgetID, ev.ActionType)
+					"widget %q %s references unknown actionType %q", widgetID, ev.Kind, ev.ActionType)
 			} else {
 				for paramName := range ev.ParamBindings {
 					if at.Parameters[paramName] == nil {
 						c.errf("VW007", fieldPos(f, n, field), p+".paramBindings",
-							"widget %q runAction binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
+							"widget %q %s binds unknown parameter %q on %s", widgetID, ev.Kind, paramName, at.APIName)
 					}
 				}
 				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, at, ev.ParamBindings, rows, vars)
+			}
+		case "generateDossier":
+			if strings.TrimSpace(ev.ReportID) == "" {
+				c.errf("VW007", fieldPos(f, n, field), p+".reportId",
+					"widget %q generateDossier requires non-empty reportId", widgetID)
+			}
+			for _, bk := range keys(ev.ParamBindings) {
+				bindExpr := ev.ParamBindings[bk]
+				for _, m := range reWorkshopVarTemplate.FindAllStringSubmatch(bindExpr, -1) {
+					if _, ok := vars[m[1]]; !ok {
+						c.errf("VW007", fieldPos(f, n, field), p+".paramBindings."+bk,
+							"widget %q generateDossier binding %q references undeclared variable %q", widgetID, bk, m[1])
+					}
+				}
 			}
 		}
 	}
@@ -1848,6 +2069,211 @@ func (c *compiler) checkWorkshopCrossAppNavigation() {
 				checkWidget(l.file, l.node, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), w, vars)
 			}
 		}
+	}
+}
+
+// workshopVariablesCompatible verifies two WorkshopVariables can be bound across an embedded_module seam.
+func (c *compiler) workshopVariablesCompatible(src, dst WorkshopVariable) bool {
+	if src.Kind != dst.Kind {
+		return false
+	}
+	switch src.Kind {
+	case "scalar":
+		return true
+	case "selectedObject", "objectSet":
+		if dst.ObjectType != "" {
+			return src.ObjectType == dst.ObjectType
+		}
+		if dst.InterfaceType != "" {
+			if src.InterfaceType != "" {
+				if src.InterfaceType == dst.InterfaceType {
+					return true
+				}
+				if srcIt := c.out.InterfaceTypes[src.InterfaceType]; srcIt != nil {
+					return srcIt.ExtendsInterface(dst.InterfaceType)
+				}
+				return false
+			}
+			if srcOt := c.out.ObjectTypes[src.ObjectType]; srcOt != nil {
+				for _, impl := range srcOt.Implements {
+					if impl == dst.InterfaceType {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// checkWorkshopEmbeddedModules validates embedded_module cross-app targets, bidirectional typed variable
+// bindings, acyclicity, and max nesting depth <= 3 (rule VW018).
+func (c *compiler) checkWorkshopEmbeddedModules() {
+	type embedEdge struct {
+		target string
+		file   string
+		node   *yaml.Node
+		field  string
+		path   string
+		wid    string
+	}
+	graph := map[string][]embedEdge{}
+
+	checkEmbed := func(app WorkshopApp, f string, n *yaml.Node, field, wp string, w WorkshopWidget, parentVars map[string]WorkshopVariable) {
+		if w.Kind != "embedded_module" || w.EmbeddedModule == nil {
+			return
+		}
+		em := w.EmbeddedModule
+		targetName := strings.TrimSpace(em.TargetApp)
+		if targetName == "" {
+			return
+		}
+		if targetName == app.APIName {
+			c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.targetApp",
+				"embedded_module widget %q in workshopApp %q cannot embed itself", w.ID, app.APIName)
+			return
+		}
+		target := c.out.WorkshopApps[targetName]
+		if target == nil {
+			c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.targetApp",
+				"embedded_module widget %q references unknown targetApp %q%s", w.ID, targetName, didYouMean(targetName, keys(c.out.WorkshopApps)))
+			return
+		}
+		graph[app.APIName] = append(graph[app.APIName], embedEdge{
+			target: targetName, file: f, node: n, field: field, path: wp + ".embeddedModule", wid: w.ID,
+		})
+		if em.PageID != "" {
+			found := false
+			for _, pg := range target.Pages {
+				if pg.ID == em.PageID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.pageId",
+					"embedded_module widget %q references unknown pageId %q on targetApp %q", w.ID, em.PageID, targetName)
+			}
+		}
+
+		childVars := make(map[string]WorkshopVariable, len(target.Variables))
+		for _, v := range target.Variables {
+			childVars[v.Name] = v
+		}
+
+		// inputBindings: childVar -> parentVar (parent pushes value into child)
+		for _, childVarName := range keys(em.InputBindings) {
+			parentVarName := strings.TrimSpace(em.InputBindings[childVarName])
+			cv, cok := childVars[childVarName]
+			if !cok {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.inputBindings."+childVarName,
+					"embedded_module widget %q inputBindings references undeclared child variable %q on %q", w.ID, childVarName, targetName)
+				continue
+			}
+			if cv.Kind == "function" || cv.Kind == "aggregation" {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.inputBindings."+childVarName,
+					"embedded_module widget %q cannot bind into read-only derived child variable %q (kind=%s)", w.ID, childVarName, cv.Kind)
+				continue
+			}
+			pv, pok := parentVars[parentVarName]
+			if !pok {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.inputBindings."+childVarName,
+					"embedded_module widget %q inputBindings.%s references undeclared parent variable %q", w.ID, childVarName, parentVarName)
+				continue
+			}
+			if !c.workshopVariablesCompatible(pv, cv) {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.inputBindings."+childVarName,
+					"embedded_module widget %q inputBindings.%s type mismatch: parent %q (%s/%s%s) cannot bind child %q (%s/%s%s)",
+					w.ID, childVarName, parentVarName, pv.Kind, pv.ObjectType, pv.InterfaceType, childVarName, cv.Kind, cv.ObjectType, cv.InterfaceType)
+			}
+		}
+
+		// outputBindings: childVar -> parentVar (child emits updates back into parent)
+		for _, childVarName := range keys(em.OutputBindings) {
+			parentVarName := strings.TrimSpace(em.OutputBindings[childVarName])
+			cv, cok := childVars[childVarName]
+			if !cok {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.outputBindings."+childVarName,
+					"embedded_module widget %q outputBindings references undeclared child variable %q on %q", w.ID, childVarName, targetName)
+				continue
+			}
+			pv, pok := parentVars[parentVarName]
+			if !pok {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.outputBindings."+childVarName,
+					"embedded_module widget %q outputBindings.%s references undeclared parent variable %q", w.ID, childVarName, parentVarName)
+				continue
+			}
+			if pv.Kind == "function" || pv.Kind == "aggregation" {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.outputBindings."+childVarName,
+					"embedded_module widget %q cannot emit into read-only derived parent variable %q (kind=%s)", w.ID, parentVarName, pv.Kind)
+				continue
+			}
+			if !c.workshopVariablesCompatible(cv, pv) {
+				c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.outputBindings."+childVarName,
+					"embedded_module widget %q outputBindings.%s type mismatch: child %q (%s/%s%s) cannot write back to parent %q (%s/%s%s)",
+					w.ID, childVarName, childVarName, cv.Kind, cv.ObjectType, cv.InterfaceType, parentVarName, pv.Kind, pv.ObjectType, pv.InterfaceType)
+			}
+		}
+	}
+
+	for _, l := range c.workshopApps {
+		app := l.v
+		p := "workshopApps." + app.APIName
+		parentVars := make(map[string]WorkshopVariable, len(app.Variables))
+		for _, v := range app.Variables {
+			parentVars[v.Name] = v
+		}
+		for i, w := range app.Widgets {
+			checkEmbed(app, l.file, l.node, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), w, parentVars)
+		}
+		for pi, pg := range app.Pages {
+			for wi, w := range pg.Widgets {
+				checkEmbed(app, l.file, l.node, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), w, parentVars)
+			}
+		}
+	}
+
+	// Cycle detection + max nesting depth <= 3 across the embedded_module graph.
+	const maxEmbedDepth = 3
+	reportedCycle := map[string]bool{}
+	reportedDepth := map[string]bool{}
+	var dfs func(root string, cur string, depth int, stack []string, inStack map[string]bool, firstEdge embedEdge)
+	dfs = func(root, cur string, depth int, stack []string, inStack map[string]bool, firstEdge embedEdge) {
+		for _, e := range graph[cur] {
+			if depth == 0 {
+				firstEdge = e
+			}
+			if inStack[e.target] {
+				key := root + "->" + e.target
+				if !reportedCycle[key] {
+					reportedCycle[key] = true
+					c.errf("VW018", fieldPos(e.file, e.node, e.field), e.path+".targetApp",
+						"embedded_module cycle detected: %s -> %s", strings.Join(stack, " -> "), e.target)
+				}
+				continue
+			}
+			nextDepth := depth + 1
+			if nextDepth > maxEmbedDepth {
+				key := root + ":" + firstEdge.wid
+				if !reportedDepth[key] {
+					reportedDepth[key] = true
+					c.errf("VW018", fieldPos(firstEdge.file, firstEdge.node, firstEdge.field), firstEdge.path+".targetApp",
+						"embedded_module nesting depth %d exceeds maximum allowed depth %d (%s -> %s)",
+						nextDepth, maxEmbedDepth, strings.Join(stack, " -> "), e.target)
+				}
+				continue
+			}
+			inStack[e.target] = true
+			dfs(root, e.target, nextDepth, append(stack, e.target), inStack, firstEdge)
+			delete(inStack, e.target)
+		}
+	}
+	for _, appName := range keys(graph) {
+		inStack := map[string]bool{appName: true}
+		dfs(appName, appName, 0, []string{appName}, inStack, embedEdge{})
 	}
 }
 

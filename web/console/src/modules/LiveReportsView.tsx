@@ -1,8 +1,10 @@
 import {
+  Activity,
   BarChart3,
   BookOpen,
   CalendarClock,
   Download,
+  FileArchive,
   FileText,
   GitBranch,
   Play,
@@ -12,11 +14,26 @@ import {
   Save,
   Share2,
   ShieldAlert,
+  Sliders,
   Table2,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip as ReTooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import {
   ApiError,
   createLiveReport,
@@ -59,13 +76,17 @@ import type {
   CompiledOntology,
   EvaluatedLiveReport,
   LiveReport,
+  LiveReportParameter,
   LiveReportSection,
   LiveReportSnapshot,
   LiveReportSubscription,
   SavedObjectSetShare,
   VertexGraphView,
 } from "../types";
+import { ReportDossiersModal } from "../components/ReportDossiersModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+
+const REPORT_CHART_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
 
 interface LiveReportsViewProps {
   ontology: CompiledOntology;
@@ -92,6 +113,9 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"PRIVATE" | "SHARED" | "ORG">("PRIVATE");
+  const [parameters, setParameters] = useState<LiveReportParameter[]>([]);
+  const [runtimeParams, setRuntimeParams] = useState<Record<string, string>>({});
+  const [dossierModalOpen, setDossierModalOpen] = useState(false);
   const [sections, setSections] = useState<LiveReportSection[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -285,6 +309,14 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
       setTitle(rpt.title);
       setDescription(rpt.description || "");
       setVisibility((rpt.visibility as "PRIVATE" | "SHARED" | "ORG") || "PRIVATE");
+      setParameters(rpt.parameters ?? []);
+      const initRuntime: Record<string, string> = {};
+      for (const p of rpt.parameters ?? []) {
+        if (p.defaultValue !== undefined && p.defaultValue !== null) {
+          initRuntime[p.name] = String(p.defaultValue);
+        }
+      }
+      setRuntimeParams(initRuntime);
       setSections(rpt.sections ?? []);
       setShareDrafts(rpt.shares ?? []);
       setPdfReceipt(null);
@@ -333,6 +365,8 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     setTitle(locale === "en-US" ? "Operational Live Briefing" : "实时本体运营简报");
     setDescription("");
     setVisibility("PRIVATE");
+    setParameters([]);
+    setRuntimeParams({});
     setSections([
       {
         id: "sec_1",
@@ -379,6 +413,29 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     setPdfReceipt(null);
   };
 
+  const addParameter = () => {
+    const defaultOT = objectTypeNames[0] || "";
+    const idx = parameters.length + 1;
+    setParameters((prev) => [
+      ...prev,
+      {
+        name: idx === 1 ? "targetObject" : `param_${idx}`,
+        label: idx === 1 ? (locale === "en-US" ? "Target Object" : "目标对象") : `Param ${idx}`,
+        kind: idx === 1 && defaultOT ? "objectRef" : "string",
+        objectType: idx === 1 ? defaultOT : undefined,
+        required: idx === 1,
+      },
+    ]);
+  };
+
+  const updateParameter = (idx: number, patch: Partial<LiveReportParameter>) => {
+    setParameters((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
+  };
+
+  const removeParameter = (idx: number) => {
+    setParameters((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const addSection = (kind: LiveReportSection["kind"]) => {
     const defaultOT = objectTypeNames[0] || "";
     const nextIdx = sections.length + 1;
@@ -392,14 +449,26 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
             ? t("liveReports.sectionKindKpi")
             : kind === "aggregation"
               ? t("liveReports.sectionKindAgg")
-              : kind === "table"
-                ? t("liveReports.sectionKindTable")
-                : t("liveReports.sectionKindGraph"),
+              : kind === "chart"
+                ? t("viewsDossiersWorkshop.reportSectionChart")
+                : kind === "process_summary"
+                  ? t("viewsDossiersWorkshop.reportSectionProcess")
+                  : kind === "table"
+                    ? t("liveReports.sectionKindTable")
+                    : t("liveReports.sectionKindGraph"),
     };
     if (kind === "markdown") {
       base.markdown = "";
     } else if (kind === "graph_summary") {
       base.graphViewId = graphViews[0]?.viewId || "";
+    } else if (kind === "chart") {
+      base.objectType = defaultOT;
+      base.chartType = "bar";
+      base.op = "count";
+    } else if (kind === "process_summary") {
+      base.objectType = defaultOT;
+      base.slaThresholdSeconds = 3600;
+      base.windowDays = 90;
     } else {
       base.objectType = defaultOT;
       if (kind === "kpi" || kind === "aggregation") base.op = "count";
@@ -426,6 +495,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
           title: title.trim(),
           description: description.trim(),
           visibility,
+          parameters,
           sections,
         });
       } else {
@@ -433,6 +503,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
           title: title.trim(),
           description: description.trim(),
           visibility,
+          parameters,
           sections,
         });
       }
@@ -446,11 +517,19 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     }
   };
 
+  const cleanedRuntimeParams = useCallback(() => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(runtimeParams)) {
+      if (v.trim() !== "") out[k] = v.trim();
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }, [runtimeParams]);
+
   const handleRefreshLive = async () => {
     if (!selectedId) return;
     setRendering(true);
     try {
-      const ev = await renderLiveReport(session, selectedId);
+      const ev = await renderLiveReport(session, selectedId, cleanedRuntimeParams());
       setEvaluated(ev);
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
@@ -463,7 +542,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     if (!selectedId) return;
     setExportingPdf(true);
     try {
-      const res = await exportLiveReportPDF(session, selectedId, justText);
+      const res = await exportLiveReportPDF(session, selectedId, justText, cleanedRuntimeParams());
       const url = URL.createObjectURL(res.blob);
       const a = document.createElement("a");
       a.href = url;
@@ -564,6 +643,15 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                 data-testid="live-reports-export-pdf-btn"
               >
                 {t("liveReports.btnExportPdf")}
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                icon={<FileArchive size={13} />}
+                onClick={() => setDossierModalOpen(true)}
+                data-testid="open-generate-dossiers-btn"
+              >
+                {t("viewsDossiersWorkshop.dossierGenerateBtn")}
               </Button>
               <Button
                 size="sm"
@@ -713,6 +801,87 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
               </Select>
             </div>
 
+            {/* Parameterized Dossier Template Parameters */}
+            <div className="pt-2 border-t" style={{ borderColor: "var(--border-subtle)" }} data-testid="report-parameters-editor">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <strong className="text-[12.5px] flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                  <Sliders size={12} /> {t("viewsDossiersWorkshop.reportParamsTitle")}
+                </strong>
+                {canEdit && (
+                  <Button size="xs" icon={<Plus size={11} />} onClick={addParameter} data-testid="report-add-param-btn">
+                    {t("viewsDossiersWorkshop.reportParamsAdd")}
+                  </Button>
+                )}
+              </div>
+              {parameters.length === 0 ? (
+                <div className="text-[11.5px] mb-2" style={{ color: "var(--text-muted)" }}>
+                  {t("viewsDossiersWorkshop.reportParamsEmpty")}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5 mb-2">
+                  {parameters.map((p, pi) => (
+                    <div
+                      key={`${p.name}-${pi}`}
+                      className="rounded-lg border p-2 grid grid-cols-12 gap-1.5 items-center"
+                      style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <Input
+                        className="col-span-4 h-7 text-[11.5px]"
+                        value={p.name}
+                        disabled={!canEdit}
+                        placeholder="name"
+                        onChange={(e) => updateParameter(pi, { name: e.target.value })}
+                      />
+                      <Select
+                        className="col-span-3 h-7 text-[11.5px]"
+                        value={p.kind}
+                        disabled={!canEdit}
+                        onChange={(e) => updateParameter(pi, { kind: e.target.value })}
+                      >
+                        <option value="objectRef">objectRef</option>
+                        <option value="objectSet">objectSet</option>
+                        <option value="string">string</option>
+                        <option value="date">date</option>
+                        <option value="timestamp">timestamp</option>
+                      </Select>
+                      {(p.kind === "objectRef" || p.kind === "objectSet") ? (
+                        <Select
+                          className="col-span-4 h-7 text-[11.5px]"
+                          value={p.objectType || ""}
+                          disabled={!canEdit}
+                          onChange={(e) => updateParameter(pi, { objectType: e.target.value })}
+                        >
+                          <option value="">ObjectType</option>
+                          {objectTypeNames.map((otn) => (
+                            <option key={otn} value={otn}>
+                              {otn}
+                            </option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <Input
+                          className="col-span-4 h-7 text-[11.5px]"
+                          value={p.defaultValue !== undefined ? String(p.defaultValue) : ""}
+                          disabled={!canEdit}
+                          placeholder="default"
+                          onChange={(e) => updateParameter(pi, { defaultValue: e.target.value || undefined })}
+                        />
+                      )}
+                      {canEdit && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="col-span-1"
+                          icon={<Trash2 size={11} />}
+                          onClick={() => removeParameter(pi)}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
               <div className="flex items-center justify-between gap-2 mb-2">
                 <strong className="text-[12.5px]" style={{ color: "var(--text-primary)" }}>
@@ -729,6 +898,12 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                   </Button>
                   <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("aggregation")}>
                     {t("liveReports.btnAddAgg")}
+                  </Button>
+                  <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("chart")}>
+                    {t("viewsDossiersWorkshop.reportSectionChart")}
+                  </Button>
+                  <Button size="xs" icon={<Activity size={11} />} onClick={() => addSection("process_summary")}>
+                    {t("viewsDossiersWorkshop.reportSectionProcess")}
                   </Button>
                   <Button size="xs" icon={<Table2 size={11} />} onClick={() => addSection("table")}>
                     {t("liveReports.btnAddTable")}
@@ -770,7 +945,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                           disabled={!canEdit}
                         />
                       )}
-                      {(sec.kind === "kpi" || sec.kind === "aggregation" || sec.kind === "table") && (
+                      {(sec.kind === "kpi" || sec.kind === "aggregation" || sec.kind === "chart" || sec.kind === "table" || sec.kind === "process_summary") && (
                         <>
                           <Select
                             value={sec.objectType || ""}
@@ -785,7 +960,19 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                               </option>
                             ))}
                           </Select>
-                          {(sec.kind === "kpi" || sec.kind === "aggregation") && (
+                          {sec.kind === "chart" && (
+                            <Select
+                              value={sec.chartType || "bar"}
+                              onChange={(e) => updateSection(idx, { chartType: e.target.value })}
+                              disabled={!canEdit}
+                              className="w-full"
+                            >
+                              <option value="bar">bar</option>
+                              <option value="line">line</option>
+                              <option value="pie">pie</option>
+                            </Select>
+                          )}
+                          {(sec.kind === "kpi" || sec.kind === "aggregation" || sec.kind === "chart") && (
                             <div className="grid grid-cols-2 gap-2">
                               <Select
                                 value={sec.op || "count"}
@@ -813,7 +1000,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                               </Select>
                             </div>
                           )}
-                          {sec.kind === "aggregation" && (
+                          {(sec.kind === "aggregation" || sec.kind === "chart") && (
                             <Select
                               value={sec.groupBy || ""}
                               onChange={(e) => updateSection(idx, { groupBy: e.target.value })}
@@ -828,7 +1015,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                               ))}
                             </Select>
                           )}
-                          {(sec.kind === "kpi" || sec.kind === "aggregation") && (
+                          {(sec.kind === "kpi" || sec.kind === "aggregation" || sec.kind === "chart") && (
                             <Input
                               value={sec.unit || ""}
                               onChange={(e) => updateSection(idx, { unit: e.target.value })}
@@ -865,6 +1052,33 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
         <Card className="col-span-12 lg:col-span-5">
           <CardHeader title={t("liveReports.previewTitle")} />
           <CardBody className="flex flex-col gap-3">
+            {parameters.length > 0 && selectedId && (
+              <div
+                className="rounded-lg border p-2.5 flex flex-col gap-2"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                data-testid="report-runtime-params-bar"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {t("viewsDossiersWorkshop.reportParamsRunBar")}
+                  </span>
+                  <Button size="xs" variant="primary" icon={<Play size={11} />} onClick={() => void handleRefreshLive()}>
+                    {t("liveReports.btnRefreshLive")}
+                  </Button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {parameters.map((p) => (
+                    <Input
+                      key={p.name}
+                      value={runtimeParams[p.name] ?? ""}
+                      onChange={(e) => setRuntimeParams((prev) => ({ ...prev, [p.name]: e.target.value }))}
+                      placeholder={`${p.label || p.name} (${p.kind})`}
+                      className="h-7 text-[11.5px]"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
             <Callout tone="info">{t("liveReports.previewHint")}</Callout>
             {rendering ? (
               <div className="py-12 flex justify-center">
@@ -962,6 +1176,64 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                                 </div>
                               ));
                             })()}
+                          </div>
+                        )
+                      ) : sec.kind === "chart" ? (
+                        !sec.buckets || sec.buckets.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="h-[190px] w-full">
+                            <ResponsiveContainer width="100%" height="100%">
+                              {sec.chartType === "line" ? (
+                                <LineChart data={sec.buckets}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                                  <XAxis dataKey="key" tick={{ fontSize: 11 }} />
+                                  <YAxis tick={{ fontSize: 11 }} />
+                                  <ReTooltip />
+                                  <Line type="monotone" dataKey="value" stroke="#10b981" strokeWidth={2} isAnimationActive={false} />
+                                </LineChart>
+                              ) : sec.chartType === "pie" ? (
+                                <PieChart>
+                                  <Pie data={sec.buckets} dataKey="value" nameKey="key" outerRadius={68} isAnimationActive={false}>
+                                    {sec.buckets.map((b, bi) => (
+                                      <Cell key={b.key} fill={REPORT_CHART_COLORS[bi % REPORT_CHART_COLORS.length]} />
+                                    ))}
+                                  </Pie>
+                                  <ReTooltip />
+                                </PieChart>
+                              ) : (
+                                <BarChart data={sec.buckets}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                                  <XAxis dataKey="key" tick={{ fontSize: 11 }} />
+                                  <YAxis tick={{ fontSize: 11 }} />
+                                  <ReTooltip />
+                                  <Bar dataKey="value" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                                </BarChart>
+                              )}
+                            </ResponsiveContainer>
+                          </div>
+                        )
+                      ) : sec.kind === "process_summary" ? (
+                        !sec.processSummary ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2 text-[12px]">
+                            <div className="flex flex-wrap gap-2">
+                              <Badge tone="blue" mono>Cases: {sec.processSummary.totalCases}</Badge>
+                              <Badge tone={sec.processSummary.slaBreachCases > 0 ? "red" : "green"} mono>
+                                SLA: {sec.processSummary.slaBreachCases}
+                              </Badge>
+                              <Badge tone="neutral" mono>Avg: {sec.processSummary.avgCycleSeconds.toFixed(1)}s</Badge>
+                            </div>
+                            {(sec.processSummary.bottlenecks ?? []).map((edge, ei) => (
+                              <div key={ei} className="font-mono-num text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                                {edge.from} → {edge.to} ({edge.transitionCount} · {edge.avgSeconds.toFixed(1)}s)
+                              </div>
+                            ))}
                           </div>
                         )
                       ) : sec.kind === "table" ? (
@@ -1368,6 +1640,13 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
           )}
         </div>
       </Modal>
+      <ReportDossiersModal
+        open={dossierModalOpen}
+        onClose={() => setDossierModalOpen(false)}
+        session={session}
+        report={selectedReport}
+        initialParameters={cleanedRuntimeParams()}
+      />
     </div>
   );
 }

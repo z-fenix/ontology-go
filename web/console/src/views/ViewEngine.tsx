@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShoppingCart,
   Sparkles,
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useMemo, useState } from "react";
@@ -36,12 +37,15 @@ import {
   analyzeProcessFlow,
   executeFunction,
   executeLogicFunction,
+  generateLiveReportDossiers,
   getLinkedObjects,
   getObject,
+  getWorkshopApp,
   listScenarios,
   searchByMode,
   searchObjects,
   searchObjectSet,
+  validateAction,
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
@@ -72,6 +76,7 @@ import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ProcessFlowDiagram, type ProcessFlowCohortSelection } from "../components/ProcessFlowDiagram";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
+import { WorkshopActionCartDrawer, type StagedActionCartItem } from "../components/WorkshopActionCartDrawer";
 import {
   WorkshopAipAgentWidget,
   WorkshopDocumentPreviewWidget,
@@ -105,6 +110,8 @@ import type {
   I18nMap,
   ObjectView,
   ObjectViewSpec,
+  ObjectViewTabSpec,
+  ObjectViewVisibilityRuleSpec,
   ProcessAnalyzeResponse,
   ScenarioMeta,
   WorkshopAppSpec,
@@ -479,6 +486,142 @@ export interface ObjectViewRendererProps {
   compact?: boolean;
 }
 
+function evaluateObjectViewVisibilityRule(
+  rule: ObjectViewVisibilityRuleSpec | undefined,
+  object: ObjectView,
+  primaryKey?: string,
+): boolean {
+  if (!rule || !rule.property) return true;
+  const actual = rule.property === primaryKey ? object.pk : object.properties?.[rule.property];
+  const op = (rule.op || "truthy").trim();
+  const isEmpty =
+    actual === null ||
+    actual === undefined ||
+    actual === "" ||
+    (Array.isArray(actual) && actual.length === 0);
+  switch (op) {
+    case "truthy":
+      return Boolean(actual) && (!Array.isArray(actual) || actual.length > 0);
+    case "falsy":
+      return !actual || (Array.isArray(actual) && actual.length === 0);
+    case "isEmpty":
+      return isEmpty;
+    case "isNotEmpty":
+      return !isEmpty;
+    case "eq":
+      return String(actual ?? "") === String(rule.value ?? "");
+    case "ne":
+    case "neq":
+      return String(actual ?? "") !== String(rule.value ?? "");
+    case "gt":
+      return Number(actual) > Number(rule.value);
+    case "gte":
+      return Number(actual) >= Number(rule.value);
+    case "lt":
+      return Number(actual) < Number(rule.value);
+    case "lte":
+      return Number(actual) <= Number(rule.value);
+    case "contains":
+      return Array.isArray(actual)
+        ? actual.map(String).includes(String(rule.value ?? ""))
+        : String(actual ?? "").toLowerCase().includes(String(rule.value ?? "").toLowerCase());
+    case "in":
+      return Array.isArray(rule.value)
+        ? rule.value.map(String).includes(String(actual ?? ""))
+        : String(rule.value ?? "")
+            .split(",")
+            .map((s) => s.trim())
+            .includes(String(actual ?? ""));
+    default:
+      return true;
+  }
+}
+
+function parseGeoPointValue(val: unknown): { lat: number; lon: number } | null {
+  if (!val) return null;
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.lat === "number" && typeof rec.lon === "number") return { lat: rec.lat, lon: rec.lon };
+    if (typeof rec.latitude === "number" && typeof rec.longitude === "number") return { lat: rec.latitude, lon: rec.longitude };
+    if (rec.type === "Point" && Array.isArray(rec.coordinates) && rec.coordinates.length >= 2) {
+      const lon = Number(rec.coordinates[0]);
+      const lat = Number(rec.coordinates[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+    }
+  }
+  if (typeof val === "string") {
+    const parts = val.split(",").map((s) => Number(s.trim()));
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return { lat: parts[0], lon: parts[1] };
+    }
+  }
+  return null;
+}
+
+function ObjectViewProcessSlotCard({
+  session,
+  objectType,
+  stateProperty,
+  slaThresholdSeconds,
+  windowDays,
+  title,
+}: {
+  session: SessionConfig;
+  objectType: string;
+  stateProperty?: string;
+  slaThresholdSeconds?: number;
+  windowDays?: number;
+  title: string;
+}) {
+  const { t } = useTranslation();
+  const [data, setData] = useState<ProcessAnalyzeResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const to = new Date();
+    const from = new Date(to.getTime() - (windowDays && windowDays > 0 ? windowDays : 90) * 24 * 3600 * 1000);
+    analyzeProcessFlow(session, {
+      objectType,
+      ...(stateProperty ? { stateProperty } : {}),
+      ...(slaThresholdSeconds && slaThresholdSeconds > 0 ? { slaThresholdSeconds } : {}),
+      from: from.toISOString(),
+      to: to.toISOString(),
+      topVariants: 5,
+    })
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [objectType, session, slaThresholdSeconds, stateProperty, windowDays]);
+
+  return (
+    <Card data-testid="object-view-process-slot">
+      <CardHeader title={title || t("viewsDossiersWorkshop.objectViewProcessSlot")} />
+      <CardBody>
+        {loading ? (
+          <Spinner />
+        ) : !data ? (
+          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+            {t("viewsDossiersWorkshop.objectViewProcessSlot")}
+          </div>
+        ) : (
+          <ProcessFlowDiagram data={data} />
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
 export function ObjectViewRenderer({
   ontology,
   session,
@@ -496,13 +639,44 @@ export function ObjectViewRenderer({
   const resolvePropSpec = (propName: string) => ot?.properties?.[propName] ?? it?.properties?.[propName];
   const redactedSet = useMemo(() => new Set(object.__redacted ?? []), [object.__redacted]);
 
+  const hasDeclaredTabs = Boolean(viewSpec.tabs && viewSpec.tabs.length > 0);
+  const visibleTabs = useMemo<ObjectViewTabSpec[]>(
+    () => (viewSpec.tabs ?? []).filter((tb) => evaluateObjectViewVisibilityRule(tb.visibleWhen, object, ot?.primaryKey)),
+    [viewSpec.tabs, object, ot?.primaryKey],
+  );
+  const [activeTabId, setActiveTabId] = useState<string>(() => visibleTabs[0]?.id ?? "");
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((tb) => tb.id === activeTabId)) {
+      setActiveTabId(visibleTabs[0].id);
+    }
+  }, [visibleTabs, activeTabId]);
+
+  const activeTab = useMemo(
+    () => (hasDeclaredTabs ? visibleTabs.find((tb) => tb.id === activeTabId) ?? visibleTabs[0] : undefined),
+    [hasDeclaredTabs, visibleTabs, activeTabId],
+  );
+
   const [linkedRows, setLinkedRows] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [actionLogs, setActionLogs] = useState<ObjectView[]>([]);
 
+  const allLinkedTables = useMemo(() => {
+    const map = new Map<string, NonNullable<ObjectViewSpec["linkedTables"]>[number]>();
+    for (const lt of viewSpec.linkedTables ?? []) map.set(lt.link, lt);
+    for (const tb of visibleTabs) {
+      for (const lt of tb.linkedTables ?? []) map.set(lt.link, lt);
+    }
+    return Array.from(map.values());
+  }, [viewSpec.linkedTables, visibleTabs]);
+
+  const needsActionLogs = useMemo(
+    () => Boolean(viewSpec.includeActionLogs || visibleTabs.some((tb) => tb.includeActionLogs)),
+    [viewSpec.includeActionLogs, visibleTabs],
+  );
+
   const loadLinked = useCallback(async () => {
-    const tables = viewSpec.linkedTables ?? [];
-    if (tables.length === 0 && !viewSpec.includeActionLogs) {
+    if (allLinkedTables.length === 0 && !needsActionLogs) {
       setLinkedRows({});
       setActionLogs([]);
       return;
@@ -511,7 +685,7 @@ export function ObjectViewRenderer({
     try {
       const next: Record<string, ObjectView[]> = {};
       await Promise.all(
-        tables.map(async (lt) => {
+        allLinkedTables.map(async (lt) => {
           try {
             const page = await getLinkedObjects(session, object.type, object.pk, lt.link);
             next[lt.link] = page.data ?? [];
@@ -522,7 +696,7 @@ export function ObjectViewRenderer({
       );
       setLinkedRows(next);
 
-      if (viewSpec.includeActionLogs) {
+      if (needsActionLogs) {
         // Discover virtual ActionLog link(s) targeting this ObjectType, if compiled.
         const logLinks = Object.values(ontology.linkTypes ?? {}).filter(
           (l) => l.virtual?.kind === "action_log" && (l.from.objectType === object.type || l.to.objectType === object.type),
@@ -542,7 +716,7 @@ export function ObjectViewRenderer({
     } finally {
       setLinksLoading(false);
     }
-  }, [ontology.linkTypes, object.pk, object.type, session, viewSpec.includeActionLogs, viewSpec.linkedTables]);
+  }, [allLinkedTables, needsActionLogs, ontology.linkTypes, object.pk, object.type, session]);
 
   useEffect(() => {
     void loadLinked();
@@ -657,8 +831,63 @@ export function ObjectViewRenderer({
         )}
       </div>
 
+      {/* Declarative 360° Controlled Multi-Tab Strip (VW017) */}
+      {hasDeclaredTabs && (
+        visibleTabs.length === 0 ? (
+          <Callout tone="warning">{t("viewsDossiersWorkshop.objectViewTabsEmpty")}</Callout>
+        ) : (
+          <div
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border p-1.5"
+            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            data-testid="object-view-tabs"
+          >
+            {visibleTabs.map((tb) => {
+              const isAct = tb.id === activeTab?.id;
+              const restricted = isPolicyRestricted(tb.access);
+              return (
+                <button
+                  key={tb.id}
+                  type="button"
+                  data-testid={`object-view-tab-${tb.id}`}
+                  onClick={() => setActiveTabId(tb.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors cursor-pointer"
+                  style={
+                    isAct
+                      ? { background: "var(--accent)", color: "#fff" }
+                      : { color: "var(--text-secondary)", background: "transparent" }
+                  }
+                >
+                  <span>{localizeText(tb.i18n, tb.title, locale)}</span>
+                  {restricted && <Lock size={10} />}
+                </button>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* Tab-scoped action triggers */}
+      {activeTab && (activeTab.actions ?? []).length > 0 && onTriggerAction && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(activeTab.actions ?? []).map((actName) => {
+            const act = ontology.actionTypes?.[actName];
+            return (
+              <Button
+                key={actName}
+                size="xs"
+                variant="default"
+                icon={<Play size={11} />}
+                onClick={() => onTriggerAction(actName, object)}
+              >
+                {resolveLabel(act, locale, actName)}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Property Groups */}
-      {(viewSpec.propertyGroups ?? []).map((grp, idx) => (
+      {(hasDeclaredTabs ? (activeTab?.propertyGroups ?? []) : (viewSpec.propertyGroups ?? [])).map((grp, idx) => (
         <Card key={`${grp.title}-${idx}`}>
           <CardHeader title={localizeText(grp.i18n, grp.title, locale)} />
           <CardBody>
@@ -724,7 +953,7 @@ export function ObjectViewRenderer({
       ))}
 
       {/* Federated TimeSeries Slots */}
-      {(viewSpec.timeseriesCharts ?? []).map((slot) => {
+      {(hasDeclaredTabs ? (activeTab?.timeseriesCharts ?? []) : (viewSpec.timeseriesCharts ?? [])).map((slot) => {
         const prop = ot?.properties?.[slot.property];
         const isRedacted = redactedSet.has(slot.property);
         return (
@@ -753,8 +982,105 @@ export function ObjectViewRenderer({
         );
       })}
 
+      {/* Tab Embedded Rich Slots: Spatial Maps, Process Flows, Media Previews, Quiver Cards */}
+      {(activeTab?.spatialMaps ?? []).map((sm, si) => {
+        const pt = parseGeoPointValue(object.properties?.[sm.geoProperty]);
+        const markers: GeoMapMarker[] = pt
+          ? [{ id: object.pk, objectType: object.type, label: headline, lat: pt.lat, lon: pt.lon, color: "#10b981" }]
+          : [];
+        const fenceVal = sm.fenceProperty ? object.properties?.[sm.fenceProperty] : undefined;
+        const shapes: GeoMapShape[] =
+          fenceVal && typeof fenceVal === "object"
+            ? [{ id: `${object.pk}-fence`, objectType: object.type, label: sm.fenceProperty || "fence", geometry: fenceVal as Record<string, unknown>, color: "#3b82f6" }]
+            : [];
+        return (
+          <Card key={`sm-${si}`} data-testid="object-view-spatial-slot">
+            <CardHeader title={localizeText(sm.i18n, sm.title || t("viewsDossiersWorkshop.objectViewSpatialSlot"), locale)} />
+            <CardBody>
+              {markers.length === 0 && shapes.length === 0 ? (
+                <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {t("viewsDossiersWorkshop.objectViewNoGeoPoint")}
+                </div>
+              ) : (
+                <GeoMapCanvas markers={markers} shapes={shapes} height={240} />
+              )}
+            </CardBody>
+          </Card>
+        );
+      })}
+
+      {(activeTab?.processFlows ?? []).map((pf, pi) => (
+        <ObjectViewProcessSlotCard
+          key={`pf-${pi}`}
+          session={session}
+          objectType={object.type}
+          stateProperty={pf.stateProperty}
+          slaThresholdSeconds={pf.slaThresholdSeconds}
+          windowDays={pf.windowDays}
+          title={localizeText(pf.i18n, pf.title || t("viewsDossiersWorkshop.objectViewProcessSlot"), locale)}
+        />
+      ))}
+
+      {(activeTab?.mediaPreviews ?? []).map((mp, mi) => {
+        const propVal = mp.property ? object.properties?.[mp.property] : undefined;
+        return (
+          <Card key={`mp-${mi}`} data-testid="object-view-media-slot">
+            <CardHeader
+              title={localizeText(mp.i18n, mp.title || t("viewsDossiersWorkshop.objectViewMediaSlot"), locale)}
+              action={mp.mediaSet ? <Badge tone="blue" mono>{mp.mediaSet}</Badge> : undefined}
+            />
+            <CardBody>
+              {mp.property && isMediaReferenceValue(propVal) ? (
+                <MediaReferenceBadge
+                  session={session}
+                  objectType={object.type}
+                  pk={object.pk}
+                  property={mp.property}
+                  value={propVal}
+                />
+              ) : (
+                <div className="text-[12px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
+                  {propVal ? formatVal(propVal) : mp.mediaSet ? `MediaSet: ${mp.mediaSet}` : "—"}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        );
+      })}
+
+      {(activeTab?.quiverCards ?? []).map((qc, qi) => (
+        <div key={`qc-${qi}`} data-testid="object-view-quiver-slot">
+          <WorkshopQuiverCardWidget
+            ontology={ontology}
+            session={session}
+            widget={{
+              id: `ov_qc_${qi}`,
+              kind: "quiver_card",
+              title: localizeText(qc.i18n, qc.title || t("viewsDossiersWorkshop.objectViewQuiverSlot"), locale),
+              quiverCard: {
+                boardId: qc.boardId,
+                cardId: qc.cardId,
+                cardKind: qc.cardKind,
+                objectType: object.type,
+                chartType: qc.chartType,
+                groupBy: qc.groupBy,
+                metricOp: qc.metricOp,
+                metricField: qc.metricField,
+                formula: qc.formula,
+                unit: qc.unit,
+              },
+            }}
+            title={localizeText(qc.i18n, qc.title || t("viewsDossiersWorkshop.objectViewQuiverSlot"), locale)}
+            variables={{}}
+            objectSets={{}}
+            refreshTick={0}
+            onChartClick={() => {}}
+          />
+        </div>
+      ))}
+
       {/* Linked Object Tables (with optional LinkType Edge Properties) */}
-      {(viewSpec.linkedTables ?? []).map((lt) => {
+      {(hasDeclaredTabs ? (activeTab?.linkedTables ?? []) : (viewSpec.linkedTables ?? [])).map((lt) => {
         const rows = linkedRows[lt.link] ?? [];
         const linkMeta = Object.values(ontology.linkTypes ?? {}).find(
           (l) =>
@@ -851,7 +1177,7 @@ export function ObjectViewRenderer({
       })}
 
       {/* ActionLog Audit Timeline */}
-      {viewSpec.includeActionLogs && (
+      {(hasDeclaredTabs ? Boolean(activeTab?.includeActionLogs) : Boolean(viewSpec.includeActionLogs)) && (
         <Card>
           <CardHeader
             title={
@@ -1035,6 +1361,117 @@ export interface WorkshopAppRendererProps {
   onPageChange?: (pageId: string) => void;
   onNavigateApp?: (req: WorkshopNavigateAppRequest) => void;
   onSessionChange?: (patch: Partial<SessionConfig>) => void;
+  embedDepth?: number;
+  boundInputVars?: Record<string, unknown>;
+  onEmitVariableChange?: (varName: string, value: unknown) => void;
+}
+
+function EmbeddedWorkshopModuleCard({
+  ontology,
+  session,
+  widget,
+  title,
+  parentVariables,
+  embedDepth,
+  onEmitParentVar,
+  onSessionChange,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  parentVariables: Record<string, unknown>;
+  embedDepth: number;
+  onEmitParentVar: (parentVar: string, val: unknown) => void;
+  onSessionChange?: (patch: Partial<SessionConfig>) => void;
+}) {
+  const { t } = useTranslation();
+  const cfg = widget.embeddedModule;
+  const targetAppName = cfg?.targetApp || "";
+  const [probedApp, setProbedApp] = useState<WorkshopAppSpec | null>(null);
+  const [denied, setDenied] = useState(false);
+
+  const compiledChild = targetAppName ? ontology.workshopApps?.[targetAppName] : undefined;
+  const resolvedChild = compiledChild ?? probedApp;
+
+  useEffect(() => {
+    if (!targetAppName || compiledChild || embedDepth >= 3) {
+      setDenied(false);
+      return;
+    }
+    let cancelled = false;
+    getWorkshopApp(session, targetAppName)
+      .then((app) => {
+        if (!cancelled) {
+          setProbedApp(app);
+          setDenied(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedApp(null);
+          setDenied(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compiledChild, embedDepth, session, targetAppName]);
+
+  const boundInputs = useMemo(() => {
+    const out: Record<string, unknown> = {};
+    for (const [childVar, parentVar] of Object.entries(cfg?.inputBindings ?? {})) {
+      if (parentVar in parentVariables) {
+        out[childVar] = parentVariables[parentVar];
+      }
+    }
+    return out;
+  }, [cfg?.inputBindings, parentVariables]);
+
+  const handleChildVarChange = useCallback(
+    (childVar: string, val: unknown) => {
+      const parentVar = cfg?.outputBindings?.[childVar];
+      if (parentVar) {
+        onEmitParentVar(parentVar, val);
+      }
+    },
+    [cfg?.outputBindings, onEmitParentVar],
+  );
+
+  return (
+    <Card data-testid={`workshop-embedded-module-${widget.id}`}>
+      <CardHeader
+        title={title}
+        action={
+          <div className="flex items-center gap-1.5">
+            <Badge tone="ai">{t("viewsDossiersWorkshop.workshopEmbeddedBadge")}</Badge>
+            {targetAppName && <Badge tone="neutral" mono>{targetAppName}</Badge>}
+          </div>
+        }
+      />
+      <CardBody>
+        {embedDepth >= 3 ? (
+          <Callout tone="warning">{t("viewsDossiersWorkshop.workshopEmbeddedDepthLimit")}</Callout>
+        ) : denied || !resolvedChild ? (
+          <Callout tone="warning">
+            {t("viewsDossiersWorkshop.workshopEmbeddedDenied", { app: targetAppName || widget.id })}
+          </Callout>
+        ) : (
+          <WorkshopAppRenderer
+            ontology={ontology}
+            session={session}
+            appSpec={resolvedChild}
+            initialPageId={cfg?.pageId}
+            syncUrl={false}
+            embedDepth={embedDepth + 1}
+            boundInputVars={boundInputs}
+            onEmitVariableChange={handleChildVarChange}
+            onSessionChange={onSessionChange}
+          />
+        )}
+      </CardBody>
+    </Card>
+  );
 }
 
 export function WorkshopAppRenderer({
@@ -1048,6 +1485,9 @@ export function WorkshopAppRenderer({
   onPageChange,
   onNavigateApp,
   onSessionChange,
+  embedDepth = 0,
+  boundInputVars,
+  onEmitVariableChange,
 }: WorkshopAppRendererProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
@@ -1116,6 +1556,8 @@ export function WorkshopAppRenderer({
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [nlBarOpenByWidget, setNlBarOpenByWidget] = useState<Record<string, boolean>>({});
   const [liveStatus, setLiveStatus] = useState<"idle" | "connecting" | "connected" | "disconnected">("idle");
+  const [cartItems, setCartItems] = useState<StagedActionCartItem[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
 
   const visiblePages = useMemo(
     () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
@@ -1242,9 +1684,58 @@ export function WorkshopAppRenderer({
       .catch(() => setScenarios([]));
   }, [allWidgets, session]);
 
-  const setVariable = useCallback((name: string, value: unknown) => {
-    setVariables((prev) => ({ ...prev, [name]: value }));
-  }, []);
+  const setVariable = useCallback(
+    (name: string, value: unknown) => {
+      setVariables((prev) => ({ ...prev, [name]: value }));
+      onEmitVariableChange?.(name, value);
+    },
+    [onEmitVariableChange],
+  );
+
+  // Sync bound input variables pushed from a parent WorkshopApp into this embedded_module.
+  useEffect(() => {
+    if (!boundInputVars || Object.keys(boundInputVars).length === 0) return;
+    setVariables((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(boundInputVars)) {
+        if (prev[k] !== v) {
+          next[k] = v;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [boundInputVars]);
+
+  const stageActionToCart = useCallback(
+    (actionType: string, parameters: Record<string, unknown>, label?: string) => {
+      const id = `cart_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const item: StagedActionCartItem = {
+        id,
+        actionType,
+        label,
+        parameters,
+        validationStatus: "VALIDATING",
+      };
+      setCartItems((prev) => [...prev, item]);
+      toast(t("viewsDossiersWorkshop.actionCartAddedToast"), { tone: "info" });
+      void validateAction(effectiveSession, actionType, parameters)
+        .then(() => {
+          setCartItems((prev) =>
+            prev.map((x) => (x.id === id ? { ...x, validationStatus: "VALID", validationError: undefined } : x)),
+          );
+        })
+        .catch((err) => {
+          setCartItems((prev) =>
+            prev.map((x) =>
+              x.id === id ? { ...x, validationStatus: "INVALID", validationError: translateApiError(err, t) } : x,
+            ),
+          );
+        });
+    },
+    [effectiveSession, t, toast],
+  );
 
   const refreshAll = useCallback(() => {
     setRefreshTick((t) => t + 1);
@@ -1815,6 +2306,53 @@ export function WorkshopAppRenderer({
             }
             break;
           }
+          case "stageAction": {
+            if (!act.actionType) break;
+            const bound = bindActionParams(act);
+            if (bound.rejected) {
+              toast(bound.rejected, { tone: "warning" });
+              break;
+            }
+            const actionSpec = ontology.actionTypes?.[act.actionType];
+            const payload: Record<string, unknown> = {};
+            for (const [name, text] of Object.entries(bound.texts)) {
+              const param = actionSpec?.parameters?.[name];
+              const obj = bound.objects[name];
+              payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
+            }
+            stageActionToCart(act.actionType, payload, resolveLabel(actionSpec, locale, act.actionType));
+            setCartOpen(true);
+            break;
+          }
+          case "generateDossier": {
+            if (!act.reportId) break;
+            const params: Record<string, unknown> = {};
+            let firstPk = ctx.row?.pk || "";
+            for (const [k, raw] of Object.entries(act.paramBindings ?? {})) {
+              const resolved = resolveEventTemplate(raw, ctx, variables);
+              params[k] = resolved;
+              if (!firstPk && resolved) firstPk = resolved;
+            }
+            try {
+              const res = await generateLiveReportDossiers(effectiveSession, act.reportId, {
+                objectPk: firstPk || undefined,
+                objectType: ctx.row?.type,
+                parameters: params,
+              });
+              const url = URL.createObjectURL(res.blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = res.filename;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+              toast(t("viewsDossiersWorkshop.dossierSuccessToast", { count: res.objectCount }), { tone: "success" });
+            } catch (e) {
+              toast(translateApiError(e, t), { tone: "danger" });
+            }
+            break;
+          }
           case "refreshObjectSet":
             refreshAll();
             break;
@@ -1827,7 +2365,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, submitAction, t, toast, updateFilter, variables],
+    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, stageActionToCart, submitAction, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -2644,11 +3182,29 @@ export function WorkshopAppRenderer({
                 widget={w}
                 title={title}
                 variables={variables}
+                onStageToCart={appSpec.enableActionCart ? stageActionToCart : undefined}
                 onApplied={() => {
                   toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                   refreshAll();
                   void executeEvents(w.events?.onActionSuccess, {});
                 }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "embedded_module") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <EmbeddedWorkshopModuleCard
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                parentVariables={variables}
+                embedDepth={embedDepth}
+                onEmitParentVar={setVariable}
+                onSessionChange={onSessionChange}
               />
             </div>
           );
@@ -2730,17 +3286,34 @@ export function WorkshopAppRenderer({
 
   return (
     <div className="flex flex-col gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
-      <WorkshopSavedViewsBar
-        session={effectiveSession}
-        ontologyApiName={ontology.apiName}
-        appName={appSpec.apiName}
-        pageId={effectiveActivePage?.id ?? ""}
-        initialSavedViewId={initialSavedViewId}
-        hasUrlVarOverrides={Object.keys(initialVarParams ?? {}).length > 0}
-        syncUrl={syncUrl}
-        onCaptureState={captureSavedViewState}
-        onApplyState={applySavedViewState}
-      />
+      {embedDepth === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex-1 min-w-0">
+            <WorkshopSavedViewsBar
+              session={effectiveSession}
+              ontologyApiName={ontology.apiName}
+              appName={appSpec.apiName}
+              pageId={effectiveActivePage?.id ?? ""}
+              initialSavedViewId={initialSavedViewId}
+              hasUrlVarOverrides={Object.keys(initialVarParams ?? {}).length > 0}
+              syncUrl={syncUrl}
+              onCaptureState={captureSavedViewState}
+              onApplyState={applySavedViewState}
+            />
+          </div>
+          {appSpec.enableActionCart && (
+            <Button
+              size="sm"
+              variant={cartItems.length > 0 ? "primary" : "default"}
+              icon={<ShoppingCart size={13} />}
+              onClick={() => setCartOpen(true)}
+              data-testid="workshop-action-cart-trigger"
+            >
+              {t("viewsDossiersWorkshop.actionCartTrigger")} ({cartItems.length})
+            </Button>
+          )}
+        </div>
+      )}
       {liveStatus !== "idle" && (
         <div className="flex items-center justify-between gap-2 flex-wrap" data-testid="workshop-live-status-bar">
           {liveStatus === "disconnected" ? (
@@ -2881,6 +3454,7 @@ export function WorkshopAppRenderer({
               variables={variables}
               initialValues={drawerState.initialValues}
               compact
+              onStageToCart={appSpec.enableActionCart ? stageActionToCart : undefined}
               onApplied={() => {
                 toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                 refreshAll();
@@ -2892,6 +3466,23 @@ export function WorkshopAppRenderer({
           </div>
         )}
       </Drawer>
+
+      {appSpec.enableActionCart && embedDepth === 0 && (
+        <WorkshopActionCartDrawer
+          open={cartOpen}
+          onClose={() => setCartOpen(false)}
+          ontology={ontology}
+          session={effectiveSession}
+          items={cartItems}
+          onUpdateItems={setCartItems}
+          onCommitted={refreshAll}
+          onScenarioStaged={(sid) => {
+            setLocalScenarioId(sid);
+            onSessionChange?.({ scenarioId: sid });
+            setRefreshTick((n) => n + 1);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -3407,6 +3998,7 @@ function WorkshopActionPanelWidget({
   initialValues,
   compact = false,
   onApplied,
+  onStageToCart,
 }: {
   ontology: CompiledOntology;
   session: SessionConfig;
@@ -3416,6 +4008,7 @@ function WorkshopActionPanelWidget({
   initialValues?: Record<string, string>;
   compact?: boolean;
   onApplied: () => void;
+  onStageToCart?: (actionType: string, parameters: Record<string, unknown>, label?: string) => void;
 }) {
   const { t } = useTranslation();
   const action = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
@@ -3445,6 +4038,7 @@ function WorkshopActionPanelWidget({
       showCardHeader
       title={title}
       onApplied={() => onApplied()}
+      onStageToCart={onStageToCart}
     />
   );
 }

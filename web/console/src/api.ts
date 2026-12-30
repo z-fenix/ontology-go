@@ -22,14 +22,18 @@ import type {
   CryptoProfileBaseline,
   UpsertAuditSIEMSinkRequest,
   EvaluatedLiveReport,
+  GenerateReportDossiersRequest,
   GraphNodeRef,
   GraphPropagateResult,
   GraphTimelineResult,
   LiveReport,
+  LiveReportDossierJob,
+  LiveReportParameter,
   LiveReportSection,
   LiveReportSnapshot,
   LiveReportSubscription,
   CreateLiveReportSubscriptionInput,
+  ReportDossierExportResult,
   ReportPDFExportResult,
   ReportSubscriptionRunResult,
   SCIMCreateTokenResponse,
@@ -6495,6 +6499,7 @@ export function createLiveReport(
     description?: string;
     tags?: string[];
     visibility?: string;
+    parameters?: LiveReportParameter[];
     sections: LiveReportSection[];
     shares?: SavedObjectSetShare[];
   },
@@ -6523,6 +6528,7 @@ export function updateLiveReport(
     description?: string;
     tags?: string[];
     visibility?: string;
+    parameters?: LiveReportParameter[];
     sections?: LiveReportSection[];
   },
 ): Promise<LiveReport> {
@@ -6558,12 +6564,16 @@ export async function replaceLiveReportShares(
   return res.data ?? [];
 }
 
-export function renderLiveReport(cfg: SessionConfig, reportId: string): Promise<EvaluatedLiveReport> {
+export function renderLiveReport(
+  cfg: SessionConfig,
+  reportId: string,
+  parameters?: Record<string, unknown>,
+): Promise<EvaluatedLiveReport> {
   return requestJson<EvaluatedLiveReport>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/render`,
     cfg,
-    { method: "POST", body: {}, includeScenario: true },
+    { method: "POST", body: parameters && Object.keys(parameters).length > 0 ? { parameters } : {}, includeScenario: true },
   );
 }
 
@@ -6571,6 +6581,7 @@ export async function exportLiveReportPDF(
   cfg: SessionConfig,
   reportId: string,
   justification?: string,
+  parameters?: Record<string, unknown>,
 ): Promise<ReportPDFExportResult> {
   const headers = buildHeaders(cfg, true);
   headers["Content-Type"] = "application/json";
@@ -6582,7 +6593,10 @@ export async function exportLiveReportPDF(
     {
       method: "POST",
       headers,
-      body: JSON.stringify({ justification: justification?.trim() || undefined }),
+      body: JSON.stringify({
+        justification: justification?.trim() || undefined,
+        parameters: parameters && Object.keys(parameters).length > 0 ? parameters : undefined,
+      }),
     },
   );
   if (!resp.ok) {
@@ -6609,6 +6623,139 @@ export async function exportLiveReportPDF(
     watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
     rowCount: Number(resp.headers.get("X-Onto-Export-Row-Count") || "0"),
     redactedColumns: redactedRaw ? redactedRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+  };
+}
+
+export async function generateLiveReportDossiers(
+  cfg: SessionConfig,
+  reportId: string,
+  req: GenerateReportDossiersRequest,
+  justification?: string,
+): Promise<ReportDossierExportResult> {
+  const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
+  const effectiveJust = (justification || req.justification || "").trim();
+  if (effectiveJust) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(effectiveJust);
+  }
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/generate-dossiers`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...req, justification: effectiveJust || undefined }),
+    },
+  );
+  if (!resp.ok) {
+    let code = `HTTP_${resp.status}`;
+    let msg = resp.statusText || "Dossier export failed";
+    try {
+      const errBody = (await resp.json()) as { errorCode?: string; message?: string };
+      if (errBody.errorCode) code = errBody.errorCode;
+      if (errBody.message) msg = errBody.message;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(resp.status, code, msg);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const contentType = resp.headers.get("Content-Type") || "application/pdf";
+  const ext = contentType.includes("zip") ? "zip" : "pdf";
+  const filename = match?.[1] || `${reportId}_dossier.${ext}`;
+  const redactedRaw = resp.headers.get("X-Onto-Export-Redacted-Columns") || "";
+  return {
+    blob,
+    filename,
+    contentType,
+    dossierJobId: resp.headers.get("X-Onto-Dossier-Job-Id") || "",
+    exportId: resp.headers.get("X-Onto-Export-Id") || "",
+    watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
+    objectCount: Number(resp.headers.get("X-Onto-Export-Row-Count") || "1"),
+    redactedColumns: redactedRaw ? redactedRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+  };
+}
+
+export async function listLiveReportDossierJobs(
+  cfg: SessionConfig,
+  reportId: string,
+): Promise<LiveReportDossierJob[]> {
+  const res = await requestJson<{ data?: LiveReportDossierJob[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/dossier-jobs`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function applyHeterogeneousActionBatch(
+  cfg: SessionConfig,
+  requests: Array<{
+    actionType: string;
+    stepId?: string;
+    parameters: Record<string, unknown>;
+    idempotencyKey?: string;
+  }>,
+  options?: { atomic?: boolean; returnEdits?: boolean; scenarioId?: string },
+): Promise<{
+  atomic: boolean;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    index: number;
+    stepId?: string;
+    status?: string;
+    actionRid?: string;
+    errorCode?: string;
+    message?: string;
+  }>;
+}> {
+  const effectiveCfg = options?.scenarioId ? { ...cfg, scenarioId: options.scenarioId } : cfg;
+  const atomic = effectiveCfg.scenarioId ? false : (options?.atomic ?? true);
+  const raw = await requestJson<{
+    atomic?: boolean;
+    succeeded?: number;
+    failed?: number;
+    results?: Array<{
+      index: number;
+      stepId?: string;
+      status?: string;
+      actionRid?: string;
+      errorCode?: string;
+      message?: string;
+      result?: { actionRid?: string; status?: string };
+      error?: { errorCode?: string; message?: string };
+    }>;
+  }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actions/applyBatch`,
+    effectiveCfg,
+    {
+      method: "POST",
+      body: {
+        atomic,
+        returnEdits: options?.returnEdits ?? false,
+        requests,
+      },
+      includeScenario: true,
+    },
+  );
+  const list = (raw.results ?? []).map((item) => ({
+    index: item.index,
+    stepId: item.stepId,
+    status: item.status ?? item.result?.status,
+    actionRid: item.actionRid ?? item.result?.actionRid,
+    errorCode: item.errorCode ?? item.error?.errorCode,
+    message: item.message ?? item.error?.message,
+  }));
+  const failed = typeof raw.failed === "number" ? raw.failed : list.filter((r) => Boolean(r.errorCode || r.message)).length;
+  const succeeded = typeof raw.succeeded === "number" ? raw.succeeded : list.length - failed;
+  return {
+    atomic: Boolean(raw.atomic ?? atomic),
+    succeeded,
+    failed,
+    results: list,
   };
 }
 

@@ -155,7 +155,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/stageAction/generateDossier/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图、报告或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
@@ -165,6 +165,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW014 | 错误 | Workshop 空间态势地图或运营分诊队列配置非法：spatial_map 必须声明至少一个绑定含 geopoint / geoshape 属性 objectSet 变量的图层，且空间圈选目标变量须为含空间属性的 objectSet，图层可用 events.onRowClick 设置自己的点击事件；operational_queue 必须绑定 objectSet、时间类型 slaDueProperty 及合法受控分诊动作。 |
 | VW015 | 错误 | 多态接口视图、工作台绑定或 Quiver 嵌入卡片配置非法：objectView 与 workshopApp.variables（objectSet/selectedObject）必须精确声明 objectType 或 interfaceType 之一（不可同时声明或同时缺失）；绑定 interfaceType 时引用的属性、关联关系、聚合指标字段与控件列必须在该 interfaceType 上已声明。动作的对象参数（按钮、点击事件、动作面板、批量动作、行内修改与运营队列）必须接受该接口或其上级接口；navigateApp 带往接口变量的对象须为同一接口、其下级接口或实现它的对象类型；map、semantic_search、kanban_board、gantt_timeline、editable_grid、object_list、pivot_table 与 custom 不能绑定接口变量；quiver_card 须声明 quiverCard（引用 boardId 或合法内联 cardKind），其 parameterBindings 须引用已声明变量且内联字段须存在。 |
 | VW016 | 错误 | Workshop 流程挖掘瓶颈图控件配置非法：process_flow 必须绑定具备 stateMachine 或合法枚举 stateProperty 的物化对象类型 objectSet 变量，必须声明 processFlow 配置且 slaThresholdSeconds > 0，targetVariable（若声明）须为同对象类型的 objectSet 变量，且 events.onNodeClick / events.onEdgeClick 仅允许声明式事件动作。 |
+| VW017 | 错误 | ObjectView 360° 多页签或富组件配置非法：objectView.tabs 的页签 ID 须合法唯一且标题非空，access.requiredMarkings 须符合 CATEGORY:NAME 格式，visibleWhen 仅允许零 eval 属性谓词，每页至少包含一项内容区块，且页签内引用的属性、关系、时序、空间地理属性、流程状态属性、媒体/附件或 Quiver 卡片配置必须合法存在。 |
+| VW018 | 错误 | Workshop 嵌入子模块配置或嵌套关系非法：embedded_module 控件必须声明 embeddedModule.targetApp 指向当前本体已声明的其他 WorkshopApp（禁止自嵌套、循环嵌套或嵌套深度超过 3 层），pageId（若声明）须存在于目标应用中，inputBindings 与 outputBindings 的父子变量必须存在、类型兼容且不得写入只读派生变量。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
@@ -189,7 +191,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |
 | AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
-| AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
+| AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask/generateDossier）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AU011 | 错误 | 地理围栏触发器配置非法：trigger.geofence 的 objectType 与 zoneObjectType 必须为已声明的物化对象类型，geometryProperty 须为 geopoint 或 geoshape，zoneGeometryProperty 须为 geoshape，transition 须为 ENTER/EXIT/BOTH，bufferMeters 须位于 [0, 100000]，且 zoneWhere（若填写）仅可引用合法非密文属性。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知或未导出资产：agentType.capabilities 引用的本地资产须在当前本体声明；跨本体只读 objectTypes 仅允许引用已导入本体 exports 白名单中的 <alias>.<ObjectType> 或 @<alias>.<InterfaceType>，严禁在 actionTypes 中引用跨本体写动作。 |
