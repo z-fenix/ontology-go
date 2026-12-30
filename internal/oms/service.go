@@ -155,6 +155,8 @@ type PublishInput struct {
 	// ConfirmDropAllEdits lists the object types whose dropAllEdits migration may run in this
 	// publish. Dropping user edits is irreversible, so it is never implied.
 	ConfirmDropAllEdits []string `json:"confirmDropAllEdits,omitempty"`
+	// ExpectedHeadVersion optionally guards branch publishes against overwriting concurrent remote commits.
+	ExpectedHeadVersion *int64 `json:"expectedHeadVersion,omitempty"`
 	// AllowPackageAssetRemoval permits explicit owner-confirmed removal of assets owned by an uninstalled package.
 	AllowPackageAssetRemoval bool `json:"-"`
 }

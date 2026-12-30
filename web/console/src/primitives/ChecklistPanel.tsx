@@ -1,4 +1,5 @@
 import { AlertCircle, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 export type ChecklistStatus = "pass" | "confirm" | "fail";
 
@@ -17,6 +18,9 @@ export interface ChecklistPanelProps {
 }
 
 export function ChecklistPanel({ title, items, className = "", "data-testid": testId }: ChecklistPanelProps) {
+  const { i18n } = useTranslation();
+  const hasCjkLabels = /[\u4e00-\u9fff]/.test(`${title ?? ""}${items.map((it) => it.label).join("")}`);
+  const isEn = Boolean(i18n?.language?.toLowerCase().startsWith("en")) && !hasCjkLabels;
   return (
     <section
       data-testid={testId}
@@ -40,7 +44,17 @@ export function ChecklistPanel({ title, items, className = "", "data-testid": te
                 ? "var(--er-warn)"
                 : "var(--er-danger)";
           const statusText =
-            item.status === "pass" ? "通过" : item.status === "confirm" ? "需要确认" : "不通过";
+            item.status === "pass"
+              ? isEn
+                ? "Passed"
+                : "通过"
+              : item.status === "confirm"
+                ? isEn
+                  ? "Needs Confirmation"
+                  : "需要确认"
+                : isEn
+                  ? "Failed"
+                  : "不通过";
           return (
             <li
               key={item.id}

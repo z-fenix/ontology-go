@@ -15,6 +15,7 @@ import (
 // Invariants enforced here:
 //   - Actions with exposeToAgents == false are NEVER added.
 //   - Subagents (sess.ParentSessionID != "") NEVER receive subagent_run (max depth = 1).
+//   - Sessions in which nobody can answer NEVER receive ask_clarification, see Session.answersQuestions.
 //   - explorer & auditor subagents NEVER receive write/mutation tools.
 //   - Dev workspace tools are ONLY added when sess.ToolDomain == DomainDev and rt.Workspace != nil.
 func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Session) []ToolDef {
@@ -311,20 +312,6 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			InputSchema: objSchema(map[string]any{"name": propStr("Skill name from the Available Domain Skills list.")}, "name"),
 		},
 		ToolDef{
-			Name:        ToolAskClarification,
-			Description: "Suspend the current turn and present a typed structured form to the user when required non-default parameters for an action or query are missing. Supports enum options, optionsFrom dynamic dropdowns hydrated under caller permissions, and numeric/pattern validation.",
-			ReadOnly:    false, Category: "meta",
-			InputSchema: objSchema(map[string]any{
-				"question":         propStr("Clear question explaining what missing information is needed."),
-				"targetActionType": propStr("Optional ActionType apiName whose missing required parameters should be auto-included."),
-				"fields": map[string]any{
-					"type":        "array",
-					"description": "Typed structured fields to ask the user (name, label, type, required, enum, optionsFrom, min, max, pattern).",
-					"items":       map[string]any{"type": "object"},
-				},
-			}, "question"),
-		},
-		ToolDef{
 			Name:        "tool_output_read",
 			Description: "Read a byte window from an oversized spilled tool output (spillRef).",
 			ReadOnly:    true, Category: "meta",
@@ -344,6 +331,22 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			}, "key", "content"),
 		},
 	)
+	if sess.answersQuestions() {
+		tools = append(tools, ToolDef{
+			Name:        ToolAskClarification,
+			Description: "Suspend the current turn and present a typed structured form to the user when required non-default parameters for an action or query are missing. Supports enum options, optionsFrom dynamic dropdowns hydrated under caller permissions, and numeric/pattern validation.",
+			ReadOnly:    false, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"question":         propStr("Clear question explaining what missing information is needed."),
+				"targetActionType": propStr("Optional ActionType apiName whose missing required parameters should be auto-included."),
+				"fields": map[string]any{
+					"type":        "array",
+					"description": "Typed structured fields to ask the user (name, label, type, required, enum, optionsFrom, min, max, pattern).",
+					"items":       map[string]any{"type": "object"},
+				},
+			}, "question"),
+		})
+	}
 	if sess.ParentSessionID == "" {
 		tools = append(tools, ToolDef{
 			Name:        "subagent_run",

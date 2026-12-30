@@ -16,6 +16,8 @@ const (
 	ChannelEmailSMTP = "EMAIL_SMTP"
 	ChannelFeishu    = "FEISHU"
 	ChannelDingTalk  = "DINGTALK"
+	ChannelWeCom     = "WECOM"
+	ChannelWebhook   = "WEBHOOK"
 )
 
 // Category classifies platform notification events for filtering and user subscription preferences.
@@ -62,7 +64,7 @@ const PGNotifyChannel = "onto_notify_inbox"
 
 // ValidChannelKind reports whether kind is a supported external channel kind.
 func ValidChannelKind(kind string) bool {
-	return kind == ChannelEmailSMTP || kind == ChannelFeishu || kind == ChannelDingTalk
+	return kind == ChannelEmailSMTP || kind == ChannelFeishu || kind == ChannelDingTalk || kind == ChannelWeCom || kind == ChannelWebhook
 }
 
 // ValidCategory reports whether cat is a supported notification category.
@@ -147,6 +149,8 @@ type UserPreference struct {
 	EmailEnabled    bool      `json:"emailEnabled"`
 	FeishuEnabled   bool      `json:"feishuEnabled"`
 	DingTalkEnabled bool      `json:"dingtalkEnabled"`
+	WeComEnabled    bool      `json:"wecomEnabled"`
+	WebhookEnabled  bool      `json:"webhookEnabled"`
 	UpdatedAt       time.Time `json:"updatedAt,omitempty"`
 }
 

@@ -26,6 +26,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { countOutstanding, OutstandingRightsCard, type OutstandingRights } from "../components/OutstandingRightsCard";
+import { AccessRecertificationPanel } from "../components/AccessRecertificationPanel";
 import { ScimDirectorySyncPanel } from "../components/ScimDirectorySyncPanel";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
 import { TenantGovernancePanel } from "../components/TenantGovernancePanel";
@@ -215,6 +216,7 @@ interface IamMarkingAssignment {
   subjectType: "user" | "group" | string;
   subjectId: string;
   subjectName?: string;
+  expiresAt?: string;
   grantedBy?: string;
   createdAt?: string;
 }
@@ -224,6 +226,7 @@ type IamSection =
   | "orgs-groups"
   | "roles-grants"
   | "markings"
+  | "recertification"
   | "restricted-views"
   | "openfga"
   | "apps"
@@ -282,7 +285,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
     description: "",
     color: "#2563EB",
   });
-  const [assignForm, setAssignForm] = useState({ subjectType: "group", subjectId: "" });
+  const [assignForm, setAssignForm] = useState({ subjectType: "group", subjectId: "", expiresAt: "" });
 
   // Filters & Modals
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>("");
@@ -471,6 +474,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
       <button
         key={id}
         type="button"
+        data-testid={`iam-nav-${id}`}
         onClick={() => setSection(id)}
         className="flex items-center justify-between gap-2 w-full rounded-[7px] px-2.5 py-1.5 text-[12.5px] text-left cursor-pointer transition-colors"
         style={
@@ -514,6 +518,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
           </div>
           {navBtn("roles-grants", t("iam.navRolesGrants"), `${roles.length}/${grants.length}`)}
           {navBtn("markings", t("iam.navMarkings"), markings.length)}
+          {navBtn("recertification", t("recertification.navTitle"))}
           {navBtn("restricted-views", locale === "en-US" ? "Restricted Views (ABAC)" : "受限视图 (ABAC)")}
           {navBtn("openfga", t("iam.navOpenFga"), undefined, true)}
         </div>
@@ -931,6 +936,11 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                 </>
               )}
 
+              {/* 2A-2. PERIODIC ACCESS RECERTIFICATION & EXPIRING GRANTS */}
+              {section === "recertification" && (
+                <AccessRecertificationPanel session={session} onChanged={() => void loadAll()} />
+              )}
+
               {/* 2B. CBAC SECURITY MARKINGS */}
               {section === "markings" && (
                 <>
@@ -1055,18 +1065,18 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                         ) : (
                           <>
                             <div className="grid grid-cols-12 gap-2 items-end">
-                              <div className="col-span-4">
+                              <div className="col-span-3">
                                 <FieldLabel>{t("iam.markingGrantSubjectType")}</FieldLabel>
                                 <Select
                                   value={assignForm.subjectType}
-                                  onChange={(e) => setAssignForm({ subjectType: e.target.value, subjectId: "" })}
+                                  onChange={(e) => setAssignForm({ ...assignForm, subjectType: e.target.value, subjectId: "" })}
                                   className="w-full"
                                 >
                                   <option value="group">{t("iam.markingSubjectGroup")}</option>
                                   <option value="user">{t("iam.markingSubjectUser")}</option>
                                 </Select>
                               </div>
-                              <div className="col-span-5">
+                              <div className="col-span-4">
                                 <FieldLabel>{t("iam.markingGrantSubject")}</FieldLabel>
                                 <Select
                                   value={assignForm.subjectId}
@@ -1088,6 +1098,16 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                                 </Select>
                               </div>
                               <div className="col-span-3">
+                                <FieldLabel>{t("recertification.expiresAtLabel")}</FieldLabel>
+                                <Input
+                                  type="datetime-local"
+                                  value={assignForm.expiresAt}
+                                  onChange={(e) => setAssignForm({ ...assignForm, expiresAt: e.target.value })}
+                                  className="w-full"
+                                  data-testid="iam-marking-expires-input"
+                                />
+                              </div>
+                              <div className="col-span-2">
                                 <Button
                                   variant="primary"
                                   className="w-full"
@@ -1096,10 +1116,14 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                                     try {
                                       await iamRequest(session, `/markings/${encodeURIComponent(selectedMarkingId)}/assignments`, {
                                         method: "POST",
-                                        body: { subjectType: assignForm.subjectType, subjectId: assignForm.subjectId },
+                                        body: {
+                                          subjectType: assignForm.subjectType,
+                                          subjectId: assignForm.subjectId,
+                                          expiresAt: assignForm.expiresAt ? new Date(assignForm.expiresAt).toISOString() : undefined,
+                                        },
                                       });
                                       toast(t("iam.toastMarkingAssigned", { id: selectedMarkingId }), { tone: "success" });
-                                      setAssignForm({ ...assignForm, subjectId: "" });
+                                      setAssignForm({ ...assignForm, subjectId: "", expiresAt: "" });
                                       await Promise.all([loadAll(), loadMarkingAssignments(selectedMarkingId)]);
                                     } catch (e) {
                                       toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });

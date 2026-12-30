@@ -140,6 +140,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/groups", h.requireAdmin(h.handleUpsertGroup))
 		r.Put("/groups/{id}", h.requireAdmin(h.handleUpsertGroup))
 		r.Delete("/groups/{id}", h.requireAdmin(h.handleDeleteGroup))
+		r.Post("/groups/{id}/members", h.requireAdmin(h.handleAddGroupMember))
 
 		r.Get("/users", h.requireAuth(h.handleListUsers))
 		r.Post("/users", h.requireAdmin(h.handleCreateOrUpdateUser))
@@ -158,7 +159,15 @@ func (h *Handler) Routes() http.Handler {
 
 		r.Get("/grants", h.requireAdmin(h.handleListGrants))
 		r.Post("/grants", h.requireAdmin(h.handleCreateGrant))
+		r.Post("/grants/sweep-expired", h.requireAdmin(h.handleSweepExpiredGrants))
 		r.Delete("/grants/{id}", h.requireAdmin(h.handleDeleteGrant))
+
+		// Periodic Access Recertification Campaigns
+		r.Get("/access-reviews/campaigns", h.requireAdmin(h.handleListAccessReviewCampaigns))
+		r.Post("/access-reviews/campaigns", h.requireAdmin(h.handleCreateAccessReviewCampaign))
+		r.Get("/access-reviews/campaigns/{id}", h.requireAdmin(h.handleGetAccessReviewCampaign))
+		r.Post("/access-reviews/campaigns/{id}/items/{itemId}/decide", h.requireAdmin(h.handleDecideAccessReviewItem))
+		r.Post("/access-reviews/campaigns/{id}/seal", h.requireAdmin(h.handleSealAccessReviewCampaign))
 
 		// Multi-dimensional CBAC Markings management
 		r.Get("/markings", h.requireAuth(h.handleListMarkings))
@@ -1475,8 +1484,9 @@ func (h *Handler) handleAddRoleAssignment(w http.ResponseWriter, r *http.Request
 	cc := callerFrom(r.Context())
 	roleID := chi.URLParam(r, "id")
 	var req struct {
-		SubjectType string `json:"subjectType"`
-		SubjectID   string `json:"subjectId"`
+		SubjectType string     `json:"subjectType"`
+		SubjectID   string     `json:"subjectId"`
+		ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -1490,10 +1500,11 @@ func (h *Handler) handleAddRoleAssignment(w http.ResponseWriter, r *http.Request
 		"op":          "assign",
 		"subjectType": req.SubjectType,
 		"subjectId":   req.SubjectID,
+		"expiresAt":   req.ExpiresAt,
 	}, fmt.Sprintf("Assign role %s to %s:%s", role.Name, req.SubjectType, req.SubjectID)) {
 		return
 	}
-	if err := h.Svc.Store.AddRoleAssignment(r.Context(), RoleAssignment{RoleID: roleID, SubjectType: req.SubjectType, SubjectID: req.SubjectID}); err != nil {
+	if err := h.Svc.Store.AddRoleAssignment(r.Context(), RoleAssignment{RoleID: roleID, SubjectType: req.SubjectType, SubjectID: req.SubjectID, ExpiresAt: req.ExpiresAt}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}

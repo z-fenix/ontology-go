@@ -1170,7 +1170,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: 'BRANCH_NOT_OPEN: the branch was already merged or closed.'
+          description: 'BRANCH_NOT_OPEN (the branch was already merged or closed) or BRANCH_HEAD_CONFLICT (expectedHeadVersion did not match the branch head).'
           content:
             application/json:
               schema:
@@ -2082,6 +2082,81 @@ paths:
       responses:
         '200':
           description: Comprehensive read-only preflight report with readyToInstall verdict.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/finops/summary:
+    get:
+      operationId: getFinOpsSummary
+      summary: Query unified tenant FinOps attribution across API/OSDK usage, AI tokens & CNY cost, pipeline/sync compute, function runtimes, and storage
+      tags:
+      - operations
+      parameters:
+      - name: windowDays
+        in: query
+        required: false
+        description: Lookback window in days (1..365, default 30).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 30
+      - name: ontology
+        in: query
+        required: false
+        description: Optional ontology apiName filter.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Unified tenant FinOps summary broken down by ontology, X-Onto-Client consumer, and AI model.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/packages/preflight-diff:
+    post:
+      operationId: preflightPackageDiff
+      summary: Run zero-side-effect cross-environment .ontopkg promotion preflight (semantic diff, required connectors/secrets/webhooks, OSDK app drift, and downstream federation compatibility)
+      tags:
+      - packages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                targetOntology:
+                  type: string
+                archiveBase64:
+                  type: string
+                packageName:
+                  type: string
+                packageVersion:
+                  type: string
+                bindings:
+                  type: object
+                  additionalProperties:
+                    type: string
+      responses:
+        '200':
+          description: Zero-side-effect cross-environment promotion preflight verdict and compatibility report.
           content:
             application/json:
               schema:
@@ -4915,7 +4990,7 @@ paths:
   /api/v1/notifications/channels:
     get:
       operationId: listNotificationChannels
-      summary: List configured tenant notification channels (Email SMTP, Feishu, DingTalk)
+      summary: List configured tenant notification channels (Email SMTP, Feishu, DingTalk, WeCom, and signed generic Webhook)
       tags: [notifications]
       responses:
         '200':
@@ -4929,7 +5004,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createNotificationChannel
-      summary: Create a tenant notification channel (Email SMTP, Feishu, or DingTalk)
+      summary: Create a tenant notification channel (EMAIL_SMTP, FEISHU, DINGTALK, WECOM, or WEBHOOK with HMAC-SHA256/HMAC-SM3)
       tags: [notifications]
       requestBody:
         required: true
@@ -5767,6 +5842,10 @@ components:
             type: string
           description: Object types whose dropAllEdits migration may run in this publish. Without it the publish
             is rejected with MIGRATION_CONFIRMATION_REQUIRED (409).
+        expectedHeadVersion:
+          type: integer
+          format: int64
+          description: Optional optimistic concurrency guard for branch publishes; returns 409 BRANCH_HEAD_CONFLICT if stale.
     Diagnostic:
       type: object
       required:

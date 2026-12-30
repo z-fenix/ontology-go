@@ -12,49 +12,123 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/codegen"
 	"github.com/acme/ontology/internal/pkgbundle"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // PackagePreflightRequest asks OMS to run a zero-side-effect cross-environment promotion check
 // against targetOntology for an uploaded .ontopkg.tar.gz archive or a tenant registry release.
 type PackagePreflightRequest struct {
+	TargetOntology string            `json:"targetOntology,omitempty"`
 	ArchiveBase64  string            `json:"archiveBase64,omitempty"`
 	PackageName    string            `json:"packageName,omitempty"`
 	PackageVersion string            `json:"packageVersion,omitempty"`
 	Bindings       map[string]string `json:"bindings,omitempty"`
 }
 
+// PreflightConnectorRequirement lists one datasource connector declared by the candidate package.
+type PreflightConnectorRequirement struct {
+	Name       string   `json:"name"`
+	Kind       string   `json:"kind"`
+	DSNRef     string   `json:"dsnRef,omitempty"`
+	BaseURL    string   `json:"baseUrl,omitempty"`
+	SecretRefs []string `json:"secretRefs,omitempty"`
+}
+
+// PreflightWebhookRequirement lists one outbound webhook declared by the candidate package.
+type PreflightWebhookRequirement struct {
+	Name      string `json:"name"`
+	Method    string `json:"method"`
+	URL       string `json:"url"`
+	AuthType  string `json:"authType,omitempty"`
+	SecretRef string `json:"secretRef,omitempty"`
+}
+
+// PreflightSDKAppImpact reports compatibility drift on one registered OSDK application in the target environment.
+type PreflightSDKAppImpact struct {
+	AppID            string               `json:"appId"`
+	APIName          string               `json:"apiName"`
+	DisplayName      string               `json:"displayName"`
+	LatestSDKVersion string               `json:"latestSdkVersion"`
+	DriftCount       int                  `json:"driftCount"`
+	Issues           []codegen.DriftIssue `json:"issues"`
+}
+
+// PreflightDiffSummary provides high-level semantic asset delta counts for cross-environment promotion review.
+type PreflightDiffSummary struct {
+	TotalChanges         int      `json:"totalChanges"`
+	BreakingChanges      int      `json:"breakingChanges"`
+	NonBreakingChanges   int      `json:"nonBreakingChanges"`
+	AddedObjectTypes     []string `json:"addedObjectTypes"`
+	RemovedObjectTypes   []string `json:"removedObjectTypes"`
+	AddedLinkTypes       []string `json:"addedLinkTypes"`
+	RemovedLinkTypes     []string `json:"removedLinkTypes"`
+	AddedActionTypes     []string `json:"addedActionTypes"`
+	RemovedActionTypes   []string `json:"removedActionTypes"`
+	AddedFunctionTypes   []string `json:"addedFunctionTypes"`
+	RemovedFunctionTypes []string `json:"removedFunctionTypes"`
+	AddedSkillTypes      []string `json:"addedSkillTypes"`
+	RemovedSkillTypes    []string `json:"removedSkillTypes"`
+	AddedAgentTypes      []string `json:"addedAgentTypes"`
+	RemovedAgentTypes    []string `json:"removedAgentTypes"`
+}
+
 // PackagePreflightResult reports signature policy verdict, missing dependencies, binding slots,
-// asset ownership conflicts, and breaking schema changes without writing to the database.
+// asset ownership conflicts, required connectors/secrets/webhooks, OSDK & federation consumer
+// compatibility, and breaking schema changes without writing to the database.
 type PackagePreflightResult struct {
-	TargetOntology          string                          `json:"targetOntology"`
-	TargetExists            bool                            `json:"targetExists"`
-	ExistingVersion         int64                           `json:"existingVersion,omitempty"`
-	ChecksumVerified        bool                            `json:"checksumVerified"`
-	Signature               pkgbundle.SignatureVerification `json:"signature"`
-	Manifest                pkgbundle.PackageManifest       `json:"manifest"`
-	Steps                   []pkgbundle.InstallPlanStep     `json:"steps"`
-	MissingDependencies     []string                        `json:"missingDependencies"`
-	DependencyError         string                          `json:"dependencyError,omitempty"`
-	Bindings                []pkgbundle.BindingSlot         `json:"bindings"`
-	MissingRequiredBindings []string                        `json:"missingRequiredBindings"`
-	OwnershipConflicts      []pkgbundle.OwnershipConflict   `json:"ownershipConflicts"`
-	ChangeSet               *spec.ChangeSet                 `json:"changeset,omitempty"`
-	BreakingChanges         []spec.Change                   `json:"breakingChanges"`
-	CompileErrors           []string                        `json:"compileErrors"`
-	ReadyToInstall          bool                            `json:"readyToInstall"`
+	TargetOntology             string                          `json:"targetOntology"`
+	TargetExists               bool                            `json:"targetExists"`
+	ExistingVersion            int64                           `json:"existingVersion,omitempty"`
+	ChecksumVerified           bool                            `json:"checksumVerified"`
+	Signature                  pkgbundle.SignatureVerification `json:"signature"`
+	Manifest                   pkgbundle.PackageManifest       `json:"manifest"`
+	Steps                      []pkgbundle.InstallPlanStep     `json:"steps"`
+	MissingDependencies        []string                        `json:"missingDependencies"`
+	DependencyError            string                          `json:"dependencyError,omitempty"`
+	Bindings                   []pkgbundle.BindingSlot         `json:"bindings"`
+	MissingRequiredBindings    []string                        `json:"missingRequiredBindings"`
+	OwnershipConflicts         []pkgbundle.OwnershipConflict   `json:"ownershipConflicts"`
+	RequiredConnectors         []PreflightConnectorRequirement `json:"requiredConnectors"`
+	RequiredSecretRefs         []string                        `json:"requiredSecretRefs"`
+	MissingSecrets             []string                        `json:"missingSecrets"`
+	RequiredWebhooks           []PreflightWebhookRequirement   `json:"requiredWebhooks"`
+	ImpactedSDKApps            []PreflightSDKAppImpact         `json:"impactedSdkApps"`
+	ImpactedFederatedConsumers []CrossOntologyConsumerImpact   `json:"impactedFederatedConsumers"`
+	SDKCompatible              bool                            `json:"sdkCompatible"`
+	FederationCompatible       bool                            `json:"federationCompatible"`
+	SemanticDiffSummary        PreflightDiffSummary            `json:"semanticDiffSummary"`
+	ChangeSet                  *spec.ChangeSet                 `json:"changeset,omitempty"`
+	BreakingChanges            []spec.Change                   `json:"breakingChanges"`
+	CompileErrors              []string                        `json:"compileErrors"`
+	PromotionWarnings          []string                        `json:"promotionWarnings"`
+	PromotionBlockers          []string                        `json:"promotionBlockers"`
+	ReadyToInstall             bool                            `json:"readyToInstall"`
+}
+
+func emptyPreflightDiffSummary() PreflightDiffSummary {
+	return PreflightDiffSummary{
+		AddedObjectTypes:     []string{},
+		RemovedObjectTypes:   []string{},
+		AddedLinkTypes:       []string{},
+		RemovedLinkTypes:     []string{},
+		AddedActionTypes:     []string{},
+		RemovedActionTypes:   []string{},
+		AddedFunctionTypes:   []string{},
+		RemovedFunctionTypes: []string{},
+		AddedSkillTypes:      []string{},
+		RemovedSkillTypes:    []string{},
+		AddedAgentTypes:      []string{},
+		RemovedAgentTypes:    []string{},
+	}
 }
 
 // PreflightPackage runs a read-only cross-environment promotion preflight check for targetOntology.
 func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, archiveBytes []byte, req PackagePreflightRequest) (*PackagePreflightResult, error) {
-	target := strings.TrimSpace(targetOntology)
-	if target == "" {
-		return nil, apperr.BadRequest("INVALID_TARGET_ONTOLOGY", "target ontology is required")
-	}
-
 	var (
 		parsed *pkgbundle.ParsedPackage
 		err    error
@@ -87,6 +161,17 @@ func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, a
 		}
 	}
 
+	target := strings.TrimSpace(targetOntology)
+	if target == "" {
+		target = strings.TrimSpace(req.TargetOntology)
+	}
+	if target == "" {
+		target = strings.TrimSpace(parsed.Manifest.SourceOntology)
+	}
+	if target == "" {
+		return nil, apperr.BadRequest("INVALID_TARGET_ONTOLOGY", "target ontology is required")
+	}
+
 	sigVer, _ := pkgbundle.VerifyPackageSignature(parsed, s.PackageVerifyPolicy())
 	bindings := parsed.Manifest.Bindings
 	if bindings == nil {
@@ -94,17 +179,28 @@ func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, a
 	}
 
 	out := &PackagePreflightResult{
-		TargetOntology:          target,
-		ChecksumVerified:        true,
-		Signature:               sigVer,
-		Manifest:                parsed.Manifest,
-		Steps:                   []pkgbundle.InstallPlanStep{},
-		MissingDependencies:     []string{},
-		Bindings:                bindings,
-		MissingRequiredBindings: []string{},
-		OwnershipConflicts:      []pkgbundle.OwnershipConflict{},
-		BreakingChanges:         []spec.Change{},
-		CompileErrors:           []string{},
+		TargetOntology:             target,
+		ChecksumVerified:           true,
+		Signature:                  sigVer,
+		Manifest:                   parsed.Manifest,
+		Steps:                      []pkgbundle.InstallPlanStep{},
+		MissingDependencies:        []string{},
+		Bindings:                   bindings,
+		MissingRequiredBindings:    []string{},
+		OwnershipConflicts:         []pkgbundle.OwnershipConflict{},
+		RequiredConnectors:         []PreflightConnectorRequirement{},
+		RequiredSecretRefs:         []string{},
+		MissingSecrets:             []string{},
+		RequiredWebhooks:           []PreflightWebhookRequirement{},
+		ImpactedSDKApps:            []PreflightSDKAppImpact{},
+		ImpactedFederatedConsumers: []CrossOntologyConsumerImpact{},
+		SDKCompatible:              true,
+		FederationCompatible:       true,
+		SemanticDiffSummary:        emptyPreflightDiffSummary(),
+		BreakingChanges:            []spec.Change{},
+		CompileErrors:              []string{},
+		PromotionWarnings:          []string{},
+		PromotionBlockers:          []string{},
 	}
 
 	// 1. Check required binding slots against provided bindings & defaults.
@@ -144,7 +240,8 @@ func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, a
 		}
 	}
 
-	// 3. Zero-side-effect candidate compilation & breaking Schema Diff against active targetOntology.
+	// 3. Zero-side-effect candidate compilation, environment slot inspection, semantic diff,
+	// and downstream OSDK + federated consumer compatibility verification.
 	existing, eerr := s.store.GetActiveCompiled(ctx, target)
 	if eerr == nil && existing != nil {
 		out.TargetExists = true
@@ -166,26 +263,273 @@ func (s *Service) PreflightPackage(ctx context.Context, targetOntology string, a
 						out.CompileErrors = append(out.CompileErrors, fmt.Sprintf("%s: %s", d.Code, d.Message))
 					}
 				}
-				if candidate != nil && !diags.HasErrors(false) && existing != nil {
-					cs := spec.Diff(existing, candidate)
-					out.ChangeSet = &cs
-					for _, ch := range cs.Changes {
-						if ch.Breaking {
-							out.BreakingChanges = append(out.BreakingChanges, ch)
+				if candidate != nil && !diags.HasErrors(false) {
+					connectors, webhooks, secretRefs := extractPreflightEnvironmentSlots(candidate)
+					out.RequiredConnectors = connectors
+					out.RequiredWebhooks = webhooks
+					out.RequiredSecretRefs = secretRefs
+					out.MissingSecrets = s.findMissingVaultSecretsReadOnly(ctx, secretRefs)
+
+					out.SemanticDiffSummary = computePreflightDiffSummary(existing, candidate)
+					if existing != nil {
+						cs := spec.Diff(existing, candidate)
+						out.ChangeSet = &cs
+						out.SemanticDiffSummary.TotalChanges = len(cs.Changes)
+						for _, ch := range cs.Changes {
+							if ch.Breaking {
+								out.BreakingChanges = append(out.BreakingChanges, ch)
+								out.SemanticDiffSummary.BreakingChanges++
+							} else {
+								out.SemanticDiffSummary.NonBreakingChanges++
+							}
 						}
 					}
+
+					// Evaluate compatibility against registered OSDK apps in targetOntology.
+					if apps, aerr := s.store.ListSDKApplications(ctx, target); aerr == nil && len(apps) > 0 {
+						for _, app := range apps {
+							specSub := app.toSubsetSpec("")
+							_, rep, serr := codegen.Subset(candidate, &specSub)
+							if serr == nil && len(rep.Drift) > 0 {
+								out.ImpactedSDKApps = append(out.ImpactedSDKApps, PreflightSDKAppImpact{
+									AppID:            app.ID,
+									APIName:          app.APIName,
+									DisplayName:      app.DisplayName,
+									LatestSDKVersion: app.LatestSDKVersion,
+									DriftCount:       len(rep.Drift),
+									Issues:           rep.Drift,
+								})
+							}
+						}
+					}
+					out.SDKCompatible = len(out.ImpactedSDKApps) == 0
+
+					// Evaluate compatibility against downstream federated ontology consumers.
+					if _, downstream, derr := s.store.ListOntologyDependencies(ctx, target); derr == nil && len(downstream) > 0 {
+						impacts := evaluateCrossOntologyImpacts(existing, candidate, downstream)
+						if len(impacts) > 0 {
+							out.ImpactedFederatedConsumers = impacts
+						}
+					}
+					out.FederationCompatible = len(out.ImpactedFederatedConsumers) == 0
 				}
 			}
 		}
 	}
 
-	out.ReadyToInstall = out.Signature.Allowed &&
-		out.DependencyError == "" &&
-		len(out.MissingRequiredBindings) == 0 &&
-		len(out.OwnershipConflicts) == 0 &&
-		len(out.CompileErrors) == 0
+	if !out.Signature.Allowed {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("package signature policy rejected (%s)", out.Signature.Status))
+	}
+	if out.DependencyError != "" {
+		out.PromotionBlockers = append(out.PromotionBlockers, out.DependencyError)
+	}
+	if len(out.MissingRequiredBindings) > 0 {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("missing required bindings: %s", strings.Join(out.MissingRequiredBindings, ", ")))
+	}
+	if len(out.OwnershipConflicts) > 0 {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("%d asset ownership conflict(s)", len(out.OwnershipConflicts)))
+	}
+	if len(out.CompileErrors) > 0 {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("%d compile/validation error(s)", len(out.CompileErrors)))
+	}
+	if len(out.MissingSecrets) > 0 {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("missing vault secret(s) in target environment: %s", strings.Join(out.MissingSecrets, ", ")))
+	}
+	if len(out.ImpactedFederatedConsumers) > 0 {
+		out.PromotionBlockers = append(out.PromotionBlockers, fmt.Sprintf("%d downstream federated ontology consumer(s) broken", len(out.ImpactedFederatedConsumers)))
+	}
+	if len(out.BreakingChanges) > 0 {
+		out.PromotionWarnings = append(out.PromotionWarnings, fmt.Sprintf("%d breaking schema change(s) detected against active version v%d", len(out.BreakingChanges), out.ExistingVersion))
+	}
+	if len(out.ImpactedSDKApps) > 0 {
+		out.PromotionWarnings = append(out.PromotionWarnings, fmt.Sprintf("%d registered OSDK application(s) experience contract drift", len(out.ImpactedSDKApps)))
+	}
+	if len(out.MissingDependencies) > 0 {
+		out.PromotionWarnings = append(out.PromotionWarnings, fmt.Sprintf("%d dependency package(s) must be installed/upgraded", len(out.MissingDependencies)))
+	}
 
+	out.ReadyToInstall = len(out.PromotionBlockers) == 0
 	return out, nil
+}
+
+func extractPreflightEnvironmentSlots(compiled *spec.CompiledOntology) ([]PreflightConnectorRequirement, []PreflightWebhookRequirement, []string) {
+	connectors := []PreflightConnectorRequirement{}
+	webhooks := []PreflightWebhookRequirement{}
+	secretSet := map[string]bool{}
+	addSecret := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if strings.HasPrefix(ref, "vault://") || strings.HasPrefix(ref, "env://") {
+			secretSet[ref] = true
+		}
+	}
+	if compiled == nil {
+		return connectors, webhooks, []string{}
+	}
+
+	connNames := make([]string, 0, len(compiled.Connectors))
+	for name := range compiled.Connectors {
+		connNames = append(connNames, name)
+	}
+	sort.Strings(connNames)
+	for _, name := range connNames {
+		c := compiled.Connectors[name]
+		localSecrets := map[string]bool{}
+		collect := func(r string) {
+			r = strings.TrimSpace(r)
+			if strings.HasPrefix(r, "vault://") || strings.HasPrefix(r, "env://") {
+				localSecrets[r] = true
+				secretSet[r] = true
+			}
+		}
+		collect(c.DSNRef)
+		collect(c.AuthSecretRef)
+		collect(c.HMACSecretRef)
+		if c.OAuth2 != nil {
+			collect(c.OAuth2.ClientSecretRef)
+		}
+		req := PreflightConnectorRequirement{
+			Name:       name,
+			Kind:       c.Kind,
+			DSNRef:     c.DSNRef,
+			BaseURL:    c.BaseURL,
+			SecretRefs: sortedSetKeys(localSecrets),
+		}
+		connectors = append(connectors, req)
+	}
+
+	whNames := make([]string, 0, len(compiled.Webhooks))
+	for name := range compiled.Webhooks {
+		whNames = append(whNames, name)
+	}
+	sort.Strings(whNames)
+	for _, name := range whNames {
+		wh := compiled.Webhooks[name]
+		if wh == nil {
+			continue
+		}
+		addSecret(wh.Auth.SecretRef)
+		webhooks = append(webhooks, PreflightWebhookRequirement{
+			Name:      name,
+			Method:    wh.Method,
+			URL:       wh.URL,
+			AuthType:  wh.Auth.Type,
+			SecretRef: wh.Auth.SecretRef,
+		})
+	}
+
+	for _, ws := range compiled.WritebackSinks {
+		if ws != nil {
+			addSecret(ws.HMACSecretRef)
+		}
+	}
+
+	secretRefs := sortedSetKeys(secretSet)
+	if secretRefs == nil {
+		secretRefs = []string{}
+	}
+	return connectors, webhooks, secretRefs
+}
+
+func (s *Service) findMissingVaultSecretsReadOnly(ctx context.Context, secretRefs []string) []string {
+	if s == nil || s.store == nil || s.store.db == nil {
+		return []string{}
+	}
+	vaultNames := []string{}
+	refByName := map[string]string{}
+	for _, ref := range secretRefs {
+		if strings.HasPrefix(ref, "vault://") {
+			name := strings.TrimSpace(strings.TrimPrefix(ref, "vault://"))
+			if name != "" {
+				vaultNames = append(vaultNames, name)
+				refByName[name] = ref
+			}
+		}
+	}
+	if len(vaultNames) == 0 {
+		return []string{}
+	}
+	sort.Strings(vaultNames)
+
+	orgID := tenant.OrgFrom(ctx)
+	present := map[string]bool{}
+	tx, err := s.store.db.Begin(ctx)
+	if err != nil {
+		return []string{}
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return []string{}
+	}
+	rows, err := tx.Query(ctx, `
+SELECT name FROM oms.tenant_secret
+WHERE org_id = $1 AND name = ANY($2)`, orgID, vaultNames)
+	if err != nil {
+		return []string{}
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if serr := rows.Scan(&name); serr == nil {
+			present[name] = true
+		}
+	}
+	_ = tx.Commit(ctx)
+
+	missing := []string{}
+	for _, name := range vaultNames {
+		if !present[name] {
+			missing = append(missing, refByName[name])
+		}
+	}
+	return missing
+}
+
+func diffMapKeys[V any](oldMap, newMap map[string]V) (added, removed []string) {
+	added = []string{}
+	removed = []string{}
+	for k := range newMap {
+		if _, ok := oldMap[k]; !ok {
+			added = append(added, k)
+		}
+	}
+	for k := range oldMap {
+		if _, ok := newMap[k]; !ok {
+			removed = append(removed, k)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
+
+func computePreflightDiffSummary(existing, candidate *spec.CompiledOntology) PreflightDiffSummary {
+	out := emptyPreflightDiffSummary()
+	if candidate == nil {
+		return out
+	}
+	var (
+		oldOT map[string]*spec.ObjectType
+		oldLT map[string]*spec.LinkType
+		oldAT map[string]*spec.ActionType
+		oldFT map[string]*spec.FunctionType
+		oldSK map[string]*spec.SkillType
+		oldAG map[string]*spec.AgentType
+	)
+	if existing != nil {
+		oldOT = existing.ObjectTypes
+		oldLT = existing.LinkTypes
+		oldAT = existing.ActionTypes
+		oldFT = existing.FunctionTypes
+		oldSK = existing.SkillTypes
+		oldAG = existing.AgentTypes
+	}
+	out.AddedObjectTypes, out.RemovedObjectTypes = diffMapKeys(oldOT, candidate.ObjectTypes)
+	out.AddedLinkTypes, out.RemovedLinkTypes = diffMapKeys(oldLT, candidate.LinkTypes)
+	out.AddedActionTypes, out.RemovedActionTypes = diffMapKeys(oldAT, candidate.ActionTypes)
+	out.AddedFunctionTypes, out.RemovedFunctionTypes = diffMapKeys(oldFT, candidate.FunctionTypes)
+	out.AddedSkillTypes, out.RemovedSkillTypes = diffMapKeys(oldSK, candidate.SkillTypes)
+	out.AddedAgentTypes, out.RemovedAgentTypes = diffMapKeys(oldAG, candidate.AgentTypes)
+	return out
 }
 
 func (s *Service) composeCandidateFilesReadOnly(
@@ -269,12 +613,7 @@ func (s *Service) composeCandidateFilesReadOnly(
 	return src, nil
 }
 
-func (h *Handler) preflightPackage(w http.ResponseWriter, r *http.Request) {
-	ont := chi.URLParam(r, "ont")
-	if p := principalFrom(r); !p.MayUseOntology(ont) {
-		httpx.WriteError(w, r, auth.OntologyNotAllowed(ont))
-		return
-	}
+func decodePreflightRequest(r *http.Request) (PackagePreflightRequest, []byte, error) {
 	var (
 		req          PackagePreflightRequest
 		archiveBytes []byte
@@ -283,43 +622,79 @@ func (h *Handler) preflightPackage(w http.ResponseWriter, r *http.Request) {
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if merr := r.ParseMultipartForm(pkgbundle.MaxArchiveBytes); merr != nil {
-			httpx.WriteError(w, r, apperr.BadRequest("INVALID_MULTIPART", "%v", merr))
-			return
+			return req, nil, apperr.BadRequest("INVALID_MULTIPART", "%v", merr)
 		}
 		file, _, ferr := r.FormFile("file")
 		if ferr != nil {
-			httpx.WriteError(w, r, apperr.BadRequest("MISSING_FILE", "multipart field 'file' is required"))
-			return
+			return req, nil, apperr.BadRequest("MISSING_FILE", "multipart field 'file' is required")
 		}
 		defer file.Close()
 		archiveBytes, err = io.ReadAll(io.LimitReader(file, pkgbundle.MaxArchiveBytes+1))
 		if err != nil {
-			httpx.WriteError(w, r, err)
-			return
+			return req, nil, err
 		}
+		req.TargetOntology = strings.TrimSpace(r.FormValue("targetOntology"))
 		if rawB := strings.TrimSpace(r.FormValue("bindings")); rawB != "" {
 			if jerr := json.Unmarshal([]byte(rawB), &req.Bindings); jerr != nil {
-				httpx.WriteError(w, r, apperr.BadRequest("INVALID_BINDINGS", "bindings must be valid JSON object: %v", jerr))
-				return
+				return req, nil, apperr.BadRequest("INVALID_BINDINGS", "bindings must be valid JSON object: %v", jerr)
 			}
 		}
-	} else {
-		if derr := httpx.DecodeJSON(r, &req); derr != nil {
-			httpx.WriteError(w, r, derr)
-			return
+		return req, archiveBytes, nil
+	}
+	if derr := httpx.DecodeJSON(r, &req); derr != nil {
+		return req, nil, derr
+	}
+	if strings.TrimSpace(req.ArchiveBase64) != "" {
+		archiveBytes, err = decodeArchiveBase64(req.ArchiveBase64)
+		if err != nil {
+			return req, nil, apperr.BadRequest("INVALID_ARCHIVE", "%v", err)
 		}
-		if strings.TrimSpace(req.ArchiveBase64) != "" {
-			archiveBytes, err = decodeArchiveBase64(req.ArchiveBase64)
-			if err != nil {
-				httpx.WriteError(w, r, apperr.BadRequest("INVALID_ARCHIVE", "%v", err))
-				return
-			}
-		}
+	}
+	return req, archiveBytes, nil
+}
+
+func (h *Handler) preflightPackage(w http.ResponseWriter, r *http.Request) {
+	ont := chi.URLParam(r, "ont")
+	if p := principalFrom(r); !p.MayUseOntology(ont) {
+		httpx.WriteError(w, r, auth.OntologyNotAllowed(ont))
+		return
+	}
+	req, archiveBytes, err := decodePreflightRequest(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
 	res, err := h.svc.PreflightPackage(r.Context(), ont, archiveBytes, req)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) preflightPackageDiff(w http.ResponseWriter, r *http.Request) {
+	req, archiveBytes, err := decodePreflightRequest(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	target := strings.TrimSpace(req.TargetOntology)
+	if target != "" {
+		if p := principalFrom(r); !p.MayUseOntology(target) {
+			httpx.WriteError(w, r, auth.OntologyNotAllowed(target))
+			return
+		}
+	}
+	res, err := h.svc.PreflightPackage(r.Context(), target, archiveBytes, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if target == "" && res.TargetOntology != "" {
+		if p := principalFrom(r); !p.MayUseOntology(res.TargetOntology) {
+			httpx.WriteError(w, r, auth.OntologyNotAllowed(res.TargetOntology))
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
