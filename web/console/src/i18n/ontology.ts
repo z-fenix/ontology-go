@@ -86,6 +86,7 @@ const FALLBACK_ENUM_LABELS: Record<string, { "zh-CN": string; "en-US": string }>
   INLINE: { "zh-CN": "单机回退模式", "en-US": "Inline Mode" },
   RUNNING: { "zh-CN": "运行中", "en-US": "Running" },
   WAITING_APPROVAL: { "zh-CN": "待人工审批", "en-US": "Awaiting Approval" },
+  WAITING_CLARIFICATION: { "zh-CN": "待补充信息", "en-US": "Awaiting Details" },
   WAITING_FOR_REQUESTER: { "zh-CN": "待发起人恢复", "en-US": "Awaiting Requester" },
   SUCCEEDED: { "zh-CN": "执行成功", "en-US": "Succeeded" },
   FAILED: { "zh-CN": "执行失败", "en-US": "Failed" },

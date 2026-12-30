@@ -4,12 +4,12 @@
 
 ## 下一个版本（未发布，从 1.3.0 升级）
 
-这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`。
+这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000112`。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000109`（Helm 升级会自动执行）。它不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`，给 `media.extraction_pipeline`、`media.extraction_draft` 和 `agent.session` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。
+2. 执行数据库迁移 `000109`–`000112`（Helm 升级会自动按序执行）。四项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription` 和 `indexer.file_sync_manifest`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition` 和 `oms.branch_protection` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
 3. 滚动更新全部平台服务与控制台。请先升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），最后升级 `web-console`。
 4. 全部服务完成升级前，请勿发布使用 `skillTypes`、`capabilities.skills`、`crossObjectInvariants` 或跨本体智能体对象类型的本体版本（规则 `SK001`、`HC006`、`AG002`）；建议先用新版 `ontoctl validate` 完成编译期校验。
 
@@ -23,15 +23,19 @@
   - 字符串参数里的 `{{$batch.…}}` 此前原样保存，现在会被当作引用替换，无法解析时该条请求被拒绝。单条的 `/apply` 不受影响。
   - 结果新增 `stepId`、`actionType`、`createdPrimaryKey` 三个字段，原有字段不变。
 
-### 智能体可以暂停并向用户提问（迁移 `000109`）
+### 智能体可以暂停并向用户提问（迁移 `000109`、`000112`）
 
 - **缺少必填参数时，智能体可以用工具 `ask_clarification` 提问（自行开发界面的请适配）**：
   - 会话进入新状态 `WAITING_CLARIFICATION`，问题和表单字段在会话的 `pendingClarification` 里，并发送事件 `clarification.requested`。控制台已支持填写。
   - 用 `POST /api/v1/agent/sessions/{id}/clarify` 提交 `clarificationId` 和 `answers`，只有会话所有者可以回答。答案不符合字段要求时返回 `422 CLARIFICATION_VALIDATION_FAILED`，`fieldErrors` 说明每个字段的问题。
-  - 所有智能体都有这个工具，不需要在本体里声明，因此调用 `agent-service` 的自有界面都可能遇到新状态。
+  - 用户发起的会话都有这个工具，不需要在本体里声明，因此调用 `agent-service` 的自有界面都可能遇到新状态。
+  - 等待回答时也可以直接发送普通消息，答案可以写在消息里，但不做字段校验。提问随即关闭，会话发送事件 `clarification.skipped`，智能体读取这条消息后继续。之后再提交表单返回 `409 SESSION_NOT_WAITING_CLARIFICATION`。
+- **自动触发的智能体、智能体评测和子智能体不会提问（按 `surface` 筛选会话的程序请适配）**：
+  - 这些会话里没有人回答问题，因此不提供 `ask_clarification`，智能体根据已有信息直接作答。
+  - 自动触发的会话和评测会话的 `surface` 现在分别为 `automation` 和 `evaluation`，此前都是 `web_console`。
 - **已知限制**：
-  - 等待回答时请不要发送普通消息。普通消息会让会话继续运行，之后不能再回答该问题，会话记录里也会留下一个没有结果的工具调用。
-  - 自动触发的智能体没有人回答问题：会话停在 `WAITING_CLARIFICATION`，运行记录却显示 `SUCCEEDED`。子智能体提问时，上级智能体也不会等待答案。请在这类智能体的提示词里写明不要提问。
+  - 命令行工具 `onto-agent`、企业工作台示例和 Workshop 的智能体组件不显示提问。用户可以在控制台回答，或直接再发一条消息。
+  - `onto-agent -p … --output-format stream-json` 遇到提问时不会退出。
 
 ### 智能体技能可以随本体发布（规则 `SK001`、`AG002`）
 

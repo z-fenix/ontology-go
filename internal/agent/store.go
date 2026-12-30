@@ -759,6 +759,7 @@ func (p *PGStore) ForkSession(ctx context.Context, sourceID, newID, actorID stri
 	cp.ForkedAtSeq = atSeq
 	cp.ActorID = actorID
 	cp.Status = SessionIdle
+	cp.PendingClarification = nil
 	cp.Title = src.Title + " (Fork)"
 	if err := p.CreateSession(ctx, &cp); err != nil {
 		return nil, err
