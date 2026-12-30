@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   abortAgentSession,
+  answerAgentClarification,
   compactAgentSession,
   createAgentSession,
   decideAgentApproval,
@@ -37,6 +38,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
+import { AgentClarificationCard } from "../components/AgentClarificationCard";
 import { AgentGuardrailsPanel } from "../components/AgentGuardrailsPanel";
 import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
 import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
@@ -381,6 +383,23 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 </option>
               ))}
             </Select>
+            {selectedAgentType &&
+              (() => {
+                const fedTypes = (ontology.agentTypes?.[selectedAgentType]?.capabilities?.objectTypes ?? []).filter((o) =>
+                  o.includes("."),
+                );
+                if (fedTypes.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-1 pt-1" data-testid="agent-federated-capabilities">
+                    <Badge tone="blue">{t("aipSubgraphMatrix.federatedReadOnlyBadge")}</Badge>
+                    {fedTypes.map((ft) => (
+                      <Badge key={ft} tone="neutral" mono>
+                        {ft}
+                      </Badge>
+                    ))}
+                  </div>
+                );
+              })()}
             {selectedAgentType && ontology.agentTypes?.[selectedAgentType] && (() => {
               const ag = ontology.agentTypes[selectedAgentType];
               const kSources = ag.capabilities?.knowledgeSources ?? [];
@@ -776,6 +795,24 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
             </Card>
           )}
 
+          {/* Inline Structured Clarification Prompt Card */}
+          {active?.status === "WAITING_CLARIFICATION" && active.pendingClarification && (
+            <div className="max-w-[94%]">
+              <AgentClarificationCard
+                clarification={active.pendingClarification}
+                busy={busy}
+                onSubmit={async (clarificationId, answers) => {
+                  await answerAgentClarification(session, active.sessionId, {
+                    clarificationId,
+                    answers,
+                    sync: true,
+                  });
+                  await loadDetail(active.sessionId);
+                }}
+              />
+            </div>
+          )}
+
           {/* Inline CoW Human Approval Cards */}
           {approvals.map((ap) => (
             <div
@@ -946,7 +983,16 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   >
                     <div className="flex items-center justify-between gap-2">
                       <strong className="font-mono-num text-[12px] truncate">{sk.name}</strong>
-                      <Badge tone="green">{t("common.enabled")}</Badge>
+                      <div className="flex items-center gap-1">
+                        {sk.source && (
+                          <Badge tone={sk.source === "ontology" ? "blue" : "neutral"}>
+                            {sk.source === "ontology"
+                              ? t("aipSubgraphMatrix.skillSourceOntology")
+                              : t("aipSubgraphMatrix.skillSourceDisk")}
+                          </Badge>
+                        )}
+                        <Badge tone="green">{t("common.enabled")}</Badge>
+                      </div>
                     </div>
                     <div className="text-[11.5px] mt-1" style={{ color: "var(--text-muted)" }}>
                       {sk.description}

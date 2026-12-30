@@ -110,6 +110,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/{id}", wrapActor(h.revokeApprovalDelegation))
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
+		r.Post("/actions/applyBatch", wrap(h.applyBatch))
 		r.Post("/actions/{action}/validate", wrap(h.run(ModeValidate)))
 		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
 		r.Post("/actions/{action}/applyBatch", wrap(h.applyBatch))
@@ -159,6 +160,8 @@ func (h *Handler) Routes() http.Handler {
 }
 
 type applyBody struct {
+	ActionType               string         `json:"actionType,omitempty"`
+	StepID                   string         `json:"stepId,omitempty"`
 	Parameters               map[string]any `json:"parameters"`
 	OntologyVersion          *int64         `json:"ontologyVersion,omitempty"`
 	ScheduledAt              string         `json:"scheduledAt,omitempty"`
@@ -352,14 +355,31 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 }
 
 type batchItem struct {
-	Index  int           `json:"index"`
-	Result *ApplyResult  `json:"result,omitempty"`
-	Error  *apperr.Error `json:"error,omitempty"`
+	Index             int           `json:"index"`
+	StepID            string        `json:"stepId,omitempty"`
+	ActionType        string        `json:"actionType,omitempty"`
+	CreatedPrimaryKey string        `json:"createdPrimaryKey,omitempty"`
+	Result            *ApplyResult  `json:"result,omitempty"`
+	Error             *apperr.Error `json:"error,omitempty"`
+}
+
+func firstCreatedOrModifiedPK(res *ApplyResult) string {
+	if res == nil {
+		return ""
+	}
+	if len(res.Edits.Created) > 0 && res.Edits.Created[0].PK != "" {
+		return res.Edits.Created[0].PK
+	}
+	if len(res.Edits.Modified) > 0 && res.Edits.Modified[0].PK != "" {
+		return res.Edits.Modified[0].PK
+	}
+	return ""
 }
 
 // applyBatch runs each request in its own transaction by default (Spec §7.8), or in a single
-// all-or-nothing PostgreSQL transaction when atomic: true is set. It cannot schedule actions: if any
-// request has a scheduledAt, the batch is refused before anything runs.
+// all-or-nothing PostgreSQL transaction when atomic: true is set. Supports both homogeneous
+// /actions/{action}/applyBatch and heterogeneous /actions/applyBatch with symbolic
+// {{$batch.<stepId>}} primary key references across steps.
 func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.prepare(w, r)
 	if !ok {
@@ -382,6 +402,9 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_BATCH", "a batch must contain 1..%d requests", max))
 		return
 	}
+	defaultAction := strings.TrimSpace(chi.URLParam(r, "action"))
+	actionCounts := map[string]int{}
+	resolvedActions := make([]string, len(body.Requests))
 	for i, item := range body.Requests {
 		if strings.TrimSpace(item.ScheduledAt) != "" {
 			httpx.WriteError(w, r, apperr.BadRequest("BATCH_SCHEDULING_UNSUPPORTED",
@@ -389,11 +412,26 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 				WithDetails(map[string]any{"batchIndex": i}))
 			return
 		}
+		actName := strings.TrimSpace(item.ActionType)
+		if actName == "" {
+			actName = defaultAction
+		}
+		if actName == "" {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_BATCH",
+				"batch[%d]: actionType is required when invoking /actions/applyBatch", i).
+				WithDetails(map[string]any{"batchIndex": i}))
+			return
+		}
+		resolvedActions[i] = actName
+		actionCounts[actName]++
 	}
-	if wait := h.Limiter.AllowContext(r.Context(), actor, chi.URLParam(r, "action"), len(body.Requests)); wait > 0 {
-		httpx.WriteError(w, r, RateLimited(w, wait))
-		return
+	for actName, cnt := range actionCounts {
+		if wait := h.Limiter.AllowContext(r.Context(), actor, actName, cnt); wait > 0 {
+			httpx.WriteError(w, r, RateLimited(w, wait))
+			return
+		}
 	}
+	scenarioID := strings.TrimSpace(r.Header.Get(ScenarioHeader))
 	if body.Atomic {
 		reqs := make([]ApplyRequest, len(body.Requests))
 		for i, item := range body.Requests {
@@ -402,10 +440,11 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 				params = map[string]any{}
 			}
 			reqs[i] = ApplyRequest{
-				ActionType:               chi.URLParam(r, "action"),
+				ActionType:               resolvedActions[i],
+				StepID:                   strings.TrimSpace(item.StepID),
 				Parameters:               params,
 				OntologyVersion:          item.OntologyVersion,
-				ScenarioID:               strings.TrimSpace(r.Header.Get(ScenarioHeader)),
+				ScenarioID:               scenarioID,
 				Actor:                    actor,
 				Mode:                     ModeApply,
 				CausalDepth:              causalDepthHeader(r, actor),
@@ -420,25 +459,80 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]batchItem, len(results))
 		for i, res := range results {
-			out[i] = batchItem{Index: i, Result: res}
+			out[i] = batchItem{
+				Index:             i,
+				StepID:            reqs[i].StepID,
+				ActionType:        reqs[i].ActionType,
+				CreatedPrimaryKey: firstCreatedOrModifiedPK(res),
+				Result:            res,
+			}
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"atomic": true, "results": out})
 		return
 	}
+	stepPKs := newBatchStepPKRegistry()
+	seenSteps := map[string]int{}
 	out := make([]batchItem, 0, len(body.Requests))
 	for i, item := range body.Requests {
-		if item.Parameters == nil {
-			item.Parameters = map[string]any{}
+		stepID := strings.TrimSpace(item.StepID)
+		if stepID != "" {
+			if !reBatchStepID.MatchString(stepID) {
+				out = append(out, batchItem{
+					Index:      i,
+					StepID:     stepID,
+					ActionType: resolvedActions[i],
+					Error:      apperr.BadRequest("INVALID_BATCH_STEP_ID", "stepId %q must match %s", stepID, reBatchStepID.String()),
+				})
+				continue
+			}
+			if prev, dup := seenSteps[stepID]; dup {
+				out = append(out, batchItem{
+					Index:      i,
+					StepID:     stepID,
+					ActionType: resolvedActions[i],
+					Error:      apperr.BadRequest("DUPLICATE_BATCH_STEP_ID", "duplicate stepId %q (already used at batch[%d])", stepID, prev),
+				})
+				continue
+			}
+			seenSteps[stepID] = i
 		}
-		res, err := h.Engine.Apply(r.Context(), ApplyRequest{ActionType: chi.URLParam(r, "action"),
-			Parameters: item.Parameters, OntologyVersion: item.OntologyVersion,
-			ScenarioID: strings.TrimSpace(r.Header.Get(ScenarioHeader)),
-			Actor:      actor, Mode: ModeApply,
+		params := item.Parameters
+		if params == nil {
+			params = map[string]any{}
+		}
+		resolvedParams, rerr := stepPKs.resolveParams(params)
+		if rerr != nil {
+			out = append(out, batchItem{
+				Index:      i,
+				StepID:     stepID,
+				ActionType: resolvedActions[i],
+				Error:      apperr.As(rerr),
+			})
+			continue
+		}
+		res, err := h.Engine.Apply(r.Context(), ApplyRequest{
+			ActionType:               resolvedActions[i],
+			StepID:                   stepID,
+			Parameters:               resolvedParams,
+			OntologyVersion:          item.OntologyVersion,
+			ScenarioID:               scenarioID,
+			Actor:                    actor,
+			Mode:                     ModeApply,
+			CausalDepth:              causalDepthHeader(r, actor),
 			ReturnEdits:              body.ReturnEdits || item.ReturnEdits,
-			SimulatedWebhookResponse: item.SimulatedWebhookResponse})
-		bi := batchItem{Index: i, Result: res}
+			SimulatedWebhookResponse: item.SimulatedWebhookResponse,
+		})
+		bi := batchItem{
+			Index:      i,
+			StepID:     stepID,
+			ActionType: resolvedActions[i],
+			Result:     res,
+		}
 		if err != nil {
 			bi.Error = apperr.As(err)
+		} else if res != nil {
+			bi.CreatedPrimaryKey = firstCreatedOrModifiedPK(res)
+			stepPKs.recordSummary(stepID, res.Edits)
 		}
 		out = append(out, bi)
 	}

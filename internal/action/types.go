@@ -75,6 +75,7 @@ const (
 // ApplyRequest is one action invocation.
 type ApplyRequest struct {
 	ActionType               string
+	StepID                   string
 	Parameters               map[string]any
 	OntologyVersion          *int64
 	IdempotencyKey           string

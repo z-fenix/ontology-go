@@ -53,6 +53,7 @@ import {
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
+import { AgentEvalMatrixPanel } from "./AgentEvalMatrixPanel";
 import type { CompiledOntology, FunctionType, OnlineEvalPolicy, OnlineEvalResult, OnlineEvalSummary } from "../types";
 
 interface Props {
@@ -162,7 +163,7 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
   // ---------- AIP Evals & Online Eval state ----------
   const [suites, setSuites] = useState<EvalSuite[]>([]);
   const [runs, setRuns] = useState<EvalRun[]>([]);
-  const [evalSubTab, setEvalSubTab] = useState<"suites" | "flywheel">("suites");
+  const [evalSubTab, setEvalSubTab] = useState<"suites" | "matrix" | "flywheel">("suites");
   const [evalBusy, setEvalBusy] = useState(false);
   const [evalErr, setEvalErr] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<string>("");
@@ -746,11 +747,15 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <SegmentedControl
             value={evalSubTab}
-            onChange={setEvalSubTab}
+            onChange={(v) => setEvalSubTab(v as "suites" | "matrix" | "flywheel")}
             options={[
               {
                 value: "suites",
                 label: isEn ? "Eval Suites & Online Sampling" : "离线评测集与线上抽检",
+              },
+              {
+                value: "matrix",
+                label: isEn ? "Model x Prompt Matrix" : "多模型 × Prompt 矩阵",
               },
               {
                 value: "flywheel",
@@ -760,7 +765,9 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
           />
         </div>
 
-        {evalSubTab === "flywheel" ? (
+        {evalSubTab === "matrix" ? (
+          <AgentEvalMatrixPanel session={session} suites={suites} />
+        ) : evalSubTab === "flywheel" ? (
           <Card data-testid="feedback-flywheel-panel">
             <CardHeader
               title={t("feedbackFlywheel.tabTitle")}

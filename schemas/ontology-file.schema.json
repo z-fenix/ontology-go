@@ -73,6 +73,15 @@
     "$ref": "function-types.schema.json#/$defs/functionType"
    }
   },
+  "skillType": {
+   "$ref": "skill-types.schema.json#/$defs/skillType"
+  },
+  "skillTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "skill-types.schema.json#/$defs/skillType"
+   }
+  },
   "agentType": {
    "$ref": "agent-types.schema.json#/$defs/agentType"
   },

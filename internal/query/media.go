@@ -547,22 +547,25 @@ func (h *Handler) extractMediaDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	draft, err := h.Service.Media.CreateExtractionDraft(ctx, media.ExtractionDraft{
-		Ontology:         ont,
-		MediaSetID:       doc.MediaSetID,
-		DocumentID:       doc.ID,
-		DocumentVersion:  doc.VersionNum,
-		TargetObjectType: out.TargetObjectType,
-		TargetActionType: out.TargetActionType,
-		ProviderMode:     out.ProviderMode,
-		ProviderName:     out.ProviderName,
-		ModelName:        out.ModelName,
-		Instructions:     strings.TrimSpace(req.Instructions),
-		ExtractedFields:  out.Fields,
-		FieldCitations:   out.Citations,
-		MinConfidence:    media.ComputeMinConfidence(out.Citations),
-		Warnings:         out.Warnings,
-		Status:           "PENDING_REVIEW",
-		CreatedBy:        c.ID,
+		Ontology:            ont,
+		MediaSetID:          doc.MediaSetID,
+		DocumentID:          doc.ID,
+		DocumentVersion:     doc.VersionNum,
+		TargetObjectType:    out.TargetObjectType,
+		TargetActionType:    out.TargetActionType,
+		ExtractionMode:      out.ExtractionMode,
+		ProviderMode:        out.ProviderMode,
+		ProviderName:        out.ProviderName,
+		ModelName:           out.ModelName,
+		Instructions:        strings.TrimSpace(req.Instructions),
+		ExtractedFields:     out.Fields,
+		FieldCitations:      out.Citations,
+		SubgraphPayload:     out.SubgraphPayload,
+		ChildCitationBBoxes: out.ChildCitationBBoxes,
+		MinConfidence:       media.ComputeSubgraphMinConfidence(out.Citations, out.SubgraphPayload),
+		Warnings:            out.Warnings,
+		Status:              "PENDING_REVIEW",
+		CreatedBy:           c.ID,
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -669,8 +672,11 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Parameters  map[string]any `json:"parameters,omitempty"`
-		ReviewNotes string         `json:"reviewNotes,omitempty"`
+		Parameters      map[string]any                   `json:"parameters,omitempty"`
+		SubgraphPayload *media.SubgraphExtractionPayload `json:"subgraphPayload,omitempty"`
+		ReviewNotes     string                           `json:"reviewNotes,omitempty"`
+		StageInScenario bool                             `json:"stageInScenario,omitempty"`
+		ScenarioName    string                           `json:"scenarioName,omitempty"`
 	}
 	if r.ContentLength > 0 {
 		if err := httpx.DecodeJSON(r, &body); err != nil {
@@ -684,6 +690,10 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range body.Parameters {
 		params[k] = v
+	}
+	subgraphPayload := draft.SubgraphPayload
+	if body.SubgraphPayload != nil {
+		subgraphPayload = body.SubgraphPayload
 	}
 
 	// Automatically stage and bind the source provenance document as an attachment if the target ActionType
@@ -715,6 +725,79 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+
+	if draft.ExtractionMode == media.ExtractionModeSubgraph {
+		batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload)
+		if body.StageInScenario {
+			scenarioName := strings.TrimSpace(body.ScenarioName)
+			if scenarioName == "" {
+				scenarioName = fmt.Sprintf("Subgraph Draft %s", draft.ID)
+			}
+			scnID, scnResp, serr := h.createActionServiceScenario(ctx, r, actionBase, ont, scenarioName,
+				fmt.Sprintf("Staged multi-entity document extraction draft %s (%d child items)", draft.ID, len(batchReqs)-1))
+			if serr != nil {
+				httpx.WriteError(w, r, serr)
+				return
+			}
+			statusCode, respRaw, batchResp, _, callErr := h.invokeActionServiceBatch(ctx, r, actionBase, ont, false, scnID, batchReqs)
+			if callErr != nil {
+				httpx.WriteError(w, r, callErr)
+				return
+			}
+			if statusCode >= 400 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(statusCode)
+				_, _ = w.Write(respRaw)
+				return
+			}
+			stagedResp := map[string]any{
+				"stagedScenarioId": scnID,
+				"scenario":         scnResp,
+				"batch":            batchResp,
+			}
+			updated, uerr := h.Service.Media.SaveDraftScenarioStaged(ctx, ont, draft.ID, c.ID, body.ReviewNotes, params, subgraphPayload, stagedResp)
+			if uerr != nil {
+				httpx.WriteError(w, r, uerr)
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{
+				"draft":            updated,
+				"stagedInScenario": true,
+				"scenarioId":       scnID,
+				"scenario":         scnResp,
+				"actionResult":     batchResp,
+			})
+			return
+		}
+		if body.SubgraphPayload != nil {
+			_, _ = h.Service.Media.UpdateExtractionDraft(ctx, ont, draft.ID, c.ID, media.UpdateDraftRequest{
+				ExtractedFields: params,
+				SubgraphPayload: subgraphPayload,
+				ReviewNotes:     body.ReviewNotes,
+			})
+		}
+		statusCode, respRaw, batchResp, actionRID, callErr := h.invokeActionServiceBatch(ctx, r, actionBase, ont, true, "", batchReqs)
+		if callErr != nil {
+			httpx.WriteError(w, r, callErr)
+			return
+		}
+		if statusCode >= 400 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(statusCode)
+			_, _ = w.Write(respRaw)
+			return
+		}
+		updated, err := h.Service.Media.MarkDraftCommitResult(ctx, ont, draft.ID, "SUBMITTED", c.ID, body.ReviewNotes, actionRID, boundAttachmentID, params, batchResp)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"draft":        updated,
+			"actionResult": batchResp,
+		})
+		return
 	}
 
 	// Strictly execute target Action through standard action-service (preserving OpenFGA, Markings, Approvals, Code Rules & Audit).
@@ -777,7 +860,7 @@ func (h *Handler) createMediaPipeline(w http.ResponseWriter, r *http.Request) {
 	msID := chi.URLParam(r, "mediaSetId")
 	ctx := callerCtx(r.Context(), c)
 
-	// Validate targetActionType (and optional attachmentParam) against active compiled ontology.
+	// Validate targetActionType (and optional attachmentParam / SUBGRAPH blueprint) against active compiled ontology.
 	if compiled, err := h.Service.ontology(ctx, nil); err == nil && compiled != nil {
 		at := compiled.ActionTypes[strings.TrimSpace(req.TargetActionType)]
 		if at == nil {
@@ -791,6 +874,19 @@ func (h *Handler) createMediaPipeline(w http.ResponseWriter, r *http.Request) {
 					"attachmentParam %q must reference an attachment or string parameter on action %q", attParam, at.APIName))
 				return
 			}
+		}
+		extMode, merr := media.NormalizeExtractionMode(req.ExtractionMode)
+		if merr != nil {
+			httpx.WriteError(w, r, merr)
+			return
+		}
+		if extMode == media.ExtractionModeSubgraph {
+			normBP, berr := media.ValidateSubgraphBlueprint(compiled, req.SubgraphBlueprint)
+			if berr != nil {
+				httpx.WriteError(w, r, berr)
+				return
+			}
+			req.SubgraphBlueprint = normBP
 		}
 	}
 
@@ -820,20 +916,35 @@ func (h *Handler) updateMediaPipeline(w http.ResponseWriter, r *http.Request) {
 	pipelineID := chi.URLParam(r, "pipelineId")
 	ctx := callerCtx(r.Context(), c)
 
-	if strings.TrimSpace(req.TargetActionType) != "" {
+	if strings.TrimSpace(req.TargetActionType) != "" || strings.TrimSpace(req.ExtractionMode) != "" || req.SubgraphBlueprint != nil {
 		if compiled, err := h.Service.ontology(ctx, nil); err == nil && compiled != nil {
-			at := compiled.ActionTypes[strings.TrimSpace(req.TargetActionType)]
-			if at == nil {
-				httpx.WriteError(w, r, apperr.BadRequest("ACTION_TYPE_NOT_FOUND", "targetActionType %q not found in ontology %q", req.TargetActionType, ont))
-				return
-			}
-			if attParam := strings.TrimSpace(req.AttachmentParam); attParam != "" {
-				p := at.Parameters[attParam]
-				if p == nil || (p.Type.Base != spec.TAttachment && p.Type.Base != spec.TString) {
-					httpx.WriteError(w, r, apperr.BadRequest("INVALID_ATTACHMENT_PARAM",
-						"attachmentParam %q must reference an attachment or string parameter on action %q", attParam, at.APIName))
+			if strings.TrimSpace(req.TargetActionType) != "" {
+				at := compiled.ActionTypes[strings.TrimSpace(req.TargetActionType)]
+				if at == nil {
+					httpx.WriteError(w, r, apperr.BadRequest("ACTION_TYPE_NOT_FOUND", "targetActionType %q not found in ontology %q", req.TargetActionType, ont))
 					return
 				}
+				if attParam := strings.TrimSpace(req.AttachmentParam); attParam != "" {
+					p := at.Parameters[attParam]
+					if p == nil || (p.Type.Base != spec.TAttachment && p.Type.Base != spec.TString) {
+						httpx.WriteError(w, r, apperr.BadRequest("INVALID_ATTACHMENT_PARAM",
+							"attachmentParam %q must reference an attachment or string parameter on action %q", attParam, at.APIName))
+						return
+					}
+				}
+			}
+			extMode, merr := media.NormalizeExtractionMode(req.ExtractionMode)
+			if merr != nil {
+				httpx.WriteError(w, r, merr)
+				return
+			}
+			if extMode == media.ExtractionModeSubgraph || req.SubgraphBlueprint != nil {
+				normBP, berr := media.ValidateSubgraphBlueprint(compiled, req.SubgraphBlueprint)
+				if berr != nil {
+					httpx.WriteError(w, r, berr)
+					return
+				}
+				req.SubgraphBlueprint = normBP
 			}
 		}
 	}
@@ -971,37 +1082,42 @@ func (h *Handler) executeExtractionPipeline(
 		visionExec = &media.VisionExtractor{Provider: "openai"}
 	}
 	out, err := visionExec.Extract(ctx, compiled, doc, chunks, rawBytes, media.ExtractDraftRequest{
-		MediaSetID:       doc.MediaSetID,
-		DocumentID:       doc.ID,
-		TargetObjectType: pipe.TargetObjectType,
-		TargetActionType: pipe.TargetActionType,
-		ProviderMode:     mode,
-		Model:            pipe.ModelName,
-		Instructions:     pipe.Instructions,
+		MediaSetID:        doc.MediaSetID,
+		DocumentID:        doc.ID,
+		TargetObjectType:  pipe.TargetObjectType,
+		TargetActionType:  pipe.TargetActionType,
+		ExtractionMode:    pipe.ExtractionMode,
+		SubgraphBlueprint: pipe.SubgraphBlueprint,
+		ProviderMode:      mode,
+		Model:             pipe.ModelName,
+		Instructions:      pipe.Instructions,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	minConf := media.ComputeMinConfidence(out.Citations)
+	minConf := media.ComputeSubgraphMinConfidence(out.Citations, out.SubgraphPayload)
 	draft, err := h.Service.Media.CreateExtractionDraft(ctx, media.ExtractionDraft{
-		Ontology:         ont,
-		MediaSetID:       doc.MediaSetID,
-		DocumentID:       doc.ID,
-		DocumentVersion:  doc.VersionNum,
-		PipelineID:       pipe.ID,
-		TargetObjectType: out.TargetObjectType,
-		TargetActionType: out.TargetActionType,
-		ProviderMode:     out.ProviderMode,
-		ProviderName:     out.ProviderName,
-		ModelName:        out.ModelName,
-		Instructions:     pipe.Instructions,
-		ExtractedFields:  out.Fields,
-		FieldCitations:   out.Citations,
-		MinConfidence:    minConf,
-		Warnings:         out.Warnings,
-		Status:           "PENDING_REVIEW",
-		CreatedBy:        c.ID,
+		Ontology:            ont,
+		MediaSetID:          doc.MediaSetID,
+		DocumentID:          doc.ID,
+		DocumentVersion:     doc.VersionNum,
+		PipelineID:          pipe.ID,
+		TargetObjectType:    out.TargetObjectType,
+		TargetActionType:    out.TargetActionType,
+		ExtractionMode:      out.ExtractionMode,
+		ProviderMode:        out.ProviderMode,
+		ProviderName:        out.ProviderName,
+		ModelName:           out.ModelName,
+		Instructions:        pipe.Instructions,
+		ExtractedFields:     out.Fields,
+		FieldCitations:      out.Citations,
+		SubgraphPayload:     out.SubgraphPayload,
+		ChildCitationBBoxes: out.ChildCitationBBoxes,
+		MinConfidence:       minConf,
+		Warnings:            out.Warnings,
+		Status:              "PENDING_REVIEW",
+		CreatedBy:           c.ID,
 	})
 	if err != nil {
 		return nil, err
@@ -1038,9 +1154,23 @@ func (h *Handler) executeExtractionPipeline(
 					res.Draft = updated
 				}
 			} else {
-				statusCode, respRaw, actionResp, actionRID, callErr := h.invokeActionService(
-					ctx, r, actionBase, ont, draft.TargetActionType, "pipe-"+draft.ID, params,
+				var (
+					statusCode int
+					respRaw    []byte
+					actionResp map[string]any
+					actionRID  string
+					callErr    error
 				)
+				if draft.ExtractionMode == media.ExtractionModeSubgraph {
+					batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, draft.SubgraphPayload)
+					statusCode, respRaw, actionResp, actionRID, callErr = h.invokeActionServiceBatch(
+						ctx, r, actionBase, ont, true, "", batchReqs,
+					)
+				} else {
+					statusCode, respRaw, actionResp, actionRID, callErr = h.invokeActionService(
+						ctx, r, actionBase, ont, draft.TargetActionType, "pipe-"+draft.ID, params,
+					)
+				}
 				if callErr != nil {
 					if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
 						fmt.Sprintf("auto-commit call failed: %v", apperr.As(callErr).Message)); werr == nil && updated != nil {
@@ -1221,6 +1351,142 @@ func (h *Handler) invokeActionService(
 		}
 	}
 	return resp.StatusCode, respRaw, actionResp, actionRID, nil
+}
+
+func buildSubgraphBatchRequests(rootActionType string, rootParams map[string]any, payload *media.SubgraphExtractionPayload) []map[string]any {
+	rootStepID := media.DefaultSubgraphRootStepID
+	if payload != nil && strings.TrimSpace(payload.RootStepID) != "" {
+		rootStepID = strings.TrimSpace(payload.RootStepID)
+	}
+	reqs := []map[string]any{{
+		"stepId":      rootStepID,
+		"actionType":  rootActionType,
+		"parameters":  rootParams,
+		"returnEdits": true,
+	}}
+	if payload != nil {
+		for idx, ch := range payload.Children {
+			stepID := strings.TrimSpace(ch.StepID)
+			if stepID == "" {
+				stepID = fmt.Sprintf("child_%d", idx+1)
+			}
+			fields := ch.Fields
+			if fields == nil {
+				fields = map[string]any{}
+			}
+			reqs = append(reqs, map[string]any{
+				"stepId":      stepID,
+				"actionType":  ch.TargetActionType,
+				"parameters":  fields,
+				"returnEdits": true,
+			})
+		}
+	}
+	return reqs
+}
+
+func (h *Handler) invokeActionServiceBatch(
+	ctx context.Context,
+	r *http.Request,
+	actionBase, ont string,
+	atomic bool,
+	scenarioID string,
+	requests []map[string]any,
+) (int, []byte, map[string]any, string, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/actions/applyBatch",
+		actionBase, url.PathEscape(ont))
+	reqPayload, _ := json.Marshal(map[string]any{
+		"atomic":      atomic,
+		"returnEdits": true,
+		"requests":    requests,
+	})
+	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqPayload))
+	if err != nil {
+		return 0, nil, nil, "", err
+	}
+	outReq.Header.Set("Content-Type", "application/json")
+	for _, hdr := range []string{
+		"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of",
+		"X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings",
+		"X-Onto-Scenario", "X-Onto-Branch", "X-Onto-Function-Version",
+	} {
+		if v := r.Header.Get(hdr); v != "" {
+			outReq.Header.Set(hdr, v)
+		}
+	}
+	if strings.TrimSpace(scenarioID) != "" {
+		outReq.Header.Set("X-Onto-Scenario", strings.TrimSpace(scenarioID))
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		return 0, nil, nil, "", apperr.New(http.StatusBadGateway, "ACTION_SERVICE_CALL_FAILED", "call action-service batch: %v", err)
+	}
+	defer resp.Body.Close()
+	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	var batchResp map[string]any
+	if len(respRaw) > 0 {
+		_ = json.Unmarshal(respRaw, &batchResp)
+	}
+	actionRID := ""
+	if results, ok := batchResp["results"].([]any); ok && len(results) > 0 {
+		if firstItem, ok := results[0].(map[string]any); ok {
+			if resObj, ok := firstItem["result"].(map[string]any); ok {
+				if rid, ok := resObj["actionRid"].(string); ok {
+					actionRID = strings.TrimSpace(rid)
+				}
+			}
+		}
+	}
+	return resp.StatusCode, respRaw, batchResp, actionRID, nil
+}
+
+func (h *Handler) createActionServiceScenario(
+	ctx context.Context,
+	r *http.Request,
+	actionBase, ont, name, description string,
+) (string, map[string]any, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/scenarios", actionBase, url.PathEscape(ont))
+	reqPayload, _ := json.Marshal(map[string]any{
+		"name":        name,
+		"description": description,
+	})
+	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqPayload))
+	if err != nil {
+		return "", nil, err
+	}
+	outReq.Header.Set("Content-Type", "application/json")
+	for _, hdr := range []string{
+		"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of",
+		"X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings",
+		"X-Onto-Branch", "X-Onto-Function-Version",
+	} {
+		if v := r.Header.Get(hdr); v != "" {
+			outReq.Header.Set(hdr, v)
+		}
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		return "", nil, apperr.New(http.StatusBadGateway, "ACTION_SERVICE_CALL_FAILED", "create scenario on action-service: %v", err)
+	}
+	defer resp.Body.Close()
+	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	var out map[string]any
+	if len(respRaw) > 0 {
+		_ = json.Unmarshal(respRaw, &out)
+	}
+	if resp.StatusCode >= 400 {
+		return "", nil, apperr.New(resp.StatusCode, "SCENARIO_CREATE_FAILED", "%s", extractErrorMessage(respRaw, resp.StatusCode))
+	}
+	scnID, _ := out["scenarioId"].(string)
+	if strings.TrimSpace(scnID) == "" {
+		scnID, _ = out["id"].(string)
+	}
+	if strings.TrimSpace(scnID) == "" {
+		return "", nil, apperr.New(http.StatusBadGateway, "SCENARIO_CREATE_FAILED", "action-service returned empty scenarioId")
+	}
+	return strings.TrimSpace(scnID), out, nil
 }
 
 func extractErrorMessage(raw []byte, statusCode int) string {

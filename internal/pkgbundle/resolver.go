@@ -29,6 +29,7 @@ type AssetOwnership struct {
 	FunctionTypes    []string `json:"functionTypes,omitempty"`
 	ObjectViews      []string `json:"objectViews,omitempty"`
 	WorkshopApps     []string `json:"workshopApps,omitempty"`
+	SkillTypes       []string `json:"skillTypes,omitempty"`
 	AgentTypes       []string `json:"agentTypes,omitempty"`
 	CodeRules        []string `json:"codeRules,omitempty"`
 	Files            []string `json:"files,omitempty"`
@@ -104,6 +105,7 @@ func ExtractOwnership(ont *spec.CompiledOntology, files []FileEntry) AssetOwners
 	own.FunctionTypes = mapKeys(ont.FunctionTypes)
 	own.ObjectViews = mapKeys(ont.ObjectViews)
 	own.WorkshopApps = mapKeys(ont.WorkshopApps)
+	own.SkillTypes = mapKeys(ont.SkillTypes)
 	own.AgentTypes = mapKeys(ont.AgentTypes)
 	own.CodeRules = mapKeys(ont.CodeRules)
 	return own
@@ -113,7 +115,7 @@ func ExtractOwnership(ont *spec.CompiledOntology, files []FileEntry) AssetOwners
 func (a AssetOwnership) IsEmpty() bool {
 	return len(a.ObjectTypes) == 0 && len(a.Interfaces) == 0 && len(a.SharedProperties) == 0 &&
 		len(a.LinkTypes) == 0 && len(a.ActionTypes) == 0 && len(a.FunctionTypes) == 0 &&
-		len(a.ObjectViews) == 0 && len(a.WorkshopApps) == 0 && len(a.AgentTypes) == 0 &&
+		len(a.ObjectViews) == 0 && len(a.WorkshopApps) == 0 && len(a.SkillTypes) == 0 && len(a.AgentTypes) == 0 &&
 		len(a.CodeRules) == 0
 }
 
@@ -129,6 +131,7 @@ func ExtractOwnershipFromFiles(files []FileEntry) AssetOwnership {
 		"functionTypes":    {},
 		"objectViews":      {},
 		"workshopApps":     {},
+		"skillTypes":       {},
 		"agentTypes":       {},
 		"codeRules":        {},
 	}
@@ -204,6 +207,10 @@ func ExtractOwnershipFromFiles(files []FileEntry) AssetOwnership {
 			extractOne("workshopApps", val)
 		case "workshopApps":
 			extractList("workshopApps", val)
+		case "skillType":
+			extractOne("skillTypes", val)
+		case "skillTypes":
+			extractList("skillTypes", val)
 		case "agentType":
 			extractOne("agentTypes", val)
 		case "agentTypes":
@@ -224,6 +231,7 @@ func ExtractOwnershipFromFiles(files []FileEntry) AssetOwnership {
 		FunctionTypes:    mapKeys(sets["functionTypes"]),
 		ObjectViews:      mapKeys(sets["objectViews"]),
 		WorkshopApps:     mapKeys(sets["workshopApps"]),
+		SkillTypes:       mapKeys(sets["skillTypes"]),
 		AgentTypes:       mapKeys(sets["agentTypes"]),
 		CodeRules:        mapKeys(sets["codeRules"]),
 		Files:            ownFiles,
@@ -265,6 +273,7 @@ func CheckOwnershipConflicts(incomingPkg string, incoming AssetOwnership, existi
 	checkKind("functionType", incoming.FunctionTypes, func(a AssetOwnership) []string { return a.FunctionTypes })
 	checkKind("objectView", incoming.ObjectViews, func(a AssetOwnership) []string { return a.ObjectViews })
 	checkKind("workshopApp", incoming.WorkshopApps, func(a AssetOwnership) []string { return a.WorkshopApps })
+	checkKind("skillType", incoming.SkillTypes, func(a AssetOwnership) []string { return a.SkillTypes })
 	checkKind("agentType", incoming.AgentTypes, func(a AssetOwnership) []string { return a.AgentTypes })
 	checkKind("codeRule", incoming.CodeRules, func(a AssetOwnership) []string { return a.CodeRules })
 	return conflicts

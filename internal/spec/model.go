@@ -1249,16 +1249,35 @@ func (l *CustomPredicateList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// CrossObjectInvariantCheck declares a SQL-pushed cross-object semantic conservation invariant (HC006).
+type CrossObjectInvariantCheck struct {
+	Name              string          `yaml:"name" json:"name"`
+	Kind              string          `yaml:"kind" json:"kind"` // LINK_CARDINALITY | AGGREGATE_EQUALITY
+	Link              string          `yaml:"link" json:"link"` // navigation apiName on this ObjectType or LinkType apiName
+	Where             map[string]any  `yaml:"where,omitempty" json:"where,omitempty"`
+	TargetWhere       map[string]any  `yaml:"targetWhere,omitempty" json:"targetWhere,omitempty"`
+	MinCount          *int64          `yaml:"minCount,omitempty" json:"minCount,omitempty"`
+	MaxCount          *int64          `yaml:"maxCount,omitempty" json:"maxCount,omitempty"`
+	SourceProperty    string          `yaml:"sourceProperty,omitempty" json:"sourceProperty,omitempty"`
+	TargetProperty    string          `yaml:"targetProperty,omitempty" json:"targetProperty,omitempty"`
+	Aggregate         string          `yaml:"aggregate,omitempty" json:"aggregate,omitempty"` // sum | count | min | max
+	Tolerance         *float64        `yaml:"tolerance,omitempty" json:"tolerance,omitempty"`
+	MaxViolationRatio float64         `yaml:"maxViolationRatio,omitempty" json:"maxViolationRatio,omitempty"`
+	Severity          HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure         HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
 // HealthChecksConfig declares Data Health checks attached to an ObjectType.
 type HealthChecksConfig struct {
-	Freshness            *FreshnessCheck      `yaml:"freshness,omitempty" json:"freshness,omitempty"`
-	Completeness         []CompletenessCheck  `yaml:"completeness,omitempty" json:"completeness,omitempty"`
-	ReferentialIntegrity []RefIntegrityCheck  `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
-	Uniqueness           []UniquenessCheck    `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
-	VolumeDrift          *VolumeDriftCheck    `yaml:"volumeDrift,omitempty" json:"volumeDrift,omitempty"`
-	NumericBounds        []NumericBoundsCheck `yaml:"numericBounds,omitempty" json:"numericBounds,omitempty"`
-	Distribution         []NumericBoundsCheck `yaml:"distribution,omitempty" json:"distribution,omitempty"`
-	CustomPredicate      CustomPredicateList  `yaml:"customPredicate,omitempty" json:"customPredicate,omitempty"`
+	Freshness             *FreshnessCheck             `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	Completeness          []CompletenessCheck         `yaml:"completeness,omitempty" json:"completeness,omitempty"`
+	ReferentialIntegrity  []RefIntegrityCheck         `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
+	Uniqueness            []UniquenessCheck           `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
+	VolumeDrift           *VolumeDriftCheck           `yaml:"volumeDrift,omitempty" json:"volumeDrift,omitempty"`
+	NumericBounds         []NumericBoundsCheck        `yaml:"numericBounds,omitempty" json:"numericBounds,omitempty"`
+	Distribution          []NumericBoundsCheck        `yaml:"distribution,omitempty" json:"distribution,omitempty"`
+	CustomPredicate       CustomPredicateList         `yaml:"customPredicate,omitempty" json:"customPredicate,omitempty"`
+	CrossObjectInvariants []CrossObjectInvariantCheck `yaml:"crossObjectInvariants,omitempty" json:"crossObjectInvariants,omitempty"`
 }
 
 // SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).
@@ -1459,6 +1478,8 @@ type CompiledOntology struct {
 	WritebackSinks map[string]*WritebackSink `json:"writebackSinks,omitempty"`
 	// EventSubscriptions holds governed real-time security-trimmed event stream subscriptions (ES001).
 	EventSubscriptions map[string]*EventSubscription `json:"eventSubscriptions,omitempty"`
+	// SkillTypes holds first-class versioned SOP / playbook skill definitions (SK001).
+	SkillTypes map[string]*SkillType `json:"skillTypes,omitempty"`
 	// AgentTypes holds versioned declarative AI Agent definitions published with this ontology version.
 	AgentTypes map[string]*AgentType `json:"agentTypes,omitempty"`
 	// Exports declares the explicit read-only federation allow-list published by this ontology (FD001).
@@ -1494,12 +1515,38 @@ type AgentKnowledgeSource struct {
 	Mode     string  `yaml:"mode,omitempty" json:"mode,omitempty"` // hybrid | semantic | keyword
 }
 
+// SkillStep defines one ordered SOP step inside a first-class SkillType (SK001).
+type SkillStep struct {
+	ID           string `yaml:"id" json:"id"`
+	Title        string `yaml:"title" json:"title"`
+	Instruction  string `yaml:"instruction" json:"instruction"`
+	ActionType   string `yaml:"actionType,omitempty" json:"actionType,omitempty"`
+	FunctionType string `yaml:"functionType,omitempty" json:"functionType,omitempty"`
+}
+
+// SkillType is a first-class versioned domain SOP playbook published alongside ontology YAML (SK001).
+type SkillType struct {
+	APIName       string      `yaml:"apiName" json:"apiName"`
+	DisplayName   string      `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description   string      `yaml:"description" json:"description"`
+	I18n          I18nMap     `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Triggers      []string    `yaml:"triggers,omitempty" json:"triggers,omitempty"`
+	When          string      `yaml:"when,omitempty" json:"when,omitempty"`
+	Steps         []SkillStep `yaml:"steps,omitempty" json:"steps,omitempty"`
+	Body          string      `yaml:"body,omitempty" json:"body,omitempty"`
+	ActionTypes   []string    `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
+	FunctionTypes []string    `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
+	Tags          []string    `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Pos           SourcePos   `yaml:"-" json:"-"`
+}
+
 // AgentCapabilities declares the allow-listed ontology assets and tools an AgentType may access.
 type AgentCapabilities struct {
 	ObjectTypes      []string               `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
 	LinkTypes        []string               `yaml:"linkTypes,omitempty" json:"linkTypes,omitempty"`
 	ActionTypes      []string               `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
 	FunctionTypes    []string               `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
+	Skills           []string               `yaml:"skills,omitempty" json:"skills,omitempty"`
 	SavedObjectSets  []string               `yaml:"savedObjectSets,omitempty" json:"savedObjectSets,omitempty"`
 	MCPServers       []string               `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
 	KnowledgeSources []AgentKnowledgeSource `yaml:"knowledgeSources,omitempty" json:"knowledgeSources,omitempty"`

@@ -212,6 +212,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/actions/applyBatch:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: applyMultiActionBatch
+      summary: Run heterogeneous actions with symbolic {{$batch.<stepId>}} primary key references
+      tags:
+      - actions
+      description: Executes multiple action invocations (which may target different ActionTypes) sequentially or in a single all-or-nothing PostgreSQL transaction when atomic=true. Items declaring stepId expose their created/modified primary key to subsequent steps via {{$batch.<stepId>}} placeholders.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRequest'
+      responses:
+        '200':
+          description: One result or error per item, in order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/ontologies/{ont}/actions/{action}/applyBatch:
     parameters:
     - name: ont

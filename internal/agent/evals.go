@@ -743,9 +743,10 @@ func round4(v float64) float64 {
 // ---------- In-Memory EvalStore ----------
 
 type MemoryEvalStore struct {
-	mu     sync.RWMutex
-	suites map[string]EvalSuite // id -> suite
-	runs   []EvalRun
+	mu         sync.RWMutex
+	suites     map[string]EvalSuite // id -> suite
+	runs       []EvalRun
+	matrixRuns []EvalMatrixRun
 }
 
 func NewMemoryEvalStore() *MemoryEvalStore {

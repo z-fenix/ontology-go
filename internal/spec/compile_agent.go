@@ -19,6 +19,7 @@ type rawAgentCapabilities struct {
 	LinkTypes        []string               `yaml:"linkTypes"`
 	ActionTypes      []string               `yaml:"actionTypes"`
 	FunctionTypes    []string               `yaml:"functionTypes"`
+	Skills           []string               `yaml:"skills"`
 	SavedObjectSets  []string               `yaml:"savedObjectSets"`
 	MCPServers       []string               `yaml:"mcpServers"`
 	KnowledgeSources []AgentKnowledgeSource `yaml:"knowledgeSources"`
@@ -154,7 +155,7 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 	if r.Capabilities != nil {
 		cn := fieldNode(n, "capabilities")
 		c.checkKeys(f, cn, p+".capabilities",
-			"objectTypes", "linkTypes", "actionTypes", "functionTypes",
+			"objectTypes", "linkTypes", "actionTypes", "functionTypes", "skills",
 			"savedObjectSets", "mcpServers", "knowledgeSources", "subAgents", "allowReadTools",
 		)
 		if r.Capabilities.AllowReadTools != nil {
@@ -164,6 +165,7 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		caps.LinkTypes = append([]string(nil), r.Capabilities.LinkTypes...)
 		caps.ActionTypes = append([]string(nil), r.Capabilities.ActionTypes...)
 		caps.FunctionTypes = append([]string(nil), r.Capabilities.FunctionTypes...)
+		caps.Skills = append([]string(nil), r.Capabilities.Skills...)
 		caps.SavedObjectSets = append([]string(nil), r.Capabilities.SavedObjectSets...)
 		caps.MCPServers = append([]string(nil), r.Capabilities.MCPServers...)
 		for i, ks := range r.Capabilities.KnowledgeSources {
@@ -212,9 +214,41 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 			if strings.HasPrefix(otName, "@") {
 				ifName := strings.TrimPrefix(otName, "@")
 				if _, ok := c.out.InterfaceTypes[ifName]; !ok {
-					c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
-						"unknown interfaceType %q%s", ifName, didYouMean(ifName, keys(c.out.InterfaceTypes)))
+					if alias, rem, hasDot := strings.Cut(ifName, "."); hasDot {
+						if up, aliasOK := c.importByAlias[alias]; !aliasOK {
+							c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+								"federated interfaceType %q uses undeclared import alias %q", ifName, alias)
+						} else {
+							c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+								"interfaceType %q is not exported by imported ontology %q", rem, up.APIName)
+						}
+					} else {
+						c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+							"unknown interfaceType %q%s", ifName, didYouMean(ifName, keys(c.out.InterfaceTypes)))
+					}
 				}
+				continue
+			}
+			if alias, remoteName, hasDot := strings.Cut(otName, "."); hasDot {
+				up, aliasOK := c.importByAlias[alias]
+				if !aliasOK {
+					c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+						"federated objectType %q uses undeclared import alias %q", otName, alias)
+					continue
+				}
+				targetOT := up.ObjectTypes[remoteName]
+				if targetOT == nil {
+					c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+						"federated objectType %q not found in imported ontology %q", remoteName, up.APIName)
+					continue
+				}
+				if up.Exports == nil || !sliceContainsStr(up.Exports.ObjectTypes, remoteName) {
+					c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+						"objectType %q is not exported by imported ontology %q (add it to %s ontology.exports.objectTypes)",
+						remoteName, up.APIName, up.APIName)
+					continue
+				}
+				c.snapshotImportedObjectType(alias, up, targetOT)
 				continue
 			}
 			if _, ok := c.out.ObjectTypes[otName]; !ok {
@@ -229,6 +263,11 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 			}
 		}
 		for _, actName := range caps.ActionTypes {
+			if strings.Contains(actName, ".") {
+				c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
+					"cross-ontology actionType %q is forbidden; federated agent capabilities are strictly read-only", actName)
+				continue
+			}
 			act, ok := c.out.ActionTypes[actName]
 			if !ok {
 				c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
@@ -245,6 +284,47 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 				c.errf("AG002", fieldPos(f, cn, "functionTypes"), p+".capabilities.functionTypes",
 					"unknown functionType %q%s", fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
 			}
+		}
+		seenSkill := map[string]bool{}
+		var normSkills []string
+		for _, skName := range caps.Skills {
+			skName = strings.TrimSpace(skName)
+			if skName == "" {
+				c.errf("SK001", fieldPos(f, cn, "skills"), p+".capabilities.skills", "skills entry must not be empty")
+				continue
+			}
+			if seenSkill[skName] {
+				continue
+			}
+			seenSkill[skName] = true
+			sk, ok := c.out.SkillTypes[skName]
+			if !ok {
+				c.errf("SK001", fieldPos(f, cn, "skills"), p+".capabilities.skills",
+					"unknown skillType %q%s", skName, didYouMean(skName, keys(c.out.SkillTypes)))
+				continue
+			}
+			if r.Capabilities.ActionTypes != nil {
+				for _, reqAct := range sk.ActionTypes {
+					if !sliceContainsStr(caps.ActionTypes, reqAct) {
+						c.errf("SK001", fieldPos(f, cn, "skills"), p+".capabilities.skills",
+							"skillType %q requires actionType %q which is not granted in agentType %q capabilities.actionTypes",
+							skName, reqAct, r.APIName)
+					}
+				}
+			}
+			if r.Capabilities.FunctionTypes != nil {
+				for _, reqFn := range sk.FunctionTypes {
+					if !sliceContainsStr(caps.FunctionTypes, reqFn) {
+						c.errf("SK001", fieldPos(f, cn, "skills"), p+".capabilities.skills",
+							"skillType %q requires functionType %q which is not granted in agentType %q capabilities.functionTypes",
+							skName, reqFn, r.APIName)
+					}
+				}
+			}
+			normSkills = append(normSkills, skName)
+		}
+		if r.Capabilities.Skills != nil {
+			caps.Skills = normSkills
 		}
 	}
 

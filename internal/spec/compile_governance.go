@@ -16,7 +16,7 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 	hn := fieldNode(n, "healthChecks")
 	hp := p + ".healthChecks"
 	if hn != nil {
-		c.checkKeys(f, hn, hp, "freshness", "completeness", "referentialIntegrity", "uniqueness", "volumeDrift", "numericBounds", "distribution", "customPredicate")
+		c.checkKeys(f, hn, hp, "freshness", "completeness", "referentialIntegrity", "uniqueness", "volumeDrift", "numericBounds", "distribution", "customPredicate", "crossObjectInvariants")
 	}
 
 	validateSeverityAndOnFailure := func(ruleCode, path string, sev *HealthSeverity, onFailure *HealthOnFailure) {
@@ -179,6 +179,176 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 			c.errf("HC005", posOf(f, hn), cp+".where", "%s", err.Error())
 		}
 		validateSeverityAndOnFailure("HC005", cp, &chk.Severity, &chk.OnFailure)
+	}
+
+	c.checkCrossObjectInvariants(f, hn, hp, ot, hc.CrossObjectInvariants, validateSeverityAndOnFailure)
+}
+
+func (c *compiler) checkCrossObjectInvariants(
+	f string,
+	hn *yaml.Node,
+	hp string,
+	ot *ObjectType,
+	invariants []CrossObjectInvariantCheck,
+	validateSeverityAndOnFailure func(ruleCode, path string, sev *HealthSeverity, onFailure *HealthOnFailure),
+) {
+	if len(invariants) == 0 {
+		return
+	}
+	seenNames := map[string]bool{}
+	invListNode := fieldNode(hn, "crossObjectInvariants")
+	for i := range invariants {
+		chk := &invariants[i]
+		ip := fmt.Sprintf("%s.crossObjectInvariants[%d]", hp, i)
+		var itemNode *yaml.Node
+		if invListNode != nil && i < len(invListNode.Content) {
+			itemNode = invListNode.Content[i]
+			c.checkKeys(f, itemNode, ip,
+				"name", "kind", "link", "where", "targetWhere",
+				"minCount", "maxCount", "sourceProperty", "targetProperty", "aggregate", "tolerance",
+				"maxViolationRatio", "severity", "onFailure",
+			)
+		}
+		pos := posOf(f, hn)
+		if itemNode != nil {
+			pos = posOf(f, itemNode)
+		}
+		if ot.IsVirtual() || ot.IsVirtualTable() {
+			c.errf("HC006", pos, ip, "crossObjectInvariants require a materialized PostgreSQL objectType; %s is virtual", ot.APIName)
+			continue
+		}
+
+		name := strings.TrimSpace(chk.Name)
+		if name == "" {
+			c.errf("HC006", pos, ip+".name", "crossObjectInvariant requires a non-empty name")
+		} else if seenNames[name] {
+			c.errf("HC006", pos, ip+".name", "duplicate crossObjectInvariant name %q on %s", name, ot.APIName)
+		} else {
+			seenNames[name] = true
+			chk.Name = name
+		}
+
+		if chk.MaxViolationRatio < 0 || chk.MaxViolationRatio > 1 {
+			c.errf("HC006", pos, ip+".maxViolationRatio", "maxViolationRatio must be between 0 and 1; got %v", chk.MaxViolationRatio)
+		}
+
+		if len(chk.Where) > 0 {
+			if err := validateHealthWhereMap(ot, chk.Where); err != nil {
+				c.errf("HC006", pos, ip+".where", "%s", err.Error())
+			}
+		}
+
+		// Resolve link either by navigation apiName on ot or by LinkType apiName anchored on ot.
+		linkName := strings.TrimSpace(chk.Link)
+		var targetOT *ObjectType
+		var targetProps map[string]*Property
+		var targetVirtual bool
+		if linkName == "" {
+			c.errf("HC006", pos, ip+".link", "crossObjectInvariant requires a non-empty link name")
+		} else {
+			nav, ok := c.out.Navigate(ot.APIName, linkName)
+			if !ok {
+				if lt := c.out.LinkTypes[linkName]; lt != nil {
+					if lt.From.ObjectType == ot.APIName {
+						nav = &Navigation{Link: lt, FromSide: true, Target: lt.To.ObjectType, TargetOntology: lt.TargetOntology, Many: lt.From.Cardinality == CardMany}
+						ok = true
+					} else if !lt.IsCrossOntology() && lt.To.ObjectType == ot.APIName {
+						nav = &Navigation{Link: lt, FromSide: false, Target: lt.From.ObjectType, Many: lt.To.Cardinality == CardMany}
+						ok = true
+					}
+				}
+			}
+			if !ok || nav == nil || nav.Link == nil {
+				c.errf("HC006", pos, ip+".link", "crossObjectInvariant link %q not found on %s%s",
+					linkName, ot.APIName, didYouMean(linkName, c.out.NavigationNames(ot.APIName)))
+			} else if nav.Link.IsVirtual() {
+				c.errf("HC006", pos, ip+".link", "crossObjectInvariant link %q cannot be a virtual link", linkName)
+			} else if nav.TargetOntology != "" {
+				imp := c.out.ImportedObjectTypes[nav.TargetOntology+"."+nav.Target]
+				if imp == nil {
+					c.errf("HC006", pos, ip+".link", "cross-ontology target %s.%s metadata unavailable", nav.TargetOntology, nav.Target)
+				} else if imp.IsVirtualTable {
+					targetVirtual = true
+					c.errf("HC006", pos, ip+".link", "crossObjectInvariant target %s.%s is a VIRTUAL external table and cannot push down SQL", nav.TargetOntology, nav.Target)
+				} else {
+					targetProps = imp.Properties
+					targetOT = &ObjectType{APIName: imp.APIName, Properties: imp.Properties, PrimaryKey: imp.PrimaryKey}
+				}
+			} else {
+				targetOT = c.out.ObjectTypes[nav.Target]
+				if targetOT == nil {
+					c.errf("HC006", pos, ip+".link", "crossObjectInvariant link %q target objectType %q not found", linkName, nav.Target)
+				} else if targetOT.IsVirtual() || targetOT.IsVirtualTable() {
+					targetVirtual = true
+					c.errf("HC006", pos, ip+".link", "crossObjectInvariant target objectType %q must be materialized (not virtual)", targetOT.APIName)
+				} else {
+					targetProps = targetOT.Properties
+				}
+			}
+		}
+
+		if len(chk.TargetWhere) > 0 && targetOT != nil && !targetVirtual {
+			if err := validateHealthWhereMap(targetOT, chk.TargetWhere); err != nil {
+				c.errf("HC006", pos, ip+".targetWhere", "%s", err.Error())
+			}
+		}
+
+		kind := strings.ToUpper(strings.TrimSpace(chk.Kind))
+		chk.Kind = kind
+		switch kind {
+		case "LINK_CARDINALITY":
+			if chk.MinCount == nil && chk.MaxCount == nil {
+				c.errf("HC006", pos, ip, "LINK_CARDINALITY invariant requires at least one of minCount or maxCount")
+			}
+			if chk.MinCount != nil && *chk.MinCount < 0 {
+				c.errf("HC006", pos, ip+".minCount", "minCount must be >= 0; got %d", *chk.MinCount)
+			}
+			if chk.MaxCount != nil && *chk.MaxCount < 0 {
+				c.errf("HC006", pos, ip+".maxCount", "maxCount must be >= 0; got %d", *chk.MaxCount)
+			}
+			if chk.MinCount != nil && chk.MaxCount != nil && *chk.MinCount > *chk.MaxCount {
+				c.errf("HC006", pos, ip, "minCount (%d) must be <= maxCount (%d)", *chk.MinCount, *chk.MaxCount)
+			}
+		case "AGGREGATE_EQUALITY":
+			srcPropName := strings.TrimSpace(chk.SourceProperty)
+			srcProp := ot.Properties[srcPropName]
+			switch {
+			case srcPropName == "":
+				c.errf("HC006", pos, ip+".sourceProperty", "AGGREGATE_EQUALITY invariant requires sourceProperty")
+			case srcProp == nil:
+				c.errf("HC006", pos, ip+".sourceProperty", "sourceProperty %q not found on %s%s", srcPropName, ot.APIName, didYouMean(srcPropName, ot.PropertyOrder))
+			case srcProp.IsDerived() || srcProp.Cipher != nil || !isNumericHealthBase(srcProp.Type.Base):
+				c.errf("HC006", pos, ip+".sourceProperty", "sourceProperty %s.%s must be a stored non-Cipher numeric column (integer/long/double/decimal), got %s", ot.APIName, srcPropName, srcProp.Type.String())
+			}
+			agg := strings.ToLower(strings.TrimSpace(chk.Aggregate))
+			chk.Aggregate = agg
+			switch agg {
+			case "sum", "min", "max":
+				tgtPropName := strings.TrimSpace(chk.TargetProperty)
+				if tgtPropName == "" {
+					c.errf("HC006", pos, ip+".targetProperty", "AGGREGATE_EQUALITY with aggregate=%q requires targetProperty", agg)
+				} else if targetProps != nil {
+					tp := targetProps[tgtPropName]
+					switch {
+					case tp == nil:
+						c.errf("HC006", pos, ip+".targetProperty", "targetProperty %q not found on linked objectType %s", tgtPropName, targetOT.APIName)
+					case tp.IsDerived() || tp.Cipher != nil || !isNumericHealthBase(tp.Type.Base):
+						c.errf("HC006", pos, ip+".targetProperty", "targetProperty %s.%s must be a stored non-Cipher numeric column, got %s", targetOT.APIName, tgtPropName, tp.Type.String())
+					}
+				}
+			case "count":
+				// targetProperty is optional for count
+			default:
+				c.errf("HC006", pos, ip+".aggregate", "aggregate must be one of sum, count, min, max; got %q", chk.Aggregate)
+			}
+			if chk.Tolerance != nil && *chk.Tolerance < 0 {
+				c.errf("HC006", pos, ip+".tolerance", "tolerance must be >= 0; got %v", *chk.Tolerance)
+			}
+		default:
+			c.errf("HC006", pos, ip+".kind", "crossObjectInvariant kind must be LINK_CARDINALITY or AGGREGATE_EQUALITY; got %q", chk.Kind)
+		}
+
+		validateSeverityAndOnFailure("HC006", ip, &chk.Severity, &chk.OnFailure)
 	}
 }
 

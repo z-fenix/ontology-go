@@ -351,8 +351,29 @@
     }
    }
   },
+  "crossObjectInvariantCheck": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["name", "kind", "link"],
+   "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "kind": { "type": "string", "enum": ["LINK_CARDINALITY", "AGGREGATE_EQUALITY"] },
+    "link": { "type": "string", "minLength": 1 },
+    "where": { "type": "object" },
+    "targetWhere": { "type": "object" },
+    "minCount": { "type": "integer", "minimum": 0 },
+    "maxCount": { "type": "integer", "minimum": 0 },
+    "sourceProperty": { "type": "string", "minLength": 1 },
+    "targetProperty": { "type": "string", "minLength": 1 },
+    "aggregate": { "type": "string", "enum": ["sum", "count", "min", "max"] },
+    "tolerance": { "type": "number", "minimum": 0 },
+    "maxViolationRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+    "severity": { "type": "string", "enum": ["WARNING", "CRITICAL"] },
+    "onFailure": { "type": "string", "enum": ["ALERT_ONLY", "BLOCK_DOWNSTREAM"] }
+   }
+  },
   "healthChecks": {
-   "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC005).",
+   "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC006).",
    "type": "object",
    "additionalProperties": false,
    "properties": {
@@ -498,6 +519,12 @@
        }
       }
      ]
+    },
+    "crossObjectInvariants": {
+     "type": "array",
+     "items": {
+      "$ref": "object-type.schema.json#/$defs/crossObjectInvariantCheck"
+     }
     }
    }
   },

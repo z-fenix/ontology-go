@@ -153,6 +153,19 @@ paths:
         "202": { $ref: "#/components/responses/OK" }
         "400": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/sessions/{id}/clarify:
+    post:
+      summary: Submit structured answers to a WAITING_CLARIFICATION session checkpoint and resume execution
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "202": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/v1/agent/sessions/{id}/messages/{messageId}/feedback:
     post:
       summary: Submit session-owner thumbs-up/down feedback and optional golden correction with automatic PII redaction
@@ -478,6 +491,30 @@ paths:
       summary: Create or update an evaluation suite (JSON or YAML)
       responses:
         "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/suites/{id}/matrix:
+    post:
+      summary: Execute a Multi-Model x Multi-Prompt A/B evaluation matrix (up to 4x4, <=12 cells) with Pareto frontier analysis
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/evals/matrix-runs:
+    get:
+      summary: List persisted Multi-Model x Multi-Prompt evaluation matrix runs
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/matrix-runs/{id}:
+    get:
+      summary: Inspect one persisted Multi-Model x Multi-Prompt evaluation matrix run
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/agent/evals/run:
     post:
       summary: Execute an offline regression evaluation suite with optional LLM-as-a-Judge and red-team multimodal security assertions
