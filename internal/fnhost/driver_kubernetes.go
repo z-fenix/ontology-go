@@ -40,6 +40,8 @@ type KubernetesConfig struct {
 	Enabled bool
 	// Namespace is the target Kubernetes namespace for function Deployments/Services/Secrets/NetworkPolicies.
 	Namespace string
+	// PlatformNamespace is the namespace of the pods that call the functions and that these call back. Blank: Namespace.
+	PlatformNamespace string
 	// Kubeconfig is an optional kubeconfig file path. Blank uses in-cluster ServiceAccount config.
 	Kubeconfig string
 	// ServiceAccount is an optional Pod serviceAccountName for hosted function Pods.
@@ -60,14 +62,21 @@ type KubernetesConfig struct {
 	PullPolicy string
 }
 
+const defaultPodNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// podNamespaceFile holds the namespace of the pod that this process runs in.
+var podNamespaceFile = defaultPodNamespaceFile
+
 // KubernetesConfigFromEnv reads ONTO_FNHOST_K8S_* and shared ONTO_FNHOST_* environment variables.
 func KubernetesConfigFromEnv() KubernetesConfig {
 	enabled := strings.EqualFold(strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_ENABLED")), "true")
+	platformNS := ""
+	if raw, err := os.ReadFile(podNamespaceFile); err == nil {
+		platformNS = strings.TrimSpace(string(raw))
+	}
 	ns := strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_NAMESPACE"))
 	if ns == "" {
-		if raw, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
-			ns = strings.TrimSpace(string(raw))
-		}
+		ns = platformNS
 	}
 	if ns == "" {
 		ns = "default"
@@ -91,6 +100,7 @@ func KubernetesConfigFromEnv() KubernetesConfig {
 	return KubernetesConfig{
 		Enabled:              enabled,
 		Namespace:            ns,
+		PlatformNamespace:    platformNS,
 		Kubeconfig:           strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_KUBECONFIG")),
 		ServiceAccount:       strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_SERVICE_ACCOUNT")),
 		ImagePullSecrets:     splitCSV(os.Getenv("ONTO_FNHOST_K8S_IMAGE_PULL_SECRETS")),
@@ -139,6 +149,9 @@ func NewKubernetesDriverWithClient(cfg KubernetesConfig, cli kubernetes.Interfac
 	}
 	if cfg.Namespace == "" {
 		cfg.Namespace = "default"
+	}
+	if cfg.PlatformNamespace == "" {
+		cfg.PlatformNamespace = cfg.Namespace
 	}
 	if cfg.ClusterDomain == "" {
 		cfg.ClusterDomain = DefaultK8sClusterDomain
@@ -235,6 +248,8 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 		tcp := corev1.ProtocolTCP
 		targetPort := intstr.FromInt(port)
 		callbackPort := intstr.FromString("callbacks")
+		// Without a namespace, a peer means pods in the namespace of the policy, which is that of the functions.
+		platform := &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: d.cfg.PlatformNamespace}}
 		netPol := &networkingv1.NetworkPolicy{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      resName,
@@ -251,6 +266,7 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 					{
 						From: []networkingv1.NetworkPolicyPeer{
 							{
+								NamespaceSelector: platform,
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
 								},
@@ -266,6 +282,7 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 					{
 						To: []networkingv1.NetworkPolicyPeer{
 							{
+								NamespaceSelector: platform,
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
 									MatchExpressions: []metav1.LabelSelectorRequirement{

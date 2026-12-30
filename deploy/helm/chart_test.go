@@ -553,4 +553,7 @@ func TestHostedFunctionsMayCallBackTheComponentsThatCallThem(t *testing.T) {
 	if label := fnhost.ManagedByLabel + ": " + fnhost.ManagedByValue + "\n"; !strings.Contains(string(rule[1]), label) {
 		t.Errorf("the callback ports do not admit pods with the label %s", strings.TrimSpace(label))
 	}
+	if namespace := "kubernetes.io/metadata.name: {{ default $.Release.Namespace .kubernetes.namespace }}\n"; !strings.Contains(string(rule[1]), namespace) {
+		t.Error("the callback ports admit hosted functions only from the namespace of the release, not from functionHosting.kubernetes.namespace")
+	}
 }

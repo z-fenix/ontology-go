@@ -2,6 +2,8 @@ package fnhost
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -196,10 +198,18 @@ func TestKubernetesDriverDeployHealthLogsStop(t *testing.T) {
 }
 
 // A function reads objects by calling back the service that runs it. It gets the IP of that pod, so it needs no DNS.
+// Functions may have a namespace of their own, and a peer without a namespace means the one of the policy.
 func TestHostedFunctionsReachOnlyTheCallbackPorts(t *testing.T) {
+	for platform, want := range map[string]string{"ontology": "ontology", "": "ontology-fn"} {
+		testHostedFunctionPeers(t, platform, want)
+	}
+}
+
+func testHostedFunctionPeers(t *testing.T, platformNamespace, wantNamespace string) {
+	t.Helper()
 	ctx := context.Background()
 	cli := fake.NewClientset()
-	drv, err := NewKubernetesDriverWithClient(KubernetesConfig{Namespace: "ontology-fn", NetworkPolicy: true}, cli)
+	drv, err := NewKubernetesDriverWithClient(KubernetesConfig{Namespace: "ontology-fn", PlatformNamespace: platformNamespace, NetworkPolicy: true}, cli)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,8 +221,9 @@ func TestHostedFunctionsReachOnlyTheCallbackPorts(t *testing.T) {
 		t.Fatalf("network policies = %+v, %v; want one", policies, err)
 	}
 	tcp, callbacks := corev1.ProtocolTCP, intstr.FromString("callbacks")
+	namespace := &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": wantNamespace}}
 	want := []networkingv1.NetworkPolicyEgressRule{{
-		To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+		To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespace, PodSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
 			MatchExpressions: []metav1.LabelSelectorRequirement{{
 				Key: "app.kubernetes.io/component", Operator: metav1.LabelSelectorOpIn, Values: []string{"action-api", "query", "oms", "automate"},
@@ -221,7 +232,28 @@ func TestHostedFunctionsReachOnlyTheCallbackPorts(t *testing.T) {
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &callbacks}},
 	}}
 	if got := policies.Items[0].Spec.Egress; !reflect.DeepEqual(got, want) {
-		t.Errorf("egress = %+v, want %+v", got, want)
+		t.Errorf("platform in %q: egress = %+v, want %+v", platformNamespace, got, want)
+	}
+	from := []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespace, PodSelector: &metav1.LabelSelector{
+		MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
+	}}}
+	if got := policies.Items[0].Spec.Ingress; len(got) != 1 || !reflect.DeepEqual(got[0].From, from) {
+		t.Errorf("platform in %q: ingress = %+v, want it from %+v", platformNamespace, got, from)
+	}
+}
+
+// OMS runs in the namespace of the platform, which Kubernetes tells every pod.
+func TestThePlatformIsInTheNamespaceOfOMS(t *testing.T) {
+	podNamespaceFile = filepath.Join(t.TempDir(), "namespace")
+	t.Cleanup(func() { podNamespaceFile = defaultPodNamespaceFile })
+	if err := os.WriteFile(podNamespaceFile, []byte("ontology\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for given, want := range map[string]string{"ontology-fn": "ontology-fn", "": "ontology"} {
+		t.Setenv("ONTO_FNHOST_K8S_NAMESPACE", given)
+		if cfg := KubernetesConfigFromEnv(); cfg.Namespace != want || cfg.PlatformNamespace != "ontology" {
+			t.Errorf("with ONTO_FNHOST_K8S_NAMESPACE=%q functions are in %q and the platform is in %q", given, cfg.Namespace, cfg.PlatformNamespace)
+		}
 	}
 }
 

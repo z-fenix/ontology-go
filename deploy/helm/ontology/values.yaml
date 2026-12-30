@@ -802,7 +802,7 @@ frontends:
 functionHosting:
   kubernetes:
     enabled: false
-    # Defaults to the Helm release namespace when empty.
+    # Namespace of the functions, which has to exist. Defaults to the Helm release namespace when empty.
     namespace: ""
     networkPolicy: true
     clusterDomain: "cluster.local"

@@ -34,7 +34,10 @@ spec:
               app.kubernetes.io/part-of: ontology-function-runtime
         {{- with $.Values.functionHosting }}
         {{- if and .kubernetes .kubernetes.enabled }}
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ default $.Release.Namespace .kubernetes.namespace }}
+          podSelector:
             matchLabels:
               app.kubernetes.io/managed-by: ontology-fnhost
         {{- end }}
