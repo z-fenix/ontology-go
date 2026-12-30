@@ -52,7 +52,7 @@
 - **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`，规则 `FT010`）**：
   - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
   - S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`），但[目前会使 `indexer` 崩溃，请勿使用](#按文件增量同步暂时不能使用迁移-000111)。
-  - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。**多个组织共用一套部署时，回收可能删除其他组织的数据，[请勿执行](#回收已删除属性占用的物理列)。**
+  - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。执行前请看[说明](#回收已删除属性占用的物理列)。
   - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。函数契约测试和回测都有已知限制，见[函数契约测试](#函数可以声明契约测试规则-ft010)和[历史回测](#自动化可以用历史事件回测)。
 - **定期权限复核战役、到期授权回收、企微/签名 Webhook、FinOps 归因、双向 GitOps 与 `.ontopkg` 推广预检（迁移 `000113`）**：
   - `iam.user_group`、`iam.role_assignment`、`iam.principal_marking`、`iam.cipher_license` 均支持可选 `expiresAt` 与后台定时清扫回收（`POST /api/v1/iam/grants/sweep-expired`），同步刷新 OpenFGA 并记录 `grant.expired_revoked` 审计日志。
@@ -175,14 +175,15 @@
 
 ### 回收已删除属性占用的物理列
 
-- **多个组织共用一套部署时，请勿执行回收（请先检查）**：
-  - 不同组织里同名的本体共用同一批 `obj.*` 表，而回收只检查当前组织的版本、分支和提案。一个组织删除属性后执行回收，会把其他组织仍在使用的同一列连同数据一起删除，无法撤销。
-  - 执行前请用数据库管理员账号运行 `SELECT api_name FROM oms.ontology GROUP BY api_name HAVING count(*) > 1;`。结果里有这个本体时不要回收。
 - **可以回收用 `dropProperty` 删除的属性留下的列（新功能，无需操作）**：
   - 入口有控制台本体管理里的“回收软删物理列”、`ontoctl storage reclaim` 和 `POST /api/v1/ontologies/{ont}/storage/reclaim-columns`，只有本体所有者可以使用。升级不会自动回收任何列。
   - 默认只预览。实际删除需要设置 `dryRun: false`（命令行为 `--dry-run=false`）并填写至少 10 个字的理由，否则返回 `428 JUSTIFICATION_REQUIRED`；理由写入审计记录。
-  - 最近 5 个历史版本、未关闭的分支和提案用到的列不会删除，正在回填的对象类型也会跳过。`retainVersions` 可以改变保留的版本数，设为 0 时不再保护历史版本。
-  - 列删除后，回退到仍使用该属性的旧版本时，数据不会恢复。请先备份。
+  - 最近 5 个历史版本、未关闭的分支和提案用到的列不会删除，正在回填的对象类型也会跳过。`retainVersions` 可以改变当前组织保留的版本数，设为 0 时不再保护它的历史版本。
+  - 无法确认列是否仍在使用时返回 `503 COLUMN_USE_UNKNOWN`，不删除任何列。删除前会再检查一次，这时有组织正在发布或检查失败的，该列保留，原因为 `column_use_check_failed`，请稍后重试。
+- **多个组织共用一套部署时，其他组织仍需要的列会保留（请先检查组织是否已登记）**：
+  - 不同组织里同名的本体共用同一批 `obj.*` 表。其他组织需要的列不会删除，原因为 `used_by_another_organization`，不指明是哪个组织。无论 `retainVersions` 是多少，其他组织至少保留最近 5 个历史版本用到的列。
+  - 检查以 `iam.organization` 里的登记为准。只出现在外部身份提供方的令牌里、没有登记的组织可能检查不到，请先登记再回收。
+- **已知限制**：列删除后，仍可以激活使用该属性的旧版本，但列和数据都不会恢复，读取该对象类型会报错。请先备份，回收后不要回退到这些版本。
 
 ### 函数可以声明契约测试（规则 `FT010`）
 
