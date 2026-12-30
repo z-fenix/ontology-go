@@ -5,6 +5,7 @@ import "testing"
 func TestFunctionCallbackURL(t *testing.T) {
 	for _, c := range []struct{ given, listener, want string }{
 		{"http://10.0.0.7:8093/", ":8093", "http://10.0.0.7:8093"},
+		{"http://fd00::7:8093", ":8093", "http://[fd00::7]:8093"},
 		{"", ":8093", "http://127.0.0.1:8093"},
 		{"", "0.0.0.0:8093", "http://127.0.0.1:8093"},
 		{"", "[::]:8093", "http://127.0.0.1:8093"},

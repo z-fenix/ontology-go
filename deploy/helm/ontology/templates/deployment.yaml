@@ -85,21 +85,23 @@ spec:
             - name: ONTO_SERVER_ADDR
               value: {{ printf ":%v" $c.port | quote }}
             {{- end }}
-            {{- if and $c.callbackPort (eq $name "oms") }}
-            {{- /* Only the replica that runs a contract test can answer its function, so not the Service. */}}
+            {{- if $c.callbackPort }}
+            {{- /* Only the replica that called a function can answer what it reads, so not the Service. */}}
             - name: POD_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+            {{- if eq $name "oms" }}
             - name: ONTO_OMS_FUNCTION_CALLBACK_ADDR
               value: {{ printf ":%v" $c.callbackPort | quote }}
             - name: ONTO_OMS_FUNCTION_CALLBACK_URL
               value: {{ printf "http://$(POD_IP):%v" $c.callbackPort | quote }}
-            {{- else if $c.callbackPort }}
+            {{- else }}
             - name: ONTO_FUNCTION_CALLBACK_ADDR
               value: {{ printf ":%v" $c.callbackPort | quote }}
             - name: ONTO_FUNCTION_CALLBACK_URL
-              value: {{ printf "http://%s-%s:%v" $fullname $name $c.callbackPort | quote }}
+              value: {{ printf "http://$(POD_IP):%v" $c.callbackPort | quote }}
+            {{- end }}
             {{- end }}
             {{- if and $root.Values.security.allowAnyOntology (has $name (list "action-api" "action-worker" "query" "mcp" "graphql" "agent")) }}
             - name: ONTO_ONTOLOGIES

@@ -237,8 +237,8 @@ recovery:
     - ONTO_SEARCH_PASSWORD
 
 networkPolicy:
-  # When enabled: the function read-callback ports of action-api, query and oms admit only the function
-  # runtimes, and the runtimes admit only these three. API ports stay open within the cluster.
+  # When enabled: the function read-callback ports of action-api, query, automate and oms admit only the
+  # function runtimes, and the runtimes admit only these four. API ports stay open within the cluster.
   enabled: false
 
 # One Deployment (and Service) per Go backend component. port: 0 means no API port (metrics only).
@@ -611,6 +611,8 @@ components:
     command: ["/usr/local/bin/automate-service"]
     args: []
     port: 0
+    # Listener for what the functions of automations read (ONTO_FUNCTION_CALLBACK_ADDR).
+    callbackPort: 8094
     replicas: 1
     strategy: { type: RollingUpdate }
     resources:

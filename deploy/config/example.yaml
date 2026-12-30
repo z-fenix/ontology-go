@@ -91,7 +91,7 @@ notify:
 
 function:
   runtimes: {}                      # ONTO_FUNCTION_RUNTIMES, e.g. {python: http://py-functions:9100}
-  callbackUrl: ""                   # ONTO_FUNCTION_CALLBACK_URL
+  callbackUrl: ""                   # ONTO_FUNCTION_CALLBACK_URL: where the runtimes reach this very process; with several replicas or services set it per process instead (runtimes/README.md)
   callbackAddr: ""                  # ONTO_FUNCTION_CALLBACK_ADDR: separate listener for the read callbacks, e.g. ":8091"
   timeout: 10s                      # ONTO_FUNCTION_TIMEOUT
   maxConcurrency: 0                 # ONTO_FUNCTION_MAX_CONCURRENCY per runtime; 0 = unlimited

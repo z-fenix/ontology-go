@@ -12,7 +12,7 @@
 | 环境变量 | 说明 |
 |---|---|
 | `ONTO_FUNCTION_RUNTIMES` | `python=http://localhost:9100,typescript=http://localhost:9200` |
-| `ONTO_FUNCTION_CALLBACK_URL` | Action Service 在运行时看来的地址，如 `http://action-service:8081`；配置了运行时就必须设 |
+| `ONTO_FUNCTION_CALLBACK_URL` | 这个 Action Service 进程在运行时看来的地址，如 `http://action-service:8081`；配置了运行时就必须设。有多个副本时见[下文](#多个副本时的回调地址) |
 | `ONTO_FUNCTION_RUNTIME_TOKEN` | 可选；设了之后 Action Service 调用运行时会带 `Authorization: Bearer <token>`，运行时用同名环境变量校验 |
 | `ONTO_FUNCTION_TIMEOUT` | 单次调用超时，默认 `10s` |
 | `ONTO_FUNCTION_CALLBACK_ADDR` | 可选；读回调单独监听的地址，如 `:8091`。不设时读回调和 API 共用端口。Helm 部署默认启用，便于网络策略只放行函数运行时 |
@@ -21,6 +21,24 @@
 | `ONTO_FUNCTION_CIRCUIT_OPEN_FOR` | 短路后等待多久再放行下一次试探调用，默认 `30s` |
 
 熔断器总是开着（没有开关），行为变化：升级后，一个连续故障的运行时不会再让每个调用者各自等满 `ONTO_FUNCTION_TIMEOUT` 才失败，短路期间直接快速返回 `FUNCTION_RUNTIME_UNAVAILABLE`。
+
+### 多个副本时的回调地址
+
+函数读对象、调用对象 API 和 webhook 时，请求发回给调用它的服务。每次调用的令牌只保存在发起调用的那个进程里，其他副本收到请求会返回 `404 INVOCATION_NOT_FOUND`。因此有多个副本时，回调地址必须是**各副本自己的地址**，不能是 Service 或负载均衡的地址。`action-service`、`query-service` 和 `automate-service` 都读 `ONTO_FUNCTION_CALLBACK_URL` 和 `ONTO_FUNCTION_CALLBACK_ADDR`，每个进程的值不同，不要写进共用的配置文件；OMS 用自己的变量，见[契约测试](#契约测试)。
+
+Helm chart 已经这样设置：每个 Pod 用自己的 IP，端口是 `action-api` 8091、`query` 8092、`oms` 8093、`automate` 8094（`components.<name>.callbackPort`）。自己写 Kubernetes 清单时：
+
+```yaml
+env:
+  - name: POD_IP # 要写在引用它的变量前面
+    valueFrom: { fieldRef: { fieldPath: status.podIP } }
+  - name: ONTO_FUNCTION_CALLBACK_ADDR
+    value: ":8091"
+  - name: ONTO_FUNCTION_CALLBACK_URL
+    value: "http://$(POD_IP):8091"
+```
+
+Pod 的地址是 IPv6 时写法相同，服务会补上 URL 需要的方括号。没有端口的 IPv6 地址要自己写方括号。
 
 ## 调用协议
 
@@ -117,7 +135,7 @@ curl -X POST "$IAM_URL/api/v1/iam/service-principal-grants" -H "Authorization: B
 | `ONTO_OMS_FUNCTION_CALLBACK_URL` | 这个 OMS 进程在运行时看来的地址。默认是 `ONTO_OMS_INTERNAL_URL`。OMS 有多个副本时，必须是各副本自己的地址，不能是负载均衡的地址：只有执行测试的副本能回答函数的读取 |
 | `ONTO_OMS_FUNCTION_CALLBACK_ADDR` | 可选；读回调单独监听的地址，如 `:8093`。不设时和 API 共用端口 |
 
-Helm 部署默认启用单独的端口，并使用 Pod 的 IP。
+Helm 部署默认启用单独的端口，并使用 Pod 的 IP，见[多个副本时的回调地址](#多个副本时的回调地址)。
 
 ## 运行时内部的单次调用隔离
 
@@ -137,7 +155,7 @@ TypeScript 的 Worker 隔离有一个前提：发起调用的入口文件（调�
 
 - `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。用 `ONTO_FUNCTION_CALLBACK_ADDR`（OMS 用 `ONTO_OMS_FUNCTION_CALLBACK_ADDR`）把它放到单独端口后，可以用网络策略限制来源（Helm chart 的 `networkPolicy.enabled`）。
 - 运行时服务本身也不应对外暴露；建议设置 `ONTO_FUNCTION_RUNTIME_TOKEN`。
-- Helm 和本地 compose 都给运行时容器加了只读根文件系统、非 root 用户、去掉全部 Linux capability、默认 seccomp profile，以及 CPU/内存限制；出方向网络策略只放行对 Action Service 回调端口和 DNS 的访问（见下）。
+- Helm 和本地 compose 都给运行时容器加了只读根文件系统、非 root 用户、去掉全部 Linux capability、默认 seccomp profile，以及 CPU/内存限制；出方向网络策略只放行对 `action-api`、`query`、`automate`、`oms` 回调端口和 DNS 的访问。
 
 ## 测试
 

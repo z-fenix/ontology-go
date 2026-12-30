@@ -1,6 +1,8 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $fullname := include "ontology.fullname" . -}}
-{{- range $cbComp := list "action-api" "query" "oms" }}
+{{- /* The components that call functions, and answer what these read. */}}
+{{- $callers := list "action-api" "query" "oms" "automate" }}
+{{- range $cbComp := $callers }}
 {{- $comp := index $.Values.components $cbComp }}
 {{- if and $comp $comp.enabled $comp.callbackPort }}
 ---
@@ -21,7 +23,9 @@ spec:
   policyTypes: ["Ingress"]
   ingress:
     - ports:
+        {{- if $comp.port }}
         - port: http
+        {{- end }}
         - port: metrics
     - from:
         - podSelector:
@@ -38,8 +42,8 @@ spec:
 {{- end }}
 {{- if $anyRuntime }}
 ---
-# Function runtimes: accept calls only from action-api, query and oms (contract tests), and may themselves reach
-# nothing but the read-callback ports of these three and DNS.
+# Function runtimes: accept calls only from action-api, query, automate and oms (contract tests), and may themselves
+# reach nothing but the read-callback ports of these four and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -54,34 +58,22 @@ spec:
   policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
+        {{- range $callers }}
         - podSelector:
             matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: action-api
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: query
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: oms
+              {{- include "ontology.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
       ports:
         - port: http
   egress:
     - to:
+        {{- range $callers }}
         - podSelector:
             matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: action-api
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: query
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: oms
+              {{- include "ontology.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
       ports:
         - port: callbacks
     - ports:

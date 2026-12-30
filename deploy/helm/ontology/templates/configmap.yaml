@@ -29,7 +29,8 @@ The shared config file. In-cluster URLs of the enabled components are defaults; 
 {{- end }}
 {{- end }}
 {{- if $runtimes }}
-{{- $fn := dict "runtimes" $runtimes "callbackUrl" (printf "http://%s-action-api:%v" $fullname $api.callbackPort) "callbackAddr" (printf ":%v" $api.callbackPort) }}
+{{- /* Where the runtimes reach a service differs between the pods: see ONTO_FUNCTION_CALLBACK_URL in deployment.yaml. */}}
+{{- $fn := dict "runtimes" $runtimes }}
 {{- with .Values.function }}
 {{- if .maxConcurrency }}{{- $_ := set $fn "maxConcurrency" .maxConcurrency }}{{- end }}
 {{- if .circuitFailThreshold }}{{- $_ := set $fn "circuitFailThreshold" .circuitFailThreshold }}{{- end }}

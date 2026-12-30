@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -46,6 +48,26 @@ type Options struct {
 	Callbacks          *action.FunctionCallbacks
 }
 
+// CallbackURL is the base URL that the runtimes get for a configured one. Kubernetes gives a pod its IPv6 address without
+// the brackets that a URL needs: http://$(POD_IP):8091 arrives as http://fd00::1:8091, where the last colon starts the port.
+func CallbackURL(configured string) string {
+	configured = strings.TrimRight(strings.TrimSpace(configured), "/")
+	scheme, rest, _ := strings.Cut(configured, "://")
+	authority, path, hasPath := strings.Cut(rest, "/")
+	i := strings.LastIndex(authority, ":")
+	if i < 0 {
+		return configured
+	}
+	if ip, err := netip.ParseAddr(authority[:i]); err != nil || !ip.Is6() {
+		return configured
+	}
+	url := scheme + "://" + net.JoinHostPort(authority[:i], authority[i+1:])
+	if hasPath {
+		url += "/" + path
+	}
+	return url
+}
+
 // OptionsFromEnv builds Options from standard ONTO_FUNCTION_* environment variables.
 func OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL string, callbacks *action.FunctionCallbacks) Options {
 	cbURL := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_CALLBACK_URL"))
@@ -61,7 +83,7 @@ func OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL string, callb
 		OMSToken:           strings.TrimSpace(omsToken),
 		ServiceToken:       svcTok,
 		OMSActor:           omsActor,
-		CallbackURL:        strings.TrimRight(cbURL, "/"),
+		CallbackURL:        CallbackURL(cbURL),
 		DefaultToken:       strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")),
 		DefaultTimeout:     envDuration("ONTO_FUNCTION_TIMEOUT", 10*time.Second),
 		DefaultConcurrency: envInt("ONTO_FUNCTION_MAX_CONCURRENCY", 0),
