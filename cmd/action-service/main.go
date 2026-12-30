@@ -233,7 +233,7 @@ func main() {
 			AllowedOntologies: reg.AllowedMap(),
 			AllowAnyOntology:  reg.AllowAny(),
 			Identity:          action.IdentityFrom(authn),
-			MaxBatch:          100,
+			MaxBatch:          action.MaxBatchRequests,
 			Audit:             committer,
 			Limiter:           mustLimiter(pool),
 			JobStore:          jobStore,

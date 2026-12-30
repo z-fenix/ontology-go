@@ -47,6 +47,7 @@ import type {
   MediaDocument,
   MediaExtractionDraft,
   MediaFieldCitation,
+  MediaStagingFailedStep,
   SubgraphChildSpec,
 } from "../types";
 
@@ -158,7 +159,12 @@ export function MediaVisionExtractionDrawer({
   const [committing, setCommitting] = useState(false);
   const [stagingScenario, setStagingScenario] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
-  const [commitBanner, setCommitBanner] = useState<{ rid: string; summary: string; scenarioId?: string } | null>(null);
+  const [commitBanner, setCommitBanner] = useState<{
+    rid: string;
+    summary: string;
+    scenarioId?: string;
+    failedSteps?: MediaStagingFailedStep[];
+  } | null>(null);
   const [activeCitation, setActiveCitation] = useState<{
     label: string;
     page?: number;
@@ -398,8 +404,14 @@ export function MediaVisionExtractionDrawer({
           ? t("aipSubgraphMatrix.stagedScenarioBanner", { scenarioId: res.scenarioId || "" })
           : formatCommitSummary(res.actionResult ?? res.batchResult, isEn),
         scenarioId: res.scenarioId,
+        failedSteps: res.failedSteps,
       });
       onDraftChanged?.();
+      const failedCount = res.failedSteps?.length ?? 0;
+      if (failedCount > 0) {
+        toast(t("aipSubgraphMatrix.stagedPartiallyTitle", { count: failedCount }), { tone: "warning" });
+        return;
+      }
       toast(
         res.stagedInScenario
           ? t("aipSubgraphMatrix.stagedScenarioBanner", { scenarioId: res.scenarioId || "" })
@@ -703,12 +715,38 @@ export function MediaVisionExtractionDrawer({
             )}
 
             {commitBanner && (
-              <Callout tone="success" title={isEn ? "Committed via Standard action-service" : "已通过标准 action-service 校验提交落库"}>
-                <div className="flex flex-col gap-1 text-[12px]" data-testid="vision-commit-success">
-                  <div>
-                    {isEn ? "Action RID:" : "Action 执行凭证："} <strong className="font-mono">{commitBanner.rid}</strong>
-                  </div>
+              <Callout
+                tone={commitBanner.failedSteps?.length ? "warning" : "success"}
+                title={
+                  commitBanner.failedSteps?.length
+                    ? t("aipSubgraphMatrix.stagedPartiallyTitle", { count: commitBanner.failedSteps.length })
+                    : commitBanner.scenarioId
+                      ? t("aipSubgraphMatrix.stagedScenarioTitle")
+                      : isEn
+                        ? "Committed via Standard action-service"
+                        : "已通过标准 action-service 校验提交落库"
+                }
+              >
+                <div
+                  className="flex flex-col gap-1 text-[12px]"
+                  data-testid={commitBanner.failedSteps?.length ? "vision-commit-partial" : "vision-commit-success"}
+                >
+                  {!commitBanner.scenarioId && (
+                    <div>
+                      {isEn ? "Action RID:" : "Action 执行凭证："} <strong className="font-mono">{commitBanner.rid}</strong>
+                    </div>
+                  )}
                   <div className="font-mono text-[11.5px] break-words opacity-85">{commitBanner.summary}</div>
+                  {!!commitBanner.failedSteps?.length && (
+                    <ul className="list-disc pl-4 max-h-[160px] overflow-y-auto">
+                      {commitBanner.failedSteps.map((f) => (
+                        <li key={f.index}>
+                          <span className="font-mono">{f.stepId || `#${f.index + 1}`}</span>
+                          {f.actionType ? ` (${f.actionType})` : ""}: {f.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </Callout>
             )}

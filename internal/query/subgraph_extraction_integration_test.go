@@ -32,7 +32,25 @@ func (s staticActionOnt) Get(_ context.Context, v int64) (*spec.CompiledOntology
 	return s.o, nil
 }
 
-func TestIntegrationMediaSubgraphAtomicCommitAndScenarioStaging(t *testing.T) {
+// draftCommitEnv is query-service wired to a real action-service, with a media set to extract purchase orders from.
+type draftCommitEnv struct {
+	t          *testing.T
+	ctx        context.Context
+	pool       *pgxpool.Pool
+	orgID      string
+	ontName    string
+	poTbl      string
+	lnTbl      string
+	poIDCol    string
+	lnPoCol    string
+	mediaSetID string
+	queryURL   string
+	actionURL  string
+	scenarios  *objstore.PGScenarioStore
+}
+
+func newDraftCommitEnv(t *testing.T) *draftCommitEnv {
+	t.Helper()
 	dsn := os.Getenv("ONTO_TEST_DSN")
 	if dsn == "" {
 		t.Skip("ONTO_TEST_DSN not set")
@@ -149,18 +167,19 @@ func TestIntegrationMediaSubgraphAtomicCommitAndScenarioStaging(t *testing.T) {
 	// Mount real action-service wired to PGStore + PGCommitter (which implements Scenarios).
 	pgStore := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, pgStore)
+	scenarios := &objstore.PGScenarioStore{DB: pool}
 	actEngine := &action.Engine{
 		Ontologies: staticActionOnt{ont},
 		Objects:    pgStore,
 		Authz:      authz.AllowAll{},
 		Committer:  committer,
-		Scenarios:  &objstore.PGScenarioStore{DB: pool},
+		Scenarios:  scenarios,
 	}
 	actHandler := &action.Handler{
 		Engine:   actEngine,
 		Ontology: ontName,
-		Identity: func(*http.Request) (action.Actor, error) {
-			return action.Actor{ID: "alice", Kind: action.ActorUser, OrgID: orgID, Groups: []string{"sys_admin"}}, nil
+		Identity: func(r *http.Request) (action.Actor, error) {
+			return action.Actor{ID: r.Header.Get("X-Actor"), Kind: action.ActorUser, OrgID: orgID, Groups: auth.SplitList(r.Header.Get("X-Actor-Groups"))}, nil
 		},
 	}
 	actSrv := httptest.NewServer(actHandler.Routes())
@@ -186,45 +205,61 @@ func TestIntegrationMediaSubgraphAtomicCommitAndScenarioStaging(t *testing.T) {
 	qSrv := httptest.NewServer(qh.Routes())
 	t.Cleanup(qSrv.Close)
 
-	doJSON := func(method, path string, body any) (*http.Response, map[string]any) {
-		raw, _ := json.Marshal(body)
-		req, _ := http.NewRequestWithContext(ctx, method, qSrv.URL+path, bytes.NewReader(raw))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Actor", "alice")
-		req.Header.Set("X-Org-Id", orgID)
-		req.Header.Set("X-Actor-Groups", "sys_admin")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("%s %s failed: %v", method, path, err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return resp, out
+	env := &draftCommitEnv{
+		t: t, ctx: ctx, pool: pool, orgID: orgID, ontName: ontName,
+		poTbl: poTbl, lnTbl: lnTbl, poIDCol: poIDCol, lnPoCol: lnPoCol,
+		queryURL: qSrv.URL, actionURL: actSrv.URL, scenarios: scenarios,
 	}
-
-	// 1. Create media set + ingest markdown purchase order with line items table.
-	resp, msOut := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets", map[string]any{
+	resp, msOut := env.doJSON(http.MethodPost, "/media-sets", map[string]any{
 		"apiName":     "po_docs",
 		"displayName": "PO Docs",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create media set status=%d body=%+v", resp.StatusCode, msOut)
 	}
-	mediaSetID := fmt.Sprint(msOut["id"])
+	env.mediaSetID = fmt.Sprint(msOut["id"])
+	return env
+}
 
-	docText := "poId: PO-7001\nvendor: SkyWorks GmbH\ntotalAmount: 300.0\n\n| lineId | sku | amount |\n| --- | --- | --- |\n| LN-71 | SEAL-1 | 120.0 |\n| LN-72 | PUMP-2 | 180.0 |\n"
-	resp, docOut := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets/"+mediaSetID+"/documents", map[string]any{
-		"filename":      "po-7001.md",
-		"textContent":   docText,
+// doJSON calls query-service as alice; path is relative to the ontology.
+func (e *draftCommitEnv) doJSON(method, path string, body any) (*http.Response, map[string]any) {
+	e.t.Helper()
+	return e.send(method, e.queryURL, path, "alice", "sys_admin", body)
+}
+
+func (e *draftCommitEnv) send(method, base, path, actor, groups string, body any) (*http.Response, map[string]any) {
+	e.t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(e.ctx, method, base+"/api/v1/ontologies/"+e.ontName+path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Actor", actor)
+	req.Header.Set("X-Org-Id", e.orgID)
+	req.Header.Set("X-Actor-Groups", groups)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatalf("%s %s failed: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp, out
+}
+
+func (e *draftCommitEnv) ingest(filename, text string) string {
+	e.t.Helper()
+	resp, out := e.doJSON(http.MethodPost, "/media-sets/"+e.mediaSetID+"/documents", map[string]any{
+		"filename":      filename,
+		"textContent":   text,
 		"embeddingMode": "deterministic",
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("ingest doc status=%d body=%+v", resp.StatusCode, docOut)
+		e.t.Fatalf("ingest doc status=%d body=%+v", resp.StatusCode, out)
 	}
-	docID := fmt.Sprint(docOut["id"])
+	return fmt.Sprint(out["id"])
+}
 
-	blueprint := map[string]any{
+func purchaseOrderBlueprint() map[string]any {
+	return map[string]any{
 		"rootStepId": "root",
 		"childExtractions": []map[string]any{{
 			"stepPrefix":       "line",
@@ -234,59 +269,67 @@ func TestIntegrationMediaSubgraphAtomicCommitAndScenarioStaging(t *testing.T) {
 			"parentBindings":   map[string]string{"poId": "{{$batch.root}}"},
 		}},
 	}
+}
 
-	// 2. Extract SUBGRAPH draft #1 -> stage into CoW Scenario (zero production rows written).
-	resp, draftStage := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets/extract", map[string]any{
-		"mediaSetId":        mediaSetID,
-		"documentId":        docID,
-		"targetObjectType":  "PurchaseOrder",
-		"targetActionType":  "createPO",
-		"extractionMode":    "SUBGRAPH",
-		"subgraphBlueprint": blueprint,
-		"providerMode":      "replay",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("extract draft #1 status=%d body=%+v", resp.StatusCode, draftStage)
+func (e *draftCommitEnv) extract(docID, mode string) map[string]any {
+	e.t.Helper()
+	req := map[string]any{
+		"mediaSetId":       e.mediaSetID,
+		"documentId":       docID,
+		"targetObjectType": "PurchaseOrder",
+		"targetActionType": "createPO",
+		"extractionMode":   mode,
+		"providerMode":     "replay",
 	}
-	draftStageID := fmt.Sprint(draftStage["id"])
+	if mode == media.ExtractionModeSubgraph {
+		req["subgraphBlueprint"] = purchaseOrderBlueprint()
+	}
+	resp, draft := e.doJSON(http.MethodPost, "/media-sets/extract", req)
+	if resp.StatusCode != http.StatusCreated {
+		e.t.Fatalf("extract draft status=%d body=%+v", resp.StatusCode, draft)
+	}
+	return draft
+}
 
-	resp, stageOut := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets/drafts/"+draftStageID+"/commit", map[string]any{
+func (e *draftCommitEnv) commit(draftID any, body map[string]any) (*http.Response, map[string]any) {
+	e.t.Helper()
+	return e.doJSON(http.MethodPost, fmt.Sprintf("/media-sets/drafts/%v/commit", draftID), body)
+}
+
+func (e *draftCommitEnv) productionRows() (orders, lines int) {
+	e.t.Helper()
+	for tbl, n := range map[string]*int{e.poTbl: &orders, e.lnTbl: &lines} {
+		if err := e.pool.QueryRow(e.ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1`, tbl), e.orgID).Scan(n); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	return orders, lines
+}
+
+func TestIntegrationMediaSubgraphAtomicCommitAndScenarioStaging(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	docID := env.ingest("po-7001.md", "poId: PO-7001\nvendor: SkyWorks GmbH\ntotalAmount: 300.0\n\n| lineId | sku | amount |\n| --- | --- | --- |\n| LN-71 | SEAL-1 | 120.0 |\n| LN-72 | PUMP-2 | 180.0 |\n")
+
+	// 1. Stage a SUBGRAPH draft into a scenario: no production row is written.
+	resp, stageOut := env.commit(env.extract(docID, media.ExtractionModeSubgraph)["id"], map[string]any{
 		"stageInScenario": true,
 		"scenarioName":    "PO-7001 Dry-Run",
 	})
 	if resp.StatusCode != http.StatusOK || stageOut["stagedInScenario"] != true || fmt.Sprint(stageOut["scenarioId"]) == "" {
 		t.Fatalf("stage in scenario failed status=%d body=%+v", resp.StatusCode, stageOut)
 	}
-	var prodCount int
-	if err := pool.QueryRow(baseCtx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1`, poTbl), orgID).Scan(&prodCount); err != nil {
-		t.Fatal(err)
-	}
-	if prodCount != 0 {
-		t.Fatalf("stageInScenario MUST leave 0 production PO rows, got %d", prodCount)
+	if orders, lines := env.productionRows(); orders != 0 || lines != 0 {
+		t.Fatalf("stageInScenario MUST leave 0 production rows, got po=%d lines=%d", orders, lines)
 	}
 
-	// 3. Extract SUBGRAPH draft #2 -> atomic production commit via applyBatch(atomic:true) creating 1 PO + 2 linked lines.
-	resp, draftProd := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets/extract", map[string]any{
-		"mediaSetId":        mediaSetID,
-		"documentId":        docID,
-		"targetObjectType":  "PurchaseOrder",
-		"targetActionType":  "createPO",
-		"extractionMode":    "SUBGRAPH",
-		"subgraphBlueprint": blueprint,
-		"providerMode":      "replay",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("extract draft #2 status=%d body=%+v", resp.StatusCode, draftProd)
-	}
-	draftProdID := fmt.Sprint(draftProd["id"])
-
-	resp, commitOut := doJSON(http.MethodPost, "/api/v1/ontologies/"+ontName+"/media-sets/drafts/"+draftProdID+"/commit", map[string]any{})
+	// 2. Commit a second draft: one atomic batch creates the order and its two linked lines.
+	resp, commitOut := env.commit(env.extract(docID, media.ExtractionModeSubgraph)["id"], map[string]any{})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("atomic subgraph commit failed status=%d body=%+v", resp.StatusCode, commitOut)
 	}
 	var poCount, lineCount int
-	_ = pool.QueryRow(baseCtx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND %q = 'PO-7001'`, poTbl, poIDCol), orgID).Scan(&poCount)
-	_ = pool.QueryRow(baseCtx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND %q = 'PO-7001'`, lnTbl, lnPoCol), orgID).Scan(&lineCount)
+	_ = env.pool.QueryRow(env.ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND %q = 'PO-7001'`, env.poTbl, env.poIDCol), env.orgID).Scan(&poCount)
+	_ = env.pool.QueryRow(env.ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND %q = 'PO-7001'`, env.lnTbl, env.lnPoCol), env.orgID).Scan(&lineCount)
 	if poCount != 1 || lineCount != 2 {
 		t.Fatalf("expected 1 PurchaseOrder + 2 linked POLineItems in production, got po=%d lines=%d (resp=%+v)", poCount, lineCount, commitOut)
 	}

@@ -181,8 +181,9 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
     mockApi.listMediaChunks.mockResolvedValue([]);
     mockApi.listMediaDrafts.mockResolvedValue([subgraphDraft]);
     mockApi.commitMediaDraft.mockResolvedValue({
-      draft: { ...subgraphDraft, status: "SUBMITTED" },
+      draft: subgraphDraft,
       stagedInScenario: true,
+      stagingStatus: "SUCCEEDED",
       scenarioId: "scn_cow_9001",
     });
 
@@ -216,6 +217,25 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
       );
       expect(screen.getByTestId("vision-commit-success").textContent).toContain("scn_cow_9001");
     });
+
+    // The scenario took only some of the actions: this is not shown as a success.
+    mockApi.commitMediaDraft.mockResolvedValue({
+      draft: subgraphDraft,
+      stagedInScenario: true,
+      stagingStatus: "PARTIAL_FAILED",
+      failedSteps: [
+        { index: 1, stepId: "line_1", actionType: "addPOLine", errorCode: "MISSING_PARAMETER", message: 'parameter "sku" is required' },
+      ],
+      scenarioId: "scn_cow_9002",
+    });
+    fireEvent.click(screen.getByTestId("vision-stage-scenario-btn"));
+
+    const partial = await screen.findByTestId("vision-commit-partial");
+    expect(partial.textContent).toContain("scn_cow_9002");
+    expect(partial.textContent).toContain("line_1");
+    expect(partial.textContent).toContain('parameter "sku" is required');
+    expect(screen.queryByTestId("vision-commit-success")).toBeNull();
+    expect(screen.getAllByText(/Only partly staged: 1 action/).length).toBeGreaterThan(0);
   });
 
   it("renders CROSS_OBJECT_INVARIANT health check card with violation count and admin samplePKs", async () => {

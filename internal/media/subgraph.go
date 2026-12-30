@@ -22,8 +22,9 @@ const (
 	DefaultSubgraphRootStepID = "root"
 	// MaxSubgraphChildSpecs limits declared child entity schemas per extraction blueprint.
 	MaxSubgraphChildSpecs = 10
-	// MaxSubgraphChildRows limits extracted child detail rows per document extraction.
-	MaxSubgraphChildRows = 100
+	// MaxSubgraphChildRows limits the child rows of a draft. A draft is committed as one action batch, which holds
+	// 100 actions (action.MaxBatchRequests), and the root object takes one of them.
+	MaxSubgraphChildRows = 99
 )
 
 var (
@@ -346,7 +347,7 @@ func (v *VisionExtractor) extractSubgraphLive(
 		childSpecByRel[cs.RelationName] = cs
 	}
 
-	children := make([]ExtractedChildRecord, 0, len(parsed.Children))
+	children := make([]ExtractedChildRecord, 0, min(len(parsed.Children), MaxSubgraphChildRows))
 	for i, rc := range parsed.Children {
 		if len(children) >= MaxSubgraphChildRows {
 			break
@@ -404,6 +405,9 @@ func (v *VisionExtractor) extractSubgraphLive(
 	warnings := parsed.Warnings
 	if warnings == nil {
 		warnings = []string{}
+	}
+	if found := len(parsed.Children); found > MaxSubgraphChildRows {
+		warnings = append(warnings, droppedRowsWarning(found))
 	}
 	citations := parsed.Citations
 	if citations == nil {
@@ -541,6 +545,7 @@ func extractSubgraphDeterministicReplay(
 	}
 	var warnings []string
 	parsedRows := parseDocumentTableRows(chunks)
+	found := 0
 
 	for _, cs := range bp.ChildExtractions {
 		childAT := compiled.ActionTypes[cs.TargetActionType]
@@ -552,6 +557,7 @@ func extractSubgraphDeterministicReplay(
 			warnings = append(warnings, fmt.Sprintf("未在文档中识别到 %s (%s) 子明细表格行，请人工补充后再提交", cs.RelationName, cs.TargetActionType))
 			continue
 		}
+		found += len(parsedRows)
 		for rowIdx, row := range parsedRows {
 			if len(payload.Children) >= MaxSubgraphChildRows {
 				break
@@ -664,7 +670,16 @@ func extractSubgraphDeterministicReplay(
 			})
 		}
 	}
+	if found > MaxSubgraphChildRows {
+		warnings = append(warnings, droppedRowsWarning(found))
+	}
 	return payload, warnings
+}
+
+// droppedRowsWarning tells the reviewer that a draft lacks rows of the document. A draft with a warning is not
+// committed automatically.
+func droppedRowsWarning(found int) string {
+	return fmt.Sprintf("文档中识别到 %d 行子明细，一份草案最多保留 %d 行，其余 %d 行未写入草案，请另行录入", found, MaxSubgraphChildRows, found-MaxSubgraphChildRows)
 }
 
 func inferSubgraphParentBindings(childAT *spec.ActionType, rootOT *spec.ObjectType, rootStepID string, explicit map[string]string) map[string]string {

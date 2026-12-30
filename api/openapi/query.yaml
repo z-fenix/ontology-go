@@ -3688,6 +3688,7 @@ paths:
                   additionalProperties: true
                 subgraphPayload:
                   type: object
+                  description: Replaces the extracted rows of a SUBGRAPH draft. At most 99 children; the root action takes the last place in the batch of 100.
                   additionalProperties: true
                 stageInScenario:
                   type: boolean
@@ -3701,12 +3702,66 @@ paths:
                   type: string
       responses:
         '200':
-          description: Committed extraction draft and standard Action execution result.
+          description: |
+            Committed extraction draft and standard Action execution result. With stageInScenario, each action is
+            staged by itself; check stagingStatus, because some actions may have failed.
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  draft:
+                    type: object
+                    additionalProperties: true
+                  actionResult:
+                    type: object
+                    additionalProperties: true
+                  stagedInScenario:
+                    type: boolean
+                  scenarioId:
+                    type: string
+                  scenario:
+                    type: object
+                    additionalProperties: true
+                  stagingStatus:
+                    type: string
+                    enum:
+                    - SUCCEEDED
+                    - PARTIAL_FAILED
+                    description: Set with stagedInScenario. PARTIAL_FAILED means that the scenario lacks the actions listed in failedSteps.
+                  failedSteps:
+                    type: array
+                    description: The actions that the scenario did not take. Absent when all were staged.
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                          description: Position in actionResult.results.
+                        stepId:
+                          type: string
+                        actionType:
+                          type: string
+                        errorCode:
+                          type: string
+                        message:
+                          type: string
+                        details:
+                          type: object
+                          additionalProperties: true
                 additionalProperties: true
+        '400':
+          description: The draft has more than 99 child rows (SUBGRAPH_TOO_MANY_ROWS), or action-service refused the actions. No action was applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: stageInScenario was set and no action could be staged (SCENARIO_STAGING_FAILED); details.failedSteps lists the reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/content:
     get:
       operationId: getMediaDocumentContent

@@ -376,6 +376,9 @@ func firstCreatedOrModifiedPK(res *ApplyResult) string {
 	return ""
 }
 
+// MaxBatchRequests is the number of requests that applyBatch accepts when Handler.MaxBatch is not set.
+const MaxBatchRequests = 100
+
 // applyBatch runs each request in its own transaction by default (Spec §7.8), or in a single
 // all-or-nothing PostgreSQL transaction when atomic: true is set. Supports both homogeneous
 // /actions/{action}/applyBatch and heterogeneous /actions/applyBatch with symbolic
@@ -396,7 +399,7 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	max := h.MaxBatch
 	if max <= 0 {
-		max = 100
+		max = MaxBatchRequests
 	}
 	if len(body.Requests) == 0 || len(body.Requests) > max {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_BATCH", "a batch must contain 1..%d requests", max))

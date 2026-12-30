@@ -5052,6 +5052,8 @@ export const enUS = {
     highlightBbox: "Highlight PDF",
     commitSubgraphAtomic: "Commit Subgraph (Atomic)",
     stageInScenario: "Stage in CoW Scenario",
+    stagedScenarioTitle: "Staged in CoW Scenario",
+    stagedPartiallyTitle: "Only partly staged: {{count}} action(s) failed. Correct them and stage the draft again",
     stagedScenarioBanner: "Staged in CoW Scenario sandbox (production untouched): {{scenarioId}}",
     invariantBadge: "Cross-Object Invariant",
     invariantCardinality: "Link Cardinality",
