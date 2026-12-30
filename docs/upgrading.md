@@ -4,7 +4,81 @@
 
 ## 下一个版本（未发布，从 1.3.0 升级）
 
-数据库迁移为 `000109`。
+这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`。
+
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 执行数据库迁移 `000109`（Helm 升级会自动执行）。它不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`，给 `media.extraction_pipeline`、`media.extraction_draft` 和 `agent.session` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。
+3. 滚动更新全部平台服务与控制台。请先升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），最后升级 `web-console`。
+4. 全部服务完成升级前，请勿发布使用 `skillTypes`、`capabilities.skills`、`crossObjectInvariants` 或跨本体智能体对象类型的本体版本（规则 `SK001`、`HC006`、`AG002`）；建议先用新版 `ontoctl validate` 完成编译期校验。
+
+### 一批里提交不同类型的动作
+
+- **新接口 `POST /api/v1/ontologies/{ont}/actions/applyBatch`（新功能，无需操作）**：
+  - 每条请求用 `actionType` 指明动作，一批最多 100 条。默认每条各自提交；`atomic: true` 时全部成功或全部不提交，带 `WRITEBACK` Webhook 的动作仍不能用于原子批量。
+  - 请求可以带 `stepId`，后面的参数用 `{{$batch.<stepId>}}` 引用它创建或修改的第一个对象的主键，用 `{{$batch.<stepId>.<对象类型>}}` 指定对象类型。例如先创建订单，再创建引用该订单的明细。
+  - 引用的步骤不存在、排在后面或没有成功时返回 `UNRESOLVED_BATCH_STEP_REF`；`stepId` 不合规或重复时返回 `INVALID_BATCH_STEP_ID`、`DUPLICATE_BATCH_STEP_ID`。非原子批量的错误写在各条结果的 `error` 里，HTTP 状态仍为 200。
+- **原有的 `/actions/{action}/applyBatch` 也支持这些写法（请检查参数内容）**：
+  - 字符串参数里的 `{{$batch.…}}` 此前原样保存，现在会被当作引用替换，无法解析时该条请求被拒绝。单条的 `/apply` 不受影响。
+  - 结果新增 `stepId`、`actionType`、`createdPrimaryKey` 三个字段，原有字段不变。
+
+### 智能体可以暂停并向用户提问（迁移 `000109`）
+
+- **缺少必填参数时，智能体可以用工具 `ask_clarification` 提问（自行开发界面的请适配）**：
+  - 会话进入新状态 `WAITING_CLARIFICATION`，问题和表单字段在会话的 `pendingClarification` 里，并发送事件 `clarification.requested`。控制台已支持填写。
+  - 用 `POST /api/v1/agent/sessions/{id}/clarify` 提交 `clarificationId` 和 `answers`，只有会话所有者可以回答。答案不符合字段要求时返回 `422 CLARIFICATION_VALIDATION_FAILED`，`fieldErrors` 说明每个字段的问题。
+  - 所有智能体都有这个工具，不需要在本体里声明，因此调用 `agent-service` 的自有界面都可能遇到新状态。
+- **已知限制**：
+  - 等待回答时请不要发送普通消息。普通消息会让会话继续运行，之后不能再回答该问题，会话记录里也会留下一个没有结果的工具调用。
+  - 自动触发的智能体没有人回答问题：会话停在 `WAITING_CLARIFICATION`，运行记录却显示 `SUCCEEDED`。子智能体提问时，上级智能体也不会等待答案。请在这类智能体的提示词里写明不要提问。
+
+### 智能体技能可以随本体发布（规则 `SK001`、`AG002`）
+
+- **本体可以声明 `skillTypes`（新功能，无需操作）**：
+  - 技能写明适用场景、步骤以及用到的动作和函数，随本体版本一起发布。用到的动作和函数必须设置 `ai.exposeToAgents: true`。
+  - 原有的 `SKILL.md` 文件继续有效；与本体技能同名时使用本体里的技能。
+  - 智能体默认能看到本体里的全部技能。在 `capabilities.skills` 里列出技能后只能使用列出的技能，`SKILL.md` 里的技能也不再可用。
+- **智能体可以只读查询其他本体（新功能，无需操作）**：
+  - `capabilities.objectTypes` 可以写 `<别名>.<对象类型>` 或 `@<别名>.<接口>`，对方本体须已导入并在 `exports` 里导出它们。跨本体的动作仍不允许。
+  - 新工具 `ontology_interface_search` 按接口查询，默认包括同一组织内其他本体的实现类型。声明了 `capabilities.objectTypes` 的智能体只能查询其中列出的接口。
+
+### 对比多个模型和提示词（迁移 `000109`）
+
+- **评测集可以按“模型 × 提示词版本”成组运行（新功能，无需操作）**：
+  - `POST /api/v1/agent/evals/suites/{id}/matrix` 最多比较 4 个模型和 4 个提示词版本，合计不超过 12 组，返回每组的通过率、延迟和费用，并给出推荐组合。历史结果在 `GET /api/v1/agent/evals/matrix-runs`。
+  - 默认真实调用模型，每组都要运行整个评测集，费用按组数增加。所选模型没有配置 `ONTO_OPENAI_API_KEY` 或 `ONTO_ANTHROPIC_API_KEY` 时返回 503；`providerMode: "replay"` 不调用模型。
+- **新命令 `ontoctl eval run` 和 `ontoctl eval matrix`（新功能，无需操作）**：可以在 CI 里运行评测，默认为 `replay` 模式，用 `--mode live` 调用真实模型。`eval run` 的通过率低于 `--min-pass-rate`（默认 1.0）时退出码不为 0。
+
+### 从一份文档提取主对象和多行明细（迁移 `000109`）
+
+- **提取请求和提取流水线可以设置 `extractionMode: "SUBGRAPH"`（新功能，无需操作）**：
+  - `subgraphBlueprint` 声明最多 10 种明细及其动作，例如从一份采购单提取订单和各行物料。提交草稿时，主对象和明细在一个原子批量里写入。现有流水线保持 `SINGLE`，行为不变。
+  - 提交时设置 `stageInScenario: true`，会新建一个推演沙箱并写入其中，不改动生产数据。草稿仍为待审核状态，之后还可以正式提交。
+- **已知限制**：
+  - 一份文档最多提取 100 行明细，但一批最多 100 条动作，主对象占一条。明细满 100 行时提交返回 `400 INVALID_BATCH`，请先在草稿里减到 99 行以内。
+  - `stageInScenario` 只对 `SUBGRAPH` 草稿有效。**`SINGLE` 草稿会忽略它，直接写入生产数据。**
+  - 写入沙箱时每条动作各自提交，部分失败时仍返回 200，请检查 `actionResult.results` 里各条的 `error`。
+  - 还不能写入已有的沙箱：接口文档里的 `scenarioId` 会被拒绝，返回 `400 INVALID_BODY`。
+
+### 检查对象之间的数量和合计（迁移 `000109`，规则 `HC006`）
+
+- **`healthChecks` 可以声明 `crossObjectInvariants`（新功能，无需操作）**：
+  - `LINK_CARDINALITY` 检查关联对象的数量，例如每张订单至少有一行明细；`AGGREGATE_EQUALITY` 检查合计，例如订单金额等于各行金额之和，可以设置误差 `tolerance`。
+  - 只支持存储在平台数据库里的对象类型，不支持虚拟类型和虚拟关系。检查随 `indexer` 的同步运行。要在不满足时阻止下游流水线，须同时设置 `severity: CRITICAL` 和 `onFailure: BLOCK_DOWNSTREAM`；默认只记录告警。
+- **新增告警 `OntologyCrossObjectInvariantViolated`（使用自有告警规则的请同步）**：
+  - 指标 `onto_data_health_invariant_violations` 大于 0 持续 2 分钟时触发，级别为 warning。违规比例不超过 `maxViolationRatio` 时指标为 0；检查本身执行失败时指标为 1。
+  - 用 `POST /api/v1/ontologies/{ont}/health/run` 手动检查时，指标由处理请求的 `oms` 实例记录，并保留到该实例下次检查或重启。因此数据修好后告警可能仍不消失，这时请再手动检查一次；`oms` 有多个实例时，请重启它们。
+
+### MCP 客户端可以订阅资源变化
+
+- **`mcp-server` 支持 `resources/subscribe` 和 `GET /mcp` 通知流（新功能，无需操作）**：
+  - `GET /mcp` 此前返回 405，现在带 `Mcp-Session-Id` 和 `Accept: text/event-stream` 时返回 SSE 通知流。
+  - 设置了 `ONTO_DB_DSN` 时变化会立即通知，为此每个 `mcp-server` 实例多占用一个数据库连接；没有设置时按 `ONTO_MCP_POLL_INTERVAL`（默认 10 秒）轮询。
+- **`subscriptions/listen` 的通知有变化（请检查自行开发的客户端）**：
+  - 只有调用者看得到的内容变化才会通知，只改动隐藏或脱敏字段时不再通知。
+  - 对象被删除或不再可见时不再发送通知，订阅会直接取消。需要知道对象是否被删除的客户端，请定期重新读取对象。
+- **多个 `mcp-server` 实例时需要会话保持**：`resources/subscribe` 的订阅只保存在接收请求的实例里，同一 `Mcp-Session-Id` 的请求必须转发到同一实例；实例重启后客户端须重新订阅。Helm Chart 默认只有一个实例。
 
 ### GraphQL 订阅没有事件时不再断开
 
