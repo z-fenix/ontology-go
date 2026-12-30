@@ -519,7 +519,7 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 		var sn *yaml.Node
 		if en != nil && en.Kind == yaml.SequenceNode && i < len(en.Content) {
 			sn = en.Content[i]
-			c.checkKeys(f, sn, sp, "id", "kind", "when", "onError", "functionCall", "action", "notify", "agentTask")
+			c.checkKeys(f, sn, sp, "id", "kind", "when", "onError", "functionCall", "action", "notify", "agentTask", "generateDossier")
 		}
 		if !reMemberName.MatchString(step.ID) {
 			c.errf("AU010", fieldPos(f, sn, "id"), sp+".id", "effect step id %q must match %s", step.ID, reMemberName)
@@ -549,7 +549,7 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 
 		switch step.Kind {
 		case "functionCall":
-			if step.FunctionCall == nil || step.Action != nil || step.Notify != nil || step.AgentTask != nil {
+			if step.FunctionCall == nil || step.Action != nil || step.Notify != nil || step.AgentTask != nil || step.GenerateDossier != nil {
 				c.errf("AU010", posOf(f, sn), sp, "step kind functionCall must declare only functionCall")
 				continue
 			}
@@ -568,7 +568,7 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 				}
 			}
 		case "action":
-			if step.Action == nil || step.FunctionCall != nil || step.Notify != nil || step.AgentTask != nil {
+			if step.Action == nil || step.FunctionCall != nil || step.Notify != nil || step.AgentTask != nil || step.GenerateDossier != nil {
 				c.errf("AU010", posOf(f, sn), sp, "step kind action must declare only action")
 				continue
 			}
@@ -585,7 +585,7 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 				}
 			}
 		case "notify":
-			if step.Notify == nil || step.FunctionCall != nil || step.Action != nil || step.AgentTask != nil {
+			if step.Notify == nil || step.FunctionCall != nil || step.Action != nil || step.AgentTask != nil || step.GenerateDossier != nil {
 				c.errf("AU010", posOf(f, sn), sp, "step kind notify must declare only notify")
 				continue
 			}
@@ -593,7 +593,7 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 			c.checkKeys(f, nn, sp+".notify", "channel", "recipients", "subject", "body")
 			c.validateNotifyStep(f, nn, sp+".notify", step.Notify)
 		case "agentTask":
-			if step.AgentTask == nil || step.FunctionCall != nil || step.Action != nil || step.Notify != nil {
+			if step.AgentTask == nil || step.FunctionCall != nil || step.Action != nil || step.Notify != nil || step.GenerateDossier != nil {
 				c.errf("AU010", posOf(f, sn), sp, "step kind agentTask must declare only agentTask")
 				continue
 			}
@@ -626,8 +626,31 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 			if task.MaxTurns == 0 {
 				task.MaxTurns = 5
 			}
+		case "generateDossier":
+			if step.GenerateDossier == nil || step.FunctionCall != nil || step.Action != nil || step.Notify != nil || step.AgentTask != nil {
+				c.errf("AU010", posOf(f, sn), sp, "step kind generateDossier must declare only generateDossier")
+				continue
+			}
+			dn := fieldNode(sn, "generateDossier")
+			c.checkKeys(f, dn, sp+".generateDossier", "reportId", "parameterName", "objectPk", "objectType", "parameters", "justification", "recipients")
+			ds := step.GenerateDossier
+			if strings.TrimSpace(ds.ReportID) == "" {
+				c.errf("AU010", fieldPos(f, dn, "reportId"), sp+".generateDossier.reportId", "generateDossier.reportId must not be empty")
+			}
+			if openN, closeN := countTemplates(ds.ObjectPK); openN != closeN {
+				c.errf("AU005", fieldPos(f, dn, "objectPk"), sp+".generateDossier.objectPk", "unbalanced template braces in objectPk %q", ds.ObjectPK)
+			}
+			if openN, closeN := countTemplates(ds.Justification); openN != closeN {
+				c.errf("AU005", fieldPos(f, dn, "justification"), sp+".generateDossier.justification", "unbalanced template braces in justification %q", ds.Justification)
+			}
+			for _, k := range keys(ds.Parameters) {
+				v := ds.Parameters[k]
+				if openN, closeN := countTemplates(v); openN != closeN {
+					c.errf("AU005", fieldPos(f, dn, "parameters"), sp+".generateDossier.parameters."+k, "unbalanced template braces in %q", v)
+				}
+			}
 		default:
-			c.errf("AU010", fieldPos(f, sn, "kind"), sp+".kind", "effect step kind must be functionCall, action, notify, or agentTask; got %q", step.Kind)
+			c.errf("AU010", fieldPos(f, sn, "kind"), sp+".kind", "effect step kind must be functionCall, action, notify, agentTask, or generateDossier; got %q", step.Kind)
 		}
 	}
 }

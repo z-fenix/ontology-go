@@ -35,6 +35,74 @@ type ViewTimeSeriesSlot struct {
 	DefaultAgg      string  `yaml:"defaultAgg,omitempty" json:"defaultAgg,omitempty"`
 }
 
+// ObjectViewVisibilityRule declares a zero-eval property visibility predicate on an ObjectViewTab.
+type ObjectViewVisibilityRule struct {
+	Property string `yaml:"property" json:"property"`
+	Op       string `yaml:"op" json:"op"` // eq | ne | gt | gte | lt | lte | in | contains | isEmpty | isNotEmpty | truthy | falsy
+	Value    any    `yaml:"value,omitempty" json:"value,omitempty"`
+}
+
+// ObjectViewSpatialMapSlot embeds a single-object spatial map (with optional geofence) inside an ObjectViewTab.
+type ObjectViewSpatialMapSlot struct {
+	Title         string  `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n          I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	GeoProperty   string  `yaml:"geoProperty" json:"geoProperty"`
+	FenceProperty string  `yaml:"fenceProperty,omitempty" json:"fenceProperty,omitempty"`
+	Zoom          int     `yaml:"zoom,omitempty" json:"zoom,omitempty"`
+}
+
+// ObjectViewProcessFlowSlot embeds a single-object lifecycle trajectory / process mining view inside an ObjectViewTab.
+type ObjectViewProcessFlowSlot struct {
+	Title               string  `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n                I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	StateProperty       string  `yaml:"stateProperty,omitempty" json:"stateProperty,omitempty"`
+	SLAThresholdSeconds int64   `yaml:"slaThresholdSeconds,omitempty" json:"slaThresholdSeconds,omitempty"`
+	WindowDays          int     `yaml:"windowDays,omitempty" json:"windowDays,omitempty"`
+}
+
+// ObjectViewMediaPreviewSlot embeds an attachment, mediaReference property, or media set preview inside an ObjectViewTab.
+type ObjectViewMediaPreviewSlot struct {
+	Title    string  `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n     I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Property string  `yaml:"property,omitempty" json:"property,omitempty"`
+	MediaSet string  `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
+}
+
+// ObjectViewQuiverCardSlot embeds an inline or board-backed Quiver analytics card inside an ObjectViewTab.
+type ObjectViewQuiverCardSlot struct {
+	Title       string  `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n        I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	BoardID     string  `yaml:"boardId,omitempty" json:"boardId,omitempty"`
+	CardID      string  `yaml:"cardId,omitempty" json:"cardId,omitempty"`
+	CardKind    string  `yaml:"cardKind,omitempty" json:"cardKind,omitempty"` // aggregate_chart | metric | timeseries_formula
+	ChartType   string  `yaml:"chartType,omitempty" json:"chartType,omitempty"`
+	GroupBy     string  `yaml:"groupBy,omitempty" json:"groupBy,omitempty"`
+	MetricOp    string  `yaml:"metricOp,omitempty" json:"metricOp,omitempty"`
+	MetricField string  `yaml:"metricField,omitempty" json:"metricField,omitempty"`
+	Formula     string  `yaml:"formula,omitempty" json:"formula,omitempty"`
+	Link        string  `yaml:"link,omitempty" json:"link,omitempty"`
+	Unit        string  `yaml:"unit,omitempty" json:"unit,omitempty"`
+}
+
+// ObjectViewTab declares one access-controlled, conditionally visible tab inside a 360-degree ObjectView.
+type ObjectViewTab struct {
+	ID                string                       `yaml:"id" json:"id"`
+	Title             string                       `yaml:"title" json:"title"`
+	I18n              I18nMap                      `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Icon              string                       `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Access            *WorkshopAccessPolicy        `yaml:"access,omitempty" json:"access,omitempty"`
+	VisibleWhen       *ObjectViewVisibilityRule    `yaml:"visibleWhen,omitempty" json:"visibleWhen,omitempty"`
+	PropertyGroups    []ViewPropertyGroup          `yaml:"propertyGroups,omitempty" json:"propertyGroups,omitempty"`
+	LinkedTables      []ViewLinkedTable            `yaml:"linkedTables,omitempty" json:"linkedTables,omitempty"`
+	TimeSeriesCharts  []ViewTimeSeriesSlot         `yaml:"timeseriesCharts,omitempty" json:"timeseriesCharts,omitempty"`
+	SpatialMaps       []ObjectViewSpatialMapSlot   `yaml:"spatialMaps,omitempty" json:"spatialMaps,omitempty"`
+	ProcessFlows      []ObjectViewProcessFlowSlot  `yaml:"processFlows,omitempty" json:"processFlows,omitempty"`
+	MediaPreviews     []ObjectViewMediaPreviewSlot `yaml:"mediaPreviews,omitempty" json:"mediaPreviews,omitempty"`
+	QuiverCards       []ObjectViewQuiverCardSlot   `yaml:"quiverCards,omitempty" json:"quiverCards,omitempty"`
+	Actions           []string                     `yaml:"actions,omitempty" json:"actions,omitempty"`
+	IncludeActionLogs bool                         `yaml:"includeActionLogs,omitempty" json:"includeActionLogs,omitempty"`
+}
+
 // ObjectView declares a metadata-driven 360-degree view for one ObjectType or polymorphic InterfaceType.
 type ObjectView struct {
 	APIName           string               `yaml:"apiName" json:"apiName"`
@@ -50,6 +118,7 @@ type ObjectView struct {
 	Actions           []string             `yaml:"actions,omitempty" json:"actions,omitempty"`
 	IncludeActionLogs bool                 `yaml:"includeActionLogs,omitempty" json:"includeActionLogs,omitempty"`
 	TimeSeriesCharts  []ViewTimeSeriesSlot `yaml:"timeseriesCharts,omitempty" json:"timeseriesCharts,omitempty"`
+	Tabs              []ObjectViewTab      `yaml:"tabs,omitempty" json:"tabs,omitempty"`
 	Pos               SourcePos            `yaml:"-" json:"-"`
 }
 
@@ -148,7 +217,7 @@ type WorkshopChartConfig struct {
 
 // WorkshopEventAction defines one declarative, strongly-typed UI event action without arbitrary JS eval.
 type WorkshopEventAction struct {
-	Kind             string            `yaml:"kind" json:"kind"` // navigatePage | navigateApp | setVariable | openDrawer | openActionDrawer | closeDrawer | runAction | refreshObjectSet | resetFilters
+	Kind             string            `yaml:"kind" json:"kind"` // navigatePage | navigateApp | setVariable | openDrawer | openActionDrawer | closeDrawer | runAction | stageAction | generateDossier | refreshObjectSet | resetFilters
 	TargetApp        string            `yaml:"targetApp,omitempty" json:"targetApp,omitempty"`
 	PageID           string            `yaml:"pageId,omitempty" json:"pageId,omitempty"`
 	VariableBindings map[string]string `yaml:"variableBindings,omitempty" json:"variableBindings,omitempty"`
@@ -157,6 +226,7 @@ type WorkshopEventAction struct {
 	FilterField      string            `yaml:"filterField,omitempty" json:"filterField,omitempty"`
 	ObjectView       string            `yaml:"objectView,omitempty" json:"objectView,omitempty"`
 	ActionType       string            `yaml:"actionType,omitempty" json:"actionType,omitempty"`
+	ReportID         string            `yaml:"reportId,omitempty" json:"reportId,omitempty"`
 	ParamBindings    map[string]string `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
 	Title            string            `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n             I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
@@ -258,10 +328,19 @@ type WorkshopProcessFlowConfig struct {
 	TargetVariable      string `yaml:"targetVariable,omitempty" json:"targetVariable,omitempty"`
 }
 
+// WorkshopEmbeddedModuleConfig embeds another WorkshopApp (or one of its pages) as a reusable sub-module
+// with strongly-typed bidirectional parent<->child variable bindings (VW018).
+type WorkshopEmbeddedModuleConfig struct {
+	TargetApp      string            `yaml:"targetApp" json:"targetApp"`
+	PageID         string            `yaml:"pageId,omitempty" json:"pageId,omitempty"`
+	InputBindings  map[string]string `yaml:"inputBindings,omitempty" json:"inputBindings,omitempty"`   // childVar -> parentVar
+	OutputBindings map[string]string `yaml:"outputBindings,omitempty" json:"outputBindings,omitempty"` // childVar -> parentVar
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                          `yaml:"id" json:"id"`
-	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | quiver_card | process_flow | custom
+	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | quiver_card | process_flow | embedded_module | custom
 	Title                  string                          `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n                   I18nMap                         `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan                int                             `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -305,6 +384,7 @@ type WorkshopWidget struct {
 	Chart                  *WorkshopChartConfig            `yaml:"chart,omitempty" json:"chart,omitempty"`
 	QuiverCard             *WorkshopQuiverCardConfig       `yaml:"quiverCard,omitempty" json:"quiverCard,omitempty"`
 	ProcessFlow            *WorkshopProcessFlowConfig      `yaml:"processFlow,omitempty" json:"processFlow,omitempty"`
+	EmbeddedModule         *WorkshopEmbeddedModuleConfig   `yaml:"embeddedModule,omitempty" json:"embeddedModule,omitempty"`
 	Events                 *WorkshopWidgetEvents           `yaml:"events,omitempty" json:"events,omitempty"`
 	Buttons                []WorkshopButtonSpec            `yaml:"buttons,omitempty" json:"buttons,omitempty"`
 	ActionType             string                          `yaml:"actionType,omitempty" json:"actionType,omitempty"`
@@ -328,15 +408,16 @@ type WorkshopPage struct {
 
 // WorkshopApp declares a low-code reactive operational workbench composed of single- or multi-page Ontology widgets.
 type WorkshopApp struct {
-	APIName     string                `yaml:"apiName" json:"apiName"`
-	DisplayName string                `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Description string                `yaml:"description,omitempty" json:"description,omitempty"`
-	I18n        I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	Icon        string                `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Navigation  string                `yaml:"navigation,omitempty" json:"navigation,omitempty"` // tabs (default) | sidebar
-	Access      *WorkshopAccessPolicy `yaml:"access,omitempty" json:"access,omitempty"`
-	Variables   []WorkshopVariable    `yaml:"variables,omitempty" json:"variables,omitempty"`
-	Pages       []WorkshopPage        `yaml:"pages,omitempty" json:"pages,omitempty"`
-	Widgets     []WorkshopWidget      `yaml:"widgets,omitempty" json:"widgets,omitempty"`
-	Pos         SourcePos             `yaml:"-" json:"-"`
+	APIName          string                `yaml:"apiName" json:"apiName"`
+	DisplayName      string                `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description      string                `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n             I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Icon             string                `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Navigation       string                `yaml:"navigation,omitempty" json:"navigation,omitempty"` // tabs (default) | sidebar
+	EnableActionCart bool                  `yaml:"enableActionCart,omitempty" json:"enableActionCart,omitempty"`
+	Access           *WorkshopAccessPolicy `yaml:"access,omitempty" json:"access,omitempty"`
+	Variables        []WorkshopVariable    `yaml:"variables,omitempty" json:"variables,omitempty"`
+	Pages            []WorkshopPage        `yaml:"pages,omitempty" json:"pages,omitempty"`
+	Widgets          []WorkshopWidget      `yaml:"widgets,omitempty" json:"widgets,omitempty"`
+	Pos              SourcePos             `yaml:"-" json:"-"`
 }

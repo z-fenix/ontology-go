@@ -4483,6 +4483,77 @@ paths:
           description: Watermarked PDF attachment stream.
         '428':
           description: Checkpoint justification required for sensitive/marking-protected reports.
+  /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: generateLiveReportDossiers
+      summary: Generate a single watermarked object dossier PDF or batch ObjectSet ZIP archive (up to 100 objects)
+      tags:
+      - reports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parameterName:
+                  type: string
+                objectPk:
+                  type: string
+                objectType:
+                  type: string
+                objectPks:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                objectSet:
+                  type: object
+                savedObjectSetId:
+                  type: string
+                parameters:
+                  type: object
+                  additionalProperties: true
+                justification:
+                  type: string
+      responses:
+        '200':
+          description: Watermarked PDF (single object) or ZIP archive (batch ObjectSet) with manifest.json.
+        '400':
+          description: Invalid dossier parameters, empty ObjectSet, or batch limit (>100) exceeded.
+        '428':
+          description: Checkpoint justification required for confidential or marked object dossiers.
+  /api/v1/ontologies/{ont}/reports/{reportId}/dossier-jobs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listLiveReportDossierJobs
+      summary: List recent parameterized dossier export runs for a live report
+      tags:
+      - reports
+      responses:
+        '200':
+          description: List of dossier export jobs with watermark digests and redacted column summaries.
   /api/v1/ontologies/{ont}/reports/{reportId}/subscriptions:
     parameters:
     - name: ont

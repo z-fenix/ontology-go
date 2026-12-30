@@ -20,6 +20,7 @@ type launcher struct {
 	applier   Applier
 	agents    *AgentTaskDispatcher
 	functions FunctionInvoker
+	dossiers  DossierGenerator
 	notifier  StepNotifier
 	nowFn     func() time.Time
 }

@@ -4,12 +4,12 @@
 
 ## 下一个版本（未发布，从 1.3.0 升级）
 
-这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000110)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000110`。
+这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000111)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000111`。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000109`–`000110`（Helm 升级会自动按序执行）。两项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`，给 `media.extraction_pipeline`、`media.extraction_draft` 和 `agent.session` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000110` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
+2. 执行数据库迁移 `000109`–`000111`（Helm 升级会自动按序执行）。三项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run` 和 `query.live_report_dossier_job`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report` 和 `query.live_report_subscription` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000111` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
 3. 滚动更新全部平台服务与控制台。请先升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），最后升级 `web-console`。
 4. 全部服务完成升级前，请勿发布使用 `skillTypes`、`capabilities.skills`、`crossObjectInvariants` 或跨本体智能体对象类型的本体版本（规则 `SK001`、`HC006`、`AG002`）；建议先用新版 `ontoctl validate` 完成编译期校验。
 
@@ -23,7 +23,7 @@
   - 字符串参数里的 `{{$batch.…}}` 此前原样保存，现在会被当作引用替换，无法解析时该条请求被拒绝。单条的 `/apply` 不受影响。
   - 结果新增 `stepId`、`actionType`、`createdPrimaryKey` 三个字段，原有字段不变。
 
-### 智能体可以暂停并向用户提问（迁移 `000109`、`000110`）
+### 智能体可以暂停并向用户提问（迁移 `000109`、`000111`）
 
 - **缺少必填参数时，智能体可以用工具 `ask_clarification` 提问（自行开发界面的请适配）**：
   - 会话进入新状态 `WAITING_CLARIFICATION`，问题和表单字段在会话的 `pendingClarification` 里，并发送事件 `clarification.requested`。控制台已支持填写。

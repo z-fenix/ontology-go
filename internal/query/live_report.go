@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -25,61 +26,81 @@ import (
 // LiveReportShare grants one user or group VIEWER, EDITOR, or OWNER access to a LiveReport.
 type LiveReportShare = SavedObjectSetShare
 
-// LiveReportSection declares one declarative section inside an ontology-bound live report.
-// Supported kinds: markdown | kpi | aggregation | table | graph_summary.
-type LiveReportSection struct {
-	ID          string          `json:"id"`
-	Kind        string          `json:"kind"` // markdown | kpi | aggregation | table | graph_summary
-	Title       string          `json:"title"`
-	Markdown    string          `json:"markdown,omitempty"`
-	ObjectType  string          `json:"objectType,omitempty"`
-	Where       *objstore.Where `json:"where,omitempty"`
-	Op          string          `json:"op,omitempty"` // count | sum | avg | min | max | countDistinct
-	Field       string          `json:"field,omitempty"`
-	GroupBy     string          `json:"groupBy,omitempty"`
-	Columns     []string        `json:"columns,omitempty"`
-	Unit        string          `json:"unit,omitempty"`
-	Limit       int             `json:"limit,omitempty"`
-	GraphViewID string          `json:"graphViewId,omitempty"`
+// LiveReportParameter declares one strongly-typed runtime input parameter on a LiveReport dossier template.
+// Supported kinds: objectRef | objectSet | string | date | timestamp.
+type LiveReportParameter struct {
+	Name          string `json:"name"`
+	Label         string `json:"label,omitempty"`
+	Kind          string `json:"kind"` // objectRef | objectSet | string | date | timestamp
+	ObjectType    string `json:"objectType,omitempty"`
+	InterfaceType string `json:"interfaceType,omitempty"`
+	Required      bool   `json:"required,omitempty"`
+	DefaultValue  any    `json:"defaultValue,omitempty"`
 }
 
-// LiveReport is a persisted, shareable, ontology-bound live briefing document.
+// LiveReportSection declares one declarative section inside an ontology-bound live report.
+// Supported kinds: markdown | kpi | aggregation | chart | table | graph_summary | process_summary.
+type LiveReportSection struct {
+	ID                  string          `json:"id"`
+	Kind                string          `json:"kind"` // markdown | kpi | aggregation | chart | table | graph_summary | process_summary
+	Title               string          `json:"title"`
+	Markdown            string          `json:"markdown,omitempty"`
+	ObjectType          string          `json:"objectType,omitempty"`
+	ObjectSetParam      string          `json:"objectSetParam,omitempty"`
+	Where               *objstore.Where `json:"where,omitempty"`
+	Op                  string          `json:"op,omitempty"`        // count | sum | avg | min | max | countDistinct
+	ChartType           string          `json:"chartType,omitempty"` // bar | line | pie
+	Field               string          `json:"field,omitempty"`
+	GroupBy             string          `json:"groupBy,omitempty"`
+	Columns             []string        `json:"columns,omitempty"`
+	Unit                string          `json:"unit,omitempty"`
+	Limit               int             `json:"limit,omitempty"`
+	GraphViewID         string          `json:"graphViewId,omitempty"`
+	StateProperty       string          `json:"stateProperty,omitempty"`
+	SLAThresholdSeconds int64           `json:"slaThresholdSeconds,omitempty"`
+	WindowDays          int             `json:"windowDays,omitempty"`
+}
+
+// LiveReport is a persisted, shareable, ontology-bound live briefing document or dossier template.
 // Sections store declarative queries only — rendering or exporting PDF always evaluates live
 // under the requesting caller's OpenFGA, Restricted View, clearance, and CBAC Marking rules.
 type LiveReport struct {
-	ID          string              `json:"reportId"`
-	OrgID       string              `json:"orgId,omitempty"`
-	Ontology    string              `json:"ontology"`
-	Title       string              `json:"title"`
-	Description string              `json:"description,omitempty"`
-	Tags        []string            `json:"tags"`
-	Visibility  string              `json:"visibility"` // PRIVATE | SHARED | ORG
-	Sections    []LiveReportSection `json:"sections"`
-	CreatedBy   string              `json:"createdBy"`
-	UpdatedBy   string              `json:"updatedBy,omitempty"`
-	CreatedAt   time.Time           `json:"createdAt"`
-	UpdatedAt   time.Time           `json:"updatedAt"`
-	MyRole      string              `json:"myRole,omitempty"`
-	Shares      []LiveReportShare   `json:"shares,omitempty"`
+	ID          string                `json:"reportId"`
+	OrgID       string                `json:"orgId,omitempty"`
+	Ontology    string                `json:"ontology"`
+	Title       string                `json:"title"`
+	Description string                `json:"description,omitempty"`
+	Tags        []string              `json:"tags"`
+	Visibility  string                `json:"visibility"` // PRIVATE | SHARED | ORG
+	Parameters  []LiveReportParameter `json:"parameters,omitempty"`
+	Sections    []LiveReportSection   `json:"sections"`
+	CreatedBy   string                `json:"createdBy"`
+	UpdatedBy   string                `json:"updatedBy,omitempty"`
+	CreatedAt   time.Time             `json:"createdAt"`
+	UpdatedAt   time.Time             `json:"updatedAt"`
+	MyRole      string                `json:"myRole,omitempty"`
+	Shares      []LiveReportShare     `json:"shares,omitempty"`
 }
 
 // CreateLiveReportRequest creates a persisted live report.
 type CreateLiveReportRequest struct {
-	Title       string              `json:"title"`
-	Description string              `json:"description,omitempty"`
-	Tags        []string            `json:"tags,omitempty"`
-	Visibility  string              `json:"visibility,omitempty"`
-	Sections    []LiveReportSection `json:"sections"`
-	Shares      []LiveReportShare   `json:"shares,omitempty"`
+	Title       string                `json:"title"`
+	Description string                `json:"description,omitempty"`
+	Tags        []string              `json:"tags,omitempty"`
+	Visibility  string                `json:"visibility,omitempty"`
+	Parameters  []LiveReportParameter `json:"parameters,omitempty"`
+	Sections    []LiveReportSection   `json:"sections"`
+	Shares      []LiveReportShare     `json:"shares,omitempty"`
 }
 
 // UpdateLiveReportRequest updates an existing live report.
 type UpdateLiveReportRequest struct {
-	Title       *string              `json:"title,omitempty"`
-	Description *string              `json:"description,omitempty"`
-	Tags        *[]string            `json:"tags,omitempty"`
-	Visibility  *string              `json:"visibility,omitempty"`
-	Sections    *[]LiveReportSection `json:"sections,omitempty"`
+	Title       *string                `json:"title,omitempty"`
+	Description *string                `json:"description,omitempty"`
+	Tags        *[]string              `json:"tags,omitempty"`
+	Visibility  *string                `json:"visibility,omitempty"`
+	Parameters  *[]LiveReportParameter `json:"parameters,omitempty"`
+	Sections    *[]LiveReportSection   `json:"sections,omitempty"`
 }
 
 // LiveReportFilter filters visible live reports.
@@ -94,25 +115,47 @@ type EvaluatedReportBucket struct {
 	Value float64 `json:"value"`
 }
 
+// EvaluatedProcessEdge summarizes one high-impact state-machine transition inside a process_summary section.
+type EvaluatedProcessEdge struct {
+	From            string  `json:"from"`
+	To              string  `json:"to"`
+	TransitionCount int     `json:"transitionCount"`
+	AvgSeconds      float64 `json:"avgSeconds"`
+	P90Seconds      float64 `json:"p90Seconds"`
+	SLABreachCount  int     `json:"slaBreachCount"`
+}
+
+// EvaluatedProcessSummary carries live process-mining bottleneck metrics for a process_summary section.
+type EvaluatedProcessSummary struct {
+	ObjectType      string                 `json:"objectType"`
+	StateProperty   string                 `json:"stateProperty"`
+	TotalCases      int                    `json:"totalCases"`
+	SLABreachCases  int                    `json:"slaBreachCases"`
+	AvgCycleSeconds float64                `json:"avgCycleSeconds"`
+	Bottlenecks     []EvaluatedProcessEdge `json:"bottlenecks,omitempty"`
+}
+
 // EvaluatedReportSection is the live security-trimmed evaluation output of one LiveReportSection.
 type EvaluatedReportSection struct {
-	ID              string                  `json:"id"`
-	Kind            string                  `json:"kind"`
-	Title           string                  `json:"title"`
-	Markdown        string                  `json:"markdown,omitempty"`
-	ObjectType      string                  `json:"objectType,omitempty"`
-	MetricValue     *float64                `json:"metricValue,omitempty"`
-	Unit            string                  `json:"unit,omitempty"`
-	Buckets         []EvaluatedReportBucket `json:"buckets,omitempty"`
-	Columns         []string                `json:"columns,omitempty"`
-	Rows            []map[string]any        `json:"rows,omitempty"`
-	RowCount        int                     `json:"rowCount,omitempty"`
-	GraphViewName   string                  `json:"graphViewName,omitempty"`
-	GraphNodeCount  int                     `json:"graphNodeCount,omitempty"`
-	GraphEdgeCount  int                     `json:"graphEdgeCount,omitempty"`
-	RedactedColumns []string                `json:"redactedColumns,omitempty"`
-	MarkingsSeen    []string                `json:"markingsSeen,omitempty"`
-	Error           string                  `json:"error,omitempty"`
+	ID              string                   `json:"id"`
+	Kind            string                   `json:"kind"`
+	Title           string                   `json:"title"`
+	Markdown        string                   `json:"markdown,omitempty"`
+	ObjectType      string                   `json:"objectType,omitempty"`
+	ChartType       string                   `json:"chartType,omitempty"`
+	MetricValue     *float64                 `json:"metricValue,omitempty"`
+	Unit            string                   `json:"unit,omitempty"`
+	Buckets         []EvaluatedReportBucket  `json:"buckets,omitempty"`
+	Columns         []string                 `json:"columns,omitempty"`
+	Rows            []map[string]any         `json:"rows,omitempty"`
+	RowCount        int                      `json:"rowCount,omitempty"`
+	GraphViewName   string                   `json:"graphViewName,omitempty"`
+	GraphNodeCount  int                      `json:"graphNodeCount,omitempty"`
+	GraphEdgeCount  int                      `json:"graphEdgeCount,omitempty"`
+	ProcessSummary  *EvaluatedProcessSummary `json:"processSummary,omitempty"`
+	RedactedColumns []string                 `json:"redactedColumns,omitempty"`
+	MarkingsSeen    []string                 `json:"markingsSeen,omitempty"`
+	Error           string                   `json:"error,omitempty"`
 }
 
 // EvaluatedLiveReport is returned by POST /api/v1/ontologies/{ont}/reports/{reportId}/render.
@@ -127,6 +170,7 @@ type EvaluatedLiveReport struct {
 	Branch          string                   `json:"branch"`
 	ScenarioID      string                   `json:"scenarioId,omitempty"`
 	EvaluatedAt     time.Time                `json:"evaluatedAt"`
+	ParametersUsed  map[string]any           `json:"parametersUsed,omitempty"`
 	TotalRows       int                      `json:"totalRows"`
 	Sensitivity     string                   `json:"sensitivity"`
 	RedactedColumns []string                 `json:"redactedColumns"`
@@ -192,6 +236,46 @@ func (s *Service) effectiveReportRole(rec *LiveReport, shares []LiveReportShare,
 	return ""
 }
 
+var (
+	reReportParamName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+	reReportParamExpr = regexp.MustCompile(`\{\{\s*params\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?\s*\}\}`)
+)
+
+func normalizeReportParameters(params []LiveReportParameter) ([]LiveReportParameter, error) {
+	if len(params) == 0 {
+		return []LiveReportParameter{}, nil
+	}
+	out := make([]LiveReportParameter, 0, len(params))
+	seen := map[string]bool{}
+	for _, p := range params {
+		name := strings.TrimSpace(p.Name)
+		if !reReportParamName.MatchString(name) {
+			return nil, apperr.BadRequest("INVALID_REPORT", "invalid parameter name %q", p.Name)
+		}
+		if seen[name] {
+			return nil, apperr.BadRequest("INVALID_REPORT", "duplicate parameter name %q", name)
+		}
+		seen[name] = true
+		kind := strings.TrimSpace(p.Kind)
+		switch kind {
+		case "objectRef", "objectSet":
+			if strings.TrimSpace(p.ObjectType) == "" && strings.TrimSpace(p.InterfaceType) == "" {
+				return nil, apperr.BadRequest("INVALID_REPORT", "parameter %q of kind %s requires objectType or interfaceType", name, kind)
+			}
+		case "string", "date", "timestamp":
+		default:
+			return nil, apperr.BadRequest("INVALID_REPORT", "parameter %q has invalid kind %q", name, p.Kind)
+		}
+		p.Name = name
+		p.Label = strings.TrimSpace(p.Label)
+		p.Kind = kind
+		p.ObjectType = strings.TrimSpace(p.ObjectType)
+		p.InterfaceType = strings.TrimSpace(p.InterfaceType)
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func normalizeReportSections(sections []LiveReportSection) ([]LiveReportSection, error) {
 	if len(sections) == 0 {
 		return []LiveReportSection{}, nil
@@ -209,9 +293,19 @@ func normalizeReportSections(sections []LiveReportSection) ([]LiveReportSection,
 		seen[id] = true
 		kind := strings.TrimSpace(sec.Kind)
 		switch kind {
-		case "markdown", "kpi", "aggregation", "table", "graph_summary":
+		case "markdown", "kpi", "aggregation", "chart", "table", "graph_summary", "process_summary":
 		default:
 			return nil, apperr.BadRequest("INVALID_REPORT", "section %q has invalid kind %q", id, sec.Kind)
+		}
+		if kind == "chart" {
+			ct := strings.ToLower(strings.TrimSpace(sec.ChartType))
+			if ct == "" {
+				ct = "bar"
+			}
+			if ct != "bar" && ct != "line" && ct != "pie" {
+				return nil, apperr.BadRequest("INVALID_REPORT", "chart section %q has invalid chartType %q (expected bar, line, or pie)", id, sec.ChartType)
+			}
+			sec.ChartType = ct
 		}
 		sec.ID = id
 		sec.Kind = kind
@@ -323,6 +417,13 @@ func (p *PGObjectSetStore) CreateLiveReport(ctx context.Context, rec LiveReport,
 	if err != nil {
 		return err
 	}
+	paramRaw, err := json.Marshal(rec.Parameters)
+	if err != nil {
+		return err
+	}
+	if len(paramRaw) == 0 || string(paramRaw) == "null" {
+		paramRaw = []byte("[]")
+	}
 	orgID := tenant.OrgFrom(ctx)
 	tags := rec.Tags
 	if tags == nil {
@@ -331,10 +432,10 @@ func (p *PGObjectSetStore) CreateLiveReport(ctx context.Context, rec LiveReport,
 	return p.withTx(ctx, false, func(db objstore.DB) error {
 		_, err := db.Exec(ctx, `
 INSERT INTO query.live_report
-  (id, org_id, ontology, title, description, tags, visibility, sections_json, created_by, updated_by, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
+  (id, org_id, ontology, title, description, tags, visibility, parameters_json, sections_json, created_by, updated_by, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13)`,
 			rec.ID, orgID, rec.Ontology, rec.Title, rec.Description, tags,
-			rec.Visibility, string(secRaw), rec.CreatedBy, rec.UpdatedBy, rec.CreatedAt, rec.UpdatedAt)
+			rec.Visibility, string(paramRaw), string(secRaw), rec.CreatedBy, rec.UpdatedBy, rec.CreatedAt, rec.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -356,13 +457,13 @@ func (p *PGObjectSetStore) GetLiveReport(ctx context.Context, ontology, id strin
 	var shares []LiveReportShare
 	orgID := tenant.OrgFrom(ctx)
 	err := p.withTx(ctx, true, func(db objstore.DB) error {
-		var secRaw []byte
+		var paramRaw, secRaw []byte
 		err := db.QueryRow(ctx, `
-SELECT id, org_id, ontology, title, description, tags, visibility, sections_json, created_by, updated_by, created_at, updated_at
+SELECT id, org_id, ontology, title, description, tags, visibility, parameters_json, sections_json, created_by, updated_by, created_at, updated_at
 FROM query.live_report
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id).Scan(
 			&rec.ID, &rec.OrgID, &rec.Ontology, &rec.Title, &rec.Description, &rec.Tags,
-			&rec.Visibility, &secRaw, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt)
+			&rec.Visibility, &paramRaw, &secRaw, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 		}
@@ -371,6 +472,10 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id).Scan(
 		}
 		if rec.Tags == nil {
 			rec.Tags = []string{}
+		}
+		rec.Parameters = []LiveReportParameter{}
+		if len(paramRaw) > 0 {
+			_ = json.Unmarshal(paramRaw, &rec.Parameters)
 		}
 		rec.Sections = []LiveReportSection{}
 		if len(secRaw) > 0 {
@@ -406,7 +511,7 @@ func (p *PGObjectSetStore) ListLiveReports(ctx context.Context, ontology string)
 	orgID := tenant.OrgFrom(ctx)
 	err := p.withTx(ctx, true, func(db objstore.DB) error {
 		rows, err := db.Query(ctx, `
-SELECT id, org_id, ontology, title, description, tags, visibility, sections_json, created_by, updated_by, created_at, updated_at
+SELECT id, org_id, ontology, title, description, tags, visibility, parameters_json, sections_json, created_by, updated_by, created_at, updated_at
 FROM query.live_report
 WHERE org_id = $1 AND ontology = $2
 ORDER BY updated_at DESC`, orgID, ontology)
@@ -416,13 +521,17 @@ ORDER BY updated_at DESC`, orgID, ontology)
 		defer rows.Close()
 		for rows.Next() {
 			var rec LiveReport
-			var secRaw []byte
+			var paramRaw, secRaw []byte
 			if err := rows.Scan(&rec.ID, &rec.OrgID, &rec.Ontology, &rec.Title, &rec.Description, &rec.Tags,
-				&rec.Visibility, &secRaw, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+				&rec.Visibility, &paramRaw, &secRaw, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 				return err
 			}
 			if rec.Tags == nil {
 				rec.Tags = []string{}
+			}
+			rec.Parameters = []LiveReportParameter{}
+			if len(paramRaw) > 0 {
+				_ = json.Unmarshal(paramRaw, &rec.Parameters)
 			}
 			rec.Sections = []LiveReportSection{}
 			if len(secRaw) > 0 {
@@ -461,6 +570,13 @@ func (p *PGObjectSetStore) UpdateLiveReport(ctx context.Context, rec LiveReport)
 	if err != nil {
 		return err
 	}
+	paramRaw, err := json.Marshal(rec.Parameters)
+	if err != nil {
+		return err
+	}
+	if len(paramRaw) == 0 || string(paramRaw) == "null" {
+		paramRaw = []byte("[]")
+	}
 	orgID := tenant.OrgFrom(ctx)
 	tags := rec.Tags
 	if tags == nil {
@@ -469,10 +585,10 @@ func (p *PGObjectSetStore) UpdateLiveReport(ctx context.Context, rec LiveReport)
 	return p.withTx(ctx, false, func(db objstore.DB) error {
 		tag, err := db.Exec(ctx, `
 UPDATE query.live_report
-SET title = $4, description = $5, tags = $6, visibility = $7, sections_json = $8::jsonb, updated_by = $9, updated_at = $10
+SET title = $4, description = $5, tags = $6, visibility = $7, parameters_json = $8::jsonb, sections_json = $9::jsonb, updated_by = $10, updated_at = $11
 WHERE org_id = $1 AND ontology = $2 AND id = $3`,
 			orgID, rec.Ontology, rec.ID, rec.Title, rec.Description, tags,
-			rec.Visibility, string(secRaw), rec.UpdatedBy, rec.UpdatedAt)
+			rec.Visibility, string(paramRaw), string(secRaw), rec.UpdatedBy, rec.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -538,6 +654,10 @@ func (s *Service) CreateLiveReport(ctx context.Context, c Caller, req CreateLive
 	if title == "" {
 		return nil, apperr.BadRequest("INVALID_REPORT", "report title is required")
 	}
+	params, err := normalizeReportParameters(req.Parameters)
+	if err != nil {
+		return nil, err
+	}
 	sections, err := normalizeReportSections(req.Sections)
 	if err != nil {
 		return nil, err
@@ -559,6 +679,7 @@ func (s *Service) CreateLiveReport(ctx context.Context, c Caller, req CreateLive
 		Description: strings.TrimSpace(req.Description),
 		Tags:        dedupeStrings(req.Tags),
 		Visibility:  vis,
+		Parameters:  params,
 		Sections:    sections,
 		CreatedBy:   c.ID,
 		UpdatedBy:   c.ID,
@@ -700,6 +821,13 @@ func (s *Service) UpdateLiveReport(ctx context.Context, c Caller, id string, req
 			return nil, err
 		}
 		rec.Visibility = vis
+	}
+	if req.Parameters != nil {
+		params, err := normalizeReportParameters(*req.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		rec.Parameters = params
 	}
 	if req.Sections != nil {
 		secs, err := normalizeReportSections(*req.Sections)
@@ -843,6 +971,149 @@ func metricFloat(v any) float64 {
 // EvaluateLiveReport refreshes every section of a LiveReport live under the caller's permissions,
 // Restricted Views, sensitivity clearance, CBAC Markings, active branch, and active scenario.
 func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (*EvaluatedLiveReport, error) {
+	return s.EvaluateLiveReportWithParams(ctx, c, id, nil)
+}
+
+type resolvedReportParam struct {
+	Def      LiveReportParameter
+	Raw      any
+	Object   *ObjectView
+	ObjSet   *objstore.ObjectSetDef
+	ObjPKs   []string
+	Redacted map[string]bool
+}
+
+func resolveParamLookup(name, prop string, resolved map[string]resolvedReportParam, redAll map[string]struct{}) (any, bool) {
+	rp, ok := resolved[name]
+	if !ok {
+		return nil, false
+	}
+	if prop == "" {
+		if rp.Object != nil {
+			return rp.Object.PK, true
+		}
+		return rp.Raw, true
+	}
+	if rp.Object != nil {
+		if prop == "pk" || prop == "_pk" {
+			return rp.Object.PK, true
+		}
+		if rp.Redacted[prop] {
+			redAll[rp.Object.Type+"."+prop] = struct{}{}
+			return "[REDACTED]", true
+		}
+		if v, exists := rp.Object.Properties[prop]; exists {
+			return v, true
+		}
+		return "", true
+	}
+	if m, ok := rp.Raw.(map[string]any); ok {
+		if v, exists := m[prop]; exists {
+			return v, true
+		}
+	}
+	return "", true
+}
+
+func interpolateReportString(in string, resolved map[string]resolvedReportParam, redAll map[string]struct{}) string {
+	if !strings.Contains(in, "{{") || len(resolved) == 0 {
+		return in
+	}
+	return reReportParamExpr.ReplaceAllStringFunc(in, func(match string) string {
+		sub := reReportParamExpr.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		v, ok := resolveParamLookup(sub[1], sub[2], resolved, redAll)
+		if !ok || v == nil {
+			return ""
+		}
+		return fmt.Sprint(v)
+	})
+}
+
+func interpolateReportValue(v any, resolved map[string]resolvedReportParam, redAll map[string]struct{}) any {
+	switch x := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(x)
+		if sub := reReportParamExpr.FindStringSubmatch(trimmed); len(sub) >= 2 && sub[0] == trimmed {
+			if val, ok := resolveParamLookup(sub[1], sub[2], resolved, redAll); ok {
+				return val
+			}
+		}
+		return interpolateReportString(x, resolved, redAll)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = interpolateReportValue(item, resolved, redAll)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = interpolateReportValue(item, resolved, redAll)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func interpolateReportWhere(w *objstore.Where, resolved map[string]resolvedReportParam, redAll map[string]struct{}) *objstore.Where {
+	if w == nil || len(resolved) == 0 {
+		return w
+	}
+	raw, err := json.Marshal(w)
+	if err != nil || !strings.Contains(string(raw), "{{") {
+		return w
+	}
+	var tree any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return w
+	}
+	replaced := interpolateReportValue(tree, resolved, redAll)
+	outRaw, err := json.Marshal(replaced)
+	if err != nil {
+		return w
+	}
+	var out objstore.Where
+	if err := json.Unmarshal(outRaw, &out); err != nil {
+		return w
+	}
+	return &out
+}
+
+func parseObjectRefParamValue(raw any, defaultType string) (objType, pk string) {
+	objType = defaultType
+	switch x := raw.(type) {
+	case string:
+		pk = strings.TrimSpace(x)
+	case map[string]any:
+		if t, ok := x["objectType"].(string); ok && strings.TrimSpace(t) != "" {
+			objType = strings.TrimSpace(t)
+		}
+		if p, ok := x["pk"].(string); ok && strings.TrimSpace(p) != "" {
+			pk = strings.TrimSpace(p)
+		} else if p, ok := x["objectPk"].(string); ok && strings.TrimSpace(p) != "" {
+			pk = strings.TrimSpace(p)
+		}
+	}
+	return objType, pk
+}
+
+func mergeWhereAnd(a, b *objstore.Where) *objstore.Where {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &objstore.Where{And: []objstore.Where{*a, *b}}
+}
+
+// EvaluateLiveReportWithParams evaluates a LiveReport (or parameterized dossier template) live
+// under the caller's OpenFGA, Restricted View, cell masking, clearance, CBAC Markings, branch, and CoW Scenario.
+func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id string, paramValues map[string]any) (*EvaluatedLiveReport, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, nil)
 	if err != nil {
@@ -862,33 +1133,157 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
 		scenarioID = ov.ScenarioID
 	}
+
+	redAll := map[string]struct{}{}
+	markAll := map[string]struct{}{}
+	var samplePKs []string
+	maxSens := "PUBLIC"
+
+	resolved := map[string]resolvedReportParam{}
+	paramsUsed := map[string]any{}
+	enforceRequired := paramValues != nil
+
+	for _, pdef := range rec.Parameters {
+		var val any
+		hasVal := false
+		if paramValues != nil {
+			if v, ok := paramValues[pdef.Name]; ok && v != nil && fmt.Sprint(v) != "" {
+				val = v
+				hasVal = true
+			}
+		}
+		if !hasVal && pdef.DefaultValue != nil && fmt.Sprint(pdef.DefaultValue) != "" {
+			val = pdef.DefaultValue
+			hasVal = true
+		}
+		if !hasVal {
+			if pdef.Required && enforceRequired {
+				return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "required report parameter %q is missing", pdef.Name)
+			}
+			continue
+		}
+		rp := resolvedReportParam{Def: pdef, Raw: val, Redacted: map[string]bool{}}
+		switch pdef.Kind {
+		case "objectRef":
+			objType, pk := parseObjectRefParamValue(val, pdef.ObjectType)
+			if pk == "" {
+				if pdef.Required && enforceRequired {
+					return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectRef parameter %q requires a non-empty primary key", pdef.Name)
+				}
+				continue
+			}
+			var loaded *ObjectView
+			if objType != "" {
+				ov, _, gerr := s.Get(ctx, c, nil, objType, pk)
+				if gerr != nil {
+					return nil, gerr
+				}
+				loaded = ov
+			} else if pdef.InterfaceType != "" {
+				// Polymorphic @InterfaceType lookup by PK under caller permissions.
+				if it := ont.InterfaceTypes[pdef.InterfaceType]; it != nil {
+					for otName, ot := range ont.ObjectTypes {
+						if slices.Contains(ot.Implements, pdef.InterfaceType) {
+							if ov, _, gerr := s.Get(ctx, c, nil, otName, pk); gerr == nil && ov != nil {
+								loaded = ov
+								break
+							}
+						}
+					}
+				}
+				if loaded == nil {
+					return nil, apperr.NotFound("object %q implementing @%s not found or not visible", pk, pdef.InterfaceType)
+				}
+			}
+			if loaded != nil {
+				rp.Object = loaded
+				if ot := ont.ObjectTypes[loaded.Type]; ot != nil {
+					maxSens = maxSensitivity(maxSens, objectTypeSensitivity(ot))
+					for _, m := range ot.Markings {
+						if m != "" {
+							markAll[m] = struct{}{}
+						}
+					}
+				}
+				for _, m := range loaded.Markings {
+					if m != "" {
+						markAll[m] = struct{}{}
+					}
+				}
+				for _, rf := range loaded.Redacted {
+					if rf != "" {
+						rp.Redacted[rf] = true
+						redAll[loaded.Type+"."+rf] = struct{}{}
+					}
+				}
+				if len(samplePKs) < audit.MaxSamplePKs {
+					samplePKs = append(samplePKs, loaded.Type+":"+loaded.PK)
+				}
+				paramsUsed[pdef.Name] = map[string]any{"objectType": loaded.Type, "pk": loaded.PK}
+			}
+		case "objectSet":
+			if rawBytes, merr := json.Marshal(val); merr == nil {
+				var osDef objstore.ObjectSetDef
+				if json.Unmarshal(rawBytes, &osDef) == nil && (osDef.Base != nil || osDef.Filter != nil || osDef.SearchAround != nil || osDef.NarrowTo != nil || len(osDef.Union) > 0 || len(osDef.Intersect) > 0 || osDef.Subtract != nil) {
+					rp.ObjSet = &osDef
+				} else {
+					var pks []string
+					if json.Unmarshal(rawBytes, &pks) == nil && len(pks) > 0 {
+						rp.ObjPKs = pks
+					}
+				}
+			}
+			paramsUsed[pdef.Name] = val
+		default:
+			paramsUsed[pdef.Name] = val
+		}
+		resolved[pdef.Name] = rp
+	}
+
 	out := &EvaluatedLiveReport{
 		ReportID:        rec.ID,
 		Ontology:        ont.APIName,
 		OntologyVersion: ont.Version,
-		Title:           rec.Title,
-		Description:     rec.Description,
+		Title:           interpolateReportString(rec.Title, resolved, redAll),
+		Description:     interpolateReportString(rec.Description, resolved, redAll),
 		Actor:           c.ID,
 		OrgID:           orgID,
 		Branch:          branch,
 		ScenarioID:      scenarioID,
 		EvaluatedAt:     time.Now().UTC(),
-		Sensitivity:     "PUBLIC",
+		ParametersUsed:  paramsUsed,
+		Sensitivity:     maxSens,
 		RedactedColumns: []string{},
 		MarkingsSeen:    []string{},
 		Sections:        make([]EvaluatedReportSection, 0, len(rec.Sections)),
 	}
 
-	redAll := map[string]struct{}{}
-	markAll := map[string]struct{}{}
-	var samplePKs []string
-
 	for _, sec := range rec.Sections {
+		secTitle := interpolateReportString(sec.Title, resolved, redAll)
+		secWhere := interpolateReportWhere(sec.Where, resolved, redAll)
+		var secObjSet *objstore.ObjectSetDef
+		if sec.ObjectSetParam != "" {
+			if rp, ok := resolved[sec.ObjectSetParam]; ok {
+				if rp.ObjSet != nil {
+					secObjSet = rp.ObjSet
+				} else if len(rp.ObjPKs) > 0 {
+					if ot := ont.ObjectTypes[sec.ObjectType]; ot != nil && ot.PrimaryKey != "" {
+						vals := make([]any, len(rp.ObjPKs))
+						for i, pk := range rp.ObjPKs {
+							vals[i] = pk
+						}
+						secWhere = mergeWhereAnd(secWhere, &objstore.Where{In: &objstore.InCmp{Field: ot.PrimaryKey, Values: vals}})
+					}
+				}
+			}
+		}
+
 		ev := EvaluatedReportSection{
 			ID:         sec.ID,
 			Kind:       sec.Kind,
-			Title:      sec.Title,
+			Title:      secTitle,
 			ObjectType: sec.ObjectType,
+			ChartType:  sec.ChartType,
 			Unit:       sec.Unit,
 		}
 		if ot := ont.ObjectTypes[sec.ObjectType]; ot != nil {
@@ -902,21 +1297,30 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 
 		switch sec.Kind {
 		case "markdown":
-			ev.Markdown = sec.Markdown
+			ev.Markdown = interpolateReportString(sec.Markdown, resolved, redAll)
 
 		case "kpi":
 			op := strings.TrimSpace(sec.Op)
 			if op == "" {
 				op = "count"
 			}
-			aggRes, aerr := s.Aggregate(ctx, c, sec.ObjectType, AggregateRequest{
-				Where: sec.Where,
-				Metrics: []objstore.Metric{{
-					Op:    op,
-					Field: sec.Field,
-					Name:  "val",
-				}},
-			})
+			var aggRes *AggregateResult
+			var aerr error
+			if secObjSet != nil {
+				osAst := *secObjSet
+				if secWhere != nil {
+					osAst = objstore.ObjectSetDef{Filter: &objstore.FilterObjectSet{From: osAst, Where: secWhere}}
+				}
+				aggRes, aerr = s.ObjectSetAggregate(ctx, c, ObjectSetAggregateRequest{
+					ObjectSet: osAst,
+					Metrics:   []objstore.Metric{{Op: op, Field: sec.Field, Name: "val"}},
+				})
+			} else {
+				aggRes, aerr = s.Aggregate(ctx, c, sec.ObjectType, AggregateRequest{
+					Where:   secWhere,
+					Metrics: []objstore.Metric{{Op: op, Field: sec.Field, Name: "val"}},
+				})
+			}
 			if aerr != nil {
 				ev.Error = aerr.Error()
 			} else {
@@ -927,7 +1331,7 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 				ev.MetricValue = &v
 			}
 
-		case "aggregation":
+		case "aggregation", "chart":
 			op := strings.TrimSpace(sec.Op)
 			if op == "" {
 				op = "count"
@@ -936,19 +1340,33 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 			if lim <= 0 {
 				lim = 12
 			}
-			req := AggregateRequest{
-				Where: sec.Where,
-				Metrics: []objstore.Metric{{
-					Op:    op,
-					Field: sec.Field,
-					Name:  "val",
-				}},
-				Limit: lim,
+			var aggRes *AggregateResult
+			var aerr error
+			if secObjSet != nil {
+				osAst := *secObjSet
+				if secWhere != nil {
+					osAst = objstore.ObjectSetDef{Filter: &objstore.FilterObjectSet{From: osAst, Where: secWhere}}
+				}
+				req := ObjectSetAggregateRequest{
+					ObjectSet: osAst,
+					Metrics:   []objstore.Metric{{Op: op, Field: sec.Field, Name: "val"}},
+					Limit:     lim,
+				}
+				if sec.GroupBy != "" {
+					req.GroupBy = []string{sec.GroupBy}
+				}
+				aggRes, aerr = s.ObjectSetAggregate(ctx, c, req)
+			} else {
+				req := AggregateRequest{
+					Where:   secWhere,
+					Metrics: []objstore.Metric{{Op: op, Field: sec.Field, Name: "val"}},
+					Limit:   lim,
+				}
+				if sec.GroupBy != "" {
+					req.GroupBy = []string{sec.GroupBy}
+				}
+				aggRes, aerr = s.Aggregate(ctx, c, sec.ObjectType, req)
 			}
-			if sec.GroupBy != "" {
-				req.GroupBy = []string{sec.GroupBy}
-			}
-			aggRes, aerr := s.Aggregate(ctx, c, sec.ObjectType, req)
 			if aerr != nil {
 				ev.Error = aerr.Error()
 			} else {
@@ -969,6 +1387,9 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 				}
 				sort.Slice(buckets, func(i, j int) bool { return buckets[i].Value > buckets[j].Value })
 				ev.Buckets = buckets
+				if sec.Kind == "chart" && ev.ChartType == "" {
+					ev.ChartType = "bar"
+				}
 			}
 
 		case "table":
@@ -976,10 +1397,23 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 			if lim <= 0 {
 				lim = 50
 			}
-			page, serr := s.Search(ctx, c, sec.ObjectType, SearchRequest{
-				Where:    sec.Where,
-				PageSize: lim,
-			})
+			var page *Page
+			var serr error
+			if secObjSet != nil {
+				osAst := *secObjSet
+				if secWhere != nil {
+					osAst = objstore.ObjectSetDef{Filter: &objstore.FilterObjectSet{From: osAst, Where: secWhere}}
+				}
+				page, serr = s.ObjectSetSearch(ctx, c, ObjectSetSearchRequest{
+					ObjectSet: osAst,
+					PageSize:  lim,
+				})
+			} else {
+				page, serr = s.Search(ctx, c, sec.ObjectType, SearchRequest{
+					Where:    secWhere,
+					PageSize: lim,
+				})
+			}
 			if serr != nil {
 				ev.Error = serr.Error()
 			} else {
@@ -1042,6 +1476,61 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 						ev.GraphEdgeCount = len(edges)
 					}
 				}
+			}
+
+		case "process_summary":
+			winDays := sec.WindowDays
+			if winDays <= 0 {
+				winDays = DefaultProcessWindowDays
+			}
+			nowUTC := time.Now().UTC()
+			pReq := ProcessAnalyzeRequest{
+				ObjectType:          sec.ObjectType,
+				ObjectSet:           secObjSet,
+				Where:               secWhere,
+				StateProperty:       sec.StateProperty,
+				From:                nowUTC.Add(-time.Duration(winDays) * 24 * time.Hour).Format(time.RFC3339),
+				To:                  nowUTC.Format(time.RFC3339),
+				SLAThresholdSeconds: float64(sec.SLAThresholdSeconds),
+				TopVariants:         5,
+			}
+			pRes, perr := s.AnalyzeProcessFlow(ctx, c, pReq)
+			if perr != nil {
+				ev.Error = perr.Error()
+			} else {
+				ps := &EvaluatedProcessSummary{
+					ObjectType:      pRes.ObjectType,
+					StateProperty:   pRes.StateProperty,
+					TotalCases:      int(pRes.Summary.TotalCases),
+					SLABreachCases:  int(pRes.Summary.ViolatedCases),
+					AvgCycleSeconds: pRes.Summary.MedianCycleSeconds,
+					Bottlenecks:     make([]EvaluatedProcessEdge, 0, len(pRes.Edges)),
+				}
+				edges := append([]objstore.ProcessFlowEdge(nil), pRes.Edges...)
+				sort.Slice(edges, func(i, j int) bool {
+					if edges[i].MedianTransitionSeconds != edges[j].MedianTransitionSeconds {
+						return edges[i].MedianTransitionSeconds > edges[j].MedianTransitionSeconds
+					}
+					return edges[i].Count > edges[j].Count
+				})
+				for i, e := range edges {
+					if i >= 6 {
+						break
+					}
+					breaches := 0
+					if sec.SLAThresholdSeconds > 0 && e.MedianTransitionSeconds > float64(sec.SLAThresholdSeconds) {
+						breaches = int(e.Count)
+					}
+					ps.Bottlenecks = append(ps.Bottlenecks, EvaluatedProcessEdge{
+						From:            e.FromState,
+						To:              e.ToState,
+						TransitionCount: int(e.Count),
+						AvgSeconds:      e.MedianTransitionSeconds,
+						P90Seconds:      e.MedianTransitionSeconds,
+						SLABreachCount:  breaches,
+					})
+				}
+				ev.ProcessSummary = ps
 			}
 		}
 		out.Sections = append(out.Sections, ev)

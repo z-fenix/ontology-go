@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw, ShoppingCart, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -239,6 +239,7 @@ export interface GovernedActionFormProps {
   showCardHeader?: boolean;
   title?: string;
   onApplied?: (res: ApplyResult) => void;
+  onStageToCart?: (actionType: string, parameters: Record<string, unknown>, label?: string) => void;
 }
 
 export function GovernedActionForm({
@@ -252,6 +253,7 @@ export function GovernedActionForm({
   showCardHeader = false,
   title,
   onApplied,
+  onStageToCart,
 }: GovernedActionFormProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
@@ -1383,6 +1385,18 @@ export function GovernedActionForm({
           >
             {compact ? t("explorer.btnValidate") : t("actionForm.btnValidateDryRun")}
           </Button>
+          {onStageToCart && (
+            <Button
+              size="sm"
+              variant="default"
+              icon={<ShoppingCart size={13} />}
+              disabled={busy || rejectedBindings.length > 0}
+              onClick={() => onStageToCart(action.apiName, buildPayload(), resolveLabel(action, locale, action.apiName))}
+              data-testid={`action-stage-cart-${action.apiName}`}
+            >
+              {t("viewsDossiersWorkshop.actionCartAddBtn")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="primary"

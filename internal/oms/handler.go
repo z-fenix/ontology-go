@@ -680,9 +680,9 @@ func (h *Handler) getCompiled(w http.ResponseWriter, r *http.Request) {
 	accessTag := "full"
 	bypassFilter := strings.EqualFold(p.Kind, "SERVICE") ||
 		(strings.EqualFold(r.URL.Query().Get("includeRestrictedApps"), "true") && h.isOwner(r))
-	if !bypassFilter && len(c.WorkshopApps) > 0 {
+	if !bypassFilter && (len(c.WorkshopApps) > 0 || len(c.ObjectViews) > 0) {
 		var snap *compassguard.Snapshot
-		if g := h.compassGuard(); g != nil {
+		if g := h.compassGuard(); g != nil && len(c.WorkshopApps) > 0 {
 			snap, _ = g.LoadSnapshot(r.Context(), compassguard.KindWorkshopApp)
 		}
 		c, accessTag = FilterCompiledWorkshopAppsWithCompass(p, c, snap, h.compassSubject(r))

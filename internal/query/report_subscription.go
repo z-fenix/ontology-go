@@ -44,50 +44,53 @@ const (
 // independently under each active recipient's real-time IAM / OpenFGA / Restricted View / CBAC
 // permissions, stores recipient-bound watermarked PDF snapshots in S3, and delivers zero-leak notifications.
 type LiveReportSubscription struct {
-	ID                     string     `json:"subscriptionId"`
-	OrgID                  string     `json:"orgId,omitempty"`
-	ReportID               string     `json:"reportId"`
-	Ontology               string     `json:"ontology"`
-	Name                   string     `json:"name"`
-	CronExpr               string     `json:"cronExpr"`
-	Timezone               string     `json:"timezone"`
-	RecipientUsers         []string   `json:"recipientUsers"`
-	RecipientGroups        []string   `json:"recipientGroups"`
-	ChannelIDs             []string   `json:"channelIds"`
-	AttachPDFOnDirectEmail bool       `json:"attachPdfOnDirectEmail"`
-	SnapshotTTLHours       int        `json:"snapshotTtlHours"`
-	Enabled                bool       `json:"enabled"`
-	LastRunAt              *time.Time `json:"lastRunAt,omitempty"`
-	NextRunAt              *time.Time `json:"nextRunAt,omitempty"`
-	CreatedBy              string     `json:"createdBy"`
-	CreatedAt              time.Time  `json:"createdAt"`
-	UpdatedAt              time.Time  `json:"updatedAt"`
+	ID                     string         `json:"subscriptionId"`
+	OrgID                  string         `json:"orgId,omitempty"`
+	ReportID               string         `json:"reportId"`
+	Ontology               string         `json:"ontology"`
+	Name                   string         `json:"name"`
+	CronExpr               string         `json:"cronExpr"`
+	Timezone               string         `json:"timezone"`
+	RecipientUsers         []string       `json:"recipientUsers"`
+	RecipientGroups        []string       `json:"recipientGroups"`
+	ChannelIDs             []string       `json:"channelIds"`
+	AttachPDFOnDirectEmail bool           `json:"attachPdfOnDirectEmail"`
+	SnapshotTTLHours       int            `json:"snapshotTtlHours"`
+	Parameters             map[string]any `json:"parameters,omitempty"`
+	Enabled                bool           `json:"enabled"`
+	LastRunAt              *time.Time     `json:"lastRunAt,omitempty"`
+	NextRunAt              *time.Time     `json:"nextRunAt,omitempty"`
+	CreatedBy              string         `json:"createdBy"`
+	CreatedAt              time.Time      `json:"createdAt"`
+	UpdatedAt              time.Time      `json:"updatedAt"`
 }
 
 // CreateLiveReportSubscriptionRequest creates a scheduled Live Report subscription.
 type CreateLiveReportSubscriptionRequest struct {
-	Name                   string   `json:"name"`
-	CronExpr               string   `json:"cronExpr"`
-	Timezone               string   `json:"timezone,omitempty"`
-	RecipientUsers         []string `json:"recipientUsers,omitempty"`
-	RecipientGroups        []string `json:"recipientGroups,omitempty"`
-	ChannelIDs             []string `json:"channelIds,omitempty"`
-	AttachPDFOnDirectEmail bool     `json:"attachPdfOnDirectEmail,omitempty"`
-	SnapshotTTLHours       int      `json:"snapshotTtlHours,omitempty"`
-	Enabled                *bool    `json:"enabled,omitempty"`
+	Name                   string         `json:"name"`
+	CronExpr               string         `json:"cronExpr"`
+	Timezone               string         `json:"timezone,omitempty"`
+	RecipientUsers         []string       `json:"recipientUsers,omitempty"`
+	RecipientGroups        []string       `json:"recipientGroups,omitempty"`
+	ChannelIDs             []string       `json:"channelIds,omitempty"`
+	AttachPDFOnDirectEmail bool           `json:"attachPdfOnDirectEmail,omitempty"`
+	SnapshotTTLHours       int            `json:"snapshotTtlHours,omitempty"`
+	Parameters             map[string]any `json:"parameters,omitempty"`
+	Enabled                *bool          `json:"enabled,omitempty"`
 }
 
 // UpdateLiveReportSubscriptionRequest updates an existing Live Report subscription.
 type UpdateLiveReportSubscriptionRequest struct {
-	Name                   *string   `json:"name,omitempty"`
-	CronExpr               *string   `json:"cronExpr,omitempty"`
-	Timezone               *string   `json:"timezone,omitempty"`
-	RecipientUsers         *[]string `json:"recipientUsers,omitempty"`
-	RecipientGroups        *[]string `json:"recipientGroups,omitempty"`
-	ChannelIDs             *[]string `json:"channelIds,omitempty"`
-	AttachPDFOnDirectEmail *bool     `json:"attachPdfOnDirectEmail,omitempty"`
-	SnapshotTTLHours       *int      `json:"snapshotTtlHours,omitempty"`
-	Enabled                *bool     `json:"enabled,omitempty"`
+	Name                   *string         `json:"name,omitempty"`
+	CronExpr               *string         `json:"cronExpr,omitempty"`
+	Timezone               *string         `json:"timezone,omitempty"`
+	RecipientUsers         *[]string       `json:"recipientUsers,omitempty"`
+	RecipientGroups        *[]string       `json:"recipientGroups,omitempty"`
+	ChannelIDs             *[]string       `json:"channelIds,omitempty"`
+	AttachPDFOnDirectEmail *bool           `json:"attachPdfOnDirectEmail,omitempty"`
+	SnapshotTTLHours       *int            `json:"snapshotTtlHours,omitempty"`
+	Parameters             *map[string]any `json:"parameters,omitempty"`
+	Enabled                *bool           `json:"enabled,omitempty"`
 }
 
 // LiveReportSnapshot is one recipient-bound watermarked PDF snapshot stored in S3.
@@ -651,16 +654,20 @@ func (m *MemObjectSetStore) DeleteExpiredReportSnapshots(ctx context.Context, no
 
 func (p *PGObjectSetStore) CreateReportSubscription(ctx context.Context, sub LiveReportSubscription) error {
 	orgID := tenant.OrgFrom(ctx)
+	paramRaw, _ := json.Marshal(sub.Parameters)
+	if len(paramRaw) == 0 || string(paramRaw) == "null" {
+		paramRaw = []byte("{}")
+	}
 	return p.withTx(ctx, false, func(db objstore.DB) error {
 		_, err := db.Exec(ctx, `
 INSERT INTO query.live_report_subscription
   (id, org_id, report_id, ontology, name, cron_expr, timezone,
    recipient_users, recipient_groups, channel_ids, attach_pdf_on_direct_email,
-   snapshot_ttl_hours, enabled, last_run_at, next_run_at, created_by, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+   snapshot_ttl_hours, parameters_json, enabled, last_run_at, next_run_at, created_by, created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19)`,
 			sub.ID, orgID, sub.ReportID, sub.Ontology, sub.Name, sub.CronExpr, sub.Timezone,
 			nonNilStrings(sub.RecipientUsers), nonNilStrings(sub.RecipientGroups), nonNilStrings(sub.ChannelIDs),
-			sub.AttachPDFOnDirectEmail, sub.SnapshotTTLHours, sub.Enabled, sub.LastRunAt, sub.NextRunAt,
+			sub.AttachPDFOnDirectEmail, sub.SnapshotTTLHours, string(paramRaw), sub.Enabled, sub.LastRunAt, sub.NextRunAt,
 			sub.CreatedBy, sub.CreatedAt, sub.UpdatedAt)
 		return err
 	})
@@ -675,12 +682,19 @@ func nonNilStrings(in []string) []string {
 
 func scanReportSub(row pgx.Row) (LiveReportSubscription, error) {
 	var sub LiveReportSubscription
+	var paramRaw []byte
 	err := row.Scan(
 		&sub.ID, &sub.OrgID, &sub.ReportID, &sub.Ontology, &sub.Name, &sub.CronExpr, &sub.Timezone,
 		&sub.RecipientUsers, &sub.RecipientGroups, &sub.ChannelIDs, &sub.AttachPDFOnDirectEmail,
-		&sub.SnapshotTTLHours, &sub.Enabled, &sub.LastRunAt, &sub.NextRunAt,
+		&sub.SnapshotTTLHours, &paramRaw, &sub.Enabled, &sub.LastRunAt, &sub.NextRunAt,
 		&sub.CreatedBy, &sub.CreatedAt, &sub.UpdatedAt,
 	)
+	if len(paramRaw) > 0 {
+		var pm map[string]any
+		if json.Unmarshal(paramRaw, &pm) == nil && len(pm) > 0 {
+			sub.Parameters = pm
+		}
+	}
 	if sub.RecipientUsers == nil {
 		sub.RecipientUsers = []string{}
 	}
@@ -701,7 +715,7 @@ func (p *PGObjectSetStore) GetReportSubscription(ctx context.Context, ontology, 
 		sub, err = scanReportSub(db.QueryRow(ctx, `
 SELECT id, org_id, report_id, ontology, name, cron_expr, timezone,
        recipient_users, recipient_groups, channel_ids, attach_pdf_on_direct_email,
-       snapshot_ttl_hours, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
+       snapshot_ttl_hours, parameters_json, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
 FROM query.live_report_subscription
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -722,7 +736,7 @@ func (p *PGObjectSetStore) ListReportSubscriptions(ctx context.Context, ontology
 		rows, err := db.Query(ctx, `
 SELECT id, org_id, report_id, ontology, name, cron_expr, timezone,
        recipient_users, recipient_groups, channel_ids, attach_pdf_on_direct_email,
-       snapshot_ttl_hours, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
+       snapshot_ttl_hours, parameters_json, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
 FROM query.live_report_subscription
 WHERE org_id = $1 AND ontology = $2 AND ($3 = '' OR report_id = $3)
 ORDER BY created_at DESC`, orgID, ontology, reportID)
@@ -752,7 +766,7 @@ func (p *PGObjectSetStore) ListDueReportSubscriptions(ctx context.Context, now t
 		rows, err := db.Query(ctx, `
 SELECT id, org_id, report_id, ontology, name, cron_expr, timezone,
        recipient_users, recipient_groups, channel_ids, attach_pdf_on_direct_email,
-       snapshot_ttl_hours, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
+       snapshot_ttl_hours, parameters_json, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
 FROM query.live_report_subscription
 WHERE org_id = $1 AND enabled = true AND next_run_at IS NOT NULL AND next_run_at <= $2
 ORDER BY next_run_at ASC
@@ -775,17 +789,21 @@ LIMIT 100`, orgID, now)
 
 func (p *PGObjectSetStore) UpdateReportSubscription(ctx context.Context, sub LiveReportSubscription) error {
 	orgID := tenant.OrgFrom(ctx)
+	paramRaw, _ := json.Marshal(sub.Parameters)
+	if len(paramRaw) == 0 || string(paramRaw) == "null" {
+		paramRaw = []byte("{}")
+	}
 	return p.withTx(ctx, false, func(db objstore.DB) error {
 		tag, err := db.Exec(ctx, `
 UPDATE query.live_report_subscription
 SET name = $4, cron_expr = $5, timezone = $6,
     recipient_users = $7, recipient_groups = $8, channel_ids = $9,
-    attach_pdf_on_direct_email = $10, snapshot_ttl_hours = $11, enabled = $12,
-    last_run_at = $13, next_run_at = $14, updated_at = $15
+    attach_pdf_on_direct_email = $10, snapshot_ttl_hours = $11, parameters_json = $12::jsonb, enabled = $13,
+    last_run_at = $14, next_run_at = $15, updated_at = $16
 WHERE org_id = $1 AND ontology = $2 AND id = $3`,
 			orgID, sub.Ontology, sub.ID, sub.Name, sub.CronExpr, sub.Timezone,
 			nonNilStrings(sub.RecipientUsers), nonNilStrings(sub.RecipientGroups), nonNilStrings(sub.ChannelIDs),
-			sub.AttachPDFOnDirectEmail, sub.SnapshotTTLHours, sub.Enabled, sub.LastRunAt, sub.NextRunAt, sub.UpdatedAt)
+			sub.AttachPDFOnDirectEmail, sub.SnapshotTTLHours, string(paramRaw), sub.Enabled, sub.LastRunAt, sub.NextRunAt, sub.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -1013,6 +1031,7 @@ func (s *Service) CreateLiveReportSubscription(ctx context.Context, c Caller, re
 		ChannelIDs:             cleanStringSlice(req.ChannelIDs),
 		AttachPDFOnDirectEmail: req.AttachPDFOnDirectEmail,
 		SnapshotTTLHours:       ttl,
+		Parameters:             req.Parameters,
 		Enabled:                enabled,
 		NextRunAt:              &next,
 		CreatedBy:              c.ID,
@@ -1076,6 +1095,9 @@ func (s *Service) UpdateLiveReportSubscription(ctx context.Context, c Caller, re
 	}
 	if len(sub.RecipientUsers) == 0 && len(sub.RecipientGroups) == 0 {
 		return nil, apperr.BadRequest("INVALID_SUBSCRIPTION", "at least one recipientUsers or recipientGroups entry is required")
+	}
+	if req.Parameters != nil {
+		sub.Parameters = *req.Parameters
 	}
 	if req.ChannelIDs != nil {
 		sub.ChannelIDs = cleanStringSlice(*req.ChannelIDs)
@@ -1216,7 +1238,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 		recCtx := callerCtx(omsclient.WithOntology(tenant.WithOrg(ctx, orgID), sub.Ontology), recCaller)
 
-		evaluated, err := s.EvaluateLiveReport(recCtx, recCaller, sub.ReportID)
+		evaluated, err := s.EvaluateLiveReportWithParams(recCtx, recCaller, sub.ReportID, sub.Parameters)
 		if err != nil {
 			// Recipient lacks report or Compass visibility -> fail closed and skip without leaking data.
 			res.SkippedUnauthorized++

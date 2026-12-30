@@ -2359,6 +2359,68 @@ export interface ViewTimeSeriesSlotSpec {
   defaultAgg?: string;
 }
 
+export interface ObjectViewVisibilityRuleSpec {
+  property: string;
+  op: "eq" | "ne" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "contains" | "isEmpty" | "isNotEmpty" | "truthy" | "falsy" | string;
+  value?: unknown;
+}
+
+export interface ObjectViewSpatialMapSlot {
+  title?: string;
+  i18n?: I18nMap;
+  geoProperty: string;
+  fenceProperty?: string;
+  zoom?: number;
+}
+
+export interface ObjectViewProcessFlowSlot {
+  title?: string;
+  i18n?: I18nMap;
+  stateProperty?: string;
+  slaThresholdSeconds?: number;
+  windowDays?: number;
+}
+
+export interface ObjectViewMediaPreviewSlot {
+  title?: string;
+  i18n?: I18nMap;
+  property?: string;
+  mediaSet?: string;
+}
+
+export interface ObjectViewQuiverCardSlot {
+  title?: string;
+  i18n?: I18nMap;
+  boardId?: string;
+  cardId?: string;
+  cardKind?: "aggregate_chart" | "metric" | "timeseries_formula" | string;
+  chartType?: "bar" | "line" | "area" | "pie" | "donut" | string;
+  groupBy?: string;
+  metricOp?: string;
+  metricField?: string;
+  formula?: string;
+  link?: string;
+  unit?: string;
+}
+
+export interface ObjectViewTabSpec {
+  id: string;
+  title: string;
+  i18n?: I18nMap;
+  icon?: string;
+  access?: WorkshopAccessPolicy;
+  visibleWhen?: ObjectViewVisibilityRuleSpec;
+  propertyGroups?: ViewPropertyGroupSpec[];
+  linkedTables?: ViewLinkedTableSpec[];
+  timeseriesCharts?: ViewTimeSeriesSlotSpec[];
+  spatialMaps?: ObjectViewSpatialMapSlot[];
+  processFlows?: ObjectViewProcessFlowSlot[];
+  mediaPreviews?: ObjectViewMediaPreviewSlot[];
+  quiverCards?: ObjectViewQuiverCardSlot[];
+  actions?: string[];
+  includeActionLogs?: boolean;
+}
+
 export interface ObjectViewSpec {
   apiName: string;
   displayName?: string;
@@ -2373,6 +2435,7 @@ export interface ObjectViewSpec {
   actions?: string[];
   includeActionLogs?: boolean;
   timeseriesCharts?: ViewTimeSeriesSlotSpec[];
+  tabs?: ObjectViewTabSpec[];
 }
 
 export interface WorkshopAccessPolicy {
@@ -2467,6 +2530,8 @@ export interface WorkshopEventActionSpec {
     | "openActionDrawer"
     | "closeDrawer"
     | "runAction"
+    | "stageAction"
+    | "generateDossier"
     | "refreshObjectSet"
     | "resetFilters"
     | string;
@@ -2478,6 +2543,7 @@ export interface WorkshopEventActionSpec {
   filterField?: string;
   objectView?: string;
   actionType?: string;
+  reportId?: string;
   paramBindings?: Record<string, string>;
   title?: string;
   i18n?: I18nMap;
@@ -2726,6 +2792,13 @@ export interface UpdateWorkshopSavedViewRequest {
   state?: WorkshopSavedViewState;
 }
 
+export interface WorkshopEmbeddedModuleConfig {
+  targetApp: string;
+  pageId?: string;
+  inputBindings?: Record<string, string>;
+  outputBindings?: Record<string, string>;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -2754,6 +2827,7 @@ export interface WorkshopWidgetSpec {
     | "aip_agent"
     | "markdown_card"
     | "object_diff"
+    | "embedded_module"
     | "custom"
     | string;
   title?: string;
@@ -2798,6 +2872,7 @@ export interface WorkshopWidgetSpec {
   chart?: WorkshopChartConfigSpec;
   quiverCard?: WorkshopQuiverCardConfig;
   processFlow?: WorkshopProcessFlowConfig;
+  embeddedModule?: WorkshopEmbeddedModuleConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
@@ -2826,6 +2901,7 @@ export interface WorkshopAppSpec {
   i18n?: I18nMap;
   icon?: string;
   navigation?: "tabs" | "sidebar" | string;
+  enableActionCart?: boolean;
   access?: WorkshopAccessPolicy;
   variables?: WorkshopVariableSpec[];
   pages?: WorkshopPageSpec[];
@@ -6174,20 +6250,35 @@ export interface VertexGraphView {
   shares?: SavedObjectSetShare[];
 }
 
+export interface LiveReportParameter {
+  name: string;
+  label?: string;
+  kind: "objectRef" | "objectSet" | "string" | "date" | "timestamp" | string;
+  objectType?: string;
+  interfaceType?: string;
+  required?: boolean;
+  defaultValue?: unknown;
+}
+
 export interface LiveReportSection {
   id: string;
-  kind: "markdown" | "kpi" | "aggregation" | "table" | "graph_summary" | string;
+  kind: "markdown" | "kpi" | "aggregation" | "chart" | "table" | "graph_summary" | "process_summary" | string;
   title: string;
   markdown?: string;
   objectType?: string;
+  objectSetParam?: string;
   where?: Record<string, unknown>;
   op?: string;
+  chartType?: "bar" | "line" | "pie" | string;
   field?: string;
   groupBy?: string;
   columns?: string[];
   unit?: string;
   limit?: number;
   graphViewId?: string;
+  stateProperty?: string;
+  slaThresholdSeconds?: number;
+  windowDays?: number;
 }
 
 export interface LiveReport {
@@ -6198,6 +6289,7 @@ export interface LiveReport {
   description?: string;
   tags: string[];
   visibility: "PRIVATE" | "SHARED" | "ORG" | string;
+  parameters?: LiveReportParameter[];
   sections: LiveReportSection[];
   createdBy: string;
   updatedBy?: string;
@@ -6207,12 +6299,31 @@ export interface LiveReport {
   shares?: SavedObjectSetShare[];
 }
 
+export interface EvaluatedProcessEdge {
+  from: string;
+  to: string;
+  transitionCount: number;
+  avgSeconds: number;
+  p90Seconds: number;
+  slaBreachCount: number;
+}
+
+export interface EvaluatedProcessSummary {
+  objectType: string;
+  stateProperty: string;
+  totalCases: number;
+  slaBreachCases: number;
+  avgCycleSeconds: number;
+  bottlenecks?: EvaluatedProcessEdge[];
+}
+
 export interface EvaluatedReportSection {
   id: string;
   kind: string;
   title: string;
   markdown?: string;
   objectType?: string;
+  chartType?: string;
   metricValue?: number | null;
   unit?: string;
   buckets?: Array<{ key: string; value: number }>;
@@ -6222,6 +6333,7 @@ export interface EvaluatedReportSection {
   graphViewName?: string;
   graphNodeCount?: number;
   graphEdgeCount?: number;
+  processSummary?: EvaluatedProcessSummary;
   redactedColumns?: string[];
   markingsSeen?: string[];
   error?: string;
@@ -6238,11 +6350,52 @@ export interface EvaluatedLiveReport {
   branch: string;
   scenarioId?: string;
   evaluatedAt: string;
+  parametersUsed?: Record<string, unknown>;
   totalRows: number;
   sensitivity: string;
   redactedColumns: string[];
   markingsSeen: string[];
   sections: EvaluatedReportSection[];
+}
+
+export interface LiveReportDossierJob {
+  dossierJobId: string;
+  orgId?: string;
+  ontology: string;
+  reportId: string;
+  mode: "SINGLE_PDF" | "BATCH_ZIP" | string;
+  targetType?: string;
+  objectCount: number;
+  redactedColumns: string[];
+  markingsSeen: string[];
+  watermarkDigest: string;
+  justification?: string;
+  status: "COMPLETED" | "FAILED" | string;
+  requestedBy: string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface GenerateReportDossiersRequest {
+  parameterName?: string;
+  objectPk?: string;
+  objectType?: string;
+  objectPks?: string[];
+  objectSet?: Record<string, unknown>;
+  savedObjectSetId?: string;
+  parameters?: Record<string, unknown>;
+  justification?: string;
+}
+
+export interface ReportDossierExportResult {
+  blob: Blob;
+  filename: string;
+  contentType: string;
+  dossierJobId: string;
+  exportId: string;
+  watermark: string;
+  objectCount: number;
+  redactedColumns: string[];
 }
 
 export interface ReportPDFExportResult {

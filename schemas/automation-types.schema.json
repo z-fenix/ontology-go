@@ -415,6 +415,26 @@
     "body": { "type": "string" }
    }
   },
+  "dossierStep": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["reportId"],
+   "properties": {
+    "reportId": { "type": "string", "minLength": 1 },
+    "parameterName": { "$ref": "common.schema.json#/$defs/memberName" },
+    "objectPk": { "type": "string" },
+    "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+    "parameters": {
+     "type": "object",
+     "additionalProperties": { "type": "string" }
+    },
+    "justification": { "type": "string" },
+    "recipients": {
+     "type": "array",
+     "items": { "type": "string" }
+    }
+   }
+  },
   "effectStep": {
    "type": "object",
    "additionalProperties": false,
@@ -423,7 +443,7 @@
     "id": { "$ref": "common.schema.json#/$defs/memberName" },
     "kind": {
      "type": "string",
-     "enum": ["functionCall", "action", "notify", "agentTask"]
+     "enum": ["functionCall", "action", "notify", "agentTask", "generateDossier"]
     },
     "when": {
      "type": "string",
@@ -436,7 +456,8 @@
     "functionCall": { "$ref": "automation-types.schema.json#/$defs/functionCallStep" },
     "action": { "$ref": "automation-types.schema.json#/$defs/action" },
     "notify": { "$ref": "automation-types.schema.json#/$defs/notifyStep" },
-    "agentTask": { "$ref": "automation-types.schema.json#/$defs/effect/properties/agentTask" }
+    "agentTask": { "$ref": "automation-types.schema.json#/$defs/effect/properties/agentTask" },
+    "generateDossier": { "$ref": "automation-types.schema.json#/$defs/dossierStep" }
    }
   }
  }
