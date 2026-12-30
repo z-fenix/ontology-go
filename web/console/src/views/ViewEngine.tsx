@@ -13,7 +13,7 @@ import {
   ShoppingCart,
   Sparkles,
 } from "lucide-react";
-import { type ComponentType, useCallback, useEffect, useMemo, useState } from "react";
+import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Area,
@@ -1368,6 +1368,18 @@ export interface WorkshopAppRendererProps {
   embedDepth?: number;
   boundInputVars?: Record<string, unknown>;
   onEmitVariableChange?: (varName: string, value: unknown) => void;
+  /** Set for an embedded app. */
+  outerCart?: WorkshopActionCartHost;
+}
+
+/** The cart of the outermost app. It also holds what the apps embedded in it stage, so that all of it is in one place. */
+interface WorkshopActionCartHost {
+  stage: (actionType: string, parameters: Record<string, unknown>, label?: string) => void;
+  open: () => void;
+  /** Shows the cart while an embedded app can stage actions. Returns the function that ends this. */
+  attach: () => () => void;
+  /** How often the cart has written actions. All apps on the page then reload their data. */
+  commits: number;
 }
 
 function EmbeddedWorkshopModuleCard({
@@ -1379,6 +1391,7 @@ function EmbeddedWorkshopModuleCard({
   embedDepth,
   onEmitParentVar,
   onSessionChange,
+  cart,
 }: {
   ontology: CompiledOntology;
   session: SessionConfig;
@@ -1388,6 +1401,7 @@ function EmbeddedWorkshopModuleCard({
   embedDepth: number;
   onEmitParentVar: (parentVar: string, val: unknown) => void;
   onSessionChange?: (patch: Partial<SessionConfig>) => void;
+  cart: WorkshopActionCartHost;
 }) {
   const { t } = useTranslation();
   const cfg = widget.embeddedModule;
@@ -1471,6 +1485,7 @@ function EmbeddedWorkshopModuleCard({
             boundInputVars={boundInputs}
             onEmitVariableChange={handleChildVarChange}
             onSessionChange={onSessionChange}
+            outerCart={cart}
           />
         )}
       </CardBody>
@@ -1492,6 +1507,7 @@ export function WorkshopAppRenderer({
   embedDepth = 0,
   boundInputVars,
   onEmitVariableChange,
+  outerCart,
 }: WorkshopAppRendererProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
@@ -1563,6 +1579,8 @@ export function WorkshopAppRenderer({
   const [cartItems, setCartItems] = useState<StagedActionCartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [partialStaging, setPartialStaging] = useState<PartialStaging | null>(null);
+  const [embeddedCarts, setEmbeddedCarts] = useState(0);
+  const [cartCommits, setCartCommits] = useState(0);
 
   const visiblePages = useMemo(
     () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
@@ -1584,6 +1602,15 @@ export function WorkshopAppRenderer({
   const effectiveSession = useMemo<SessionConfig>(
     () => ({ ...session, scenarioId: localScenarioId }),
     [session, localScenarioId],
+  );
+
+  // An embedded app selects the scenario for all apps on the page, since they share the cart and its scenario.
+  const changeSession = useCallback(
+    (patch: Partial<SessionConfig>) => {
+      if (patch.scenarioId !== undefined) setLocalScenarioId(patch.scenarioId);
+      onSessionChange?.(patch);
+    },
+    [onSessionChange],
   );
 
   // Sync local scenario when parent session changes.
@@ -1746,9 +1773,36 @@ export function WorkshopAppRenderer({
     [effectiveSession, partialStaging, t, toast],
   );
 
+  const attachEmbeddedCart = useCallback(() => {
+    setEmbeddedCarts((n) => n + 1);
+    return () => setEmbeddedCarts((n) => n - 1);
+  }, []);
+  const ownCart = useMemo<WorkshopActionCartHost>(
+    () => ({
+      stage: stageActionToCart,
+      open: () => setCartOpen(true),
+      attach: attachEmbeddedCart,
+      commits: cartCommits,
+    }),
+    [attachEmbeddedCart, cartCommits, stageActionToCart],
+  );
+  const cart = outerCart ?? ownCart;
+  const attachToOuterCart = appSpec.enableActionCart ? outerCart?.attach : undefined;
+  useEffect(() => attachToOuterCart?.(), [attachToOuterCart]);
+  // An embedded app may be gone, for example after a change of page, while its actions are still in the cart.
+  const showCart =
+    !outerCart && (appSpec.enableActionCart || embeddedCarts > 0 || cartItems.length > 0 || partialStaging !== null);
+
   const refreshAll = useCallback(() => {
     setRefreshTick((t) => t + 1);
   }, []);
+
+  const seenCommits = useRef(cart.commits);
+  useEffect(() => {
+    if (seenCommits.current === cart.commits) return;
+    seenCommits.current = cart.commits;
+    refreshAll();
+  }, [cart.commits, refreshAll]);
 
   // Live SSE streaming for objectSet variables declaring live: true (VW011).
   useEffect(() => {
@@ -2334,8 +2388,8 @@ export function WorkshopAppRenderer({
               const obj = bound.objects[name];
               payload[name] = !param ? text : obj ? objectParamValue(param, obj) : coerceActionParam(text, param);
             }
-            stageActionToCart(act.actionType, payload, resolveLabel(actionSpec, locale, act.actionType));
-            setCartOpen(true);
+            cart.stage(act.actionType, payload, resolveLabel(actionSpec, locale, act.actionType));
+            cart.open();
             break;
           }
           case "generateDossier": {
@@ -2379,7 +2433,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [appSpec, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, stageActionToCart, submitAction, t, toast, updateFilter, variables],
+    [appSpec, cart, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, submitAction, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -2427,9 +2481,7 @@ export function WorkshopAppRenderer({
                     <Select
                       value={localScenarioId}
                       onChange={(e) => {
-                        const next = e.target.value;
-                        setLocalScenarioId(next);
-                        onSessionChange?.({ scenarioId: next });
+                        changeSession({ scenarioId: e.target.value });
                       }}
                       className="h-8 text-[12px] min-w-[200px]"
                     >
@@ -3094,8 +3146,7 @@ export function WorkshopAppRenderer({
                 activeScenarioId={localScenarioId}
                 pageWidgets={activeWidgets}
                 onSelectScenario={(sid) => {
-                  setLocalScenarioId(sid);
-                  onSessionChange?.({ scenarioId: sid });
+                  changeSession({ scenarioId: sid });
                   setRefreshTick((n) => n + 1);
                 }}
                 onScenarioApplied={() => setRefreshTick((n) => n + 1)}
@@ -3196,7 +3247,7 @@ export function WorkshopAppRenderer({
                 widget={w}
                 title={title}
                 variables={variables}
-                onStageToCart={appSpec.enableActionCart ? stageActionToCart : undefined}
+                onStageToCart={appSpec.enableActionCart ? cart.stage : undefined}
                 onApplied={() => {
                   toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                   refreshAll();
@@ -3218,7 +3269,8 @@ export function WorkshopAppRenderer({
                 parentVariables={variables}
                 embedDepth={embedDepth}
                 onEmitParentVar={setVariable}
-                onSessionChange={onSessionChange}
+                onSessionChange={changeSession}
+                cart={cart}
               />
             </div>
           );
@@ -3315,7 +3367,7 @@ export function WorkshopAppRenderer({
               onApplyState={applySavedViewState}
             />
           </div>
-          {appSpec.enableActionCart && (
+          {showCart && (
             <Button
               size="sm"
               variant={cartItems.length > 0 ? "primary" : "default"}
@@ -3468,7 +3520,7 @@ export function WorkshopAppRenderer({
               variables={variables}
               initialValues={drawerState.initialValues}
               compact
-              onStageToCart={appSpec.enableActionCart ? stageActionToCart : undefined}
+              onStageToCart={appSpec.enableActionCart ? cart.stage : undefined}
               onApplied={() => {
                 toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                 refreshAll();
@@ -3481,7 +3533,7 @@ export function WorkshopAppRenderer({
         )}
       </Drawer>
 
-      {appSpec.enableActionCart && embedDepth === 0 && (
+      {showCart && (
         <WorkshopActionCartDrawer
           open={cartOpen}
           onClose={() => setCartOpen(false)}
@@ -3491,10 +3543,9 @@ export function WorkshopAppRenderer({
           onUpdateItems={setCartItems}
           partialStaging={partialStaging}
           onPartialStaging={setPartialStaging}
-          onCommitted={refreshAll}
+          onCommitted={() => setCartCommits((n) => n + 1)}
           onScenarioStaged={(sid) => {
-            setLocalScenarioId(sid);
-            onSessionChange?.({ scenarioId: sid });
+            changeSession({ scenarioId: sid });
             setRefreshTick((n) => n + 1);
           }}
         />

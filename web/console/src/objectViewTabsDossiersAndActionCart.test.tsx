@@ -13,6 +13,8 @@ const mockValidateAction = vi.fn();
 const mockApplyHeterogeneousActionBatch = vi.fn();
 const mockCreateScenario = vi.fn();
 const mockTransitionScenario = vi.fn();
+const mockListScenarios = vi.fn();
+const mockSearchObjects = vi.fn();
 const mockGenerateLiveReportDossiers = vi.fn();
 const mockListLiveReportDossierJobs = vi.fn();
 const mockListSavedObjectSets = vi.fn();
@@ -30,8 +32,8 @@ vi.mock("./api", async (importOriginal) => {
     listLiveReportDossierJobs: (...args: unknown[]) => mockListLiveReportDossierJobs(...args),
     listSavedObjectSets: (...args: unknown[]) => mockListSavedObjectSets(...args),
     listWorkshopSavedViews: vi.fn().mockResolvedValue([]),
-    listScenarios: vi.fn().mockResolvedValue([]),
-    searchObjects: vi.fn().mockResolvedValue({ data: [], nextPageToken: "" }),
+    listScenarios: (...args: unknown[]) => mockListScenarios(...args),
+    searchObjects: (...args: unknown[]) => mockSearchObjects(...args),
     getLinkedObjects: vi.fn().mockResolvedValue({ data: [] }),
     aggregateObjects: vi.fn().mockResolvedValue({ groups: [] }),
     analyzeProcessFlow: vi.fn().mockResolvedValue({
@@ -111,6 +113,8 @@ describe("ObjectView 360° Tabs, Parameterized Dossiers, Embedded Modules & Stag
     mockApplyHeterogeneousActionBatch.mockResolvedValue({ atomic: true, succeeded: 1, failed: 0, results: [{ index: 0, status: "COMMITTED" }] });
     mockCreateScenario.mockResolvedValue({ scenarioId: "ri.scenario.cart1", name: "Plan 1", status: "ACTIVE" });
     mockTransitionScenario.mockResolvedValue({ scenarioId: "ri.scenario.cart1", status: "DISCARDED" });
+    mockListScenarios.mockResolvedValue([]);
+    mockSearchObjects.mockResolvedValue({ data: [], nextPageToken: "" });
     mockListLiveReportDossierJobs.mockResolvedValue([]);
     mockListSavedObjectSets.mockResolvedValue([]);
     mockGenerateLiveReportDossiers.mockResolvedValue({
@@ -351,17 +355,22 @@ describe("staged actions never disappear", () => {
     mockValidateAction.mockResolvedValue({ status: "VALID" });
     mockCreateScenario.mockResolvedValue({ scenarioId: "ri.scenario.cart1", name: "Plan 1", status: "OPEN" });
     mockTransitionScenario.mockResolvedValue({ scenarioId: "ri.scenario.cart1", status: "DISCARDED" });
+    mockListScenarios.mockResolvedValue([]);
+    mockSearchObjects.mockResolvedValue({ data: [], nextPageToken: "" });
   });
 
   afterEach(() => {
     cleanup();
   });
 
-  const renderApp = (appSpec: WorkshopAppSpec, opts: { scenarioId?: string; onSessionChange?: (patch: object) => void } = {}) =>
+  const renderApp = (
+    appSpec: WorkshopAppSpec,
+    opts: { scenarioId?: string; onSessionChange?: (patch: object) => void; embedded?: WorkshopAppSpec[] } = {},
+  ) =>
     render(
       <ToastProvider>
         <WorkshopAppRenderer
-          ontology={baseOntology}
+          ontology={{ ...baseOntology, workshopApps: Object.fromEntries((opts.embedded ?? []).map((a) => [a.apiName, a])) }}
           session={{ ...session, scenarioId: opts.scenarioId ?? "" }}
           appSpec={appSpec}
           onSessionChange={opts.onSessionChange}
@@ -537,5 +546,132 @@ describe("staged actions never disappear", () => {
     await waitFor(() =>
       expect(screen.getByText(t("actionCartScenarioApplied", { count: 2, scenario: "ri.scenario.mine" }))).toBeTruthy(),
     );
+  });
+
+  describe("in embedded apps", () => {
+    const embed = (targetApp: string) => ({
+      id: `embed_${targetApp}`,
+      kind: "embedded_module" as const,
+      title: targetApp,
+      embeddedModule: { targetApp },
+    });
+    const outer = (over: Partial<WorkshopAppSpec> = {}): WorkshopAppSpec => ({
+      apiName: "outerApp",
+      displayName: "Outer App",
+      widgets: [embed("cartApp")],
+      ...over,
+    });
+    const triggers = () => screen.getAllByTestId("workshop-action-cart-trigger");
+
+    it.each([
+      ["has a cart", true],
+      ["has no cart itself", undefined],
+    ])("puts the actions of an embedded app in the cart of the outermost app, which %s", async (_name, enableActionCart) => {
+      const formPanel = {
+        id: "form",
+        kind: "action_panel" as const,
+        title: "Form",
+        actionType: "updateAssetStatus",
+        paramBindings: { asset: "A-2", status: "MAINTENANCE" },
+      };
+      const inner = { ...cartApp("A-1"), widgets: [stageButtons("A-1"), formPanel] };
+      renderApp(outer({ enableActionCart }), { embedded: [inner] });
+      expect(triggers()).toHaveLength(1);
+
+      fireEvent.click(screen.getByTestId("action-stage-cart-updateAssetStatus"));
+      await waitFor(() => expect(triggers()[0].textContent).toContain("(1)"));
+      stage("A-1");
+      await waitFor(() => expect(cartText()).toHaveLength(2));
+      expect(screen.getAllByTestId("workshop-action-cart-drawer")).toHaveLength(1);
+
+      mockApplyHeterogeneousActionBatch.mockResolvedValueOnce({
+        atomic: true, succeeded: 2, failed: 0, results: [{ index: 0, status: "COMMITTED" }, { index: 1, status: "COMMITTED" }],
+      });
+      await clickWhenEnabled("action-cart-commit-batch");
+      await waitFor(() => expect(mockApplyHeterogeneousActionBatch).toHaveBeenCalledTimes(1));
+      expect(mockApplyHeterogeneousActionBatch.mock.calls[0][1]).toHaveLength(2);
+    });
+
+    it("reaches the outermost app from an app that is embedded twice", async () => {
+      const middle: WorkshopAppSpec = { apiName: "middleApp", displayName: "Middle App", widgets: [embed("cartApp")] };
+      renderApp(outer({ widgets: [embed("middleApp")] }), { embedded: [middle, cartApp("A-1")] });
+      stage("A-1");
+      await waitFor(() => expect(cartText()).toHaveLength(1));
+      expect(triggers()).toHaveLength(1);
+    });
+
+    it("shows no cart when neither the outer nor the embedded app has one", () => {
+      renderApp(outer(), { embedded: [{ ...cartApp("A-1"), enableActionCart: undefined }] });
+      expect(screen.queryByTestId("workshop-action-cart-trigger")).toBeNull();
+    });
+
+    it("keeps the cart when the page with the embedded app is left", async () => {
+      renderApp(
+        outer({
+          widgets: undefined,
+          pages: [
+            { id: "work", title: "Work Page", widgets: [embed("cartApp")] },
+            { id: "other", title: "Other Page", widgets: [{ id: "md", kind: "markdown_card", markdownTemplate: "Nothing here" }] },
+          ],
+        }),
+        { embedded: [cartApp("A-1")] },
+      );
+      stage("A-1");
+      await waitFor(() => expect(cartText()).toHaveLength(1));
+      fireEvent.click(screen.getByText("Other Page"));
+      await waitFor(() => expect(screen.getByText(/Nothing here/)).toBeTruthy());
+      expect(triggers()[0].textContent).toContain("(1)");
+      expect(cartText()).toHaveLength(1);
+    });
+
+    it("reloads the embedded app after the cart is committed", async () => {
+      const inner: WorkshopAppSpec = {
+        ...cartApp("A-1"),
+        variables: [{ name: "assets", kind: "objectSet", objectType: "Asset" }],
+        widgets: [
+          stageButtons("A-1"),
+          { id: "tbl", kind: "object_table", title: "Assets", inputVariable: "assets", columns: ["assetId"] },
+        ],
+      };
+      renderApp(outer(), { embedded: [inner] });
+      stage("A-1");
+      await waitFor(() => expect(mockSearchObjects).toHaveBeenCalled());
+      await waitFor(() => expect(button("action-cart-commit-batch").disabled).toBe(false));
+      const before = mockSearchObjects.mock.calls.length;
+      mockApplyHeterogeneousActionBatch.mockResolvedValueOnce({
+        atomic: true, succeeded: 1, failed: 0, results: [{ index: 0, status: "COMMITTED" }],
+      });
+      fireEvent.click(button("action-cart-commit-batch"));
+      await waitFor(() => expect(mockSearchObjects.mock.calls.length).toBeGreaterThan(before));
+    });
+
+    it("submits to the scenario that is selected in the embedded app", async () => {
+      mockListScenarios.mockResolvedValue([{ scenarioId: "ri.scenario.mine", name: "Mine", status: "OPEN" }]);
+      const inner: WorkshopAppSpec = {
+        ...cartApp("A-1"),
+        widgets: [{ id: "bar", kind: "scenario_bar", title: "Sandbox" }, stageButtons("A-1")],
+      };
+      // The portal renders apps without onSessionChange.
+      renderApp(outer(), { embedded: [inner] });
+      const option = await screen.findByText(/Mine \(OPEN\)/);
+      fireEvent.change(option.closest("select")!, { target: { value: "ri.scenario.mine" } });
+      stage("A-1");
+      await waitFor(() =>
+        expect(mockValidateAction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ scenarioId: "ri.scenario.mine" }),
+          "updateAssetStatus",
+          expect.anything(),
+        ),
+      );
+      mockApplyHeterogeneousActionBatch.mockResolvedValueOnce(answer(written(0)));
+      await clickWhenEnabled("action-cart-commit-batch");
+      await waitFor(() =>
+        expect(mockApplyHeterogeneousActionBatch).toHaveBeenCalledWith(
+          expect.anything(),
+          [requestFor("A-1")],
+          expect.objectContaining({ atomic: false, scenarioId: "ri.scenario.mine" }),
+        ),
+      );
+    });
   });
 });
