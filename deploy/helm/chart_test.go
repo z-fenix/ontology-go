@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/acme/ontology/internal/fnhost"
 )
 
 var vaultKeys = []string{"VAULT_ADDR", "VAULT_KV_MOUNT", "VAULT_NAMESPACE", "VAULT_ROLE_ID", "VAULT_SECRET_ID", "VAULT_TOKEN"}
@@ -528,5 +530,27 @@ func TestNetworkPoliciesAdmitTheComponentsThatCallFunctions(t *testing.T) {
 	}
 	if n := strings.Count(string(policies), "$callers }}"); n != 3 {
 		t.Errorf("%d rules use the list, want 3: into the callback ports, into the runtimes and out of them", n)
+	}
+}
+
+// Functions that oms hosts call back the same components as the runtimes of the chart, on both sides of the connection.
+func TestHostedFunctionsMayCallBackTheComponentsThatCallThem(t *testing.T) {
+	var want []string
+	for name := range componentsCallingFunctions(t) {
+		want = append(want, name)
+	}
+	if got := slices.Clone(fnhost.CallbackComponents); !slices.Equal(sorted(got), sorted(want)) {
+		t.Errorf("%v call functions, but hosted functions may reach %v", want, got)
+	}
+	policies, err := os.ReadFile("ontology/templates/networkpolicy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := regexp.MustCompile(`(?s)    - from:\n(.*?)      ports:\n\s+- port: callbacks\n`).FindSubmatch(policies)
+	if rule == nil {
+		t.Fatal("no rule for the callback ports")
+	}
+	if label := fnhost.ManagedByLabel + ": " + fnhost.ManagedByValue + "\n"; !strings.Contains(string(rule[1]), label) {
+		t.Errorf("the callback ports do not admit pods with the label %s", strings.TrimSpace(label))
 	}
 }

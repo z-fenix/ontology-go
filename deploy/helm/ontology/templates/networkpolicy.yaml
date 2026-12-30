@@ -7,7 +7,7 @@
 {{- if and $comp $comp.enabled $comp.callbackPort }}
 ---
 # {{ $cbComp }}: the API and metrics ports are open; the function read-callback port admits only
-# the function runtime pods (the callbacks expose object reads under the invoking user's permissions,
+# the pods of functions, those of the chart and those that oms hosts (the callbacks expose object reads under the invoking user's permissions,
 # those of oms the mock objects of contract tests).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -32,6 +32,13 @@ spec:
             matchLabels:
               {{- include "ontology.selectorLabels" $ | nindent 14 }}
               app.kubernetes.io/part-of: ontology-function-runtime
+        {{- with $.Values.functionHosting }}
+        {{- if and .kubernetes .kubernetes.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: ontology-fnhost
+        {{- end }}
+        {{- end }}
       ports:
         - port: callbacks
 {{- end }}

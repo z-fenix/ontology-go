@@ -345,9 +345,10 @@
   - 停在 `RUNNING` 的 `ATOMIC` 作业会记为 `FAILED`，因为无法判断它们是否已经提交。重新提交前，请先查看这些作业的修改是否已经生效。
   - 创建时没有记录本体版本的作业，使用升级后第一次执行时生效的版本，之后不再改变。
 
-### 函数的回调发到发起调用的 Pod（Helm 部署）
+### 函数的回调发到发起调用的 Pod（Helm 部署、Kubernetes 托管函数）
 
 - **修正的问题**：函数读对象、调用对象 API 或 webhook 时，请求此前发到 `action-api` 的 Service，可能到达另一个副本而返回 `404 INVOCATION_NOT_FOUND`；`query` 的回调端口 8092 没有服务监听，`automate` 得到的是 `action-api` 的地址，两者的回调都会失败。现在每个 Pod 使用自己的 IP，`automate` 新增回调端口 8094。IPv6 集群也可用。
+- **平台托管在 Kubernetes 上的函数可以读取数据（需重新发布）**：网络策略此前禁止这些函数的一切出方向连接，它们读不到对象，也不能调用 webhook。现在放行 `action-api`、`query`、`oms`、`automate` 的回调端口，外网、集群内的其他服务和 DNS 仍然禁止。策略随版本创建，已在运行的函数要发布一个新版本才会生效。
 - **需要检查的部署**：
   - 自己写了网络策略的：函数运行时要能访问 `action-api` 8091、`query` 8092、`oms` 8093、`automate` 8094 端口的 Pod 地址，`automate` 要能调用函数运行时。chart 的 `networkPolicy.enabled` 已包含这些规则。
   - 不用 Helm 而有多个副本的：`ONTO_FUNCTION_CALLBACK_URL` 要改成各副本自己的地址，见[多个副本时的回调地址](../runtimes/README.md#多个副本时的回调地址)。

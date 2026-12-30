@@ -156,6 +156,7 @@ TypeScript 的 Worker 隔离有一个前提：发起调用的入口文件（调�
 - `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。用 `ONTO_FUNCTION_CALLBACK_ADDR`（OMS 用 `ONTO_OMS_FUNCTION_CALLBACK_ADDR`）把它放到单独端口后，可以用网络策略限制来源（Helm chart 的 `networkPolicy.enabled`）。
 - 运行时服务本身也不应对外暴露；建议设置 `ONTO_FUNCTION_RUNTIME_TOKEN`。
 - Helm 和本地 compose 都给运行时容器加了只读根文件系统、非 root 用户、去掉全部 Linux capability、默认 seccomp profile，以及 CPU/内存限制；出方向网络策略只放行对 `action-api`、`query`、`automate`、`oms` 回调端口和 DNS 的访问。
+- 由平台托管在 Kubernetes 上的函数（`functionHosting.kubernetes`）只能访问这四个组件的回调端口，不能访问外网、集群内的其他服务和 DNS。访问其他系统要用声明的 webhook。因为不能解析域名，`ONTO_FUNCTION_CALLBACK_URL` 要用 IP 地址，chart 的默认设置就是如此。
 
 ## 测试
 

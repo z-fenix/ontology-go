@@ -2,12 +2,15 @@ package fnhost
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -84,12 +87,13 @@ func TestKubernetesDriverDeployHealthLogsStop(t *testing.T) {
 		t.Fatalf("unexpected secret StringData: %v", sec.StringData)
 	}
 
-	// Verify NetworkPolicy enforces zero-egress isolation and ontology-only ingress.
+	// Verify NetworkPolicy denies all egress but the callbacks (see TestHostedFunctionsReachOnlyTheCallbackPorts) and all
+	// ingress but that of the platform.
 	np, err := cli.NetworkingV1().NetworkPolicies(ns).Get(ctx, resName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get network policy: %v", err)
 	}
-	if len(np.Spec.PolicyTypes) != 2 || len(np.Spec.Egress) != 0 || len(np.Spec.Ingress) != 1 {
+	if len(np.Spec.PolicyTypes) != 2 || len(np.Spec.Egress) != 1 || len(np.Spec.Ingress) != 1 {
 		t.Fatalf("unexpected NetworkPolicy spec: %+v", np.Spec)
 	}
 
@@ -188,6 +192,36 @@ func TestKubernetesDriverDeployHealthLogsStop(t *testing.T) {
 	// Second Stop call must remain idempotent.
 	if err := drv.Stop(ctx, out.ContainerIDs); err != nil {
 		t.Fatalf("second Stop should be idempotent, got %v", err)
+	}
+}
+
+// A function reads objects by calling back the service that runs it. It gets the IP of that pod, so it needs no DNS.
+func TestHostedFunctionsReachOnlyTheCallbackPorts(t *testing.T) {
+	ctx := context.Background()
+	cli := fake.NewClientset()
+	drv, err := NewKubernetesDriverWithClient(KubernetesConfig{Namespace: "ontology-fn", NetworkPolicy: true}, cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drv.Deploy(ctx, DeploySpec{OrgID: "default", Ontology: "mro", RuntimeName: "mro_fn", ReleaseID: "rel_1", Version: "v1", ImageRef: "mro-fn:v1"}); err != nil {
+		t.Fatal(err)
+	}
+	policies, err := cli.NetworkingV1().NetworkPolicies("ontology-fn").List(ctx, metav1.ListOptions{})
+	if err != nil || len(policies.Items) != 1 {
+		t.Fatalf("network policies = %+v, %v; want one", policies, err)
+	}
+	tcp, callbacks := corev1.ProtocolTCP, intstr.FromString("callbacks")
+	want := []networkingv1.NetworkPolicyEgressRule{{
+		To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key: "app.kubernetes.io/component", Operator: metav1.LabelSelectorOpIn, Values: []string{"action-api", "query", "oms", "automate"},
+			}},
+		}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &callbacks}},
+	}}
+	if got := policies.Items[0].Spec.Egress; !reflect.DeepEqual(got, want) {
+		t.Errorf("egress = %+v, want %+v", got, want)
 	}
 }
 
