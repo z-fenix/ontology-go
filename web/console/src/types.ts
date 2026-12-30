@@ -4172,11 +4172,24 @@ export interface ObjectCommentMutationResult {
   notifiedCount: number;
 }
 
+/** An action of a draft that the scenario did not take. */
+export interface MediaStagingFailedStep {
+  index: number;
+  stepId?: string;
+  actionType?: string;
+  errorCode: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
 export interface MediaCommitDraftResult {
   draft: MediaExtractionDraft;
   actionResult?: Record<string, unknown>;
   batchResult?: Record<string, unknown>;
   stagedInScenario?: boolean;
+  /** Set with stagedInScenario. PARTIAL_FAILED: the scenario lacks the actions in failedSteps. */
+  stagingStatus?: "SUCCEEDED" | "PARTIAL_FAILED";
+  failedSteps?: MediaStagingFailedStep[];
   scenarioId?: string;
   scenario?: Record<string, unknown>;
 }

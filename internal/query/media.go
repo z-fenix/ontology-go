@@ -676,13 +676,30 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 		SubgraphPayload *media.SubgraphExtractionPayload `json:"subgraphPayload,omitempty"`
 		ReviewNotes     string                           `json:"reviewNotes,omitempty"`
 		StageInScenario bool                             `json:"stageInScenario,omitempty"`
+		ScenarioID      string                           `json:"scenarioId,omitempty"`
 		ScenarioName    string                           `json:"scenarioName,omitempty"`
 	}
-	if r.ContentLength > 0 {
+	if r.ContentLength != 0 { // -1 when the length is not known: skipping such a body would lose stageInScenario
 		if err := httpx.DecodeJSON(r, &body); err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
+	}
+	scenarioID, scenarioName := strings.TrimSpace(body.ScenarioID), strings.TrimSpace(body.ScenarioName)
+	if scenarioID != "" && !body.StageInScenario {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
+			"scenarioId needs stageInScenario: true"))
+		return
+	}
+	if scenarioID != "" && scenarioName != "" {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
+			"scenarioName names a new scenario and cannot be combined with scenarioId"))
+		return
+	}
+	staging := body.StageInScenario
+	if active := strings.TrimSpace(r.Header.Get(ScenarioHeader)); active != "" && !staging {
+		// The caller works in a scenario, where every write goes. The draft is not committed by that.
+		staging, scenarioID = true, active
 	}
 	params := map[string]any{}
 	for k, v := range draft.ExtractedFields {
@@ -694,6 +711,11 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 	subgraphPayload := draft.SubgraphPayload
 	if body.SubgraphPayload != nil {
 		subgraphPayload = body.SubgraphPayload
+	}
+	if draft.ExtractionMode == media.ExtractionModeSubgraph && subgraphPayload != nil && len(subgraphPayload.Children) > media.MaxSubgraphChildRows {
+		httpx.WriteError(w, r, apperr.BadRequest("SUBGRAPH_TOO_MANY_ROWS",
+			"a draft commits at most %d child rows with its root object; this one has %d", media.MaxSubgraphChildRows, len(subgraphPayload.Children)))
+		return
 	}
 
 	// Automatically stage and bind the source provenance document as an attachment if the target ActionType
@@ -727,49 +749,27 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if draft.ExtractionMode == media.ExtractionModeSubgraph {
-		batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload)
-		if body.StageInScenario {
-			scenarioName := strings.TrimSpace(body.ScenarioName)
-			if scenarioName == "" {
-				scenarioName = fmt.Sprintf("Subgraph Draft %s", draft.ID)
-			}
-			scnID, scnResp, serr := h.createActionServiceScenario(ctx, r, actionBase, ont, scenarioName,
-				fmt.Sprintf("Staged multi-entity document extraction draft %s (%d child items)", draft.ID, len(batchReqs)-1))
-			if serr != nil {
-				httpx.WriteError(w, r, serr)
-				return
-			}
-			statusCode, respRaw, batchResp, _, callErr := h.invokeActionServiceBatch(ctx, r, actionBase, ont, false, scnID, batchReqs)
-			if callErr != nil {
-				httpx.WriteError(w, r, callErr)
-				return
-			}
-			if statusCode >= 400 {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(statusCode)
-				_, _ = w.Write(respRaw)
-				return
-			}
-			stagedResp := map[string]any{
-				"stagedScenarioId": scnID,
-				"scenario":         scnResp,
-				"batch":            batchResp,
-			}
-			updated, uerr := h.Service.Media.SaveDraftScenarioStaged(ctx, ont, draft.ID, c.ID, body.ReviewNotes, params, subgraphPayload, stagedResp)
-			if uerr != nil {
-				httpx.WriteError(w, r, uerr)
-				return
-			}
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{
-				"draft":            updated,
-				"stagedInScenario": true,
-				"scenarioId":       scnID,
-				"scenario":         scnResp,
-				"actionResult":     batchResp,
-			})
+	if draft.ExtractionMode != media.ExtractionModeSubgraph {
+		subgraphPayload = nil
+	}
+	if staging {
+		staged, serr := h.stageDraftActions(ctx, r, actionBase, ont, draft.ID, scenarioID, scenarioName,
+			buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload))
+		if serr != nil {
+			httpx.WriteError(w, r, serr)
 			return
 		}
+		updated, uerr := h.Service.Media.SaveDraftScenarioStaged(ctx, ont, draft.ID, c.ID, body.ReviewNotes, boundAttachmentID, params, subgraphPayload, staged.draftResponse())
+		if uerr != nil {
+			httpx.WriteError(w, r, uerr)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, staged.commitResponse(updated))
+		return
+	}
+
+	if draft.ExtractionMode == media.ExtractionModeSubgraph {
+		batchReqs := buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload)
 		if body.SubgraphPayload != nil {
 			_, _ = h.Service.Media.UpdateExtractionDraft(ctx, ont, draft.ID, c.ID, media.UpdateDraftRequest{
 				ExtractedFields: params,
@@ -1136,7 +1136,13 @@ func (h *Handler) executeExtractionPipeline(
 	// Dual-track confidence gate: auto-commit ONLY when enabled, minConfidence >= threshold, and zero warnings.
 	if pipe.AutoCommitEnabled && minConf >= pipe.AutoCommitThreshold && len(out.Warnings) == 0 {
 		actionBase := strings.TrimRight(strings.TrimSpace(h.Service.ActionServiceURL), "/")
-		if actionBase == "" {
+		if active := strings.TrimSpace(r.Header.Get(ScenarioHeader)); active != "" {
+			// A pipeline commits to production, which a caller who works in a scenario does not write to.
+			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
+				fmt.Sprintf("auto-commit deferred: the document was processed while scenario %s was active", active)); werr == nil && updated != nil {
+				res.Draft = updated
+			}
+		} else if actionBase == "" {
 			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
 				"auto-commit deferred: ONTO_ACTION_URL is not configured on query-service"); werr == nil && updated != nil {
 				res.Draft = updated
@@ -1446,14 +1452,38 @@ func (h *Handler) createActionServiceScenario(
 	r *http.Request,
 	actionBase, ont, name, description string,
 ) (string, map[string]any, error) {
-	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/scenarios", actionBase, url.PathEscape(ont))
-	reqPayload, _ := json.Marshal(map[string]any{
+	status, respRaw, out, err := h.postActionServiceScenario(ctx, r, actionBase, ont, "", map[string]any{
 		"name":        name,
 		"description": description,
 	})
-	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqPayload))
 	if err != nil {
 		return "", nil, err
+	}
+	if status >= 400 {
+		return "", nil, apperr.New(status, "SCENARIO_CREATE_FAILED", "%s", extractErrorMessage(respRaw, status))
+	}
+	scnID, _ := out["scenarioId"].(string)
+	if strings.TrimSpace(scnID) == "" {
+		scnID, _ = out["id"].(string)
+	}
+	if strings.TrimSpace(scnID) == "" {
+		return "", nil, apperr.New(http.StatusBadGateway, "SCENARIO_CREATE_FAILED", "action-service returned empty scenarioId")
+	}
+	return strings.TrimSpace(scnID), out, nil
+}
+
+// postActionServiceScenario calls action-service as the caller; path is relative to the scenarios of the ontology.
+func (h *Handler) postActionServiceScenario(
+	ctx context.Context,
+	r *http.Request,
+	actionBase, ont, path string,
+	body map[string]any,
+) (int, []byte, map[string]any, error) {
+	reqPayload, _ := json.Marshal(body)
+	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/ontologies/%s/scenarios%s", actionBase, url.PathEscape(ont), path), bytes.NewReader(reqPayload))
+	if err != nil {
+		return 0, nil, nil, err
 	}
 	outReq.Header.Set("Content-Type", "application/json")
 	for _, hdr := range []string{
@@ -1468,7 +1498,7 @@ func (h *Handler) createActionServiceScenario(
 	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(outReq)
 	if err != nil {
-		return "", nil, apperr.New(http.StatusBadGateway, "ACTION_SERVICE_CALL_FAILED", "create scenario on action-service: %v", err)
+		return 0, nil, nil, apperr.New(http.StatusBadGateway, "ACTION_SERVICE_CALL_FAILED", "call scenarios of action-service: %v", err)
 	}
 	defer resp.Body.Close()
 	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -1476,17 +1506,7 @@ func (h *Handler) createActionServiceScenario(
 	if len(respRaw) > 0 {
 		_ = json.Unmarshal(respRaw, &out)
 	}
-	if resp.StatusCode >= 400 {
-		return "", nil, apperr.New(resp.StatusCode, "SCENARIO_CREATE_FAILED", "%s", extractErrorMessage(respRaw, resp.StatusCode))
-	}
-	scnID, _ := out["scenarioId"].(string)
-	if strings.TrimSpace(scnID) == "" {
-		scnID, _ = out["id"].(string)
-	}
-	if strings.TrimSpace(scnID) == "" {
-		return "", nil, apperr.New(http.StatusBadGateway, "SCENARIO_CREATE_FAILED", "action-service returned empty scenarioId")
-	}
-	return strings.TrimSpace(scnID), out, nil
+	return resp.StatusCode, respRaw, out, nil
 }
 
 func extractErrorMessage(raw []byte, statusCode int) string {
