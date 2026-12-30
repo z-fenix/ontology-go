@@ -3,6 +3,7 @@ package omsclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
+
+// ErrNotFound means that OMS answered, and has no such ontology, version or active version. After any other error the
+// ontology may exist and can be asked for again.
+var ErrNotFound = errors.New("ontology or version does not exist")
 
 // HTTPLoader loads compiled ontologies from a running OMS over HTTP.
 type HTTPLoader struct {
@@ -58,7 +63,11 @@ func (l *HTTPLoader) fetch(ctx context.Context, query string, branch string) (*s
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("oms %s: %s: %s", urlStr, resp.Status, body)
+		err := fmt.Errorf("oms %s: %s: %s", urlStr, resp.Status, body)
+		if resp.StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+		return nil, err
 	}
 	var c spec.CompiledOntology
 	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {

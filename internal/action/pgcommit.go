@@ -118,6 +118,9 @@ func (c *PGCommitter) Commit(ctx context.Context, in *CommitInput) (*ApplyResult
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
 		return nil, err
 	}
+	if err := guardJobClaim(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := insertRun(ctx, tx, in, "VALIDATED", nil); err != nil {
 		return nil, err
 	}
@@ -142,6 +145,9 @@ func (c *PGCommitter) CommitBatch(ctx context.Context, inputs []*CommitInput) ([
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := guardJobClaim(ctx, tx); err != nil {
 		return nil, err
 	}
 	results := make([]*ApplyResult, 0, len(inputs))
@@ -173,6 +179,9 @@ func (c *PGCommitter) Reserve(ctx context.Context, in *CommitInput) error {
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := guardJobClaim(ctx, tx); err != nil {
 		return err
 	}
 	if err := insertRun(ctx, tx, in, StatusWritebackPending, plan); err != nil {

@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -232,6 +233,9 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	if first.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
 	}
+	if prior, err := e.batchAnsweredBefore(ctx, reqs); prior != nil || err != nil {
+		return prior, err
+	}
 	env, criteria, err := e.compiledAction(ont, at)
 	if err != nil {
 		return nil, err
@@ -402,6 +406,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			ActionRID:      newActionRID(),
 			ActionType:     at.APIName,
 			Actor:          req.Actor,
+			IdempotencyKey: req.IdempotencyKey,
 			RequestHash:    hash,
 			Parameters:     auditParams,
 			Edits:          edits,
@@ -423,6 +428,11 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	}
 
 	results, err := bc.CommitBatch(ctx, inputs)
+	if errors.Is(err, ErrIdempotencyRace) {
+		if prior, perr := e.batchAnsweredBefore(ctx, reqs); prior != nil || perr != nil {
+			return prior, perr
+		}
+	}
 	if err != nil {
 		return nil, mapCommitErr(err)
 	}
@@ -435,4 +445,26 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 	}
 	return results, nil
+}
+
+// batchAnsweredBefore returns the answers to an earlier atomic batch with the same idempotency keys, or (nil, nil) when
+// there was none. The runs of a batch are committed together, so either all of them are found or none.
+func (e *Engine) batchAnsweredBefore(ctx context.Context, reqs []ApplyRequest) ([]*ApplyResult, error) {
+	var out []*ApplyResult
+	for _, req := range reqs {
+		if req.IdempotencyKey == "" {
+			return nil, nil
+		}
+		res, err := e.replay(ctx, req, requestHash(req.ActionType, req.Parameters, nil))
+		switch {
+		case err != nil:
+			return nil, err
+		case res == nil && len(out) > 0:
+			return nil, idempotencyKeyReused()
+		case res == nil:
+			return nil, nil
+		}
+		out = append(out, res)
+	}
+	return out, nil
 }

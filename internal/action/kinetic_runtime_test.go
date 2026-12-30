@@ -134,21 +134,35 @@ func (s *memActionJobStore) RequestCancel(_ context.Context, _, jobID string) (*
 	return &cp, nil
 }
 
-func (s *memActionJobStore) MarkRunning(_ context.Context, jobID string) error {
+func (s *memActionJobStore) ClaimJob(_ context.Context, _, jobID string, _ time.Duration) (*actionJobStored, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.jobs[jobID]
-	if st == nil || st.Job.Status != ActionJobStatusQueued || st.Job.CancelRequested {
-		return ErrRunState
+	if st == nil || st.Job.Status != ActionJobStatusQueued {
+		return nil, nil
 	}
 	st.Job.Status = ActionJobStatusRunning
+	st.Claim = jobClaim{jobID: jobID, token: st.Claim.token + 1}
+	st.Attempts++
+	cp := *st
+	return &cp, nil
+}
+
+func (s *memActionJobStore) RenewClaim(context.Context, jobClaim, time.Duration) error { return nil }
+
+func (s *memActionJobStore) FixVersion(context.Context, jobClaim, int64) error { return nil }
+
+func (s *memActionJobStore) Postpone(_ context.Context, claim jobClaim, status string, _ time.Duration, _ time.Time, summary string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobs[claim.jobID].Job.Status, s.jobs[claim.jobID].Job.ErrorSummary = status, summary
 	return nil
 }
 
-func (s *memActionJobStore) UpdateProgress(_ context.Context, jobID string, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (bool, error) {
+func (s *memActionJobStore) UpdateProgress(_ context.Context, claim jobClaim, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.jobs[jobID]
+	st := s.jobs[claim.jobID]
 	st.Job.ProcessedItems = processed
 	st.Job.SucceededItems = succeeded
 	st.Job.FailedItems = failed
@@ -157,10 +171,10 @@ func (s *memActionJobStore) UpdateProgress(_ context.Context, jobID string, proc
 	return st.Job.CancelRequested, nil
 }
 
-func (s *memActionJobStore) FinishJob(_ context.Context, jobID, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error {
+func (s *memActionJobStore) FinishJob(_ context.Context, claim jobClaim, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.jobs[jobID]
+	st := s.jobs[claim.jobID]
 	st.Job.Status = status
 	st.Job.ProcessedItems = processed
 	st.Job.SucceededItems = succeeded
@@ -172,12 +186,12 @@ func (s *memActionJobStore) FinishJob(_ context.Context, jobID, status string, p
 	return nil
 }
 
-func (s *memActionJobStore) ListQueuedJobs(_ context.Context, _ int) ([]actionJobStored, error) {
+func (s *memActionJobStore) ListClaimableJobs(_ context.Context, _ int) ([]actionJobStored, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []actionJobStored
 	for _, st := range s.jobs {
-		if st.Job.Status == ActionJobStatusQueued && !st.Job.CancelRequested {
+		if st.Job.Status == ActionJobStatusQueued {
 			out = append(out, *st)
 		}
 	}

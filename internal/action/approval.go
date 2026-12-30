@@ -681,10 +681,18 @@ func (e *Engine) shouldRequireApproval(ont *spec.CompiledOntology, at *spec.Acti
 
 // openedRequest returns the approval request that an earlier call with the same idempotency key opened, or nil.
 func (e *Engine) openedRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
-	if e.Approvals == nil || at.Approval == nil {
+	if at.Approval == nil {
 		return nil, nil
 	}
-	ar, err := e.Approvals.FindByKey(ctx, ont.APIName, at.APIName, req.Actor.ID, req.IdempotencyKey)
+	return e.openedRequestOf(ctx, ont.APIName, req, hash)
+}
+
+// openedRequestOf is openedRequest without the definitions of the ontology.
+func (e *Engine) openedRequestOf(ctx context.Context, ontology string, req ApplyRequest, hash string) (*ApplyResult, error) {
+	if e.Approvals == nil {
+		return nil, nil
+	}
+	ar, err := e.Approvals.FindByKey(ctx, ontology, req.ActionType, req.Actor.ID, req.IdempotencyKey)
 	if err != nil || ar == nil {
 		return nil, err
 	}

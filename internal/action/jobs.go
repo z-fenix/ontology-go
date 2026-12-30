@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -91,6 +90,12 @@ type actionJobStored struct {
 	Actor     Actor
 	Payload   actionJobPayload
 	ErrorsCSV string
+	Claim     jobClaim
+	Attempts  int // claims since progress was last recorded, this one included
+
+	BlockedSince *time.Time // since when the job waits for its ontology
+	Interrupted  bool       // it was RUNNING when it was claimed
+	Unleased     bool       // it was started by a service that did not know leases, idempotency keys of atomic batches and fixed versions yet
 }
 
 // ActionJobStore persists and manages edits.action_job rows under tenant RLS.
@@ -99,10 +104,21 @@ type ActionJobStore interface {
 	GetJob(ctx context.Context, ontology, jobID string) (*actionJobStored, error)
 	ListJobs(ctx context.Context, ontology, actorFilter, statusFilter string, limit int) ([]ActionJob, error)
 	RequestCancel(ctx context.Context, ontology, jobID string) (*ActionJob, error)
-	MarkRunning(ctx context.Context, jobID string) error
-	UpdateProgress(ctx context.Context, jobID string, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (cancelRequested bool, err error)
-	FinishJob(ctx context.Context, jobID, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error
-	ListQueuedJobs(ctx context.Context, limit int) ([]actionJobStored, error)
+	// ClaimJob gives the job to one worker for as long as it renews the lease, and returns it with the progress that
+	// was recorded. It returns nil if the job neither waits nor was left by its worker.
+	ClaimJob(ctx context.Context, ontology, jobID string, lease time.Duration) (*actionJobStored, error)
+	// The methods that take a claim return errJobTaken if the worker does not have the job any more.
+	RenewClaim(ctx context.Context, claim jobClaim, lease time.Duration) error
+	UpdateProgress(ctx context.Context, claim jobClaim, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (cancelRequested bool, err error)
+	// FixVersion makes every later worker use the version for a job that was created without one.
+	FixVersion(ctx context.Context, claim jobClaim, version int64) error
+	// Postpone gives the claim up. The job can be claimed again after a while, and it is not counted as interrupted.
+	Postpone(ctx context.Context, claim jobClaim, status string, after time.Duration, blockedSince time.Time, summary string) error
+	FinishJob(ctx context.Context, claim jobClaim, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error
+	// ListClaimableJobs returns the jobs of any active organization that wait or were left by their worker, oldest first
+	// and at most limit of each organization. Together with an error it returns those of the organizations that could
+	// be read.
+	ListClaimableJobs(ctx context.Context, limit int) ([]actionJobStored, error)
 }
 
 // PGActionJobStore implements ActionJobStore on PostgreSQL 19 edits.action_job.
@@ -166,30 +182,39 @@ RETURNING created_at, updated_at`,
 	return &rec.Job, nil
 }
 
-func scanActionJobRow(row pgx.Row) (*actionJobStored, error) {
+// scanActionJobRow reads actionJobCols and any columns after them.
+func scanActionJobRow(row pgx.Row, more ...any) (*actionJobStored, error) {
 	var st actionJobStored
 	var actorRaw, payloadRaw, ridsRaw []byte
-	err := row.Scan(
+	err := row.Scan(append([]any{
 		&st.Job.ID, &st.Job.OrgID, &st.Job.Ontology, &st.Job.Branch, &st.Job.ActionType, &st.Job.ActorID,
 		&actorRaw, &st.Job.Mode, &st.Job.ChunkSize, &st.Job.Status,
 		&st.Job.TotalItems, &st.Job.ProcessedItems, &st.Job.SucceededItems, &st.Job.FailedItems,
 		&payloadRaw, &ridsRaw, &st.ErrorsCSV, &st.Job.ErrorSummary, &st.Job.NotificationID, &st.Job.CancelRequested,
-		&st.Job.StartedAt, &st.Job.FinishedAt, &st.Job.CreatedAt, &st.Job.UpdatedAt,
-	)
+		&st.Job.StartedAt, &st.Job.FinishedAt, &st.Job.CreatedAt, &st.Job.UpdatedAt, &st.Claim.token, &st.Attempts, &st.BlockedSince,
+	}, more...)...)
 	if err != nil {
 		return nil, err
 	}
+	st.Claim.jobID = st.Job.ID
 	_ = json.Unmarshal(actorRaw, &st.Actor)
 	_ = json.Unmarshal(payloadRaw, &st.Payload)
 	_ = json.Unmarshal(ridsRaw, &st.Job.ActionRIDs)
 	return &st, nil
 }
 
-const selectActionJobCols = `
-SELECT id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status,
+const (
+	actionJobCols = `id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status,
        total_items, processed_items, succeeded_items, failed_items, payload, action_rids, errors_csv,
-       error_summary, notification_id, cancel_requested, started_at, finished_at, created_at, updated_at
+       error_summary, notification_id, cancel_requested, started_at, finished_at, created_at, updated_at,
+       claim_token, claim_attempts, blocked_since`
+	selectActionJobCols = `
+SELECT ` + actionJobCols + `
 FROM edits.action_job`
+	// claimableActionJob is true for a job that waits, and for one whose worker is gone.
+	claimableActionJob = `(status = 'QUEUED' AND (lease_until IS NULL OR lease_until < now())
+       OR status = 'RUNNING' AND COALESCE(lease_until, updated_at + interval '1 minute') < now())`
+)
 
 func (s *PGActionJobStore) GetJob(ctx context.Context, ontology, jobID string) (*actionJobStored, error) {
 	orgID := tenant.OrgFrom(ctx)
@@ -251,9 +276,7 @@ SET cancel_requested = TRUE,
     finished_at = CASE WHEN status = 'QUEUED' THEN now() ELSE finished_at END,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
-RETURNING id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status,
-          total_items, processed_items, succeeded_items, failed_items, payload, action_rids, errors_csv,
-          error_summary, notification_id, cancel_requested, started_at, finished_at, created_at, updated_at`,
+RETURNING `+actionJobCols,
 			orgID, ontology, jobID))
 		if qerr != nil {
 			return qerr
@@ -267,79 +290,131 @@ RETURNING id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, m
 	return out, err
 }
 
-func (s *PGActionJobStore) MarkRunning(ctx context.Context, jobID string) error {
-	orgID := tenant.OrgFrom(ctx)
-	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+func (s *PGActionJobStore) ClaimJob(ctx context.Context, ontology, jobID string, lease time.Duration) (*actionJobStored, error) {
+	var out *actionJobStored
+	var interrupted, unleased bool
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+		out, err = scanActionJobRow(tx.QueryRow(ctx, `
+WITH due AS (
+  SELECT id AS due_id, status = 'RUNNING' AS interrupted, status = 'RUNNING' AND lease_until IS NULL AS unleased
+  FROM edits.action_job
+  WHERE org_id = $1 AND ($2 = '' OR ontology = $2) AND id = $3 AND `+claimableActionJob+`
+  FOR UPDATE SKIP LOCKED
+)
 UPDATE edits.action_job
-SET status = 'RUNNING', started_at = now(), updated_at = now()
-WHERE org_id = $1 AND id = $2 AND status = 'QUEUED' AND cancel_requested = FALSE`,
-			orgID, jobID)
-		if err != nil {
-			return err
+SET status = 'RUNNING', started_at = COALESCE(started_at, now()), updated_at = now(),
+    claim_token = claim_token + 1, claim_attempts = claim_attempts + 1,
+    lease_until = clock_timestamp() + make_interval(secs => $4)
+FROM due
+WHERE org_id = $1 AND id = due_id
+RETURNING `+actionJobCols+`, interrupted, unleased`, tenant.OrgFrom(ctx), ontology, jobID, lease.Seconds()), &interrupted, &unleased)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out.Interrupted, out.Unleased = interrupted, unleased
+	return out, nil
+}
+
+func (s *PGActionJobStore) FixVersion(ctx context.Context, claim jobClaim, version int64) error {
+	return s.updateClaimed(ctx, `
+UPDATE edits.action_job SET payload = jsonb_set(payload, '{ontologyVersion}', to_jsonb($4::bigint)), updated_at = now()
+WHERE org_id = $1 AND id = $2 AND claim_token = $3 AND status = 'RUNNING'`, claim, version)
+}
+
+func (s *PGActionJobStore) Postpone(ctx context.Context, claim jobClaim, status string, after time.Duration, blockedSince time.Time, summary string) error {
+	return s.updateClaimed(ctx, `
+UPDATE edits.action_job
+SET status = $4, lease_until = clock_timestamp() + make_interval(secs => $5), blocked_since = $6, error_summary = $7,
+    claim_attempts = GREATEST(claim_attempts - 1, 0), updated_at = now()
+WHERE org_id = $1 AND id = $2 AND claim_token = $3 AND status = 'RUNNING'`,
+		claim, status, after.Seconds(), blockedSince, summary)
+}
+
+func (s *PGActionJobStore) RenewClaim(ctx context.Context, claim jobClaim, lease time.Duration) error {
+	return s.updateClaimed(ctx, `
+UPDATE edits.action_job SET lease_until = clock_timestamp() + make_interval(secs => $4)
+WHERE org_id = $1 AND id = $2 AND claim_token = $3 AND status = 'RUNNING'`, claim, lease.Seconds())
+}
+
+// updateClaimed runs sql, whose first arguments are the organization, the job and the token of the claim.
+func (s *PGActionJobStore) updateClaimed(ctx context.Context, sql string, claim jobClaim, args ...any) error {
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, sql, append([]any{tenant.OrgFrom(ctx), claim.jobID, claim.token}, args...)...)
+		if err == nil && tag.RowsAffected() == 0 {
+			return errJobTaken
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrRunState
-		}
-		return nil
+		return err
 	})
 }
 
-func (s *PGActionJobStore) UpdateProgress(ctx context.Context, jobID string, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (bool, error) {
-	orgID := tenant.OrgFrom(ctx)
+func (s *PGActionJobStore) UpdateProgress(ctx context.Context, claim jobClaim, processed, succeeded, failed int, actionRIDs []string, errorsCSV string) (bool, error) {
 	ridsRaw, _ := json.Marshal(actionRIDs)
 	var cancelReq bool
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 UPDATE edits.action_job
-SET processed_items = $3, succeeded_items = $4, failed_items = $5,
-    action_rids = $6::jsonb, errors_csv = $7, updated_at = now()
-WHERE org_id = $1 AND id = $2
+SET processed_items = $4, succeeded_items = $5, failed_items = $6,
+    action_rids = $7::jsonb, errors_csv = $8, claim_attempts = 0, blocked_since = NULL, updated_at = now()
+WHERE org_id = $1 AND id = $2 AND claim_token = $3 AND status = 'RUNNING'
 RETURNING cancel_requested`,
-			orgID, jobID, processed, succeeded, failed, string(ridsRaw), errorsCSV).Scan(&cancelReq)
+			tenant.OrgFrom(ctx), claim.jobID, claim.token, processed, succeeded, failed, string(ridsRaw), errorsCSV).Scan(&cancelReq)
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errJobTaken
+	}
 	return cancelReq, err
 }
 
-func (s *PGActionJobStore) FinishJob(ctx context.Context, jobID, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error {
-	orgID := tenant.OrgFrom(ctx)
+func (s *PGActionJobStore) FinishJob(ctx context.Context, claim jobClaim, status string, processed, succeeded, failed int, actionRIDs []string, errorsCSV, errorSummary, notifID string) error {
 	ridsRaw, _ := json.Marshal(actionRIDs)
-	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+	return s.updateClaimed(ctx, `
 UPDATE edits.action_job
-SET status = $3, processed_items = $4, succeeded_items = $5, failed_items = $6,
-    action_rids = $7::jsonb, errors_csv = $8, error_summary = $9, notification_id = $10,
-    finished_at = now(), updated_at = now()
-WHERE org_id = $1 AND id = $2`,
-			orgID, jobID, status, processed, succeeded, failed, string(ridsRaw), errorsCSV, errorSummary, notifID)
-		return err
-	})
+SET status = $4, processed_items = $5, succeeded_items = $6, failed_items = $7,
+    action_rids = $8::jsonb, errors_csv = $9, error_summary = $10, notification_id = $11,
+    lease_until = NULL, blocked_since = NULL, finished_at = now(), updated_at = now()
+WHERE org_id = $1 AND id = $2 AND claim_token = $3 AND status = 'RUNNING'`,
+		claim, status, processed, succeeded, failed, string(ridsRaw), errorsCSV, errorSummary, notifID)
 }
 
-func (s *PGActionJobStore) ListQueuedJobs(ctx context.Context, limit int) ([]actionJobStored, error) {
+func (s *PGActionJobStore) ListClaimableJobs(ctx context.Context, limit int) ([]actionJobStored, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	orgID := tenant.OrgFrom(ctx)
+	orgs, err := tenant.Organizations(ctx, s.Pool)
+	if err != nil {
+		return nil, err
+	}
 	var out []actionJobStored
-	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx,
-			selectActionJobCols+` WHERE org_id = $1 AND status = 'QUEUED' AND cancel_requested = FALSE ORDER BY created_at ASC LIMIT $2`,
-			orgID, limit)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			st, serr := scanActionJobRow(rows)
-			if serr != nil {
-				return serr
+	var failed []error
+	for _, org := range orgs {
+		orgCtx := tenant.WithOrg(ctx, org)
+		err := tenant.WithReadTx(orgCtx, s.Pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(orgCtx,
+				selectActionJobCols+` WHERE org_id = $1 AND `+claimableActionJob+` ORDER BY created_at ASC LIMIT $2`,
+				org, limit)
+			if err != nil {
+				return err
 			}
-			out = append(out, *st)
+			defer rows.Close()
+			for rows.Next() {
+				st, serr := scanActionJobRow(rows)
+				if serr != nil {
+					return serr
+				}
+				out = append(out, *st)
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			failed = append(failed, fmt.Errorf("organization %s: %w", org, err))
 		}
-		return rows.Err()
-	})
-	return out, err
+	}
+	return out, errors.Join(failed...)
 }
 
 // ActionJobWorker executes queued asynchronous bulk action jobs in the background.
@@ -347,6 +422,7 @@ type ActionJobWorker struct {
 	Engine   *Engine
 	Store    ActionJobStore
 	Interval time.Duration
+	Lease    time.Duration // actionJobLease if 0
 
 	mu     sync.Mutex
 	active map[string]bool
@@ -377,7 +453,8 @@ func (w *ActionJobWorker) Trigger(ctx context.Context, orgID, ontology, jobID st
 	}()
 }
 
-// Run polls default organization queued jobs periodically (for recovery after restart).
+// Run periodically takes on the jobs of every organization that wait or that a stopped service left unfinished.
+// Several workers may run at the same time: ClaimJob lets only one of them have a job.
 func (w *ActionJobWorker) Run(ctx context.Context) {
 	if w == nil || w.Store == nil || w.Engine == nil {
 		return
@@ -393,14 +470,15 @@ func (w *ActionJobWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pollCtx := tenant.WithOrg(ctx, tenant.DefaultOrgID)
-			queued, err := w.Store.ListQueuedJobs(pollCtx, 10)
-			if err != nil {
-				continue
+			jobs, err := w.Store.ListClaimableJobs(ctx, 10)
+			if err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "cannot list the waiting action jobs of every organization", "err", err)
 			}
-			for _, q := range queued {
+			for _, q := range jobs {
 				jCtx := omsclient.WithOntology(tenant.WithOrg(ctx, q.Job.OrgID), q.Job.Ontology)
-				_ = w.ProcessJob(jCtx, q.Job.Ontology, q.Job.ID)
+				if err := w.ProcessJob(jCtx, q.Job.Ontology, q.Job.ID); err != nil && ctx.Err() == nil {
+					slog.WarnContext(jCtx, "action job execution failed", "jobId", q.Job.ID, "err", err)
+				}
 			}
 		}
 	}
@@ -427,6 +505,26 @@ func formatActionJobErrorsCSV(rows []jobErrorRow) string {
 	return buf.String()
 }
 
+// parseActionJobErrorsCSV is the inverse of formatActionJobErrorsCSV.
+func parseActionJobErrorsCSV(text string) ([]jobErrorRow, error) {
+	records, err := csv.NewReader(strings.NewReader(text)).ReadAll()
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	rows := make([]jobErrorRow, 0, len(records)-1)
+	for _, r := range records[1:] {
+		if len(r) != 4 {
+			return nil, fmt.Errorf("a recorded error has %d fields instead of 4", len(r))
+		}
+		idx, err := strconv.Atoi(r[0])
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, jobErrorRow{Index: idx, ObjectRef: r[1], Code: r[2], Message: r[3]})
+	}
+	return rows, nil
+}
+
 func summarizeJobItemRef(params map[string]any) string {
 	for _, k := range []string{"id", "pk", "target", "object", "workOrder", "order", "item"} {
 		if v, ok := params[k]; ok && v != nil {
@@ -440,7 +538,8 @@ func summarizeJobItemRef(params map[string]any) string {
 	return string(raw)
 }
 
-// ProcessJob executes one queued ActionJob end-to-end and updates edits.action_job progress/status.
+// ProcessJob claims an ActionJob that waits or was left by its worker, executes what is left of it and updates
+// edits.action_job progress/status. It leaves the job to another worker when ctx is cancelled.
 func (w *ActionJobWorker) ProcessJob(ctx context.Context, ontology, jobID string) error {
 	w.mu.Lock()
 	if w.active[jobID] {
@@ -455,148 +554,27 @@ func (w *ActionJobWorker) ProcessJob(ctx context.Context, ontology, jobID string
 		w.mu.Unlock()
 	}()
 
-	st, err := w.Store.GetJob(ctx, ontology, jobID)
+	st, err := w.Store.ClaimJob(ctx, ontology, jobID, w.lease())
 	if err != nil || st == nil {
 		return err
 	}
-	if st.Job.Status != ActionJobStatusQueued {
-		return nil
-	}
-	if st.Job.CancelRequested {
-		return w.Store.FinishJob(ctx, jobID, ActionJobStatusCancelled, 0, 0, 0, nil, "", "cancelled before start", "")
-	}
-	if err := w.Store.MarkRunning(ctx, jobID); err != nil {
-		if errors.Is(err, ErrRunState) {
-			return nil
-		}
-		return err
-	}
-
-	runCtx := omsclient.WithOntology(tenant.WithOrg(ctx, st.Job.OrgID), st.Job.Ontology)
+	// An item is not cut off halfway when the service stops, so runCtx is not cancelled with ctx.
+	runCtx := omsclient.WithOntology(tenant.WithOrg(context.WithoutCancel(ctx), st.Job.OrgID), st.Job.Ontology)
 	runCtx = tenant.WithBranch(runCtx, st.Job.Branch)
 	runCtx = objstore.WithCallerMarkings(runCtx, st.Actor.Markings)
+	runCtx = withJobClaim(runCtx, st.Claim)
+	lost, release := w.keepClaim(runCtx, st.Claim)
+	defer release()
 
-	items := st.Payload.Items
-	var actionRIDs []string
-	var errRows []jobErrorRow
-	processed, succeeded, failed := 0, 0, 0
-	finalStatus := ActionJobStatusSucceeded
-	errorSummary := ""
-
-	if st.Job.Mode == ActionJobModeAtomic {
-		reqs := make([]ApplyRequest, len(items))
-		for i, params := range items {
-			reqs[i] = ApplyRequest{
-				ActionType:      st.Job.ActionType,
-				Parameters:      params,
-				OntologyVersion: st.Payload.OntologyVersion,
-				Actor:           st.Actor,
-				Mode:            ModeApply,
-			}
-		}
-		results, aerr := w.Engine.ApplyBatchAtomic(runCtx, reqs)
-		processed = len(items)
-		if aerr != nil {
-			ae := apperr.As(aerr)
-			failed = len(items)
-			finalStatus = ActionJobStatusFailed
-			errorSummary = ae.Message
-			errRows = append(errRows, jobErrorRow{Index: 0, ObjectRef: "atomic_batch", Code: ae.Code, Message: ae.Message})
-		} else {
-			succeeded = len(results)
-			for _, r := range results {
-				if r != nil && r.ActionRID != "" {
-					actionRIDs = append(actionRIDs, r.ActionRID)
-				}
-			}
-		}
-	} else {
-		chunkSize := st.Job.ChunkSize
-		if chunkSize <= 0 {
-			chunkSize = 100
-		}
-		cancelled := false
-		for start := 0; start < len(items); start += chunkSize {
-			end := start + chunkSize
-			if end > len(items) {
-				end = len(items)
-			}
-			for idx := start; idx < end; idx++ {
-				params := items[idx]
-				res, aerr := w.Engine.Apply(runCtx, ApplyRequest{
-					ActionType:      st.Job.ActionType,
-					Parameters:      params,
-					OntologyVersion: st.Payload.OntologyVersion,
-					IdempotencyKey:  fmt.Sprintf("job:%s:%d", jobID, idx),
-					Actor:           st.Actor,
-					Mode:            ModeApply,
-				})
-				processed++
-				if aerr != nil {
-					ae := apperr.As(aerr)
-					failed++
-					if errorSummary == "" {
-						errorSummary = fmt.Sprintf("item %d: %s", idx, ae.Message)
-					}
-					errRows = append(errRows, jobErrorRow{
-						Index:     idx,
-						ObjectRef: summarizeJobItemRef(params),
-						Code:      ae.Code,
-						Message:   ae.Message,
-					})
-				} else {
-					succeeded++
-					if res != nil && res.ActionRID != "" {
-						actionRIDs = append(actionRIDs, res.ActionRID)
-					}
-				}
-			}
-			csvText := formatActionJobErrorsCSV(errRows)
-			cancelReq, uerr := w.Store.UpdateProgress(runCtx, jobID, processed, succeeded, failed, actionRIDs, csvText)
-			if uerr == nil && cancelReq && end < len(items) {
-				cancelled = true
-				break
-			}
-		}
-		switch {
-		case cancelled:
-			finalStatus = ActionJobStatusCancelled
-		case failed == 0:
-			finalStatus = ActionJobStatusSucceeded
-		case succeeded > 0:
-			finalStatus = ActionJobStatusPartialFailed
-		default:
-			finalStatus = ActionJobStatusFailed
-		}
+	err = w.runClaimed(ctx, runCtx, st, lost)
+	switch {
+	case errors.Is(err, errJobTaken):
+		slog.InfoContext(runCtx, "another worker goes on with the action job", "jobId", jobID)
+		return nil
+	case errors.Is(err, errJobPostponed):
+		return nil
 	}
-
-	csvText := formatActionJobErrorsCSV(errRows)
-	notifID := ""
-	if st.Payload.NotifyOnComplete && w.Engine.Notify != nil && st.Actor.ID != "" {
-		emitRes, nerr := w.Engine.Notify.Emit(runCtx, notify.Event{
-			Ontology:       st.Job.Ontology,
-			Category:       notify.CategoryActionNotify,
-			Severity:       notify.SeverityInfo,
-			Title:          fmt.Sprintf("Action job %s (%s): %s", jobID, st.Job.ActionType, finalStatus),
-			Body:           fmt.Sprintf("Processed %d/%d items (%d succeeded, %d failed).", processed, len(items), succeeded, failed),
-			DeepLink:       "?page=platform-monitor",
-			ResourceKind:   "ActionJob",
-			ResourceID:     jobID,
-			RecipientUsers: []string{st.Actor.ID},
-			SummaryFields: map[string]string{
-				"jobId":      jobID,
-				"actionType": st.Job.ActionType,
-				"status":     finalStatus,
-				"succeeded":  strconv.Itoa(succeeded),
-				"failed":     strconv.Itoa(failed),
-			},
-			DedupeKey: "action-job:" + jobID,
-		})
-		if nerr == nil && emitRes.InboxCreated > 0 {
-			notifID = "notified:" + jobID
-		}
-	}
-	return w.Store.FinishJob(runCtx, jobID, finalStatus, processed, succeeded, failed, actionRIDs, csvText, errorSummary, notifID)
+	return err
 }
 
 // ---------- HTTP Handlers for Async Bulk Action Jobs ----------
@@ -734,7 +712,7 @@ func (h *Handler) createActionJob(w http.ResponseWriter, r *http.Request) {
 		Actor: actor,
 		Payload: actionJobPayload{
 			Items:            items,
-			OntologyVersion:  body.OntologyVersion,
+			OntologyVersion:  &ont.Version, // a version published meanwhile does not change what the job does
 			NotifyOnComplete: notifyComplete,
 		},
 	})
