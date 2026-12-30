@@ -1,21 +1,26 @@
 import {
   Bookmark,
   Clock,
+  Network,
   Pause,
   Play,
+  Plus,
   Route,
   Save,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  analyzeGraphTopology,
   createVertexGraphView,
   deleteVertexGraphView,
   findGraphShortestPath,
   getGraphTimeline,
   listVertexGraphViews,
+  matchGraphMotifs,
   propagateGraph,
   type SessionConfig,
 } from "../api";
@@ -32,6 +37,9 @@ import { getCurrentLocale } from "../i18n";
 import { resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
   CompiledOntology,
+  GraphAnalyticsResult,
+  GraphMotifHop,
+  GraphMotifResult,
   GraphPropagateResult,
   GraphTimelineResult,
   ObjectView,
@@ -67,7 +75,57 @@ export function VertexGraphAnalyticsBar({
     [ontology],
   );
 
-  const [openTab, setOpenTab] = useState<"" | "path" | "timeline" | "views" | "propagate">("");
+  const [openTab, setOpenTab] = useState<"" | "path" | "topology" | "motifs" | "timeline" | "views" | "propagate">("");
+
+  // Graph Topology Analytics state
+  const [topoSeedType, setTopoSeedType] = useState(objectTypeNames[0] || "");
+  const [topoSeedPk, setTopoSeedPk] = useState("");
+  const [topoMaxHops, setTopoMaxHops] = useState(3);
+  const [topoDirected, setTopoDirected] = useState(false);
+  const [topoCompareBaseline, setTopoCompareBaseline] = useState(true);
+  const [topoBusy, setTopoBusy] = useState(false);
+  const [topoResult, setTopoResult] = useState<GraphAnalyticsResult | null>(null);
+
+  // Structural Motif Query state
+  interface MotifHopDraft {
+    fromType: string;
+    link: string;
+    direction: "OUTBOUND" | "INBOUND" | "ANY";
+    toType: string;
+    filterField: string;
+    filterVal: string;
+  }
+  const navOptionsForType = useCallback(
+    (ot: string): Array<{ nav: string; targetType: string }> => {
+      const out: Array<{ nav: string; targetType: string }> = [];
+      for (const lt of Object.values(ontology.linkTypes ?? {})) {
+        if (lt.from.objectType === ot && lt.from.apiName) {
+          out.push({ nav: lt.from.apiName, targetType: lt.to.objectType });
+        }
+        if (lt.to.objectType === ot && lt.to.apiName) {
+          out.push({ nav: lt.to.apiName, targetType: lt.from.objectType });
+        }
+      }
+      return out.sort((a, b) => a.nav.localeCompare(b.nav));
+    },
+    [ontology.linkTypes],
+  );
+  const [motifHops, setMotifHops] = useState<MotifHopDraft[]>(() => {
+    const startType = objectTypeNames[0] || "";
+    const firstNav = navOptionsForType(startType)[0];
+    return [
+      {
+        fromType: startType,
+        link: firstNav?.nav || "",
+        direction: "ANY",
+        toType: firstNav?.targetType || objectTypeNames[Math.min(1, objectTypeNames.length - 1)] || startType,
+        filterField: "",
+        filterVal: "",
+      },
+    ];
+  });
+  const [motifBusy, setMotifBusy] = useState(false);
+  const [motifResult, setMotifResult] = useState<GraphMotifResult | null>(null);
 
   // Shortest path state
   const [fromType, setFromType] = useState(objectTypeNames[0] || "");
@@ -278,6 +336,68 @@ export function VertexGraphAnalyticsBar({
     }
   };
 
+  const handleRunTopology = async () => {
+    const canvasSeeds = Object.values(graphObjects).map((o) => ({ objectType: o.type, pk: o.pk }));
+    const explicitSeed =
+      topoSeedType && topoSeedPk.trim()
+        ? [{ objectType: topoSeedType, pk: topoSeedPk.trim() }]
+        : null;
+    const useObjectSet = !explicitSeed && Boolean(topoSeedType);
+    if (!explicitSeed && !useObjectSet && canvasSeeds.length === 0) return;
+    setTopoBusy(true);
+    try {
+      const res = await analyzeGraphTopology(session, {
+        ...(explicitSeed
+          ? { seeds: explicitSeed }
+          : useObjectSet
+            ? { objectSet: { base: { objectType: topoSeedType } } }
+            : { seeds: canvasSeeds.slice(0, 12) }),
+        maxHops: topoMaxHops,
+        algorithms: ["pagerank", "degree", "betweenness", "components"],
+        directed: topoDirected,
+        compareBaseline: Boolean(session.scenarioId) && topoCompareBaseline,
+        ...(session.scenarioId ? { scenarioId: session.scenarioId } : {}),
+      });
+      setTopoResult(res);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setTopoBusy(false);
+    }
+  };
+
+  const handleRunMotifs = async () => {
+    const validHops: GraphMotifHop[] = motifHops
+      .filter((h) => h.fromType && h.link && h.toType)
+      .map((h) => ({
+        fromType: h.fromType,
+        link: h.link,
+        direction: h.direction,
+        toType: h.toType,
+        ...(h.filterField && h.filterVal.trim()
+          ? { nodeWhere: { eq: { field: h.filterField, value: h.filterVal.trim() } } }
+          : {}),
+      }));
+    if (validHops.length === 0) return;
+    const canvasSeeds = Object.values(graphObjects)
+      .filter((o) => o.type === validHops[0].fromType)
+      .map((o) => ({ objectType: o.type, pk: o.pk }));
+    setMotifBusy(true);
+    try {
+      const res = await matchGraphMotifs(session, {
+        ...(canvasSeeds.length > 0 ? { seeds: canvasSeeds } : {}),
+        hops: validHops,
+        limit: 25,
+        ...(session.scenarioId ? { scenarioId: session.scenarioId } : {}),
+      });
+      setMotifResult(res);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setMotifBusy(false);
+    }
+  };
+
   const handleLoadTimeline = async () => {
     const nodes = Object.values(graphObjects).map((o) => ({ objectType: o.type, pk: o.pk }));
     if (nodes.length === 0) {
@@ -347,15 +467,372 @@ export function VertexGraphAnalyticsBar({
         </span>
         <SegmentedControl
           value={openTab}
-          onChange={(v) => setOpenTab(v === openTab ? "" : (v as "" | "path" | "timeline" | "views" | "propagate"))}
+          onChange={(v) => setOpenTab(v === openTab ? "" : (v as "" | "path" | "topology" | "motifs" | "timeline" | "views" | "propagate"))}
           options={[
             { value: "path", label: t("vertexGraph.tabShortestPath"), icon: <Route size={12} />, testId: "vertex-analytics-tab-path" },
+            { value: "topology", label: t("vertexTopology.tabTopology"), icon: <Network size={12} />, testId: "vertex-topology-tab" },
+            { value: "motifs", label: t("vertexTopology.tabMotifs"), icon: <Search size={12} />, testId: "vertex-motifs-tab" },
             { value: "timeline", label: t("vertexGraph.tabTimeline"), icon: <Clock size={12} />, testId: "vertex-analytics-tab-timeline" },
             { value: "propagate", label: t("vertexPropagate.tabLabel"), icon: <Sparkles size={12} />, testId: "vertex-analytics-tab-propagate" },
             { value: "views", label: t("vertexGraph.tabSavedViews"), icon: <Bookmark size={12} />, testId: "vertex-analytics-tab-views" },
           ]}
         />
       </div>
+
+      {openTab === "topology" && (
+        <div
+          className="rounded-lg border p-3 flex flex-col gap-2.5"
+          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          data-testid="vertex-topology-panel"
+        >
+          <div className="grid grid-cols-12 gap-2 items-end">
+            <div className="col-span-3 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>
+                {t("vertexTopology.seedTypeLabel")}
+              </div>
+              <Select value={topoSeedType} onChange={(e) => setTopoSeedType(e.target.value)} className="w-full h-8 text-[12px]">
+                {objectTypeNames.map((n) => (
+                  <option key={n} value={n}>{resolveLabel(ontology.objectTypes[n], locale, n)}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="col-span-3 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>
+                {t("vertexTopology.seedPkLabel")}
+              </div>
+              <Input
+                value={topoSeedPk}
+                onChange={(e) => setTopoSeedPk(e.target.value)}
+                placeholder={Object.values(graphObjects)[0]?.pk || "PK"}
+                className="w-full h-8 text-[12px]"
+                data-testid="vertex-topology-seed-pk"
+              />
+            </div>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>
+                {t("vertexTopology.maxHopsLabel")}
+              </div>
+              <Select value={String(topoMaxHops)} onChange={(e) => setTopoMaxHops(Number(e.target.value))} className="w-full h-8 text-[12px]">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={String(n)}>{n}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="col-span-2 flex flex-col gap-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={topoDirected} onChange={(e) => setTopoDirected(e.target.checked)} />
+                <span>{t("vertexTopology.directedLabel")}</span>
+              </label>
+              {session.scenarioId && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={topoCompareBaseline} onChange={(e) => setTopoCompareBaseline(e.target.checked)} />
+                  <span>{t("vertexTopology.compareBaselineLabel")}</span>
+                </label>
+              )}
+            </div>
+            <div className="col-span-2 min-w-0">
+              <Button
+                size="sm"
+                variant="primary"
+                className="w-full"
+                loading={topoBusy}
+                icon={<Network size={12} />}
+                onClick={() => void handleRunTopology()}
+                data-testid="vertex-topology-run-btn"
+              >
+                {t("vertexTopology.runAnalyticsBtn")}
+              </Button>
+            </div>
+          </div>
+
+          {topoResult ? (
+            <div className="flex flex-col gap-2" data-testid="vertex-topology-results">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="blue" mono>{t("vertexTopology.nodesBadge", { count: topoResult.nodeCount })}</Badge>
+                <Badge tone="neutral" mono>{t("vertexTopology.edgesBadge", { count: topoResult.edgeCount })}</Badge>
+                <Badge tone="green" mono>{t("vertexTopology.componentsBadge", { count: topoResult.componentCount })}</Badge>
+                {topoResult.baselineComponentCount !== undefined && topoResult.componentSplitDelta !== undefined && (
+                  <Badge
+                    tone={topoResult.componentSplitDelta > 0 ? "red" : "amber"}
+                    mono
+                    data-testid="vertex-topology-split-delta"
+                  >
+                    {t("vertexTopology.splitDeltaBadge", {
+                      delta: topoResult.componentSplitDelta >= 0 ? `+${topoResult.componentSplitDelta}` : String(topoResult.componentSplitDelta),
+                      baseline: topoResult.baselineComponentCount,
+                      current: topoResult.componentCount,
+                    })}
+                  </Badge>
+                )}
+                {topoResult.removedNodes && topoResult.removedNodes.length > 0 && (
+                  <Badge tone="amber" mono>
+                    {t("vertexTopology.removedNodesBadge", { count: topoResult.removedNodes.length })}
+                  </Badge>
+                )}
+              </div>
+              <div className="overflow-x-auto rounded border" style={{ borderColor: "var(--border-subtle)" }}>
+                <table className="console-table compact" data-testid="vertex-topology-table">
+                  <thead>
+                    <tr>
+                      <th>{t("vertexTopology.colNode")}</th>
+                      <th className="text-right">{t("vertexTopology.colDegree")}</th>
+                      <th className="text-right">{t("vertexTopology.colPageRank")}</th>
+                      <th className="text-right">{t("vertexTopology.colBetweenness")}</th>
+                      <th className="text-right">{t("vertexTopology.colComponent")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topoResult.nodes.slice(0, 15).map((n) => (
+                      <tr key={`${n.objectType}:${n.pk}`}>
+                        <td className="font-mono-num text-[12px] font-semibold">
+                          {n.objectType}/{n.pk}
+                          {n.title && n.title !== n.pk && (
+                            <span className="ml-1.5 font-normal text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              ({n.title})
+                            </span>
+                          )}
+                        </td>
+                        <td className="text-right font-mono-num text-[12px]">
+                          {n.totalDegree} ({n.inDegree}/{n.outDegree})
+                          {n.degreeDelta !== undefined && n.degreeDelta !== 0 && (
+                            <span className="ml-1 text-[10.5px]" style={{ color: n.degreeDelta > 0 ? "#34d399" : "#f87171" }}>
+                              {n.degreeDelta > 0 ? `+${n.degreeDelta}` : n.degreeDelta}
+                            </span>
+                          )}
+                        </td>
+                        <td className="text-right font-mono-num text-[12px]">{n.pageRank.toFixed(4)}</td>
+                        <td className="text-right font-mono-num text-[12px]">{n.betweenness.toFixed(4)}</td>
+                        <td className="text-right font-mono-num text-[12px]">
+                          #{n.componentId} ({n.componentSize})
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t("vertexTopology.emptyAnalytics")}
+            </span>
+          )}
+        </div>
+      )}
+
+      {openTab === "motifs" && (
+        <div
+          className="rounded-lg border p-3 flex flex-col gap-2.5"
+          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          data-testid="vertex-motifs-panel"
+        >
+          <div className="flex flex-col gap-2">
+            {motifHops.map((hop, idx) => {
+              const hopNavs = navOptionsForType(hop.fromType);
+              const toOT = ontology.objectTypes?.[hop.toType];
+              const toFields = (toOT?.propertyOrder ?? Object.keys(toOT?.properties ?? {})).filter(
+                (p) => toOT?.properties?.[p]?.type?.base !== "vector",
+              );
+              return (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-end" data-testid={`vertex-motif-hop-${idx}`}>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexTopology.motifFromType")}</div>
+                    <Select
+                      value={hop.fromType}
+                      onChange={(e) => {
+                        const nt = e.target.value;
+                        const first = navOptionsForType(nt)[0];
+                        setMotifHops((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, fromType: nt, link: first?.nav || "", toType: first?.targetType || item.toType }
+                              : item,
+                          ),
+                        );
+                      }}
+                      className="w-full h-8 text-[12px]"
+                    >
+                      {objectTypeNames.map((n) => (
+                        <option key={n} value={n}>{resolveLabel(ontology.objectTypes[n], locale, n)}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexTopology.motifLink")}</div>
+                    <Select
+                      value={hop.link}
+                      onChange={(e) => {
+                        const ln = e.target.value;
+                        const matched = hopNavs.find((x) => x.nav === ln);
+                        setMotifHops((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, link: ln, toType: matched?.targetType || item.toType } : item,
+                          ),
+                        );
+                      }}
+                      className="w-full h-8 text-[12px]"
+                    >
+                      {hopNavs.map((x) => (
+                        <option key={x.nav} value={x.nav}>{x.nav}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexTopology.motifToType")}</div>
+                    <Select
+                      value={hop.toType}
+                      onChange={(e) =>
+                        setMotifHops((prev) => prev.map((item, i) => (i === idx ? { ...item, toType: e.target.value } : item)))
+                      }
+                      className="w-full h-8 text-[12px]"
+                    >
+                      {objectTypeNames.map((n) => (
+                        <option key={n} value={n}>{resolveLabel(ontology.objectTypes[n], locale, n)}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexTopology.motifFilterField")}</div>
+                    <Select
+                      value={hop.filterField}
+                      onChange={(e) =>
+                        setMotifHops((prev) => prev.map((item, i) => (i === idx ? { ...item, filterField: e.target.value } : item)))
+                      }
+                      className="w-full h-8 text-[12px]"
+                    >
+                      <option value="">--</option>
+                      {toFields.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexTopology.motifFilterVal")}</div>
+                    <Input
+                      value={hop.filterVal}
+                      onChange={(e) =>
+                        setMotifHops((prev) => prev.map((item, i) => (i === idx ? { ...item, filterVal: e.target.value } : item)))
+                      }
+                      className="w-full h-8 text-[12px]"
+                    />
+                  </div>
+                  <div className="col-span-2 flex items-center justify-end gap-1.5">
+                    {motifHops.length > 1 && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setMotifHops((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        {t("vertexTopology.motifRemoveHopBtn")}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <Button
+              size="xs"
+              icon={<Plus size={12} />}
+              disabled={motifHops.length >= 5}
+              onClick={() => {
+                const last = motifHops[motifHops.length - 1];
+                const nextFrom = last?.toType || objectTypeNames[0] || "";
+                const firstNav = navOptionsForType(nextFrom)[0];
+                setMotifHops((prev) => [
+                  ...prev,
+                  {
+                    fromType: nextFrom,
+                    link: firstNav?.nav || "",
+                    direction: "ANY",
+                    toType: firstNav?.targetType || objectTypeNames[0] || nextFrom,
+                    filterField: "",
+                    filterVal: "",
+                  },
+                ]);
+              }}
+              data-testid="vertex-motif-add-hop-btn"
+            >
+              {t("vertexTopology.motifAddHopBtn")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={motifBusy}
+              icon={<Search size={12} />}
+              onClick={() => void handleRunMotifs()}
+              data-testid="vertex-motif-run-btn"
+            >
+              {t("vertexTopology.motifRunBtn")}
+            </Button>
+          </div>
+
+          {motifResult ? (
+            <div className="flex flex-col gap-2" data-testid="vertex-motif-results">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Badge tone={motifResult.matchCount > 0 ? "green" : "neutral"} mono>
+                  {t("vertexTopology.motifMatchesBadge", {
+                    count: motifResult.matchCount,
+                    nodes: motifResult.exploredNodes,
+                    edges: motifResult.exploredEdges,
+                  })}
+                </Badge>
+                {motifResult.truncated && <Badge tone="amber">{t("vertexTopology.motifTruncatedBadge")}</Badge>}
+              </div>
+              {motifResult.paths.length === 0 ? (
+                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {t("vertexTopology.motifNoMatches")}
+                </span>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {motifResult.paths.slice(0, 10).map((match, mi) => (
+                    <div
+                      key={mi}
+                      className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 flex-wrap"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      data-testid={`vertex-motif-match-${mi}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {match.nodes.map((n, ni) => (
+                          <span key={`${n.objectType}:${n.pk}:${ni}`} className="inline-flex items-center gap-1.5">
+                            <Badge tone="blue" mono>{n.objectType}/{n.pk}</Badge>
+                            {ni < match.edges.length && (
+                              <span className="text-[11px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+                                —{match.edges[ni].navName || match.edges[ni].linkType}→
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                      <Button
+                        size="xs"
+                        onClick={() =>
+                          onLoadPathToCanvas({
+                            found: true,
+                            hops: match.edges.length,
+                            visitedCount: motifResult.exploredNodes,
+                            path: match.nodes,
+                            edges: match.edges,
+                            ontologyVersion: motifResult.ontologyVersion,
+                          })
+                        }
+                        data-testid={`vertex-motif-load-${mi}`}
+                      >
+                        {t("vertexTopology.motifLoadPathBtn")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t("vertexTopology.motifEmpty")}
+            </span>
+          )}
+        </div>
+      )}
 
       {openTab === "path" && (
         <div className="rounded-lg border p-3 flex flex-col gap-2.5" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>

@@ -4123,6 +4123,46 @@ paths:
           description: Security-trimmed affected nodes with before/after deltas and optional scenario overlay writeback.
         '400':
           description: Missing scenarioId (SCENARIO_REQUIRED) or invalid propagation rule/limit.
+  /api/v1/ontologies/{ont}/graph/analytics:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: graphAnalytics
+      summary: Run security-trimmed subgraph topology algorithms (PageRank, degree, Brandes betweenness centrality, connected components) with optional CoW Scenario split delta
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Ranked node centrality metrics, weakly connected components, and optional CoW Scenario split deltas.
+        '400':
+          description: Invalid seeds/objectSet, maxHops (>5), or unsupported algorithm.
+        '422':
+          description: Subgraph exceeded hard limit of 10,000 visible nodes or 50,000 edges (GRAPH_SUBGRAPH_LIMIT_EXCEEDED).
+  /api/v1/ontologies/{ont}/graph/motifs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: graphMotifs
+      summary: Find all security-trimmed multi-hop instance paths matching an ordered typed motif pattern (1..5 hops)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Matched multi-hop paths with traversed nodes and edges.
+        '400':
+          description: Invalid motif hop count (>5) or unknown link/type.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Exploration exceeded 10,000 visible nodes or 50,000 edges (GRAPH_SUBGRAPH_LIMIT_EXCEEDED).
   /api/v1/ontologies/{ont}/timeseries/formula:
     parameters:
     - name: ont
@@ -4132,16 +4172,54 @@ paths:
         type: string
     post:
       operationId: timeseriesFormula
-      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows)
+      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, deterministic linear/holt_winters forecast)
       tags:
       - objects
       responses:
         '200':
-          description: Evaluated input and derived timeseries curves with optional anomaly bands and detected contiguous TimeWindows.
+          description: Evaluated input and derived timeseries curves with optional anomaly bands, forecast 80%/95% confidence bounds, and detected contiguous TimeWindows.
         '400':
           description: Invalid formula pipeline step or parameter.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/timeseries/correlate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: timeseriesCorrelate
+      summary: Compute Pearson and Spearman cross-correlation curves across [-maxLagSteps, +maxLagSteps] (<= 120) between two authorized timeseries
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Lag correlation curves with optimal Pearson and Spearman lead/lag offsets.
+        '400':
+          description: Invalid interval, timestamps, or maxLagSteps (>120).
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/timeseries/events-overlay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: timeseriesEventsOverlay
+      summary: Extract security-trimmed ontology state transitions, property changes, and authorized [ActionLog] execution markers within a time window
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Chronological security-trimmed ontology events and executed action markers for chart overlay.
+        '400':
+          description: Invalid objectType/pk or time range.
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/timeseries/rollup:
     parameters:
     - name: ont
@@ -6315,6 +6393,16 @@ components:
           additionalProperties: true
         stateProperty:
           type: string
+        stages:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/ProcessStageSpec'
+        rootCauseDimensions:
+          type: array
+          maxItems: 10
+          items:
+            type: string
         from:
           type: string
           format: date-time
@@ -6403,6 +6491,84 @@ components:
           type: number
         isRework:
           type: boolean
+        isCrossObject:
+          type: boolean
+    ProcessStageSpec:
+      type: object
+      required:
+      - objectType
+      properties:
+        objectType:
+          type: string
+        stateProperty:
+          type: string
+        linkFromPrev:
+          type: string
+        terminalStates:
+          type: array
+          items:
+            type: string
+    ProcessStageFunnelStep:
+      type: object
+      required:
+      - stageIndex
+      - objectType
+      - reachedCases
+      - conversionFromStart
+      - conversionFromPrev
+      properties:
+        stageIndex:
+          type: integer
+        objectType:
+          type: string
+        stateProperty:
+          type: string
+        linkFromPrev:
+          type: string
+        reachedCases:
+          type: integer
+          format: int64
+        conversionFromStart:
+          type: number
+        conversionFromPrev:
+          type: number
+        medianHandoffWaitSeconds:
+          type: number
+        p90HandoffWaitSeconds:
+          type: number
+        p95HandoffWaitSeconds:
+          type: number
+        medianStageDwellSeconds:
+          type: number
+    ProcessRootCauseAttribution:
+      type: object
+      required:
+      - dimension
+      - value
+      - supportCount
+      - violatedCount
+      - liftRatio
+      properties:
+        dimension:
+          type: string
+        value:
+          type: string
+        supportCount:
+          type: integer
+          format: int64
+        supportShare:
+          type: number
+        violatedCount:
+          type: integer
+          format: int64
+        violationRate:
+          type: number
+        baselineViolationRate:
+          type: number
+        liftRatio:
+          type: number
+        medianCycleSeconds:
+          type: number
     ProcessFlowVariant:
       type: object
       required:
@@ -6445,6 +6611,17 @@ components:
           type: number
         medianCycleSeconds:
           type: number
+        p50CycleSeconds:
+          type: number
+        p90CycleSeconds:
+          type: number
+        p95CycleSeconds:
+          type: number
+        violatedCases:
+          type: integer
+          format: int64
+        violationRate:
+          type: number
         scenarioId:
           type: string
     ProcessAnalyzeResponse:
@@ -6463,8 +6640,26 @@ components:
       properties:
         objectType:
           type: string
+        stageFunnel:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessStageFunnelStep'
+        rootCauseAttributions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessRootCauseAttribution'
         stateProperty:
           type: string
+        stages:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/ProcessStageSpec'
+        rootCauseDimensions:
+          type: array
+          maxItems: 10
+          items:
+            type: string
         from:
           type: string
           format: date-time

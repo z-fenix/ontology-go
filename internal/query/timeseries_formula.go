@@ -24,6 +24,8 @@ const (
 	MaxFormulaWindow = 500
 	// MaxDetectedTimeWindows caps how many contiguous anomaly windows one detectWindows step returns.
 	MaxDetectedTimeWindows = 500
+	// MaxForecastHorizonSteps caps future prediction steps for the deterministic forecast operator.
+	MaxForecastHorizonSteps = 365
 )
 
 // TimeSeriesFormulaRef references one object timeseries property to load as a named input series.
@@ -53,6 +55,14 @@ type TimeSeriesFormulaStep struct {
 	MaxGap         string   `json:"maxGap,omitempty"`         // detectWindows: merge adjacent runs separated by <= maxGap (e.g. "10m")
 	FromUnit       string   `json:"fromUnit,omitempty"`       // convertUnit: source unit (defaults to input series unit)
 	ToUnit         string   `json:"toUnit,omitempty"`         // convertUnit: target physical unit in the same dimension
+	Method         string   `json:"method,omitempty"`         // forecast: linear | holt_winters
+	ForecastMethod string   `json:"forecastMethod,omitempty"` // forecast: alias for method
+	HorizonSteps   int      `json:"horizonSteps,omitempty"`   // forecast: future horizon steps (1..365)
+	PeriodSteps    int      `json:"periodSteps,omitempty"`    // forecast: optional seasonal period (>= 2) for additive holt_winters
+	Damping        *float64 `json:"damping,omitempty"`        // forecast: optional trend damping phi in (0, 1]
+	Alpha          *float64 `json:"alpha,omitempty"`          // forecast: optional level smoothing in (0, 1)
+	Beta           *float64 `json:"beta,omitempty"`           // forecast: optional trend smoothing in (0, 1)
+	Gamma          *float64 `json:"gamma,omitempty"`          // forecast: optional seasonal smoothing in (0, 1)
 }
 
 // TimeSeriesFormulaRequest evaluates a deterministic multi-step formula over authorized timeseries inputs.
@@ -65,7 +75,7 @@ type TimeSeriesFormulaRequest struct {
 	OntologyVersion *int64                  `json:"ontologyVersion,omitempty"`
 }
 
-// TimeSeriesFormulaPoint extends TimeSeriesPoint with optional anomaly band metadata for zscoreAnomaly.
+// TimeSeriesFormulaPoint extends TimeSeriesPoint with optional anomaly band and forecast interval metadata.
 type TimeSeriesFormulaPoint struct {
 	Timestamp time.Time `json:"ts"`
 	Value     float64   `json:"value"`
@@ -74,6 +84,11 @@ type TimeSeriesFormulaPoint struct {
 	LowerBand *float64  `json:"lowerBand,omitempty"`
 	ZScore    *float64  `json:"zscore,omitempty"`
 	Anomaly   bool      `json:"anomaly,omitempty"`
+	Forecast  bool      `json:"forecast,omitempty"`
+	Lower80   *float64  `json:"lower80,omitempty"`
+	Upper80   *float64  `json:"upper80,omitempty"`
+	Lower95   *float64  `json:"lower95,omitempty"`
+	Upper95   *float64  `json:"upper95,omitempty"`
 }
 
 // TimeWindow is one contiguous anomaly or threshold-breach interval emitted by detectWindows.
@@ -505,9 +520,23 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 				outPts[i] = cp
 			}
 
+		case "forecast":
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
+			if !ok {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
+			}
+			fPts, ferr := runForecastStep(src, step, idx)
+			if ferr != nil {
+				return nil, ferr
+			}
+			outOrigin = stepOrigins[inAlias]
+			outUnit = units[inAlias]
+			outPts = fPts
+
 		default:
 			return nil, apperr.BadRequest("INVALID_FORMULA",
-				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, or convertUnit)",
+				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, or forecast)",
 				idx, op)
 		}
 

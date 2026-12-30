@@ -7136,3 +7136,53 @@ export async function replaceWorkshopSavedViewShares(
   );
   return res.data ?? [];
 }
+
+// ---------- Vertex Topology Analytics, Motifs & Quiver Time-Series 2.0 ----------
+
+export function analyzeGraphTopology(
+  cfg: SessionConfig,
+  req: import("./types").GraphAnalyticsRequest,
+): Promise<import("./types").GraphAnalyticsResult> {
+  return requestJson<import("./types").GraphAnalyticsResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graph/analytics`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function matchGraphMotifs(
+  cfg: SessionConfig,
+  req: import("./types").GraphMotifRequest,
+): Promise<import("./types").GraphMotifResult> {
+  return requestJson<import("./types").GraphMotifResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graph/motifs`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function correlateTimeSeries(
+  cfg: SessionConfig,
+  req: import("./types").TimeSeriesCorrelateRequest,
+): Promise<import("./types").TimeSeriesCorrelateResult> {
+  return requestJson<import("./types").TimeSeriesCorrelateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/correlate`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getTimeSeriesEventsOverlay(
+  cfg: SessionConfig,
+  req: import("./types").TimeSeriesEventsOverlayRequest,
+): Promise<import("./types").TimeSeriesEventsOverlayResult> {
+  return requestJson<import("./types").TimeSeriesEventsOverlayResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/events-overlay`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}

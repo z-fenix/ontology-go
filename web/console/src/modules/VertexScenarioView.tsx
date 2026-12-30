@@ -428,6 +428,8 @@ function VertexScenarioInner({
   const projectScenarioToGraph = useCallback(
     async (d: ScenarioDetail, base: Record<string, ObjectView | null>) => {
       const overlayObjs: ObjectView[] = [];
+      const liveOverlayObjs: ObjectView[] = [];
+      const deletedOverlayObjs: ObjectView[] = [];
       for (const ov of d.objects ?? []) {
         if (ov.objectType.endsWith("Log")) continue;
         const key = `${ov.objectType}:${ov.objectPk}`;
@@ -437,13 +439,19 @@ function VertexScenarioInner({
           ...(ov.fullProps ?? {}),
           ...(ov.propsDelta ?? {}),
         };
-        overlayObjs.push({
+        const view: ObjectView = {
           type: ov.objectType,
           pk: ov.objectPk,
           rid: baseObj?.rid || `scenario:${ov.objectType}:${ov.objectPk}`,
           version: ov.simVersion || (baseObj?.version ?? 1),
           properties: mergedProps,
-        });
+        };
+        overlayObjs.push(view);
+        if (ov.op === "DELETE") {
+          deletedOverlayObjs.push(view);
+        } else {
+          liveOverlayObjs.push(view);
+        }
       }
 
       if (overlayObjs.length === 0) return;
@@ -468,7 +476,12 @@ function VertexScenarioInner({
       setGraphObjects(initMap);
       setGraphEdges(overlayEdges);
       setSelectedNodeKey(`${overlayObjs[0].type}:${overlayObjs[0].pk}`);
-      await expandFromObjects(overlayObjs, d.scenarioId);
+      if (liveOverlayObjs.length > 0) {
+        await expandFromObjects(liveOverlayObjs, d.scenarioId);
+      }
+      if (deletedOverlayObjs.length > 0) {
+        await expandFromObjects(deletedOverlayObjs, "");
+      }
     },
     [ontology, expandFromObjects, locale],
   );

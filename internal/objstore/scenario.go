@@ -244,6 +244,14 @@ func WithScenarioOverlay(ctx context.Context, ov *ScenarioOverlay) context.Conte
 	return context.WithValue(ctx, scenarioOverlayCtxKey{}, ov)
 }
 
+// WithoutScenarioOverlay strips any active ScenarioOverlay from ctx so baseline reads bypass Scenario edits.
+func WithoutScenarioOverlay(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithValue(ctx, scenarioOverlayCtxKey{}, (*ScenarioOverlay)(nil))
+}
+
 // ScenarioOverlayFromContext returns the active ScenarioOverlay attached to ctx, or nil.
 func ScenarioOverlayFromContext(ctx context.Context) *ScenarioOverlay {
 	if ctx == nil {

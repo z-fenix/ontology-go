@@ -1199,13 +1199,59 @@
             List<SecurityExplainAction> actions) {
     }
 
+    /** One stage in an interlinked multi-object process pipeline. */
+    public record ProcessStageSpec(String objectType, String stateProperty, String linkFromPrev,
+            List<String> terminalStates) implements Params {
+        public ProcessStageSpec(String objectType, String stateProperty, String linkFromPrev) {
+            this(objectType, stateProperty, linkFromPrev, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("objectType", java.util.Objects.requireNonNull(objectType, "objectType is required"));
+            if (stateProperty != null && !stateProperty.isEmpty()) {
+                m.put("stateProperty", stateProperty);
+            }
+            if (linkFromPrev != null && !linkFromPrev.isEmpty()) {
+                m.put("linkFromPrev", linkFromPrev);
+            }
+            if (terminalStates != null && !terminalStates.isEmpty()) {
+                m.put("terminalStates", new ArrayList<Object>(terminalStates));
+            }
+            return m;
+        }
+    }
+
+    /** Conversion and handoff latency metrics for one stage of a multi-object process funnel. */
+    public record ProcessStageFunnelStep(int stageIndex, String objectType, String stateProperty,
+            String linkFromPrev, long reachedCases, double conversionFromStart, double conversionFromPrev,
+            double medianHandoffWaitSeconds, double p90HandoffWaitSeconds, double p95HandoffWaitSeconds,
+            double medianStageDwellSeconds) {
+    }
+
+    /** Root-cause Lift Ratio attribution for SLA violations across a property dimension. */
+    public record ProcessRootCauseAttribution(String dimension, String value, long supportCount,
+            double supportShare, long violatedCount, double violationRate, double baselineViolationRate,
+            double liftRatio, double medianCycleSeconds) {
+    }
+
     /** Request payload for POST /process/analyze. */
     public record ProcessAnalyzeRequest(String objectType, ObjectSetExpr objectSet, Where<?> where,
             String stateProperty, String from, String to, Double slaThresholdSeconds,
             Integer topVariants, Integer maxCases, Integer maxEvents,
-            List<String> terminalStates, Long ontologyVersion) implements Params {
+            List<String> terminalStates, Long ontologyVersion,
+            List<ProcessStageSpec> stages, List<String> rootCauseDimensions) implements Params {
         public ProcessAnalyzeRequest(String objectType, String stateProperty) {
-            this(objectType, null, null, stateProperty, null, null, null, null, null, null, null, null);
+            this(objectType, null, null, stateProperty, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public ProcessAnalyzeRequest(String objectType, ObjectSetExpr objectSet, Where<?> where,
+                String stateProperty, String from, String to, Double slaThresholdSeconds,
+                Integer topVariants, Integer maxCases, Integer maxEvents,
+                List<String> terminalStates, Long ontologyVersion) {
+            this(objectType, objectSet, where, stateProperty, from, to, slaThresholdSeconds,
+                    topVariants, maxCases, maxEvents, terminalStates, ontologyVersion, null, null);
         }
 
         @Override
@@ -1222,6 +1268,16 @@
             }
             if (stateProperty != null && !stateProperty.isEmpty()) {
                 m.put("stateProperty", stateProperty);
+            }
+            if (stages != null && !stages.isEmpty()) {
+                List<Object> sl = new ArrayList<>();
+                for (ProcessStageSpec s : stages) {
+                    sl.add(s.toJson());
+                }
+                m.put("stages", sl);
+            }
+            if (rootCauseDimensions != null && !rootCauseDimensions.isEmpty()) {
+                m.put("rootCauseDimensions", new ArrayList<Object>(rootCauseDimensions));
             }
             if (from != null && !from.isEmpty()) {
                 m.put("from", from);
@@ -1259,7 +1315,11 @@
 
     /** Directed state transition and loopback rework statistics. */
     public record ProcessFlowEdge(String fromState, String toState, long count, double ratio,
-            double medianTransitionSeconds, boolean isRework) {
+            double medianTransitionSeconds, boolean isRework, boolean isCrossObject) {
+        public ProcessFlowEdge(String fromState, String toState, long count, double ratio,
+                double medianTransitionSeconds, boolean isRework) {
+            this(fromState, toState, count, ratio, medianTransitionSeconds, isRework, false);
+        }
     }
 
     /** Distinct end-to-end process path variant. */
@@ -1269,14 +1329,175 @@
 
     /** Top-level process throughput, cycle time, and rework indicators. */
     public record ProcessFlowSummary(long totalCases, long totalTransitions, double reworkRate,
-            double medianCycleSeconds, String scenarioId) {
+            double medianCycleSeconds, String scenarioId, double p50CycleSeconds,
+            double p90CycleSeconds, double p95CycleSeconds, long violatedCases, double violationRate) {
+        public ProcessFlowSummary(long totalCases, long totalTransitions, double reworkRate,
+                double medianCycleSeconds, String scenarioId) {
+            this(totalCases, totalTransitions, reworkRate, medianCycleSeconds, scenarioId, 0.0, 0.0, 0.0, 0L, 0.0);
+        }
     }
 
     /** Result of POST /process/analyze. */
     public record ProcessAnalyzeResponse(String objectType, String stateProperty, String from, String to,
             double slaThresholdSeconds, List<ProcessFlowNode> nodes, List<ProcessFlowEdge> edges,
             List<ProcessFlowVariant> topVariants, ProcessFlowSummary summary,
-            long ontologyVersion, String visibility) {
+            long ontologyVersion, String visibility, List<ProcessStageFunnelStep> stageFunnel,
+            List<ProcessRootCauseAttribution> rootCauseAttributions) {
+        public ProcessAnalyzeResponse(String objectType, String stateProperty, String from, String to,
+                double slaThresholdSeconds, List<ProcessFlowNode> nodes, List<ProcessFlowEdge> edges,
+                List<ProcessFlowVariant> topVariants, ProcessFlowSummary summary,
+                long ontologyVersion, String visibility) {
+            this(objectType, stateProperty, from, to, slaThresholdSeconds, nodes, edges, topVariants, summary,
+                    ontologyVersion, visibility, List.of(), List.of());
+        }
+    }
+
+    /** Graph node coordinate (objectType + pk). */
+    public record GraphNodeRef(String objectType, String pk) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("objectType", java.util.Objects.requireNonNull(objectType, "objectType is required"));
+            m.put("pk", java.util.Objects.requireNonNull(pk, "pk is required"));
+            return m;
+        }
+    }
+
+    /** Directed link edge returned by /graph/* endpoints. */
+    public record GraphPathEdge(String fromObjectType, String fromPk, String toObjectType, String toPk,
+            String linkType, String navName) {
+    }
+
+    /** Security-trimmed graph node returned by /graph/* endpoints. */
+    public record GraphPathNode(String objectType, String pk, String title, Map<String, Object> properties,
+            List<String> redacted, List<String> markings) {
+    }
+
+    /** Request payload for POST /graph/shortestPath. */
+    public record ShortestPathRequest(GraphNodeRef from, GraphNodeRef to, Integer maxHops, Integer maxVisited,
+            List<String> linkTypes, String asOf, Long ontologyVersion) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("from", java.util.Objects.requireNonNull(from, "from is required").toJson());
+            m.put("to", java.util.Objects.requireNonNull(to, "to is required").toJson());
+            if (maxHops != null) m.put("maxHops", maxHops);
+            if (maxVisited != null) m.put("maxVisited", maxVisited);
+            if (linkTypes != null && !linkTypes.isEmpty()) m.put("linkTypes", new ArrayList<Object>(linkTypes));
+            if (asOf != null && !asOf.isEmpty()) m.put("asOf", asOf);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** Result of POST /graph/shortestPath. */
+    public record ShortestPathResult(boolean found, int hops, int visitedCount, List<GraphPathNode> path,
+            List<GraphPathEdge> edges, String asOf, long ontologyVersion) {
+    }
+
+    /** Request payload for POST /graph/analytics. */
+    public record GraphAnalyticsRequest(List<GraphNodeRef> seeds, ObjectSetExpr objectSet, List<String> linkTypes,
+            Integer maxHops, Integer maxNodes, Integer maxEdges, List<String> algorithms, Boolean directed,
+            Double dampingFactor, String scenarioId, Boolean compareBaseline, Boolean includeEdges,
+            Long ontologyVersion) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (seeds != null && !seeds.isEmpty()) {
+                List<Object> sl = new ArrayList<>();
+                for (GraphNodeRef s : seeds) sl.add(s.toJson());
+                m.put("seeds", sl);
+            }
+            if (objectSet != null) m.put("objectSet", objectSet.toJson());
+            if (linkTypes != null && !linkTypes.isEmpty()) m.put("linkTypes", new ArrayList<Object>(linkTypes));
+            if (maxHops != null) m.put("maxHops", maxHops);
+            if (maxNodes != null) m.put("maxNodes", maxNodes);
+            if (maxEdges != null) m.put("maxEdges", maxEdges);
+            if (algorithms != null && !algorithms.isEmpty()) m.put("algorithms", new ArrayList<Object>(algorithms));
+            if (directed != null) m.put("directed", directed);
+            if (dampingFactor != null) m.put("dampingFactor", dampingFactor);
+            if (scenarioId != null && !scenarioId.isEmpty()) m.put("scenarioId", scenarioId);
+            if (compareBaseline != null) m.put("compareBaseline", compareBaseline);
+            if (includeEdges != null) m.put("includeEdges", includeEdges);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** Centrality and connectivity metrics for one node in a topology subgraph. */
+    public record GraphNodeMetrics(String objectType, String pk, String title, int hop,
+            int inDegree, int outDegree, int totalDegree, Integer degreeDelta,
+            double pageRank, Double pageRankDelta, double betweenness, Double betweennessDelta,
+            int componentId, int componentSize, Integer baselineComponentId) {
+    }
+
+    /** Connected component summary returned by POST /graph/analytics. */
+    public record GraphComponentSummary(int componentId, int size, List<GraphNodeRef> sampleNodes) {
+    }
+
+    /** Result of POST /graph/analytics. */
+    public record GraphAnalyticsResult(long ontologyVersion, String scenarioId, List<String> algorithms,
+            int nodeCount, int edgeCount, int componentCount, Integer baselineComponentCount,
+            Integer componentSplitDelta, List<GraphNodeRef> removedNodes, List<GraphNodeMetrics> nodes,
+            List<GraphComponentSummary> components, List<GraphPathEdge> edges) {
+    }
+
+    /** One typed hop specification in a structural motif query. */
+    public record GraphMotifHop(String fromType, String link, String direction, String toType,
+            Where<?> nodeWhere, Where<?> edgeWhere) implements Params {
+        public GraphMotifHop(String fromType, String link, String toType) {
+            this(fromType, link, null, toType, null, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("fromType", java.util.Objects.requireNonNull(fromType, "fromType is required"));
+            m.put("link", java.util.Objects.requireNonNull(link, "link is required"));
+            if (direction != null && !direction.isEmpty()) m.put("direction", direction);
+            m.put("toType", java.util.Objects.requireNonNull(toType, "toType is required"));
+            if (nodeWhere != null) m.put("nodeWhere", nodeWhere.toJson());
+            if (edgeWhere != null) m.put("edgeWhere", edgeWhere.toJson());
+            return m;
+        }
+    }
+
+    /** Request payload for POST /graph/motifs. */
+    public record GraphMotifRequest(List<GraphNodeRef> seeds, ObjectSetExpr objectSet, Where<?> startWhere,
+            List<GraphMotifHop> hops, Boolean allowCycles, Integer limit, Integer maxNodes, Integer maxEdges,
+            String scenarioId, Long ontologyVersion) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (seeds != null && !seeds.isEmpty()) {
+                List<Object> sl = new ArrayList<>();
+                for (GraphNodeRef s : seeds) sl.add(s.toJson());
+                m.put("seeds", sl);
+            }
+            if (objectSet != null) m.put("objectSet", objectSet.toJson());
+            if (startWhere != null) m.put("startWhere", startWhere.toJson());
+            List<Object> hl = new ArrayList<>();
+            for (GraphMotifHop h : java.util.Objects.requireNonNull(hops, "hops is required")) {
+                hl.add(h.toJson());
+            }
+            m.put("hops", hl);
+            if (allowCycles != null) m.put("allowCycles", allowCycles);
+            if (limit != null) m.put("limit", limit);
+            if (maxNodes != null) m.put("maxNodes", maxNodes);
+            if (maxEdges != null) m.put("maxEdges", maxEdges);
+            if (scenarioId != null && !scenarioId.isEmpty()) m.put("scenarioId", scenarioId);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** One matched motif path (nodes + traversed edges). */
+    public record GraphMotifMatch(List<GraphPathNode> nodes, List<GraphPathEdge> edges) {
+    }
+
+    /** Result of POST /graph/motifs. */
+    public record GraphMotifResult(long ontologyVersion, String scenarioId, int matchCount, boolean truncated,
+            int exploredNodes, int exploredEdges, List<GraphMotifMatch> paths) {
     }
 
     /** Per-property duplicate similarity contribution. */
@@ -1431,10 +1652,21 @@
     /** One operator step in a timeseries formula pipeline. */
     public record TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
             String binaryOp, Integer window, String shift, Double sigma,
-            String thresholdOp, Double thresholdValue, String minDuration, String maxGap) implements Params {
+            String thresholdOp, Double thresholdValue, String minDuration, String maxGap,
+            String fromUnit, String toUnit, String method, String forecastMethod,
+            Integer horizonSteps, Integer periodSteps, Double damping, Double alpha, Double beta, Double gamma) implements Params {
         public TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
                 String binaryOp, Integer window, String shift, Double sigma) {
-            this(output, op, input, left, right, binaryOp, window, shift, sigma, null, null, null, null);
+            this(output, op, input, left, right, binaryOp, window, shift, sigma,
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public TimeSeriesFormulaStep(String output, String op, String input, String left, String right,
+                String binaryOp, Integer window, String shift, Double sigma,
+                String thresholdOp, Double thresholdValue, String minDuration, String maxGap) {
+            this(output, op, input, left, right, binaryOp, window, shift, sigma,
+                    thresholdOp, thresholdValue, minDuration, maxGap,
+                    null, null, null, null, null, null, null, null, null, null);
         }
 
         public static TimeSeriesFormulaStep detectWindows(String output, String input, String thresholdOp,
@@ -1443,51 +1675,110 @@
                     thresholdOp, thresholdValue, minDuration, maxGap);
         }
 
+        public static TimeSeriesFormulaStep forecast(String output, String input, String method, int horizonSteps,
+                Integer periodSteps, Double damping) {
+            return new TimeSeriesFormulaStep(output, "forecast", input, null, null, null, null, null, null,
+                    null, null, null, null, null, null, method, method, horizonSteps, periodSteps, damping, null, null, null);
+        }
+
         @Override
         public Map<String, Object> toJson() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("output", java.util.Objects.requireNonNull(output, "output is required"));
             m.put("op", java.util.Objects.requireNonNull(op, "op is required"));
-            if (input != null && !input.isEmpty()) {
-                m.put("input", input);
-            }
-            if (left != null && !left.isEmpty()) {
-                m.put("left", left);
-            }
-            if (right != null && !right.isEmpty()) {
-                m.put("right", right);
-            }
-            if (binaryOp != null && !binaryOp.isEmpty()) {
-                m.put("binaryOp", binaryOp);
-            }
-            if (window != null) {
-                m.put("window", window);
-            }
-            if (shift != null && !shift.isEmpty()) {
-                m.put("shift", shift);
-            }
-            if (sigma != null) {
-                m.put("sigma", sigma);
-            }
-            if (thresholdOp != null && !thresholdOp.isEmpty()) {
-                m.put("thresholdOp", thresholdOp);
-            }
-            if (thresholdValue != null) {
-                m.put("thresholdValue", thresholdValue);
-            }
-            if (minDuration != null && !minDuration.isEmpty()) {
-                m.put("minDuration", minDuration);
-            }
-            if (maxGap != null && !maxGap.isEmpty()) {
-                m.put("maxGap", maxGap);
-            }
+            if (input != null && !input.isEmpty()) m.put("input", input);
+            if (left != null && !left.isEmpty()) m.put("left", left);
+            if (right != null && !right.isEmpty()) m.put("right", right);
+            if (binaryOp != null && !binaryOp.isEmpty()) m.put("binaryOp", binaryOp);
+            if (window != null) m.put("window", window);
+            if (shift != null && !shift.isEmpty()) m.put("shift", shift);
+            if (sigma != null) m.put("sigma", sigma);
+            if (thresholdOp != null && !thresholdOp.isEmpty()) m.put("thresholdOp", thresholdOp);
+            if (thresholdValue != null) m.put("thresholdValue", thresholdValue);
+            if (minDuration != null && !minDuration.isEmpty()) m.put("minDuration", minDuration);
+            if (maxGap != null && !maxGap.isEmpty()) m.put("maxGap", maxGap);
+            if (fromUnit != null && !fromUnit.isEmpty()) m.put("fromUnit", fromUnit);
+            if (toUnit != null && !toUnit.isEmpty()) m.put("toUnit", toUnit);
+            if (method != null && !method.isEmpty()) m.put("method", method);
+            if (forecastMethod != null && !forecastMethod.isEmpty()) m.put("forecastMethod", forecastMethod);
+            if (horizonSteps != null) m.put("horizonSteps", horizonSteps);
+            if (periodSteps != null) m.put("periodSteps", periodSteps);
+            if (damping != null) m.put("damping", damping);
+            if (alpha != null) m.put("alpha", alpha);
+            if (beta != null) m.put("beta", beta);
+            if (gamma != null) m.put("gamma", gamma);
             return m;
         }
     }
 
     /** One point returned by POST /timeseries/formula. */
     public record TimeSeriesFormulaPoint(String ts, double value, Double mean, Double upperBand, Double lowerBand,
-            Double zscore, boolean anomaly) {
+            Double zscore, boolean anomaly, boolean forecast, Double lower80, Double upper80,
+            Double lower95, Double upper95) {
+        public TimeSeriesFormulaPoint(String ts, double value, Double mean, Double upperBand, Double lowerBand,
+                Double zscore, boolean anomaly) {
+            this(ts, value, mean, upperBand, lowerBand, zscore, anomaly, false, null, null, null, null);
+        }
+    }
+
+    /** Request payload for POST /timeseries/correlate. */
+    public record TimeSeriesCorrelateRequest(TimeSeriesFormulaRef left, TimeSeriesFormulaRef right,
+            String from, String to, String interval, String agg, Integer maxLagSteps, Integer limit,
+            Long ontologyVersion) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("left", java.util.Objects.requireNonNull(left, "left is required").toJson());
+            m.put("right", java.util.Objects.requireNonNull(right, "right is required").toJson());
+            if (from != null && !from.isEmpty()) m.put("from", from);
+            if (to != null && !to.isEmpty()) m.put("to", to);
+            if (interval != null && !interval.isEmpty()) m.put("interval", interval);
+            if (agg != null && !agg.isEmpty()) m.put("agg", agg);
+            if (maxLagSteps != null) m.put("maxLagSteps", maxLagSteps);
+            if (limit != null) m.put("limit", limit);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** One lag step in a cross-series correlation curve. */
+    public record TimeSeriesLagCorrelation(int lagSteps, double lagOffsetSeconds, int overlapCount,
+            double pearson, double spearman) {
+    }
+
+    /** Result of POST /timeseries/correlate. */
+    public record TimeSeriesCorrelateResult(long ontologyVersion, String interval, double stepIntervalSeconds,
+            int alignedPointCount, int maxLagSteps, int bestPearsonLag, double bestPearson,
+            int bestSpearmanLag, double bestSpearman, List<TimeSeriesLagCorrelation> lags) {
+    }
+
+    /** Request payload for POST /timeseries/events-overlay. */
+    public record TimeSeriesEventsOverlayRequest(String objectType, String pk, String from, String to,
+            List<String> properties, Boolean includeActions, Integer limit, Long ontologyVersion) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("objectType", java.util.Objects.requireNonNull(objectType, "objectType is required"));
+            m.put("pk", java.util.Objects.requireNonNull(pk, "pk is required"));
+            if (from != null && !from.isEmpty()) m.put("from", from);
+            if (to != null && !to.isEmpty()) m.put("to", to);
+            if (properties != null && !properties.isEmpty()) m.put("properties", new ArrayList<Object>(properties));
+            if (includeActions != null) m.put("includeActions", includeActions);
+            if (limit != null) m.put("limit", limit);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** One security-trimmed ontology event marker for timeseries overlay. */
+    public record TimeSeriesOverlayEvent(String ts, String kind, String objectType, String pk,
+            String property, Object fromValue, Object toValue, String actionType, String actionRid,
+            String actor, String summary) {
+    }
+
+    /** Result of POST /timeseries/events-overlay. */
+    public record TimeSeriesEventsOverlayResult(String objectType, String pk, String from, String to,
+            long ontologyVersion, List<TimeSeriesOverlayEvent> events) {
     }
 
     /** One contiguous anomaly interval emitted by detectWindows. */
@@ -3296,7 +3587,10 @@
                     Double v = Json.dbl(p.get("value"));
                     pts.add(new TimeSeriesFormulaPoint(Json.str(p.get("ts")), v == null ? 0.0 : v.doubleValue(),
                             Json.dbl(p.get("mean")), Json.dbl(p.get("upperBand")), Json.dbl(p.get("lowerBand")),
-                            Json.dbl(p.get("zscore")), Boolean.TRUE.equals(p.get("anomaly"))));
+                            Json.dbl(p.get("zscore")), Boolean.TRUE.equals(p.get("anomaly")),
+                            Boolean.TRUE.equals(p.get("forecast")),
+                            Json.dbl(p.get("lower80")), Json.dbl(p.get("upper80")),
+                            Json.dbl(p.get("lower95")), Json.dbl(p.get("upper95"))));
                 }
                 Long ac = Json.lng(s.get("anomalyCount"));
                 List<TimeWindow> wins = new ArrayList<>();
@@ -3360,6 +3654,74 @@
                     eo == null ? 0 : eo.intValue(), sw == null ? 0 : sw.intValue(), es == null ? 0 : es.intValue(),
                     ver == null ? 0L : ver.longValue(), parseRollupBuckets(d.get("buckets")), groups,
                     Boolean.TRUE.equals(d.get("truncated")));
+        }
+
+        public TimeSeriesCorrelateResult correlate(TimeSeriesCorrelateRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/timeseries/correlate",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<TimeSeriesLagCorrelation> lags = new ArrayList<>();
+            for (Object x : Json.list(d.get("lags"))) {
+                Map<String, Object> l = Json.obj(x);
+                Long ls = Json.lng(l.get("lagSteps"));
+                Double lo = Json.dbl(l.get("lagOffsetSeconds"));
+                Long oc = Json.lng(l.get("overlapCount"));
+                Double pr = Json.dbl(l.get("pearson"));
+                Double sp = Json.dbl(l.get("spearman"));
+                lags.add(new TimeSeriesLagCorrelation(
+                        ls == null ? 0 : ls.intValue(),
+                        lo == null ? 0.0 : lo.doubleValue(),
+                        oc == null ? 0 : oc.intValue(),
+                        pr == null ? 0.0 : pr.doubleValue(),
+                        sp == null ? 0.0 : sp.doubleValue()));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            Double stepSec = Json.dbl(d.get("stepIntervalSeconds"));
+            Long apc = Json.lng(d.get("alignedPointCount"));
+            Long mls = Json.lng(d.get("maxLagSteps"));
+            Long bpl = Json.lng(d.get("bestPearsonLag"));
+            Double bp = Json.dbl(d.get("bestPearson"));
+            Long bsl = Json.lng(d.get("bestSpearmanLag"));
+            Double bs = Json.dbl(d.get("bestSpearman"));
+            return new TimeSeriesCorrelateResult(
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("interval")),
+                    stepSec == null ? 0.0 : stepSec.doubleValue(),
+                    apc == null ? 0 : apc.intValue(),
+                    mls == null ? 0 : mls.intValue(),
+                    bpl == null ? 0 : bpl.intValue(),
+                    bp == null ? 0.0 : bp.doubleValue(),
+                    bsl == null ? 0 : bsl.intValue(),
+                    bs == null ? 0.0 : bs.doubleValue(),
+                    lags);
+        }
+
+        public TimeSeriesEventsOverlayResult eventsOverlay(TimeSeriesEventsOverlayRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/timeseries/events-overlay",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<TimeSeriesOverlayEvent> events = new ArrayList<>();
+            for (Object x : Json.list(d.get("events"))) {
+                Map<String, Object> ev = Json.obj(x);
+                events.add(new TimeSeriesOverlayEvent(
+                        Json.str(ev.get("ts")),
+                        Json.str(ev.get("kind")),
+                        Json.str(ev.get("objectType")),
+                        Json.str(ev.get("pk")),
+                        Json.str(ev.get("property")),
+                        ev.get("fromValue"),
+                        ev.get("toValue"),
+                        Json.str(ev.get("actionType")),
+                        Json.str(ev.get("actionRid")),
+                        Json.str(ev.get("actor")),
+                        Json.str(ev.get("summary"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new TimeSeriesEventsOverlayResult(
+                    Json.str(d.get("objectType")),
+                    Json.str(d.get("pk")),
+                    Json.str(d.get("from")),
+                    Json.str(d.get("to")),
+                    ver == null ? 0L : ver.longValue(),
+                    events);
         }
     }
 
@@ -4016,7 +4378,8 @@
                         cnt == null ? 0L : cnt.longValue(),
                         ratio == null ? 0.0 : ratio.doubleValue(),
                         med == null ? 0.0 : med.doubleValue(),
-                        Boolean.TRUE.equals(e.get("isRework"))));
+                        Boolean.TRUE.equals(e.get("isRework")),
+                        Boolean.TRUE.equals(e.get("isCrossObject"))));
             }
             List<ProcessFlowVariant> variants = new ArrayList<>();
             for (Object x : Json.list(d.get("topVariants"))) {
@@ -4033,17 +4396,72 @@
                         med == null ? 0.0 : med.doubleValue(),
                         pks == null ? new ArrayList<>() : pks));
             }
+            List<ProcessStageFunnelStep> funnel = new ArrayList<>();
+            for (Object x : Json.list(d.get("stageFunnel"))) {
+                Map<String, Object> f = Json.obj(x);
+                Long idx = Json.lng(f.get("stageIndex"));
+                Long rc = Json.lng(f.get("reachedCases"));
+                Double cfs = Json.dbl(f.get("conversionFromStart"));
+                Double cfp = Json.dbl(f.get("conversionFromPrev"));
+                Double mhw = Json.dbl(f.get("medianHandoffWaitSeconds"));
+                Double p90hw = Json.dbl(f.get("p90HandoffWaitSeconds"));
+                Double p95hw = Json.dbl(f.get("p95HandoffWaitSeconds"));
+                Double msd = Json.dbl(f.get("medianStageDwellSeconds"));
+                funnel.add(new ProcessStageFunnelStep(
+                        idx == null ? 0 : idx.intValue(),
+                        Json.str(f.get("objectType")),
+                        Json.str(f.get("stateProperty")),
+                        Json.str(f.get("linkFromPrev")),
+                        rc == null ? 0L : rc.longValue(),
+                        cfs == null ? 0.0 : cfs.doubleValue(),
+                        cfp == null ? 0.0 : cfp.doubleValue(),
+                        mhw == null ? 0.0 : mhw.doubleValue(),
+                        p90hw == null ? 0.0 : p90hw.doubleValue(),
+                        p95hw == null ? 0.0 : p95hw.doubleValue(),
+                        msd == null ? 0.0 : msd.doubleValue()));
+            }
+            List<ProcessRootCauseAttribution> attributions = new ArrayList<>();
+            for (Object x : Json.list(d.get("rootCauseAttributions"))) {
+                Map<String, Object> a = Json.obj(x);
+                Long sc = Json.lng(a.get("supportCount"));
+                Double ss = Json.dbl(a.get("supportShare"));
+                Long vc = Json.lng(a.get("violatedCount"));
+                Double vr = Json.dbl(a.get("violationRate"));
+                Double bvr = Json.dbl(a.get("baselineViolationRate"));
+                Double lr = Json.dbl(a.get("liftRatio"));
+                Double mcs = Json.dbl(a.get("medianCycleSeconds"));
+                attributions.add(new ProcessRootCauseAttribution(
+                        Json.str(a.get("dimension")),
+                        Json.str(a.get("value")),
+                        sc == null ? 0L : sc.longValue(),
+                        ss == null ? 0.0 : ss.doubleValue(),
+                        vc == null ? 0L : vc.longValue(),
+                        vr == null ? 0.0 : vr.doubleValue(),
+                        bvr == null ? 0.0 : bvr.doubleValue(),
+                        lr == null ? 0.0 : lr.doubleValue(),
+                        mcs == null ? 0.0 : mcs.doubleValue()));
+            }
             Map<String, Object> sm = Json.obj(d.get("summary"));
             Long totalCases = Json.lng(sm.get("totalCases"));
             Long totalTrans = Json.lng(sm.get("totalTransitions"));
             Double rwRate = Json.dbl(sm.get("reworkRate"));
             Double medCycle = Json.dbl(sm.get("medianCycleSeconds"));
+            Double p50Cycle = Json.dbl(sm.get("p50CycleSeconds"));
+            Double p90Cycle = Json.dbl(sm.get("p90CycleSeconds"));
+            Double p95Cycle = Json.dbl(sm.get("p95CycleSeconds"));
+            Long violCases = Json.lng(sm.get("violatedCases"));
+            Double violRate = Json.dbl(sm.get("violationRate"));
             ProcessFlowSummary summary = new ProcessFlowSummary(
                     totalCases == null ? 0L : totalCases.longValue(),
                     totalTrans == null ? 0L : totalTrans.longValue(),
                     rwRate == null ? 0.0 : rwRate.doubleValue(),
                     medCycle == null ? 0.0 : medCycle.doubleValue(),
-                    Json.str(sm.get("scenarioId")));
+                    Json.str(sm.get("scenarioId")),
+                    p50Cycle == null ? 0.0 : p50Cycle.doubleValue(),
+                    p90Cycle == null ? 0.0 : p90Cycle.doubleValue(),
+                    p95Cycle == null ? 0.0 : p95Cycle.doubleValue(),
+                    violCases == null ? 0L : violCases.longValue(),
+                    violRate == null ? 0.0 : violRate.doubleValue());
             Long ver = Json.lng(d.get("ontologyVersion"));
             Double sla = Json.dbl(d.get("slaThresholdSeconds"));
             return new ProcessAnalyzeResponse(
@@ -4052,7 +4470,8 @@
                     sla == null ? 0.0 : sla.doubleValue(),
                     nodes, edges, variants, summary,
                     ver == null ? 0L : ver.longValue(),
-                    Json.str(d.get("visibility")));
+                    Json.str(d.get("visibility")),
+                    funnel, attributions);
         }
     }
 
@@ -4194,5 +4613,147 @@
                     ver == null ? 0L : ver.longValue(),
                     Json.obj(d.get("target")),
                     sources, fields, markings, warnings);
+        }
+    }
+
+    /** Client operations for security-trimmed graph topology analytics, motif matching, and shortest paths (/graph/*). */
+    public static final class GraphApi {
+        private final Transport transport;
+
+        GraphApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        private static int intVal(Object o) {
+            Long l = Json.lng(o);
+            return l == null ? 0 : l.intValue();
+        }
+
+        private static Integer nullableInt(Object o) {
+            Long l = Json.lng(o);
+            return l == null ? null : l.intValue();
+        }
+
+        private static double dblVal(Object o) {
+            Double v = Json.dbl(o);
+            return v == null ? 0.0 : v.doubleValue();
+        }
+
+        private static GraphPathNode parsePathNode(Map<String, Object> m) {
+            List<String> red = Json.strList(m.get("__redacted"));
+            List<String> marks = Json.strList(m.get("markings"));
+            return new GraphPathNode(
+                    Json.str(m.get("objectType")),
+                    Json.str(m.get("pk")),
+                    Json.str(m.get("title")),
+                    Json.anyObj(m.get("properties")),
+                    red == null ? new ArrayList<>() : red,
+                    marks == null ? new ArrayList<>() : marks);
+        }
+
+        private static GraphPathEdge parsePathEdge(Map<String, Object> m) {
+            return new GraphPathEdge(
+                    Json.str(m.get("fromObjectType")),
+                    Json.str(m.get("fromPk")),
+                    Json.str(m.get("toObjectType")),
+                    Json.str(m.get("toPk")),
+                    Json.str(m.get("linkType")),
+                    Json.str(m.get("navName")));
+        }
+
+        public GraphAnalyticsResult analytics(GraphAnalyticsRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/graph/analytics",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<GraphNodeMetrics> nodes = new ArrayList<>();
+            for (Object x : Json.list(d.get("nodes"))) {
+                Map<String, Object> n = Json.obj(x);
+                nodes.add(new GraphNodeMetrics(
+                        Json.str(n.get("objectType")),
+                        Json.str(n.get("pk")),
+                        Json.str(n.get("title")),
+                        intVal(n.get("hop")),
+                        intVal(n.get("inDegree")),
+                        intVal(n.get("outDegree")),
+                        intVal(n.get("totalDegree")),
+                        nullableInt(n.get("degreeDelta")),
+                        dblVal(n.get("pageRank")),
+                        Json.dbl(n.get("pageRankDelta")),
+                        dblVal(n.get("betweenness")),
+                        Json.dbl(n.get("betweennessDelta")),
+                        intVal(n.get("componentId")),
+                        intVal(n.get("componentSize")),
+                        nullableInt(n.get("baselineComponentId"))));
+            }
+            List<GraphComponentSummary> comps = new ArrayList<>();
+            for (Object x : Json.list(d.get("components"))) {
+                Map<String, Object> c = Json.obj(x);
+                List<GraphNodeRef> samples = new ArrayList<>();
+                for (Object s : Json.list(c.get("sampleNodes"))) {
+                    Map<String, Object> sm = Json.obj(s);
+                    samples.add(new GraphNodeRef(Json.str(sm.get("objectType")), Json.str(sm.get("pk"))));
+                }
+                comps.add(new GraphComponentSummary(intVal(c.get("componentId")), intVal(c.get("size")), samples));
+            }
+            List<GraphNodeRef> removed = new ArrayList<>();
+            for (Object x : Json.list(d.get("removedNodes"))) {
+                Map<String, Object> r = Json.obj(x);
+                removed.add(new GraphNodeRef(Json.str(r.get("objectType")), Json.str(r.get("pk"))));
+            }
+            List<GraphPathEdge> edges = new ArrayList<>();
+            for (Object x : Json.list(d.get("edges"))) {
+                edges.add(parsePathEdge(Json.obj(x)));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            List<String> algos = Json.strList(d.get("algorithms"));
+            return new GraphAnalyticsResult(
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("scenarioId")),
+                    algos == null ? new ArrayList<>() : algos,
+                    intVal(d.get("nodeCount")),
+                    intVal(d.get("edgeCount")),
+                    intVal(d.get("componentCount")),
+                    nullableInt(d.get("baselineComponentCount")),
+                    nullableInt(d.get("componentSplitDelta")),
+                    removed, nodes, comps, edges);
+        }
+
+        public GraphMotifResult motifs(GraphMotifRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/graph/motifs",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<GraphMotifMatch> paths = new ArrayList<>();
+            for (Object x : Json.list(d.get("paths"))) {
+                Map<String, Object> p = Json.obj(x);
+                List<GraphPathNode> pNodes = new ArrayList<>();
+                for (Object n : Json.list(p.get("nodes"))) pNodes.add(parsePathNode(Json.obj(n)));
+                List<GraphPathEdge> pEdges = new ArrayList<>();
+                for (Object e : Json.list(p.get("edges"))) pEdges.add(parsePathEdge(Json.obj(e)));
+                paths.add(new GraphMotifMatch(pNodes, pEdges));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new GraphMotifResult(
+                    ver == null ? 0L : ver.longValue(),
+                    Json.str(d.get("scenarioId")),
+                    intVal(d.get("matchCount")),
+                    Boolean.TRUE.equals(d.get("truncated")),
+                    intVal(d.get("exploredNodes")),
+                    intVal(d.get("exploredEdges")),
+                    paths);
+        }
+
+        public ShortestPathResult shortestPath(ShortestPathRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/graph/shortestPath",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<GraphPathNode> pNodes = new ArrayList<>();
+            for (Object n : Json.list(d.get("path"))) pNodes.add(parsePathNode(Json.obj(n)));
+            List<GraphPathEdge> pEdges = new ArrayList<>();
+            for (Object e : Json.list(d.get("edges"))) pEdges.add(parsePathEdge(Json.obj(e)));
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new ShortestPathResult(
+                    Boolean.TRUE.equals(d.get("found")),
+                    intVal(d.get("hops")),
+                    intVal(d.get("visitedCount")),
+                    pNodes, pEdges,
+                    Json.str(d.get("asOf")),
+                    ver == null ? 0L : ver.longValue());
         }
     }

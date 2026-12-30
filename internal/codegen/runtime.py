@@ -526,6 +526,52 @@ class ProcessFlowNode:
 
 
 @dataclass(frozen=True)
+class ProcessStageSpec:
+    object_type: str
+    state_property: Optional[str] = None
+    link_from_prev: Optional[str] = None
+    terminal_states: Tuple[str, ...] = ()
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"objectType": self.object_type}
+        if self.state_property:
+            out["stateProperty"] = self.state_property
+        if self.link_from_prev:
+            out["linkFromPrev"] = self.link_from_prev
+        if self.terminal_states:
+            out["terminalStates"] = list(self.terminal_states)
+        return out
+
+
+@dataclass(frozen=True)
+class ProcessStageFunnelStep:
+    stage_index: int
+    object_type: str
+    reached_cases: int
+    conversion_from_start: float
+    conversion_from_prev: float
+    median_handoff_wait_seconds: float
+    p90_handoff_wait_seconds: float
+    p95_handoff_wait_seconds: float
+    median_stage_dwell_seconds: float
+    state_property: Optional[str] = None
+    link_from_prev: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ProcessRootCauseAttribution:
+    dimension: str
+    value: str
+    support_count: int
+    support_share: float
+    violated_count: int
+    violation_rate: float
+    baseline_violation_rate: float
+    lift_ratio: float
+    median_cycle_seconds: float
+
+
+@dataclass(frozen=True)
 class ProcessFlowEdge:
     from_state: str
     to_state: str
@@ -533,6 +579,7 @@ class ProcessFlowEdge:
     ratio: float
     median_transition_seconds: float
     is_rework: bool
+    is_cross_object: bool = False
 
 
 @dataclass(frozen=True)
@@ -551,6 +598,11 @@ class ProcessFlowSummary:
     rework_rate: float
     median_cycle_seconds: float
     scenario_id: Optional[str] = None
+    p50_cycle_seconds: float = 0.0
+    p90_cycle_seconds: float = 0.0
+    p95_cycle_seconds: float = 0.0
+    violated_cases: int = 0
+    violation_rate: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -566,6 +618,131 @@ class ProcessAnalyzeResponse:
     ontology_version: int
     visibility: str
     sla_threshold_seconds: float = 0.0
+    stage_funnel: List[ProcessStageFunnelStep] = field(default_factory=list)
+    root_cause_attributions: List[ProcessRootCauseAttribution] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GraphNodeRef:
+    object_type: str
+    pk: str
+
+    def to_json(self) -> JSONObject:
+        return {"objectType": self.object_type, "pk": self.pk}
+
+
+@dataclass(frozen=True)
+class GraphPathEdge:
+    from_object_type: str
+    from_pk: str
+    to_object_type: str
+    to_pk: str
+    link_type: str
+    nav_name: str
+
+
+@dataclass(frozen=True)
+class GraphPathNode:
+    object_type: str
+    pk: str
+    title: str
+    properties: Optional[JSONObject] = None
+    redacted: Tuple[str, ...] = ()
+    markings: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ShortestPathResult:
+    found: bool
+    hops: int
+    visited_count: int
+    path: List[GraphPathNode]
+    edges: List[GraphPathEdge]
+    ontology_version: int
+    as_of: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class GraphNodeMetrics:
+    object_type: str
+    pk: str
+    title: str
+    hop: int
+    in_degree: int
+    out_degree: int
+    total_degree: int
+    page_rank: float
+    betweenness: float
+    component_id: int
+    component_size: int
+    degree_delta: Optional[int] = None
+    page_rank_delta: Optional[float] = None
+    betweenness_delta: Optional[float] = None
+    baseline_component_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class GraphComponentSummary:
+    component_id: int
+    size: int
+    sample_nodes: List[GraphNodeRef]
+
+
+@dataclass(frozen=True)
+class GraphAnalyticsResult:
+    ontology_version: int
+    algorithms: Tuple[str, ...]
+    node_count: int
+    edge_count: int
+    component_count: int
+    nodes: List[GraphNodeMetrics]
+    components: List[GraphComponentSummary]
+    scenario_id: Optional[str] = None
+    baseline_component_count: Optional[int] = None
+    component_split_delta: Optional[int] = None
+    removed_nodes: List[GraphNodeRef] = field(default_factory=list)
+    edges: List[GraphPathEdge] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GraphMotifHop:
+    from_type: str
+    link: str
+    to_type: str
+    direction: Optional[str] = None
+    node_where: Optional[Union[Where[Any], JSONObject]] = None
+    edge_where: Optional[Union[Where[Any], JSONObject]] = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {
+            "fromType": self.from_type,
+            "link": self.link,
+            "toType": self.to_type,
+        }
+        if self.direction:
+            out["direction"] = self.direction
+        if self.node_where is not None:
+            out["nodeWhere"] = self.node_where.to_json() if isinstance(self.node_where, Where) else dict(self.node_where)
+        if self.edge_where is not None:
+            out["edgeWhere"] = self.edge_where.to_json() if isinstance(self.edge_where, Where) else dict(self.edge_where)
+        return out
+
+
+@dataclass(frozen=True)
+class GraphMotifMatch:
+    nodes: List[GraphPathNode]
+    edges: List[GraphPathEdge]
+
+
+@dataclass(frozen=True)
+class GraphMotifResult:
+    ontology_version: int
+    match_count: int
+    explored_nodes: int
+    explored_edges: int
+    paths: List[GraphMotifMatch]
+    scenario_id: Optional[str] = None
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -797,6 +974,16 @@ class TimeSeriesFormulaStep:
     threshold_value: Optional[float] = None
     min_duration: Optional[str] = None
     max_gap: Optional[str] = None
+    from_unit: Optional[str] = None
+    to_unit: Optional[str] = None
+    method: Optional[str] = None
+    forecast_method: Optional[str] = None
+    horizon_steps: Optional[int] = None
+    period_steps: Optional[int] = None
+    damping: Optional[float] = None
+    alpha: Optional[float] = None
+    beta: Optional[float] = None
+    gamma: Optional[float] = None
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {"output": self.output, "op": self.op}
@@ -822,6 +1009,26 @@ class TimeSeriesFormulaStep:
             out["minDuration"] = self.min_duration
         if self.max_gap is not None:
             out["maxGap"] = self.max_gap
+        if self.from_unit is not None:
+            out["fromUnit"] = self.from_unit
+        if self.to_unit is not None:
+            out["toUnit"] = self.to_unit
+        if self.method is not None:
+            out["method"] = self.method
+        if self.forecast_method is not None:
+            out["forecastMethod"] = self.forecast_method
+        if self.horizon_steps is not None:
+            out["horizonSteps"] = self.horizon_steps
+        if self.period_steps is not None:
+            out["periodSteps"] = self.period_steps
+        if self.damping is not None:
+            out["damping"] = self.damping
+        if self.alpha is not None:
+            out["alpha"] = self.alpha
+        if self.beta is not None:
+            out["beta"] = self.beta
+        if self.gamma is not None:
+            out["gamma"] = self.gamma
         return out
 
 
@@ -834,6 +1041,59 @@ class TimeSeriesFormulaPoint:
     lower_band: Optional[float] = None
     zscore: Optional[float] = None
     anomaly: bool = False
+    forecast: bool = False
+    lower_80: Optional[float] = None
+    upper_80: Optional[float] = None
+    lower_95: Optional[float] = None
+    upper_95: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class TimeSeriesLagCorrelation:
+    lag_steps: int
+    lag_offset_seconds: float
+    overlap_count: int
+    pearson: float
+    spearman: float
+
+
+@dataclass(frozen=True)
+class TimeSeriesCorrelateResult:
+    ontology_version: int
+    interval: str
+    step_interval_seconds: float
+    aligned_point_count: int
+    max_lag_steps: int
+    best_pearson_lag: int
+    best_pearson: float
+    best_spearman_lag: int
+    best_spearman: float
+    lags: List[TimeSeriesLagCorrelation]
+
+
+@dataclass(frozen=True)
+class TimeSeriesOverlayEvent:
+    ts: str
+    kind: str
+    object_type: str
+    pk: str
+    summary: str
+    property: Optional[str] = None
+    from_value: Any = None
+    to_value: Any = None
+    action_type: Optional[str] = None
+    action_rid: Optional[str] = None
+    actor: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class TimeSeriesEventsOverlayResult:
+    object_type: str
+    pk: str
+    ontology_version: int
+    events: List[TimeSeriesOverlayEvent]
+    from_time: Optional[str] = None
+    to_time: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -2721,6 +2981,10 @@ class TimeSeriesAPI:
                 ub_raw = p.get("upperBand")
                 lb_raw = p.get("lowerBand")
                 zs_raw = p.get("zscore")
+                l80_raw = p.get("lower80")
+                u80_raw = p.get("upper80")
+                l95_raw = p.get("lower95")
+                u95_raw = p.get("upper95")
                 pts.append(TimeSeriesFormulaPoint(
                     ts=str(p.get("ts", "")),
                     value=_float(p.get("value")),
@@ -2729,6 +2993,11 @@ class TimeSeriesAPI:
                     lower_band=_float(lb_raw) if isinstance(lb_raw, (int, float)) and not isinstance(lb_raw, bool) else None,
                     zscore=_float(zs_raw) if isinstance(zs_raw, (int, float)) and not isinstance(zs_raw, bool) else None,
                     anomaly=bool(p.get("anomaly", False)),
+                    forecast=bool(p.get("forecast", False)),
+                    lower_80=_float(l80_raw) if isinstance(l80_raw, (int, float)) and not isinstance(l80_raw, bool) else None,
+                    upper_80=_float(u80_raw) if isinstance(u80_raw, (int, float)) and not isinstance(u80_raw, bool) else None,
+                    lower_95=_float(l95_raw) if isinstance(l95_raw, (int, float)) and not isinstance(l95_raw, bool) else None,
+                    upper_95=_float(u95_raw) if isinstance(u95_raw, (int, float)) and not isinstance(u95_raw, bool) else None,
                 ))
             wins: List[TimeWindow] = []
             for w in (_dict(z) for z in _list(s.get("windows"))):
@@ -2824,6 +3093,114 @@ class TimeSeriesAPI:
             buckets=parse_buckets(d.get("buckets")),
             groups=tuple(groups),
             truncated=bool(d.get("truncated", False)),
+        )
+
+    def correlate(
+        self,
+        left: Union[TimeSeriesFormulaRef, JSONObject],
+        right: Union[TimeSeriesFormulaRef, JSONObject],
+        *,
+        from_ts: Optional[str] = None,
+        to_ts: Optional[str] = None,
+        interval: Optional[str] = None,
+        agg: Optional[str] = None,
+        max_lag_steps: Optional[int] = None,
+        limit: Optional[int] = None,
+        ontology_version: Optional[int] = None,
+    ) -> TimeSeriesCorrelateResult:
+        """Computes Pearson & Spearman cross-correlation curves across [-max_lag_steps, +max_lag_steps]."""
+        body: JSONObject = {
+            "left": left.to_json() if isinstance(left, TimeSeriesFormulaRef) else dict(left),
+            "right": right.to_json() if isinstance(right, TimeSeriesFormulaRef) else dict(right),
+        }
+        if from_ts:
+            body["from"] = from_ts
+        if to_ts:
+            body["to"] = to_ts
+        if interval:
+            body["interval"] = interval
+        if agg:
+            body["agg"] = agg
+        if max_lag_steps is not None:
+            body["maxLagSteps"] = max_lag_steps
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/timeseries/correlate", body)
+        lags = [
+            TimeSeriesLagCorrelation(
+                lag_steps=_int(x.get("lagSteps")),
+                lag_offset_seconds=_float(x.get("lagOffsetSeconds")),
+                overlap_count=_int(x.get("overlapCount")),
+                pearson=_float(x.get("pearson")),
+                spearman=_float(x.get("spearman")),
+            )
+            for x in (_dict(item) for item in _list(d.get("lags")))
+        ]
+        return TimeSeriesCorrelateResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            interval=str(d.get("interval", "")),
+            step_interval_seconds=_float(d.get("stepIntervalSeconds")),
+            aligned_point_count=_int(d.get("alignedPointCount")),
+            max_lag_steps=_int(d.get("maxLagSteps")),
+            best_pearson_lag=_int(d.get("bestPearsonLag")),
+            best_pearson=_float(d.get("bestPearson")),
+            best_spearman_lag=_int(d.get("bestSpearmanLag")),
+            best_spearman=_float(d.get("bestSpearman")),
+            lags=lags,
+        )
+
+    def events_overlay(
+        self,
+        object_type: str,
+        pk: str,
+        *,
+        from_ts: Optional[str] = None,
+        to_ts: Optional[str] = None,
+        properties: Optional[Sequence[str]] = None,
+        include_actions: Optional[bool] = None,
+        limit: Optional[int] = None,
+        ontology_version: Optional[int] = None,
+    ) -> TimeSeriesEventsOverlayResult:
+        """Extracts security-trimmed state transitions and action executions within a time window."""
+        body: JSONObject = {"objectType": object_type, "pk": pk}
+        if from_ts:
+            body["from"] = from_ts
+        if to_ts:
+            body["to"] = to_ts
+        if properties is not None:
+            body["properties"] = list(properties)
+        if include_actions is not None:
+            body["includeActions"] = include_actions
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/timeseries/events-overlay", body)
+        events = [
+            TimeSeriesOverlayEvent(
+                ts=str(ev.get("ts", "")),
+                kind=str(ev.get("kind", "")),
+                object_type=str(ev.get("objectType", object_type)),
+                pk=str(ev.get("pk", pk)),
+                summary=str(ev.get("summary", "")),
+                property=_str(ev.get("property")),
+                from_value=ev.get("fromValue"),
+                to_value=ev.get("toValue"),
+                action_type=_str(ev.get("actionType")),
+                action_rid=_str(ev.get("actionRid")),
+                actor=_str(ev.get("actor")),
+            )
+            for ev in (_dict(item) for item in _list(d.get("events")))
+        ]
+        return TimeSeriesEventsOverlayResult(
+            object_type=str(d.get("objectType", object_type)),
+            pk=str(d.get("pk", pk)),
+            from_time=_str(d.get("from")),
+            to_time=_str(d.get("to")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            events=events,
         )
 
 
@@ -3451,7 +3828,7 @@ class SecurityAPI:
 
 
 class ProcessAPI:
-    """Client operations for SQL-pushed state-machine process mining (/process/analyze)."""
+    """Client operations for SQL-pushed state-machine & interlinked process mining (/process/analyze)."""
 
     def __init__(self, t: Transport) -> None:
         self._t = t
@@ -3460,6 +3837,8 @@ class ProcessAPI:
                 object_set: Optional[Union[ObjectSetExpr, JSONObject]] = None,
                 where: Optional[Union[Where[Any], JSONObject]] = None,
                 state_property: Optional[str] = None,
+                stages: Optional[Sequence[Union[ProcessStageSpec, JSONObject]]] = None,
+                root_cause_dimensions: Optional[Sequence[str]] = None,
                 from_time: Optional[str] = None,
                 to_time: Optional[str] = None,
                 sla_threshold_seconds: Optional[float] = None,
@@ -3477,6 +3856,10 @@ class ProcessAPI:
             body["where"] = where.to_json() if isinstance(where, Where) else dict(where)
         if state_property:
             body["stateProperty"] = state_property
+        if stages:
+            body["stages"] = [st.to_json() if isinstance(st, ProcessStageSpec) else dict(st) for st in stages]
+        if root_cause_dimensions:
+            body["rootCauseDimensions"] = list(root_cause_dimensions)
         if from_time:
             body["from"] = from_time
         if to_time:
@@ -3517,6 +3900,7 @@ class ProcessAPI:
                 ratio=_float(e.get("ratio")),
                 median_transition_seconds=_float(e.get("medianTransitionSeconds")),
                 is_rework=bool(e.get("isRework", False)),
+                is_cross_object=bool(e.get("isCrossObject", False)),
             )
             for e in (_dict(x) for x in _list(d.get("edges")))
         ]
@@ -3530,6 +3914,36 @@ class ProcessAPI:
             )
             for v in (_dict(x) for x in _list(d.get("topVariants")))
         ]
+        funnel = [
+            ProcessStageFunnelStep(
+                stage_index=_int(f.get("stageIndex")),
+                object_type=str(f.get("objectType", "")),
+                state_property=_str(f.get("stateProperty")),
+                link_from_prev=_str(f.get("linkFromPrev")),
+                reached_cases=_int(f.get("reachedCases")),
+                conversion_from_start=_float(f.get("conversionFromStart")),
+                conversion_from_prev=_float(f.get("conversionFromPrev")),
+                median_handoff_wait_seconds=_float(f.get("medianHandoffWaitSeconds")),
+                p90_handoff_wait_seconds=_float(f.get("p90HandoffWaitSeconds")),
+                p95_handoff_wait_seconds=_float(f.get("p95HandoffWaitSeconds")),
+                median_stage_dwell_seconds=_float(f.get("medianStageDwellSeconds")),
+            )
+            for f in (_dict(x) for x in _list(d.get("stageFunnel")))
+        ]
+        attributions = [
+            ProcessRootCauseAttribution(
+                dimension=str(a.get("dimension", "")),
+                value=str(a.get("value", "")),
+                support_count=_int(a.get("supportCount")),
+                support_share=_float(a.get("supportShare")),
+                violated_count=_int(a.get("violatedCount")),
+                violation_rate=_float(a.get("violationRate")),
+                baseline_violation_rate=_float(a.get("baselineViolationRate")),
+                lift_ratio=_float(a.get("liftRatio")),
+                median_cycle_seconds=_float(a.get("medianCycleSeconds")),
+            )
+            for a in (_dict(x) for x in _list(d.get("rootCauseAttributions")))
+        ]
         sm = _dict(d.get("summary"))
         summary = ProcessFlowSummary(
             total_cases=_int(sm.get("totalCases")),
@@ -3537,6 +3951,11 @@ class ProcessAPI:
             rework_rate=_float(sm.get("reworkRate")),
             median_cycle_seconds=_float(sm.get("medianCycleSeconds")),
             scenario_id=_str(sm.get("scenarioId")),
+            p50_cycle_seconds=_float(sm.get("p50CycleSeconds")),
+            p90_cycle_seconds=_float(sm.get("p90CycleSeconds")),
+            p95_cycle_seconds=_float(sm.get("p95CycleSeconds")),
+            violated_cases=_int(sm.get("violatedCases")),
+            violation_rate=_float(sm.get("violationRate")),
         )
         return ProcessAnalyzeResponse(
             object_type=str(d.get("objectType", object_type or "")),
@@ -3550,6 +3969,8 @@ class ProcessAPI:
             ontology_version=_int(d.get("ontologyVersion")),
             visibility=str(d.get("visibility", "")),
             sla_threshold_seconds=_float(d.get("slaThresholdSeconds")),
+            stage_funnel=funnel,
+            root_cause_attributions=attributions,
         )
 
 
@@ -3720,4 +4141,224 @@ class EntityResolutionAPI:
             fields=fields,
             merged_markings=tuple(str(m) for m in _list(d.get("mergedMarkings"))),
             warnings=tuple(str(w) for w in _list(d.get("warnings"))),
+        )
+
+
+def _graph_path_node(d: Mapping[str, Any]) -> GraphPathNode:
+    props = d.get("properties")
+    return GraphPathNode(
+        object_type=str(d.get("objectType", "")),
+        pk=str(d.get("pk", "")),
+        title=str(d.get("title", "")),
+        properties=_dict(props) if isinstance(props, dict) else None,
+        redacted=tuple(str(r) for r in _list(d.get("__redacted"))),
+        markings=tuple(str(m) for m in _list(d.get("markings"))),
+    )
+
+
+def _graph_path_edge(d: Mapping[str, Any]) -> GraphPathEdge:
+    return GraphPathEdge(
+        from_object_type=str(d.get("fromObjectType", "")),
+        from_pk=str(d.get("fromPk", "")),
+        to_object_type=str(d.get("toObjectType", "")),
+        to_pk=str(d.get("toPk", "")),
+        link_type=str(d.get("linkType", "")),
+        nav_name=str(d.get("navName", "")),
+    )
+
+
+class GraphAPI:
+    """Client operations for security-trimmed graph topology analytics, motif matching, and shortest paths (/graph/*)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def analytics(
+        self,
+        *,
+        seeds: Optional[Sequence[Union[GraphNodeRef, JSONObject]]] = None,
+        object_set: Optional[Union[ObjectSetExpr, JSONObject]] = None,
+        link_types: Optional[Sequence[str]] = None,
+        max_hops: Optional[int] = None,
+        max_nodes: Optional[int] = None,
+        max_edges: Optional[int] = None,
+        algorithms: Optional[Sequence[str]] = None,
+        directed: Optional[bool] = None,
+        damping_factor: Optional[float] = None,
+        scenario_id: Optional[str] = None,
+        compare_baseline: Optional[bool] = None,
+        include_edges: Optional[bool] = None,
+        ontology_version: Optional[int] = None,
+    ) -> GraphAnalyticsResult:
+        body: JSONObject = {}
+        if seeds:
+            body["seeds"] = [s.to_json() if isinstance(s, GraphNodeRef) else dict(s) for s in seeds]
+        if object_set is not None:
+            body["objectSet"] = _unwrap_object_set(object_set)
+        if link_types:
+            body["linkTypes"] = list(link_types)
+        if max_hops is not None:
+            body["maxHops"] = max_hops
+        if max_nodes is not None:
+            body["maxNodes"] = max_nodes
+        if max_edges is not None:
+            body["maxEdges"] = max_edges
+        if algorithms:
+            body["algorithms"] = list(algorithms)
+        if directed is not None:
+            body["directed"] = directed
+        if damping_factor is not None:
+            body["dampingFactor"] = damping_factor
+        if scenario_id:
+            body["scenarioId"] = scenario_id
+        if compare_baseline is not None:
+            body["compareBaseline"] = compare_baseline
+        if include_edges is not None:
+            body["includeEdges"] = include_edges
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/graph/analytics", body)
+        nodes: List[GraphNodeMetrics] = []
+        for n in (_dict(x) for x in _list(d.get("nodes"))):
+            dd = n.get("degreeDelta")
+            prd = n.get("pageRankDelta")
+            btd = n.get("betweennessDelta")
+            bcid = n.get("baselineComponentId")
+            nodes.append(GraphNodeMetrics(
+                object_type=str(n.get("objectType", "")),
+                pk=str(n.get("pk", "")),
+                title=str(n.get("title", "")),
+                hop=_int(n.get("hop")),
+                in_degree=_int(n.get("inDegree")),
+                out_degree=_int(n.get("outDegree")),
+                total_degree=_int(n.get("totalDegree")),
+                degree_delta=_int(dd) if isinstance(dd, int) and not isinstance(dd, bool) else None,
+                page_rank=_float(n.get("pageRank")),
+                page_rank_delta=_float(prd) if isinstance(prd, (int, float)) and not isinstance(prd, bool) else None,
+                betweenness=_float(n.get("betweenness")),
+                betweenness_delta=_float(btd) if isinstance(btd, (int, float)) and not isinstance(btd, bool) else None,
+                component_id=_int(n.get("componentId")),
+                component_size=_int(n.get("componentSize")),
+                baseline_component_id=_int(bcid) if isinstance(bcid, int) and not isinstance(bcid, bool) else None,
+            ))
+        comps = [
+            GraphComponentSummary(
+                component_id=_int(c.get("componentId")),
+                size=_int(c.get("size")),
+                sample_nodes=[
+                    GraphNodeRef(object_type=str(sn.get("objectType", "")), pk=str(sn.get("pk", "")))
+                    for sn in (_dict(y) for y in _list(c.get("sampleNodes")))
+                ],
+            )
+            for c in (_dict(x) for x in _list(d.get("components")))
+        ]
+        removed = [
+            GraphNodeRef(object_type=str(rn.get("objectType", "")), pk=str(rn.get("pk", "")))
+            for rn in (_dict(x) for x in _list(d.get("removedNodes")))
+        ]
+        edges = [_graph_path_edge(_dict(x)) for x in _list(d.get("edges"))]
+        bcc = d.get("baselineComponentCount")
+        csd = d.get("componentSplitDelta")
+        return GraphAnalyticsResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            scenario_id=_str(d.get("scenarioId")),
+            algorithms=tuple(str(a) for a in _list(d.get("algorithms"))),
+            node_count=_int(d.get("nodeCount")),
+            edge_count=_int(d.get("edgeCount")),
+            component_count=_int(d.get("componentCount")),
+            baseline_component_count=_int(bcc) if isinstance(bcc, int) and not isinstance(bcc, bool) else None,
+            component_split_delta=_int(csd) if isinstance(csd, int) and not isinstance(csd, bool) else None,
+            removed_nodes=removed,
+            nodes=nodes,
+            components=comps,
+            edges=edges,
+        )
+
+    def motifs(
+        self,
+        hops: Sequence[Union[GraphMotifHop, JSONObject]],
+        *,
+        seeds: Optional[Sequence[Union[GraphNodeRef, JSONObject]]] = None,
+        object_set: Optional[Union[ObjectSetExpr, JSONObject]] = None,
+        start_where: Optional[Union[Where[Any], JSONObject]] = None,
+        allow_cycles: Optional[bool] = None,
+        limit: Optional[int] = None,
+        max_nodes: Optional[int] = None,
+        max_edges: Optional[int] = None,
+        scenario_id: Optional[str] = None,
+        ontology_version: Optional[int] = None,
+    ) -> GraphMotifResult:
+        body: JSONObject = {
+            "hops": [h.to_json() if isinstance(h, GraphMotifHop) else dict(h) for h in hops],
+        }
+        if seeds:
+            body["seeds"] = [s.to_json() if isinstance(s, GraphNodeRef) else dict(s) for s in seeds]
+        if object_set is not None:
+            body["objectSet"] = _unwrap_object_set(object_set)
+        if start_where is not None:
+            body["startWhere"] = start_where.to_json() if isinstance(start_where, Where) else dict(start_where)
+        if allow_cycles is not None:
+            body["allowCycles"] = allow_cycles
+        if limit is not None:
+            body["limit"] = limit
+        if max_nodes is not None:
+            body["maxNodes"] = max_nodes
+        if max_edges is not None:
+            body["maxEdges"] = max_edges
+        if scenario_id:
+            body["scenarioId"] = scenario_id
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/graph/motifs", body)
+        paths = [
+            GraphMotifMatch(
+                nodes=[_graph_path_node(_dict(n)) for n in _list(p.get("nodes"))],
+                edges=[_graph_path_edge(_dict(e)) for e in _list(p.get("edges"))],
+            )
+            for p in (_dict(x) for x in _list(d.get("paths")))
+        ]
+        return GraphMotifResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            scenario_id=_str(d.get("scenarioId")),
+            match_count=_int(d.get("matchCount")),
+            truncated=bool(d.get("truncated", False)),
+            explored_nodes=_int(d.get("exploredNodes")),
+            explored_edges=_int(d.get("exploredEdges")),
+            paths=paths,
+        )
+
+    def shortest_path(
+        self,
+        from_node: Union[GraphNodeRef, JSONObject],
+        to_node: Union[GraphNodeRef, JSONObject],
+        *,
+        max_hops: Optional[int] = None,
+        max_visited: Optional[int] = None,
+        link_types: Optional[Sequence[str]] = None,
+        as_of: Optional[str] = None,
+        ontology_version: Optional[int] = None,
+    ) -> ShortestPathResult:
+        body: JSONObject = {
+            "from": from_node.to_json() if isinstance(from_node, GraphNodeRef) else dict(from_node),
+            "to": to_node.to_json() if isinstance(to_node, GraphNodeRef) else dict(to_node),
+        }
+        if max_hops is not None:
+            body["maxHops"] = max_hops
+        if max_visited is not None:
+            body["maxVisited"] = max_visited
+        if link_types:
+            body["linkTypes"] = list(link_types)
+        if as_of:
+            body["asOf"] = as_of
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/graph/shortestPath", body)
+        return ShortestPathResult(
+            found=bool(d.get("found", False)),
+            hops=_int(d.get("hops")),
+            visited_count=_int(d.get("visitedCount")),
+            path=[_graph_path_node(_dict(n)) for n in _list(d.get("path"))],
+            edges=[_graph_path_edge(_dict(e)) for e in _list(d.get("edges"))],
+            as_of=_str(d.get("asOf")),
+            ontology_version=_int(d.get("ontologyVersion")),
         )

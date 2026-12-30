@@ -758,11 +758,35 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		}
 		body["objectSet"] = normalizeObjectSetMap(osMap)
 		return backendResult(backend.TimeSeriesRollup(ctx, h, body)), nil
+	case ToolTimeSeriesCorrelate:
+		if _, ok := args["left"].(map[string]any); !ok {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "left" must be an object`}
+		}
+		if _, ok := args["right"].(map[string]any); !ok {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "right" must be an object`}
+		}
+		return backendResult(backend.TimeSeriesCorrelate(ctx, h, args)), nil
+	case ToolTimeSeriesEventsOverlay:
+		if e := need("objectType", "pk"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			if k == "scenarioId" {
+				continue
+			}
+			body[k] = v
+		}
+		return backendResult(backend.TimeSeriesEventsOverlay(ctx, h, body, str(args, "scenarioId"))), nil
 	case ToolProcessFlowAnalyze:
 		objType := str(args, "objectType")
 		_, hasSet := args["objectSet"].(map[string]any)
-		if objType == "" && !hasSet {
-			return nil, &protoErr{Code: CodeInvalidParams, Message: `either "objectType" or "objectSet" is required`}
+		stages, _ := args["stages"].([]any)
+		if objType == "" && !hasSet && len(stages) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `either "objectType", "objectSet", or "stages" is required`}
 		}
 		if objType != "" && ont.ObjectTypes[objType] == nil {
 			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown objectType %q", objType)}
@@ -777,9 +801,54 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 					v = normalizeWhereMap(wm)
 				}
 			}
+			if k == "objectSet" {
+				if om, ok := v.(map[string]any); ok {
+					v = normalizeObjectSetMap(om)
+				}
+			}
 			body[k] = v
 		}
 		return backendResult(backend.AnalyzeProcessFlow(ctx, h, body, str(args, "scenarioId"))), nil
+	case ToolGraphAnalytics:
+		seeds, _ := args["seeds"].([]any)
+		osMap, hasSet := args["objectSet"].(map[string]any)
+		if len(seeds) == 0 && !hasSet {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `either "seeds" or "objectSet" is required`}
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			if k == "scenarioId" {
+				continue
+			}
+			if k == "objectSet" && hasSet {
+				v = normalizeObjectSetMap(osMap)
+			}
+			body[k] = v
+		}
+		return backendResult(backend.GraphAnalytics(ctx, h, body, str(args, "scenarioId"))), nil
+	case ToolGraphMotifs:
+		hops, ok := args["hops"].([]any)
+		if !ok || len(hops) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "hops" must be a non-empty array`}
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			if k == "scenarioId" {
+				continue
+			}
+			if k == "objectSet" {
+				if om, ok := v.(map[string]any); ok {
+					v = normalizeObjectSetMap(om)
+				}
+			}
+			if k == "startWhere" {
+				if wm, ok := v.(map[string]any); ok {
+					v = normalizeWhereMap(wm)
+				}
+			}
+			body[k] = v
+		}
+		return backendResult(backend.GraphMotifs(ctx, h, body, str(args, "scenarioId"))), nil
 	case ToolMediaReferenceMeta:
 		if e := need("objectType", "pk", "property"); e != nil {
 			return nil, e

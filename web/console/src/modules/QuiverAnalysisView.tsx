@@ -38,6 +38,7 @@ import {
 import {
   aggregateObjectSet,
   analyzeProcessFlow,
+  correlateTimeSeries,
   createBranch,
   createQuiverBoard,
   deleteQuiverBoard,
@@ -56,6 +57,10 @@ import {
   type SessionConfig,
 } from "../api";
 import { GovernedExportModal } from "../components/GovernedExportModal";
+import {
+  QuiverCorrelateCardView,
+  QuiverEventsOverlayPanel,
+} from "../components/QuiverCorrelateAndOverlayPanel";
 import {
   QuiverDetectedWindowsTable,
   QuiverFleetRollupCardView,
@@ -88,8 +93,10 @@ import type {
   ObjectType,
   ObjectView,
   ProcessAnalyzeResponse,
+  ProcessStageSpec,
   QuiverBoard,
   QuiverBoardShare,
+  TimeSeriesCorrelateResult,
   TimeSeriesFormulaResult,
   TimeSeriesFormulaStep,
   TimeSeriesPointsResult,
@@ -108,6 +115,7 @@ export type QuiverCardKind =
   | "timeseries"
   | "timeseries_formula"
   | "timeseries_rollup"
+  | "timeseries_correlate"
   | "process_flow";
 
 export interface QuiverCardConfig {
@@ -155,6 +163,15 @@ export interface QuiverCardConfig {
   formulaMaxGap?: string;
   formulaFromUnit?: string;
   formulaToUnit?: string;
+  formulaForecastMethod?: "linear" | "holt_winters";
+  formulaHorizonSteps?: number;
+  formulaPeriodSteps?: number;
+  formulaDamping?: number;
+  // correlate
+  correlateRightObjectType?: string;
+  correlateRightProperty?: string;
+  correlateRightPk?: string;
+  correlateMaxLag?: number;
   // fleet timeseries rollup
   rollupPerObjectAgg?: "avg" | "min" | "max" | "sum" | "last";
   rollupGroupBy?: string;
@@ -162,6 +179,10 @@ export interface QuiverCardConfig {
   processStateProperty?: string;
   processSlaSeconds?: number;
   processWindowDays?: number;
+  processStage2Link?: string;
+  processStage2ObjectType?: string;
+  processStage2StateProperty?: string;
+  processRootCauseDims?: string;
 }
 
 interface CardRuntimeState {
@@ -173,6 +194,7 @@ interface CardRuntimeState {
   tsSeries?: Array<{ pk: string; label: string; result: TimeSeriesPointsResult }>;
   tsFormula?: TimeSeriesFormulaResult;
   tsRollup?: TimeSeriesRollupResult;
+  tsCorrelate?: TimeSeriesCorrelateResult;
   processFlow?: ProcessAnalyzeResponse;
 }
 
@@ -667,6 +689,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             } else if (op === "convertUnit") {
               step.fromUnit = card.formulaFromUnit || "C";
               step.toUnit = card.formulaToUnit || "F";
+            } else if (op === "forecast") {
+              step.method = card.formulaForecastMethod || "linear";
+              step.horizonSteps = Math.max(1, Math.min(365, Number(card.formulaHorizonSteps) || 12));
+              if (card.formulaPeriodSteps && Number(card.formulaPeriodSteps) >= 2) {
+                step.periodSteps = Number(card.formulaPeriodSteps);
+              }
+              if (card.formulaDamping && Number(card.formulaDamping) > 0 && Number(card.formulaDamping) <= 1) {
+                step.damping = Number(card.formulaDamping);
+              }
             } else if (op === "binaryOp") {
               const pk2 = card.formulaSecondPk || candidates[1]?.pk || pk1;
               seriesRefs.push({
@@ -716,6 +747,46 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsRollup: rRes } }));
           return;
         }
+        if (card.kind === "timeseries_correlate") {
+          const leftOT = card.tsObjectType || tsProps[0]?.objectType || "";
+          const leftProp = card.tsProperty || tsProps[0]?.property || "";
+          const rightOT = card.correlateRightObjectType || tsProps[1]?.objectType || leftOT;
+          const rightProp = card.correlateRightProperty || tsProps[1]?.property || leftProp;
+          if (!leftOT || !leftProp || !rightOT || !rightProp) {
+            setRuntime((prev) => ({
+              ...prev,
+              [card.id]: { loading: false, error: t("quiverFormula.noSeriesHint") },
+            }));
+            return;
+          }
+          let leftCands = tsCandidates[leftOT];
+          if (!leftCands) {
+            const p = await searchObjects(session, leftOT, { pageSize: 12 });
+            leftCands = p.data ?? [];
+            setTsCandidates((prev) => ({ ...prev, [leftOT]: leftCands }));
+          }
+          let rightCands = tsCandidates[rightOT];
+          if (!rightCands) {
+            const p = await searchObjects(session, rightOT, { pageSize: 12 });
+            rightCands = p.data ?? [];
+            setTsCandidates((prev) => ({ ...prev, [rightOT]: rightCands }));
+          }
+          const leftPk = card.tsObjectPks?.[0] || leftCands[0]?.pk || "";
+          const rightPk = card.correlateRightPk || rightCands[1]?.pk || rightCands[0]?.pk || leftPk;
+          if (!leftPk || !rightPk) {
+            setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsCorrelate: undefined } }));
+            return;
+          }
+          const cRes = await correlateTimeSeries(session, {
+            left: { alias: "left", objectType: leftOT, pk: leftPk, property: leftProp },
+            right: { alias: "right", objectType: rightOT, pk: rightPk, property: rightProp },
+            interval: card.tsInterval || "1h",
+            agg: card.tsAgg || "avg",
+            maxLagSteps: Math.max(0, Math.min(120, Number(card.correlateMaxLag) || 12)),
+          });
+          setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsCorrelate: cRes } }));
+          return;
+        }
         if (card.kind === "process_flow") {
           const ast = resolved.astMap[card.id];
           const otName = resolved.otMap[card.id] || card.objectType || "";
@@ -729,9 +800,29 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           const winDays = card.processWindowDays && card.processWindowDays > 0 ? card.processWindowDays : 90;
           const to = new Date();
           const from = new Date(to.getTime() - winDays * 24 * 3600 * 1000);
+          const stages: ProcessStageSpec[] | undefined =
+            card.processStage2Link && card.processStage2ObjectType && otName
+              ? [
+                  {
+                    objectType: otName,
+                    ...(card.processStateProperty ? { stateProperty: card.processStateProperty } : {}),
+                  },
+                  {
+                    objectType: card.processStage2ObjectType,
+                    linkFromPrev: card.processStage2Link,
+                    ...(card.processStage2StateProperty ? { stateProperty: card.processStage2StateProperty } : {}),
+                  },
+                ]
+              : undefined;
+          const rootCauseDimensions = (card.processRootCauseDims || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
           const pfRes = await analyzeProcessFlow(session, {
             ...(ast ? { objectSet: ast } : { objectType: otName }),
             ...(card.processStateProperty ? { stateProperty: card.processStateProperty } : {}),
+            ...(stages ? { stages } : {}),
+            ...(rootCauseDimensions.length > 0 ? { rootCauseDimensions } : {}),
             from: from.toISOString(),
             to: to.toISOString(),
             ...(card.processSlaSeconds && card.processSlaSeconds > 0
@@ -866,6 +957,23 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         rollupPerObjectAgg: "avg",
         rollupGroupBy: "",
       };
+    } else if (kind === "timeseries_correlate") {
+      const ts1 = tsProps[0];
+      const ts2 = tsProps[1] || tsProps[0];
+      next = {
+        id,
+        kind: "timeseries_correlate",
+        title: t("quiverAdvanced.correlateCardTitle"),
+        tsObjectType: ts1?.objectType || lastOT,
+        tsProperty: ts1?.property || "",
+        tsObjectPks: [],
+        correlateRightObjectType: ts2?.objectType || ts1?.objectType || lastOT,
+        correlateRightProperty: ts2?.property || ts1?.property || "",
+        correlateRightPk: "",
+        correlateMaxLag: 12,
+        tsInterval: "1h",
+        tsAgg: "avg",
+      };
     } else if (kind === "timeseries_formula") {
       const ts = tsProps[0];
       next = {
@@ -887,6 +995,8 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         formulaThresholdValue: 650,
         formulaMinDuration: "0s",
         formulaMaxGap: "0s",
+        formulaForecastMethod: "linear",
+        formulaHorizonSteps: 12,
       };
     } else {
       const ts = tsProps[0];
@@ -1232,6 +1342,8 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
       case "aggregate":
         return <BarChart3 size={14} />;
       case "timeseries":
+      case "timeseries_rollup":
+      case "timeseries_correlate":
         return <Activity size={14} />;
       case "timeseries_formula":
         return <Sparkles size={14} />;
@@ -1385,6 +1497,14 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               data-testid="quiver-add-timeseries-rollup"
             >
               {t("quiverRollup.addRollupBtn")}
+            </Button>
+            <Button
+              size="xs"
+              icon={<Activity size={12} />}
+              onClick={() => addCard("timeseries_correlate")}
+              data-testid="quiver-add-ts-correlate-btn"
+            >
+              {t("quiverAdvanced.correlateCardBtn")}
             </Button>
             <Button
               size="xs"
@@ -1976,6 +2096,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             <option value="shift">{t("quiverFormula.opShift")}</option>
                             <option value="binaryOp">{t("quiverFormula.opBinaryOp")}</option>
                             <option value="convertUnit">{t("quiverFormula.opConvertUnit")}</option>
+                            <option value="forecast">{t("quiverAdvanced.opForecast")}</option>
                           </Select>
                         </div>
                         {(card.formulaOp === "rollingMean" ||
@@ -2106,6 +2227,64 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               />
                             </div>
                           </>
+                        )}
+                        {card.formulaOp === "forecast" && (
+                          <div className="col-span-1 sm:col-span-3 grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="quiver-forecast-controls">
+                            <div>
+                              <FieldLabel>{t("quiverAdvanced.forecastMethodLabel")}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={card.formulaForecastMethod || "linear"}
+                                onChange={(e) =>
+                                  updateCard(card.id, {
+                                    formulaForecastMethod: e.target.value as "linear" | "holt_winters",
+                                  })
+                                }
+                                data-testid="quiver-forecast-method-select"
+                              >
+                                <option value="linear">{t("quiverAdvanced.forecastLinear")}</option>
+                                <option value="holt_winters">{t("quiverAdvanced.forecastHoltWinters")}</option>
+                              </Select>
+                            </div>
+                            <div>
+                              <FieldLabel>{t("quiverAdvanced.forecastHorizonLabel")}</FieldLabel>
+                              <Input
+                                type="number"
+                                min={1}
+                                max={365}
+                                value={String(card.formulaHorizonSteps ?? 12)}
+                                onChange={(e) =>
+                                  updateCard(card.id, {
+                                    formulaHorizonSteps: Math.max(1, Math.min(365, Number(e.target.value) || 12)),
+                                  })
+                                }
+                                data-testid="quiver-forecast-horizon-input"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("quiverAdvanced.forecastPeriodLabel")}</FieldLabel>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={168}
+                                value={String(card.formulaPeriodSteps ?? 0)}
+                                onChange={(e) =>
+                                  updateCard(card.id, { formulaPeriodSteps: Math.max(0, Number(e.target.value) || 0) })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("quiverAdvanced.forecastDampingLabel")}</FieldLabel>
+                              <Input
+                                type="number"
+                                step="0.05"
+                                min={0}
+                                max={1}
+                                value={String(card.formulaDamping ?? 0)}
+                                onChange={(e) => updateCard(card.id, { formulaDamping: Number(e.target.value) || 0 })}
+                              />
+                            </div>
+                          </div>
                         )}
                         {card.formulaOp === "binaryOp" && (
                           <div>
@@ -2315,9 +2494,75 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                     </div>
                   )}
 
+                  {card.kind === "timeseries_correlate" && (
+                    <div className="grid grid-cols-1 sm:grid-cols-6 items-end gap-2" data-testid={`quiver-ts-correlate-config-${card.id}`}>
+                      <div className="sm:col-span-2">
+                        <FieldLabel>{t("quiverAdvanced.correlateLeftLabel")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={`${card.tsObjectType || ""}.${card.tsProperty || ""}`}
+                          onChange={(e) => {
+                            const [ot, prop] = e.target.value.split(".");
+                            updateCard(card.id, { tsObjectType: ot, tsProperty: prop, tsObjectPks: [] });
+                          }}
+                        >
+                          {tsProps.map((tp) => (
+                            <option key={`l-${tp.label}`} value={tp.label}>{tp.label}</option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("quiverAdvanced.correlateLeftPkLabel")}</FieldLabel>
+                        <Input
+                          value={card.tsObjectPks?.[0] || ""}
+                          onChange={(e) => updateCard(card.id, { tsObjectPks: e.target.value ? [e.target.value] : [] })}
+                          placeholder={tsObjList[0]?.pk || "PK"}
+                          data-testid="quiver-correlate-left-pk"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <FieldLabel>{t("quiverAdvanced.correlateRightLabel")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={`${card.correlateRightObjectType || ""}.${card.correlateRightProperty || ""}`}
+                          onChange={(e) => {
+                            const [ot, prop] = e.target.value.split(".");
+                            updateCard(card.id, { correlateRightObjectType: ot, correlateRightProperty: prop });
+                          }}
+                        >
+                          {tsProps.map((tp) => (
+                            <option key={`r-${tp.label}`} value={tp.label}>{tp.label}</option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("quiverAdvanced.correlateMaxLagLabel")}</FieldLabel>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={120}
+                          value={String(card.correlateMaxLag ?? 12)}
+                          onChange={(e) =>
+                            updateCard(card.id, { correlateMaxLag: Math.max(0, Math.min(120, Number(e.target.value) || 0)) })
+                          }
+                          data-testid="quiver-correlate-max-lag"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {card.kind === "process_flow" && (() => {
                     const pfOT = resolvedOT || card.objectType || "";
                     const pfOTSpec = pfOT ? ontology.objectTypes?.[pfOT] : undefined;
+                    const pfNavs = pfOT ? getNavOptions(ontology, pfOT) : [];
+                    const stage2OTSpec = card.processStage2ObjectType
+                      ? ontology.objectTypes?.[card.processStage2ObjectType]
+                      : undefined;
+                    const stage2EnumProps = Object.values(stage2OTSpec?.properties ?? {}).filter((p) => {
+                      if (p.derived || p.type?.base !== "string" || p.type?.elem) return false;
+                      if (stage2OTSpec?.stateMachine?.property === p.apiName) return true;
+                      return (p.constraints?.enum?.length ?? 0) > 0;
+                    });
                     const pfEnumProps = Object.values(pfOTSpec?.properties ?? {}).filter((p) => {
                       if (p.derived || p.type?.base !== "string" || p.type?.elem) return false;
                       if (pfOTSpec?.stateMachine?.property === p.apiName) return true;
@@ -2326,61 +2571,116 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                       return (vt?.constraints?.enum?.length ?? 0) > 0;
                     });
                     return (
-                      <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2" data-testid={`quiver-process-flow-config-${card.id}`}>
-                        <div>
-                          <FieldLabel>{t("processFlow.sourceObjectSetLabel")}</FieldLabel>
-                          <Select
-                            className="w-full"
-                            value={card.sourceCardId || ""}
-                            onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value || undefined })}
-                          >
-                            <option value="">{card.objectType || "--"}</option>
-                            {upstreamOptions.map((u) => (
-                              <option key={u.id} value={u.id}>
-                                {u.title} ({resolved.otMap[u.id] || "?"})
-                              </option>
-                            ))}
-                          </Select>
+                      <div className="flex flex-col gap-2" data-testid={`quiver-process-flow-config-${card.id}`}>
+                        <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2">
+                          <div>
+                            <FieldLabel>{t("processFlow.sourceObjectSetLabel")}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={card.sourceCardId || ""}
+                              onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value || undefined })}
+                            >
+                              <option value="">{card.objectType || "--"}</option>
+                              {upstreamOptions.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.title} ({resolved.otMap[u.id] || "?"})
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderProcessFlowStateProp")}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={card.processStateProperty || ""}
+                              onChange={(e) => updateCard(card.id, { processStateProperty: e.target.value })}
+                            >
+                              <option value="">{t("appBuilder.builderProcessFlowStateAuto")}</option>
+                              {pfEnumProps.map((p) => (
+                                <option key={p.apiName} value={p.apiName}>
+                                  {p.apiName}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderProcessFlowSla")}</FieldLabel>
+                            <Input
+                              type="number"
+                              min={1}
+                              className="w-full"
+                              value={String(card.processSlaSeconds ?? 3600)}
+                              onChange={(e) =>
+                                updateCard(card.id, { processSlaSeconds: Math.max(1, Number(e.target.value) || 3600) })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderProcessFlowWindowDays")}</FieldLabel>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={365}
+                              className="w-full"
+                              value={String(card.processWindowDays ?? 90)}
+                              onChange={(e) =>
+                                updateCard(card.id, { processWindowDays: Math.max(1, Number(e.target.value) || 90) })
+                              }
+                            />
+                          </div>
                         </div>
-                        <div>
-                          <FieldLabel>{t("appBuilder.builderProcessFlowStateProp")}</FieldLabel>
-                          <Select
-                            className="w-full"
-                            value={card.processStateProperty || ""}
-                            onChange={(e) => updateCard(card.id, { processStateProperty: e.target.value })}
-                          >
-                            <option value="">{t("appBuilder.builderProcessFlowStateAuto")}</option>
-                            {pfEnumProps.map((p) => (
-                              <option key={p.apiName} value={p.apiName}>
-                                {p.apiName}
-                              </option>
-                            ))}
-                          </Select>
-                        </div>
-                        <div>
-                          <FieldLabel>{t("appBuilder.builderProcessFlowSla")}</FieldLabel>
-                          <Input
-                            type="number"
-                            min={1}
-                            className="w-full"
-                            value={String(card.processSlaSeconds ?? 3600)}
-                            onChange={(e) =>
-                              updateCard(card.id, { processSlaSeconds: Math.max(1, Number(e.target.value) || 3600) })
-                            }
-                          />
-                        </div>
-                        <div>
-                          <FieldLabel>{t("appBuilder.builderProcessFlowWindowDays")}</FieldLabel>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={365}
-                            className="w-full"
-                            value={String(card.processWindowDays ?? 90)}
-                            onChange={(e) =>
-                              updateCard(card.id, { processWindowDays: Math.max(1, Number(e.target.value) || 90) })
-                            }
-                          />
+                        <div className="grid grid-cols-1 sm:grid-cols-3 items-end gap-2">
+                          <div>
+                            <FieldLabel>{t("processRootCause.interlinkedStage2Label")}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={card.processStage2Link || ""}
+                              onChange={(e) => {
+                                const nav = e.target.value;
+                                const match = pfNavs.find((n) => n.nav === nav);
+                                updateCard(card.id, {
+                                  processStage2Link: nav || undefined,
+                                  processStage2ObjectType: match?.target || undefined,
+                                  processStage2StateProperty:
+                                    match?.target ? ontology.objectTypes?.[match.target]?.stateMachine?.property || "" : undefined,
+                                });
+                              }}
+                              data-testid="quiver-process-stage2-select"
+                            >
+                              <option value="">{t("processRootCause.interlinkedNone")}</option>
+                              {pfNavs.map((n) => (
+                                <option key={n.nav} value={n.nav}>
+                                  {n.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          {card.processStage2Link && (
+                            <div>
+                              <FieldLabel>{t("processRootCause.interlinkedStage2StateLabel")}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={card.processStage2StateProperty || ""}
+                                onChange={(e) => updateCard(card.id, { processStage2StateProperty: e.target.value })}
+                              >
+                                <option value="">{t("appBuilder.builderProcessFlowStateAuto")}</option>
+                                {stage2EnumProps.map((p) => (
+                                  <option key={p.apiName} value={p.apiName}>
+                                    {p.apiName}
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                          )}
+                          <div className={card.processStage2Link ? "" : "sm:col-span-2"}>
+                            <FieldLabel>{t("processRootCause.rootCauseDimsLabel")}</FieldLabel>
+                            <Input
+                              value={card.processRootCauseDims || ""}
+                              onChange={(e) => updateCard(card.id, { processRootCauseDims: e.target.value })}
+                              placeholder={t("processRootCause.rootCauseDimsPlaceholder")}
+                              data-testid="quiver-process-root-cause-input"
+                            />
+                          </div>
                         </div>
                       </div>
                     );
@@ -2490,10 +2790,16 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                     (() => {
                       const derived = st.tsFormula?.series?.find((s) => s.alias === "derived");
                       const primary = st.tsFormula?.series?.find((s) => s.alias === "primary");
+                      const activeFormulaPk = card.tsObjectPks?.[0] || tsObjList[0]?.pk || "";
                       const chartRows = (derived?.points ?? []).map((pt, i) => ({
                         ts: pt.ts.slice(5, 16).replace("T", " "),
                         primary: primary?.points?.[i]?.value,
-                        derived: Number(pt.value.toFixed(4)),
+                        derived: pt.forecast ? undefined : Number(pt.value.toFixed(4)),
+                        forecast: pt.forecast ? Number(pt.value.toFixed(4)) : undefined,
+                        lower80: pt.lower80 != null ? Number(pt.lower80.toFixed(4)) : undefined,
+                        upper80: pt.upper80 != null ? Number(pt.upper80.toFixed(4)) : undefined,
+                        lower95: pt.lower95 != null ? Number(pt.lower95.toFixed(4)) : undefined,
+                        upper95: pt.upper95 != null ? Number(pt.upper95.toFixed(4)) : undefined,
                         upperBand: pt.upperBand != null ? Number(pt.upperBand.toFixed(4)) : undefined,
                         lowerBand: pt.lowerBand != null ? Number(pt.lowerBand.toFixed(4)) : undefined,
                         anomalyValue: pt.anomaly ? Number(pt.value.toFixed(4)) : undefined,
@@ -2504,6 +2810,13 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             <div className="flex items-center gap-2">
                               <Badge tone={(derived.anomalyCount ?? 0) > 0 ? "red" : "green"} data-testid="quiver-formula-anomaly-badge">
                                 {t("quiverFormula.anomaliesBadge", { count: derived.anomalyCount ?? 0 })}
+                              </Badge>
+                            </div>
+                          )}
+                          {derived && derived.op === "forecast" && (
+                            <div className="flex items-center gap-2">
+                              <Badge tone="ai" mono data-testid="quiver-forecast-ci-badge">
+                                {t("quiverAdvanced.forecastCiBadge")}
                               </Badge>
                             </div>
                           )}
@@ -2520,10 +2833,19 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                                   <YAxis tick={{ fontSize: 11 }} />
                                   <Tooltip />
                                   <Legend />
-                                  {primary && card.formulaOp !== "zscoreAnomaly" && (
+                                  {primary && card.formulaOp !== "zscoreAnomaly" && card.formulaOp !== "forecast" && (
                                     <Line type="monotone" dataKey="primary" stroke="#94a3b8" strokeDasharray="4 4" strokeWidth={1.5} dot={false} />
                                   )}
-                                  <Line type="monotone" dataKey="derived" stroke="#2563eb" strokeWidth={2} dot={false} />
+                                  <Line type="monotone" dataKey="derived" stroke="#2563eb" strokeWidth={2} dot={false} connectNulls />
+                                  {card.formulaOp === "forecast" && (
+                                    <>
+                                      <Line type="monotone" dataKey="forecast" stroke="#a855f7" strokeDasharray="5 3" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                                      <Line type="monotone" dataKey="upper80" stroke="#38bdf8" strokeDasharray="2 2" strokeWidth={1.2} dot={false} />
+                                      <Line type="monotone" dataKey="lower80" stroke="#38bdf8" strokeDasharray="2 2" strokeWidth={1.2} dot={false} />
+                                      <Line type="monotone" dataKey="upper95" stroke="#64748b" strokeDasharray="3 3" strokeWidth={1} dot={false} />
+                                      <Line type="monotone" dataKey="lower95" stroke="#64748b" strokeDasharray="3 3" strokeWidth={1} dot={false} />
+                                    </>
+                                  )}
                                   {(card.formulaOp === "zscoreAnomaly" || card.formulaOp === "detectWindows") && (
                                     <>
                                       {card.formulaOp === "zscoreAnomaly" && (
@@ -2547,11 +2869,20 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               unit={derived.unit}
                             />
                           )}
+                          {card.tsObjectType && activeFormulaPk && (
+                            <QuiverEventsOverlayPanel
+                              session={session}
+                              objectType={card.tsObjectType}
+                              pk={activeFormulaPk}
+                            />
+                          )}
                         </div>
                       );
                     })()
                   ) : card.kind === "timeseries_rollup" ? (
                     <QuiverFleetRollupCardView result={st.tsRollup} cardId={card.id} />
+                  ) : card.kind === "timeseries_correlate" ? (
+                    <QuiverCorrelateCardView result={st.tsCorrelate} cardId={card.id} />
                   ) : card.kind === "process_flow" ? (
                     <ProcessFlowDiagram
                       ontology={ontology}
@@ -2561,33 +2892,42 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                       compact
                     />
                   ) : (
-                    <div className="h-[220px] w-full">
-                      {tsOverlayData.length === 0 ? (
-                        <div className="h-full flex items-center justify-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                          {isEn
-                            ? "Select 2+ objects and click Run to overlay federated timeseries curves"
-                            : "点击「计算」叠加多对象联邦时序遥测曲线"}
-                        </div>
-                      ) : (
-                        <ResponsiveContainer width="100%" height="100%">
-                          <LineChart data={tsOverlayData}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
-                            <XAxis dataKey="ts" tick={{ fontSize: 10 }} />
-                            <YAxis tick={{ fontSize: 11 }} />
-                            <Tooltip />
-                            <Legend />
-                            {(st.tsSeries ?? []).map((s, si) => (
-                              <Line
-                                key={s.pk}
-                                type="monotone"
-                                dataKey={s.pk}
-                                stroke={CHART_COLORS[si % CHART_COLORS.length]}
-                                strokeWidth={2}
-                                dot={false}
-                              />
-                            ))}
-                          </LineChart>
-                        </ResponsiveContainer>
+                    <div className="flex flex-col gap-2">
+                      <div className="h-[220px] w-full">
+                        {tsOverlayData.length === 0 ? (
+                          <div className="h-full flex items-center justify-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {isEn
+                              ? "Select 2+ objects and click Run to overlay federated timeseries curves"
+                              : "点击「计算」叠加多对象联邦时序遥测曲线"}
+                          </div>
+                        ) : (
+                          <ResponsiveContainer width="100%" height="100%">
+                            <LineChart data={tsOverlayData}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                              <XAxis dataKey="ts" tick={{ fontSize: 10 }} />
+                              <YAxis tick={{ fontSize: 11 }} />
+                              <Tooltip />
+                              <Legend />
+                              {(st.tsSeries ?? []).map((s, si) => (
+                                <Line
+                                  key={s.pk}
+                                  type="monotone"
+                                  dataKey={s.pk}
+                                  stroke={CHART_COLORS[si % CHART_COLORS.length]}
+                                  strokeWidth={2}
+                                  dot={false}
+                                />
+                              ))}
+                            </LineChart>
+                          </ResponsiveContainer>
+                        )}
+                      </div>
+                      {card.tsObjectType && (card.tsObjectPks?.[0] || st.tsSeries?.[0]?.pk) && (
+                        <QuiverEventsOverlayPanel
+                          session={session}
+                          objectType={card.tsObjectType}
+                          pk={card.tsObjectPks?.[0] || st.tsSeries?.[0]?.pk}
+                        />
                       )}
                     </div>
                   )}

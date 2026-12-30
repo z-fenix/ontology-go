@@ -477,6 +477,16 @@ type TimeSeriesFormulaStep struct {
 	ThresholdValue *float64 `json:"thresholdValue,omitempty"`
 	MinDuration    string   `json:"minDuration,omitempty"`
 	MaxGap         string   `json:"maxGap,omitempty"`
+	FromUnit       string   `json:"fromUnit,omitempty"`
+	ToUnit         string   `json:"toUnit,omitempty"`
+	Method         string   `json:"method,omitempty"`
+	ForecastMethod string   `json:"forecastMethod,omitempty"`
+	HorizonSteps   int      `json:"horizonSteps,omitempty"`
+	PeriodSteps    int      `json:"periodSteps,omitempty"`
+	Damping        *float64 `json:"damping,omitempty"`
+	Alpha          *float64 `json:"alpha,omitempty"`
+	Beta           *float64 `json:"beta,omitempty"`
+	Gamma          *float64 `json:"gamma,omitempty"`
 }
 
 // TimeSeriesFormulaRequest evaluates a deterministic multi-step timeseries formula pipeline.
@@ -498,6 +508,84 @@ type TimeSeriesFormulaPoint struct {
 	LowerBand *float64 `json:"lowerBand,omitempty"`
 	ZScore    *float64 `json:"zscore,omitempty"`
 	Anomaly   bool     `json:"anomaly,omitempty"`
+	Forecast  bool     `json:"forecast,omitempty"`
+	Lower80   *float64 `json:"lower80,omitempty"`
+	Upper80   *float64 `json:"upper80,omitempty"`
+	Lower95   *float64 `json:"lower95,omitempty"`
+	Upper95   *float64 `json:"upper95,omitempty"`
+}
+
+// TimeSeriesCorrelateRequest computes Pearson & Spearman lead/lag cross-correlation across two timeseries.
+type TimeSeriesCorrelateRequest struct {
+	Left            TimeSeriesFormulaRef `json:"left"`
+	Right           TimeSeriesFormulaRef `json:"right"`
+	From            string               `json:"from,omitempty"`
+	To              string               `json:"to,omitempty"`
+	Interval        string               `json:"interval,omitempty"`
+	Agg             string               `json:"agg,omitempty"`
+	MaxLagSteps     *int                 `json:"maxLagSteps,omitempty"`
+	Limit           int                  `json:"limit,omitempty"`
+	OntologyVersion *int64               `json:"ontologyVersion,omitempty"`
+}
+
+// TimeSeriesLagCorrelation reports Pearson and Spearman correlation at one step lag.
+type TimeSeriesLagCorrelation struct {
+	LagSteps         int     `json:"lagSteps"`
+	LagOffsetSeconds float64 `json:"lagOffsetSeconds"`
+	OverlapCount     int     `json:"overlapCount"`
+	Pearson          float64 `json:"pearson"`
+	Spearman         float64 `json:"spearman"`
+}
+
+// TimeSeriesCorrelateResult is returned by TimeSeriesClient.Correlate.
+type TimeSeriesCorrelateResult struct {
+	OntologyVersion     int64                      `json:"ontologyVersion"`
+	Interval            string                     `json:"interval"`
+	StepIntervalSeconds float64                    `json:"stepIntervalSeconds"`
+	AlignedPointCount   int                        `json:"alignedPointCount"`
+	MaxLagSteps         int                        `json:"maxLagSteps"`
+	BestPearsonLag      int                        `json:"bestPearsonLag"`
+	BestPearson         float64                    `json:"bestPearson"`
+	BestSpearmanLag     int                        `json:"bestSpearmanLag"`
+	BestSpearman        float64                    `json:"bestSpearman"`
+	Lags                []TimeSeriesLagCorrelation `json:"lags"`
+}
+
+// TimeSeriesEventsOverlayRequest fetches security-trimmed ontology state transitions and action markers.
+type TimeSeriesEventsOverlayRequest struct {
+	ObjectType      string   `json:"objectType"`
+	PK              string   `json:"pk"`
+	From            string   `json:"from,omitempty"`
+	To              string   `json:"to,omitempty"`
+	Properties      []string `json:"properties,omitempty"`
+	IncludeActions  *bool    `json:"includeActions,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
+	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+}
+
+// TimeSeriesOverlayEvent is one state transition, property change, or executed action marker.
+type TimeSeriesOverlayEvent struct {
+	TS         string `json:"ts"`
+	Kind       string `json:"kind"`
+	ObjectType string `json:"objectType"`
+	PK         string `json:"pk"`
+	Property   string `json:"property,omitempty"`
+	FromValue  any    `json:"fromValue,omitempty"`
+	ToValue    any    `json:"toValue,omitempty"`
+	ActionType string `json:"actionType,omitempty"`
+	ActionRID  string `json:"actionRid,omitempty"`
+	Actor      string `json:"actor,omitempty"`
+	Summary    string `json:"summary"`
+}
+
+// TimeSeriesEventsOverlayResult is returned by TimeSeriesClient.EventsOverlay.
+type TimeSeriesEventsOverlayResult struct {
+	ObjectType      string                   `json:"objectType"`
+	PK              string                   `json:"pk"`
+	From            string                   `json:"from,omitempty"`
+	To              string                   `json:"to,omitempty"`
+	OntologyVersion int64                    `json:"ontologyVersion"`
+	Events          []TimeSeriesOverlayEvent `json:"events"`
 }
 
 // TimeWindow is one contiguous anomaly interval emitted by detectWindows.
@@ -923,20 +1011,58 @@ type SecurityExplainResult struct {
 	Actions          []SecurityExplainAction   `json:"actions"`
 }
 
+// ProcessStageSpec declares one object stage in an interlinked multi-object process mining query.
+type ProcessStageSpec struct {
+	ObjectType     string   `json:"objectType"`
+	StateProperty  string   `json:"stateProperty,omitempty"`
+	LinkFromPrev   string   `json:"linkFromPrev,omitempty"`
+	TerminalStates []string `json:"terminalStates,omitempty"`
+}
+
+// ProcessStageFunnelStep summarizes conversion and cross-object handoff waits for one stage.
+type ProcessStageFunnelStep struct {
+	StageIndex               int     `json:"stageIndex"`
+	ObjectType               string  `json:"objectType"`
+	StateProperty            string  `json:"stateProperty,omitempty"`
+	LinkFromPrev             string  `json:"linkFromPrev,omitempty"`
+	ReachedCases             int64   `json:"reachedCases"`
+	ConversionFromStart      float64 `json:"conversionFromStart"`
+	ConversionFromPrev       float64 `json:"conversionFromPrev"`
+	MedianHandoffWaitSeconds float64 `json:"medianHandoffWaitSeconds"`
+	P90HandoffWaitSeconds    float64 `json:"p90HandoffWaitSeconds"`
+	P95HandoffWaitSeconds    float64 `json:"p95HandoffWaitSeconds"`
+	MedianStageDwellSeconds  float64 `json:"medianStageDwellSeconds"`
+}
+
+// ProcessRootCauseAttribution ranks discrete dimension values by slow/non-compliant risk Lift Ratio.
+type ProcessRootCauseAttribution struct {
+	Dimension             string  `json:"dimension"`
+	Value                 string  `json:"value"`
+	SupportCount          int64   `json:"supportCount"`
+	SupportShare          float64 `json:"supportShare"`
+	ViolatedCount         int64   `json:"violatedCount"`
+	ViolationRate         float64 `json:"violationRate"`
+	BaselineViolationRate float64 `json:"baselineViolationRate"`
+	LiftRatio             float64 `json:"liftRatio"`
+	MedianCycleSeconds    float64 `json:"medianCycleSeconds"`
+}
+
 // ProcessAnalyzeRequest defines the payload for POST /process/analyze.
 type ProcessAnalyzeRequest struct {
-	ObjectType          string       `json:"objectType,omitempty"`
-	ObjectSet           ObjectSetDef `json:"objectSet,omitempty"`
-	Where               Where        `json:"where,omitempty"`
-	StateProperty       string       `json:"stateProperty,omitempty"`
-	From                string       `json:"from,omitempty"`
-	To                  string       `json:"to,omitempty"`
-	SLAThresholdSeconds float64      `json:"slaThresholdSeconds,omitempty"`
-	TopVariants         int          `json:"topVariants,omitempty"`
-	MaxCases            int          `json:"maxCases,omitempty"`
-	MaxEvents           int          `json:"maxEvents,omitempty"`
-	TerminalStates      []string     `json:"terminalStates,omitempty"`
-	OntologyVersion     *int64       `json:"ontologyVersion,omitempty"`
+	ObjectType          string             `json:"objectType,omitempty"`
+	ObjectSet           ObjectSetDef       `json:"objectSet,omitempty"`
+	Where               Where              `json:"where,omitempty"`
+	StateProperty       string             `json:"stateProperty,omitempty"`
+	Stages              []ProcessStageSpec `json:"stages,omitempty"`
+	RootCauseDimensions []string           `json:"rootCauseDimensions,omitempty"`
+	From                string             `json:"from,omitempty"`
+	To                  string             `json:"to,omitempty"`
+	SLAThresholdSeconds float64            `json:"slaThresholdSeconds,omitempty"`
+	TopVariants         int                `json:"topVariants,omitempty"`
+	MaxCases            int                `json:"maxCases,omitempty"`
+	MaxEvents           int                `json:"maxEvents,omitempty"`
+	TerminalStates      []string           `json:"terminalStates,omitempty"`
+	OntologyVersion     *int64             `json:"ontologyVersion,omitempty"`
 }
 
 // ProcessFlowNode summarizes dwell times and SLA breaches for one lifecycle state.
@@ -961,6 +1087,7 @@ type ProcessFlowEdge struct {
 	Ratio                   float64 `json:"ratio"`
 	MedianTransitionSeconds float64 `json:"medianTransitionSeconds"`
 	IsRework                bool    `json:"isRework"`
+	IsCrossObject           bool    `json:"isCrossObject,omitempty"`
 }
 
 // ProcessFlowVariant summarizes one distinct end-to-end state sequence path.
@@ -978,22 +1105,177 @@ type ProcessFlowSummary struct {
 	TotalTransitions   int64   `json:"totalTransitions"`
 	ReworkRate         float64 `json:"reworkRate"`
 	MedianCycleSeconds float64 `json:"medianCycleSeconds"`
+	P50CycleSeconds    float64 `json:"p50CycleSeconds,omitempty"`
+	P90CycleSeconds    float64 `json:"p90CycleSeconds,omitempty"`
+	P95CycleSeconds    float64 `json:"p95CycleSeconds,omitempty"`
+	ViolatedCases      int64   `json:"violatedCases,omitempty"`
+	ViolationRate      float64 `json:"violationRate,omitempty"`
 	ScenarioID         string  `json:"scenarioId,omitempty"`
 }
 
 // ProcessAnalyzeResponse is returned by POST /process/analyze.
 type ProcessAnalyzeResponse struct {
-	ObjectType          string               `json:"objectType"`
-	StateProperty       string               `json:"stateProperty"`
-	From                string               `json:"from"`
-	To                  string               `json:"to"`
-	SLAThresholdSeconds float64              `json:"slaThresholdSeconds,omitempty"`
-	Nodes               []ProcessFlowNode    `json:"nodes"`
-	Edges               []ProcessFlowEdge    `json:"edges"`
-	TopVariants         []ProcessFlowVariant `json:"topVariants"`
-	Summary             ProcessFlowSummary   `json:"summary"`
-	OntologyVersion     int64                `json:"ontologyVersion"`
-	Visibility          string               `json:"visibility"`
+	ObjectType            string                        `json:"objectType"`
+	StateProperty         string                        `json:"stateProperty"`
+	From                  string                        `json:"from"`
+	To                    string                        `json:"to"`
+	SLAThresholdSeconds   float64                       `json:"slaThresholdSeconds,omitempty"`
+	Nodes                 []ProcessFlowNode             `json:"nodes"`
+	Edges                 []ProcessFlowEdge             `json:"edges"`
+	TopVariants           []ProcessFlowVariant          `json:"topVariants"`
+	StageFunnel           []ProcessStageFunnelStep      `json:"stageFunnel,omitempty"`
+	RootCauseAttributions []ProcessRootCauseAttribution `json:"rootCauseAttributions,omitempty"`
+	Summary               ProcessFlowSummary            `json:"summary"`
+	OntologyVersion       int64                         `json:"ontologyVersion"`
+	Visibility            string                        `json:"visibility"`
+}
+
+// GraphNodeRef identifies one ontology object in graph analytics or motif matching.
+type GraphNodeRef struct {
+	ObjectType string `json:"objectType"`
+	PK         string `json:"pk"`
+}
+
+// GraphPathNode is one security-trimmed node along a graph path.
+type GraphPathNode struct {
+	ObjectType string         `json:"objectType"`
+	PK         string         `json:"pk"`
+	Title      string         `json:"title"`
+	Properties map[string]any `json:"properties,omitempty"`
+	Redacted   []string       `json:"__redacted,omitempty"`
+	Markings   []string       `json:"markings,omitempty"`
+}
+
+// GraphPathEdge is one traversed relationship step along a graph path.
+type GraphPathEdge struct {
+	FromObjectType string `json:"fromObjectType"`
+	FromPK         string `json:"fromPk"`
+	ToObjectType   string `json:"toObjectType"`
+	ToPK           string `json:"toPk"`
+	LinkType       string `json:"linkType"`
+	NavName        string `json:"navName"`
+}
+
+// ShortestPathRequest finds a security-trimmed BFS shortest path between two objects.
+type ShortestPathRequest struct {
+	From            GraphNodeRef `json:"from"`
+	To              GraphNodeRef `json:"to"`
+	MaxHops         int          `json:"maxHops,omitempty"`
+	MaxVisited      int          `json:"maxVisited,omitempty"`
+	LinkTypes       []string     `json:"linkTypes,omitempty"`
+	AsOf            string       `json:"asOf,omitempty"`
+	OntologyVersion *int64       `json:"ontologyVersion,omitempty"`
+}
+
+// ShortestPathResult is returned by GraphClient.ShortestPath.
+type ShortestPathResult struct {
+	Found           bool            `json:"found"`
+	Hops            int             `json:"hops"`
+	VisitedCount    int             `json:"visitedCount"`
+	Path            []GraphPathNode `json:"path"`
+	Edges           []GraphPathEdge `json:"edges"`
+	AsOf            string          `json:"asOf,omitempty"`
+	OntologyVersion int64           `json:"ontologyVersion"`
+}
+
+// GraphAnalyticsRequest runs security-trimmed subgraph topology algorithms with optional CoW Scenario delta.
+type GraphAnalyticsRequest struct {
+	Seeds           []GraphNodeRef `json:"seeds,omitempty"`
+	ObjectSet       ObjectSetDef   `json:"objectSet,omitempty"`
+	LinkTypes       []string       `json:"linkTypes,omitempty"`
+	MaxHops         int            `json:"maxHops,omitempty"`
+	MaxNodes        int            `json:"maxNodes,omitempty"`
+	MaxEdges        int            `json:"maxEdges,omitempty"`
+	Algorithms      []string       `json:"algorithms,omitempty"`
+	Directed        bool           `json:"directed,omitempty"`
+	DampingFactor   float64        `json:"dampingFactor,omitempty"`
+	ScenarioID      string         `json:"scenarioId,omitempty"`
+	CompareBaseline *bool          `json:"compareBaseline,omitempty"`
+	IncludeEdges    bool           `json:"includeEdges,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
+}
+
+// GraphNodeMetrics holds topology centrality and connected-component metrics for one node.
+type GraphNodeMetrics struct {
+	ObjectType          string   `json:"objectType"`
+	PK                  string   `json:"pk"`
+	Title               string   `json:"title"`
+	Hop                 int      `json:"hop"`
+	InDegree            int      `json:"inDegree"`
+	OutDegree           int      `json:"outDegree"`
+	TotalDegree         int      `json:"totalDegree"`
+	DegreeDelta         *int     `json:"degreeDelta,omitempty"`
+	PageRank            float64  `json:"pageRank"`
+	PageRankDelta       *float64 `json:"pageRankDelta,omitempty"`
+	Betweenness         float64  `json:"betweenness"`
+	BetweennessDelta    *float64 `json:"betweennessDelta,omitempty"`
+	ComponentID         int      `json:"componentId"`
+	ComponentSize       int      `json:"componentSize"`
+	BaselineComponentID *int     `json:"baselineComponentId,omitempty"`
+}
+
+// GraphComponentSummary summarizes one weakly connected component.
+type GraphComponentSummary struct {
+	ComponentID int            `json:"componentId"`
+	Size        int            `json:"size"`
+	SampleNodes []GraphNodeRef `json:"sampleNodes"`
+}
+
+// GraphAnalyticsResult is returned by GraphClient.Analytics.
+type GraphAnalyticsResult struct {
+	OntologyVersion        int64                   `json:"ontologyVersion"`
+	ScenarioID             string                  `json:"scenarioId,omitempty"`
+	Algorithms             []string                `json:"algorithms"`
+	NodeCount              int                     `json:"nodeCount"`
+	EdgeCount              int                     `json:"edgeCount"`
+	ComponentCount         int                     `json:"componentCount"`
+	BaselineComponentCount *int                    `json:"baselineComponentCount,omitempty"`
+	ComponentSplitDelta    *int                    `json:"componentSplitDelta,omitempty"`
+	RemovedNodes           []GraphNodeRef          `json:"removedNodes,omitempty"`
+	Nodes                  []GraphNodeMetrics      `json:"nodes"`
+	Components             []GraphComponentSummary `json:"components"`
+	Edges                  []GraphPathEdge         `json:"edges,omitempty"`
+}
+
+// GraphMotifHop declares one typed hop constraint in POST /graph/motifs.
+type GraphMotifHop struct {
+	FromType  string `json:"fromType"`
+	Link      string `json:"link"`
+	Direction string `json:"direction,omitempty"`
+	ToType    string `json:"toType"`
+	NodeWhere Where  `json:"nodeWhere,omitempty"`
+	EdgeWhere Where  `json:"edgeWhere,omitempty"`
+}
+
+// GraphMotifRequest finds all security-trimmed multi-hop paths matching an ordered typed motif.
+type GraphMotifRequest struct {
+	Seeds           []GraphNodeRef  `json:"seeds,omitempty"`
+	ObjectSet       ObjectSetDef    `json:"objectSet,omitempty"`
+	StartWhere      Where           `json:"startWhere,omitempty"`
+	Hops            []GraphMotifHop `json:"hops"`
+	AllowCycles     bool            `json:"allowCycles,omitempty"`
+	Limit           int             `json:"limit,omitempty"`
+	MaxNodes        int             `json:"maxNodes,omitempty"`
+	MaxEdges        int             `json:"maxEdges,omitempty"`
+	ScenarioID      string          `json:"scenarioId,omitempty"`
+	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
+}
+
+// GraphMotifMatch is one complete multi-hop path matching the motif.
+type GraphMotifMatch struct {
+	Nodes []GraphPathNode `json:"nodes"`
+	Edges []GraphPathEdge `json:"edges"`
+}
+
+// GraphMotifResult is returned by GraphClient.Motifs.
+type GraphMotifResult struct {
+	OntologyVersion int64             `json:"ontologyVersion"`
+	ScenarioID      string            `json:"scenarioId,omitempty"`
+	MatchCount      int               `json:"matchCount"`
+	Truncated       bool              `json:"truncated,omitempty"`
+	ExploredNodes   int               `json:"exploredNodes"`
+	ExploredEdges   int               `json:"exploredEdges"`
+	Paths           []GraphMotifMatch `json:"paths"`
 }
 
 // DuplicateFieldScore reports one matched property's similarity contribution.
@@ -2440,6 +2722,22 @@ func (c *TimeSeriesClient) Rollup(ctx context.Context, req TimeSeriesRollupReque
 	return &out, nil
 }
 
+func (c *TimeSeriesClient) Correlate(ctx context.Context, req TimeSeriesCorrelateRequest) (*TimeSeriesCorrelateResult, error) {
+	var out TimeSeriesCorrelateResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/correlate", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *TimeSeriesClient) EventsOverlay(ctx context.Context, req TimeSeriesEventsOverlayRequest) (*TimeSeriesEventsOverlayResult, error) {
+	var out TimeSeriesEventsOverlayResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/events-overlay", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // SavedObjectSetsClient manages permanent shareable SavedObjectSets (/savedObjectSets).
 type SavedObjectSetsClient struct{ t *Transport }
 
@@ -2818,6 +3116,33 @@ type ProcessClient struct{ t *Transport }
 func (c *ProcessClient) Analyze(ctx context.Context, req ProcessAnalyzeRequest) (*ProcessAnalyzeResponse, error) {
 	var out ProcessAnalyzeResponse
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/process/analyze", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GraphClient runs security-trimmed subgraph topology analytics, motif matching, and shortest-path queries (/graph/*).
+type GraphClient struct{ t *Transport }
+
+func (c *GraphClient) Analytics(ctx context.Context, req GraphAnalyticsRequest) (*GraphAnalyticsResult, error) {
+	var out GraphAnalyticsResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/graph/analytics", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *GraphClient) Motifs(ctx context.Context, req GraphMotifRequest) (*GraphMotifResult, error) {
+	var out GraphMotifResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/graph/motifs", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *GraphClient) ShortestPath(ctx context.Context, req ShortestPathRequest) (*ShortestPathResult, error) {
+	var out ShortestPathResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/graph/shortestPath", req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -3531,6 +3856,7 @@ type Client struct {
 	Security         *SecurityClient
 	Process          *ProcessClient
 	EntityResolution *EntityResolutionClient
+	Graph            *GraphClient
 	MediaSets        *MediaSetsClient
 	Media            *MediaSetsClient
 	Agents           AgentsClient
@@ -3564,6 +3890,7 @@ func buildClient(t *Transport) *Client {
 		Security:         &SecurityClient{t: t},
 		Process:          &ProcessClient{t: t},
 		EntityResolution: &EntityResolutionClient{t: t},
+		Graph:            &GraphClient{t: t},
 		MediaSets:        mediaSets,
 		Media:            mediaSets,
 		Agents: AgentsClient{

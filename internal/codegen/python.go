@@ -917,6 +917,7 @@ class OntologyClient:
         self.security = SecurityAPI(t)
         self.process = ProcessAPI(t)
         self.entity_resolution = EntityResolutionAPI(t)
+        self.graph = GraphAPI(t)
 `)
 	if withMedia {
 		b.WriteString("        self.media_sets = MediaSetsAPI(t)\n        self.media = self.media_sets\n")

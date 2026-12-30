@@ -27,33 +27,37 @@ type ProcessFlowStore interface {
 
 // ProcessAnalyzeRequest defines the payload for POST /api/v1/ontologies/{ont}/process/analyze.
 type ProcessAnalyzeRequest struct {
-	ObjectType          string                 `json:"objectType,omitempty"`
-	ObjectSet           *objstore.ObjectSetDef `json:"objectSet,omitempty"`
-	Where               *objstore.Where        `json:"where,omitempty"`
-	StateProperty       string                 `json:"stateProperty,omitempty"`
-	From                string                 `json:"from,omitempty"`
-	To                  string                 `json:"to,omitempty"`
-	SLAThresholdSeconds float64                `json:"slaThresholdSeconds,omitempty"`
-	TopVariants         int                    `json:"topVariants,omitempty"`
-	MaxCases            int                    `json:"maxCases,omitempty"`
-	MaxEvents           int                    `json:"maxEvents,omitempty"`
-	TerminalStates      []string               `json:"terminalStates,omitempty"`
-	OntologyVersion     *int64                 `json:"ontologyVersion,omitempty"`
+	ObjectType          string                      `json:"objectType,omitempty"`
+	ObjectSet           *objstore.ObjectSetDef      `json:"objectSet,omitempty"`
+	Where               *objstore.Where             `json:"where,omitempty"`
+	StateProperty       string                      `json:"stateProperty,omitempty"`
+	Stages              []objstore.ProcessStageSpec `json:"stages,omitempty"`
+	RootCauseDimensions []string                    `json:"rootCauseDimensions,omitempty"`
+	From                string                      `json:"from,omitempty"`
+	To                  string                      `json:"to,omitempty"`
+	SLAThresholdSeconds float64                     `json:"slaThresholdSeconds,omitempty"`
+	TopVariants         int                         `json:"topVariants,omitempty"`
+	MaxCases            int                         `json:"maxCases,omitempty"`
+	MaxEvents           int                         `json:"maxEvents,omitempty"`
+	TerminalStates      []string                    `json:"terminalStates,omitempty"`
+	OntologyVersion     *int64                      `json:"ontologyVersion,omitempty"`
 }
 
 // ProcessAnalyzeResponse is returned by POST /api/v1/ontologies/{ont}/process/analyze.
 type ProcessAnalyzeResponse struct {
-	ObjectType          string                        `json:"objectType"`
-	StateProperty       string                        `json:"stateProperty"`
-	From                string                        `json:"from"`
-	To                  string                        `json:"to"`
-	SLAThresholdSeconds float64                       `json:"slaThresholdSeconds,omitempty"`
-	Nodes               []objstore.ProcessFlowNode    `json:"nodes"`
-	Edges               []objstore.ProcessFlowEdge    `json:"edges"`
-	TopVariants         []objstore.ProcessFlowVariant `json:"topVariants"`
-	Summary             objstore.ProcessFlowSummary   `json:"summary"`
-	OntologyVersion     int64                         `json:"ontologyVersion"`
-	Visibility          string                        `json:"visibility"`
+	ObjectType            string                                 `json:"objectType"`
+	StateProperty         string                                 `json:"stateProperty"`
+	From                  string                                 `json:"from"`
+	To                    string                                 `json:"to"`
+	SLAThresholdSeconds   float64                                `json:"slaThresholdSeconds,omitempty"`
+	Nodes                 []objstore.ProcessFlowNode             `json:"nodes"`
+	Edges                 []objstore.ProcessFlowEdge             `json:"edges"`
+	TopVariants           []objstore.ProcessFlowVariant          `json:"topVariants"`
+	StageFunnel           []objstore.ProcessStageFunnelStep      `json:"stageFunnel,omitempty"`
+	RootCauseAttributions []objstore.ProcessRootCauseAttribution `json:"rootCauseAttributions,omitempty"`
+	Summary               objstore.ProcessFlowSummary            `json:"summary"`
+	OntologyVersion       int64                                  `json:"ontologyVersion"`
+	Visibility            string                                 `json:"visibility"`
 }
 
 func parseProcessTimeRange(rawFrom, rawTo string, now time.Time) (time.Time, time.Time, error) {
@@ -125,9 +129,19 @@ func (s *Service) AnalyzeProcessFlow(ctx context.Context, c Caller, req ProcessA
 	if req.SLAThresholdSeconds < 0 {
 		return nil, apperr.BadRequest("INVALID_QUERY", "slaThresholdSeconds must be >= 0")
 	}
+	if len(req.Stages) > objstore.MaxProcessStages {
+		return nil, apperr.BadRequest("INVALID_QUERY", "stages exceeds maximum %d linked stages", objstore.MaxProcessStages)
+	}
+	if len(req.RootCauseDimensions) > objstore.MaxProcessRootCauseDimensions {
+		return nil, apperr.BadRequest("INVALID_QUERY", "rootCauseDimensions exceeds maximum %d dimensions", objstore.MaxProcessRootCauseDimensions)
+	}
 	fromTS, toTS, err := parseProcessTimeRange(req.From, req.To, time.Now().UTC())
 	if err != nil {
 		return nil, err
+	}
+
+	if len(req.Stages) > 0 && strings.TrimSpace(req.ObjectType) == "" {
+		req.ObjectType = strings.TrimSpace(req.Stages[0].ObjectType)
 	}
 
 	var baseDef *objstore.ObjectSetDef
@@ -197,26 +211,155 @@ func (s *Service) AnalyzeProcessFlow(ctx context.Context, c Caller, req ProcessA
 	}
 
 	stateProp := strings.TrimSpace(req.StateProperty)
-	if stateProp == "" {
-		if ot.StateMachine != nil && ot.StateMachine.Property != "" {
-			stateProp = ot.StateMachine.Property
-		} else {
-			return nil, apperr.BadRequest("INVALID_QUERY", "stateProperty is required when objectType %q has no declared stateMachine", ot.APIName)
+	var normalizedStages []objstore.ProcessStageSpec
+	var allFields []objstore.QueryField
+	allFields = append(allFields, plan.Fields...)
+	allTypes := slices.Clone(plan.Types)
+	addTypeUnique := func(tName string) {
+		if !slices.Contains(allTypes, tName) {
+			allTypes = append(allTypes, tName)
 		}
 	}
-	if ot.Properties[stateProp] == nil {
-		return nil, apperr.BadRequest("INVALID_QUERY", "unknown stateProperty %q on objectType %q", stateProp, ot.APIName)
+	addTypeUnique(ot.APIName)
+
+	if len(req.Stages) > 0 {
+		if strings.TrimSpace(req.Stages[0].ObjectType) != ot.APIName {
+			return nil, apperr.BadRequest("INVALID_QUERY", "stages[0].objectType %q must match anchor objectType %q", req.Stages[0].ObjectType, ot.APIName)
+		}
+		normalizedStages = make([]objstore.ProcessStageSpec, len(req.Stages))
+		stageTypeSet := map[string]*spec.ObjectType{}
+		for i, st := range req.Stages {
+			stType := strings.TrimSpace(st.ObjectType)
+			sot, serr := objectType(ont, stType)
+			if serr != nil {
+				return nil, serr
+			}
+			if sot.IsVirtual() {
+				return nil, apperr.New(http.StatusUnprocessableEntity, "VIRTUAL_OBJECT_TYPE_UNSUPPORTED",
+					"interlinked process mining requires materialized object types; virtual object type %q is not supported", sot.APIName)
+			}
+			addTypeUnique(sot.APIName)
+			stageTypeSet[sot.APIName] = sot
+			sp := strings.TrimSpace(st.StateProperty)
+			if sp == "" && sot.StateMachine != nil {
+				sp = sot.StateMachine.Property
+			}
+			if sp != "" {
+				if sot.Properties[sp] == nil {
+					return nil, apperr.BadRequest("INVALID_QUERY", "stages[%d]: unknown stateProperty %q on %s", i, sp, sot.APIName)
+				}
+				allFields = append(allFields, objstore.QueryField{Type: sot.APIName, Field: sp})
+			}
+			if i > 0 {
+				linkName := strings.TrimSpace(st.LinkFromPrev)
+				if linkName == "" {
+					return nil, apperr.BadRequest("INVALID_QUERY", "stages[%d].linkFromPrev is required", i)
+				}
+				prevType := normalizedStages[i-1].ObjectType
+				var matchedLink *spec.LinkType
+				if nav, ok := ont.Navigate(prevType, linkName); ok && nav.Target == sot.APIName {
+					matchedLink = nav.Link
+				} else {
+					for _, lt := range ont.LinkTypes {
+						if lt != nil && lt.APIName == linkName &&
+							((lt.From.ObjectType == prevType && lt.To.ObjectType == sot.APIName) ||
+								(lt.To.ObjectType == prevType && lt.From.ObjectType == sot.APIName)) {
+							matchedLink = lt
+							break
+						}
+					}
+				}
+				if matchedLink == nil {
+					return nil, apperr.BadRequest("INVALID_QUERY", "stages[%d]: no link %q connects %s -> %s", i, linkName, prevType, sot.APIName)
+				}
+				if matchedLink.IsCrossOntology() || matchedLink.IsVirtual() {
+					return nil, apperr.New(http.StatusUnprocessableEntity, "VIRTUAL_OBJECT_TYPE_UNSUPPORTED",
+						"stages[%d]: link %q must be a materialized same-ontology link", i, linkName)
+				}
+				if matchedLink.ViaObjectType != nil {
+					addTypeUnique(matchedLink.ViaObjectType.ObjectType)
+				}
+			}
+			normalizedStages[i] = objstore.ProcessStageSpec{
+				ObjectType:     sot.APIName,
+				StateProperty:  sp,
+				LinkFromPrev:   strings.TrimSpace(st.LinkFromPrev),
+				TerminalStates: slices.Clone(st.TerminalStates),
+			}
+		}
+		if stateProp == "" {
+			stateProp = normalizedStages[0].StateProperty
+		}
+		// Validate rootCauseDimensions against declared stage types.
+		for _, dim := range req.RootCauseDimensions {
+			dType, dProp := ot.APIName, strings.TrimSpace(dim)
+			if idx := strings.IndexByte(dProp, '.'); idx > 0 {
+				dType = strings.TrimSpace(dProp[:idx])
+				dProp = strings.TrimSpace(dProp[idx+1:])
+			}
+			dot := stageTypeSet[dType]
+			if dot == nil {
+				return nil, apperr.BadRequest("INVALID_QUERY", "rootCauseDimension %q references objectType %q not in stages", dim, dType)
+			}
+			p := dot.Properties[dProp]
+			if p == nil {
+				return nil, apperr.BadRequest("INVALID_QUERY", "unknown rootCauseDimension property %s.%s", dType, dProp)
+			}
+			if p.IsDerived() || p.Type.Elem != nil || p.Type.Base == spec.TVector || p.Type.Base == spec.TTimeSeries || p.Type.Base == spec.TGeoPoint || p.Type.Base == spec.TGeoShape {
+				return nil, apperr.BadRequest("INVALID_QUERY", "rootCauseDimension %s.%s must be a stored scalar property", dType, dProp)
+			}
+			allFields = append(allFields, objstore.QueryField{Type: dType, Field: dProp})
+		}
+	} else {
+		if stateProp == "" {
+			if ot.StateMachine != nil && ot.StateMachine.Property != "" {
+				stateProp = ot.StateMachine.Property
+			} else {
+				return nil, apperr.BadRequest("INVALID_QUERY", "stateProperty is required when objectType %q has no declared stateMachine", ot.APIName)
+			}
+		}
+		if ot.Properties[stateProp] == nil {
+			return nil, apperr.BadRequest("INVALID_QUERY", "unknown stateProperty %q on objectType %q", stateProp, ot.APIName)
+		}
+		allFields = append(allFields, objstore.QueryField{Type: ot.APIName, Field: stateProp})
+		for _, dim := range req.RootCauseDimensions {
+			dType, dProp := ot.APIName, strings.TrimSpace(dim)
+			if idx := strings.IndexByte(dProp, '.'); idx > 0 {
+				dType = strings.TrimSpace(dProp[:idx])
+				dProp = strings.TrimSpace(dProp[idx+1:])
+			}
+			if dType != ot.APIName {
+				return nil, apperr.BadRequest("INVALID_QUERY", "rootCauseDimension %q does not match objectType %q", dim, ot.APIName)
+			}
+			p := ot.Properties[dProp]
+			if p == nil {
+				return nil, apperr.BadRequest("INVALID_QUERY", "unknown rootCauseDimension property %s.%s", ot.APIName, dProp)
+			}
+			if p.IsDerived() || p.Type.Elem != nil || p.Type.Base == spec.TVector || p.Type.Base == spec.TTimeSeries || p.Type.Base == spec.TGeoPoint || p.Type.Base == spec.TGeoShape {
+				return nil, apperr.BadRequest("INVALID_QUERY", "rootCauseDimension %s.%s must be a stored scalar property", ot.APIName, dProp)
+			}
+			allFields = append(allFields, objstore.QueryField{Type: ot.APIName, Field: dProp})
+		}
 	}
 
 	// Enforce field-level Cipher, CBAC Markings, Clearance, and visibleToRelation scope BEFORE
 	// any enum check or data query so unauthorized or Cipher properties always return exact codes.
-	allFields := append(slices.Clone(plan.Fields), objstore.QueryField{Type: ot.APIName, Field: stateProp})
 	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, allFields)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := isProcessStatePropertyEligible(ont, ot, stateProp); err != nil {
-		return nil, err
+	if len(normalizedStages) > 0 {
+		for _, st := range normalizedStages {
+			if st.StateProperty != "" {
+				if _, err := isProcessStatePropertyEligible(ont, ont.ObjectTypes[st.ObjectType], st.StateProperty); err != nil {
+					return nil, err
+				}
+			}
+		}
+	} else {
+		if _, err := isProcessStatePropertyEligible(ont, ot, stateProp); err != nil {
+			return nil, err
+		}
 	}
 
 	scenarioID := ""
@@ -226,21 +369,23 @@ func (s *Service) AnalyzeProcessFlow(ctx context.Context, c Caller, req ProcessA
 
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return &ProcessAnalyzeResponse{
-			ObjectType:          ot.APIName,
-			StateProperty:       stateProp,
-			From:                fromTS.Format(time.RFC3339),
-			To:                  toTS.Format(time.RFC3339),
-			SLAThresholdSeconds: req.SLAThresholdSeconds,
-			Nodes:               []objstore.ProcessFlowNode{},
-			Edges:               []objstore.ProcessFlowEdge{},
-			TopVariants:         []objstore.ProcessFlowVariant{},
-			Summary:             objstore.ProcessFlowSummary{ScenarioID: scenarioID},
-			OntologyVersion:     ont.Version,
-			Visibility:          VisibilityPushdown,
+			ObjectType:            ot.APIName,
+			StateProperty:         stateProp,
+			From:                  fromTS.Format(time.RFC3339),
+			To:                    toTS.Format(time.RFC3339),
+			SLAThresholdSeconds:   req.SLAThresholdSeconds,
+			Nodes:                 []objstore.ProcessFlowNode{},
+			Edges:                 []objstore.ProcessFlowEdge{},
+			TopVariants:           []objstore.ProcessFlowVariant{},
+			StageFunnel:           []objstore.ProcessStageFunnelStep{},
+			RootCauseAttributions: []objstore.ProcessRootCauseAttribution{},
+			Summary:               objstore.ProcessFlowSummary{ScenarioID: scenarioID},
+			OntologyVersion:       ont.Version,
+			Visibility:            VisibilityPushdown,
 		}, nil
 	}
 
-	visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, plan.Types, extraVis)
+	visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, allTypes, extraVis)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +404,8 @@ func (s *Service) AnalyzeProcessFlow(ctx context.Context, c Caller, req ProcessA
 		ObjectType:          ot.APIName,
 		StateProperty:       stateProp,
 		Set:                 baseDef,
+		Stages:              normalizedStages,
+		RootCauseDimensions: slices.Clone(req.RootCauseDimensions),
 		From:                fromTS,
 		To:                  toTS,
 		SLAThresholdSeconds: req.SLAThresholdSeconds,
@@ -276,17 +423,19 @@ func (s *Service) AnalyzeProcessFlow(ctx context.Context, c Caller, req ProcessA
 	}
 
 	return &ProcessAnalyzeResponse{
-		ObjectType:          ot.APIName,
-		StateProperty:       stateProp,
-		From:                fromTS.Format(time.RFC3339),
-		To:                  toTS.Format(time.RFC3339),
-		SLAThresholdSeconds: req.SLAThresholdSeconds,
-		Nodes:               res.Nodes,
-		Edges:               res.Edges,
-		TopVariants:         res.TopVariants,
-		Summary:             res.Summary,
-		OntologyVersion:     ont.Version,
-		Visibility:          vis,
+		ObjectType:            ot.APIName,
+		StateProperty:         stateProp,
+		From:                  fromTS.Format(time.RFC3339),
+		To:                    toTS.Format(time.RFC3339),
+		SLAThresholdSeconds:   req.SLAThresholdSeconds,
+		Nodes:                 res.Nodes,
+		Edges:                 res.Edges,
+		TopVariants:           res.TopVariants,
+		StageFunnel:           res.StageFunnel,
+		RootCauseAttributions: res.RootCauseAttributions,
+		Summary:               res.Summary,
+		OntologyVersion:       ont.Version,
+		Visibility:            vis,
 	}, nil
 }
 

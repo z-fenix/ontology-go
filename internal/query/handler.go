@@ -132,9 +132,13 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/shortestPath", wrap(h.graphShortestPath))
 			r.Post("/timeline", wrap(h.graphTimeline))
 			r.Post("/propagate", wrap(h.graphPropagate))
+			r.Post("/analytics", wrap(h.graphAnalytics))
+			r.Post("/motifs", wrap(h.graphMotifs))
 		})
 		r.Post("/timeseries/formula", wrap(h.timeseriesFormula))
 		r.Post("/timeseries/rollup", wrap(h.timeseriesRollup))
+		r.Post("/timeseries/correlate", wrap(h.timeseriesCorrelate))
+		r.Post("/timeseries/events-overlay", wrap(h.timeseriesEventsOverlay))
 		r.Post("/process/analyze", wrap(h.analyzeProcessFlow))
 		r.Route("/graphViews", func(r chi.Router) {
 			r.Get("/", wrap(h.listVertexGraphViews))
