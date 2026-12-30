@@ -359,15 +359,20 @@ func (c *RunnerClient) PreviewDataset(ctx context.Context, req RunnerDatasetRequ
 
 // RunnerDatasetWriteRequest commits tabular rows directly into a managed Apache Iceberg v2 dataset.
 type RunnerDatasetWriteRequest struct {
-	OrgID           string   `json:"orgId"`
-	Ontology        string   `json:"ontology"`
-	Namespace       string   `json:"namespace"`
-	Dataset         string   `json:"dataset"`
-	Branch          string   `json:"branch,omitempty"`
-	Mode            string   `json:"mode,omitempty"`            // APPEND | OVERWRITE
-	SchemaEvolution string   `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
-	RunID           string   `json:"runId,omitempty"`
-	Columns         []string `json:"columns,omitempty"`
+	OrgID                    string     `json:"orgId"`
+	Ontology                 string     `json:"ontology"`
+	Namespace                string     `json:"namespace"`
+	Dataset                  string     `json:"dataset"`
+	Branch                   string     `json:"branch,omitempty"`
+	Mode                     string     `json:"mode,omitempty"` // APPEND | OVERWRITE | MERGE | SCD_TYPE_2
+	MergeKeys                []string   `json:"mergeKeys,omitempty"`
+	DeleteWhen               string     `json:"deleteWhen,omitempty"`
+	BusinessKeys             []string   `json:"businessKeys,omitempty"`
+	OrderByColumn            string     `json:"orderByColumn,omitempty"`
+	ExpectedParentSnapshotID SnapshotID `json:"expectedParentSnapshotId,omitempty"`
+	SchemaEvolution          string     `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	RunID                    string     `json:"runId,omitempty"`
+	Columns                  []string   `json:"columns,omitempty"`
 	// ColumnTypes has the types of new columns for which no row has a value: boolean, long or double, else text.
 	ColumnTypes map[string]string `json:"columnTypes,omitempty"`
 	Rows        []map[string]any  `json:"rows"`

@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Clock,
   Database,
+  GitBranch,
   History,
   Play,
   RefreshCw,
@@ -35,6 +36,7 @@ import {
   listWritebackDriftReports,
   listWritebackStatus,
   ownerRows,
+  proposeSchemaDrift,
   reconcileWritebackSink,
   replayAutomationDLQ,
   replayEventSubscriptionDLQ,
@@ -50,6 +52,7 @@ import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, FieldLa
 import { getCurrentLocale } from "../i18n";
 import { resolveDescription, resolveLabel, translateApiError } from "../i18n/ontology";
 import { OwnerOnlyNotice } from "./OwnerOnlyNotice";
+import { AutomationBacktestDrawer } from "./AutomationBacktestDrawer";
 import type {
   ActionJob,
   AutomationDeadLetterEntry,
@@ -352,6 +355,33 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
     }
   };
 
+  const handleProposeDrift = async (objectType: string, extraColumns?: string[]) => {
+    setBusy(`propose:${objectType}`);
+    try {
+      const matchedPipeline = pipelines.find((p) => p.objectType === objectType);
+      const res = await proposeSchemaDrift(session, {
+        objectType,
+        connector: matchedPipeline?.connector,
+        extraColumns: extraColumns && extraColumns.length > 0 ? extraColumns : undefined,
+        submitImmediately: true,
+      });
+      toast(
+        t("lakehouseDagDriftBacktest.driftProposeSuccess", {
+          branch: res.branch?.name || "",
+          number: res.proposal?.number ?? "",
+        }),
+        { tone: "success" },
+      );
+    } catch (e) {
+      toast(t("lakehouseDagDriftBacktest.driftProposeError"), {
+        tone: "danger",
+        detail: translateApiError(e, t),
+      });
+    } finally {
+      setBusy("");
+    }
+  };
+
   const handleFlush = async () => {
     setBusy("flush");
     try {
@@ -571,13 +601,23 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                       {r.errorMessage || r.status === "FAILED" ? (
                         <span className="text-rose-600">{r.errorMessage || t("common.errorForOwners")}</span>
                       ) : r.schemaDrift?.detected ? (
-                        <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {r.schemaDrift.connectorKind && <Badge tone="neutral" mono>{r.schemaDrift.connectorKind}</Badge>}
                           <Badge tone="amber">{t("dataHealth.driftDetected")}</Badge>
                           <span>
                             {r.schemaDrift.missingColumns?.length ? `${t("dataHealth.driftMissing")}:[${r.schemaDrift.missingColumns.join(",")}] ` : ""}
                             {r.schemaDrift.extraColumns?.length ? `${t("dataHealth.driftExtra")}:[${r.schemaDrift.extraColumns.join(",")}]` : ""}
                           </span>
+                          <Button
+                            size="xs"
+                            variant="default"
+                            icon={<GitBranch size={11} />}
+                            loading={busy === `propose:${r.objectType}`}
+                            onClick={() => void handleProposeDrift(r.objectType, r.schemaDrift?.extraColumns)}
+                            data-testid={`drift-propose-btn-${r.objectType}`}
+                          >
+                            {t("lakehouseDagDriftBacktest.driftProposeBtn")}
+                          </Button>
                         </div>
                       ) : (
                         <div className="flex items-center gap-1">
@@ -1027,6 +1067,7 @@ export function AutomateOpsPanel({ session, actionTypes = [] }: { session: Sessi
   const [loading, setLoading] = useState(false);
   const [dryBusy, setDryBusy] = useState("");
   const [dryResult, setDryResult] = useState<AutomationDryRunResult | null>(null);
+  const [backtestTarget, setBacktestTarget] = useState<string>("");
 
   useEffect(() => {
     if (!jobActionType && actionTypes.length > 0) {
@@ -1268,16 +1309,27 @@ export function AutomateOpsPanel({ session, actionTypes = [] }: { session: Sessi
                           </Badge>
                         )}
                       </div>
-                      <Button
-                        size="xs"
-                        variant="primary"
-                        icon={<Play size={11} />}
-                        loading={dryBusy === at.apiName}
-                        onClick={() => void handleDryRun(at.apiName)}
-                        data-testid={`automate-dryrun-${at.apiName}`}
-                      >
-                        {t("automateOps.btnDryRun")}
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          size="xs"
+                          variant="default"
+                          icon={<History size={11} />}
+                          onClick={() => setBacktestTarget(at.apiName)}
+                          data-testid={`open-automation-backtest-btn-${at.apiName}`}
+                        >
+                          {t("lakehouseDagDriftBacktest.backtestBtn")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          icon={<Play size={11} />}
+                          loading={dryBusy === at.apiName}
+                          onClick={() => void handleDryRun(at.apiName)}
+                          data-testid={`automate-dryrun-${at.apiName}`}
+                        >
+                          {t("automateOps.btnDryRun")}
+                        </Button>
+                      </div>
                     </div>
                     <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
                       {trig.detail} → <strong>{targetEffect}</strong>
@@ -1762,6 +1814,12 @@ export function AutomateOpsPanel({ session, actionTypes = [] }: { session: Sessi
           )}
         </Card>
       </div>
+      <AutomationBacktestDrawer
+        open={Boolean(backtestTarget)}
+        onClose={() => setBacktestTarget("")}
+        session={session}
+        automationName={backtestTarget}
+      />
     </div>
   );
 }

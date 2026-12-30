@@ -73,6 +73,15 @@
     "$ref": "function-types.schema.json#/$defs/functionType"
    }
   },
+  "functionTest": {
+   "$ref": "function-types.schema.json#/$defs/functionTest"
+  },
+  "functionTests": {
+   "type": "array",
+   "items": {
+    "$ref": "function-types.schema.json#/$defs/functionTest"
+   }
+  },
   "skillType": {
    "$ref": "skill-types.schema.json#/$defs/skillType"
   },

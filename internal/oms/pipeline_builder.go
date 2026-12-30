@@ -129,7 +129,11 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	if h.orchestrator != nil && branch == MainBranch {
 		if cerr := h.orchestrator.ValidatePipelineCandidate(ctx, def); cerr != nil {
 			if pipeline.IsOrchestrationCycle(cerr) {
-				httpx.WriteError(w, r, apperr.Conflict("ORCHESTRATION_CYCLE_DETECTED", "%s", cerr.Error()))
+				code := "ORCHESTRATION_CYCLE_DETECTED"
+				if len(def.Triggers.Upstreams) > 0 {
+					code = "PIPELINE_TRIGGER_CYCLE"
+				}
+				httpx.WriteError(w, r, apperr.Conflict(code, "%s", cerr.Error()))
 				return
 			}
 			httpx.WriteError(w, r, cerr)

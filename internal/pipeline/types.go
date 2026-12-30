@@ -113,6 +113,10 @@ const (
 	IcebergModeAppend = "APPEND"
 	// IcebergModeOverwrite atomically replaces the target dataset branch contents with a new snapshot.
 	IcebergModeOverwrite = "OVERWRITE"
+	// IcebergModeMerge performs Copy-on-Write upsert and optional deleteWhen against the target branch head.
+	IcebergModeMerge = "MERGE"
+	// IcebergModeSCDType2 maintains Type-2 slowly changing history (_valid_from, _valid_to, _is_current).
+	IcebergModeSCDType2 = "SCD_TYPE_2"
 
 	// SchemaEvolutionStrict rejects incompatible schema drift (including extra columns).
 	SchemaEvolutionStrict = "STRICT"
@@ -213,14 +217,19 @@ type NodeConfig struct {
 	Rules []QualityRule `json:"rules,omitempty"`
 
 	// OUTPUT
-	TargetKind       string            `json:"targetKind,omitempty"` // OBJECT_TYPE (default) | ICEBERG_DATASET
-	TargetObjectType string            `json:"targetObjectType,omitempty"`
-	PKField          string            `json:"pkField,omitempty"`
-	ColumnMapping    map[string]string `json:"columnMapping,omitempty"`    // sourceCol -> targetProp
-	WriteMode        string            `json:"writeMode,omitempty"`        // UPSERT | APPEND_ONLY
-	DatasetWriteMode string            `json:"datasetWriteMode,omitempty"` // APPEND | OVERWRITE
-	SchemaEvolution  string            `json:"schemaEvolution,omitempty"`  // STRICT | ADD_COLUMNS
-	DatasetMarkings  []string          `json:"datasetMarkings,omitempty"`
+	TargetKind               string            `json:"targetKind,omitempty"` // OBJECT_TYPE (default) | ICEBERG_DATASET
+	TargetObjectType         string            `json:"targetObjectType,omitempty"`
+	PKField                  string            `json:"pkField,omitempty"`
+	ColumnMapping            map[string]string `json:"columnMapping,omitempty"`    // sourceCol -> targetProp
+	WriteMode                string            `json:"writeMode,omitempty"`        // UPSERT | APPEND_ONLY
+	DatasetWriteMode         string            `json:"datasetWriteMode,omitempty"` // APPEND | OVERWRITE | MERGE | SCD_TYPE_2
+	MergeKeys                []string          `json:"mergeKeys,omitempty"`
+	DeleteWhen               string            `json:"deleteWhen,omitempty"`
+	BusinessKeys             []string          `json:"businessKeys,omitempty"`
+	OrderByColumn            string            `json:"orderByColumn,omitempty"`
+	ExpectedParentSnapshotID SnapshotID        `json:"expectedParentSnapshotId,omitempty"`
+	SchemaEvolution          string            `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	DatasetMarkings          []string          `json:"datasetMarkings,omitempty"`
 }
 
 // PipelineNode is one node in a Pipeline Builder DAG.
@@ -237,6 +246,32 @@ type PipelineEdge struct {
 	ID     string `json:"id"`
 	Source string `json:"source"`
 	Target string `json:"target"`
+}
+
+const (
+	// TriggerUpstreamIcebergDataset triggers a downstream pipeline when an upstream Iceberg dataset commits a new snapshot.
+	TriggerUpstreamIcebergDataset = "ICEBERG_DATASET"
+	// TriggerUpstreamObjectType triggers a downstream pipeline when an upstream ObjectType completes an indexer sync.
+	TriggerUpstreamObjectType = "OBJECT_TYPE"
+)
+
+// PipelineUpstreamTrigger subscribes a downstream pipeline to an upstream dataset snapshot or ObjectType sync completion.
+type PipelineUpstreamTrigger struct {
+	Kind            string `json:"kind"`                      // ICEBERG_DATASET | OBJECT_TYPE
+	Name            string `json:"name"`                      // dataset name or objectType apiName
+	Branch          string `json:"branch,omitempty"`          // default "main"
+	DebounceSeconds int    `json:"debounceSeconds,omitempty"` // default 15
+	Enabled         *bool  `json:"enabled,omitempty"`         // default true
+}
+
+// EffectiveEnabled reports whether this upstream trigger subscription is active.
+func (t PipelineUpstreamTrigger) EffectiveEnabled() bool {
+	return t.Enabled == nil || *t.Enabled
+}
+
+// PipelineTriggers declares event-driven upstream triggers for a pipeline.
+type PipelineTriggers struct {
+	Upstreams []PipelineUpstreamTrigger `json:"upstreams,omitempty"`
 }
 
 // PipelineDefinition is a persisted multi-source DAG pipeline in pipeline.definition.
@@ -258,6 +293,7 @@ type PipelineDefinition struct {
 	WatermarkLookback string           `json:"watermarkLookback,omitempty"`
 	SnapshotCursors   map[string]int64 `json:"snapshotCursors,omitempty"` // SOURCE(ICEBERG_DATASET) nodeID -> last consumed snapshotId
 	DependsOnDatasets []string         `json:"dependsOnDatasets,omitempty"`
+	Triggers          PipelineTriggers `json:"triggers,omitempty"`
 	CascadeEnabled    *bool            `json:"cascadeEnabled,omitempty"`
 	CooldownSeconds   int              `json:"cooldownSeconds,omitempty"`
 	Status            string           `json:"status"`                    // ACTIVE | PAUSED | DRAFT
@@ -289,6 +325,11 @@ func (d PipelineDefinition) EffectiveDependsOnDatasets() []string {
 	}
 	for _, ds := range d.DependsOnDatasets {
 		add(ds)
+	}
+	for _, up := range d.Triggers.Upstreams {
+		if strings.EqualFold(strings.TrimSpace(up.Kind), TriggerUpstreamIcebergDataset) && up.EffectiveEnabled() {
+			add(up.Name)
+		}
 	}
 	for _, n := range d.Nodes {
 		if n.Kind == NodeSource && strings.EqualFold(strings.TrimSpace(n.Config.SourceKind), "ICEBERG_DATASET") {
@@ -322,19 +363,20 @@ func (d PipelineDefinition) OutputDatasets() []string {
 // (excluding runtime watermarks and timestamps) for three-way conflict detection on global branch merge.
 func (d PipelineDefinition) ContentHash() string {
 	payload := struct {
-		APIName           string         `json:"apiName"`
-		DisplayName       string         `json:"displayName"`
-		Description       string         `json:"description"`
-		TargetObjectType  string         `json:"targetObjectType"`
-		Nodes             []PipelineNode `json:"nodes"`
-		Edges             []PipelineEdge `json:"edges"`
-		ScheduleCron      string         `json:"scheduleCron"`
-		WatermarkColumn   string         `json:"watermarkColumn"`
-		WatermarkLookback string         `json:"watermarkLookback"`
-		DependsOnDatasets []string       `json:"dependsOnDatasets,omitempty"`
-		CascadeEnabled    bool           `json:"cascadeEnabled"`
-		CooldownSeconds   int            `json:"cooldownSeconds,omitempty"`
-		Status            string         `json:"status"`
+		APIName           string           `json:"apiName"`
+		DisplayName       string           `json:"displayName"`
+		Description       string           `json:"description"`
+		TargetObjectType  string           `json:"targetObjectType"`
+		Nodes             []PipelineNode   `json:"nodes"`
+		Edges             []PipelineEdge   `json:"edges"`
+		ScheduleCron      string           `json:"scheduleCron"`
+		WatermarkColumn   string           `json:"watermarkColumn"`
+		WatermarkLookback string           `json:"watermarkLookback"`
+		DependsOnDatasets []string         `json:"dependsOnDatasets,omitempty"`
+		Triggers          PipelineTriggers `json:"triggers,omitempty"`
+		CascadeEnabled    bool             `json:"cascadeEnabled"`
+		CooldownSeconds   int              `json:"cooldownSeconds,omitempty"`
+		Status            string           `json:"status"`
 	}{
 		APIName:           d.APIName,
 		DisplayName:       d.DisplayName,
@@ -346,6 +388,7 @@ func (d PipelineDefinition) ContentHash() string {
 		WatermarkColumn:   d.WatermarkColumn,
 		WatermarkLookback: strings.TrimSpace(d.WatermarkLookback),
 		DependsOnDatasets: d.DependsOnDatasets,
+		Triggers:          d.Triggers,
 		CascadeEnabled:    d.EffectiveCascadeEnabled(),
 		CooldownSeconds:   d.CooldownSeconds,
 		Status:            d.Status,

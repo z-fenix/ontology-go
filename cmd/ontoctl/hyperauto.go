@@ -34,6 +34,7 @@ func newHyperAutoCmd(stdout, _ io.Writer) *cobra.Command {
 func newHyperAutoDiscoverCmd(stdout io.Writer) *cobra.Command {
 	var serverURL, ontology, connectorName, branch, schema, prefix, orgID, actor, format string
 	var maxTables int
+	var inferHeuristicLinks bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "discover",
@@ -58,10 +59,11 @@ func newHyperAutoDiscoverCmd(stdout io.Writer) *cobra.Command {
 				return fmt.Errorf("--server (or $ONTO_OMS_URL) is required")
 			}
 			payload, err := json.Marshal(oms.HyperAutoDiscoverRequest{
-				Branch:    strings.TrimSpace(branch),
-				Schema:    strings.TrimSpace(schema),
-				Prefix:    strings.TrimSpace(prefix),
-				MaxTables: maxTables,
+				Branch:              strings.TrimSpace(branch),
+				Schema:              strings.TrimSpace(schema),
+				Prefix:              strings.TrimSpace(prefix),
+				MaxTables:           maxTables,
+				InferHeuristicLinks: inferHeuristicLinks,
 			})
 			if err != nil {
 				return err
@@ -122,10 +124,14 @@ func newHyperAutoDiscoverCmd(stdout io.Writer) *cobra.Command {
 				if len(rep.SuggestedLinks) > 0 {
 					fmt.Fprintln(stdout, "\nSuggested Links:")
 					ltw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-					fmt.Fprintln(ltw, "LINK\tFROM\tTO\tFK_COLUMN")
+					fmt.Fprintln(ltw, "LINK\tFROM\tTO\tFK_COLUMN\tSOURCE\tCONFIDENCE")
 					for _, lk := range rep.SuggestedLinks {
-						fmt.Fprintf(ltw, "%s\t%s.%s\t%s.%s\t%s\n",
-							lk.APIName, lk.FromObjectType, lk.FromAPIName, lk.ToObjectType, lk.ToAPIName, lk.ForeignKeyColumn)
+						src := lk.InferenceSource
+						if src == "" {
+							src = "DECLARED_FK"
+						}
+						fmt.Fprintf(ltw, "%s\t%s.%s\t%s.%s\t%s\t%s\t%.2f\n",
+							lk.APIName, lk.FromObjectType, lk.FromAPIName, lk.ToObjectType, lk.ToAPIName, lk.ForeignKeyColumn, src, lk.Confidence)
 					}
 					_ = ltw.Flush()
 				}
@@ -141,6 +147,7 @@ func newHyperAutoDiscoverCmd(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&schema, "schema", "", "Optional SQL schema / database filter")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "Optional S3 Parquet key prefix filter")
 	cmd.Flags().IntVar(&maxTables, "max-tables", indexer.DefaultDiscoverMaxTables, "Max tables to inspect (cap 200)")
+	cmd.Flags().BoolVar(&inferHeuristicLinks, "infer-heuristic-links", false, "Infer HEURISTIC_NAMING candidate links by column name and PK type matching")
 	cmd.Flags().StringVar(&serverURL, "server", envOrDefault("ONTO_OMS_URL", "http://localhost:8080"), "OMS base URL")
 	cmd.Flags().StringVar(&orgID, "org", "", "Organization ID")
 	cmd.Flags().StringVar(&actor, "actor", "", "Actor header when using development auth")
@@ -153,7 +160,7 @@ func newHyperAutoBootstrapCmd(stdout io.Writer) *cobra.Command {
 	var serverURL, ontology, connectorName, branch, schema, prefix, orgID, actor, format, providerMode string
 	var maxTables int
 	var selectPKs, skipTables, includeTables []string
-	var noLinks, dryRun, polishLabels bool
+	var noLinks, inferHeuristicLinks, dryRun, polishLabels bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "bootstrap",
@@ -217,15 +224,16 @@ func newHyperAutoBootstrapCmd(stdout io.Writer) *cobra.Command {
 			}
 			includeLinks := !noLinks
 			payload, err := json.Marshal(oms.HyperAutoBootstrapRequest{
-				Connector:    conn,
-				Schema:       strings.TrimSpace(schema),
-				Prefix:       strings.TrimSpace(prefix),
-				MaxTables:    maxTables,
-				Tables:       tables,
-				IncludeLinks: &includeLinks,
-				DryRun:       dryRun,
-				PolishLabels: polishLabels,
-				ProviderMode: strings.TrimSpace(providerMode),
+				Connector:           conn,
+				Schema:              strings.TrimSpace(schema),
+				Prefix:              strings.TrimSpace(prefix),
+				MaxTables:           maxTables,
+				Tables:              tables,
+				IncludeLinks:        &includeLinks,
+				InferHeuristicLinks: inferHeuristicLinks,
+				DryRun:              dryRun,
+				PolishLabels:        polishLabels,
+				ProviderMode:        strings.TrimSpace(providerMode),
 			})
 			if err != nil {
 				return err
@@ -292,6 +300,7 @@ func newHyperAutoBootstrapCmd(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&schema, "schema", "", "Optional SQL schema / database filter")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "Optional S3 Parquet key prefix filter")
 	cmd.Flags().IntVar(&maxTables, "max-tables", indexer.DefaultDiscoverMaxTables, "Max tables to inspect (cap 200)")
+	cmd.Flags().BoolVar(&inferHeuristicLinks, "infer-heuristic-links", false, "Infer HEURISTIC_NAMING candidate links by column name and PK type matching")
 	cmd.Flags().StringArrayVar(&includeTables, "table", nil, "Explicit source table to include (repeatable; default all)")
 	cmd.Flags().StringArrayVar(&selectPKs, "select-pk", nil, "Explicit single-column primary key for composite/no-PK table: <table>=<column> (repeatable)")
 	cmd.Flags().StringArrayVar(&skipTables, "skip-table", nil, "Source table to skip (repeatable)")

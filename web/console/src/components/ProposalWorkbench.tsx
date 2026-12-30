@@ -173,6 +173,20 @@ function formatCheckSummary(ck: ProposalCheck, t: TFunction): string {
       }
       return t("governance.checkSummary.evalGatePass", { count: matched, mode, passRate, score });
     }
+    case "function_contract_tests": {
+      const mode = String(details.mode ?? "WARN").toUpperCase();
+      if (mode === "OFF") return t("governance.checkSummary.functionTestsOff");
+      const total = Number(details.total ?? 0);
+      if (total === 0) return t("governance.checkSummary.functionTestsNone");
+      const passed = Number(details.passed ?? 0);
+      const failed = Number(details.failed ?? 0);
+      if (failed > 0) {
+        return ck.status === "FAIL"
+          ? t("governance.checkSummary.functionTestsFail", { failed, total })
+          : t("governance.checkSummary.functionTestsWarn", { failed, total });
+      }
+      return t("governance.checkSummary.functionTestsPass", { passed, total, mode });
+    }
     case "approvals": {
       const cr = Number(details.changeRequests ?? 0);
       if (cr > 0) return t("governance.checkSummary.approvalsChangesRequested", { count: cr });

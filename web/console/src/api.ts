@@ -7422,3 +7422,52 @@ export function getTimeSeriesEventsOverlay(
     { method: "POST", body: req },
   );
 }
+
+export function proposeSchemaDrift(
+  cfg: SessionConfig,
+  req: import("./types").DriftProposeRequest,
+): Promise<import("./types").DriftProposeResponse> {
+  return requestJson<import("./types").DriftProposeResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/drift/propose`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function reclaimSoftDeletedColumns(
+  cfg: SessionConfig,
+  req: import("./types").StorageReclaimRequest,
+): Promise<import("./types").StorageReclaimResponse> {
+  return requestJson<import("./types").StorageReclaimResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/storage/reclaim-columns`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function runFunctionContractTests(
+  cfg: SessionConfig,
+  req: import("./types").FunctionContractTestsRunRequest = {},
+): Promise<import("./types").FunctionContractTestsRunResponse> {
+  return requestJson<import("./types").FunctionContractTestsRunResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/tests/run`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function backtestAutomation(
+  cfg: SessionConfig,
+  automationName: string,
+  req: import("./types").AutomationBacktestRequest = {},
+): Promise<import("./types").AutomationBacktestResponse> {
+  return requestJson<import("./types").AutomationBacktestResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/${enc(automationName)}/backtest`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}

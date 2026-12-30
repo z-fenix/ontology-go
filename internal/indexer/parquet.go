@@ -260,6 +260,110 @@ func (s *ParquetSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK str
 	return filtered, nil
 }
 
+// ReadIncrementalFiles implements IncrementalFileSource for S3/local Parquet datasets, skipping
+// files whose (file_key, size, fingerprint) already match the persisted manifest (O(delta files)).
+func (s *ParquetSource) ReadIncrementalFiles(
+	ctx context.Context,
+	p *sourcePlan,
+	manifest map[string]SyncedFileEntry,
+) ([]objstore.SourceRow, []SyncedFileEntry, int, error) {
+	want := make([]string, 0, len(p.columns)+1)
+	for _, c := range p.columns {
+		want = append(want, c.col)
+	}
+	if p.tsCol != "" {
+		want = append(want, p.tsCol)
+	}
+	keys, err := s.resolveKeys(ctx, p.table)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	rangeReader, hasRange := s.Storage.(ParquetRangeReader)
+	byPK := make(map[string]objstore.SourceRow)
+	var synced []SyncedFileEntry
+	skipped := 0
+	now := time.Now().UTC()
+
+	for _, key := range keys {
+		var fileSize int64
+		var fingerprint string
+		var preloaded []byte
+
+		if hasRange {
+			sz, exists, herr := rangeReader.HeadObject(ctx, key)
+			if herr == nil && exists {
+				fileSize = sz
+				tailStart := sz - 65536
+				if tailStart < 0 {
+					tailStart = 0
+				}
+				tail, rerr := rangeReader.GetObjectRange(ctx, key, tailStart, sz-1)
+				if rerr == nil {
+					fingerprint = computeFileFingerprint(sz, tail)
+				}
+			}
+		}
+		if fingerprint != "" {
+			if prev, ok := manifest[key]; ok && prev.FileSize == fileSize && prev.Fingerprint == fingerprint {
+				skipped++
+				continue
+			}
+		}
+
+		data, gerr := s.Storage.GetObject(ctx, key, s.maxBytes())
+		if gerr != nil {
+			return nil, nil, skipped, fmt.Errorf("read parquet object %q: %w", key, gerr)
+		}
+		preloaded = data
+		if fileSize == 0 {
+			fileSize = int64(len(preloaded))
+		}
+		if fingerprint == "" {
+			fingerprint = computeFileFingerprint(fileSize, preloaded)
+			if prev, ok := manifest[key]; ok && prev.FileSize == fileSize && prev.Fingerprint == fingerprint {
+				skipped++
+				continue
+			}
+		}
+
+		recs, derr := ReadParquetBytes(preloaded, want)
+		if derr != nil {
+			return nil, nil, skipped, fmt.Errorf("decode parquet object %q: %w", key, derr)
+		}
+		for _, rec := range recs {
+			ts := now
+			if p.tsCol != "" && rec[p.tsCol] != nil {
+				tv, nerr := normalize(spec.TTimestamp, rec[p.tsCol])
+				if nerr != nil {
+					return nil, nil, skipped, fmt.Errorf("parquet column %s: %w", p.tsCol, nerr)
+				}
+				ts = tv.(time.Time)
+			}
+			sr, rerr := rowFromColumns(p, rec, ts)
+			if rerr != nil {
+				return nil, nil, skipped, rerr
+			}
+			if prev, exists := byPK[sr.PK]; !exists || !sr.TS.Before(prev.TS) {
+				byPK[sr.PK] = sr
+			}
+		}
+		synced = append(synced, SyncedFileEntry{
+			FileKey:     key,
+			FileSize:    fileSize,
+			Fingerprint: fingerprint,
+			RowCount:    int64(len(recs)),
+			SyncedAt:    now,
+		})
+	}
+
+	out := make([]objstore.SourceRow, 0, len(byPK))
+	for _, sr := range byPK {
+		out = append(out, sr)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PK < out[j].PK })
+	return out, synced, skipped, nil
+}
+
 // ReadLinks reads every Parquet row of a join table that names both ends of a link.
 func (s *ParquetSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {
 	want := []string{p.FromColumn, p.ToColumn}

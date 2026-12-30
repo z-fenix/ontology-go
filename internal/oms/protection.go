@@ -23,6 +23,10 @@ const (
 	EvalGateModeReplay = "replay"
 	EvalGateModeLive   = "live"
 	EvalGateModeOff    = "off"
+
+	FunctionTestGateOff   = "OFF"
+	FunctionTestGateWarn  = "WARN"
+	FunctionTestGateBlock = "BLOCK"
 )
 
 // BranchProtection defines per-ontology main branch protection and role-separation rules.
@@ -38,7 +42,8 @@ type BranchProtection struct {
 	RequireSDKCompat        bool      `json:"requireSdkCompat"`
 	RequireCleanSunset      bool      `json:"requireCleanSunset"`
 	UsageLookbackDays       int       `json:"usageLookbackDays"`
-	EvalGateMode            string    `json:"evalGateMode"` // replay | live | off
+	EvalGateMode            string    `json:"evalGateMode"`         // replay | live | off
+	FunctionTestGateMode    string    `json:"functionTestGateMode"` // OFF | WARN | BLOCK
 	ContributorGroups       []string  `json:"contributorGroups"`
 	ReviewerGroups          []string  `json:"reviewerGroups"`
 	MergerGroups            []string  `json:"mergerGroups"`
@@ -65,6 +70,7 @@ func DefaultBranchProtection(orgID, ontology string) BranchProtection {
 		RequireCleanSunset:      false,
 		UsageLookbackDays:       14,
 		EvalGateMode:            EvalGateModeReplay,
+		FunctionTestGateMode:    FunctionTestGateOff,
 		ContributorGroups:       []string{},
 		ReviewerGroups:          []string{},
 		MergerGroups:            []string{},
@@ -85,14 +91,14 @@ func (s *Store) GetBranchProtection(ctx context.Context, ontology string) (*Bran
 	err := s.db.QueryRow(ctx, `
 SELECT mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
        disallow_self_approval, dismiss_stale_approvals,
-       require_sdk_compat, require_clean_sunset, usage_lookback_days, eval_gate_mode,
+       require_sdk_compat, require_clean_sunset, usage_lookback_days, eval_gate_mode, function_test_gate_mode,
        contributor_groups, reviewer_groups, merger_groups, bypass_groups,
        updated_by, updated_at
 FROM oms.branch_protection
 WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 		&p.Mode, &p.MinApprovals, &p.MinApprovalsForBreaking, &p.RequireBreakingAck,
 		&p.DisallowSelfApproval, &p.DismissStaleApprovals,
-		&p.RequireSDKCompat, &p.RequireCleanSunset, &p.UsageLookbackDays, &p.EvalGateMode,
+		&p.RequireSDKCompat, &p.RequireCleanSunset, &p.UsageLookbackDays, &p.EvalGateMode, &p.FunctionTestGateMode,
 		&p.ContributorGroups, &p.ReviewerGroups, &p.MergerGroups, &p.BypassGroups,
 		&p.UpdatedBy, &p.UpdatedAt,
 	)
@@ -107,6 +113,9 @@ WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 	}
 	if strings.TrimSpace(p.EvalGateMode) == "" {
 		p.EvalGateMode = EvalGateModeReplay
+	}
+	if strings.TrimSpace(p.FunctionTestGateMode) == "" {
+		p.FunctionTestGateMode = FunctionTestGateOff
 	}
 	normalizeProtectionSlices(&p)
 	return &p, nil
@@ -139,6 +148,13 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	if p.EvalGateMode != EvalGateModeReplay && p.EvalGateMode != EvalGateModeLive && p.EvalGateMode != EvalGateModeOff {
 		return nil, apperr.BadRequest("INVALID_EVAL_GATE_MODE", "evalGateMode must be replay, live, or off")
 	}
+	p.FunctionTestGateMode = strings.ToUpper(strings.TrimSpace(p.FunctionTestGateMode))
+	if p.FunctionTestGateMode == "" {
+		p.FunctionTestGateMode = FunctionTestGateOff
+	}
+	if p.FunctionTestGateMode != FunctionTestGateOff && p.FunctionTestGateMode != FunctionTestGateWarn && p.FunctionTestGateMode != FunctionTestGateBlock {
+		return nil, apperr.BadRequest("INVALID_FUNCTION_TEST_GATE_MODE", "functionTestGateMode must be OFF, WARN, or BLOCK")
+	}
 	normalizeProtectionSlices(&p)
 
 	tx, err := s.db.Begin(ctx)
@@ -156,9 +172,9 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 INSERT INTO oms.branch_protection (
   org_id, ontology, mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
   disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, require_clean_sunset,
-  usage_lookback_days, eval_gate_mode,
+  usage_lookback_days, eval_gate_mode, function_test_gate_mode,
   contributor_groups, reviewer_groups, merger_groups, bypass_groups, updated_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,now())
 ON CONFLICT (org_id, ontology) DO UPDATE SET
   mode = EXCLUDED.mode,
   min_approvals = EXCLUDED.min_approvals,
@@ -170,6 +186,7 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   require_clean_sunset = EXCLUDED.require_clean_sunset,
   usage_lookback_days = EXCLUDED.usage_lookback_days,
   eval_gate_mode = EXCLUDED.eval_gate_mode,
+  function_test_gate_mode = EXCLUDED.function_test_gate_mode,
   contributor_groups = EXCLUDED.contributor_groups,
   reviewer_groups = EXCLUDED.reviewer_groups,
   merger_groups = EXCLUDED.merger_groups,
@@ -178,17 +195,17 @@ ON CONFLICT (org_id, ontology) DO UPDATE SET
   updated_at = now()
 RETURNING mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
           disallow_self_approval, dismiss_stale_approvals, require_sdk_compat, require_clean_sunset,
-          usage_lookback_days, eval_gate_mode,
+          usage_lookback_days, eval_gate_mode, function_test_gate_mode,
           contributor_groups, reviewer_groups, merger_groups, bypass_groups,
           updated_by, updated_at`,
 		orgID, p.Ontology, p.Mode, p.MinApprovals, p.MinApprovalsForBreaking, p.RequireBreakingAck,
 		p.DisallowSelfApproval, p.DismissStaleApprovals, p.RequireSDKCompat, p.RequireCleanSunset,
-		p.UsageLookbackDays, p.EvalGateMode,
+		p.UsageLookbackDays, p.EvalGateMode, p.FunctionTestGateMode,
 		p.ContributorGroups, p.ReviewerGroups, p.MergerGroups, p.BypassGroups, p.UpdatedBy,
 	).Scan(
 		&out.Mode, &out.MinApprovals, &out.MinApprovalsForBreaking, &out.RequireBreakingAck,
 		&out.DisallowSelfApproval, &out.DismissStaleApprovals, &out.RequireSDKCompat, &out.RequireCleanSunset,
-		&out.UsageLookbackDays, &out.EvalGateMode,
+		&out.UsageLookbackDays, &out.EvalGateMode, &out.FunctionTestGateMode,
 		&out.ContributorGroups, &out.ReviewerGroups, &out.MergerGroups, &out.BypassGroups,
 		&out.UpdatedBy, &out.UpdatedAt,
 	)

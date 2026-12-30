@@ -173,8 +173,8 @@ func TestAssetUsageTelemetryAndSunsetProposalGatePGStrictRLSIntegration(t *testi
 	if err != nil {
 		t.Fatalf("GetProposalDetail default: %v", err)
 	}
-	if len(detail.Checks) != 8 {
-		t.Fatalf("expected 8 proposal checks, got %d", len(detail.Checks))
+	if len(detail.Checks) != 9 {
+		t.Fatalf("expected 9 proposal checks, got %d", len(detail.Checks))
 	}
 	var sunsetCheck *ProposalCheck
 	for i := range detail.Checks {

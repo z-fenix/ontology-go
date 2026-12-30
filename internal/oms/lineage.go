@@ -442,7 +442,7 @@ ORDER BY object_type ASC, dataset_name ASC`, orgID, ont.APIName)
 
 		// Layer 2: Data Pipelines (pipeline.definition, branch-aware with fallback to main)
 		pipeRows, err := q.Query(ctx, `
-SELECT api_name, display_name, target_object_type, nodes, edges, schedule_cron, status, branch, deleted_in_branch
+SELECT api_name, display_name, target_object_type, nodes, edges, triggers_json, schedule_cron, status, branch, deleted_in_branch
 FROM pipeline.definition
 WHERE org_id = $1 AND ontology = $2 AND branch IN ($3, 'main')
 ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIName, branch)
@@ -452,9 +452,9 @@ ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIN
 		seenPipe := map[string]bool{}
 		for pipeRows.Next() {
 			var apiName, displayName, targetOT, sched, status, pipeBranch string
-			var nodesRaw, edgesRaw []byte
+			var nodesRaw, edgesRaw, triggersRaw []byte
 			var deletedInBranch bool
-			if err := pipeRows.Scan(&apiName, &displayName, &targetOT, &nodesRaw, &edgesRaw, &sched, &status, &pipeBranch, &deletedInBranch); err != nil {
+			if err := pipeRows.Scan(&apiName, &displayName, &targetOT, &nodesRaw, &edgesRaw, &triggersRaw, &sched, &status, &pipeBranch, &deletedInBranch); err != nil {
 				pipeRows.Close()
 				return err
 			}
@@ -524,6 +524,25 @@ ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIN
 					}
 					if pn.Config.TargetObjectType != "" && ont.ObjectTypes[pn.Config.TargetObjectType] != nil {
 						addEdge(pipeID, "ot:"+pn.Config.TargetObjectType, "PIPELINE_MATERIALIZES_OBJECT_TYPE")
+					}
+				}
+			}
+			var pTriggers pipeline.PipelineTriggers
+			if len(triggersRaw) > 0 {
+				_ = json.Unmarshal(triggersRaw, &pTriggers)
+			}
+			for _, up := range pTriggers.Upstreams {
+				if !up.EffectiveEnabled() || strings.TrimSpace(up.Name) == "" {
+					continue
+				}
+				switch strings.ToUpper(strings.TrimSpace(up.Kind)) {
+				case pipeline.TriggerUpstreamIcebergDataset:
+					if dsID := ensureDataset(up.Name, up.Name, nil); dsID != "" {
+						addEdge(dsID, pipeID, "PIPELINE_TRIGGERED_BY_DATASET")
+					}
+				case pipeline.TriggerUpstreamObjectType:
+					if ont.ObjectTypes[up.Name] != nil {
+						addEdge("ot:"+up.Name, pipeID, "PIPELINE_TRIGGERED_BY_OBJECT_TYPE")
 					}
 				}
 			}

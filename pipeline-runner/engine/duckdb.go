@@ -46,6 +46,19 @@ type IcebergBackend interface {
 	) (rows []map[string]any, schema []DatasetSchemaField, currentSnapshotID int64, fallbackFull bool, err error)
 }
 
+// IcebergOptionsBackend is an optional extension of IcebergBackend supporting Copy-on-Write MERGE,
+// SCD_TYPE_2 history tracking, and optimistic concurrency conflict checks.
+type IcebergOptionsBackend interface {
+	WriteRowsWithOptions(
+		ctx context.Context,
+		orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
+		columns []string,
+		types map[string]string,
+		rows []map[string]any,
+		opts IcebergWriteOptions,
+	) (snapshotID int64, rowsWritten int64, err error)
+}
+
 // Config configures DuckDB resource limits and extension loading for each pipeline job.
 type Config struct {
 	MemoryLimit  string // e.g. "1536MB" or "2GB"
@@ -547,11 +560,28 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			if evo == "" {
 				evo = "STRICT"
 			}
-			snapID, written, werr := e.Iceberg.WriteRows(
-				ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
-				outNode.Config.DatasetName, branch, mode, evo, req.RunID,
-				cols, types, rows,
-			)
+			var snapID, written int64
+			var werr error
+			if optBackend, ok := e.Iceberg.(IcebergOptionsBackend); ok {
+				snapID, written, werr = optBackend.WriteRowsWithOptions(
+					ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
+					outNode.Config.DatasetName, branch, mode, evo, req.RunID,
+					cols, types, rows,
+					IcebergWriteOptions{
+						MergeKeys:                outNode.Config.MergeKeys,
+						DeleteWhen:               outNode.Config.DeleteWhen,
+						BusinessKeys:             outNode.Config.BusinessKeys,
+						OrderByColumn:            outNode.Config.OrderByColumn,
+						ExpectedParentSnapshotID: outNode.Config.ExpectedParentSnapshotID,
+					},
+				)
+			} else {
+				snapID, written, werr = e.Iceberg.WriteRows(
+					ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
+					outNode.Config.DatasetName, branch, mode, evo, req.RunID,
+					cols, types, rows,
+				)
+			}
 			if werr != nil {
 				return nil, fmt.Errorf("write iceberg dataset %q: %w", outNode.Config.DatasetName, werr)
 			}

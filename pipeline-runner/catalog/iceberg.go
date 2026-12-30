@@ -391,12 +391,57 @@ func (m *Manager) WriteRows(
 	types map[string]string,
 	rows []map[string]any,
 ) (int64, int64, error) {
+	return m.WriteRowsWithOptions(ctx, orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID, columns, types, rows, engine.IcebergWriteOptions{})
+}
+
+func isIcebergConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "commit failed") ||
+		strings.Contains(msg, "requirement failed") ||
+		strings.Contains(msg, "branch ref") ||
+		strings.Contains(msg, "snapshot id") && strings.Contains(msg, "expected") ||
+		strings.Contains(msg, "concurrent") ||
+		strings.Contains(msg, "conflict") ||
+		strings.Contains(msg, "409")
+}
+
+// WriteRowsWithOptions commits rows into an Apache Iceberg v2 dataset supporting APPEND, OVERWRITE,
+// Copy-on-Write MERGE (upsert + optional deleteWhen), and SCD_TYPE_2 (history tracking with _valid_from,
+// _valid_to, _is_current) under optimistic concurrency conflict protection (HTTP 409 ICEBERG_COMMIT_CONFLICT).
+func (m *Manager) WriteRowsWithOptions(
+	ctx context.Context,
+	orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
+	columns []string,
+	types map[string]string,
+	rows []map[string]any,
+	opts engine.IcebergWriteOptions,
+) (int64, int64, error) {
 	if branch == "" {
 		branch = table.MainBranch
 	}
 	mode = strings.ToUpper(strings.TrimSpace(mode))
 	if mode == "" {
-		mode = "APPEND"
+		mode = engine.IcebergModeAppend
+	}
+	switch mode {
+	case engine.IcebergModeAppend, engine.IcebergModeOverwrite, engine.IcebergModeMerge, engine.IcebergModeSCDType2:
+	default:
+		return 0, 0, engine.NewAPIError(http.StatusBadRequest, "INVALID_WRITE_MODE",
+			"unsupported Iceberg write mode %q (expected APPEND, OVERWRITE, MERGE, or SCD_TYPE_2)", mode)
+	}
+	if mode == engine.IcebergModeMerge {
+		if len(opts.MergeKeys) == 0 {
+			return 0, 0, engine.NewAPIError(http.StatusBadRequest, "INVALID_MERGE_KEYS", "MERGE mode requires non-empty mergeKeys")
+		}
+		if err := engine.ValidateSafeDeleteWhen(opts.DeleteWhen); err != nil {
+			return 0, 0, err
+		}
+	}
+	if mode == engine.IcebergModeSCDType2 && len(opts.BusinessKeys) == 0 {
+		return 0, 0, engine.NewAPIError(http.StatusBadRequest, "INVALID_SCD2_KEYS", "SCD_TYPE_2 mode requires non-empty businessKeys")
 	}
 	schemaEvolution = strings.ToUpper(strings.TrimSpace(schemaEvolution))
 	if schemaEvolution == "" {
@@ -406,21 +451,80 @@ func (m *Manager) WriteRows(
 		return 0, 0, err
 	}
 	ident := m.tableIdent(namespace, dataset)
-	inferredCols, inferredTypes := inferColumnsAndTypes(columns, rows)
-	newColumnType := func(col string) iceberg.Type {
-		if t := inferredTypes[col]; t != nil {
-			return t
-		}
-		return parseIcebergType(types[col])
-	}
 
 	exists, err := m.cat.CheckTableExists(ctx, ident)
 	if err != nil {
 		return 0, 0, err
 	}
 	var tbl *table.Table
+	var baseSnapID int64
+	if exists {
+		tbl, err = m.cat.LoadTable(ctx, ident)
+		if err != nil {
+			return 0, 0, err
+		}
+		if s := tbl.SnapshotByName(branch); s != nil {
+			baseSnapID = s.SnapshotID
+		} else if branch == table.MainBranch && tbl.CurrentSnapshot() != nil {
+			baseSnapID = tbl.CurrentSnapshot().SnapshotID
+		}
+		if opts.ExpectedParentSnapshotID != 0 && int64(opts.ExpectedParentSnapshotID) != baseSnapID {
+			return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT",
+				"dataset %q branch %q head snapshot %d diverged from expected parent snapshot %d",
+				dataset, branch, baseSnapID, int64(opts.ExpectedParentSnapshotID))
+		}
+	} else if opts.ExpectedParentSnapshotID != 0 {
+		return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT",
+			"dataset %q does not exist yet (expected parent snapshot %d)", dataset, int64(opts.ExpectedParentSnapshotID))
+	}
+
+	effectiveTypes := make(map[string]string, len(types)+3)
+	for k, v := range types {
+		effectiveTypes[k] = v
+	}
+	effectiveCols := columns
+	effectiveRows := rows
+	if mode == engine.IcebergModeMerge || mode == engine.IcebergModeSCDType2 {
+		var existingCols []string
+		var existingRows []map[string]any
+		if exists && baseSnapID != 0 {
+			scanRes, serr := m.ScanDataset(ctx, namespace, dataset, branch, baseSnapID, 0)
+			if serr != nil {
+				return 0, 0, fmt.Errorf("scan existing snapshot %d for %s: %w", baseSnapID, mode, serr)
+			}
+			existingCols = scanRes.Columns
+			existingRows = scanRes.Rows
+		}
+		if mode == engine.IcebergModeMerge {
+			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWMerge(existingCols, existingRows, columns, rows, opts.MergeKeys, opts.DeleteWhen)
+			if err != nil {
+				return 0, 0, err
+			}
+		} else {
+			now := time.Now().UTC()
+			if opts.NowFunc != nil {
+				now = opts.NowFunc().UTC()
+			}
+			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWSCD2(existingCols, existingRows, columns, rows, opts.BusinessKeys, opts.OrderByColumn, now)
+			if err != nil {
+				return 0, 0, err
+			}
+			effectiveTypes[engine.SCD2ValidFromColumn] = "string"
+			effectiveTypes[engine.SCD2ValidToColumn] = "string"
+			effectiveTypes[engine.SCD2IsCurrentColumn] = "boolean"
+		}
+	}
+
+	inferredCols, inferredTypes := inferColumnsAndTypes(effectiveCols, effectiveRows)
+	newColumnType := func(col string) iceberg.Type {
+		if t := inferredTypes[col]; t != nil {
+			return t
+		}
+		return parseIcebergType(effectiveTypes[col])
+	}
+
 	if !exists {
-		if len(inferredCols) == 0 && len(rows) == 0 {
+		if len(inferredCols) == 0 && len(effectiveRows) == 0 {
 			return 0, 0, nil
 		}
 		if len(inferredCols) == 0 {
@@ -444,16 +548,29 @@ func (m *Manager) WriteRows(
 		if err != nil {
 			return 0, 0, fmt.Errorf("auto-create iceberg table %s.%s: %w", namespace, dataset, err)
 		}
-	} else {
-		tbl, err = m.cat.LoadTable(ctx, ident)
-		if err != nil {
-			return 0, 0, err
-		}
 	}
 
-	// Enforce schema evolution policy (STRICT vs ADD_COLUMNS).
+	// Enforce schema evolution policy (STRICT vs ADD_COLUMNS); SCD2 system columns are always allowed to evolve cleanly.
 	if len(inferredCols) > 0 {
-		tbl, err = m.reconcileSchema(ctx, tbl, inferredCols, inferredTypes, newColumnType, schemaEvolution)
+		reconcilePolicy := schemaEvolution
+		if mode == engine.IcebergModeSCDType2 && reconcilePolicy == "STRICT" {
+			// Check whether only SCD2 system columns are new; if user columns are new, keep STRICT rejection.
+			existingSet := map[string]bool{}
+			for _, f := range tbl.Schema().Fields() {
+				existingSet[f.Name] = true
+			}
+			onlySCD2New := true
+			for _, c := range inferredCols {
+				if !existingSet[c] && c != engine.SCD2ValidFromColumn && c != engine.SCD2ValidToColumn && c != engine.SCD2IsCurrentColumn {
+					onlySCD2New = false
+					break
+				}
+			}
+			if onlySCD2New {
+				reconcilePolicy = "ADD_COLUMNS"
+			}
+		}
+		tbl, err = m.reconcileSchema(ctx, tbl, inferredCols, inferredTypes, newColumnType, reconcilePolicy)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -469,11 +586,33 @@ func (m *Manager) WriteRows(
 			if err != nil {
 				return 0, 0, err
 			}
+			if s := tbl.SnapshotByName(branch); s != nil {
+				baseSnapID = s.SnapshotID
+			}
+		}
+	}
+
+	// Optimistic concurrency check immediately prior to committing CoW snapshot.
+	if exists && (mode == engine.IcebergModeMerge || mode == engine.IcebergModeSCDType2 || opts.ExpectedParentSnapshotID != 0) {
+		freshTbl, ferr := m.cat.LoadTable(ctx, ident)
+		if ferr == nil {
+			var curID int64
+			if s := freshTbl.SnapshotByName(branch); s != nil {
+				curID = s.SnapshotID
+			} else if branch == table.MainBranch && freshTbl.CurrentSnapshot() != nil {
+				curID = freshTbl.CurrentSnapshot().SnapshotID
+			}
+			if curID != baseSnapID {
+				return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT",
+					"concurrent commit detected on dataset %q branch %q (expected parent snapshot %d, observed %d)",
+					dataset, branch, baseSnapID, curID)
+			}
+			tbl = freshTbl
 		}
 	}
 
 	// Build Arrow RecordReader strictly aligned to the reconciled Iceberg schema.
-	rdr, err := buildArrowRecordReader(tbl.Schema(), rows)
+	rdr, err := buildArrowRecordReader(tbl.Schema(), effectiveRows)
 	if err != nil {
 		return 0, 0, fmt.Errorf("encode arrow batch: %w", err)
 	}
@@ -494,18 +633,33 @@ func (m *Manager) WriteRows(
 		"ontology.mode":   mode,
 		"ontology.branch": branch,
 	}
+	if len(opts.MergeKeys) > 0 {
+		props["ontology.merge_keys"] = strings.Join(opts.MergeKeys, ",")
+	}
+	if len(opts.BusinessKeys) > 0 {
+		props["ontology.business_keys"] = strings.Join(opts.BusinessKeys, ",")
+	}
 	switch mode {
-	case "OVERWRITE":
+	case engine.IcebergModeOverwrite, engine.IcebergModeMerge, engine.IcebergModeSCDType2:
 		if err := tx.Overwrite(ctx, rdr, props); err != nil {
-			return 0, 0, fmt.Errorf("iceberg overwrite: %w", err)
+			if isIcebergConflictError(err) {
+				return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT", "%s", err.Error())
+			}
+			return 0, 0, fmt.Errorf("iceberg %s overwrite: %w", strings.ToLower(mode), err)
 		}
 	default:
 		if err := tx.Append(ctx, rdr, props); err != nil {
+			if isIcebergConflictError(err) {
+				return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT", "%s", err.Error())
+			}
 			return 0, 0, fmt.Errorf("iceberg append: %w", err)
 		}
 	}
 	committed, err := tx.Commit(ctx)
 	if err != nil {
+		if isIcebergConflictError(err) {
+			return 0, 0, engine.NewAPIError(http.StatusConflict, "ICEBERG_COMMIT_CONFLICT", "%s", err.Error())
+		}
 		return 0, 0, fmt.Errorf("commit iceberg transaction: %w", err)
 	}
 	var snapID int64
@@ -514,7 +668,7 @@ func (m *Manager) WriteRows(
 	} else if cur := committed.CurrentSnapshot(); cur != nil {
 		snapID = cur.SnapshotID
 	}
-	return snapID, int64(len(rows)), nil
+	return snapID, int64(len(effectiveRows)), nil
 }
 
 func (m *Manager) reconcileSchema(

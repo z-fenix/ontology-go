@@ -276,8 +276,8 @@ func TestIntegrationBranchScopedOSDKAndSixGateProposals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetProposalDetail: %v", err)
 	}
-	if len(detail.Checks) != 8 {
-		t.Fatalf("expected 8 pre-merge checks, got %d: %+v", len(detail.Checks), detail.Checks)
+	if len(detail.Checks) != 9 {
+		t.Fatalf("expected 9 pre-merge checks, got %d: %+v", len(detail.Checks), detail.Checks)
 	}
 	checkByName := map[string]ProposalCheck{}
 	for _, ck := range detail.Checks {

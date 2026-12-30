@@ -1237,6 +1237,130 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                     />
                   </div>
                 </div>
+                <div className="pt-2 border-t space-y-2" style={{ borderColor: "var(--border-subtle)" }} data-testid="pipeline-triggers-section">
+                  <div className="flex items-center justify-between gap-1">
+                    <FieldLabel>{t("lakehouseDagDriftBacktest.triggersSectionTitle")}</FieldLabel>
+                    <Button
+                      size="xs"
+                      icon={<Plus size={11} />}
+                      onClick={() =>
+                        setActiveDef((p) => ({
+                          ...p,
+                          triggers: {
+                            upstreams: [
+                              ...(p.triggers?.upstreams ?? []),
+                              { kind: "ICEBERG_DATASET", name: "", branch: "main", debounceSeconds: 0 },
+                            ],
+                          },
+                        }))
+                      }
+                      data-testid="pipeline-add-upstream-trigger-btn"
+                    >
+                      {t("lakehouseDagDriftBacktest.triggersAddBtn")}
+                    </Button>
+                  </div>
+                  {(activeDef.triggers?.upstreams ?? []).length === 0 ? (
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {t("lakehouseDagDriftBacktest.triggersEmpty")}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {(activeDef.triggers?.upstreams ?? []).map((u, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded border p-2 flex flex-col gap-1.5"
+                          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                          data-testid={`pipeline-upstream-trigger-row-${idx}`}
+                        >
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <Select
+                              className="w-full"
+                              value={u.kind}
+                              onChange={(e) =>
+                                setActiveDef((p) => ({
+                                  ...p,
+                                  triggers: {
+                                    upstreams: (p.triggers?.upstreams ?? []).map((item, i) =>
+                                      i === idx ? { ...item, kind: e.target.value } : item,
+                                    ),
+                                  },
+                                }))
+                              }
+                            >
+                              <option value="ICEBERG_DATASET">{t("lakehouseDagDriftBacktest.triggerKindIceberg")}</option>
+                              <option value="OBJECT_TYPE">{t("lakehouseDagDriftBacktest.triggerKindObjectType")}</option>
+                            </Select>
+                            <Input
+                              className="w-full font-mono"
+                              value={u.name}
+                              onChange={(e) =>
+                                setActiveDef((p) => ({
+                                  ...p,
+                                  triggers: {
+                                    upstreams: (p.triggers?.upstreams ?? []).map((item, i) =>
+                                      i === idx ? { ...item, name: e.target.value } : item,
+                                    ),
+                                  },
+                                }))
+                              }
+                              placeholder={t("lakehouseDagDriftBacktest.triggerNamePlaceholder")}
+                              data-testid={`pipeline-upstream-trigger-name-${idx}`}
+                            />
+                          </div>
+                          <div className="grid grid-cols-12 gap-1.5 items-center">
+                            <Input
+                              className="col-span-5 font-mono"
+                              value={u.branch || ""}
+                              onChange={(e) =>
+                                setActiveDef((p) => ({
+                                  ...p,
+                                  triggers: {
+                                    upstreams: (p.triggers?.upstreams ?? []).map((item, i) =>
+                                      i === idx ? { ...item, branch: e.target.value } : item,
+                                    ),
+                                  },
+                                }))
+                              }
+                              placeholder={t("lakehouseDagDriftBacktest.triggerBranchPlaceholder")}
+                            />
+                            <Input
+                              type="number"
+                              min={0}
+                              className="col-span-4 font-mono"
+                              value={String(u.debounceSeconds ?? 0)}
+                              onChange={(e) =>
+                                setActiveDef((p) => ({
+                                  ...p,
+                                  triggers: {
+                                    upstreams: (p.triggers?.upstreams ?? []).map((item, i) =>
+                                      i === idx ? { ...item, debounceSeconds: Math.max(0, Number(e.target.value) || 0) } : item,
+                                    ),
+                                  },
+                                }))
+                              }
+                              title={t("lakehouseDagDriftBacktest.triggerDebounceLabel")}
+                            />
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="col-span-3"
+                              onClick={() =>
+                                setActiveDef((p) => ({
+                                  ...p,
+                                  triggers: {
+                                    upstreams: (p.triggers?.upstreams ?? []).filter((_, i) => i !== idx),
+                                  },
+                                }))
+                              }
+                            >
+                              {t("lakehouseDagDriftBacktest.triggerRemoveBtn")}
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加算子节点"}</FieldLabel>
@@ -2173,12 +2297,71 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 className="w-full"
                                 value={selectedNode.config.datasetWriteMode || "APPEND"}
                                 onChange={(e) => updateNodeConfig(selectedNode.id, { datasetWriteMode: e.target.value })}
+                                data-testid="pipeline-iceberg-write-mode"
                               >
                                 <option value="APPEND">{isEn ? "APPEND (Append snapshot)" : "追加快照"}</option>
                                 <option value="OVERWRITE">{isEn ? "OVERWRITE (Atomic overwrite)" : "原子覆写"}</option>
+                                <option value="MERGE">{t("lakehouseDagDriftBacktest.icebergModeMerge")}</option>
+                                <option value="SCD_TYPE_2">{t("lakehouseDagDriftBacktest.icebergModeScd2")}</option>
                               </Select>
                             </div>
                           </div>
+                          {selectedNode.config.datasetWriteMode === "MERGE" && (
+                            <div className="space-y-2 rounded border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                              <div>
+                                <FieldLabel>{t("lakehouseDagDriftBacktest.mergeKeysLabel")}</FieldLabel>
+                                <Input
+                                  className="w-full font-mono"
+                                  value={(selectedNode.config.mergeKeys ?? []).join(", ")}
+                                  onChange={(e) =>
+                                    updateNodeConfig(selectedNode.id, {
+                                      mergeKeys: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                    })
+                                  }
+                                  placeholder={t("lakehouseDagDriftBacktest.mergeKeysPlaceholder")}
+                                  data-testid="pipeline-iceberg-merge-keys"
+                                />
+                              </div>
+                              <div>
+                                <FieldLabel>{t("lakehouseDagDriftBacktest.deleteWhenLabel")}</FieldLabel>
+                                <Input
+                                  className="w-full font-mono"
+                                  value={selectedNode.config.deleteWhen || ""}
+                                  onChange={(e) => updateNodeConfig(selectedNode.id, { deleteWhen: e.target.value })}
+                                  placeholder={t("lakehouseDagDriftBacktest.deleteWhenPlaceholder")}
+                                  data-testid="pipeline-iceberg-delete-when"
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {selectedNode.config.datasetWriteMode === "SCD_TYPE_2" && (
+                            <div className="space-y-2 rounded border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                              <div>
+                                <FieldLabel>{t("lakehouseDagDriftBacktest.businessKeysLabel")}</FieldLabel>
+                                <Input
+                                  className="w-full font-mono"
+                                  value={(selectedNode.config.businessKeys ?? []).join(", ")}
+                                  onChange={(e) =>
+                                    updateNodeConfig(selectedNode.id, {
+                                      businessKeys: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                    })
+                                  }
+                                  placeholder={t("lakehouseDagDriftBacktest.businessKeysPlaceholder")}
+                                  data-testid="pipeline-iceberg-business-keys"
+                                />
+                              </div>
+                              <div>
+                                <FieldLabel>{t("lakehouseDagDriftBacktest.orderByColumnLabel")}</FieldLabel>
+                                <Input
+                                  className="w-full font-mono"
+                                  value={selectedNode.config.orderByColumn || ""}
+                                  onChange={(e) => updateNodeConfig(selectedNode.id, { orderByColumn: e.target.value })}
+                                  placeholder={t("lakehouseDagDriftBacktest.orderByColumnPlaceholder")}
+                                  data-testid="pipeline-iceberg-order-by"
+                                />
+                              </div>
+                            </div>
+                          )}
                           <div>
                             <FieldLabel>{isEn ? "Schema Evolution Policy" : "表结构演化策略"}</FieldLabel>
                             <Select

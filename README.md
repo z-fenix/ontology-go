@@ -147,6 +147,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FT007 | 错误 | AIP Logic 严禁声明写操作工具：AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。 |
 | FT008 | 错误 | AIP Logic 多模态输入绑定（mediaInputs）配置非法：llm.mediaInputs 仅允许声明在 kind=llm 函数上且单函数不超过 4 项；param 必须引用当前函数已声明的 objectRef<T> 参数，property 必须为目标对象类型上已声明的 mediaReference、array<mediaReference> 或 attachment 属性且不可重复绑定，maxPages 若声明须在 1..20 范围内。 |
 | FT009 | 错误 | AIP Logic 引用核验策略（citationPolicy）非法：llm.citationPolicy 仅支持 AUDIT_ONLY、STRIP_UNVERIFIED 或 BLOCK_ON_UNVERIFIED。 |
+| FT010 | 错误 | 托管函数声明式契约测试（functionTests）非法：functionTest 须具有唯一成员名 apiName，绑定已声明的 functionType，补齐必填参数且不得包含未声明参数，mockObjects 须指向已知对象类型且包含主键字段，expect 须明确声明 output 或 errorCode 之一（不可同时或均不声明）且 maxDurationMs 不可为负数。 |
 | OT028 | 错误 | 虚拟表数据源配置非法：datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql、mssql、clickhouse、rest 连接器或托管 iceberg 数据集。 |
 | OT029 | 错误 | 时序属性联邦配置非法：timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。 |
 | VW001 | 错误 | 视图或工作台应用定义非法：objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。 |

@@ -352,7 +352,11 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 	}
 	initialSync := cur.lastFull == nil && cur.ts == nil
 	useCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeLogicalReplication
+	useIncrementalFiles := ds.SyncMode.Effective() == spec.DatasourceSyncModeIncrementalFiles
 	full := forceFull || cur.fullAfterPK != "" || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
+	if useIncrementalFiles && !forceFull {
+		full = cur.lastFull != nil && time.Since(*cur.lastFull) > interval
+	}
 
 	// Inspect source schema drift (zero rows read) before pulling rows across all supported tabular connectors
 	// (postgres, mysql, mssql, clickhouse, s3_parquet).
@@ -389,10 +393,32 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		if err == nil {
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
+	case useIncrementalFiles && !full:
+		if incSrc, ok := q.(IncrementalFileSource); ok {
+			res.Mode = "incremental_files"
+			res.Stats, err = ix.syncIncrementalFiles(ctx, ont, plan, incSrc, ds.Connector, source, initialSync)
+			if err == nil {
+				metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
+			}
+			break
+		}
+		res.Mode = "full"
+		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, initialSync)
+		if err == nil {
+			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
+		}
 	case full:
 		res.Mode = "full"
 		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, initialSync)
 		if err == nil {
+			if useIncrementalFiles {
+				if incSrc, ok := q.(IncrementalFileSource); ok {
+					// Refresh incremental file manifest after periodic or forced full reconcile.
+					if _, entries, _, merr := incSrc.ReadIncrementalFiles(ctx, plan, map[string]SyncedFileEntry{}); merr == nil && len(entries) > 0 {
+						_ = NewFileSyncManifestStore(ix.DB).UpsertSyncedFiles(ctx, ont.APIName, typ, ds.Connector, entries)
+					}
+				}
+			}
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
 	default:
@@ -463,6 +489,50 @@ func syncModeLabel(full, hasTransform, isCDC bool) string {
 		return "FULL"
 	}
 	return "INCREMENTAL"
+}
+
+func (ix *Indexer) syncIncrementalFiles(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	p *sourcePlan,
+	incSrc IncrementalFileSource,
+	connectorName, source string,
+	initialSync bool,
+) (objstore.SyncStats, error) {
+	manifestStore := NewFileSyncManifestStore(ix.DB)
+	manifest, err := manifestStore.ListManifest(ctx, ont.APIName, p.ot.APIName, connectorName)
+	if err != nil {
+		return objstore.SyncStats{}, fmt.Errorf("load file sync manifest: %w", err)
+	}
+	rows, syncedFiles, _, err := incSrc.ReadIncrementalFiles(ctx, p, manifest)
+	if err != nil {
+		return objstore.SyncStats{}, err
+	}
+	var total objstore.SyncStats
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
+	batchSize := ix.batch()
+	for i := 0; i < len(rows); i += batchSize {
+		end := i + batchSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		chunk := rows[i:end]
+		st, serr := ix.writeBatch(ctx, ont, p.ot.APIName, chunk, opts, ix.writers(len(chunk), i/batchSize), nil)
+		total.Add(st)
+		if serr != nil {
+			return total, serr
+		}
+	}
+	if len(syncedFiles) > 0 {
+		if uerr := manifestStore.UpsertSyncedFiles(ctx, ont.APIName, p.ot.APIName, connectorName, syncedFiles); uerr != nil {
+			return total, fmt.Errorf("persist file sync manifest: %w", uerr)
+		}
+	}
+	now := time.Now().UTC()
+	_ = ix.write(ctx, func(tx pgx.Tx) error {
+		return saveCursor(ctx, tx, ont.APIName, source, cursor{ts: &now}, false)
+	})
+	return total, nil
 }
 
 func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
