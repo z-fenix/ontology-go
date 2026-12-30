@@ -577,41 +577,48 @@ func (l DatasourceLifecycle) Effective() DatasourceLifecycle {
 	return DatasourceLifecyclePrimary
 }
 
-// DatasourceSyncMode selects polling (default) vs PostgreSQL logical replication WAL CDC.
+// DatasourceSyncMode selects polling (default), PostgreSQL logical replication WAL CDC,
+// or incremental manifest-tracked file ingestion (S3 Parquet / SFTP).
 type DatasourceSyncMode string
 
 const (
 	DatasourceSyncModePolling            DatasourceSyncMode = "polling"
 	DatasourceSyncModeLogicalReplication DatasourceSyncMode = "logical_replication"
+	DatasourceSyncModeIncrementalFiles   DatasourceSyncMode = "incremental_files"
 )
 
 func (m DatasourceSyncMode) Effective() DatasourceSyncMode {
-	if m == DatasourceSyncModeLogicalReplication {
+	switch m {
+	case DatasourceSyncModeLogicalReplication:
 		return DatasourceSyncModeLogicalReplication
+	case DatasourceSyncModeIncrementalFiles:
+		return DatasourceSyncModeIncrementalFiles
+	default:
+		return DatasourceSyncModePolling
 	}
-	return DatasourceSyncModePolling
 }
 
 type Datasource struct {
-	ID                string              `json:"id,omitempty"`
-	Connector         string              `json:"connector,omitempty"`
-	Table             string              `json:"table,omitempty"`
-	Dataset           string              `json:"dataset,omitempty"`
-	DatasetBranch     string              `json:"datasetBranch,omitempty"`
-	PrimaryKeyColumn  string              `json:"primaryKeyColumn,omitempty"`
-	Lifecycle         DatasourceLifecycle `json:"lifecycle,omitempty"`
-	Priority          int                 `json:"priority,omitempty"`
-	Mode              DatasourceMode      `json:"mode,omitempty"`
-	SyncMode          DatasourceSyncMode  `json:"syncMode,omitempty"`
-	ReplicationSlot   string              `json:"replicationSlot,omitempty"`
-	Publication       string              `json:"publication,omitempty"`
-	Endpoint          string              `json:"endpoint,omitempty"`
-	ItemsPath         string              `json:"itemsPath,omitempty"`
-	ColumnMapping     map[string]string   `json:"columnMapping,omitempty"`
-	ConflictStrategy  ConflictStrategy    `json:"conflictStrategy"`
-	TimestampColumn   string              `json:"timestampColumn,omitempty"`
-	TransformSQL      string              `json:"transformSql,omitempty"`
-	SchemaDriftPolicy string              `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
+	ID                     string              `json:"id,omitempty"`
+	Connector              string              `json:"connector,omitempty"`
+	Table                  string              `json:"table,omitempty"`
+	Dataset                string              `json:"dataset,omitempty"`
+	DatasetBranch          string              `json:"datasetBranch,omitempty"`
+	PrimaryKeyColumn       string              `json:"primaryKeyColumn,omitempty"`
+	Lifecycle              DatasourceLifecycle `json:"lifecycle,omitempty"`
+	Priority               int                 `json:"priority,omitempty"`
+	Mode                   DatasourceMode      `json:"mode,omitempty"`
+	SyncMode               DatasourceSyncMode  `json:"syncMode,omitempty"`
+	FullReconcileEveryRuns int                 `json:"fullReconcileEveryRuns,omitempty"`
+	ReplicationSlot        string              `json:"replicationSlot,omitempty"`
+	Publication            string              `json:"publication,omitempty"`
+	Endpoint               string              `json:"endpoint,omitempty"`
+	ItemsPath              string              `json:"itemsPath,omitempty"`
+	ColumnMapping          map[string]string   `json:"columnMapping,omitempty"`
+	ConflictStrategy       ConflictStrategy    `json:"conflictStrategy"`
+	TimestampColumn        string              `json:"timestampColumn,omitempty"`
+	TransformSQL           string              `json:"transformSql,omitempty"`
+	SchemaDriftPolicy      string              `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
 }
 
 // IsHostedIceberg reports whether d binds a VIRTUAL object type directly to a platform-managed Apache Iceberg dataset.
@@ -1468,6 +1475,8 @@ type CompiledOntology struct {
 	InterfaceTypes map[string]*InterfaceType `json:"interfaceTypes,omitempty"`
 	// FunctionTypes holds read-only compute functions.
 	FunctionTypes map[string]*FunctionType `json:"functionTypes,omitempty"`
+	// FunctionTests holds declarative contract regression tests bound to FunctionTypes (FT010).
+	FunctionTests map[string]*FunctionTest `json:"functionTests,omitempty"`
 	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
 	Automations map[string]*AutomationType `json:"automations,omitempty"`
 	// ObjectViews holds declarative 360-degree object detail layouts validated with this version.

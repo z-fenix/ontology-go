@@ -148,6 +148,7 @@ export function BranchHyperAutoModal({
     Record<string, { included: boolean; selectedPrimaryKey: string }>
   >({});
   const [includeLinks, setIncludeLinks] = useState(true);
+  const [inferHeuristicLinks, setInferHeuristicLinks] = useState(false);
   const [polishLabels, setPolishLabels] = useState(false);
 
   const [previewing, setPreviewing] = useState(false);
@@ -196,6 +197,7 @@ export function BranchHyperAutoModal({
         schema: schemaFilter.trim() || undefined,
         prefix: prefixFilter.trim() || undefined,
         maxTables: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.min(parsedMax, 200) : 200,
+        inferHeuristicLinks,
       });
       setReport(res);
       const init: Record<string, { included: boolean; selectedPrimaryKey: string }> = {};
@@ -243,6 +245,7 @@ export function BranchHyperAutoModal({
         maxTables: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.min(parsedMax, 200) : 200,
         tables: buildSelections(),
         includeLinks,
+        inferHeuristicLinks,
         polishLabels,
         dryRun,
       });
@@ -387,6 +390,20 @@ export function BranchHyperAutoModal({
                 >
                   {discovering ? t("hyperAuto.discovering") : t("hyperAuto.btnDiscover")}
                 </Button>
+              </div>
+              <div className="col-span-12">
+                <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer" style={{ color: "var(--text-secondary)" }}>
+                  <input
+                    type="checkbox"
+                    checked={inferHeuristicLinks}
+                    onChange={(e) => {
+                      setInferHeuristicLinks(e.target.checked);
+                      setPreview(null);
+                    }}
+                    data-testid="hyperauto-infer-heuristic-checkbox"
+                  />
+                  <span>{t("lakehouseDagDriftBacktest.hyperAutoHeuristicToggle")}</span>
+                </label>
               </div>
             </div>
           )}
@@ -555,8 +572,16 @@ export function BranchHyperAutoModal({
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {report.suggestedLinks.map((lk) => (
-                    <Badge key={lk.apiName} tone="blue" mono>
-                      {lk.fromObjectType}.{lk.fromApiName} → {lk.toObjectType} ({lk.foreignKeyColumn})
+                    <Badge
+                      key={lk.apiName}
+                      tone={lk.inferenceSource === "HEURISTIC_NAMING" ? "amber" : "blue"}
+                      mono
+                      data-testid={`hyperauto-suggested-link-${lk.apiName}`}
+                    >
+                      {lk.fromObjectType}.{lk.fromApiName} → {lk.toObjectType} ({lk.foreignKeyColumn}) ·{" "}
+                      {lk.inferenceSource === "HEURISTIC_NAMING"
+                        ? `${t("lakehouseDagDriftBacktest.hyperAutoHeuristicBadge")}${lk.confidence ? ` ${Math.round(lk.confidence * 100)}%` : ""}`
+                        : t("lakehouseDagDriftBacktest.hyperAutoDeclaredFkBadge")}
                     </Badge>
                   ))}
                 </div>

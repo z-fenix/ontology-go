@@ -321,6 +321,42 @@ func newFnCmd(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(listCmd, getCmd, releaseCmd, rolloutCmd, promoteCmd, rollbackCmd, logsCmd, retireCmd, rotateCmd)
+	// ontoctl fn test [--branch <branch>] [--test <apiName>]
+	var testBranch string
+	var testNames []string
+	testCmd := &cobra.Command{
+		Use:   "test",
+		Short: "Run declarative functionTests contract regression suite against branch or main runtimes",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireOnt(); err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if strings.TrimSpace(testBranch) != "" {
+				body["branch"] = strings.TrimSpace(testBranch)
+			}
+			if len(testNames) > 0 {
+				body["tests"] = testNames
+			}
+			u := fmt.Sprintf("%s/api/v1/ontologies/%s/functions/tests/run",
+				strings.TrimRight(omsURL, "/"), url.PathEscape(ont))
+			raw, err := omsRuntimeReq(http.MethodPost, u, token, actor, body)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, string(raw))
+			var parsed struct {
+				Failed int `json:"failed"`
+			}
+			if json.Unmarshal(raw, &parsed) == nil && parsed.Failed > 0 {
+				return fmt.Errorf("%d function contract test(s) failed", parsed.Failed)
+			}
+			return nil
+		},
+	}
+	testCmd.Flags().StringVar(&testBranch, "branch", "", "ontology branch to test (default main)")
+	testCmd.Flags().StringArrayVar(&testNames, "test", nil, "specific functionTest apiName to run (repeatable)")
+
+	cmd.AddCommand(listCmd, getCmd, releaseCmd, rolloutCmd, promoteCmd, rollbackCmd, logsCmd, retireCmd, rotateCmd, testCmd)
 	return cmd
 }

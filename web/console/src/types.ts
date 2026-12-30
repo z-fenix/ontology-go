@@ -2966,6 +2966,7 @@ export interface BranchSyncResult {
 
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
 export type EvalGateMode = "replay" | "live" | "off";
+export type FunctionTestGateMode = "OFF" | "WARN" | "BLOCK";
 
 export interface BranchProtection {
   orgId?: string;
@@ -2980,6 +2981,7 @@ export interface BranchProtection {
   requireCleanSunset?: boolean;
   usageLookbackDays?: number;
   evalGateMode?: EvalGateMode;
+  functionTestGateMode?: FunctionTestGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -4172,11 +4174,24 @@ export interface ObjectCommentMutationResult {
   notifiedCount: number;
 }
 
+/** An action of a draft that the scenario did not take. */
+export interface MediaStagingFailedStep {
+  index: number;
+  stepId?: string;
+  actionType?: string;
+  errorCode: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
 export interface MediaCommitDraftResult {
   draft: MediaExtractionDraft;
   actionResult?: Record<string, unknown>;
   batchResult?: Record<string, unknown>;
   stagedInScenario?: boolean;
+  /** Set with stagedInScenario. PARTIAL_FAILED: the scenario lacks the actions in failedSteps. */
+  stagingStatus?: "SUCCEEDED" | "PARTIAL_FAILED";
+  failedSteps?: MediaStagingFailedStep[];
   scenarioId?: string;
   scenario?: Record<string, unknown>;
 }
@@ -4633,9 +4648,24 @@ export interface PipelineNodeConfig {
   pkField?: string;
   columnMapping?: Record<string, string>;
   writeMode?: string;
-  datasetWriteMode?: "APPEND" | "OVERWRITE" | string;
+  datasetWriteMode?: "APPEND" | "OVERWRITE" | "MERGE" | "SCD_TYPE_2" | string;
+  mergeKeys?: string[];
+  deleteWhen?: string;
+  businessKeys?: string[];
+  orderByColumn?: string;
   schemaEvolution?: "STRICT" | "ADD_COLUMNS" | string;
   datasetMarkings?: string[];
+}
+
+export interface PipelineUpstreamTrigger {
+  kind: "ICEBERG_DATASET" | "OBJECT_TYPE" | string;
+  name: string;
+  branch?: string;
+  debounceSeconds?: number;
+}
+
+export interface PipelineTriggers {
+  upstreams?: PipelineUpstreamTrigger[];
 }
 
 export interface PipelineNodeSpec {
@@ -4671,6 +4701,7 @@ export interface PipelineDefinition {
   dependsOnDatasets?: string[];
   cascadeEnabled?: boolean;
   cooldownSeconds?: number;
+  triggers?: PipelineTriggers;
   status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
   createdBy?: string;
   createdAt?: string;
@@ -7013,6 +7044,8 @@ export interface HyperAutoSuggestedLink {
   foreignKeyProperty: string;
   referencedTable: string;
   referencedColumn: string;
+  inferenceSource?: "DECLARED_FK" | "HEURISTIC_NAMING" | string;
+  confidence?: number;
 }
 
 export interface HyperAutoDiscoveredTable {
@@ -7046,6 +7079,7 @@ export interface HyperAutoDiscoverRequest {
   schema?: string;
   prefix?: string;
   maxTables?: number;
+  inferHeuristicLinks?: boolean;
 }
 
 export interface HyperAutoTableSelection {
@@ -7064,6 +7098,7 @@ export interface HyperAutoBootstrapRequest {
   maxTables?: number;
   tables?: HyperAutoTableSelection[];
   includeLinks?: boolean;
+  inferHeuristicLinks?: boolean;
   dryRun?: boolean;
   polishLabels?: boolean;
   providerMode?: "live" | "replay";
@@ -7128,4 +7163,140 @@ export interface BatchWritebackStatusResult {
   ontology: string;
   objectType: string;
   results: Record<string, ObjectWritebackStatus>;
+}
+
+export interface DriftProposeRequest {
+  objectType: string;
+  connector?: string;
+  branchName?: string;
+  title?: string;
+  description?: string;
+  submitImmediately?: boolean;
+  extraColumns?: string[];
+  sourceColumnTypes?: Record<string, string>;
+}
+
+export interface DriftWidenedProperty {
+  objectType: string;
+  property: string;
+  column: string;
+  fromType: string;
+  toType: string;
+}
+
+export interface DriftProposeResponse {
+  ontology: string;
+  objectType: string;
+  connector: string;
+  branch: BranchRecord;
+  proposal: ChangeProposal;
+  addedProperties: HyperAutoAddedProperty[];
+  widenedProperties: DriftWidenedProperty[];
+  updatedFile: string;
+  unifiedDiff: string;
+}
+
+export interface StorageReclaimColumnCandidate {
+  objectType: string;
+  tableName: string;
+  columnName: string;
+  dataType: string;
+  droppedAtVersion?: number;
+  status: "ELIGIBLE" | "BLOCKED" | "RECLAIMED" | string;
+  reason?: string;
+}
+
+export interface StorageReclaimRequest {
+  objectType?: string;
+  retainVersions?: number;
+  dryRun?: boolean;
+  lockTimeoutMs?: number;
+  justification?: string;
+}
+
+export interface StorageReclaimResponse {
+  ontology: string;
+  activeVersion: number;
+  dryRun: boolean;
+  retainVersions: number;
+  lockTimeoutMs: number;
+  checkpointId?: string;
+  candidates: StorageReclaimColumnCandidate[];
+  reclaimedCount: number;
+  blockedCount: number;
+}
+
+export interface FunctionContractTestCaseResult {
+  apiName: string;
+  displayName?: string;
+  functionType: string;
+  passed: boolean;
+  durationMs: number;
+  maxDurationMs?: number;
+  actualOutput?: unknown;
+  actualErrorCode?: string;
+  failureReason?: string;
+}
+
+export interface FunctionContractTestsRunRequest {
+  branch?: string;
+  functions?: string[];
+}
+
+export interface FunctionContractTestsRunResponse {
+  ontology: string;
+  branch: string;
+  total: number;
+  passed: number;
+  failed: number;
+  results: FunctionContractTestCaseResult[];
+}
+
+export interface AutomationBacktestHourBucket {
+  hour: string;
+  matched: number;
+  wouldTrigger: number;
+  suppressedMute: number;
+  coalescedDigest: number;
+  suppressedDepth: number;
+}
+
+export interface AutomationBacktestSampleHit {
+  outboxId?: number;
+  occurredAt: string;
+  objectType: string;
+  pk: string;
+  op: string;
+  source?: string;
+  changedFields?: string[];
+  renderedParams?: Record<string, unknown>;
+  redactedParams?: string[];
+  outcome: "WOULD_TRIGGER" | "SUPPRESSED_MUTE" | "COALESCED_DIGEST" | "SUPPRESSED_CAUSAL_DEPTH" | string;
+}
+
+export interface AutomationBacktestRequest {
+  windowDays?: number;
+  maxEvents?: number;
+  maxSamples?: number;
+  maxCausalDepth?: number;
+}
+
+export interface AutomationBacktestResponse {
+  ontology: string;
+  automationName: string;
+  triggerKind: string;
+  windowDays: number;
+  windowStart: string;
+  windowEnd: string;
+  scannedEvents: number;
+  truncated: boolean;
+  matchedCount: number;
+  wouldTriggerCount: number;
+  suppressedByMuteCount: number;
+  coalescedByDigestCount: number;
+  suppressedByCausalDepthCount: number;
+  hiddenHitsCount: number;
+  hourlyHistogram: AutomationBacktestHourBucket[];
+  sampleHits: AutomationBacktestSampleHit[];
+  summary: string;
 }

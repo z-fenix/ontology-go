@@ -35,6 +35,7 @@ import { GovernanceLineageHealthPanel } from "../components/GovernanceLineageHea
 import { MigrationBackfillJobsCard } from "../components/MigrationBackfillJobsCard";
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
 import { StateMachineContractCard } from "../components/StateMachineCard";
+import { StorageReclaimModal } from "../components/StorageReclaimModal";
 import {
   Badge,
   Button,
@@ -137,6 +138,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     id: objectTypes[0]?.apiName ?? "",
   }));
   const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation" | "usage">("contract");
+  const [reclaimModalOpen, setReclaimModalOpen] = useState(false);
   const [federationDeps, setFederationDeps] = useState<FederationDependenciesResponse | null>(null);
   const [federationLoading, setFederationLoading] = useState(false);
   const [fedIfaceName, setFedIfaceName] = useState("");
@@ -629,6 +631,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             />
             <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
               {isEn ? "Diff / Spec JSON" : "版本对比与规范"}
+            </Button>
+            <Button
+              icon={<Database size={13} />}
+              onClick={() => setReclaimModalOpen(true)}
+              data-testid="open-storage-reclaim-btn"
+            >
+              {t("lakehouseDagDriftBacktest.storageReclaimBtn")}
             </Button>
             {currentOT && onExploreType && (
               <Button variant="primary" onClick={() => onExploreType(currentOT.apiName)}>
@@ -2122,6 +2131,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           )}
         </div>
       </Drawer>
+      <StorageReclaimModal
+        open={reclaimModalOpen}
+        onClose={() => setReclaimModalOpen(false)}
+        session={session}
+        defaultObjectType={currentOT?.apiName}
+      />
     </div>
   );
 }

@@ -24,10 +24,11 @@ import (
 
 // HyperAutoDiscoverRequest configures a zero-row read-only catalog discovery scan on one connector.
 type HyperAutoDiscoverRequest struct {
-	Branch    string `json:"branch,omitempty"`
-	Schema    string `json:"schema,omitempty"`
-	Prefix    string `json:"prefix,omitempty"`
-	MaxTables int    `json:"maxTables,omitempty"`
+	Branch              string `json:"branch,omitempty"`
+	Schema              string `json:"schema,omitempty"`
+	Prefix              string `json:"prefix,omitempty"`
+	MaxTables           int    `json:"maxTables,omitempty"`
+	InferHeuristicLinks bool   `json:"inferHeuristicLinks,omitempty"`
 }
 
 // HyperAutoTableSelection selects or skips one discovered source table during draft-branch bootstrap.
@@ -43,15 +44,16 @@ type HyperAutoTableSelection struct {
 // HyperAutoBootstrapRequest asks OMS to synthesize or incrementally update ObjectTypes and LinkTypes
 // on an OPEN draft branch via lossless YAML AST merging.
 type HyperAutoBootstrapRequest struct {
-	Connector    string                    `json:"connector"`
-	Schema       string                    `json:"schema,omitempty"`
-	Prefix       string                    `json:"prefix,omitempty"`
-	MaxTables    int                       `json:"maxTables,omitempty"`
-	Tables       []HyperAutoTableSelection `json:"tables,omitempty"`
-	IncludeLinks *bool                     `json:"includeLinks,omitempty"`
-	DryRun       bool                      `json:"dryRun,omitempty"`
-	PolishLabels bool                      `json:"polishLabels,omitempty"`
-	ProviderMode string                    `json:"providerMode,omitempty"`
+	Connector           string                    `json:"connector"`
+	Schema              string                    `json:"schema,omitempty"`
+	Prefix              string                    `json:"prefix,omitempty"`
+	MaxTables           int                       `json:"maxTables,omitempty"`
+	Tables              []HyperAutoTableSelection `json:"tables,omitempty"`
+	IncludeLinks        *bool                     `json:"includeLinks,omitempty"`
+	InferHeuristicLinks bool                      `json:"inferHeuristicLinks,omitempty"`
+	DryRun              bool                      `json:"dryRun,omitempty"`
+	PolishLabels        bool                      `json:"polishLabels,omitempty"`
+	ProviderMode        string                    `json:"providerMode,omitempty"`
 }
 
 // HyperAutoAddedProperty records one physical column incrementally added to an existing ObjectType.
@@ -168,9 +170,10 @@ func (s *Service) DiscoverConnector(
 			"connector %q has kind %q which does not support metadata discovery", connectorName, conn.Kind)
 	}
 	rep, err := s.discoverer()(ctx, addr, connectorName, conn, indexer.DiscoverOptions{
-		Schema:    req.Schema,
-		Prefix:    req.Prefix,
-		MaxTables: req.MaxTables,
+		Schema:              req.Schema,
+		Prefix:              req.Prefix,
+		MaxTables:           req.MaxTables,
+		InferHeuristicLinks: req.InferHeuristicLinks,
 	})
 	if err != nil {
 		return nil, mapDiscoveryError(connectorName, err)
@@ -244,9 +247,10 @@ func (s *Service) BootstrapBranchHyperAuto(
 	}
 
 	rep, err := s.discoverer()(ctx, addr, connName, conn, indexer.DiscoverOptions{
-		Schema:    req.Schema,
-		Prefix:    req.Prefix,
-		MaxTables: req.MaxTables,
+		Schema:              req.Schema,
+		Prefix:              req.Prefix,
+		MaxTables:           req.MaxTables,
+		InferHeuristicLinks: req.InferHeuristicLinks,
 	})
 	if err != nil {
 		return nil, mapDiscoveryError(connName, err)

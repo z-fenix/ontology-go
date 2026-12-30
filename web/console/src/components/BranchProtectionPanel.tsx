@@ -16,7 +16,7 @@ import {
   useToast,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
-import type { BranchProtection, BranchProtectionMode, EvalGateMode } from "../types";
+import type { BranchProtection, BranchProtectionMode, EvalGateMode, FunctionTestGateMode } from "../types";
 
 export interface BranchProtectionPanelProps {
   session: SessionConfig;
@@ -49,6 +49,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
   const [requireCleanSunset, setRequireCleanSunset] = useState(false);
   const [usageLookbackDays, setUsageLookbackDays] = useState(14);
   const [evalGateMode, setEvalGateMode] = useState<EvalGateMode>("replay");
+  const [functionTestGateMode, setFunctionTestGateMode] = useState<FunctionTestGateMode>("WARN");
   const [contributorGroups, setContributorGroups] = useState("");
   const [reviewerGroups, setReviewerGroups] = useState("");
   const [mergerGroups, setMergerGroups] = useState("");
@@ -67,6 +68,11 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
     setUsageLookbackDays(p.usageLookbackDays && p.usageLookbackDays > 0 ? p.usageLookbackDays : 14);
     setEvalGateMode(
       p.evalGateMode === "live" || p.evalGateMode === "off" ? p.evalGateMode : "replay",
+    );
+    setFunctionTestGateMode(
+      p.functionTestGateMode === "OFF" || p.functionTestGateMode === "BLOCK"
+        ? p.functionTestGateMode
+        : "WARN",
     );
     setContributorGroups((p.contributorGroups ?? []).join(", "));
     setReviewerGroups((p.reviewerGroups ?? []).join(", "));
@@ -105,6 +111,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         requireCleanSunset,
         usageLookbackDays: Math.min(365, Math.max(1, Number(usageLookbackDays) || 14)),
         evalGateMode,
+        functionTestGateMode,
         contributorGroups: parseGroupCSV(contributorGroups),
         reviewerGroups: parseGroupCSV(reviewerGroups),
         mergerGroups: parseGroupCSV(mergerGroups),
@@ -270,6 +277,19 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
                   { value: "replay", label: t("governance.protectionEvalModeReplay") },
                   { value: "live", label: t("governance.protectionEvalModeLive") },
                   { value: "off", label: t("governance.protectionEvalModeOff") },
+                ]}
+              />
+            </div>
+
+            <div data-testid="protection-function-test-gate-mode">
+              <FieldLabel>{t("governance.protectionFunctionTestGateModeLabel")}</FieldLabel>
+              <SegmentedControl
+                value={functionTestGateMode}
+                onChange={(v) => setFunctionTestGateMode(v as FunctionTestGateMode)}
+                options={[
+                  { value: "OFF", label: t("governance.protectionFunctionTestGateOff") },
+                  { value: "WARN", label: t("governance.protectionFunctionTestGateWarn") },
+                  { value: "BLOCK", label: t("governance.protectionFunctionTestGateBlock") },
                 ]}
               />
             </div>

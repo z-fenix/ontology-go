@@ -110,6 +110,38 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
+func (h *Handler) backtestAutomation(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	autoName := chi.URLParam(r, "name")
+	at := ont.Automations[autoName]
+	if at == nil {
+		httpx.WriteError(w, r, apperr.NotFound("automation %q not found", autoName))
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var req automate.BacktestRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	res, err := automate.Backtest(r.Context(), pool, ont, at, req, callerObjectsOf(r, ont))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
 func (h *Handler) listAutomationDLQ(w http.ResponseWriter, r *http.Request) {
 	pool, err := h.pgPool()
 	if err != nil {

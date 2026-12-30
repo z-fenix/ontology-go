@@ -4,12 +4,12 @@
 
 ## 下一个版本（未发布，从 1.3.0 升级）
 
-这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000111)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000111`。
+这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000112`。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000109`–`000111`（Helm 升级会自动按序执行）。三项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run` 和 `query.live_report_dossier_job`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report` 和 `query.live_report_subscription` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000111` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
+2. 执行数据库迁移 `000109`–`000112`（Helm 升级会自动按序执行）。四项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription` 和 `indexer.file_sync_manifest`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition` 和 `oms.branch_protection` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
 3. 滚动更新全部平台服务与控制台。请先升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），最后升级 `web-console`。
 4. 全部服务完成升级前，请勿发布使用 `skillTypes`、`capabilities.skills`、`crossObjectInvariants` 或跨本体智能体对象类型的本体版本（规则 `SK001`、`HC006`、`AG002`）；建议先用新版 `ontoctl validate` 完成编译期校验。
 
@@ -23,7 +23,7 @@
   - 字符串参数里的 `{{$batch.…}}` 此前原样保存，现在会被当作引用替换，无法解析时该条请求被拒绝。单条的 `/apply` 不受影响。
   - 结果新增 `stepId`、`actionType`、`createdPrimaryKey` 三个字段，原有字段不变。
 
-### 智能体可以暂停并向用户提问（迁移 `000109`、`000111`）
+### 智能体可以暂停并向用户提问（迁移 `000109`、`000112`）
 
 - **缺少必填参数时，智能体可以用工具 `ask_clarification` 提问（自行开发界面的请适配）**：
   - 会话进入新状态 `WAITING_CLARIFICATION`，问题和表单字段在会话的 `pendingClarification` 里，并发送事件 `clarification.requested`。控制台已支持填写。
@@ -58,12 +58,14 @@
 
 - **提取请求和提取流水线可以设置 `extractionMode: "SUBGRAPH"`（新功能，无需操作）**：
   - `subgraphBlueprint` 声明最多 10 种明细及其动作，例如从一份采购单提取订单和各行物料。提交草稿时，主对象和明细在一个原子批量里写入。现有流水线保持 `SINGLE`，行为不变。
-  - 提交时设置 `stageInScenario: true`，会新建一个推演沙箱并写入其中，不改动生产数据。草稿仍为待审核状态，之后还可以正式提交。
-- **已知限制**：
-  - 一份文档最多提取 100 行明细，但一批最多 100 条动作，主对象占一条。明细满 100 行时提交返回 `400 INVALID_BATCH`，请先在草稿里减到 99 行以内。
-  - `stageInScenario` 只对 `SUBGRAPH` 草稿有效。**`SINGLE` 草稿会忽略它，直接写入生产数据。**
-  - 写入沙箱时每条动作各自提交，部分失败时仍返回 200，请检查 `actionResult.results` 里各条的 `error`。
-  - 还不能写入已有的沙箱：接口文档里的 `scenarioId` 会被拒绝，返回 `400 INVALID_BODY`。
+  - 一份草稿最多 99 行明细，因为一批最多 100 条动作，主对象占一条。文档超过 99 行时，草稿带一条警告，写明有多少行没有保留，流水线不会自动提交它。提交超过 99 行时返回 `400 SUBGRAPH_TOO_MANY_ROWS`。
+- **草稿可以先写入推演沙箱（新功能，无需操作）**：
+  - 提交时设置 `stageInScenario: true`，`SINGLE` 和 `SUBGRAPH` 草稿都写入沙箱，不改动生产数据。草稿仍为待审核状态，之后还可以正式提交。
+  - 默认新建沙箱，可以用 `scenarioName` 命名。用 `scenarioId` 写入已有的沙箱时，需要该沙箱的 `CONTRIBUTOR` 权限；两个参数不能同时使用。
+  - 写入沙箱时每条动作各自提交，部分失败时仍返回 200，请检查响应里的 `stagingStatus`：值为 `PARTIAL_FAILED` 时，`failedSteps` 列出失败的动作和原因。一条都没有写入时返回 `422 SCENARIO_STAGING_FAILED`，新建的沙箱会被丢弃。
+- **选中沙箱时提交草稿，不再标为已提交（在沙箱里提交过草稿的请检查）**：
+  - 请求带 `X-Onto-Scenario`（控制台选中了沙箱）时，草稿写入该沙箱，状态仍为待审核。此时运行的提取流水线不会自动提交，草稿带一条警告并转给审核人。
+  - 此前这样的草稿只写入了沙箱，却变为 `SUBMITTED` 或 `AUTO_COMMITTED`，不能再次提交。它们的 `actionResponse.status` 是 `SCENARIO_APPLIED`，升级不会修改它们。如果对应的沙箱没有提交，数据就不在生产中，请重新提取文档并提交。
 
 ### 检查对象之间的数量和合计（迁移 `000109`，规则 `HC006`）
 

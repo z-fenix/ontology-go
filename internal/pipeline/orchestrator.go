@@ -239,6 +239,21 @@ func BuildOrchestrationGraph(ontology string, pipelines []PipelineDefinition, ma
 			ensureNode(OrchestrationNode{ID: dsID, Kind: "DATASET", Name: dsName, Label: dsName})
 			addEdge(dsID, pid, "DEPENDS_ON")
 		}
+		for _, up := range p.Triggers.Upstreams {
+			if !up.EffectiveEnabled() || strings.TrimSpace(up.Name) == "" {
+				continue
+			}
+			switch strings.ToUpper(strings.TrimSpace(up.Kind)) {
+			case TriggerUpstreamIcebergDataset:
+				dsID := "dataset:" + strings.TrimSpace(up.Name)
+				ensureNode(OrchestrationNode{ID: dsID, Kind: "DATASET", Name: strings.TrimSpace(up.Name), Label: strings.TrimSpace(up.Name)})
+				addEdge(dsID, pid, "TRIGGERS_DOWNSTREAM")
+			case TriggerUpstreamObjectType:
+				otID := "objectType:" + strings.TrimSpace(up.Name)
+				ensureNode(OrchestrationNode{ID: otID, Kind: "OBJECT_TYPE", Name: strings.TrimSpace(up.Name), Label: strings.TrimSpace(up.Name)})
+				addEdge(otID, pid, "TRIGGERS_DOWNSTREAM")
+			}
+		}
 		for _, outDS := range p.OutputDatasets() {
 			dsID := "dataset:" + outDS
 			ensureNode(OrchestrationNode{ID: dsID, Kind: "DATASET", Name: outDS, Label: outDS})
@@ -786,6 +801,7 @@ func (m *MemoryOrchestrationStore) UpdateBackfillJob(_ context.Context, job Back
 // Orchestrator coordinates static cross-asset cycle validation, event-driven Iceberg snapshot
 // cascading with cooldown & maxCascadeDepth=8 protection, Data Health circuit-breaking, and controlled topological backfills.
 type Orchestrator struct {
+	Pool             *pgxpool.Pool
 	Store            OrchestrationStore
 	Pipelines        *Executor
 	Materializations *MaterializationExecutor
@@ -811,6 +827,7 @@ func NewOrchestrator(pool *pgxpool.Pool, pipelines *Executor, mats *Materializat
 		}
 	}
 	return &Orchestrator{
+		Pool:             pool,
 		Store:            st,
 		Pipelines:        pipelines,
 		Materializations: mats,
@@ -995,7 +1012,8 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 	if o == nil || o.Store == nil || ont == nil {
 		return 0, nil
 	}
-	// Also synchronize any new dataset snapshots written out-of-band (e.g. directly by pipeline-runner).
+	// Also synchronize any new dataset snapshots written out-of-band (e.g. directly by pipeline-runner)
+	// and reconcile multi-replica debounced pipeline.trigger_subscription rows.
 	if o.Datasets != nil {
 		if dsets, err := o.Datasets.ListDatasets(ctx, ont.APIName); err == nil {
 			for _, ds := range dsets {
@@ -1005,6 +1023,8 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 			}
 		}
 	}
+	dispatchedFromSubs, _ := o.ReconcileTriggerSubscriptions(ctx, ont)
+	_ = dispatchedFromSubs
 
 	pending, err := o.Store.ListEvents(ctx, ont.APIName, OrchestrationEventPending, 100)
 	if err != nil {

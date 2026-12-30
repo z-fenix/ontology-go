@@ -680,7 +680,14 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		detail.HasBreakingChanges = true
 	}
 
-	// 8. Reviewer quorum & unresolved REQUEST_CHANGES check
+	// 8. Managed function declarative contract tests gate (function_contract_tests: OFF | WARN | BLOCK)
+	fnTestCheck, fnTestBlockReason := s.evaluateFunctionContractTestsGate(ctx, ontology, prop.SourceBranch, prot, branchOnt)
+	detail.Checks = append(detail.Checks, fnTestCheck)
+	if fnTestBlockReason != "" {
+		detail.BlockingReasons = append(detail.BlockingReasons, fnTestBlockReason)
+	}
+
+	// 9. Reviewer quorum & unresolved REQUEST_CHANGES check
 	required := prot.MinApprovals
 	if hasBreaking && prot.MinApprovalsForBreaking > required {
 		required = prot.MinApprovalsForBreaking

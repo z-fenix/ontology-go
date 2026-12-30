@@ -1015,6 +1015,26 @@
       "IGNORE"
      ],
      "description": "Behavior when source table columns drift from mapped properties (default WARN)."
+    },
+    "syncMode": {
+     "type": "string",
+     "enum": [
+      "polling",
+      "logical_replication",
+      "incremental_files"
+     ],
+     "description": "Datasource synchronization strategy: polling (default), PostgreSQL WAL logical_replication, or S3/SFTP manifest-backed incremental_files."
+    },
+    "fullReconcileEveryRuns": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Optional periodic full-reconciliation cadence for incremental_files datasources."
+    },
+    "replicationSlot": {
+     "type": "string"
+    },
+    "publication": {
+     "type": "string"
     }
    }
   },

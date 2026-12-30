@@ -181,8 +181,9 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
     mockApi.listMediaChunks.mockResolvedValue([]);
     mockApi.listMediaDrafts.mockResolvedValue([subgraphDraft]);
     mockApi.commitMediaDraft.mockResolvedValue({
-      draft: { ...subgraphDraft, status: "SUBMITTED" },
+      draft: subgraphDraft,
       stagedInScenario: true,
+      stagingStatus: "SUCCEEDED",
       scenarioId: "scn_cow_9001",
     });
 
@@ -215,6 +216,97 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
         expect.objectContaining({ stageInScenario: true }),
       );
       expect(screen.getByTestId("vision-commit-success").textContent).toContain("scn_cow_9001");
+    });
+
+    // The scenario took only some of the actions: this is not shown as a success.
+    mockApi.commitMediaDraft.mockResolvedValue({
+      draft: subgraphDraft,
+      stagedInScenario: true,
+      stagingStatus: "PARTIAL_FAILED",
+      failedSteps: [
+        { index: 1, stepId: "line_1", actionType: "addPOLine", errorCode: "MISSING_PARAMETER", message: 'parameter "sku" is required' },
+      ],
+      scenarioId: "scn_cow_9002",
+    });
+    fireEvent.click(screen.getByTestId("vision-stage-scenario-btn"));
+
+    const partial = await screen.findByTestId("vision-commit-partial");
+    expect(partial.textContent).toContain("scn_cow_9002");
+    expect(partial.textContent).toContain("line_1");
+    expect(partial.textContent).toContain('parameter "sku" is required');
+    expect(screen.queryByTestId("vision-commit-success")).toBeNull();
+    expect(screen.getAllByText(/Only partly staged: 1 action/).length).toBeGreaterThan(0);
+  });
+
+  it("stages a SINGLE draft into a CoW Scenario", async () => {
+    const doc: MediaDocument = {
+      id: "doc_po_2",
+      orgId: "default",
+      ontology: "procurement",
+      mediaSetId: "ms_po",
+      filename: "po-9002.txt",
+      contentType: "text/plain",
+      fileExt: ".txt",
+      byteSize: 64,
+      pageCount: 1,
+      chunkCount: 1,
+      versionNum: 1,
+      status: "INDEXED",
+      sha256: "deadbeef",
+      embeddingMode: "deterministic",
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+    const draft: MediaExtractionDraft = {
+      id: "draft_single_1",
+      orgId: "default",
+      ontology: "procurement",
+      mediaSetId: "ms_po",
+      documentId: "doc_po_2",
+      documentVersion: 1,
+      targetObjectType: "PurchaseOrder",
+      targetActionType: "createPO",
+      extractionMode: "SINGLE",
+      providerMode: "replay",
+      extractedFields: { poId: "PO-9002", vendor: "AeroParts", totalAmount: 10 },
+      fieldCitations: [],
+      warnings: [],
+      status: "PENDING_REVIEW",
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+    mockApi.fetchMediaDocumentContent.mockResolvedValue({ blobUrl: "blob:po-9002", contentType: "text/plain", text: "poId: PO-9002" });
+    mockApi.listMediaChunks.mockResolvedValue([]);
+    mockApi.listMediaDrafts.mockResolvedValue([draft]);
+    mockApi.commitMediaDraft.mockResolvedValue({
+      draft,
+      stagedInScenario: true,
+      stagingStatus: "SUCCEEDED",
+      scenarioId: "scn_cow_9003",
+    });
+
+    const drawer = (s: typeof session) => (
+      <ToastProvider>
+        <MediaVisionExtractionDrawer open onClose={vi.fn()} ontology={ontology} session={s} document={doc} />
+      </ToastProvider>
+    );
+    const { rerender } = render(drawer(session));
+    expect((await screen.findByTestId("vision-commit-action-btn")).textContent).toContain("Commit via Action Service");
+    fireEvent.click(screen.getByTestId("vision-stage-scenario-btn"));
+
+    await waitFor(() => {
+      expect(mockApi.commitMediaDraft).toHaveBeenCalledWith(
+        session,
+        "draft_single_1",
+        expect.objectContaining({ stageInScenario: true, subgraphPayload: undefined }),
+      );
+      expect(screen.getByTestId("vision-commit-success").textContent).toContain("scn_cow_9003");
+    });
+
+    // With a scenario selected, committing writes there and not to production. The button says so.
+    rerender(drawer({ ...session, scenarioId: "scn_cow_9004" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("vision-commit-action-btn").textContent).toContain("Stage in Active Scenario");
     });
   });
 

@@ -48,10 +48,11 @@ var (
 
 // DiscoverOptions scopes a zero-row read-only metadata discovery pass.
 type DiscoverOptions struct {
-	Schema    string        `json:"schema,omitempty"`
-	Prefix    string        `json:"prefix,omitempty"`
-	MaxTables int           `json:"maxTables,omitempty"`
-	Timeout   time.Duration `json:"-"`
+	Schema              string        `json:"schema,omitempty"`
+	Prefix              string        `json:"prefix,omitempty"`
+	MaxTables           int           `json:"maxTables,omitempty"`
+	InferHeuristicLinks bool          `json:"inferHeuristicLinks,omitempty"`
+	Timeout             time.Duration `json:"-"`
 }
 
 // DiscoveredColumn describes one source column and its deterministic Ontology property suggestion.
@@ -76,17 +77,20 @@ type DiscoveredForeignKey struct {
 	ReferencedColumn string `json:"referencedColumn"`
 }
 
-// SuggestedLink is a deterministic LinkType candidate inferred from a discovered foreign key.
+// SuggestedLink is a deterministic LinkType candidate inferred from a discovered foreign key
+// or naming-convention heuristic match.
 type SuggestedLink struct {
-	APIName            string `json:"apiName"`
-	FromObjectType     string `json:"fromObjectType"`
-	FromAPIName        string `json:"fromApiName"`
-	ToObjectType       string `json:"toObjectType"`
-	ToAPIName          string `json:"toApiName"`
-	ForeignKeyColumn   string `json:"foreignKeyColumn"`
-	ForeignKeyProperty string `json:"foreignKeyProperty"`
-	ReferencedTable    string `json:"referencedTable"`
-	ReferencedColumn   string `json:"referencedColumn"`
+	APIName            string  `json:"apiName"`
+	FromObjectType     string  `json:"fromObjectType"`
+	FromAPIName        string  `json:"fromApiName"`
+	ToObjectType       string  `json:"toObjectType"`
+	ToAPIName          string  `json:"toApiName"`
+	ForeignKeyColumn   string  `json:"foreignKeyColumn"`
+	ForeignKeyProperty string  `json:"foreignKeyProperty"`
+	ReferencedTable    string  `json:"referencedTable"`
+	ReferencedColumn   string  `json:"referencedColumn"`
+	InferenceSource    string  `json:"inferenceSource"` // DECLARED_FK | HEURISTIC_NAMING
+	Confidence         float64 `json:"confidence"`
 }
 
 // DiscoveredTable describes one discovered source table or Parquet dataset.
@@ -584,7 +588,7 @@ ORDER BY kcu.table_schema, kcu.table_name, tc.constraint_name, kcu.ordinal_posit
 			return tables[i].ForeignKeys[a].ConstraintName < tables[i].ForeignKeys[b].ConstraintName
 		})
 	}
-	return FinalizeDiscoveryReport(connectorName, "postgres", tables, maxTables, truncated), nil
+	return finalizeDiscoveryWithOptions(connectorName, "postgres", tables, maxTables, truncated, opts), nil
 }
 
 // DiscoverMySQLDB inspects MySQL information_schema with zero business row scans.
@@ -722,7 +726,7 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION`, schemaFil
 		idx := tableIdx[grp[0].tkey]
 		tables[idx].ForeignKeys = append(tables[idx].ForeignKeys, grp[0].fk)
 	}
-	return FinalizeDiscoveryReport(connectorName, "mysql", tables, maxTables, truncated), nil
+	return finalizeDiscoveryWithOptions(connectorName, "mysql", tables, maxTables, truncated, opts), nil
 }
 
 // DiscoverMSSQLDB inspects SQL Server INFORMATION_SCHEMA and sys.* catalogs with zero business row scans.
@@ -887,7 +891,7 @@ ORDER BY ps.name, pt.name, fk.name, fkc.constraint_column_id`, schemaFilter)
 		idx := tableIdx[grp[0].tkey]
 		tables[idx].ForeignKeys = append(tables[idx].ForeignKeys, grp[0].fk)
 	}
-	return FinalizeDiscoveryReport(connectorName, "mssql", tables, maxTables, truncated), nil
+	return finalizeDiscoveryWithOptions(connectorName, "mssql", tables, maxTables, truncated, opts), nil
 }
 
 // DiscoverClickHouseDB inspects ClickHouse system.tables and system.columns with zero business row scans.
@@ -973,7 +977,7 @@ ORDER BY database, table, position`, schemaFilter, schemaFilter)
 	if err := cRows.Err(); err != nil {
 		return nil, err
 	}
-	return FinalizeDiscoveryReport(connectorName, "clickhouse", tables, maxTables, truncated), nil
+	return finalizeDiscoveryWithOptions(connectorName, "clickhouse", tables, maxTables, truncated, opts), nil
 }
 
 func parseClickHouseKeyExpr(expr string) []string {
@@ -1083,7 +1087,7 @@ func DiscoverParquetSource(ctx context.Context, connectorName string, src *Parqu
 			PrimaryKeyColumns: nil,
 		})
 	}
-	return FinalizeDiscoveryReport(connectorName, "s3_parquet", tables, maxTables, truncated), nil
+	return finalizeDiscoveryWithOptions(connectorName, "s3_parquet", tables, maxTables, truncated, opts), nil
 }
 
 func parquetDatasetNameFromKey(rel string) string {
@@ -1110,6 +1114,14 @@ func parquetDatasetNameFromKey(rel string) string {
 		return strings.TrimSuffix(parts[len(parts)-1], ".parquet")
 	}
 	return strings.Join(kept, "/")
+}
+
+func finalizeDiscoveryWithOptions(connectorName, connectorKind string, tables []DiscoveredTable, maxTables int, truncated bool, opts DiscoverOptions) *DiscoveryReport {
+	rep := FinalizeDiscoveryReport(connectorName, connectorKind, tables, maxTables, truncated)
+	if opts.InferHeuristicLinks {
+		AppendHeuristicSuggestedLinks(rep)
+	}
+	return rep
 }
 
 // FinalizeDiscoveryReport applies deterministic Ontology type mapping, identifier normalization,
@@ -1283,6 +1295,8 @@ func FinalizeDiscoveryReport(connectorName, connectorKind string, tables []Disco
 				ForeignKeyProperty: fkCol.SuggestedProperty,
 				ReferencedTable:    parent.Table,
 				ReferencedColumn:   fk.ReferencedColumn,
+				InferenceSource:    "DECLARED_FK",
+				Confidence:         1.0,
 			})
 		}
 	}
@@ -1297,6 +1311,204 @@ func FinalizeDiscoveryReport(connectorName, connectorKind string, tables []Disco
 		Tables:         outTables,
 		SuggestedLinks: links,
 	}
+}
+
+// AppendHeuristicSuggestedLinks inspects discovered tables without declared foreign keys (such as
+// ClickHouse, S3 Parquet, or legacy relational schemas) and appends HEURISTIC_NAMING candidate links
+// where a non-PK column matches a target table's singular/plural name plus "_id"/"Id" AND has an
+// exact OntologyType match against the target table's single primary key.
+func AppendHeuristicSuggestedLinks(rep *DiscoveryReport) {
+	if rep == nil || len(rep.Tables) < 2 {
+		return
+	}
+	usedLinkAPI := map[string]bool{}
+	usedNavOnOT := map[string]map[string]bool{}
+	declaredEdge := map[string]bool{}
+	for _, t := range rep.Tables {
+		m := map[string]bool{}
+		for _, c := range t.Columns {
+			m[c.SuggestedProperty] = true
+		}
+		usedNavOnOT[t.SuggestedObjectType] = m
+	}
+	for _, l := range rep.SuggestedLinks {
+		usedLinkAPI[l.APIName] = true
+		if m := usedNavOnOT[l.FromObjectType]; m != nil {
+			m[l.FromAPIName] = true
+		}
+		if m := usedNavOnOT[l.ToObjectType]; m != nil {
+			m[l.ToAPIName] = true
+		}
+		declaredEdge[strings.ToLower(l.FromObjectType+"|"+l.ForeignKeyColumn+"|"+l.ToObjectType)] = true
+	}
+
+	type targetEntry struct {
+		table  *DiscoveredTable
+		pkCol  *DiscoveredColumn
+		tokens []string
+	}
+	var targets []targetEntry
+	for i := range rep.Tables {
+		t := &rep.Tables[i]
+		toks := heuristicTableTokens(t.Name, t.SuggestedObjectType)
+		var pkCol *DiscoveredColumn
+		if t.SuggestedPrimaryKeyColumn != "" {
+			for j := range t.Columns {
+				if strings.EqualFold(t.Columns[j].Name, t.SuggestedPrimaryKeyColumn) {
+					pkCol = &t.Columns[j]
+					break
+				}
+			}
+		} else {
+			// For keyless tabular formats (e.g. S3 Parquet / ClickHouse without explicit PK),
+			// allow matching a single valid key column named "id" or "<table_stem>_id".
+			for j := range t.Columns {
+				c := &t.Columns[j]
+				if !c.ValidKeyCandidate {
+					continue
+				}
+				if strings.EqualFold(c.Name, "id") {
+					pkCol = c
+					break
+				}
+				if stem, ok := extractHeuristicFKStem(c.Name); ok && slicesContainsFold(toks, stem) {
+					pkCol = c
+					break
+				}
+			}
+		}
+		if pkCol == nil {
+			continue
+		}
+		targets = append(targets, targetEntry{table: t, pkCol: pkCol, tokens: toks})
+	}
+
+	for i := range rep.Tables {
+		child := &rep.Tables[i]
+		for j := range child.Columns {
+			col := &child.Columns[j]
+			if col.IsPrimaryKey || strings.EqualFold(col.Name, child.SuggestedPrimaryKeyColumn) {
+				continue
+			}
+			stem, ok := extractHeuristicFKStem(col.Name)
+			if !ok {
+				continue
+			}
+			for _, tgt := range targets {
+				if tgt.table.Table == child.Table || tgt.table.SuggestedObjectType == child.SuggestedObjectType {
+					continue
+				}
+				if !strings.EqualFold(col.OntologyType, tgt.pkCol.OntologyType) {
+					continue
+				}
+				if !slicesContainsFold(tgt.tokens, stem) {
+					continue
+				}
+				edgeKey := strings.ToLower(child.SuggestedObjectType + "|" + col.Name + "|" + tgt.table.SuggestedObjectType)
+				if declaredEdge[edgeKey] {
+					continue
+				}
+				declaredEdge[edgeKey] = true
+
+				fromNav := uniqueNavName(usedNavOnOT[child.SuggestedObjectType], lowerFirst(tgt.table.SuggestedObjectType), "Ref")
+				toNav := uniqueNavName(usedNavOnOT[tgt.table.SuggestedObjectType], SuggestPlural(lowerFirst(child.SuggestedObjectType)), "Items")
+				apiBase := lowerFirst(child.SuggestedObjectType) + tgt.table.SuggestedObjectType
+				apiName := apiBase
+				for n := 2; usedLinkAPI[apiName]; n++ {
+					apiName = fmt.Sprintf("%s%d", apiBase, n)
+				}
+				usedLinkAPI[apiName] = true
+				usedNavOnOT[child.SuggestedObjectType][fromNav] = true
+				usedNavOnOT[tgt.table.SuggestedObjectType][toNav] = true
+
+				rep.SuggestedLinks = append(rep.SuggestedLinks, SuggestedLink{
+					APIName:            apiName,
+					FromObjectType:     child.SuggestedObjectType,
+					FromAPIName:        fromNav,
+					ToObjectType:       tgt.table.SuggestedObjectType,
+					ToAPIName:          toNav,
+					ForeignKeyColumn:   col.Name,
+					ForeignKeyProperty: col.SuggestedProperty,
+					ReferencedTable:    tgt.table.Table,
+					ReferencedColumn:   tgt.pkCol.Name,
+					InferenceSource:    "HEURISTIC_NAMING",
+					Confidence:         0.8,
+				})
+				break
+			}
+		}
+	}
+}
+
+func heuristicTableTokens(rawName, pascalOT string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		norm := normalizeHeuristicToken(s)
+		if norm != "" && !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	base := strings.TrimSpace(rawName)
+	if dot := strings.LastIndex(base, "."); dot >= 0 {
+		base = base[dot+1:]
+	}
+	add(base)
+	add(singularizeHeuristicToken(base))
+	add(pascalOT)
+	add(singularizeHeuristicToken(pascalOT))
+	return out
+}
+
+func normalizeHeuristicToken(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func singularizeHeuristicToken(s string) string {
+	low := strings.ToLower(strings.TrimSpace(s))
+	switch {
+	case strings.HasSuffix(low, "ies") && len(low) > 4:
+		return low[:len(low)-3] + "y"
+	case strings.HasSuffix(low, "ses") || strings.HasSuffix(low, "xes") || strings.HasSuffix(low, "zes") || strings.HasSuffix(low, "ches") || strings.HasSuffix(low, "shes"):
+		return low[:len(low)-2]
+	case strings.HasSuffix(low, "s") && !strings.HasSuffix(low, "ss") && len(low) > 2:
+		return low[:len(low)-1]
+	default:
+		return low
+	}
+}
+
+func extractHeuristicFKStem(colName string) (string, bool) {
+	trimmed := strings.TrimSpace(colName)
+	low := strings.ToLower(trimmed)
+	switch {
+	case strings.HasSuffix(low, "_id") && len(low) > 3:
+		return normalizeHeuristicToken(trimmed[:len(trimmed)-3]), true
+	case strings.HasSuffix(low, "_code") && len(low) > 5:
+		return normalizeHeuristicToken(trimmed[:len(trimmed)-5]), true
+	case strings.HasSuffix(trimmed, "Id") && len(trimmed) > 2:
+		return normalizeHeuristicToken(trimmed[:len(trimmed)-2]), true
+	case strings.HasSuffix(trimmed, "ID") && len(trimmed) > 2:
+		return normalizeHeuristicToken(trimmed[:len(trimmed)-2]), true
+	default:
+		return "", false
+	}
+}
+
+func slicesContainsFold(items []string, want string) bool {
+	for _, it := range items {
+		if strings.EqualFold(it, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func uniqueNavName(used map[string]bool, base, fallbackSuffix string) string {

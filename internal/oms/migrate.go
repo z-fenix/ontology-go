@@ -237,8 +237,11 @@ func (s *Service) dataStep(ctx context.Context, tx DB, active, next *spec.Compil
 		return details, false, err
 	case spec.MigCastProperty:
 		return map[string]any{"property": m.Property}, false, nil
+	case spec.MigDropProperty:
+		// dropProperty keeps its physical column (soft delete) until explicit storage reclamation.
+		return map[string]any{"property": m.Property, "column": spec.ToSnake(m.Property)}, false, nil
 	}
-	// dropProperty and dropObjectType keep their columns and tables (soft delete).
+	// dropObjectType keeps its table (soft delete).
 	return map[string]any{}, false, nil
 }
 

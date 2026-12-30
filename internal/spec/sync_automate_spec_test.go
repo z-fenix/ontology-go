@@ -50,7 +50,7 @@ func TestDatasourceLogicalReplicationValidation(t *testing.T) {
 			ontYAML:   validOntology,
 			objYAML:   strings.ReplaceAll(validObject, "syncMode: logical_replication", "syncMode: streaming"),
 			wantCode:  "OT033",
-			wantMatch: "polling or logical_replication",
+			wantMatch: "polling, logical_replication, or incremental_files",
 		},
 		{
 			name:      "logical_replication on mysql connector",

@@ -1548,7 +1548,7 @@ RETURNING `+extractionDraftSelectCols,
 // SaveDraftScenarioStaged records a CoW Scenario staging result on a PENDING_REVIEW draft without finalizing it.
 func (s *Store) SaveDraftScenarioStaged(
 	ctx context.Context,
-	ontology, draftID, reviewer, reviewNotes string,
+	ontology, draftID, reviewer, reviewNotes, boundAttachmentID string,
 	finalFields map[string]any,
 	finalSubgraph *SubgraphExtractionPayload,
 	actionResp map[string]any,
@@ -1582,10 +1582,11 @@ SET action_response = $4::jsonb,
     extracted_fields = CASE WHEN $7 <> '' THEN $7::jsonb ELSE extracted_fields END,
     subgraph_payload = CASE WHEN $8 <> '' THEN $8::jsonb ELSE subgraph_payload END,
     child_citation_bboxes = CASE WHEN $9 <> '' THEN $9::jsonb ELSE child_citation_bboxes END,
+    bound_attachment_id = COALESCE(NULLIF($10, ''), bound_attachment_id),
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
 RETURNING `+extractionDraftSelectCols,
-			orgID, ontology, draftID, string(respJSON), reviewer, reviewNotes, fieldsJSON, subgraphJSON, childBBoxesJSON,
+			orgID, ontology, draftID, string(respJSON), reviewer, reviewNotes, fieldsJSON, subgraphJSON, childBBoxesJSON, boundAttachmentID,
 		))
 		return serr
 	})

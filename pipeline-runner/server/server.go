@@ -570,11 +570,18 @@ func (s *Server) handleDatasetWrite(w http.ResponseWriter, r *http.Request) {
 	if req.Branch == "" {
 		req.Branch = "main"
 	}
-	snapID, written, err := s.Catalog.WriteRows(
+	snapID, written, err := s.Catalog.WriteRowsWithOptions(
 		r.Context(),
 		req.OrgID, req.Ontology, req.Namespace, req.Dataset,
 		req.Branch, req.Mode, req.SchemaEvolution, req.RunID,
 		req.Columns, req.ColumnTypes, req.Rows,
+		engine.IcebergWriteOptions{
+			MergeKeys:                req.MergeKeys,
+			DeleteWhen:               req.DeleteWhen,
+			BusinessKeys:             req.BusinessKeys,
+			OrderByColumn:            req.OrderByColumn,
+			ExpectedParentSnapshotID: req.ExpectedParentSnapshotID,
+		},
 	)
 	if err != nil {
 		writeError(w, err)

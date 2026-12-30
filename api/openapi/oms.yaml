@@ -2299,6 +2299,106 @@ paths:
           description: Schema drift inspection results.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/drift/propose:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: proposeDriftPatch
+      summary: Synthesize a lossless YAML schema-drift patch on an isolated draft branch and open a Change Proposal
+      tags:
+      - pipelines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [objectType]
+              properties:
+                objectType: { type: string }
+                connector: { type: string }
+                branchName: { type: string }
+                title: { type: string }
+                description: { type: string }
+                submitImmediately: { type: boolean }
+                extraColumns:
+                  type: array
+                  items: { type: string }
+                sourceColumnTypes:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '201':
+          description: Draft branch and Change Proposal created for detected schema drift.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/storage/reclaim-columns:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: reclaimStorageColumns
+      summary: Preview or physically drop soft-deleted physical columns in obj.* tables under lock_timeout and HTTP 428 checkpoint governance
+      tags:
+      - operations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                objectType: { type: string }
+                retainVersions: { type: integer, minimum: 0, maximum: 100, default: 5 }
+                dryRun: { type: boolean, default: true }
+                lockTimeoutMs: { type: integer, minimum: 100, maximum: 10000, default: 2000 }
+                justification: { type: string }
+      responses:
+        '200':
+          description: Column reclamation preview or execution report.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '428':
+          description: Mandatory compliance justification required when dryRun=false.
+  /api/v1/ontologies/{ont}/functions/tests/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runFunctionContractTests
+      summary: Execute declarative functionTests contract regression suite against branch or main runtimes
+      tags:
+      - functions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                branch: { type: string }
+                tests:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Contract test execution verdicts.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/pipelines/quarantine:
     parameters:
     - name: ont
@@ -3365,6 +3465,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/automations/{name}/backtest:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: backtestAutomation
+      summary: Zero-side-effect historical replay simulation of an AutomationType over 1..30 days (up to 100,000 events)
+      tags:
+      - automations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                windowDays: { type: integer, minimum: 1, maximum: 30, default: 7 }
+                maxEvents: { type: integer, minimum: 1, maximum: 100000, default: 100000 }
+                maxSamples: { type: integer, minimum: 1, maximum: 100, default: 25 }
+                maxCausalDepth: { type: integer, minimum: 1, default: 5 }
+      responses:
+        '200':
+          description: Historical backtest summary with hourly trigger histogram, storm suppression counts, and caller-trimmed sample hits.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/automations/dlq:
     parameters:
     - name: ont

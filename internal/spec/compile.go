@@ -16,7 +16,7 @@ import (
 const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "cipherChannel", "cipherChannels", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
-	"actionType", "actionTypes", "functionType", "functionTypes", "skillType", "skillTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
+	"actionType", "actionTypes", "functionType", "functionTypes", "functionTest", "functionTests", "skillType", "skillTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks", "eventSubscription", "eventSubscriptions"}
 
 type located[T any] struct {
@@ -75,25 +75,26 @@ type rawProperty struct {
 }
 
 type rawDatasource struct {
-	ID                string            `yaml:"id"`
-	Connector         string            `yaml:"connector"`
-	Table             string            `yaml:"table"`
-	Dataset           string            `yaml:"dataset"`
-	DatasetBranch     string            `yaml:"datasetBranch"`
-	PrimaryKeyColumn  string            `yaml:"primaryKeyColumn"`
-	Lifecycle         string            `yaml:"lifecycle"`
-	Priority          int               `yaml:"priority"`
-	Mode              string            `yaml:"mode"`
-	SyncMode          string            `yaml:"syncMode"`
-	ReplicationSlot   string            `yaml:"replicationSlot"`
-	Publication       string            `yaml:"publication"`
-	Endpoint          string            `yaml:"endpoint"`
-	ItemsPath         string            `yaml:"itemsPath"`
-	ColumnMapping     map[string]string `yaml:"columnMapping"`
-	ConflictStrategy  string            `yaml:"conflictStrategy"`
-	TimestampColumn   string            `yaml:"timestampColumn"`
-	TransformSQL      string            `yaml:"transformSql"`
-	SchemaDriftPolicy string            `yaml:"schemaDriftPolicy"`
+	ID                     string            `yaml:"id"`
+	Connector              string            `yaml:"connector"`
+	Table                  string            `yaml:"table"`
+	Dataset                string            `yaml:"dataset"`
+	DatasetBranch          string            `yaml:"datasetBranch"`
+	PrimaryKeyColumn       string            `yaml:"primaryKeyColumn"`
+	Lifecycle              string            `yaml:"lifecycle"`
+	Priority               int               `yaml:"priority"`
+	Mode                   string            `yaml:"mode"`
+	SyncMode               string            `yaml:"syncMode"`
+	FullReconcileEveryRuns int               `yaml:"fullReconcileEveryRuns"`
+	ReplicationSlot        string            `yaml:"replicationSlot"`
+	Publication            string            `yaml:"publication"`
+	Endpoint               string            `yaml:"endpoint"`
+	ItemsPath              string            `yaml:"itemsPath"`
+	ColumnMapping          map[string]string `yaml:"columnMapping"`
+	ConflictStrategy       string            `yaml:"conflictStrategy"`
+	TimestampColumn        string            `yaml:"timestampColumn"`
+	TransformSQL           string            `yaml:"transformSql"`
+	SchemaDriftPolicy      string            `yaml:"schemaDriftPolicy"`
 }
 
 // properties are read directly from the YAML node to keep per-key positions.
@@ -192,6 +193,8 @@ type compiler struct {
 	automationTypes []located[rawAutomationType]
 	// functionTypes holds read-only functionType/functionTypes blocks.
 	functionTypes []located[rawFunctionType]
+	// functionTests holds declarative contract regression tests for functionTypes (FT010).
+	functionTests []located[rawFunctionTest]
 	// objectViews and workshopApps hold declarative UI views compiled after actions/links/objects.
 	objectViews        []located[ObjectView]
 	workshopApps       []located[WorkshopApp]
@@ -231,6 +234,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 			LinkTypes:          map[string]*LinkType{},
 			ActionTypes:        map[string]*ActionType{},
 			FunctionTypes:      map[string]*FunctionType{},
+			FunctionTests:      map[string]*FunctionTest{},
 			Webhooks:           map[string]*Webhook{},
 			Automations:        map[string]*AutomationType{},
 			ObjectViews:        map[string]*ObjectView{},
@@ -290,6 +294,9 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	}
 	for _, l := range c.functionTypes {
 		c.compileFunctionType(l)
+	}
+	for _, l := range c.functionTests {
+		c.compileFunctionTest(l)
 	}
 	c.checkDerivedProperties()
 	c.checkTimeSeriesProperties()
@@ -459,6 +466,10 @@ func (c *compiler) collect(f *File) {
 		c.addFunctionType(f, val)
 	case "functionTypes":
 		c.eachItem(f, val, "functionTypes", func(n *yaml.Node) { c.addFunctionType(f, n) })
+	case "functionTest":
+		c.addFunctionTest(f, val)
+	case "functionTests":
+		c.eachItem(f, val, "functionTests", func(n *yaml.Node) { c.addFunctionTest(f, n) })
 	case "skillType":
 		c.addSkillType(f, val)
 	case "skillTypes":
@@ -1073,7 +1084,7 @@ func (c *compiler) compileDatasources(f string, n *yaml.Node, p string, ot *Obje
 }
 
 func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *ObjectType, rd *rawDatasource, multi bool) *Datasource {
-	c.checkKeys(f, dn, dp, "id", "connector", "table", "dataset", "datasetBranch", "primaryKeyColumn", "lifecycle", "priority", "mode", "syncMode", "replicationSlot", "publication", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
+	c.checkKeys(f, dn, dp, "id", "connector", "table", "dataset", "datasetBranch", "primaryKeyColumn", "lifecycle", "priority", "mode", "syncMode", "fullReconcileEveryRuns", "replicationSlot", "publication", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
 	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
 	if mode == "" {
 		mode = DatasourceModeMaterialized
@@ -1086,9 +1097,12 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	if syncMode == "" {
 		syncMode = DatasourceSyncModePolling
 	}
-	if syncMode != DatasourceSyncModePolling && syncMode != DatasourceSyncModeLogicalReplication {
-		c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode must be polling or logical_replication; got %q", rd.SyncMode)
+	if syncMode != DatasourceSyncModePolling && syncMode != DatasourceSyncModeLogicalReplication && syncMode != DatasourceSyncModeIncrementalFiles {
+		c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode must be polling, logical_replication, or incremental_files; got %q", rd.SyncMode)
 		syncMode = DatasourceSyncModePolling
+	}
+	if rd.FullReconcileEveryRuns < 0 {
+		c.errf("OT033", fieldPos(f, dn, "fullReconcileEveryRuns"), dp+".fullReconcileEveryRuns", "datasource.fullReconcileEveryRuns must be non-negative")
 	}
 	replSlot := strings.TrimSpace(rd.ReplicationSlot)
 	publication := strings.TrimSpace(rd.Publication)
@@ -1125,25 +1139,26 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	dataset := strings.TrimSpace(rd.Dataset)
 	datasetBranch := strings.TrimSpace(rd.DatasetBranch)
 	ds := &Datasource{
-		ID:                strings.TrimSpace(rd.ID),
-		Connector:         strings.TrimSpace(rd.Connector),
-		Table:             strings.TrimSpace(rd.Table),
-		Dataset:           dataset,
-		DatasetBranch:     datasetBranch,
-		PrimaryKeyColumn:  strings.TrimSpace(rd.PrimaryKeyColumn),
-		Lifecycle:         lifecycle,
-		Priority:          rd.Priority,
-		Mode:              mode,
-		SyncMode:          syncMode,
-		ReplicationSlot:   replSlot,
-		Publication:       publication,
-		Endpoint:          strings.TrimSpace(rd.Endpoint),
-		ItemsPath:         strings.TrimSpace(rd.ItemsPath),
-		ColumnMapping:     rd.ColumnMapping,
-		ConflictStrategy:  ConflictStrategy(rd.ConflictStrategy),
-		TimestampColumn:   rd.TimestampColumn,
-		TransformSQL:      transformSQL,
-		SchemaDriftPolicy: driftPolicy,
+		ID:                     strings.TrimSpace(rd.ID),
+		Connector:              strings.TrimSpace(rd.Connector),
+		Table:                  strings.TrimSpace(rd.Table),
+		Dataset:                dataset,
+		DatasetBranch:          datasetBranch,
+		PrimaryKeyColumn:       strings.TrimSpace(rd.PrimaryKeyColumn),
+		Lifecycle:              lifecycle,
+		Priority:               rd.Priority,
+		Mode:                   mode,
+		SyncMode:               syncMode,
+		FullReconcileEveryRuns: rd.FullReconcileEveryRuns,
+		ReplicationSlot:        replSlot,
+		Publication:            publication,
+		Endpoint:               strings.TrimSpace(rd.Endpoint),
+		ItemsPath:              strings.TrimSpace(rd.ItemsPath),
+		ColumnMapping:          rd.ColumnMapping,
+		ConflictStrategy:       ConflictStrategy(rd.ConflictStrategy),
+		TimestampColumn:        rd.TimestampColumn,
+		TransformSQL:           transformSQL,
+		SchemaDriftPolicy:      driftPolicy,
 	}
 	if ds.ConflictStrategy == "" {
 		ds.ConflictStrategy = ApplyUserEdits

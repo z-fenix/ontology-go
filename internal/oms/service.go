@@ -36,6 +36,7 @@ type Service struct {
 	pkgVerifyPolicy      pkgbundle.VerifyPolicy
 	copilotGen           CopilotGenerator
 	evalGate             EvalGateRunner
+	functionTestInvoker  FunctionTestInvoker
 	discoverFn           ConnectorDiscoverer
 	servicePrincipals    ServicePrincipalChecker
 	ungrantedPrincipals  func(ctx context.Context, ontology string, principalIDs []string) ([]string, error)

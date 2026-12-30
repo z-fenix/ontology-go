@@ -382,13 +382,15 @@ DELETE FROM pipeline.definition WHERE org_id = $1 AND ontology = $2 AND branch =
 		nodesRaw, _ := json.Marshal(bp.Nodes)
 		edgesRaw, _ := json.Marshal(bp.Edges)
 		cursorsRaw, _ := json.Marshal(bp.SnapshotCursors)
+		depsRaw, _ := json.Marshal(bp.DependsOnDatasets)
+		triggersRaw, _ := json.Marshal(bp.Triggers)
 		mainID := "pipe_" + uuid.NewString()[:16]
 		if _, err := tx.Exec(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, branch, api_name, display_name, description, target_object_type,
    nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
-   status, deleted_in_branch, base_hash, created_by, updated_at)
-VALUES ($1,$2,$3,'main',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,false,'',$16,now())
+   depends_on_datasets, triggers_json, status, deleted_in_branch, base_hash, created_by, updated_at)
+VALUES ($1,$2,$3,'main',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'',$18,now())
 ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -398,12 +400,14 @@ ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   schedule_cron = EXCLUDED.schedule_cron,
   watermark_column = EXCLUDED.watermark_column,
   watermark_lookback = EXCLUDED.watermark_lookback,
+  depends_on_datasets = EXCLUDED.depends_on_datasets,
+  triggers_json = EXCLUDED.triggers_json,
   status = EXCLUDED.status,
   deleted_in_branch = false,
   updated_at = now()`,
 			mainID, orgID, ontology, bp.APIName, bp.DisplayName, bp.Description, bp.TargetObjectType,
 			nodesRaw, edgesRaw, bp.ScheduleCron, bp.WatermarkColumn, bp.WatermarkValue, bp.WatermarkLookback, cursorsRaw,
-			bp.Status, actor); err != nil {
+			depsRaw, triggersRaw, bp.Status, actor); err != nil {
 			return nil, fmt.Errorf("merge pipeline %q: %w", bp.APIName, err)
 		}
 	}
@@ -622,7 +626,8 @@ func (s *Service) loadRawBranchPipelinesTx(ctx context.Context, tx pgx.Tx, orgID
 func (s *Service) loadRawBranchPipelinesQ(ctx context.Context, q queryer, orgID, ontology, branch string) ([]pipeline.PipelineDefinition, error) {
 	rows, err := q.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, triggers_json, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE org_id = $1 AND ontology = $2 AND branch = $3
@@ -634,10 +639,11 @@ ORDER BY api_name`, orgID, ontology, branch)
 	out := []pipeline.PipelineDefinition{}
 	for rows.Next() {
 		var d pipeline.PipelineDefinition
-		var nodesRaw, edgesRaw, cursorsRaw []byte
+		var nodesRaw, edgesRaw, cursorsRaw, depsRaw, triggersRaw []byte
 		if err := rows.Scan(
 			&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
-			&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw, &d.Status,
+			&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw,
+			&depsRaw, &triggersRaw, &d.Status,
 			&d.Branch, &d.DeletedInBranch, &d.BaseHash, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -645,6 +651,10 @@ ORDER BY api_name`, orgID, ontology, branch)
 		_ = json.Unmarshal(nodesRaw, &d.Nodes)
 		_ = json.Unmarshal(edgesRaw, &d.Edges)
 		_ = json.Unmarshal(cursorsRaw, &d.SnapshotCursors)
+		_ = json.Unmarshal(depsRaw, &d.DependsOnDatasets)
+		if len(triggersRaw) > 0 {
+			_ = json.Unmarshal(triggersRaw, &d.Triggers)
+		}
 		if d.Nodes == nil {
 			d.Nodes = []pipeline.PipelineNode{}
 		}

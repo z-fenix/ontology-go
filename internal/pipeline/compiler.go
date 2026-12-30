@@ -407,10 +407,37 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 				if n.Config.DatasetBranch != "" && !reBranchName.MatchString(n.Config.DatasetBranch) {
 					return nil, fmt.Errorf("OUTPUT node %q has invalid datasetBranch %q", n.ID, n.Config.DatasetBranch)
 				}
-				switch strings.ToUpper(strings.TrimSpace(n.Config.DatasetWriteMode)) {
+				dwm := strings.ToUpper(strings.TrimSpace(n.Config.DatasetWriteMode))
+				switch dwm {
 				case "", IcebergModeAppend, IcebergModeOverwrite:
+				case IcebergModeMerge:
+					if len(n.Config.MergeKeys) == 0 {
+						return nil, fmt.Errorf("OUTPUT node %q with datasetWriteMode=MERGE requires non-empty mergeKeys", n.ID)
+					}
+					for _, k := range n.Config.MergeKeys {
+						if !reSafeCol.MatchString(strings.TrimSpace(k)) {
+							return nil, fmt.Errorf("OUTPUT node %q has invalid mergeKey %q", n.ID, k)
+						}
+					}
+					if dw := strings.TrimSpace(n.Config.DeleteWhen); dw != "" {
+						if strings.ContainsAny(dw, ";`$") || strings.Contains(dw, "--") || strings.Contains(dw, "/*") {
+							return nil, fmt.Errorf("OUTPUT node %q deleteWhen contains forbidden SQL tokens", n.ID)
+						}
+					}
+				case IcebergModeSCDType2:
+					if len(n.Config.BusinessKeys) == 0 {
+						return nil, fmt.Errorf("OUTPUT node %q with datasetWriteMode=SCD_TYPE_2 requires non-empty businessKeys", n.ID)
+					}
+					for _, k := range n.Config.BusinessKeys {
+						if !reSafeCol.MatchString(strings.TrimSpace(k)) {
+							return nil, fmt.Errorf("OUTPUT node %q has invalid businessKey %q", n.ID, k)
+						}
+					}
+					if oc := strings.TrimSpace(n.Config.OrderByColumn); oc != "" && !reSafeCol.MatchString(oc) {
+						return nil, fmt.Errorf("OUTPUT node %q has invalid orderByColumn %q", n.ID, oc)
+					}
 				default:
-					return nil, fmt.Errorf("OUTPUT node %q has unsupported datasetWriteMode %q (use APPEND or OVERWRITE)", n.ID, n.Config.DatasetWriteMode)
+					return nil, fmt.Errorf("OUTPUT node %q has unsupported datasetWriteMode %q (use APPEND, OVERWRITE, MERGE, or SCD_TYPE_2)", n.ID, n.Config.DatasetWriteMode)
 				}
 				switch strings.ToUpper(strings.TrimSpace(n.Config.SchemaEvolution)) {
 				case "", SchemaEvolutionStrict, SchemaEvolutionAddColumns:

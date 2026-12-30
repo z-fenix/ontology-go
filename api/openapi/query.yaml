@@ -3663,6 +3663,10 @@ paths:
     post:
       operationId: commitMediaDraft
       summary: Commit a reviewed extraction draft strictly through standard action-service
+      description: |
+        Commits the draft to production, or stages it in a Copy-on-Write Scenario with stageInScenario. A request with the
+        X-Onto-Scenario header stages the draft in that scenario, unless the body names another one. A staged draft stays
+        in review.
       tags:
       - media
       parameters:
@@ -3674,6 +3678,12 @@ paths:
       - name: draftId
         in: path
         required: true
+        schema:
+          type: string
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        description: The scenario the caller works in. The draft is staged there when the body does not set stageInScenario.
         schema:
           type: string
       requestBody:
@@ -3688,25 +3698,102 @@ paths:
                   additionalProperties: true
                 subgraphPayload:
                   type: object
+                  description: Replaces the extracted rows of a SUBGRAPH draft. At most 99 children; the root action takes the last place in the batch of 100.
                   additionalProperties: true
                 stageInScenario:
                   type: boolean
-                  description: When true, stages the root and child actions inside an isolated Copy-on-Write Scenario instead of committing directly to production.
+                  description: When true, stages the actions of a SINGLE or SUBGRAPH draft inside an isolated Copy-on-Write Scenario instead of committing directly to production. The draft stays in review and can still be committed.
                 scenarioId:
                   type: string
-                  description: Optional existing CoW Scenario ID to reuse when stageInScenario is true.
+                  description: |
+                    An existing open CoW Scenario to stage in; without it a new one is created. Needs stageInScenario: true
+                    and the CONTRIBUTOR role on the scenario. Cannot be combined with scenarioName.
                 scenarioName:
                   type: string
+                  description: Name of the new scenario.
                 reviewNotes:
                   type: string
       responses:
         '200':
-          description: Committed extraction draft and standard Action execution result.
+          description: |
+            Committed extraction draft and standard Action execution result. With stageInScenario, each action is
+            staged by itself; check stagingStatus, because some actions may have failed.
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  draft:
+                    type: object
+                    additionalProperties: true
+                  actionResult:
+                    type: object
+                    additionalProperties: true
+                  stagedInScenario:
+                    type: boolean
+                  scenarioId:
+                    type: string
+                  scenario:
+                    type: object
+                    description: The new scenario. Absent when scenarioId was given.
+                    additionalProperties: true
+                  stagingStatus:
+                    type: string
+                    enum:
+                    - SUCCEEDED
+                    - PARTIAL_FAILED
+                    description: Set with stagedInScenario. PARTIAL_FAILED means that the scenario lacks the actions listed in failedSteps.
+                  failedSteps:
+                    type: array
+                    description: The actions that the scenario did not take. Absent when all were staged.
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                          description: Position in actionResult.results.
+                        stepId:
+                          type: string
+                        actionType:
+                          type: string
+                        errorCode:
+                          type: string
+                        message:
+                          type: string
+                        details:
+                          type: object
+                          additionalProperties: true
                 additionalProperties: true
+        '400':
+          description: The draft has more than 99 child rows (SUBGRAPH_TOO_MANY_ROWS), scenarioId is used without stageInScenario or with scenarioName (INVALID_SCENARIO_STAGING), or action-service refused the actions. No action was applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The caller may only view the scenario (SCENARIO_PERMISSION_DENIED), or may not run the action.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: The draft or the scenario does not exist, or the caller may not see it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The draft was already committed or rejected, or the scenario does not accept actions, for example SCENARIO_NOT_OPEN or SCENARIO_VERSION_CHANGED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: stageInScenario was set and no action could be staged (SCENARIO_STAGING_FAILED); details.failedSteps lists the reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/content:
     get:
       operationId: getMediaDocumentContent
