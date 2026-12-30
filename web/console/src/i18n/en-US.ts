@@ -5184,6 +5184,7 @@ export const enUS = {
     driftProposeBusy: "Creating drift proposal...",
     driftProposeSuccess: "Created ChangeProposal #{{number}} on draft branch {{branch}} (main untouched)",
     driftProposeError: "Failed to create schema drift proposal",
+    driftUnproposedColumns: "These source columns changed to a type without a migration. The proposal leaves them out; please decide about them",
     storageReclaimBtn: "Reclaim Soft-Deleted Columns",
     storageReclaimTitle: "Soft-Deleted Physical Column Governance & Reclamation",
     storageReclaimSubtitle: "Inspect soft-deleted columns left by historical dropProperty migrations and safely DROP them once retention windows, active branches/proposals, and backfill guards pass.",

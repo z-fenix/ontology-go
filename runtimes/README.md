@@ -101,6 +101,24 @@ curl -X POST "$IAM_URL/api/v1/iam/service-principal-grants" -H "Authorization: B
 
 **运行时只计算编辑，不直接写库。** 返回的编辑由 Action Service 做类型转换和约束校验，再和规则产生的编辑一样，在一个事务里提交。
 
+### 契约测试
+
+`functionTests` 由 OMS 执行。它用同一套协议、同一个令牌调用函数所在分支的运行时，与真实调用有以下区别：
+
+- `actor` 固定是 `{"id": "function-contract-test", "kind": "USER"}`，没有组、角色和标记，因此结果与谁运行测试、谁打开提案无关。表达式里的 `caller` 也是它。
+- 函数只读得到测试的 `mockObjects`，读不到平台上的对象。`reader` 的 `get` 和 `find`、对象 API 的按主键读取和 `search` 可用；聚合、关系等其他查询返回 `422 FUNCTION_TEST_READ_UNSUPPORTED`。没有写出的属性是空值。
+- 不会调用 webhook，函数得到 `501 WEBHOOK_UNAVAILABLE`。`kind: llm` 的函数不执行，测试直接失败；它们请用 `evalSuite` 测试。函数自己直接访问的其他系统，平台拦不住。分支保护的契约测试门禁为 WARN 或 BLOCK 时，每次打开提案都会执行测试，所以函数不应有这类副作用。
+- 有灰度发布时，固定调用分支绑定的版本或当前生效的版本。
+
+运行时要能访问 OMS。OMS 不读 `ONTO_FUNCTION_CALLBACK_*`，用自己的变量：
+
+| 环境变量 | 说明 |
+|---|---|
+| `ONTO_OMS_FUNCTION_CALLBACK_URL` | 这个 OMS 进程在运行时看来的地址。默认是 `ONTO_OMS_INTERNAL_URL`。OMS 有多个副本时，必须是各副本自己的地址，不能是负载均衡的地址：只有执行测试的副本能回答函数的读取 |
+| `ONTO_OMS_FUNCTION_CALLBACK_ADDR` | 可选；读回调单独监听的地址，如 `:8093`。不设时和 API 共用端口 |
+
+Helm 部署默认启用单独的端口，并使用 Pod 的 IP。
+
 ## 运行时内部的单次调用隔离
 
 两个运行时都支持限制单次调用的资源，配置方式略有不同（Python 用进程环境变量，TypeScript 既可以用环境变量也可以传 `serve()` 的选项）：
@@ -117,7 +135,7 @@ TypeScript 的 Worker 隔离有一个前提：发起调用的入口文件（调�
 
 ## 安全
 
-- `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。用 `ONTO_FUNCTION_CALLBACK_ADDR` 把它放到单独端口后，可以用网络策略限制来源（Helm chart 的 `networkPolicy.enabled`）。
+- `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。用 `ONTO_FUNCTION_CALLBACK_ADDR`（OMS 用 `ONTO_OMS_FUNCTION_CALLBACK_ADDR`）把它放到单独端口后，可以用网络策略限制来源（Helm chart 的 `networkPolicy.enabled`）。
 - 运行时服务本身也不应对外暴露；建议设置 `ONTO_FUNCTION_RUNTIME_TOKEN`。
 - Helm 和本地 compose 都给运行时容器加了只读根文件系统、非 root 用户、去掉全部 Linux capability、默认 seccomp profile，以及 CPU/内存限制；出方向网络策略只放行对 Action Service 回调端口和 DNS 的访问（见下）。
 

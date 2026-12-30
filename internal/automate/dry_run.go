@@ -37,6 +37,15 @@ type ObjectViewer interface {
 	ViewObjects(ctx context.Context, objectType string, pks []string) (map[string]ObjectView, error)
 }
 
+// HistoryViewer tells in addition what the person may see of the state that an object had before a change.
+type HistoryViewer interface {
+	ObjectViewer
+	// RedactedInState names the properties of an earlier state that the person may not read because of what the object
+	// was like then: a Restricted View or a masking policy decides by the values of the object. ViewObjects knows what
+	// they may not read whatever the values are.
+	RedactedInState(objectType string, state map[string]any) ([]string, error)
+}
+
 // ObjectView is an object as a person may see it. The properties in Redacted have no value.
 type ObjectView struct {
 	Properties map[string]any
@@ -518,8 +527,9 @@ func (d *dryRun) describe(typ string, m dryRunMember, v ObjectView) DryRunMatch 
 	}
 
 	templates := map[string]string{}
+	kept := unreadable{object: redacted, metric: metricRedacted, zone: zoneRedacted, zoneProps: zoneRedactedProps}
 	for name, tmpl := range d.at.Action.Parameters {
-		if usesRedactedWithZone(tmpl, redacted, metricRedacted, zoneRedacted, zoneRedactedProps) {
+		if kept.usedBy(tmpl) {
 			out.RedactedParams = append(out.RedactedParams, name)
 		} else {
 			templates[name] = tmpl
@@ -537,33 +547,38 @@ func (d *dryRun) describe(typ string, m dryRunMember, v ObjectView) DryRunMatch 
 	return out
 }
 
-// usesRedacted reports whether tmpl reads one of the redacted properties, or the metric when that is redacted.
-func usesRedacted(tmpl string, redacted map[string]bool, metricRedacted bool) bool {
-	return usesRedactedWithZone(tmpl, redacted, metricRedacted, false, nil)
+// unreadable names what the caller may not read of the values that a template can use.
+type unreadable struct {
+	object, previous map[string]bool // properties of the object, and of its state before the event
+	metric           bool
+	zone             bool // which zone it is
+	zoneProps        map[string]bool
 }
 
-func usesRedactedWithZone(tmpl string, redacted map[string]bool, metricRedacted, zoneRedacted bool, zoneRedactedProps map[string]bool) bool {
+// usedBy reports whether tmpl reads a value that the caller may not read, by itself or as part of a whole object.
+func (u unreadable) usedBy(tmpl string) bool {
+	uses := func(props map[string]bool, path []string) bool {
+		if len(path) == 1 {
+			return len(props) > 0
+		}
+		return props[path[1]]
+	}
 	for _, m := range templateRe.FindAllStringSubmatch(tmpl, -1) {
+		hidden := false
 		switch path := strings.Split(m[1], "."); path[0] {
 		case "object":
-			if len(path) == 1 && len(redacted) > 0 || len(path) > 1 && redacted[path[1]] {
-				return true
-			}
+			hidden = uses(u.object, path)
+		case "previous":
+			hidden = uses(u.previous, path)
 		case "metricValue":
-			if metricRedacted {
-				return true
-			}
+			hidden = u.metric
 		case "zoneKey", "zonePk":
-			if zoneRedacted {
-				return true
-			}
+			hidden = u.zone
 		case "zone":
-			if zoneRedacted {
-				return true
-			}
-			if len(path) == 1 && len(zoneRedactedProps) > 0 || len(path) > 1 && zoneRedactedProps[path[1]] {
-				return true
-			}
+			hidden = u.zone || uses(u.zoneProps, path)
+		}
+		if hidden {
+			return true
 		}
 	}
 	return false

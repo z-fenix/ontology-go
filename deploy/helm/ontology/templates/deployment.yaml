@@ -85,7 +85,17 @@ spec:
             - name: ONTO_SERVER_ADDR
               value: {{ printf ":%v" $c.port | quote }}
             {{- end }}
-            {{- if $c.callbackPort }}
+            {{- if and $c.callbackPort (eq $name "oms") }}
+            {{- /* Only the replica that runs a contract test can answer its function, so not the Service. */}}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: ONTO_OMS_FUNCTION_CALLBACK_ADDR
+              value: {{ printf ":%v" $c.callbackPort | quote }}
+            - name: ONTO_OMS_FUNCTION_CALLBACK_URL
+              value: {{ printf "http://$(POD_IP):%v" $c.callbackPort | quote }}
+            {{- else if $c.callbackPort }}
             - name: ONTO_FUNCTION_CALLBACK_ADDR
               value: {{ printf ":%v" $c.callbackPort | quote }}
             - name: ONTO_FUNCTION_CALLBACK_URL
