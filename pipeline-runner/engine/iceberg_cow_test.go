@@ -109,3 +109,49 @@ func TestComputeIcebergCoWSCDType2HistoryClosingAndUnchangedNoOp(t *testing.T) {
 		t.Fatalf("expected 1 closed and 3 current rows, got closed=%d current=%d", closedCount, currentCount)
 	}
 }
+
+// The catalog stores a nested value of a text column as JSONText returns it, and bytes as they are.
+func TestIcebergSCDType2KeepsTheVersionOfAnUnchangedNestedValue(t *testing.T) {
+	nested := map[string]any{"rule": "a < b && c > d", "tags": []any{"R&D", "<none>"}}
+	incoming := func() []map[string]any {
+		return []map[string]any{{"id": "1", "spec": nested, "list": []any{"x & y"}, "raw": []byte("a&b")}}
+	}
+	stored := []map[string]any{{
+		"id": "1", "spec": JSONText(nested), "list": JSONText([]any{"x & y"}), "raw": "a&b",
+		SCD2ValidFromColumn: "2026-06-01T10:00:00Z", SCD2ValidToColumn: nil, SCD2IsCurrentColumn: true,
+	}}
+	cols := []string{"id", "spec", "list", "raw"}
+	at := time.Date(2026, 6, 2, 10, 0, 0, 0, time.UTC)
+
+	rows, _, err := ComputeIcebergCoWSCD2(cols, stored, cols, incoming(), []string{"id"}, "", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0][SCD2ValidFromColumn] != "2026-06-01T10:00:00Z" {
+		t.Fatalf("unchanged nested value opened another version: %v", rows)
+	}
+
+	changed := incoming()
+	changed[0]["spec"] = map[string]any{"rule": "a > b"}
+	rows, _, err = ComputeIcebergCoWSCD2(cols, stored, cols, changed, []string{"id"}, "", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("changed nested value: got %d versions, want 2: %v", len(rows), rows)
+	}
+}
+
+func TestIcebergMergeMatchesANestedKeyWithItsStoredText(t *testing.T) {
+	key := []any{"R&D", "<1>"}
+	rows, _, err := ComputeIcebergCoWMerge(
+		[]string{"k", "v"}, []map[string]any{{"k": JSONText(key), "v": "old"}},
+		[]string{"k", "v"}, []map[string]any{{"k": key, "v": "new"}},
+		[]string{"k"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["v"] != "new" {
+		t.Fatalf("got %v, want the stored row replaced", rows)
+	}
+}

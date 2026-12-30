@@ -380,3 +380,37 @@ func TestDatasetsTakeRowsWithoutValuesLive(t *testing.T) {
 	}
 	want("overwritten with no rows", write("OVERWRITE"))
 }
+
+func TestIcebergMergeAndSCDType2CompareWithStoredRowsLive(t *testing.T) {
+	mgr := openCatalog(t)
+	write := func(dataset, mode string, opts engine.IcebergWriteOptions, rows ...map[string]any) []map[string]any {
+		t.Helper()
+		if _, _, err := mgr.WriteRowsWithOptions(t.Context(), "default", "mro", "default__mro", dataset, "main", mode, "STRICT", "run",
+			[]string{"id", "op", "spec"}, nil, rows, opts); err != nil {
+			t.Fatal(err)
+		}
+		res, err := mgr.ScanDataset(t.Context(), "default__mro", dataset, "main", 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Rows
+	}
+	spec := func(rule string) map[string]any { return map[string]any{"rule": rule, "tags": []any{"R&D", "<none>"}} }
+
+	history := engine.IcebergWriteOptions{BusinessKeys: []string{"id"}}
+	for range 3 {
+		if rows := write("history", "SCD_TYPE_2", history, map[string]any{"id": "1", "op": "-", "spec": spec("a < b && c > d")}); len(rows) != 1 {
+			t.Fatalf("an unchanged row has %d versions, want 1: %v", len(rows), rows)
+		}
+	}
+	if rows := write("history", "SCD_TYPE_2", history, map[string]any{"id": "1", "op": "-", "spec": spec("a > b")}); len(rows) != 2 {
+		t.Fatalf("a changed row has %d versions, want 2: %v", len(rows), rows)
+	}
+
+	merge := engine.IcebergWriteOptions{MergeKeys: []string{"id"}, DeleteWhen: "op = 'gone' OR op = 'old' AND id IN ('3', '4')"}
+	write("merged", "OVERWRITE", engine.IcebergWriteOptions{}, map[string]any{"id": "1", "op": "-"}, map[string]any{"id": "2", "op": "-"}, map[string]any{"id": "3", "op": "-"})
+	rows := write("merged", "MERGE", merge, map[string]any{"id": "1", "op": "gone"}, map[string]any{"id": "2", "op": "old"}, map[string]any{"id": "3", "op": "old"})
+	if len(rows) != 1 || rows[0]["id"] != "2" {
+		t.Fatalf("merged rows = %v, want only the row 2", rows)
+	}
+}

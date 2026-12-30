@@ -4,9 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,178 +36,6 @@ type IcebergWriteOptions struct {
 	NowFunc                  func() time.Time
 }
 
-var (
-	reDeleteWhenClause = regexp.MustCompile(`(?i)^\s*([a-zA-Z_][a-zA-Z0-9_]{0,62})\s+(IS\s+NOT\s+NULL|IS\s+NULL|IS\s+TRUE|IS\s+FALSE|!=|<>|=|IN)\s*(.*?)\s*$`)
-	reDeleteWhenSplit  = regexp.MustCompile(`(?i)\s+(AND|OR)\s+`)
-)
-
-// ValidateSafeDeleteWhen validates a declarative row-deletion predicate for Iceberg MERGE mode.
-// Supports simple column comparisons combined with AND / OR, rejecting subqueries, semicolons, and SQL mutation keywords.
-func ValidateSafeDeleteWhen(raw string) error {
-	expr := strings.TrimSpace(raw)
-	if expr == "" {
-		return nil
-	}
-	if len(expr) > 512 {
-		return NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN", "deleteWhen expression exceeds 512 characters")
-	}
-	if strings.ContainsAny(expr, ";`$") || strings.Contains(expr, "--") || strings.Contains(expr, "/*") {
-		return NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN", "deleteWhen contains forbidden SQL tokens")
-	}
-	stripped := reSQLStr.ReplaceAllString(expr, "''")
-	if reSQLMutate.MatchString(stripped) {
-		return NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN", "deleteWhen must be a pure row predicate without SQL statements")
-	}
-	_, err := parseDeleteWhenPredicates(expr)
-	return err
-}
-
-type deleteWhenClause struct {
-	col   string
-	op    string
-	value string
-	inSet []string
-}
-
-type deleteWhenParsed struct {
-	clauses []deleteWhenClause
-	ops     []string // AND | OR between clauses[i] and clauses[i+1]
-}
-
-func parseDeleteWhenPredicates(expr string) (deleteWhenParsed, error) {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return deleteWhenParsed{}, nil
-	}
-	locs := reDeleteWhenSplit.FindAllStringSubmatchIndex(expr, -1)
-	var parts []string
-	var ops []string
-	last := 0
-	for _, loc := range locs {
-		parts = append(parts, strings.TrimSpace(expr[last:loc[0]]))
-		ops = append(ops, strings.ToUpper(strings.TrimSpace(expr[loc[2]:loc[3]])))
-		last = loc[1]
-	}
-	parts = append(parts, strings.TrimSpace(expr[last:]))
-
-	out := deleteWhenParsed{
-		clauses: make([]deleteWhenClause, 0, len(parts)),
-		ops:     ops,
-	}
-	for _, part := range parts {
-		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(part, "("), ")"))
-		m := reDeleteWhenClause.FindStringSubmatch(part)
-		if m == nil {
-			return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-				"unsupported deleteWhen clause %q (use e.g. \"_op = 'DELETE'\" or \"is_deleted = true\")", part)
-		}
-		col := m[1]
-		op := strings.ToUpper(strings.Join(strings.Fields(m[2]), " "))
-		rhs := strings.TrimSpace(m[3])
-		cl := deleteWhenClause{col: col, op: op}
-		switch op {
-		case "IS NULL", "IS NOT NULL", "IS TRUE", "IS FALSE":
-			if rhs != "" {
-				return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-					"deleteWhen operator %s does not accept a right-hand value", op)
-			}
-		case "=", "!=", "<>":
-			if rhs == "" {
-				return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-					"deleteWhen operator %s requires a literal value", op)
-			}
-			cl.value = unquotePredicateLiteral(rhs)
-		case "IN":
-			if !strings.HasPrefix(rhs, "(") || !strings.HasSuffix(rhs, ")") {
-				return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-					"deleteWhen IN operator requires parenthesized literal list")
-			}
-			inner := strings.TrimSpace(rhs[1 : len(rhs)-1])
-			if inner == "" {
-				return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-					"deleteWhen IN list must not be empty")
-			}
-			for _, item := range strings.Split(inner, ",") {
-				cl.inSet = append(cl.inSet, unquotePredicateLiteral(strings.TrimSpace(item)))
-			}
-		default:
-			return deleteWhenParsed{}, NewAPIError(http.StatusBadRequest, "INVALID_DELETE_WHEN",
-				"unsupported deleteWhen operator %q", op)
-		}
-		out.clauses = append(out.clauses, cl)
-	}
-	return out, nil
-}
-
-func unquotePredicateLiteral(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
-	}
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
-	}
-	return s
-}
-
-// EvalDeleteWhen evaluates a validated deleteWhen predicate against one row.
-func EvalDeleteWhen(expr string, row map[string]any) (bool, error) {
-	parsed, err := parseDeleteWhenPredicates(expr)
-	if err != nil {
-		return false, err
-	}
-	if len(parsed.clauses) == 0 {
-		return false, nil
-	}
-	res := evalDeleteWhenClause(parsed.clauses[0], row)
-	for i, op := range parsed.ops {
-		next := evalDeleteWhenClause(parsed.clauses[i+1], row)
-		if op == "AND" {
-			res = res && next
-		} else {
-			res = res || next
-		}
-	}
-	return res, nil
-}
-
-func evalDeleteWhenClause(cl deleteWhenClause, row map[string]any) bool {
-	val, exists := row[cl.col]
-	switch cl.op {
-	case "IS NULL":
-		return !exists || val == nil
-	case "IS NOT NULL":
-		return exists && val != nil
-	case "IS TRUE":
-		return isTruthyBool(val)
-	case "IS FALSE":
-		return exists && val != nil && !isTruthyBool(val)
-	case "=":
-		if !exists || val == nil {
-			return false
-		}
-		return canonicalScalarString(val) == cl.value
-	case "!=", "<>":
-		if !exists || val == nil {
-			return false
-		}
-		return canonicalScalarString(val) != cl.value
-	case "IN":
-		if !exists || val == nil {
-			return false
-		}
-		got := canonicalScalarString(val)
-		for _, want := range cl.inSet {
-			if got == want {
-				return true
-			}
-		}
-		return false
-	default:
-		return false
-	}
-}
-
 func isTruthyBool(v any) bool {
 	switch x := v.(type) {
 	case bool:
@@ -227,6 +53,8 @@ func isTruthyBool(v any) bool {
 	}
 }
 
+// canonicalScalarString returns the text by which a value is compared. A new value must yield the same text as the value
+// that the catalog returns for it later, hence JSONText for one that a column of text stores as JSON.
 func canonicalScalarString(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -248,14 +76,12 @@ func canonicalScalarString(v any) string {
 		return strconv.FormatFloat(float64(x), 'f', -1, 32)
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
+	case []byte:
+		return string(x)
 	case time.Time:
 		return x.UTC().Format(time.RFC3339Nano)
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
-			return fmt.Sprint(x)
-		}
-		return string(b)
+		return JSONText(x)
 	}
 }
 
@@ -321,7 +147,8 @@ func ComputeIcebergCoWMerge(
 	if len(mergeKeys) == 0 {
 		return nil, nil, NewAPIError(http.StatusBadRequest, "INVALID_MERGE_KEYS", "MERGE mode requires at least one mergeKey column")
 	}
-	if err := ValidateSafeDeleteWhen(deleteWhen); err != nil {
+	deletes, err := parseDeleteWhen(deleteWhen)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -343,11 +170,7 @@ func ComputeIcebergCoWMerge(
 		if err != nil {
 			return nil, nil, err
 		}
-		shouldDelete, derr := EvalDeleteWhen(deleteWhen, r)
-		if derr != nil {
-			return nil, nil, derr
-		}
-		if shouldDelete {
+		if deletes.matches(r) {
 			delete(byKey, k)
 			continue
 		}
