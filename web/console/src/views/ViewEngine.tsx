@@ -76,7 +76,11 @@ import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ProcessFlowDiagram, type ProcessFlowCohortSelection } from "../components/ProcessFlowDiagram";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
-import { WorkshopActionCartDrawer, type StagedActionCartItem } from "../components/WorkshopActionCartDrawer";
+import {
+  WorkshopActionCartDrawer,
+  type PartialStaging,
+  type StagedActionCartItem,
+} from "../components/WorkshopActionCartDrawer";
 import {
   WorkshopAipAgentWidget,
   WorkshopDocumentPreviewWidget,
@@ -1558,6 +1562,7 @@ export function WorkshopAppRenderer({
   const [liveStatus, setLiveStatus] = useState<"idle" | "connecting" | "connected" | "disconnected">("idle");
   const [cartItems, setCartItems] = useState<StagedActionCartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [partialStaging, setPartialStaging] = useState<PartialStaging | null>(null);
 
   const visiblePages = useMemo(
     () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
@@ -1720,7 +1725,11 @@ export function WorkshopAppRenderer({
       };
       setCartItems((prev) => [...prev, item]);
       toast(t("viewsDossiersWorkshop.actionCartAddedToast"), { tone: "info" });
-      void validateAction(effectiveSession, actionType, parameters)
+      // The rest of the cart goes to a scenario that the cart made and has not finished, if there is one.
+      const target = partialStaging?.createdByCart
+        ? { ...effectiveSession, scenarioId: partialStaging.scenarioId }
+        : effectiveSession;
+      void validateAction(target, actionType, parameters)
         .then(() => {
           setCartItems((prev) =>
             prev.map((x) => (x.id === id ? { ...x, validationStatus: "VALID", validationError: undefined } : x)),
@@ -1734,7 +1743,7 @@ export function WorkshopAppRenderer({
           );
         });
     },
-    [effectiveSession, t, toast],
+    [effectiveSession, partialStaging, t, toast],
   );
 
   const refreshAll = useCallback(() => {
@@ -2308,6 +2317,11 @@ export function WorkshopAppRenderer({
           }
           case "stageAction": {
             if (!act.actionType) break;
+            if (!appSpec.enableActionCart) {
+              const app = localizeText(appSpec.i18n, appSpec.displayName || appSpec.apiName, locale);
+              toast(t("viewsDossiersWorkshop.actionCartUnavailable", { app }), { tone: "warning" });
+              break;
+            }
             const bound = bindActionParams(act);
             if (bound.rejected) {
               toast(bound.rejected, { tone: "warning" });
@@ -2365,7 +2379,7 @@ export function WorkshopAppRenderer({
         }
       }
     },
-    [appSpec.variables, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, stageActionToCart, submitAction, t, toast, updateFilter, variables],
+    [appSpec, effectiveSession, locale, objectSets, onNavigateApp, ontology, refreshAll, resetFilters, selectPage, setVariable, stageActionToCart, submitAction, t, toast, updateFilter, variables],
   );
 
   const colSpanClass = (span?: number) => {
@@ -3475,6 +3489,8 @@ export function WorkshopAppRenderer({
           session={effectiveSession}
           items={cartItems}
           onUpdateItems={setCartItems}
+          partialStaging={partialStaging}
+          onPartialStaging={setPartialStaging}
           onCommitted={refreshAll}
           onScenarioStaged={(sid) => {
             setLocalScenarioId(sid);
