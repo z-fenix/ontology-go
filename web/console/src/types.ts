@@ -6382,6 +6382,9 @@ export interface EvaluatedLiveReport {
   scenarioId?: string;
   evaluatedAt: string;
   parametersUsed?: Record<string, unknown>;
+  /** Required parameters have no value: the report is for the screen only, not for PDFs and subscriptions. */
+  preview?: boolean;
+  missingParameters?: string[];
   totalRows: number;
   sensitivity: string;
   redactedColumns: string[];
@@ -6831,6 +6834,7 @@ export interface LiveReportSubscription {
   recipientUsers: string[];
   recipientGroups: string[];
   channelIds: string[];
+  parameters?: Record<string, unknown>;
   attachPdfOnDirectEmail: boolean;
   snapshotTtlHours: number;
   enabled: boolean;
@@ -6848,6 +6852,7 @@ export interface CreateLiveReportSubscriptionInput {
   recipientUsers?: string[];
   recipientGroups?: string[];
   channelIds?: string[];
+  parameters?: Record<string, unknown>;
   attachPdfOnDirectEmail?: boolean;
   snapshotTtlHours?: number;
   enabled?: boolean;
@@ -6856,7 +6861,9 @@ export interface CreateLiveReportSubscriptionInput {
 export interface LiveReportSnapshot {
   snapshotId: string;
   orgId?: string;
-  subscriptionId: string;
+  /** The subscription or the dossier job of an automation that made it. */
+  subscriptionId?: string;
+  dossierJobId?: string;
   reportId: string;
   ontology: string;
   recipientId: string;

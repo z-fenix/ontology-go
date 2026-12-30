@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -30,28 +31,46 @@ type FunctionInvoker interface {
 	InvokeFunction(ctx context.Context, ontology, automation, functionName string, params map[string]any) (any, error)
 }
 
-// DossierGenerateRequest carries parameters for an automated parameterized dossier generation step.
-type DossierGenerateRequest struct {
-	ReportID      string         `json:"reportId"`
+// DossierDeliveryRequest asks for one dossier about an object for each recipient.
+type DossierDeliveryRequest struct {
+	ReportID      string         `json:"-"`
 	ParameterName string         `json:"parameterName,omitempty"`
-	ObjectPK      string         `json:"objectPk,omitempty"`
+	ObjectPK      string         `json:"objectPk"`
 	ObjectType    string         `json:"objectType,omitempty"`
 	Parameters    map[string]any `json:"parameters,omitempty"`
 	Justification string         `json:"justification,omitempty"`
+	Recipients    []string       `json:"recipients"`
+	// DeliveryKey names the delivery: a repeated request does not make the dossiers again.
+	DeliveryKey string `json:"deliveryKey"`
 }
 
-// DossierGenerateResult summarizes the generated watermarked dossier receipt returned to Automate.
-type DossierGenerateResult struct {
-	DossierJobID    string `json:"dossierJobId"`
-	ExportID        string `json:"exportId"`
-	WatermarkDigest string `json:"watermarkDigest"`
-	ContentType     string `json:"contentType"`
-	ByteLength      int    `json:"byteLength"`
+// DossierDelivery says who got a dossier. query-service stored the files and told the recipients.
+type DossierDelivery struct {
+	DossierJobID string `json:"dossierJobId"`
+	Snapshots    []struct {
+		RecipientID string `json:"recipientId"`
+	} `json:"snapshots"`
+	SkippedRecipients []struct {
+		RecipientID string `json:"recipientId"`
+		ErrorCode   string `json:"errorCode"`
+	} `json:"skippedRecipients"`
 }
 
-// DossierGenerator invokes query-service's parameterized dossier generation endpoint for an automation effect step.
-type DossierGenerator interface {
-	GenerateDossier(ctx context.Context, ontology, automation string, req DossierGenerateRequest) (*DossierGenerateResult, error)
+// output is what later steps see as steps.<id>.output.
+func (d *DossierDelivery) output() map[string]any {
+	got, skipped := []any{}, []any{}
+	for _, sn := range d.Snapshots {
+		got = append(got, sn.RecipientID)
+	}
+	for _, sk := range d.SkippedRecipients {
+		skipped = append(skipped, sk.RecipientID)
+	}
+	return map[string]any{"dossierJobId": d.DossierJobID, "recipients": got, "skippedRecipients": skipped}
+}
+
+// DossierDeliverer has query-service make and store the dossiers of an automation step.
+type DossierDeliverer interface {
+	DeliverDossier(ctx context.Context, ontology, automation string, req DossierDeliveryRequest) (*DossierDelivery, error)
 }
 
 // StepNotifier delivers governed notifications emitted by `notify` steps or digest bucket flushes.
@@ -120,8 +139,8 @@ func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, auto
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s/api/v1/ontologies/%s/functions/%s/execute", base, ontology, functionName)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/functions/%s/execute", base, ontology, functionName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -145,24 +164,7 @@ func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, auto
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		var apiErr struct {
-			ErrorCode string `json:"errorCode"`
-			Code      string `json:"code"`
-			Message   string `json:"message"`
-		}
-		_ = json.Unmarshal(raw, &apiErr)
-		code := strings.TrimSpace(apiErr.ErrorCode)
-		if code == "" {
-			code = strings.TrimSpace(apiErr.Code)
-		}
-		if code == "" {
-			code = fmt.Sprintf("HTTP_%d", resp.StatusCode)
-		}
-		msg := strings.TrimSpace(apiErr.Message)
-		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		return nil, apperr.New(resp.StatusCode, code, "%s", msg)
+		return nil, queryServiceError(resp.StatusCode, raw)
 	}
 	var out struct {
 		Result any `json:"result"`
@@ -181,8 +183,8 @@ func (h *HTTPFunctionInvoker) InvokeFunction(ctx context.Context, ontology, auto
 	return out.Value, nil
 }
 
-// GenerateDossier calls query-service's POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers endpoint.
-func (h *HTTPFunctionInvoker) GenerateDossier(ctx context.Context, ontology, automation string, reqPayload DossierGenerateRequest) (*DossierGenerateResult, error) {
+// DeliverDossier calls query-service's POST /api/v1/ontologies/{ont}/reports/{reportId}/dossier-deliveries endpoint.
+func (h *HTTPFunctionInvoker) DeliverDossier(ctx context.Context, ontology, automation string, delivery DossierDeliveryRequest) (*DossierDelivery, error) {
 	base := strings.TrimRight(strings.TrimSpace(h.BaseURL), "/")
 	if base == "" {
 		return nil, apperr.New(http.StatusServiceUnavailable, "DOSSIER_UNAVAILABLE", "query-service URL (ONTO_QUERY_URL) is not configured for automation generateDossier")
@@ -191,25 +193,16 @@ func (h *HTTPFunctionInvoker) GenerateDossier(ctx context.Context, ontology, aut
 	if cli == nil {
 		cli = &http.Client{Timeout: 60 * time.Second}
 	}
-	body, err := json.Marshal(map[string]any{
-		"parameterName": reqPayload.ParameterName,
-		"objectPk":      reqPayload.ObjectPK,
-		"objectType":    reqPayload.ObjectType,
-		"parameters":    reqPayload.Parameters,
-		"justification": reqPayload.Justification,
-	})
+	body, err := json.Marshal(delivery)
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s/api/v1/ontologies/%s/reports/%s/generate-dossiers", base, ontology, reqPayload.ReportID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/reports/%s/dossier-deliveries", base, ontology, url.PathEscape(delivery.ReportID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(reqPayload.Justification) != "" {
-		req.Header.Set("X-Onto-Checkpoint-Justification", strings.TrimSpace(reqPayload.Justification))
-	}
 	header, err := h.authorization(ctx, ontology, automation)
 	if err != nil {
 		return nil, err
@@ -224,37 +217,43 @@ func (h *HTTPFunctionInvoker) GenerateDossier(ctx context.Context, ontology, aut
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, apperr.New(http.StatusServiceUnavailable, "DOSSIER_UNAVAILABLE", "generateDossier %s failed: %v", reqPayload.ReportID, err)
+		return nil, apperr.New(http.StatusServiceUnavailable, "DOSSIER_UNAVAILABLE", "generateDossier %s failed: %v", delivery.ReportID, err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		var apiErr struct {
-			ErrorCode string `json:"errorCode"`
-			Code      string `json:"code"`
-			Message   string `json:"message"`
-		}
-		_ = json.Unmarshal(raw, &apiErr)
-		code := strings.TrimSpace(apiErr.ErrorCode)
-		if code == "" {
-			code = strings.TrimSpace(apiErr.Code)
-		}
-		if code == "" {
-			code = fmt.Sprintf("HTTP_%d", resp.StatusCode)
-		}
-		msg := strings.TrimSpace(apiErr.Message)
-		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		return nil, apperr.New(resp.StatusCode, code, "%s", msg)
+		return nil, queryServiceError(resp.StatusCode, raw)
 	}
-	return &DossierGenerateResult{
-		DossierJobID:    resp.Header.Get("X-Onto-Dossier-Job-Id"),
-		ExportID:        resp.Header.Get("X-Onto-Export-Id"),
-		WatermarkDigest: resp.Header.Get("X-Onto-Export-Watermark"),
-		ContentType:     resp.Header.Get("Content-Type"),
-		ByteLength:      len(raw),
-	}, nil
+	var out DossierDelivery
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "DOSSIER_UNAVAILABLE", "generateDossier %s: unreadable answer: %v", delivery.ReportID, err)
+	}
+	return &out, nil
+}
+
+// queryServiceError is the error in an answer of query-service.
+func queryServiceError(status int, raw []byte) error {
+	var apiErr struct {
+		ErrorCode string `json:"errorCode"`
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &apiErr)
+	code := strings.TrimSpace(apiErr.ErrorCode)
+	if code == "" {
+		code = strings.TrimSpace(apiErr.Code)
+	}
+	if code == "" {
+		code = fmt.Sprintf("HTTP_%d", status)
+	}
+	msg := strings.TrimSpace(apiErr.Message)
+	if msg == "" {
+		msg = strings.TrimSpace(string(raw))
+	}
+	return apperr.New(status, code, "%s", msg)
 }
 
 // ServiceStepNotifier delivers automation notify steps through the platform notification center.
@@ -406,6 +405,15 @@ func invokeActionName(ctx context.Context, applier Applier, at *spec.AutomationT
 	})
 }
 
+// stepKey names a step in the run for o, so that a repeated run does not do its work twice.
+func stepKey(ont *spec.CompiledOntology, o occasion, stepID string) string {
+	run := o.cause
+	if run == "" {
+		run = o.trigger
+	}
+	return fmt.Sprintf("automate:%s:%s:step:%s", ont.APIName, run, stepID)
+}
+
 // executeEffectsPipeline executes at.Effects sequentially starting from startIdx, propagating
 // `steps.<id>.output` into subsequent CEL `when` predicates and template variables.
 func (l launcher) executeEffectsPipeline(
@@ -490,11 +498,7 @@ func (l launcher) executeEffectsPipeline(
 			res.actionType = step.Action.Type
 			res.renderedParams = params
 
-			runKey := o.cause
-			if runKey == "" {
-				runKey = o.trigger
-			}
-			idemKey := fmt.Sprintf("automate:%s:%s:step:%s", ont.APIName, runKey, step.ID)
+			idemKey := stepKey(ont, o, step.ID)
 			ares, aerr := invokeActionName(ctx, l.applier, at, step.Action.Type, params, o.causalDepth+1, idemKey)
 			var ae *apperr.Error
 			if errors.As(aerr, &ae) && ae.Code == "IDEMPOTENCY_KEY_REUSED" {
@@ -579,13 +583,11 @@ func (l launcher) executeEffectsPipeline(
 				stepErr = fmt.Errorf("step %s missing generateDossier config", step.ID)
 				break
 			}
-			gen := l.dossiers
-			if gen == nil && l.functions != nil {
-				if dg, ok := l.functions.(DossierGenerator); ok {
-					gen = dg
-				}
+			deliverer := l.dossiers
+			if deliverer == nil {
+				deliverer, _ = l.functions.(DossierDeliverer)
 			}
-			if gen == nil {
+			if deliverer == nil {
 				stepErr = apperr.New(http.StatusServiceUnavailable, "DOSSIER_UNAVAILABLE", "dossier generator is not configured")
 				break
 			}
@@ -620,31 +622,27 @@ func (l launcher) executeEffectsPipeline(
 					break
 				}
 				just = fmt.Sprint(rj)
-			} else {
-				just = fmt.Sprintf("Automated dossier generation by %s for %s:%s", at.APIName, objType, objPK)
 			}
-			dres, derr := gen.GenerateDossier(ctx, ont.APIName, at.APIName, DossierGenerateRequest{
+			dres, derr := deliverer.DeliverDossier(ctx, ont.APIName, at.APIName, DossierDeliveryRequest{
 				ReportID:      ds.ReportID,
 				ParameterName: ds.ParameterName,
 				ObjectPK:      objPK,
 				ObjectType:    objType,
 				Parameters:    paramsMap,
 				Justification: just,
+				Recipients:    ds.Recipients,
+				DeliveryKey:   stepKey(ont, o, step.ID),
 			})
 			if derr != nil {
 				stepErr = derr
 				break
 			}
-			if len(ds.Recipients) > 0 && l.notifier != nil {
-				_ = l.notifier.NotifyStep(ctx, ont.APIName, at.APIName, spec.AutomationNotifyStep{
-					Channel:    "IN_APP",
-					Recipients: ds.Recipients,
-				}, StepMessage{
-					Subject: fmt.Sprintf("Dossier ready: %s (%s)", ds.ReportID, objPK),
-					Body:    fmt.Sprintf("Dossier job %s generated (%d bytes, watermark: %s)", dres.DossierJobID, dres.ByteLength, dres.WatermarkDigest),
-				})
+			for _, sk := range dres.SkippedRecipients {
+				res.warnings = append(res.warnings, fmt.Sprintf("step %s: no dossier for %s: %s", step.ID, sk.RecipientID, sk.ErrorCode))
+				slog.WarnContext(ctx, "automate: recipient gets no dossier", "ontology", ont.APIName, "automation", at.APIName,
+					"step", step.ID, "recipient", sk.RecipientID, "code", sk.ErrorCode)
 			}
-			steps[step.ID] = map[string]any{"output": dres}
+			steps[step.ID] = map[string]any{"output": dres.output()}
 
 		default:
 			stepErr = fmt.Errorf("unsupported effect step kind %q", step.Kind)

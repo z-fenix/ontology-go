@@ -2,12 +2,17 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -319,5 +324,139 @@ func TestReportProcessSummaryKeepsAverageMedianAndPercentileApart(t *testing.T) 
 	}
 	if _, err := renderLiveReportPDF(ev, "watermark", strings.Repeat("0", 64)); err != nil {
 		t.Errorf("PDF: %v", err)
+	}
+}
+
+// newTailReportService has a report with a required object, a required text and an optional note.
+func newTailReportService(t *testing.T) (*Service, *LiveReport) {
+	t.Helper()
+	svc, _ := newDossierTestService()
+	svc.ReportBlobs = attachment.NewMemBlobStorage("http://s3.local/reports")
+	rpt, err := svc.CreateLiveReport(tenant.WithOrg(context.Background(), "default"), reportParamCaller, CreateLiveReportRequest{
+		Title:      "Dossier {{params.aircraft.tailNumber}}",
+		Visibility: SavedVisibilityOrg,
+		Parameters: []LiveReportParameter{
+			{Name: "aircraft", Kind: "objectRef", ObjectType: "Aircraft", Required: true},
+			{Name: "period", Kind: "string", Required: true},
+			{Name: "note", Kind: "string"},
+		},
+		Sections: []LiveReportSection{{ID: "text", Kind: "markdown", Title: "Summary", Markdown: "Period {{params.period}}. Note:{{params.note}}."}},
+	})
+	if err != nil {
+		t.Fatalf("CreateLiveReport: %v", err)
+	}
+	return svc, rpt
+}
+
+func TestRenderWithoutRequiredParametersIsAPreview(t *testing.T) {
+	svc, rpt := newTailReportService(t)
+	h := &Handler{
+		Service: svc, Ontology: "mro", AllowAnyOntology: true,
+		Auth: staticTestAuth{p: auth.Principal{ID: "alice", OrgID: "default", Groups: []string{"admins"}, Roles: []string{"admin"}}},
+	}
+	router := h.Routes()
+	for name, tc := range map[string]struct {
+		body        string
+		missing     []string
+		title, text string
+	}{
+		"no body":            {``, []string{"aircraft", "period"}, "Dossier {{params.aircraft.tailNumber}}", "Period {{params.period}}. Note:."},
+		"no parameters":      {`{}`, []string{"aircraft", "period"}, "Dossier {{params.aircraft.tailNumber}}", "Period {{params.period}}. Note:."},
+		"some parameters":    {`{"parameters":{"aircraft":"B-1001"}}`, []string{"period"}, "Dossier B-1001", "Period {{params.period}}. Note:."},
+		"unusable parameter": {`{"parameters":{"aircraft":{"pk":""},"period":"Q3"}}`, []string{"aircraft"}, "Dossier {{params.aircraft.tailNumber}}", "Period Q3. Note:."},
+		"all parameters":     {`{"parameters":{"aircraft":"B-1001","period":"Q3"}}`, nil, "Dossier B-1001", "Period Q3. Note:."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ontologies/mro/reports/"+rpt.ID+"/render", strings.NewReader(tc.body))
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+			var ev EvaluatedLiveReport
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &ev) != nil {
+				t.Fatalf("status %d, body %s", rr.Code, rr.Body.String())
+			}
+			if ev.Preview != (len(tc.missing) > 0) || !slices.Equal(ev.MissingParameters, tc.missing) {
+				t.Errorf("preview %v, missing %v; want missing %v", ev.Preview, ev.MissingParameters, tc.missing)
+			}
+			if ev.Title != tc.title || ev.Sections[0].Markdown != tc.text {
+				t.Errorf("title %q, text %q; want %q and %q", ev.Title, ev.Sections[0].Markdown, tc.title, tc.text)
+			}
+		})
+	}
+}
+
+func wantMissingParams(t *testing.T, err error, names ...string) {
+	t.Helper()
+	ae := apperr.As(err)
+	if ae == nil || ae.HTTPStatus != http.StatusBadRequest || ae.Code != "INVALID_REPORT_PARAMS" {
+		t.Fatalf("error %v, want 400 INVALID_REPORT_PARAMS", err)
+	}
+	for _, n := range names {
+		if !strings.Contains(ae.Message, n) {
+			t.Errorf("message %q does not name %q", ae.Message, n)
+		}
+	}
+}
+
+func TestReportPDFNeedsRequiredParameters(t *testing.T) {
+	svc, rpt := newTailReportService(t)
+	ctx := tenant.WithOrg(context.Background(), "default")
+	_, err := svc.ExportLiveReportPDF(ctx, reportParamCaller, rpt.ID, "Quarterly review")
+	wantMissingParams(t, err, "aircraft", "period")
+	_, err = svc.ExportLiveReportPDFWithParams(ctx, reportParamCaller, rpt.ID, map[string]any{"period": "Q3"}, "Quarterly review")
+	wantMissingParams(t, err, "aircraft")
+	if _, err = svc.ExportLiveReportPDFWithParams(ctx, reportParamCaller, rpt.ID, map[string]any{"aircraft": "B-1001", "period": "Q3"}, "Quarterly review"); err != nil {
+		t.Errorf("with all parameters: %v", err)
+	}
+}
+
+func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
+	svc, rpt := newTailReportService(t)
+	inbox := notify.NewMemStore()
+	svc.Notify = notify.NewService(inbox, nil, nil, nil)
+	ctx := tenant.WithOrg(context.Background(), "default")
+	create := CreateLiveReportSubscriptionRequest{Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"bob"}}
+	_, err := svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, create)
+	wantMissingParams(t, err, "aircraft", "period")
+
+	create.Parameters = map[string]any{"aircraft": "B-1001", "period": "Q3"}
+	sub, err := svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, create)
+	if err != nil {
+		t.Fatalf("create with all parameters: %v", err)
+	}
+	if _, err := svc.UpdateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, sub.ID, UpdateLiveReportSubscriptionRequest{Parameters: &map[string]any{}}); err == nil {
+		t.Error("the parameters of an enabled subscription can be removed")
+	} else {
+		wantMissingParams(t, err, "aircraft", "period")
+	}
+
+	// The report gets another required parameter after the subscription was made.
+	params := append(slices.Clone(rpt.Parameters), LiveReportParameter{Name: "region", Kind: "string", Required: true})
+	if _, err := svc.UpdateLiveReport(ctx, reportParamCaller, rpt.ID, UpdateLiveReportRequest{Parameters: &params}); err != nil {
+		t.Fatalf("UpdateLiveReport: %v", err)
+	}
+	_, err = svc.TriggerLiveReportSubscriptionNow(ctx, reportParamCaller, rpt.ID, sub.ID)
+	wantMissingParams(t, err, "region")
+
+	now := sub.NextRunAt.Add(time.Second)
+	for range 2 { // the second round finds nothing due: a refused run must not come back every minute
+		if n, _, err := svc.DispatchDueReportSubscriptions(ctx, now); err != nil || n != 0 {
+			t.Fatalf("dispatched %d, error %v; want none", n, err)
+		}
+		now = now.Add(time.Minute)
+	}
+	if snaps, _ := svc.ListMyReportSnapshots(ctx, Caller{ID: "bob", OrgID: "default"}, rpt.ID); len(snaps) != 0 {
+		t.Errorf("bob got %d snapshots of an incomplete report", len(snaps))
+	}
+	items, _, err := inbox.ListInbox(ctx, reportParamCaller.ID, notify.InboxFilter{Limit: 10})
+	if err != nil || len(items) != 1 || !strings.Contains(items[0].Body, "region") {
+		t.Errorf("inbox of the subscription's creator %+v, error %v; want one message that names the missing parameter", items, err)
+	}
+	stored, err := svc.reportSubStore().GetReportSubscription(ctx, "mro", sub.ID)
+	if err != nil || !stored.NextRunAt.After(now) {
+		t.Errorf("next run %v is not after %v (error %v)", stored.NextRunAt, now, err)
+	}
+	disabled := false
+	if _, err := svc.UpdateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, sub.ID, UpdateLiveReportSubscriptionRequest{Enabled: &disabled}); err != nil {
+		t.Errorf("an incomplete subscription cannot be disabled: %v", err)
 	}
 }

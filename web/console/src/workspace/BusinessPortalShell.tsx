@@ -671,6 +671,7 @@ export function BusinessPortalShell({
                 size="sm"
                 variant="secondary"
                 icon={<Download size={13} />}
+                isDisabled={embeddedReport.evaluated.preview}
                 onPress={() => void handleExportReportPdf()}
               >
                 PDF
@@ -678,6 +679,17 @@ export function BusinessPortalShell({
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-6">
               <div className="max-w-[960px] mx-auto flex flex-col gap-4">
+                {embeddedReport.evaluated.preview && (
+                  <div
+                    role="status"
+                    className="p-3 rounded-[6px] border text-[13px]"
+                    style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+                    data-testid="report-preview-notice"
+                  >
+                    <strong>{t("liveReports.previewIncompleteTitle")}</strong>{" "}
+                    {t("liveReports.previewIncompleteDesc", { params: (embeddedReport.evaluated.missingParameters ?? []).join(", ") })}
+                  </div>
+                )}
                 {(embeddedReport.evaluated.sections ?? []).map((sec, idx) => (
                   <section
                     key={idx}

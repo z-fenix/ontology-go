@@ -162,23 +162,27 @@ type EvaluatedReportSection struct {
 
 // EvaluatedLiveReport is returned by POST /api/v1/ontologies/{ont}/reports/{reportId}/render.
 type EvaluatedLiveReport struct {
-	ReportID        string                   `json:"reportId"`
-	Ontology        string                   `json:"ontology"`
-	OntologyVersion int64                    `json:"ontologyVersion"`
-	Title           string                   `json:"title"`
-	Description     string                   `json:"description,omitempty"`
-	Actor           string                   `json:"actor"`
-	OrgID           string                   `json:"orgId"`
-	Branch          string                   `json:"branch"`
-	ScenarioID      string                   `json:"scenarioId,omitempty"`
-	EvaluatedAt     time.Time                `json:"evaluatedAt"`
-	ParametersUsed  map[string]any           `json:"parametersUsed,omitempty"`
-	TotalRows       int                      `json:"totalRows"`
-	Sensitivity     string                   `json:"sensitivity"`
-	RedactedColumns []string                 `json:"redactedColumns"`
-	MarkingsSeen    []string                 `json:"markingsSeen"`
-	SamplePKs       []string                 `json:"samplePks,omitempty"`
-	Sections        []EvaluatedReportSection `json:"sections"`
+	ReportID        string         `json:"reportId"`
+	Ontology        string         `json:"ontology"`
+	OntologyVersion int64          `json:"ontologyVersion"`
+	Title           string         `json:"title"`
+	Description     string         `json:"description,omitempty"`
+	Actor           string         `json:"actor"`
+	OrgID           string         `json:"orgId"`
+	Branch          string         `json:"branch"`
+	ScenarioID      string         `json:"scenarioId,omitempty"`
+	EvaluatedAt     time.Time      `json:"evaluatedAt"`
+	ParametersUsed  map[string]any `json:"parametersUsed,omitempty"`
+	// Preview marks a report rendered without the required parameters listed in MissingParameters. Their placeholders
+	// stay in the texts.
+	Preview           bool                     `json:"preview,omitempty"`
+	MissingParameters []string                 `json:"missingParameters,omitempty"`
+	TotalRows         int                      `json:"totalRows"`
+	Sensitivity       string                   `json:"sensitivity"`
+	RedactedColumns   []string                 `json:"redactedColumns"`
+	MarkingsSeen      []string                 `json:"markingsSeen"`
+	SamplePKs         []string                 `json:"samplePks,omitempty"`
+	Sections          []EvaluatedReportSection `json:"sections"`
 }
 
 // LiveReportStore persists live reports and their share ACL entries.
@@ -970,6 +974,57 @@ func metricFloat(v any) float64 {
 	return 0
 }
 
+// reportParamValues picks the value of each declared parameter: the given one or the default. missing names the required
+// parameters that have none. An object set that is not valid is an error.
+func reportParamValues(defs []LiveReportParameter, given map[string]any) (values map[string]any, missing []string, err error) {
+	usable := func(def LiveReportParameter, val any) bool {
+		if val == nil || fmt.Sprint(val) == "" {
+			return false
+		}
+		if def.Kind == "objectRef" {
+			_, pk := parseObjectRefParamValue(val, def.ObjectType)
+			return pk != ""
+		}
+		return true
+	}
+	values = map[string]any{}
+	for _, def := range defs {
+		val := given[def.Name]
+		if val == nil || fmt.Sprint(val) == "" {
+			val = def.DefaultValue
+		}
+		switch {
+		case !usable(def, val):
+			if def.Required {
+				missing = append(missing, def.Name)
+			}
+			continue
+		case def.Kind == "objectSet":
+			if _, _, err := parseObjectSetParamValue(val); err != nil {
+				return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectSet parameter %q is not valid: %v", def.Name, err)
+			}
+		}
+		values[def.Name] = val
+	}
+	return values, missing, nil
+}
+
+// checkReportParams fails if a report with these parameters would only be a preview.
+func checkReportParams(defs []LiveReportParameter, given map[string]any) error {
+	_, missing, err := reportParamValues(defs, given)
+	if err != nil {
+		return err
+	}
+	return missingReportParams(missing)
+}
+
+func missingReportParams(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return apperr.BadRequest("INVALID_REPORT_PARAMS", "required report parameters are missing: %s", strings.Join(names, ", "))
+}
+
 // EvaluateLiveReport refreshes every section of a LiveReport live under the caller's permissions,
 // Restricted Views, sensitivity clearance, CBAC Markings, active branch, and active scenario.
 func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (*EvaluatedLiveReport, error) {
@@ -978,6 +1033,7 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 
 type resolvedReportParam struct {
 	Def      LiveReportParameter
+	NotGiven bool // an optional parameter without a value; texts show nothing in its place
 	Raw      any
 	Object   *ObjectView
 	ObjSet   *objstore.ObjectSetDef
@@ -1027,7 +1083,7 @@ func restrictSection(ont *spec.CompiledOntology, sec LiveReportSection, where *o
 		return nil, where, nil
 	}
 	rp, ok := resolved[sec.ObjectSetParam]
-	if !ok {
+	if !ok || rp.NotGiven {
 		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs the object set parameter %q, which was not given", sec.ObjectSetParam)
 	}
 	if rp.ObjSet != nil {
@@ -1085,7 +1141,10 @@ func interpolateReportString(in string, resolved map[string]resolvedReportParam,
 			return match
 		}
 		v, ok := resolveParamLookup(sub[1], sub[2], resolved, redAll)
-		if !ok || v == nil {
+		if !ok {
+			return match // not declared, or missing in a preview
+		}
+		if v == nil {
 			return ""
 		}
 		return fmt.Sprint(v)
@@ -1173,7 +1232,18 @@ func mergeWhereAnd(a, b *objstore.Where) *objstore.Where {
 
 // EvaluateLiveReportWithParams evaluates a LiveReport (or parameterized dossier template) live
 // under the caller's OpenFGA, Restricted View, cell masking, clearance, CBAC Markings, branch, and CoW Scenario.
+// It fails if a required parameter is missing.
 func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id string, paramValues map[string]any) (*EvaluatedLiveReport, error) {
+	return s.evaluateLiveReport(ctx, c, id, paramValues, false)
+}
+
+// PreviewLiveReport is EvaluateLiveReportWithParams for the screen: if required parameters are missing, it renders the
+// report without them and marks it as a preview.
+func (s *Service) PreviewLiveReport(ctx context.Context, c Caller, id string, paramValues map[string]any) (*EvaluatedLiveReport, error) {
+	return s.evaluateLiveReport(ctx, c, id, paramValues, true)
+}
+
+func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, paramValues map[string]any, preview bool) (*EvaluatedLiveReport, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, nil)
 	if err != nil {
@@ -1182,6 +1252,13 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	rec, err := s.GetLiveReport(ctx, c, id)
 	if err != nil {
 		return nil, err
+	}
+	values, missing, err := reportParamValues(rec.Parameters, paramValues)
+	if err != nil {
+		return nil, err
+	}
+	if !preview && len(missing) > 0 {
+		return nil, missingReportParams(missing)
 	}
 
 	orgID := tenant.OrgFrom(ctx)
@@ -1201,24 +1278,12 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 
 	resolved := map[string]resolvedReportParam{}
 	paramsUsed := map[string]any{}
-	enforceRequired := paramValues != nil
 
 	for _, pdef := range rec.Parameters {
-		var val any
-		hasVal := false
-		if paramValues != nil {
-			if v, ok := paramValues[pdef.Name]; ok && v != nil && fmt.Sprint(v) != "" {
-				val = v
-				hasVal = true
-			}
-		}
-		if !hasVal && pdef.DefaultValue != nil && fmt.Sprint(pdef.DefaultValue) != "" {
-			val = pdef.DefaultValue
-			hasVal = true
-		}
-		if !hasVal {
-			if pdef.Required && enforceRequired {
-				return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "required report parameter %q is missing", pdef.Name)
+		val, given := values[pdef.Name]
+		if !given {
+			if !slices.Contains(missing, pdef.Name) {
+				resolved[pdef.Name] = resolvedReportParam{Def: pdef, NotGiven: true, Raw: ""}
 			}
 			continue
 		}
@@ -1226,12 +1291,6 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 		switch pdef.Kind {
 		case "objectRef":
 			objType, pk := parseObjectRefParamValue(val, pdef.ObjectType)
-			if pk == "" {
-				if pdef.Required && enforceRequired {
-					return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectRef parameter %q requires a non-empty primary key", pdef.Name)
-				}
-				continue
-			}
 			var loaded *ObjectView
 			if objType != "" {
 				ov, _, gerr := s.Get(ctx, c, nil, objType, pk)
@@ -1295,21 +1354,23 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	}
 
 	out := &EvaluatedLiveReport{
-		ReportID:        rec.ID,
-		Ontology:        ont.APIName,
-		OntologyVersion: ont.Version,
-		Title:           interpolateReportString(rec.Title, resolved, redAll),
-		Description:     interpolateReportString(rec.Description, resolved, redAll),
-		Actor:           c.ID,
-		OrgID:           orgID,
-		Branch:          branch,
-		ScenarioID:      scenarioID,
-		EvaluatedAt:     time.Now().UTC(),
-		ParametersUsed:  paramsUsed,
-		Sensitivity:     maxSens,
-		RedactedColumns: []string{},
-		MarkingsSeen:    []string{},
-		Sections:        make([]EvaluatedReportSection, 0, len(rec.Sections)),
+		ReportID:          rec.ID,
+		Ontology:          ont.APIName,
+		OntologyVersion:   ont.Version,
+		Title:             interpolateReportString(rec.Title, resolved, redAll),
+		Description:       interpolateReportString(rec.Description, resolved, redAll),
+		Actor:             c.ID,
+		OrgID:             orgID,
+		Branch:            branch,
+		ScenarioID:        scenarioID,
+		EvaluatedAt:       time.Now().UTC(),
+		ParametersUsed:    paramsUsed,
+		Preview:           len(missing) > 0,
+		MissingParameters: missing,
+		Sensitivity:       maxSens,
+		RedactedColumns:   []string{},
+		MarkingsSeen:      []string{},
+		Sections:          make([]EvaluatedReportSection, 0, len(rec.Sections)),
 	}
 
 	for _, sec := range rec.Sections {

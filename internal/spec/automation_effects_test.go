@@ -1,6 +1,8 @@
 package spec_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -147,6 +149,50 @@ func TestAutomationMultiStepEffectsAndWindowsAU010(t *testing.T) {
 		}
 		if au010 < 7 {
 			t.Fatalf("expected >=7 AU010 diagnostics, got %d: %v", au010, diags)
+		}
+	})
+
+	t.Run("a dossier step names who gets the dossiers", func(t *testing.T) {
+		many := make([]string, 101)
+		for i := range many {
+			many[i] = fmt.Sprintf("u%d", i)
+		}
+		for name, tc := range map[string]struct {
+			recipients string
+			valid      bool
+		}{
+			"two users":       {`["alice", "bob"]`, true},
+			"none":            {``, false},
+			"an empty list":   {`[]`, false},
+			"a blank name":    {`["alice", " "]`, false},
+			"too many":        {`["` + strings.Join(many, `", "`) + `"]`, false},
+			"an object field": {`["{{object.owner}}"]`, false},
+		} {
+			line := ""
+			if tc.recipients != "" {
+				line = "\n          recipients: " + tc.recipients
+			}
+			loaded, _ := spec.LoadFS(baseFiles(`automationTypes:
+  - apiName: incidentPack
+    trigger:
+      event:
+        objectType: WorkOrder
+        on: CREATE
+    effects:
+      - id: pack
+        kind: generateDossier
+        generateDossier:
+          reportId: rpt_1`+line+"\n"), ".")
+			_, diags := spec.Compile(loaded)
+			var found []string
+			for _, d := range diags {
+				if d.Code == "AU010" {
+					found = append(found, d.Message)
+				}
+			}
+			if tc.valid != (len(found) == 0) || (!tc.valid && !strings.Contains(strings.Join(found, " "), "recipients")) {
+				t.Errorf("%s: AU010 diagnostics %q, want valid = %v", name, found, tc.valid)
+			}
 		}
 	})
 }

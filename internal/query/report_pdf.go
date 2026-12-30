@@ -115,6 +115,9 @@ func sanitizeFilename(s string) string {
 }
 
 func renderLiveReportPDF(ev *EvaluatedLiveReport, watermark, digestHex string) ([]byte, error) {
+	if ev.Preview {
+		return nil, missingReportParams(ev.MissingParameters) // a preview is for the screen only
+	}
 	fontBytes, err := fonts.CJKRegularTTF()
 	if err != nil {
 		return nil, fmt.Errorf("load embedded CJK font: %w", err)
@@ -672,7 +675,7 @@ func (h *Handler) renderLiveReport(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	ev, err := h.Service.EvaluateLiveReportWithParams(r.Context(), c, reportID, req.Parameters)
+	ev, err := h.Service.PreviewLiveReport(r.Context(), c, reportID, req.Parameters)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

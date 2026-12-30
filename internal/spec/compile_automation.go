@@ -22,6 +22,9 @@ var (
 	automationStepCELErr  error
 )
 
+// maxDossierRecipients is the most recipients that query-service accepts for one delivery.
+const maxDossierRecipients = 100
+
 func compileAutomationStepWhenCEL(expr string) error {
 	automationStepCELOnce.Do(func() {
 		changedMacro := cel.GlobalMacro("changed", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
@@ -636,6 +639,18 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 			ds := step.GenerateDossier
 			if strings.TrimSpace(ds.ReportID) == "" {
 				c.errf("AU010", fieldPos(f, dn, "reportId"), sp+".generateDossier.reportId", "generateDossier.reportId must not be empty")
+			}
+			// Everybody gets a dossier of their own, so there is none without a recipient. The published ontology says who
+			// they are; the data of an object may not.
+			if n := len(ds.Recipients); n == 0 || n > maxDossierRecipients {
+				c.errf("AU010", fieldPos(f, dn, "recipients"), sp+".generateDossier.recipients",
+					"generateDossier.recipients must name 1 to %d users, got %d", maxDossierRecipients, n)
+			}
+			for i, r := range ds.Recipients {
+				if strings.TrimSpace(r) == "" || strings.Contains(r, "{{") {
+					c.errf("AU010", fieldPos(f, dn, "recipients"), fmt.Sprintf("%s.generateDossier.recipients[%d]", sp, i),
+						"generateDossier.recipients takes user names without templates, got %q", r)
+				}
 			}
 			if openN, closeN := countTemplates(ds.ObjectPK); openN != closeN {
 				c.errf("AU005", fieldPos(f, dn, "objectPk"), sp+".generateDossier.objectPk", "unbalanced template braces in objectPk %q", ds.ObjectPK)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -97,7 +98,8 @@ type UpdateLiveReportSubscriptionRequest struct {
 type LiveReportSnapshot struct {
 	ID             string    `json:"snapshotId"`
 	OrgID          string    `json:"orgId,omitempty"`
-	SubscriptionID string    `json:"subscriptionId"`
+	SubscriptionID string    `json:"subscriptionId,omitempty"` // of the subscription that made it, or
+	DossierJobID   string    `json:"dossierJobId,omitempty"`   // of the dossier job
 	ReportID       string    `json:"reportId"`
 	Ontology       string    `json:"ontology"`
 	RecipientID    string    `json:"recipientId"`
@@ -849,17 +851,30 @@ ON CONFLICT (org_id, subscription_id, tick_minute) DO NOTHING`,
 }
 
 func (p *PGObjectSetStore) CreateReportSnapshot(ctx context.Context, snap LiveReportSnapshot) error {
-	orgID := tenant.OrgFrom(ctx)
 	return p.withTx(ctx, false, func(db objstore.DB) error {
-		_, err := db.Exec(ctx, `
-INSERT INTO query.live_report_snapshot
-  (id, org_id, subscription_id, report_id, ontology, recipient_id, filename,
-   s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			snap.ID, orgID, snap.SubscriptionID, snap.ReportID, snap.Ontology, snap.RecipientID,
-			snap.Filename, snap.S3Key, snap.WatermarkText, snap.SHA256, snap.SizeBytes, snap.RenderedAt, snap.ExpiresAt)
-		return err
+		return insertReportSnapshot(ctx, db, snap)
 	})
+}
+
+func insertReportSnapshot(ctx context.Context, db objstore.DB, snap LiveReportSnapshot) error {
+	_, err := db.Exec(ctx, `
+INSERT INTO query.live_report_snapshot
+  (id, org_id, subscription_id, dossier_job_id, report_id, ontology, recipient_id, filename,
+   s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		snap.ID, tenant.OrgFrom(ctx), snap.SubscriptionID, snap.DossierJobID, snap.ReportID, snap.Ontology, snap.RecipientID,
+		snap.Filename, snap.S3Key, snap.WatermarkText, snap.SHA256, snap.SizeBytes, snap.RenderedAt, snap.ExpiresAt)
+	return err
+}
+
+const reportSnapshotColumns = `id, org_id, COALESCE(subscription_id, ''), COALESCE(dossier_job_id, ''), report_id, ontology, recipient_id,
+       filename, s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at`
+
+func scanReportSnapshot(row pgx.Row) (LiveReportSnapshot, error) {
+	var sn LiveReportSnapshot
+	err := row.Scan(&sn.ID, &sn.OrgID, &sn.SubscriptionID, &sn.DossierJobID, &sn.ReportID, &sn.Ontology, &sn.RecipientID,
+		&sn.Filename, &sn.S3Key, &sn.WatermarkText, &sn.SHA256, &sn.SizeBytes, &sn.RenderedAt, &sn.ExpiresAt)
+	return sn, err
 }
 
 func (p *PGObjectSetStore) ListReportSnapshots(ctx context.Context, ontology, reportID, recipientID string) ([]LiveReportSnapshot, error) {
@@ -867,8 +882,7 @@ func (p *PGObjectSetStore) ListReportSnapshots(ctx context.Context, ontology, re
 	orgID := tenant.OrgFrom(ctx)
 	err := p.withTx(ctx, true, func(db objstore.DB) error {
 		rows, err := db.Query(ctx, `
-SELECT id, org_id, subscription_id, report_id, ontology, recipient_id, filename,
-       s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at
+SELECT `+reportSnapshotColumns+`
 FROM query.live_report_snapshot
 WHERE org_id = $1 AND ontology = $2 AND report_id = $3 AND recipient_id = $4 AND expires_at > now()
 ORDER BY rendered_at DESC
@@ -878,9 +892,8 @@ LIMIT 50`, orgID, ontology, reportID, recipientID)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var sn LiveReportSnapshot
-			if err := rows.Scan(&sn.ID, &sn.OrgID, &sn.SubscriptionID, &sn.ReportID, &sn.Ontology, &sn.RecipientID,
-				&sn.Filename, &sn.S3Key, &sn.WatermarkText, &sn.SHA256, &sn.SizeBytes, &sn.RenderedAt, &sn.ExpiresAt); err != nil {
+			sn, err := scanReportSnapshot(rows)
+			if err != nil {
 				return err
 			}
 			out = append(out, sn)
@@ -897,13 +910,11 @@ func (p *PGObjectSetStore) GetReportSnapshot(ctx context.Context, ontology, snap
 	var sn LiveReportSnapshot
 	orgID := tenant.OrgFrom(ctx)
 	err := p.withTx(ctx, true, func(db objstore.DB) error {
-		err := db.QueryRow(ctx, `
-SELECT id, org_id, subscription_id, report_id, ontology, recipient_id, filename,
-       s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at
+		var err error
+		sn, err = scanReportSnapshot(db.QueryRow(ctx, `
+SELECT `+reportSnapshotColumns+`
 FROM query.live_report_snapshot
-WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, snapshotID).Scan(
-			&sn.ID, &sn.OrgID, &sn.SubscriptionID, &sn.ReportID, &sn.Ontology, &sn.RecipientID,
-			&sn.Filename, &sn.S3Key, &sn.WatermarkText, &sn.SHA256, &sn.SizeBytes, &sn.RenderedAt, &sn.ExpiresAt)
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, snapshotID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "SNAPSHOT_NOT_FOUND", "report snapshot %q not found", snapshotID)
 		}
@@ -939,16 +950,14 @@ WHERE id IN (
   ORDER BY expires_at ASC
   LIMIT $3
 )
-RETURNING id, org_id, subscription_id, report_id, ontology, recipient_id, filename,
-          s3_key, watermark_text, sha256, size_bytes, rendered_at, expires_at`, orgID, now, limit)
+RETURNING `+reportSnapshotColumns, orgID, now, limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var sn LiveReportSnapshot
-			if err := rows.Scan(&sn.ID, &sn.OrgID, &sn.SubscriptionID, &sn.ReportID, &sn.Ontology, &sn.RecipientID,
-				&sn.Filename, &sn.S3Key, &sn.WatermarkText, &sn.SHA256, &sn.SizeBytes, &sn.RenderedAt, &sn.ExpiresAt); err != nil {
+			sn, err := scanReportSnapshot(rows)
+			if err != nil {
 				return err
 			}
 			expired = append(expired, sn)
@@ -1015,6 +1024,11 @@ func (s *Service) CreateLiveReportSubscription(ctx context.Context, c Caller, re
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
+	}
+	if enabled {
+		if err := checkReportParams(rec.Parameters, req.Parameters); err != nil {
+			return nil, err
+		}
 	}
 	now := time.Now().UTC()
 	next := sched.Next(now.In(loc)).UTC()
@@ -1114,6 +1128,11 @@ func (s *Service) UpdateLiveReportSubscription(ctx context.Context, c Caller, re
 	if req.Enabled != nil {
 		sub.Enabled = *req.Enabled
 	}
+	if sub.Enabled {
+		if err := checkReportParams(rec.Parameters, sub.Parameters); err != nil {
+			return nil, err
+		}
+	}
 	now := time.Now().UTC()
 	if scheduleChanged || sub.NextRunAt == nil {
 		next := sched.Next(now.In(loc)).UTC()
@@ -1189,29 +1208,26 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 	}
 
-	var recipients []RecipientAuthProfile
-	if s.RecipientAuth != nil {
-		var err error
-		recipients, err = s.RecipientAuth.ResolveActiveRecipients(ctx, sub.RecipientUsers, sub.RecipientGroups)
-		if err != nil {
-			return nil, fmt.Errorf("resolve active recipients: %w", err)
-		}
-	} else {
-		for _, u := range sub.RecipientUsers {
-			if u = strings.TrimSpace(u); u != "" {
-				recipients = append(recipients, RecipientAuthProfile{UserID: u, Clearance: "INTERNAL"})
-			}
-		}
-	}
-	res.RecipientsResolved = len(recipients)
-
-	orgID := tenant.OrgFrom(ctx)
 	reportTitle := sub.Name
 	if rawReport, _, rerr := s.liveReportStore().GetLiveReport(ctx, sub.Ontology, sub.ReportID); rerr == nil && rawReport != nil {
+		if perr := checkReportParams(rawReport.Parameters, sub.Parameters); perr != nil {
+			if !forceManual {
+				s.refuseScheduledRun(ctx, sub, now, perr)
+			}
+			return nil, perr
+		}
 		if strings.TrimSpace(rawReport.Title) != "" {
 			reportTitle = rawReport.Title
 		}
 	}
+
+	recipients, err := s.activeRecipients(ctx, sub.RecipientUsers, sub.RecipientGroups)
+	if err != nil {
+		return nil, err
+	}
+	res.RecipientsResolved = len(recipients)
+
+	orgID := tenant.OrgFrom(ctx)
 
 	dedupePrefix := fmt.Sprintf("rsub:%s:%s", sub.ID, tickMinute.Format(time.RFC3339))
 	if forceManual {
@@ -1224,20 +1240,7 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 	}
 
 	for _, rec := range recipients {
-		recCaller := Caller{
-			ID:         rec.UserID,
-			OrgID:      orgID,
-			Kind:       "USER",
-			Groups:     rec.Groups,
-			Roles:      rec.Roles,
-			Clearance:  rec.Clearance,
-			Markings:   rec.Markings,
-			Email:      rec.Email,
-			Department: rec.Department,
-			Attributes: rec.Attributes,
-		}
-		recCtx := callerCtx(omsclient.WithOntology(tenant.WithOrg(ctx, orgID), sub.Ontology), recCaller)
-
+		recCtx, recCaller := recipientContext(ctx, sub.Ontology, rec)
 		evaluated, err := s.EvaluateLiveReportWithParams(recCtx, recCaller, sub.ReportID, sub.Parameters)
 		if err != nil {
 			// Recipient lacks report or Compass visibility -> fail closed and skip without leaking data.
@@ -1248,48 +1251,22 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 			reportTitle = evaluated.Title
 		}
 
-		snapID := newReportSnapID()
-		digestInput := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%s",
-			orgID, sub.Ontology, sub.ReportID, sub.ID, snapID, rec.UserID, evaluated.TotalRows, now.Format(time.RFC3339Nano))
-		wmSum := sha256.Sum256([]byte(digestInput))
-		wmHex := hex.EncodeToString(wmSum[:])
-		watermark := fmt.Sprintf("recipient=%s | org=%s | report=%s | sub=%s | snap=%s | ts=%s | sha256=%s",
-			rec.UserID, orgID, sub.ReportID, sub.ID, snapID, now.Format(time.RFC3339), wmHex[:16])
-
-		pdfBytes, err := renderLiveReportPDF(evaluated, watermark, wmHex)
-		if err != nil {
-			return nil, fmt.Errorf("render recipient %q report pdf: %w", rec.UserID, err)
-		}
-		pdfHash := sha256.Sum256(pdfBytes)
-		pdfSHA := hex.EncodeToString(pdfHash[:])
-
-		safeTitle := sanitizeFilename(evaluated.Title)
-		if safeTitle == "" {
-			safeTitle = sub.ReportID
-		}
-		filename := fmt.Sprintf("%s_%s_%s.pdf", safeTitle, sanitizeFilename(rec.UserID), now.Format("20060102_1504"))
-		s3Key := fmt.Sprintf("reports/%s/%s/%s/%s.pdf", orgID, sub.Ontology, sub.ReportID, snapID)
-		if err := blobs.PutObject(ctx, s3Key, "application/pdf", pdfBytes); err != nil {
-			return nil, fmt.Errorf("store snapshot pdf in object storage: %w", err)
-		}
-
 		snap := LiveReportSnapshot{
-			ID:             snapID,
+			ID:             newReportSnapID(),
 			OrgID:          orgID,
 			SubscriptionID: sub.ID,
 			ReportID:       sub.ReportID,
 			Ontology:       sub.Ontology,
 			RecipientID:    rec.UserID,
-			Filename:       filename,
-			S3Key:          s3Key,
-			WatermarkText:  watermark,
-			SHA256:         pdfSHA,
-			SizeBytes:      int64(len(pdfBytes)),
 			RenderedAt:     now,
 			ExpiresAt:      now.Add(time.Duration(ttlHours) * time.Hour),
 		}
+		pdfBytes, _, err := storeRecipientPDF(ctx, blobs, evaluated, &snap, "sub="+sub.ID)
+		if err != nil {
+			return nil, err
+		}
 		if err := s.reportSubStore().CreateReportSnapshot(ctx, snap); err != nil {
-			_ = blobs.DeleteObject(ctx, s3Key)
+			_ = blobs.DeleteObject(ctx, snap.S3Key)
 			return nil, err
 		}
 
@@ -1312,9 +1289,9 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 				Outcome:        "ALLOWED",
 				Metadata: map[string]any{
 					"subscriptionId": sub.ID,
-					"snapshotId":     snapID,
-					"sha256":         pdfSHA,
-					"watermark":      watermark,
+					"snapshotId":     snap.ID,
+					"sha256":         snap.SHA256,
+					"watermark":      snap.WatermarkText,
 				},
 			}); err != nil {
 				return nil, fmt.Errorf("record read audit for recipient %q: %w", rec.UserID, err)
@@ -1322,21 +1299,19 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 
 		if s.Notify != nil {
-			deepLink := fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s&snapshotId=%s",
-				url.QueryEscape(sub.Ontology), url.QueryEscape(sub.ReportID), url.QueryEscape(snapID))
 			_, _ = s.Notify.EmitReportSnapshotRecipient(ctx, notify.ReportSnapshotRecipientInput{
 				Ontology:         sub.Ontology,
 				ReportID:         sub.ReportID,
 				ReportTitle:      reportTitle,
 				SubscriptionID:   sub.ID,
 				SubscriptionName: sub.Name,
-				SnapshotID:       snapID,
+				SnapshotID:       snap.ID,
 				RecipientID:      rec.UserID,
 				RecipientEmail:   rec.Email,
-				DeepLink:         deepLink,
+				DeepLink:         snapshotLink(snap),
 				ChannelIDs:       sub.ChannelIDs,
 				AttachPDF:        sub.AttachPDFOnDirectEmail,
-				PDFFilename:      filename,
+				PDFFilename:      snap.Filename,
 				PDFBytes:         pdfBytes,
 				GeneratedAt:      now,
 				DedupeKey:        dedupePrefix + ":" + rec.UserID,
@@ -1366,16 +1341,113 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 	}
 
-	// Advance subscription last_run_at and next_run_at.
 	sub.LastRunAt = &now
+	s.scheduleNextRun(ctx, sub, now)
+
+	return res, nil
+}
+
+// activeRecipients resolves the users who may receive something, with the rights they have now.
+func (s *Service) activeRecipients(ctx context.Context, users, groups []string) ([]RecipientAuthProfile, error) {
+	if s.RecipientAuth != nil {
+		out, err := s.RecipientAuth.ResolveActiveRecipients(ctx, users, groups)
+		if err != nil {
+			return nil, fmt.Errorf("resolve active recipients: %w", err)
+		}
+		return out, nil
+	}
+	var out []RecipientAuthProfile
+	for _, u := range cleanStringSlice(users) {
+		out = append(out, RecipientAuthProfile{UserID: u, Clearance: "INTERNAL"})
+	}
+	return out, nil
+}
+
+// recipientContext returns the caller and the context to read as rec. Nothing of the caller in ctx may remain:
+// callerCtx alone keeps the markings of that caller if rec has none.
+func recipientContext(ctx context.Context, ontology string, rec RecipientAuthProfile) (context.Context, Caller) {
+	c := Caller{
+		ID:         rec.UserID,
+		OrgID:      tenant.OrgFrom(ctx),
+		Kind:       "USER",
+		Groups:     rec.Groups,
+		Roles:      rec.Roles,
+		Clearance:  rec.Clearance,
+		Markings:   rec.Markings,
+		Email:      rec.Email,
+		Department: rec.Department,
+		Attributes: rec.Attributes,
+	}
+	ctx = objstore.WithCallerMarkings(omsclient.WithOntology(ctx, ontology), rec.Markings)
+	return callerCtx(ctx, c), c
+}
+
+// storeRecipientPDF renders ev as the PDF of snap, whose identity, recipient and times are set, uploads it and fills in
+// the rest of snap. origin says in the watermark what the PDF was made for. It returns the PDF and the digest of its
+// watermark.
+func storeRecipientPDF(ctx context.Context, blobs attachment.BlobStorage, ev *EvaluatedLiveReport, snap *LiveReportSnapshot, origin string) ([]byte, string, error) {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%s",
+		snap.OrgID, snap.Ontology, snap.ReportID, origin, snap.ID, snap.RecipientID, ev.TotalRows, snap.RenderedAt.Format(time.RFC3339Nano))))
+	digest := hex.EncodeToString(sum[:])
+	snap.WatermarkText = fmt.Sprintf("recipient=%s | org=%s | report=%s | %s | snap=%s | ts=%s | sha256=%s",
+		snap.RecipientID, snap.OrgID, snap.ReportID, origin, snap.ID, snap.RenderedAt.Format(time.RFC3339), digest[:16])
+	pdf, err := renderLiveReportPDF(ev, snap.WatermarkText, digest)
+	if err != nil {
+		return nil, "", fmt.Errorf("render recipient %q report pdf: %w", snap.RecipientID, err)
+	}
+	pdfSum := sha256.Sum256(pdf)
+	snap.SHA256 = hex.EncodeToString(pdfSum[:])
+	snap.SizeBytes = int64(len(pdf))
+	title := sanitizeFilename(ev.Title)
+	if title == "" {
+		title = snap.ReportID
+	}
+	snap.Filename = fmt.Sprintf("%s_%s_%s.pdf", title, sanitizeFilename(snap.RecipientID), snap.RenderedAt.Format("20060102_1504"))
+	snap.S3Key = fmt.Sprintf("reports/%s/%s/%s/%s.pdf", snap.OrgID, snap.Ontology, snap.ReportID, snap.ID)
+	if err := blobs.PutObject(ctx, snap.S3Key, "application/pdf", pdf); err != nil {
+		return nil, "", fmt.Errorf("store snapshot pdf in object storage: %w", err)
+	}
+	return pdf, digest, nil
+}
+
+// snapshotLink opens the report in the console and downloads snap.
+func snapshotLink(snap LiveReportSnapshot) string {
+	return fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s&snapshotId=%s",
+		url.QueryEscape(snap.Ontology), url.QueryEscape(snap.ReportID), url.QueryEscape(snap.ID))
+}
+
+func (s *Service) scheduleNextRun(ctx context.Context, sub LiveReportSubscription, now time.Time) {
 	if sched, loc, _, err := validateCronAndTimezone(sub.CronExpr, sub.Timezone); err == nil {
 		next := sched.Next(now.In(loc)).UTC()
 		sub.NextRunAt = &next
 	}
 	sub.UpdatedAt = now
 	_ = s.reportSubStore().UpdateReportSubscription(ctx, sub)
+}
 
-	return res, nil
+// refuseScheduledRun skips a scheduled run whose report cannot be rendered with the parameters of sub, and tells the
+// creator of sub why nothing was sent.
+func (s *Service) refuseScheduledRun(ctx context.Context, sub LiveReportSubscription, now time.Time, reason error) {
+	slog.WarnContext(ctx, "report subscription not sent", "subscription", sub.ID, "report", sub.ReportID, "err", reason)
+	if s.Notify != nil {
+		_, err := s.Notify.Emit(ctx, notify.Event{
+			Ontology: sub.Ontology,
+			Category: notify.CategoryReportSubscription,
+			Severity: notify.SeverityWarning,
+			Title:    fmt.Sprintf("[Scheduled Report] %s was not sent", sub.Name),
+			Body:     fmt.Sprintf("%s. Update the parameters of the subscription.", apperr.As(reason).Message),
+			DeepLink: fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s",
+				url.QueryEscape(sub.Ontology), url.QueryEscape(sub.ReportID)),
+			ResourceKind:   "LIVE_REPORT",
+			ResourceID:     sub.ReportID,
+			RecipientUsers: []string{sub.CreatedBy},
+			DedupeKey:      fmt.Sprintf("rsub:%s:refused:%s", sub.ID, now.Truncate(time.Minute).Format(time.RFC3339)),
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "report subscription: creator not notified", "subscription", sub.ID, "err", err)
+		}
+	}
+	s.scheduleNextRun(ctx, sub, now)
 }
 
 // DispatchDueReportSubscriptions evaluates all due scheduled subscriptions for the active org
@@ -1582,6 +1654,7 @@ func (h *Handler) downloadLiveReportSnapshot(w http.ResponseWriter, r *http.Requ
 		Metadata: map[string]any{
 			"reportId":       snap.ReportID,
 			"subscriptionId": snap.SubscriptionID,
+			"dossierJobId":   snap.DossierJobID,
 			"sha256":         snap.SHA256,
 		},
 	}) {

@@ -4558,11 +4558,12 @@ paths:
         '200':
           description: >-
             Security-trimmed evaluated live report. A section whose object set parameter was not given has an error
-            instead of data.
+            instead of data. If required parameters have no value, the report is a preview: preview is true,
+            missingParameters names them, and their placeholders stay in the texts.
         '400':
           description: >-
-            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS for a missing required
-            parameter or a value that does not fit its parameter.
+            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS for a
+            value that does not fit its parameter.
   /api/v1/ontologies/{ont}/reports/{reportId}/export-pdf:
     parameters:
     - name: ont
@@ -4596,8 +4597,8 @@ paths:
           description: Watermarked PDF attachment stream.
         '400':
           description: >-
-            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS for a missing required
-            parameter or a value that does not fit its parameter.
+            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS if required
+            parameters are missing (the message names them) or for a value that does not fit its parameter.
         '428':
           description: Checkpoint justification required for sensitive/marking-protected reports.
   /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers:
@@ -4650,6 +4651,83 @@ paths:
           description: Invalid dossier parameters, empty ObjectSet, or batch limit (>100) exceeded.
         '428':
           description: Checkpoint justification required for confidential or marked object dossiers.
+  /api/v1/ontologies/{ont}/reports/{reportId}/dossier-deliveries:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: deliverReportDossiers
+      summary: Store a dossier about one object for each recipient, rendered with the rights of that recipient
+      description: >-
+        Only automations may call this (the generateDossier step). Each recipient gets a PDF of their own in object
+        storage, which only they can download and which is deleted after 168 hours, and a notification.
+      tags:
+      - reports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - objectPk
+              - recipients
+              properties:
+                parameterName:
+                  type: string
+                  description: The parameter that takes the object. By default the first required objectRef parameter.
+                objectPk:
+                  type: string
+                objectType:
+                  type: string
+                parameters:
+                  $ref: '#/components/schemas/LiveReportParameterValues'
+                justification:
+                  type: string
+                recipients:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: string
+                  description: User names.
+                deliveryKey:
+                  type: string
+                  description: Names the occasion. A repeated request with the same key about the same object returns what the first one made.
+      responses:
+        '200':
+          description: An earlier request with this deliveryKey had made the dossiers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DossierDelivery'
+        '201':
+          description: The dossiers are stored and the recipients are told.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DossierDelivery'
+        '400':
+          description: INVALID_DOSSIER_REQUEST without an object or with no or too many recipients, INVALID_REPORT_PARAMS, INVALID_BODY.
+        '403':
+          description: The caller is not an automation.
+        '404':
+          description: The report does not exist or is not shared with the automation.
+        '422':
+          description: DOSSIER_NO_RECIPIENTS if none of the recipients is an active user who may read the report and the object.
+        '428':
+          description: EXPORT_JUSTIFICATION_REQUIRED if a dossier holds sensitive data and there is no justification.
+        '503':
+          description: STORAGE_UNAVAILABLE without object storage.
   /api/v1/ontologies/{ont}/reports/{reportId}/dossier-jobs:
     parameters:
     - name: ont
@@ -4701,7 +4779,9 @@ paths:
         '201':
           description: Created report subscription.
         '400':
-          description: Invalid Cron expression, timezone, or recipient configuration.
+          description: >-
+            Invalid Cron expression, timezone, or recipient configuration. INVALID_REPORT_PARAMS if the subscription has
+            no value for a required parameter of the report.
         '403':
           description: Editor or Owner role required.
   /api/v1/ontologies/{ont}/reports/{reportId}/subscriptions/{subscriptionId}:
@@ -4730,7 +4810,9 @@ paths:
         '200':
           description: Updated report subscription.
         '400':
-          description: Invalid schedule or fields.
+          description: >-
+            Invalid schedule or fields. INVALID_REPORT_PARAMS if the subscription stays enabled without a value for a
+            required parameter of the report.
         '404':
           description: Subscription not found.
     delete:
@@ -4768,6 +4850,8 @@ paths:
       responses:
         '200':
           description: Dispatch summary including created per-recipient snapshots.
+        '400':
+          description: INVALID_REPORT_PARAMS if the subscription has no value for a required parameter of the report.
         '503':
           description: Object storage unconfigured.
   /api/v1/ontologies/{ont}/reports/{reportId}/snapshots:
@@ -4789,7 +4873,7 @@ paths:
       - reports
       responses:
         '200':
-          description: Caller-bound snapshots.
+          description: Caller-bound snapshots, made by a subscription (subscriptionId) or an automation (dossierJobId).
         '401':
           description: Authentication required.
   /api/v1/ontologies/{ont}/reports/snapshots/{snapshotId}/download:
@@ -6674,6 +6758,44 @@ components:
         slaBreachRate:
           type: number
         isTerminal:
+          type: boolean
+    DossierDelivery:
+      type: object
+      required:
+      - dossierJobId
+      - snapshots
+      - skippedRecipients
+      properties:
+        dossierJobId:
+          type: string
+        snapshots:
+          type: array
+          items:
+            type: object
+            properties:
+              snapshotId:
+                type: string
+              recipientId:
+                type: string
+              filename:
+                type: string
+              sha256:
+                type: string
+              expiresAt:
+                type: string
+                format: date-time
+        skippedRecipients:
+          type: array
+          description: Recipients without a dossier. In the answer to a repeated request, this list is empty.
+          items:
+            type: object
+            properties:
+              recipientId:
+                type: string
+              errorCode:
+                type: string
+                description: RECIPIENT_NOT_ACTIVE, or why the recipient may not read the report or the object.
+        repeated:
           type: boolean
     LiveReportParameterValues:
       type: object
