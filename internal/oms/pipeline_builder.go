@@ -116,6 +116,10 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_PIPELINE_DAG", "%s", err.Error()))
 		return
 	}
+	if err := def.Triggers.Validate(); err != nil {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_PIPELINE_TRIGGER", "%s", err.Error()))
+		return
+	}
 	// A saved pipeline can still be paused.
 	if def.Status != "PAUSED" && def.Status != "DRAFT" {
 		if err := pipeline.CheckPlatformTables(ctx, &def); err != nil {

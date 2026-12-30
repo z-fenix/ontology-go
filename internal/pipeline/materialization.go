@@ -239,6 +239,7 @@ func (e *MaterializationExecutor) RunJob(ctx context.Context, ont *spec.Compiled
 		snapID = int64(writeRes.SnapshotID)
 		if e.Datasets != nil {
 			_ = e.Datasets.UpdateDatasetSnapshot(ctx, ont.APIName, job.DatasetName, snapID, run.ID)
+			NoteBranchSnapshot(ctx, e.Datasets, ont.APIName, job.DatasetName, "main", snapID)
 		}
 		if e.OnDatasetSnapshot != nil && snapID > 0 {
 			e.OnDatasetSnapshot(ctx, ont.APIName, job.DatasetName, snapID)
@@ -428,6 +429,7 @@ func (e *MaterializationExecutor) RunTTLArchive(ctx context.Context, ont *spec.C
 	snapID := int64(writeRes.SnapshotID)
 	if e.Datasets != nil {
 		_ = e.Datasets.UpdateDatasetSnapshot(ctx, ont.APIName, datasetName, snapID, run.ID)
+		NoteBranchSnapshot(ctx, e.Datasets, ont.APIName, datasetName, "main", snapID)
 	}
 
 	// Step 3: Prune verified archived rows from hot obj.* table and emit edits.outbox tombstones.

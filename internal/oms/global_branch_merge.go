@@ -384,8 +384,9 @@ DELETE FROM pipeline.definition WHERE org_id = $1 AND ontology = $2 AND branch =
 		cursorsRaw, _ := json.Marshal(bp.SnapshotCursors)
 		depsRaw, _ := json.Marshal(bp.DependsOnDatasets)
 		triggersRaw, _ := json.Marshal(bp.Triggers)
-		mainID := "pipe_" + uuid.NewString()[:16]
-		if _, err := tx.Exec(ctx, `
+		merged := bp // on main
+		merged.Branch = MainBranch
+		if err := tx.QueryRow(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, branch, api_name, display_name, description, target_object_type,
    nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
@@ -404,11 +405,15 @@ ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   triggers_json = EXCLUDED.triggers_json,
   status = EXCLUDED.status,
   deleted_in_branch = false,
-  updated_at = now()`,
-			mainID, orgID, ontology, bp.APIName, bp.DisplayName, bp.Description, bp.TargetObjectType,
+  updated_at = now()
+RETURNING id`,
+			"pipe_"+uuid.NewString()[:16], orgID, ontology, bp.APIName, bp.DisplayName, bp.Description, bp.TargetObjectType,
 			nodesRaw, edgesRaw, bp.ScheduleCron, bp.WatermarkColumn, bp.WatermarkValue, bp.WatermarkLookback, cursorsRaw,
-			depsRaw, triggersRaw, bp.Status, actor); err != nil {
+			depsRaw, triggersRaw, bp.Status, actor).Scan(&merged.ID); err != nil {
 			return nil, fmt.Errorf("merge pipeline %q: %w", bp.APIName, err)
+		}
+		if err := pipeline.SyncTriggerSubscriptions(ctx, tx, merged); err != nil {
+			return nil, err
 		}
 	}
 
@@ -603,6 +608,7 @@ func (s *Service) promoteIcebergDatasetsForBranch(ctx context.Context, ontology,
 		}
 		if res != nil && res.SnapshotID > 0 && targetBranch == rec.DefaultBranch {
 			_ = s.pipelines.Datasets.UpdateDatasetSnapshot(ctx, ontology, rec.Name, int64(res.SnapshotID), "")
+			pipeline.NoteBranchSnapshot(ctx, s.pipelines.Datasets, ontology, rec.Name, targetBranch, int64(res.SnapshotID))
 		}
 		promoted = append(promoted, name)
 	}

@@ -447,6 +447,7 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 	if e.Datasets != nil && len(req.IcebergCommits) > 0 {
 		for _, c := range req.IcebergCommits {
 			_ = e.Datasets.UpdateDatasetSnapshot(ctx, req.Ontology, c.Dataset, int64(c.SnapshotID), req.RunID)
+			NoteBranchSnapshot(ctx, e.Datasets, req.Ontology, c.Dataset, c.Branch, int64(c.SnapshotID))
 			if e.OnDatasetSnapshot != nil && int64(c.SnapshotID) > 0 {
 				e.OnDatasetSnapshot(ctx, req.Ontology, c.Dataset, int64(c.SnapshotID))
 			}

@@ -442,8 +442,9 @@ ON CONFLICT (id) DO NOTHING`,
 		for _, c := range run.IcebergCommits {
 			_, _ = tx.ExecContext(ctx, `
 UPDATE pipeline.dataset
-SET last_snapshot_id = $3, last_run_id = $4, updated_at = now()
-WHERE ontology = $1 AND name = $2`, req.Ontology, c.Dataset, int64(c.SnapshotID), run.ID)
+SET last_snapshot_id = $3::bigint, last_run_id = $4, updated_at = now(),
+    branch_snapshots = branch_snapshots || jsonb_build_object($5::text, $3::bigint::text)
+WHERE org_id = $6 AND ontology = $1 AND name = $2`, req.Ontology, c.Dataset, int64(c.SnapshotID), run.ID, c.Branch, orgID)
 		}
 		if len(run.SourceCursors) > 0 {
 			_, _ = tx.ExecContext(ctx, `

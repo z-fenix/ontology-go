@@ -545,6 +545,9 @@ func (h *Handler) mergeDatasetBranch(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, r, "DATASET_MERGE_FAILED", err)
 		return
 	}
+	if res != nil {
+		pipeline.NoteBranchSnapshot(r.Context(), h.pipelines.Datasets, ont, rec.Name, body.TargetBranch, int64(res.SnapshotID))
+	}
 	if res != nil && res.SnapshotID > 0 && body.TargetBranch == rec.DefaultBranch {
 		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(res.SnapshotID), "")
 		if h.orchestrator != nil {
@@ -592,6 +595,7 @@ func (h *Handler) rollbackDataset(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, r, "DATASET_ROLLBACK_FAILED", err)
 		return
 	}
+	pipeline.NoteBranchSnapshot(r.Context(), h.pipelines.Datasets, ont, rec.Name, body.TargetBranch, int64(body.SnapshotID))
 	if body.TargetBranch == rec.DefaultBranch {
 		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(body.SnapshotID), "")
 		if h.orchestrator != nil && int64(body.SnapshotID) > 0 {
