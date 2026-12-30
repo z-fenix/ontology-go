@@ -234,6 +234,83 @@ func TestIntegrationSingleDraftIsStagedInScenario(t *testing.T) {
 	}
 }
 
+func (e *draftCommitEnv) newScenario() string {
+	e.t.Helper()
+	resp, out := e.send(http.MethodPost, e.actionURL, "/scenarios", "alice", "sys_admin", map[string]any{"name": "active"})
+	if resp.StatusCode != http.StatusCreated {
+		e.t.Fatalf("create scenario: status=%d body=%+v", resp.StatusCode, out)
+	}
+	return fmt.Sprint(out["scenarioId"])
+}
+
+// The console sends X-Onto-Scenario with every request while a scenario is selected.
+func TestIntegrationCommitInAnActiveScenarioLeavesTheDraftInReview(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	active := env.newScenario()
+	steps := 0
+	for mode, actions := range map[string]int{media.ExtractionModeSingle: 1, media.ExtractionModeSubgraph: 2} {
+		draft := env.extract(env.ingest("po-"+mode+".md", purchaseOrderText("PO-"+mode, 1)), mode)
+		path := fmt.Sprintf("/media-sets/drafts/%v/commit", draft["id"])
+
+		resp, out := env.sendInScenario(active, http.MethodPost, env.queryURL, path, "alice", "sys_admin", map[string]any{})
+		if resp.StatusCode != http.StatusOK || out["stagedInScenario"] != true || out["scenarioId"] != active || out["stagingStatus"] != "SUCCEEDED" {
+			t.Errorf("%s: status=%d body=%+v, want the draft staged in %s", mode, resp.StatusCode, out, active)
+		}
+		if steps += actions; env.scenarioSteps(active) != steps {
+			t.Errorf("%s: the scenario holds %d actions, want %d", mode, env.scenarioSteps(active), steps)
+		}
+		if after := env.draft(draft["id"]); after["status"] != "PENDING_REVIEW" {
+			t.Errorf("%s: draft status = %v, want PENDING_REVIEW", mode, after["status"])
+		}
+	}
+	if orders, lines := env.productionRows(); orders != 0 || lines != 0 {
+		t.Errorf("production has po=%d lines=%d, want none", orders, lines)
+	}
+
+	// A scenario that the request names comes before the active one.
+	named := env.newScenario()
+	draft := env.extract(env.ingest("po-named.md", purchaseOrderText("PO-NAMED", 0)), media.ExtractionModeSingle)
+	resp, out := env.sendInScenario(active, http.MethodPost, env.queryURL, fmt.Sprintf("/media-sets/drafts/%v/commit", draft["id"]), "alice", "sys_admin",
+		map[string]any{"stageInScenario": true, "scenarioId": named})
+	if resp.StatusCode != http.StatusOK || out["scenarioId"] != named || env.scenarioSteps(named) != 1 || env.scenarioSteps(active) != steps {
+		t.Errorf("status=%d body=%+v, want the draft staged only in %s", resp.StatusCode, out, named)
+	}
+}
+
+func TestIntegrationPipelineDoesNotCommitInAnActiveScenario(t *testing.T) {
+	env := newDraftCommitEnv(t)
+	active := env.newScenario()
+	for _, mode := range []string{media.ExtractionModeSingle, media.ExtractionModeSubgraph} {
+		body := map[string]any{
+			"name": "orders-" + mode, "targetObjectType": "PurchaseOrder", "targetActionType": "createPO", "providerMode": "replay",
+			"extractionMode": mode, "autoCommitEnabled": true, "autoCommitThreshold": 0.5, "triggerOnIngest": false,
+		}
+		if mode == media.ExtractionModeSubgraph {
+			body["subgraphBlueprint"] = purchaseOrderBlueprint()
+		}
+		resp, pipe := env.doJSON(http.MethodPost, "/media-sets/"+env.mediaSetID+"/pipelines", body)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create pipeline: status=%d body=%+v", resp.StatusCode, pipe)
+		}
+		docID := env.ingest("po-"+mode+".md", purchaseOrderText("PO-"+mode, 1))
+		resp, out := env.sendInScenario(active, http.MethodPost, env.queryURL, fmt.Sprintf("/media-sets/%s/pipelines/%v/run", env.mediaSetID, pipe["id"]),
+			"alice", "sys_admin", map[string]any{"documentId": docID})
+		if resp.StatusCode >= 400 {
+			t.Fatalf("run pipeline: status=%d body=%+v", resp.StatusCode, out)
+		}
+		draft, _ := out["draft"].(map[string]any)
+		if out["outcome"] != "PENDING_REVIEW" || draft["status"] != "PENDING_REVIEW" || !strings.Contains(fmt.Sprint(draft["warnings"]), active) {
+			t.Errorf("%s: outcome=%v draft=%v warnings=%v, want PENDING_REVIEW with a warning that names the scenario", mode, out["outcome"], draft["status"], draft["warnings"])
+		}
+	}
+	if got := env.scenarioSteps(active); got != 0 {
+		t.Errorf("the scenario holds %d actions, want none", got)
+	}
+	if orders, lines := env.productionRows(); orders != 0 || lines != 0 {
+		t.Errorf("production has po=%d lines=%d, want none", orders, lines)
+	}
+}
+
 func TestIntegrationStagedDraftKeepsItsSourceAttachment(t *testing.T) {
 	env := newDraftCommitEnv(t)
 	draft := env.extract(env.ingest("po.md", purchaseOrderText("PO-1", 0)), media.ExtractionModeSingle)

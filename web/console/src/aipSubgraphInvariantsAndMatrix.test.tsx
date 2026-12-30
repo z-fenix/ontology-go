@@ -285,12 +285,14 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
       scenarioId: "scn_cow_9003",
     });
 
-    render(
+    const drawer = (s: typeof session) => (
       <ToastProvider>
-        <MediaVisionExtractionDrawer open onClose={vi.fn()} ontology={ontology} session={session} document={doc} />
-      </ToastProvider>,
+        <MediaVisionExtractionDrawer open onClose={vi.fn()} ontology={ontology} session={s} document={doc} />
+      </ToastProvider>
     );
-    fireEvent.click(await screen.findByTestId("vision-stage-scenario-btn"));
+    const { rerender } = render(drawer(session));
+    expect((await screen.findByTestId("vision-commit-action-btn")).textContent).toContain("Commit via Action Service");
+    fireEvent.click(screen.getByTestId("vision-stage-scenario-btn"));
 
     await waitFor(() => {
       expect(mockApi.commitMediaDraft).toHaveBeenCalledWith(
@@ -299,6 +301,12 @@ describe("AIP Subgraph Extraction, Cross-Object Invariants, Clarification & Eval
         expect.objectContaining({ stageInScenario: true, subgraphPayload: undefined }),
       );
       expect(screen.getByTestId("vision-commit-success").textContent).toContain("scn_cow_9003");
+    });
+
+    // With a scenario selected, committing writes there and not to production. The button says so.
+    rerender(drawer({ ...session, scenarioId: "scn_cow_9004" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("vision-commit-action-btn").textContent).toContain("Stage in Active Scenario");
     });
   });
 

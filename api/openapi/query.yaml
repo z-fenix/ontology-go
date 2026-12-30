@@ -3663,6 +3663,10 @@ paths:
     post:
       operationId: commitMediaDraft
       summary: Commit a reviewed extraction draft strictly through standard action-service
+      description: |
+        Commits the draft to production, or stages it in a Copy-on-Write Scenario with stageInScenario. A request with the
+        X-Onto-Scenario header stages the draft in that scenario, unless the body names another one. A staged draft stays
+        in review.
       tags:
       - media
       parameters:
@@ -3674,6 +3678,12 @@ paths:
       - name: draftId
         in: path
         required: true
+        schema:
+          type: string
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        description: The scenario the caller works in. The draft is staged there when the body does not set stageInScenario.
         schema:
           type: string
       requestBody:

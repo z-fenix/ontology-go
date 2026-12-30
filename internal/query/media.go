@@ -688,13 +688,18 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 	scenarioID, scenarioName := strings.TrimSpace(body.ScenarioID), strings.TrimSpace(body.ScenarioName)
 	if scenarioID != "" && !body.StageInScenario {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
-			"scenarioId needs stageInScenario: true; without it the draft is committed to production"))
+			"scenarioId needs stageInScenario: true"))
 		return
 	}
 	if scenarioID != "" && scenarioName != "" {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_SCENARIO_STAGING",
 			"scenarioName names a new scenario and cannot be combined with scenarioId"))
 		return
+	}
+	staging := body.StageInScenario
+	if active := strings.TrimSpace(r.Header.Get(ScenarioHeader)); active != "" && !staging {
+		// The caller works in a scenario, where every write goes. The draft is not committed by that.
+		staging, scenarioID = true, active
 	}
 	params := map[string]any{}
 	for k, v := range draft.ExtractedFields {
@@ -747,7 +752,7 @@ func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
 	if draft.ExtractionMode != media.ExtractionModeSubgraph {
 		subgraphPayload = nil
 	}
-	if body.StageInScenario {
+	if staging {
 		staged, serr := h.stageDraftActions(ctx, r, actionBase, ont, draft.ID, scenarioID, scenarioName,
 			buildSubgraphBatchRequests(draft.TargetActionType, params, subgraphPayload))
 		if serr != nil {
@@ -1131,7 +1136,13 @@ func (h *Handler) executeExtractionPipeline(
 	// Dual-track confidence gate: auto-commit ONLY when enabled, minConfidence >= threshold, and zero warnings.
 	if pipe.AutoCommitEnabled && minConf >= pipe.AutoCommitThreshold && len(out.Warnings) == 0 {
 		actionBase := strings.TrimRight(strings.TrimSpace(h.Service.ActionServiceURL), "/")
-		if actionBase == "" {
+		if active := strings.TrimSpace(r.Header.Get(ScenarioHeader)); active != "" {
+			// A pipeline commits to production, which a caller who works in a scenario does not write to.
+			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
+				fmt.Sprintf("auto-commit deferred: the document was processed while scenario %s was active", active)); werr == nil && updated != nil {
+				res.Draft = updated
+			}
+		} else if actionBase == "" {
 			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
 				"auto-commit deferred: ONTO_ACTION_URL is not configured on query-service"); werr == nil && updated != nil {
 				res.Draft = updated

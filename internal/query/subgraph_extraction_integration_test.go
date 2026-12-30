@@ -231,12 +231,21 @@ func (e *draftCommitEnv) doJSON(method, path string, body any) (*http.Response, 
 
 func (e *draftCommitEnv) send(method, base, path, actor, groups string, body any) (*http.Response, map[string]any) {
 	e.t.Helper()
+	return e.sendInScenario("", method, base, path, actor, groups, body)
+}
+
+// sendInScenario sends a request as a client does that works in a scenario.
+func (e *draftCommitEnv) sendInScenario(scenarioID, method, base, path, actor, groups string, body any) (*http.Response, map[string]any) {
+	e.t.Helper()
 	raw, _ := json.Marshal(body)
 	req, _ := http.NewRequestWithContext(e.ctx, method, base+"/api/v1/ontologies/"+e.ontName+path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Actor", actor)
 	req.Header.Set("X-Org-Id", e.orgID)
 	req.Header.Set("X-Actor-Groups", groups)
+	if scenarioID != "" {
+		req.Header.Set(ScenarioHeader, scenarioID)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.t.Fatalf("%s %s failed: %v", method, path, err)

@@ -1090,11 +1090,13 @@ export function MediaVisionExtractionDrawer({
                         onClick={() => void handleCommitDraft(false)}
                         data-testid="vision-commit-action-btn"
                       >
-                        {isSubgraphDraft
-                          ? t("aipSubgraphMatrix.commitSubgraphAtomic")
-                          : isEn
-                            ? "Commit via Action Service"
-                            : "通过标准 Action 校验提交入库"}
+                        {session.scenarioId.trim()
+                          ? t("aipSubgraphMatrix.stageInActiveScenario")
+                          : isSubgraphDraft
+                            ? t("aipSubgraphMatrix.commitSubgraphAtomic")
+                            : isEn
+                              ? "Commit via Action Service"
+                              : "通过标准 Action 校验提交入库"}
                       </Button>
                     </div>
                   </div>

@@ -59,6 +59,9 @@
   - 提交时设置 `stageInScenario: true`，`SINGLE` 和 `SUBGRAPH` 草稿都写入沙箱，不改动生产数据。草稿仍为待审核状态，之后还可以正式提交。
   - 默认新建沙箱，可以用 `scenarioName` 命名。用 `scenarioId` 写入已有的沙箱时，需要该沙箱的 `CONTRIBUTOR` 权限；两个参数不能同时使用。
   - 写入沙箱时每条动作各自提交，部分失败时仍返回 200，请检查响应里的 `stagingStatus`：值为 `PARTIAL_FAILED` 时，`failedSteps` 列出失败的动作和原因。一条都没有写入时返回 `422 SCENARIO_STAGING_FAILED`，新建的沙箱会被丢弃。
+- **选中沙箱时提交草稿，不再标为已提交（在沙箱里提交过草稿的请检查）**：
+  - 请求带 `X-Onto-Scenario`（控制台选中了沙箱）时，草稿写入该沙箱，状态仍为待审核。此时运行的提取流水线不会自动提交，草稿带一条警告并转给审核人。
+  - 此前这样的草稿只写入了沙箱，却变为 `SUBMITTED` 或 `AUTO_COMMITTED`，不能再次提交。它们的 `actionResponse.status` 是 `SCENARIO_APPLIED`，升级不会修改它们。如果对应的沙箱没有提交，数据就不在生产中，请重新提取文档并提交。
 
 ### 检查对象之间的数量和合计（迁移 `000109`，规则 `HC006`）
 
