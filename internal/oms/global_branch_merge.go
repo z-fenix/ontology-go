@@ -390,8 +390,8 @@ DELETE FROM pipeline.definition WHERE org_id = $1 AND ontology = $2 AND branch =
 INSERT INTO pipeline.definition
   (id, org_id, ontology, branch, api_name, display_name, description, target_object_type,
    nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
-   depends_on_datasets, triggers_json, status, deleted_in_branch, base_hash, created_by, updated_at)
-VALUES ($1,$2,$3,'main',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,'',$18,now())
+   depends_on_datasets, triggers_json, cascade_enabled, cooldown_seconds, status, deleted_in_branch, base_hash, created_by, updated_at)
+VALUES ($1,$2,$3,'main',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,false,'',$20,now())
 ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -403,13 +403,15 @@ ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   watermark_lookback = EXCLUDED.watermark_lookback,
   depends_on_datasets = EXCLUDED.depends_on_datasets,
   triggers_json = EXCLUDED.triggers_json,
+  cascade_enabled = EXCLUDED.cascade_enabled,
+  cooldown_seconds = EXCLUDED.cooldown_seconds,
   status = EXCLUDED.status,
   deleted_in_branch = false,
   updated_at = now()
 RETURNING id`,
 			"pipe_"+uuid.NewString()[:16], orgID, ontology, bp.APIName, bp.DisplayName, bp.Description, bp.TargetObjectType,
 			nodesRaw, edgesRaw, bp.ScheduleCron, bp.WatermarkColumn, bp.WatermarkValue, bp.WatermarkLookback, cursorsRaw,
-			depsRaw, triggersRaw, bp.Status, actor).Scan(&merged.ID); err != nil {
+			depsRaw, triggersRaw, bp.EffectiveCascadeEnabled(), bp.CooldownSeconds, bp.Status, actor).Scan(&merged.ID); err != nil {
 			return nil, fmt.Errorf("merge pipeline %q: %w", bp.APIName, err)
 		}
 		if err := pipeline.SyncTriggerSubscriptions(ctx, tx, merged); err != nil {
@@ -633,7 +635,7 @@ func (s *Service) loadRawBranchPipelinesQ(ctx context.Context, q queryer, orgID,
 	rows, err := q.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
        nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
-       depends_on_datasets, triggers_json, status,
+       depends_on_datasets, triggers_json, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE org_id = $1 AND ontology = $2 AND branch = $3
@@ -649,7 +651,7 @@ ORDER BY api_name`, orgID, ontology, branch)
 		if err := rows.Scan(
 			&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
 			&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw,
-			&depsRaw, &triggersRaw, &d.Status,
+			&depsRaw, &triggersRaw, &d.CascadeEnabled, &d.CooldownSeconds, &d.Status,
 			&d.Branch, &d.DeletedInBranch, &d.BaseHash, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 		); err != nil {
 			return nil, err

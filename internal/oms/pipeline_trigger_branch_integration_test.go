@@ -167,3 +167,81 @@ func TestBranchMergeSubscribesPipelinesToTheirTriggers(t *testing.T) {
 		}
 	})
 }
+
+func cascade(enabled bool, cooldownSeconds int) func(*pipeline.PipelineDefinition) {
+	return func(d *pipeline.PipelineDefinition) {
+		d.CascadeEnabled, d.CooldownSeconds = &enabled, cooldownSeconds
+	}
+}
+
+func TestBranchesCompareTheCascadeSettingsOfMain(t *testing.T) {
+	for name, edit := range map[string]func(*testing.T, *pipelineBranch){
+		"changed": func(t *testing.T, f *pipelineBranch) {
+			f.save(t, f.branch, func(d *pipeline.PipelineDefinition) {
+				d.DisplayName = "Branch"
+				cascade(false, 60)(d)
+			})
+		},
+		"deleted": func(t *testing.T, f *pipelineBranch) {
+			if err := f.pipes.DeleteDefinition(f.branch, "mro", "ingest_wo"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPipelineBranch(t, cascade(false, 60))
+			edit(t, f)
+			if got := f.conflicts(t); len(got) != 0 {
+				t.Fatalf("main did not change, yet the branch conflicts: %+v", got)
+			}
+			for _, change := range []func(*pipeline.PipelineDefinition){cascade(false, 30), cascade(true, 60)} {
+				f.save(t, f.ctx, change)
+				if got := f.conflicts(t); len(got) != 1 {
+					t.Fatalf("main changed its cascade settings: %d conflicts, want 1: %+v", len(got), got)
+				}
+			}
+			f.save(t, f.ctx, cascade(false, 60))
+			if got := f.conflicts(t); len(got) != 0 {
+				t.Fatalf("main is as it was, yet the branch conflicts: %+v", got)
+			}
+		})
+	}
+}
+
+func TestBranchMergeKeepsEverySettingOfAPipeline(t *testing.T) {
+	every := func(name string) func(*pipeline.PipelineDefinition) {
+		return func(d *pipeline.PipelineDefinition) {
+			d.APIName, d.DisplayName, d.Description, d.Status = name, "Branch", "From the branch", "PAUSED"
+			d.Nodes = []pipeline.PipelineNode{{ID: "out", Kind: pipeline.NodeOutput, Label: "Output"}}
+			d.Edges = []pipeline.PipelineEdge{{ID: "e", Source: "in", Target: "out"}}
+			d.ScheduleCron, d.WatermarkColumn, d.WatermarkLookback = "0 3 * * *", "updated_at", "24h"
+			d.DependsOnDatasets = []string{"orders_raw"}
+			triggeredBy("WorkOrder")(d)
+			cascade(false, 60)(d)
+		}
+	}
+	for name, tc := range map[string]struct {
+		main, branch func(*pipeline.PipelineDefinition)
+	}{
+		"created on the branch":       {nil, every("derive_wo")},
+		"changed on the branch":       {nil, every("ingest_wo")},
+		"set to the defaults instead": {every("ingest_wo"), cascade(true, 0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPipelineBranch(t, tc.main)
+			want := f.save(t, f.branch, tc.branch)
+			f.merge(t)
+			got, err := f.pipes.GetDefinition(f.ctx, "mro", want.APIName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.EffectiveCascadeEnabled() != want.EffectiveCascadeEnabled() || got.CooldownSeconds != want.CooldownSeconds {
+				t.Errorf("cascade %v with a cooldown of %d s, want %v with %d s",
+					got.EffectiveCascadeEnabled(), got.CooldownSeconds, want.EffectiveCascadeEnabled(), want.CooldownSeconds)
+			}
+			if got.Branch != "main" || got.ContentHash() != want.ContentHash() {
+				t.Errorf("main has\n%+v\nafter the merge, want\n%+v", *got, *want)
+			}
+		})
+	}
+}
