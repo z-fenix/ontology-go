@@ -39,6 +39,9 @@ const (
 	DropWritebackSink     ChangeKind = "drop_writeback_sink"
 	AddEventSubscription  ChangeKind = "add_event_subscription"
 	DropEventSubscription ChangeKind = "drop_event_subscription"
+	AddSkillType          ChangeKind = "add_skill_type"
+	DropSkillType         ChangeKind = "drop_skill_type"
+	ChangeSkillType       ChangeKind = "change_skill_type"
 	AddAgentType          ChangeKind = "add_agent_type"
 	DropAgentType         ChangeKind = "drop_agent_type"
 	ChangeAgentType       ChangeKind = "change_agent_type"
@@ -239,6 +242,25 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		func(name string) {
 			add(DropEventSubscription, "eventSubscriptions."+name, false, "event subscription removed")
 		})
+
+	// Declarative SkillTypes: removing a skillType or changing its required capabilities is surfaced in Diff.
+	for _, name := range sortedUnion(keys(old.SkillTypes), keys(new.SkillTypes)) {
+		o, no := old.SkillTypes[name], new.SkillTypes[name]
+		path := "skillTypes." + name
+		switch {
+		case o == nil:
+			add(AddSkillType, path, false, "")
+		case no == nil:
+			add(DropSkillType, path, false, "skill type removed")
+		default:
+			if o.Description != no.Description || o.When != no.When || o.Body != no.Body ||
+				fmt.Sprint(o.Steps) != fmt.Sprint(no.Steps) ||
+				fmt.Sprint(o.ActionTypes) != fmt.Sprint(no.ActionTypes) ||
+				fmt.Sprint(o.FunctionTypes) != fmt.Sprint(no.FunctionTypes) {
+				add(ChangeSkillType, path, false, "skill definition changed")
+			}
+		}
+	}
 
 	// Versioned AgentTypes: removing an agentType or weakening guardrails under auto_safe is breaking.
 	for _, name := range sortedUnion(keys(old.AgentTypes), keys(new.AgentTypes)) {

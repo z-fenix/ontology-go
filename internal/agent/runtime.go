@@ -613,10 +613,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	for _, t := range tools {
 		toolMap[t.Name] = t
 	}
-	skills := []Skill{}
-	if rt.Skills != nil {
-		skills = rt.Skills.List(sess.Ontology)
-	}
+	skills := MergeOntologySkills(ont, sess, rt.Skills)
 	memories, _ := rt.Store.ListMemory(ctx, caller.ID, sess.Ontology)
 
 	turns, _ := rt.Store.ListTurns(ctx, sess.SessionID)
@@ -1300,9 +1297,25 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			}
 		}
 
-		// Execute mutating tools SEQUENTIALLY with PermissionMode + CoW Scenario + Approval gates.
+		// Execute mutating / interactive-gate tools SEQUENTIALLY with Clarification, PermissionMode, CoW Scenario & Approval gates.
 		pausedForApproval := false
+		pausedForClarification := false
 		for _, call := range writeBatch {
+			if call.ToolName == ToolAskClarification {
+				pc := buildPendingClarification(ctx, rt, ont, sess, caller, turn.TurnID, call)
+				sess.PendingClarification = pc
+				_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
+					CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turn.TurnID,
+					ToolName: call.ToolName, Arguments: call.ToolInput,
+					Decision: "PENDING_CLARIFICATION", Status: "PENDING", ResultSummary: truncateStr(pc.Question, 240),
+				})
+				rt.emit(ctx, sess.SessionID, "clarification.requested", map[string]any{
+					"turnId":        turn.TurnID,
+					"clarification": pc,
+				})
+				pausedForClarification = true
+				break
+			}
 			td, exists := toolMap[call.ToolName]
 			if !exists {
 				resultsByID[call.ToolUseID] = ContentBlock{
@@ -1372,6 +1385,15 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				Content:   resultBlocks,
 			})
 			_ = rt.Store.AppendMessage(ctx, &persisted)
+		}
+
+		if pausedForClarification {
+			flushAgentTrace("SUCCEEDED", "WAITING_CLARIFICATION", "")
+			turn.Status = "WAITING_CLARIFICATION"
+			_ = rt.Store.UpdateTurn(ctx, turn)
+			sess.Status = SessionWaitingClarification
+			_ = rt.Store.UpdateSession(ctx, sess)
+			return nil
 		}
 
 		if pausedForApproval {

@@ -317,6 +317,13 @@ var (
 		Help: "Downstream pipeline or materialization dispatches blocked by an open Data Health circuit breaker, by org, ontology, target_kind, target, and object_type.",
 	}, []string{"org", "ontology", "target_kind", "target", "object_type"})
 
+	// DataHealthInvariantViolations reports the current number of violating objects detected by
+	// declarative cross-object semantic conservation invariants (HC006).
+	DataHealthInvariantViolations = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_data_health_invariant_violations",
+		Help: "Violating object count observed by cross-object semantic invariant checks (HC006), by org, ontology, object_type, check_name, invariant_kind, and severity.",
+	}, []string{"org", "ontology", "object_type", "check_name", "invariant_kind", "severity"})
+
 	// FGASyncErrors counts permission sync failures by stage: those of fga-sync (settle|full|outbox|ontology) and those
 	// of iam-service (iam: OpenFGA did not get a change yet; iam_refused: OpenFGA refuses a grant).
 	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -448,7 +455,7 @@ func init() {
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
-		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks,
+		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks, DataHealthInvariantViolations,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
@@ -840,6 +847,25 @@ func CountPipelineCircuitOpenBlock(org, ontology, targetKind, target, objectType
 		org = "default"
 	}
 	PipelineCircuitOpenBlocks.WithLabelValues(org, ontology, targetKind, target, objectType).Inc()
+}
+
+// SetDataHealthInvariantViolations records the latest violating object count for one cross-object
+// semantic invariant check (HC006) onto onto_data_health_invariant_violations.
+func SetDataHealthInvariantViolations(org, ontology, objectType, checkName, invariantKind, severity string, violations int64) {
+	if org == "" {
+		org = "default"
+	}
+	if violations < 0 {
+		violations = 0
+	}
+	DataHealthInvariantViolations.WithLabelValues(
+		org,
+		actionTypes.bound(ontology),
+		objectTypes.bound(objectType),
+		actionTypes.bound(checkName),
+		invariantKind,
+		severity,
+	).Set(float64(violations))
 }
 
 // CountFGASyncError records one OpenFGA synchronization failure.

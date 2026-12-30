@@ -3532,6 +3532,12 @@ paths:
                   type: string
                 targetActionType:
                   type: string
+                extractionMode:
+                  type: string
+                  enum: [SINGLE, SUBGRAPH]
+                subgraphBlueprint:
+                  type: object
+                  additionalProperties: true
                 providerMode:
                   type: string
                   enum: [live, replay]
@@ -3635,6 +3641,9 @@ paths:
                 extractedFields:
                   type: object
                   additionalProperties: true
+                subgraphPayload:
+                  type: object
+                  additionalProperties: true
                 targetActionType:
                   type: string
                 reviewNotes:
@@ -3677,6 +3686,17 @@ paths:
                 parameters:
                   type: object
                   additionalProperties: true
+                subgraphPayload:
+                  type: object
+                  additionalProperties: true
+                stageInScenario:
+                  type: boolean
+                  description: When true, stages the root and child actions inside an isolated Copy-on-Write Scenario instead of committing directly to production.
+                scenarioId:
+                  type: string
+                  description: Optional existing CoW Scenario ID to reuse when stageInScenario is true.
+                scenarioName:
+                  type: string
                 reviewNotes:
                   type: string
       responses:

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -74,27 +73,21 @@ func notification(method string, id json.RawMessage, params map[string]any) map[
 	return map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
 }
 
-// objectState fingerprints a watched object: its version, or that it is missing or hidden.
+// objectState fingerprints a watched object using the caller-projected JSON so hidden or
+// redacted-only mutations do not trigger spurious notifications.
 func (s *Server) objectState(ctx context.Context, ont *spec.CompiledOntology, h http.Header, ref resourceRef) (string, int) {
-	obj, err := s.backendFor(ont).GetObject(ctx, h, ref.typ, ref.pk)
-	if err != nil {
-		var be *BackendError
-		if errors.As(err, &be) {
-			if be.Status == http.StatusNotFound {
-				return "missing", be.Status
-			}
-			return "", be.Status
-		}
-		return "", 0
-	}
-	return fmt.Sprintf("v%v", obj["version"]), http.StatusOK
+	return s.objectFingerprint(ctx, ont, h, ref)
 }
 
 // listen serves subscriptions/listen: an SSE response that stays open and carries the change
-// notifications the client opted in to. Changes are detected by polling: the active ontology
-// (tools, resource list, schema resources) and each subscribed object through query-service with
-// the caller's credentials, so a subscriber only learns about objects it may read.
+// notifications the client opted in to. Changes are detected via real-time PG notifications
+// (oms_version and onto_outbox) plus periodic polling through query-service with the caller's
+// credentials, so a subscriber only learns about objects it may read.
 func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessage, params json.RawMessage, ont *spec.CompiledOntology) {
+	s.listenWithSession(w, r, id, params, ont, "")
+}
+
+func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id json.RawMessage, params json.RawMessage, ont *spec.CompiledOntology, sessionKey string) {
 	var p struct {
 		Notifications listenFilter `json:"notifications"`
 	}
@@ -109,19 +102,26 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 	if maxRes <= 0 {
 		maxRes = 100
 	}
-	// The acknowledged filter is what the server honours: prompts are not offered, unknown or
-	// duplicate URIs are dropped.
+	// The acknowledged filter is what the server honours: unknown or duplicate URIs are dropped.
 	ack := listenFilter{ToolsListChanged: p.Notifications.ToolsListChanged, ResourcesListChanged: p.Notifications.ResourcesListChanged}
 	watched := map[string]resourceRef{}
-	for _, uri := range p.Notifications.ResourceSubscriptions {
+	addURI := func(uri string) {
 		if len(watched) >= maxRes {
-			break
+			return
 		}
 		if ref, ok := s.parseResource(ont, uri); ok {
 			if _, dup := watched[uri]; !dup {
 				watched[uri] = ref
 				ack.ResourceSubscriptions = append(ack.ResourceSubscriptions, uri)
 			}
+		}
+	}
+	for _, uri := range p.Notifications.ResourceSubscriptions {
+		addURI(uri)
+	}
+	if sessionKey != "" {
+		for _, sub := range s.subManager().listSession(sessionKey, s.now()) {
+			addURI(sub.URI)
 		}
 	}
 
@@ -148,6 +148,9 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 		_ = out.send(map[string]any{"jsonrpc": "2.0", "id": id,
 			"result": map[string]any{"resultType": "complete", "_meta": map[string]any{MetaSubscriptionID: id}}})
 	}
+	waitCh, releaseWaiter := s.subManager().addWaiter()
+	defer releaseWaiter()
+
 	poll := time.NewTicker(orDur(s.Listen.PollInterval, 10*time.Second))
 	defer poll.Stop()
 	keep := time.NewTicker(orDur(s.Listen.KeepAlive, 25*time.Second))
@@ -155,6 +158,60 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 	deadline := time.NewTimer(orDur(s.Listen.MaxDuration, 30*time.Minute))
 	defer deadline.Stop()
 	checksum := ont.Checksum
+
+	checkAndSend := func() bool {
+		var msgs []map[string]any
+		if cur, err := s.Ontologies.Active(ctx); err == nil && cur.Checksum != checksum {
+			checksum = cur.Checksum
+			if ack.ToolsListChanged {
+				msgs = append(msgs, notification("notifications/tools/list_changed", id, nil))
+			}
+			if ack.ResourcesListChanged {
+				msgs = append(msgs, notification("notifications/resources/list_changed", id, nil))
+			}
+			for _, uri := range ack.ResourceSubscriptions {
+				if k := watched[uri].kind; k == resSchema || k == resObjectType {
+					msgs = append(msgs, notification("notifications/resources/updated", id, map[string]any{"uri": uri}))
+				}
+			}
+		}
+		for _, uri := range ack.ResourceSubscriptions {
+			ref, exists := watched[uri]
+			if !exists || ref.kind != resObject {
+				continue
+			}
+			st, status := s.objectState(ctx, ont, h, ref)
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				// The credentials of the stream expired or were revoked: end it; the client
+				// reconnects with a fresh token.
+				delete(watched, uri)
+				if sessionKey != "" {
+					s.subManager().unsubscribe(sessionKey, uri)
+				}
+				closeGracefully()
+				return false
+			}
+			if status == http.StatusNotFound {
+				// Object deleted or hidden by permission change: auto-unsubscribe silently.
+				delete(watched, uri)
+				if sessionKey != "" {
+					s.subManager().unsubscribe(sessionKey, uri)
+				}
+				continue
+			}
+			if st != "" && st != states[uri] {
+				states[uri] = st
+				msgs = append(msgs, notification("notifications/resources/updated", id, map[string]any{"uri": uri}))
+			}
+		}
+		for _, m := range msgs {
+			if err := out.send(m); err != nil {
+				slog.DebugContext(ctx, "listen stream closed", "err", err)
+				return false
+			}
+		}
+		return true
+	}
 
 	for {
 		select {
@@ -167,44 +224,13 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 			if out.comment() != nil {
 				return
 			}
+		case <-waitCh:
+			if !checkAndSend() {
+				return
+			}
 		case <-poll.C:
-			var msgs []map[string]any
-			if cur, err := s.Ontologies.Active(ctx); err == nil && cur.Checksum != checksum {
-				checksum = cur.Checksum
-				if ack.ToolsListChanged {
-					msgs = append(msgs, notification("notifications/tools/list_changed", id, nil))
-				}
-				if ack.ResourcesListChanged {
-					msgs = append(msgs, notification("notifications/resources/list_changed", id, nil))
-				}
-				for _, uri := range ack.ResourceSubscriptions {
-					if k := watched[uri].kind; k == resSchema || k == resObjectType {
-						msgs = append(msgs, notification("notifications/resources/updated", id, map[string]any{"uri": uri}))
-					}
-				}
-			}
-			for _, uri := range ack.ResourceSubscriptions {
-				ref := watched[uri]
-				if ref.kind != resObject {
-					continue
-				}
-				st, status := s.objectState(ctx, ont, h, ref)
-				if status == http.StatusUnauthorized || status == http.StatusForbidden {
-					// The credentials of the stream expired or were revoked: end it; the client
-					// reconnects with a fresh token.
-					closeGracefully()
-					return
-				}
-				if st != "" && st != states[uri] {
-					states[uri] = st
-					msgs = append(msgs, notification("notifications/resources/updated", id, map[string]any{"uri": uri}))
-				}
-			}
-			for _, m := range msgs {
-				if err := out.send(m); err != nil {
-					slog.DebugContext(ctx, "listen stream closed", "err", err)
-					return
-				}
+			if !checkAndSend() {
+				return
 			}
 		}
 	}

@@ -473,3 +473,13 @@ groups:
         annotations:
           summary: "Data Health circuit breaker blocked downstream dispatch ({{ $labels.ontology }}/{{ $labels.object_type }} -> {{ $labels.target }})"
           description: "Downstream {{ $labels.target_kind }} {{ $labels.target }} in {{ $labels.org }}/{{ $labels.ontology }} was skipped (SKIPPED_CIRCUIT_OPEN) because an upstream BLOCK_DOWNSTREAM Data Health check on {{ $labels.object_type }} is UNHEALTHY."
+
+      - alert: OntologyCrossObjectInvariantViolated
+        expr: onto_data_health_invariant_violations > 0
+        for: 2m
+        labels:
+          severity: warning
+          domain: data_health
+        annotations:
+          summary: "Cross-object semantic invariant violated ({{ $labels.ontology }}/{{ $labels.object_type }}/{{ $labels.check_name }})"
+          description: "Cross-object invariant {{ $labels.check_name }} ({{ $labels.invariant_kind }}) on {{ $labels.org }}/{{ $labels.ontology }}.{{ $labels.object_type }} detected {{ $value }} violating object(s)."

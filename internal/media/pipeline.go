@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -26,44 +27,48 @@ const (
 
 // ExtractionPipeline configures automated Vision-to-Object structured extraction for a Media Set.
 type ExtractionPipeline struct {
-	ID                  string    `json:"id"`
-	OrgID               string    `json:"orgId"`
-	Ontology            string    `json:"ontology"`
-	MediaSetID          string    `json:"mediaSetId"`
-	Name                string    `json:"name"`
-	Enabled             bool      `json:"enabled"`
-	TriggerOnIngest     bool      `json:"triggerOnIngest"`
-	TargetObjectType    string    `json:"targetObjectType,omitempty"`
-	TargetActionType    string    `json:"targetActionType"`
-	AttachmentParam     string    `json:"attachmentParam,omitempty"`
-	ProviderMode        string    `json:"providerMode"` // live | replay
-	ModelName           string    `json:"modelName,omitempty"`
-	Instructions        string    `json:"instructions,omitempty"`
-	AutoCommitEnabled   bool      `json:"autoCommitEnabled"`
-	AutoCommitThreshold float64   `json:"autoCommitThreshold"`
-	ReviewerGroups      []string  `json:"reviewerGroups"`
-	ReviewerUsers       []string  `json:"reviewerUsers"`
-	CreatedBy           string    `json:"createdBy,omitempty"`
-	UpdatedBy           string    `json:"updatedBy,omitempty"`
-	CreatedAt           time.Time `json:"createdAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
+	ID                  string             `json:"id"`
+	OrgID               string             `json:"orgId"`
+	Ontology            string             `json:"ontology"`
+	MediaSetID          string             `json:"mediaSetId"`
+	Name                string             `json:"name"`
+	Enabled             bool               `json:"enabled"`
+	TriggerOnIngest     bool               `json:"triggerOnIngest"`
+	TargetObjectType    string             `json:"targetObjectType,omitempty"`
+	TargetActionType    string             `json:"targetActionType"`
+	ExtractionMode      string             `json:"extractionMode"` // SINGLE | SUBGRAPH
+	SubgraphBlueprint   *SubgraphBlueprint `json:"subgraphBlueprint,omitempty"`
+	AttachmentParam     string             `json:"attachmentParam,omitempty"`
+	ProviderMode        string             `json:"providerMode"` // live | replay
+	ModelName           string             `json:"modelName,omitempty"`
+	Instructions        string             `json:"instructions,omitempty"`
+	AutoCommitEnabled   bool               `json:"autoCommitEnabled"`
+	AutoCommitThreshold float64            `json:"autoCommitThreshold"`
+	ReviewerGroups      []string           `json:"reviewerGroups"`
+	ReviewerUsers       []string           `json:"reviewerUsers"`
+	CreatedBy           string             `json:"createdBy,omitempty"`
+	UpdatedBy           string             `json:"updatedBy,omitempty"`
+	CreatedAt           time.Time          `json:"createdAt"`
+	UpdatedAt           time.Time          `json:"updatedAt"`
 }
 
 // UpsertExtractionPipelineRequest creates or updates an ExtractionPipeline.
 type UpsertExtractionPipelineRequest struct {
-	Name                string   `json:"name"`
-	Enabled             *bool    `json:"enabled,omitempty"`
-	TriggerOnIngest     *bool    `json:"triggerOnIngest,omitempty"`
-	TargetObjectType    string   `json:"targetObjectType,omitempty"`
-	TargetActionType    string   `json:"targetActionType"`
-	AttachmentParam     string   `json:"attachmentParam,omitempty"`
-	ProviderMode        string   `json:"providerMode,omitempty"` // live (default) | replay
-	ModelName           string   `json:"modelName,omitempty"`
-	Instructions        string   `json:"instructions,omitempty"`
-	AutoCommitEnabled   *bool    `json:"autoCommitEnabled,omitempty"`
-	AutoCommitThreshold *float64 `json:"autoCommitThreshold,omitempty"`
-	ReviewerGroups      []string `json:"reviewerGroups,omitempty"`
-	ReviewerUsers       []string `json:"reviewerUsers,omitempty"`
+	Name                string             `json:"name"`
+	Enabled             *bool              `json:"enabled,omitempty"`
+	TriggerOnIngest     *bool              `json:"triggerOnIngest,omitempty"`
+	TargetObjectType    string             `json:"targetObjectType,omitempty"`
+	TargetActionType    string             `json:"targetActionType"`
+	ExtractionMode      string             `json:"extractionMode,omitempty"` // SINGLE (default) | SUBGRAPH
+	SubgraphBlueprint   *SubgraphBlueprint `json:"subgraphBlueprint,omitempty"`
+	AttachmentParam     string             `json:"attachmentParam,omitempty"`
+	ProviderMode        string             `json:"providerMode,omitempty"` // live (default) | replay
+	ModelName           string             `json:"modelName,omitempty"`
+	Instructions        string             `json:"instructions,omitempty"`
+	AutoCommitEnabled   *bool              `json:"autoCommitEnabled,omitempty"`
+	AutoCommitThreshold *float64           `json:"autoCommitThreshold,omitempty"`
+	ReviewerGroups      []string           `json:"reviewerGroups,omitempty"`
+	ReviewerUsers       []string           `json:"reviewerUsers,omitempty"`
 }
 
 // RunExtractionPipelineRequest manually invokes a pipeline against a specific document.
@@ -128,6 +133,7 @@ func validatePipelineInput(req UpsertExtractionPipelineRequest, existing *Extrac
 	} else {
 		p.Enabled = true
 		p.TriggerOnIngest = true
+		p.ExtractionMode = ExtractionModeSingle
 		p.ProviderMode = VisionModeLive
 		p.AutoCommitEnabled = false
 		p.AutoCommitThreshold = DefaultAutoCommitThreshold
@@ -155,6 +161,27 @@ func validatePipelineInput(req UpsertExtractionPipelineRequest, existing *Extrac
 	}
 	if p.TargetActionType == "" {
 		return p, apperr.BadRequest("INVALID_PIPELINE", "targetActionType is required")
+	}
+	if strings.TrimSpace(req.ExtractionMode) != "" {
+		em, err := NormalizeExtractionMode(req.ExtractionMode)
+		if err != nil {
+			return p, err
+		}
+		p.ExtractionMode = em
+	} else if p.ExtractionMode == "" {
+		p.ExtractionMode = ExtractionModeSingle
+	}
+	if req.SubgraphBlueprint != nil {
+		p.SubgraphBlueprint = req.SubgraphBlueprint
+	}
+	if p.ExtractionMode == ExtractionModeSubgraph {
+		normBP, err := ValidateSubgraphBlueprint(nil, p.SubgraphBlueprint)
+		if err != nil {
+			return p, err
+		}
+		p.SubgraphBlueprint = normBP
+	} else {
+		p.SubgraphBlueprint = nil
 	}
 	if req.AttachmentParam != "" || existing == nil {
 		p.AttachmentParam = strings.TrimSpace(req.AttachmentParam)
@@ -199,12 +226,22 @@ func validatePipelineInput(req UpsertExtractionPipelineRequest, existing *Extrac
 
 func scanExtractionPipeline(row pgx.Row) (ExtractionPipeline, error) {
 	var p ExtractionPipeline
+	var bpRaw []byte
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Ontology, &p.MediaSetID, &p.Name, &p.Enabled, &p.TriggerOnIngest,
-		&p.TargetObjectType, &p.TargetActionType, &p.AttachmentParam, &p.ProviderMode,
+		&p.TargetObjectType, &p.TargetActionType, &p.ExtractionMode, &bpRaw, &p.AttachmentParam, &p.ProviderMode,
 		&p.ModelName, &p.Instructions, &p.AutoCommitEnabled, &p.AutoCommitThreshold,
 		&p.ReviewerGroups, &p.ReviewerUsers, &p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 	)
+	if p.ExtractionMode == "" {
+		p.ExtractionMode = ExtractionModeSingle
+	}
+	if len(bpRaw) > 0 && string(bpRaw) != "{}" && string(bpRaw) != "null" {
+		var bp SubgraphBlueprint
+		if json.Unmarshal(bpRaw, &bp) == nil && len(bp.ChildExtractions) > 0 {
+			p.SubgraphBlueprint = &bp
+		}
+	}
 	if p.ReviewerGroups == nil {
 		p.ReviewerGroups = []string{}
 	}
@@ -216,7 +253,7 @@ func scanExtractionPipeline(row pgx.Row) (ExtractionPipeline, error) {
 
 const extractionPipelineSelectCols = `
 id, org_id, ontology, media_set_id, name, enabled, trigger_on_ingest,
-target_object_type, target_action_type, attachment_param, provider_mode,
+target_object_type, target_action_type, extraction_mode, subgraph_blueprint, attachment_param, provider_mode,
 model_name, instructions, auto_commit_enabled, auto_commit_threshold,
 reviewer_groups, reviewer_users, created_by, updated_by, created_at, updated_at`
 
@@ -320,17 +357,23 @@ SELECT EXISTS (SELECT 1 FROM media.media_set WHERE org_id = $1 AND ontology = $2
 		if !exists {
 			return apperr.New(http.StatusNotFound, "MEDIA_SET_NOT_FOUND", "media set %q not found", mediaSetID)
 		}
+		bpJSON := "{}"
+		if p.SubgraphBlueprint != nil {
+			if b, merr := json.Marshal(p.SubgraphBlueprint); merr == nil {
+				bpJSON = string(b)
+			}
+		}
 		var serr error
 		out, serr = scanExtractionPipeline(tx.QueryRow(ctx, `
 INSERT INTO media.extraction_pipeline
   (id, org_id, ontology, media_set_id, name, enabled, trigger_on_ingest,
-   target_object_type, target_action_type, attachment_param, provider_mode,
+   target_object_type, target_action_type, extraction_mode, subgraph_blueprint, attachment_param, provider_mode,
    model_name, instructions, auto_commit_enabled, auto_commit_threshold,
    reviewer_groups, reviewer_users, created_by, updated_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 RETURNING `+extractionPipelineSelectCols,
 			p.ID, p.OrgID, p.Ontology, p.MediaSetID, p.Name, p.Enabled, p.TriggerOnIngest,
-			p.TargetObjectType, p.TargetActionType, p.AttachmentParam, p.ProviderMode,
+			p.TargetObjectType, p.TargetActionType, p.ExtractionMode, bpJSON, p.AttachmentParam, p.ProviderMode,
 			p.ModelName, p.Instructions, p.AutoCommitEnabled, p.AutoCommitThreshold,
 			p.ReviewerGroups, p.ReviewerUsers, p.CreatedBy, p.UpdatedBy,
 		))
@@ -367,6 +410,12 @@ FOR UPDATE`, orgID, ontology, mediaSetID, pipelineID))
 		if verr != nil {
 			return verr
 		}
+		bpJSON := "{}"
+		if next.SubgraphBlueprint != nil {
+			if b, merr := json.Marshal(next.SubgraphBlueprint); merr == nil {
+				bpJSON = string(b)
+			}
+		}
 		out, serr = scanExtractionPipeline(tx.QueryRow(ctx, `
 UPDATE media.extraction_pipeline
 SET name = $5,
@@ -374,21 +423,23 @@ SET name = $5,
     trigger_on_ingest = $7,
     target_object_type = $8,
     target_action_type = $9,
-    attachment_param = $10,
-    provider_mode = $11,
-    model_name = $12,
-    instructions = $13,
-    auto_commit_enabled = $14,
-    auto_commit_threshold = $15,
-    reviewer_groups = $16,
-    reviewer_users = $17,
-    updated_by = $18,
+    extraction_mode = $10,
+    subgraph_blueprint = $11::jsonb,
+    attachment_param = $12,
+    provider_mode = $13,
+    model_name = $14,
+    instructions = $15,
+    auto_commit_enabled = $16,
+    auto_commit_threshold = $17,
+    reviewer_groups = $18,
+    reviewer_users = $19,
+    updated_by = $20,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND media_set_id = $3 AND id = $4
 RETURNING `+extractionPipelineSelectCols,
 			orgID, ontology, mediaSetID, pipelineID,
 			next.Name, next.Enabled, next.TriggerOnIngest, next.TargetObjectType, next.TargetActionType,
-			next.AttachmentParam, next.ProviderMode, next.ModelName, next.Instructions,
+			next.ExtractionMode, bpJSON, next.AttachmentParam, next.ProviderMode, next.ModelName, next.Instructions,
 			next.AutoCommitEnabled, next.AutoCommitThreshold, next.ReviewerGroups, next.ReviewerUsers, actorID,
 		))
 		return serr

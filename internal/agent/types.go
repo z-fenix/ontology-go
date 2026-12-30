@@ -40,12 +40,13 @@ const (
 type SessionStatus string
 
 const (
-	SessionIdle            SessionStatus = "IDLE"
-	SessionRunning         SessionStatus = "RUNNING"
-	SessionWaitingApproval SessionStatus = "WAITING_APPROVAL"
-	SessionAborted         SessionStatus = "ABORTED"
-	SessionCompleted       SessionStatus = "COMPLETED"
-	SessionFailed          SessionStatus = "FAILED"
+	SessionIdle                 SessionStatus = "IDLE"
+	SessionRunning              SessionStatus = "RUNNING"
+	SessionWaitingApproval      SessionStatus = "WAITING_APPROVAL"
+	SessionWaitingClarification SessionStatus = "WAITING_CLARIFICATION"
+	SessionAborted              SessionStatus = "ABORTED"
+	SessionCompleted            SessionStatus = "COMPLETED"
+	SessionFailed               SessionStatus = "FAILED"
 )
 
 // ApprovalKind classifies an async human-in-the-loop approval record.
@@ -160,6 +161,7 @@ type Session struct {
 	ProviderName         string                  `json:"providerName,omitempty"`
 	ModelName            string                  `json:"modelName,omitempty"`
 	ActiveScenarioID     string                  `json:"activeScenarioId,omitempty"`
+	PendingClarification *PendingClarification   `json:"pendingClarification,omitempty"`
 	Status               SessionStatus           `json:"status"`
 	Title                string                  `json:"title"`
 	TotalInputTokens     int64                   `json:"totalInputTokens"`

@@ -55,7 +55,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | G004 | 错误 | 保留的属性名：以 `_` 开头的名字留给系统列。 |
 | G005 | 错误 | 结构错误或未知字段：字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。 |
 | G006 | 错误 | 顶层 kind 不唯一：每个文件只能有一个顶层 kind 键。 |
-| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、eventSubscription、eventSubscriptions、webhooks、migrations 之一。 |
+| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、cipherChannel、cipherChannels、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、skillType、skillTypes、agentType、agentTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、eventSubscription、eventSubscriptions、webhooks、migrations 之一。 |
 | VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
 | VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
 | VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
@@ -93,6 +93,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | HC003 | 错误 | 引用完整性质检配置非法：healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。 |
 | HC004 | 错误 | 数据唯一性质检配置非法：healthChecks.uniqueness 引用的属性必须是当前对象类型的已声明存储列。 |
 | HC005 | 错误 | 高阶数据质检或级联熔断配置非法：healthChecks.volumeDrift、numericBounds/distribution、customPredicate（受控声明式 where 谓词）参数非法，或 onFailure（ALERT_ONLY / BLOCK_DOWNSTREAM）与严重级别配置冲突。 |
+| HC006 | 错误 | 跨对象语义守恒不变量质检（crossObjectInvariants）非法：crossObjectInvariants 仅支持物化对象类型经本地或同库物化跨本体链接下推 SQL 校验 LINK_CARDINALITY（minCount/maxCount 非负且 min<=max）或 AGGREGATE_EQUALITY（本对象与目标对象存储数值非密文列按 sum/count/min/max 聚合比对且 tolerance >= 0）。 |
 | AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
 | AT002 | 错误 | 参数类型非法：参数类型必须是标量、attachment、mediaReference、objectRef<T/@I>、objectRefList<T/@I> 或 objectSet<T/@I>，且目标类型存在。 |
 | AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |
@@ -191,11 +192,12 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask）、合法目标引用及 onError（ABORT/CONTINUE）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AU011 | 错误 | 地理围栏触发器配置非法：trigger.geofence 的 objectType 与 zoneObjectType 必须为已声明的物化对象类型，geometryProperty 须为 geopoint 或 geoshape，zoneGeometryProperty 须为 geoshape，transition 须为 ENTER/EXIT/BOTH，bufferMeters 须位于 [0, 100000]，且 zoneWhere（若填写）仅可引用合法非密文属性。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
-| AG002 | 错误 | 智能体能力白名单引用了未知资产：agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。 |
+| AG002 | 错误 | 智能体能力白名单引用了未知或未导出资产：agentType.capabilities 引用的本地资产须在当前本体声明；跨本体只读 objectTypes 仅允许引用已导入本体 exports 白名单中的 <alias>.<ObjectType> 或 @<alias>.<InterfaceType>，严禁在 actionTypes 中引用跨本体写动作。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
 | AG004 | 警告 | 自动执行智能体护栏降级风险：agentType 启用 permissionMode=auto_safe 时若关闭直注拦截或污染降级审批，可能带来间接提示注入越权风险。 |
 | AG005 | 错误 | 智能体知识库、子智能体委派或备用模型链配置非法：agentType.capabilities.knowledgeSources 须声明非空 mediaSet 与合法检索参数，subAgents 须指向已定义智能体且构成无环 DAG（禁止自委派或循环委派），model.fallbacks 不得为空或指向 replay。 |
 | AG006 | 错误 | 智能体引用核验策略（citationPolicy）非法：agentType.guardrails.citationPolicy 仅支持 AUDIT_ONLY、STRIP_UNVERIFIED 或 BLOCK_ON_UNVERIFIED。 |
+| SK001 | 错误 | 声明式技能类型（skillTypes）契约或绑定非法：skillType 须具有唯一成员名 apiName、非空 description 及至少一条合法 SOP step（或 body），所声明依赖的 actionTypes 与 functionTypes 必须在当前本体已声明且开启 ai.exposeToAgents=true；agentType.capabilities.skills 须引用已声明 skillType 且其依赖能力须落入该智能体的能力白名单子集内。 |
 | DP001 | 错误 | 全资产废弃与日落（sunsetAt / replacedBy）契约非法：ObjectType、Property、InterfaceType、LinkType、ActionType 与 FunctionType 的 status 须为 EXPERIMENTAL、ACTIVE 或 DEPRECATED；sunsetAt 必须为合法 RFC 3339 时间戳，且 sunsetAt、deprecatedReason 与 replacedBy 仅可与 status=DEPRECATED 共存；replacedBy 若填写须指向真实存在且未废弃的同类资产且不可自引用。 |
 | RV001 | 错误 | Restricted View 规则表达式非法：restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。 |
 | RV002 | 错误 | Restricted View 引用了不支持的属性：restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。 |

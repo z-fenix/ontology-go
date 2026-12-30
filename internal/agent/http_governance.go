@@ -220,6 +220,165 @@ func (h *Handler) listEvalRuns(w http.ResponseWriter, r *http.Request, caller Ca
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
+func (h *Handler) runEvalMatrix(w http.ResponseWriter, r *http.Request, caller Caller) {
+	suiteIDOrName := strings.TrimSpace(chi.URLParam(r, "id"))
+	var rawBody struct {
+		Ontology       string            `json:"ontology"`
+		Branch         string            `json:"branch"`
+		ProviderMode   string            `json:"providerMode"`
+		JudgeMode      string            `json:"judgeMode"`
+		Models         []json.RawMessage `json:"models"`
+		PromptVersions []json.RawMessage `json:"promptVersions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&rawBody); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	ontFilter := strings.TrimSpace(rawBody.Ontology)
+	if ontFilter == "" {
+		ontFilter = strings.TrimSpace(r.URL.Query().Get("ontology"))
+	}
+
+	var suite *EvalSuite
+	if h.Runtime.Evals != nil {
+		if s, err := h.Runtime.Evals.GetSuite(r.Context(), suiteIDOrName); err == nil {
+			suite = s
+		}
+		if suite == nil {
+			if list, err := h.Runtime.Evals.ListSuites(r.Context(), ontFilter); err == nil {
+				for i := range list {
+					if list[i].Name == suiteIDOrName {
+						cp := list[i]
+						suite = &cp
+						break
+					}
+				}
+			}
+		}
+	}
+	if suite == nil {
+		for i := range h.Runtime.DiskEvalSuites {
+			ds := h.Runtime.DiskEvalSuites[i]
+			if ds.ID == suiteIDOrName || (ds.Name == suiteIDOrName && (ontFilter == "" || ds.Ontology == ontFilter)) {
+				cp := ds
+				suite = &cp
+				break
+			}
+		}
+	}
+	if suite == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "EVAL_SUITE_NOT_FOUND", "message": "requested eval suite not found"})
+		return
+	}
+	if writeDenied(w, caller.mayUse(suite.Ontology), "") {
+		return
+	}
+
+	models := make([]EvalMatrixModelSpec, 0, len(rawBody.Models))
+	for _, rm := range rawBody.Models {
+		var s string
+		if json.Unmarshal(rm, &s) == nil && strings.TrimSpace(s) != "" {
+			models = append(models, ParseModelSpecString(s))
+			continue
+		}
+		var obj EvalMatrixModelSpec
+		if err := json.Unmarshal(rm, &obj); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_MATRIX_MODEL", "message": err.Error()})
+			return
+		}
+		models = append(models, obj)
+	}
+
+	prompts := make([]EvalMatrixPromptSpec, 0, len(rawBody.PromptVersions))
+	for _, rp := range rawBody.PromptVersions {
+		var s string
+		if json.Unmarshal(rp, &s) == nil && strings.TrimSpace(s) != "" {
+			st := strings.TrimSpace(s)
+			if strings.HasPrefix(st, "prv_") {
+				prompts = append(prompts, EvalMatrixPromptSpec{ID: st})
+			} else {
+				prompts = append(prompts, EvalMatrixPromptSpec{VersionTag: st})
+			}
+			continue
+		}
+		var obj EvalMatrixPromptSpec
+		if err := json.Unmarshal(rp, &obj); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_MATRIX_PROMPT", "message": err.Error()})
+			return
+		}
+		prompts = append(prompts, obj)
+	}
+
+	mode := strings.TrimSpace(rawBody.ProviderMode)
+	if mode == "" {
+		mode = strings.TrimSpace(r.Header.Get(HeaderProviderMode))
+	}
+	evalCtx := r.Context()
+	if br := strings.TrimSpace(rawBody.Branch); br != "" {
+		evalCtx = tenant.WithBranch(evalCtx, br)
+	}
+	res, err := h.Runtime.RunEvalMatrix(evalCtx, caller, *suite, EvalMatrixRequest{
+		Ontology:       suite.Ontology,
+		Branch:         rawBody.Branch,
+		ProviderMode:   mode,
+		JudgeMode:      rawBody.JudgeMode,
+		Models:         models,
+		PromptVersions: prompts,
+	})
+	if err != nil {
+		writeLogicErr(w, err)
+		return
+	}
+	if res.ProviderMode != "" {
+		w.Header().Set(HeaderProviderMode, res.ProviderMode)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) listEvalMatrixRuns(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	ms, ok := h.Runtime.Evals.(EvalMatrixStore)
+	if !ok || ms == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"runs": []EvalMatrixRun{}})
+		return
+	}
+	suiteID := strings.TrimSpace(r.URL.Query().Get("suiteId"))
+	if suiteID == "" {
+		suiteID = strings.TrimSpace(r.URL.Query().Get("suite"))
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	runs, err := ms.ListMatrixRuns(r.Context(), ont, suiteID, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "EVAL_MATRIX_LIST_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) getEvalMatrixRun(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ms, ok := h.Runtime.Evals.(EvalMatrixStore)
+	if !ok || ms == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "EVAL_MATRIX_NOT_FOUND", "message": "matrix run not found"})
+		return
+	}
+	run, err := ms.GetMatrixRun(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "EVAL_MATRIX_NOT_FOUND", "message": "matrix run not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "EVAL_MATRIX_GET_FAILED", "message": err.Error()})
+		return
+	}
+	if writeDenied(w, caller.mayUse(run.Ontology), "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
 func (h *Handler) listOnlineEvalPolicies(w http.ResponseWriter, r *http.Request, caller Caller) {
 	ont, ok := h.listedOntology(w, r, caller)
 	if !ok {

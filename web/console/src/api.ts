@@ -64,6 +64,12 @@ import type {
   LineageResponse,
   MediaExtractionPipeline,
   MediaExtractionPipelineInput,
+  EvalMatrixModelSpec,
+  EvalMatrixPromptSpec,
+  EvalMatrixRun,
+  PendingClarification,
+  SubgraphBlueprint,
+  SubgraphExtractionPayload,
   MediaPipelineRunResult,
   MediaReferenceMetaResponse,
   ScheduledAction,
@@ -1120,6 +1126,7 @@ export interface AgentSession {
   modelName?: string;
   activeScenarioId?: string;
   status: string;
+  pendingClarification?: PendingClarification;
   title: string;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -1213,7 +1220,7 @@ export interface AgentCapabilities {
   groups: string[];
   models: Array<{ provider: string; model: string; isCloud: boolean; available: boolean; label: string }>;
   providerHealth?: ProviderFailoverHealth;
-  skills: Array<{ name: string; description: string; ontologies?: string[] }>;
+  skills: Array<{ name: string; displayName?: string; description: string; source?: "ontology" | "disk" | string; ontologies?: string[]; actionTypes?: string[]; functionTypes?: string[] }>;
   hooks: string[];
   mcpServers: string[];
   devWorkspace: boolean;
@@ -1319,7 +1326,27 @@ export function getAgentSession(cfg: SessionConfig, sessionId: string) {
     subagents: AgentSession[];
     feedback?: AgentMessageFeedback[];
     scenarioProposal?: ScenarioProposal;
+    pendingClarification?: PendingClarification;
   }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}`, cfg);
+}
+
+export function answerAgentClarification(
+  cfg: SessionConfig,
+  sessionId: string,
+  payload: { clarificationId: string; answers: Record<string, unknown>; sync?: boolean },
+) {
+  return requestJson<{
+    session: AgentSession;
+    clarification?: Record<string, unknown>;
+    answer?: string;
+    messages?: AgentMessage[];
+    approvals?: AgentApproval[];
+    pendingClarification?: PendingClarification;
+    status?: string;
+  }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}/clarify`, cfg, {
+    method: "POST",
+    body: payload,
+  });
 }
 
 export function submitAgentMessageFeedback(
@@ -1954,6 +1981,52 @@ export async function listEvalRuns(cfg: SessionConfig, limit = 20): Promise<Eval
   const q = new URLSearchParams({ ontology: cfg.ontology, limit: String(limit) });
   const res = await requestJson<{ runs?: EvalRun[] }>(AGENT_URL, `/api/v1/agent/evals/runs?${q.toString()}`, cfg);
   return res.runs ?? [];
+}
+
+export function runEvalMatrixApi(
+  cfg: SessionConfig,
+  suiteId: string,
+  opts: {
+    models: EvalMatrixModelSpec[];
+    promptVersions: EvalMatrixPromptSpec[];
+    providerMode: "live" | "replay";
+    judgeMode?: "live" | "replay";
+  },
+): Promise<EvalMatrixRun> {
+  return requestJson<EvalMatrixRun>(
+    AGENT_URL,
+    `/api/v1/agent/evals/suites/${enc(suiteId)}/matrix`,
+    cfg,
+    {
+      method: "POST",
+      headers: { "X-AI-Provider-Mode": opts.providerMode },
+      body: {
+        ontology: cfg.ontology,
+        models: opts.models,
+        promptVersions: opts.promptVersions,
+        providerMode: opts.providerMode,
+        judgeMode: opts.judgeMode || undefined,
+      },
+    },
+  );
+}
+
+export async function listEvalMatrixRuns(
+  cfg: SessionConfig,
+  opts: { suiteId?: string; limit?: number } = {},
+): Promise<EvalMatrixRun[]> {
+  const q = new URLSearchParams({ ontology: cfg.ontology, limit: String(opts.limit ?? 20) });
+  if (opts.suiteId) q.set("suiteId", opts.suiteId);
+  const res = await requestJson<{ runs?: EvalMatrixRun[] }>(
+    AGENT_URL,
+    `/api/v1/agent/evals/matrix-runs?${q.toString()}`,
+    cfg,
+  );
+  return res.runs ?? [];
+}
+
+export function getEvalMatrixRun(cfg: SessionConfig, runId: string): Promise<EvalMatrixRun> {
+  return requestJson<EvalMatrixRun>(AGENT_URL, `/api/v1/agent/evals/matrix-runs/${enc(runId)}`, cfg);
 }
 
 export async function listQuotaPolicies(cfg: SessionConfig): Promise<QuotaPolicy[]> {
@@ -3188,6 +3261,8 @@ export function extractMediaDraft(
     documentId: string;
     targetObjectType?: string;
     targetActionType: string;
+    extractionMode?: "SINGLE" | "SUBGRAPH";
+    subgraphBlueprint?: SubgraphBlueprint;
     providerMode?: "live" | "replay";
     model?: string;
     instructions?: string;
@@ -3226,6 +3301,7 @@ export function updateMediaDraft(
   draftId: string,
   payload: {
     extractedFields?: Record<string, unknown>;
+    subgraphPayload?: SubgraphExtractionPayload;
     targetActionType?: string;
     reviewNotes?: string;
     status?: "PENDING_REVIEW" | "REJECTED";
@@ -3242,7 +3318,14 @@ export function updateMediaDraft(
 export function commitMediaDraft(
   cfg: SessionConfig,
   draftId: string,
-  payload?: { parameters?: Record<string, unknown>; reviewNotes?: string },
+  payload?: {
+    parameters?: Record<string, unknown>;
+    subgraphPayload?: SubgraphExtractionPayload;
+    stageInScenario?: boolean;
+    scenarioId?: string;
+    scenarioName?: string;
+    reviewNotes?: string;
+  },
 ): Promise<MediaCommitDraftResult> {
   return requestJson<MediaCommitDraftResult>(
     QUERY_URL,
@@ -6159,7 +6242,9 @@ export async function callPlaygroundMCP(
     | "prompts/list"
     | "prompts/get"
     | "resources/list"
-    | "resources/read",
+    | "resources/read"
+    | "resources/subscribe"
+    | "resources/unsubscribe",
   params: Record<string, unknown> = {},
   opts?: { protocolVersion?: PlaygroundMCPVersion; sessionId?: string },
 ): Promise<PlaygroundMCPResponse> {
@@ -6175,7 +6260,11 @@ export async function callPlaygroundMCP(
     headers["Mcp-Method"] = method;
     if ((method === "tools/call" || method === "prompts/get") && typeof params.name === "string" && params.name) {
       headers["Mcp-Name"] = params.name;
-    } else if (method === "resources/read" && typeof params.uri === "string" && params.uri) {
+    } else if (
+      (method === "resources/read" || method === "resources/subscribe" || method === "resources/unsubscribe") &&
+      typeof params.uri === "string" &&
+      params.uri
+    ) {
       headers["Mcp-Name"] = params.uri;
     }
   }

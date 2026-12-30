@@ -828,6 +828,47 @@ func (p *DeterministicPlannerProvider) Stream(_ context.Context, req ProviderReq
 
 	// Collect Turn 1 parallel read-only tools if we have not gathered live ontology evidence yet.
 	if len(toolResults) == 0 {
+		// In-session structured missing-parameter clarification when prompt requests clarification or omits required parameters.
+		wantsClarification := strings.Contains(lowPrompt, "clarify") || strings.Contains(lowPrompt, "ask_clarification") ||
+			strings.Contains(lowPrompt, "追问") || strings.Contains(lowPrompt, "缺参") || strings.Contains(lowPrompt, "缺失参数")
+		if wantsClarification && hasTool("ask_clarification") && !alreadyCalled["ask_clarification"] {
+			emitThinking("检测到关键业务参数缺失，现通过结构化追问工具 `ask_clarification` 暂停会话并请求用户补充精确参数，避免盲目猜测。\n")
+			id := "call_" + uuid.NewString()[:8]
+			if onDelta != nil {
+				onDelta(ProviderDelta{Kind: "tool_use_start", ToolUseID: id, ToolName: "ask_clarification"})
+			}
+			clarifyArgs := map[string]any{
+				"question": "请补充关键执行参数 / Please supply required parameters before proceeding.",
+				"fields": []map[string]any{
+					{
+						"name":     "priority",
+						"label":    "优先级 / Priority",
+						"type":     "enum",
+						"required": true,
+						"enum":     []string{"HIGH", "NORMAL", "LOW"},
+					},
+					{
+						"name":     "justification",
+						"label":    "操作原因 / Justification",
+						"type":     "string",
+						"required": true,
+					},
+				},
+			}
+			return &ProviderResponse{
+				Provider:   p.Name(),
+				Model:      p.DefaultModel(),
+				StopReason: "tool_use",
+				Blocks: []ContentBlock{{
+					Type:      "tool_use",
+					ToolUseID: id,
+					ToolName:  "ask_clarification",
+					ToolInput: clarifyArgs,
+				}},
+				Usage: Usage{InputTokens: int64(len(userPrompt)/3 + 180), OutputTokens: 55, CostCNY: 0},
+			}, nil
+		}
+
 		var calls []ContentBlock
 		addCall := func(name string, args map[string]any) {
 			if !hasTool(name) || alreadyCalled[name] {
@@ -1189,6 +1230,14 @@ func synthesizeDeterministicAnswer(req ProviderRequest, userPrompt string, resul
 			}
 			if role, ok := parsed["subagentRole"].(string); ok {
 				fmt.Fprintf(&b, "**子代理 `%s` 独立核查回报（Session `%v`）**：\n%v\n\n", role, parsed["childSessionId"], parsed["answer"])
+				continue
+			}
+			if answers, ok := parsed["answers"].(map[string]any); ok && parsed["clarificationId"] != nil {
+				fmt.Fprintf(&b, "**已接收结构化补充参数（`%v`）**：\n", parsed["clarificationId"])
+				for k, v := range answers {
+					fmt.Fprintf(&b, "- `%s`: `%v`\n", k, v)
+				}
+				b.WriteString("\n已依据上述补充参数完成推理与校验。\n\n")
 				continue
 			}
 		}

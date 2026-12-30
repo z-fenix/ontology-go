@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -86,6 +87,7 @@ func (rep *OntologyHealthReport) WithoutData() {
 		for _, k := range []string{
 			"lastUpdatedAt", "total", "nullCount", "orphanCount", "targetObjectType", "duplicateGroups",
 			"currentRows", "baselineAvg", "baselineWindow", "deltaPercent", "outlierCount", "violationCount", "min", "max",
+			"invariantKind", "link", "minCount", "maxCount", "aggregate", "tolerance",
 		} {
 			if v, ok := (*details)[k]; ok {
 				kept[k] = v
@@ -508,6 +510,14 @@ func (e *HealthEvaluator) evaluateObjectType(ctx context.Context, ont *spec.Comp
 			chk := chk
 			runIsolated(func(sub pgx.Tx) HealthCheckResult {
 				return e.evalCustomPredicate(ctx, sub, ont, orgID, ot, chk, now)
+			})
+		}
+
+		// 8. Cross-Object Semantic Conservation Invariants (HC006: LINK_CARDINALITY / AGGREGATE_EQUALITY)
+		for _, chk := range hc.CrossObjectInvariants {
+			chk := chk
+			runIsolated(func(sub pgx.Tx) HealthCheckResult {
+				return e.evalCrossObjectInvariant(ctx, sub, ont, orgID, ot, chk, now)
 			})
 		}
 		return nil
@@ -954,6 +964,68 @@ func (e *HealthEvaluator) evalCustomPredicate(ctx context.Context, tx pgx.Tx, on
 	} else {
 		res.Status = HealthHealthy
 		res.Message = fmt.Sprintf("%s customPredicate %q violation ratio %.2f%% (%d/%d) within %.2f%%", ot.APIName, chk.Name, ratio*100, violations, total, threshold*100)
+	}
+	return finalizeCircuitState(res, chk.OnFailure)
+}
+
+func (e *HealthEvaluator) evalCrossObjectInvariant(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, orgID string, ot *spec.ObjectType, chk spec.CrossObjectInvariantCheck, now time.Time) HealthCheckResult {
+	sev := chk.Severity.Effective()
+	threshold := chk.MaxViolationRatio
+	checkName := "crossObjectInvariant:" + strings.TrimSpace(chk.Name)
+	invKind := strings.ToUpper(strings.TrimSpace(chk.Kind))
+	res := HealthCheckResult{
+		OrgID:          orgID,
+		Ontology:       ont.APIName,
+		ObjectType:     ot.APIName,
+		CheckName:      checkName,
+		CheckKind:      "CROSS_OBJECT_INVARIANT",
+		Severity:       string(sev),
+		ThresholdValue: &threshold,
+		CheckedAt:      now,
+	}
+	total, violations, samplePKs, err := objstore.CountCrossObjectInvariantViolations(ctx, tx, ont, ot.APIName, chk)
+	if err != nil {
+		metrics.SetDataHealthInvariantViolations(orgID, ont.APIName, ot.APIName, checkName, invKind, string(sev), 1)
+		return finalizeCircuitState(res.failed(err), chk.OnFailure)
+	}
+	res.SampleCount = total
+	ratio := 0.0
+	if total > 0 {
+		ratio = math.Round((float64(violations)/float64(total))*10000) / 10000
+	}
+	res.ObservedValue = &ratio
+	details := map[string]any{
+		"total":          total,
+		"violationCount": violations,
+		"invariantKind":  invKind,
+		"link":           chk.Link,
+	}
+	if chk.MinCount != nil {
+		details["minCount"] = *chk.MinCount
+	}
+	if chk.MaxCount != nil {
+		details["maxCount"] = *chk.MaxCount
+	}
+	if chk.Aggregate != "" {
+		details["aggregate"] = chk.Aggregate
+	}
+	if chk.Tolerance != nil {
+		details["tolerance"] = *chk.Tolerance
+	}
+	if len(samplePKs) > 0 {
+		details["samplePKs"] = samplePKs
+	}
+	res.Details = details
+	if ratio > threshold {
+		res.Status = statusForSeverity(sev)
+		res.Message = fmt.Sprintf("%s crossObjectInvariant %q (%s via %s) violated by %d/%d objects (%.2f%% > %.2f%%)",
+			ot.APIName, chk.Name, invKind, chk.Link, violations, total, ratio*100, threshold*100)
+		metrics.SetDataHealthInvariantViolations(orgID, ont.APIName, ot.APIName, checkName, invKind, string(sev), violations)
+	} else {
+		res.Status = HealthHealthy
+		res.Message = fmt.Sprintf("%s crossObjectInvariant %q (%s via %s) passed (%d/%d violations, %.2f%% <= %.2f%%)",
+			ot.APIName, chk.Name, invKind, chk.Link, violations, total, ratio*100, threshold*100)
+		metrics.SetDataHealthInvariantViolations(orgID, ont.APIName, ot.APIName, checkName, invKind, string(sev), 0)
 	}
 	return finalizeCircuitState(res, chk.OnFailure)
 }

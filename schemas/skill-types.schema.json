@@ -1,0 +1,60 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: declarative skill types",
+ "description": "A `skillType:` file, or a `skillTypes:` list declaring versioned SOP playbooks published alongside ontology YAML (SK001).",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "skillType": {
+   "$ref": "skill-types.schema.json#/$defs/skillType"
+  },
+  "skillTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "skill-types.schema.json#/$defs/skillType"
+   }
+  }
+ },
+ "$defs": {
+  "skillStep": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["instruction"],
+   "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/memberName" },
+    "title": { "type": "string" },
+    "instruction": { "type": "string", "minLength": 1 },
+    "actionType": { "type": "string", "minLength": 1 },
+    "functionType": { "type": "string", "minLength": 1 }
+   }
+  },
+  "skillType": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["apiName", "description"],
+   "anyOf": [
+    { "required": ["steps"] },
+    { "required": ["body"] }
+   ],
+   "properties": {
+    "apiName": { "$ref": "common.schema.json#/$defs/memberName" },
+    "displayName": { "type": "string" },
+    "description": { "type": "string", "minLength": 1 },
+    "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+    "triggers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "when": { "type": "string" },
+    "steps": {
+     "type": "array",
+     "minItems": 1,
+     "items": { "$ref": "skill-types.schema.json#/$defs/skillStep" }
+    },
+    "body": { "type": "string", "minLength": 1 },
+    "actionTypes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "functionTypes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "tags": { "type": "array", "items": { "type": "string" } }
+   }
+  }
+ }
+}

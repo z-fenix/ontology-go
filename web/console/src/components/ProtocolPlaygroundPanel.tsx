@@ -461,6 +461,9 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
   const [selectedPromptName, setSelectedPromptName] = useState<string>("");
   const [mcpArgsText, setMcpArgsText] = useState<string>(`{}`);
   const [mcpPromptArgsText, setMcpPromptArgsText] = useState<string>(`{}`);
+  const [mcpSubUri, setMcpSubUri] = useState<string>(
+    () => `ontology://${session.ontology || ontology?.apiName || "mro"}/schema`,
+  );
   const [mcpBusy, setMcpBusy] = useState<boolean>(false);
   const [mcpErr, setMcpErr] = useState<string>("");
   const [mcpRes, setMcpRes] = useState<PlaygroundMCPResponse | null>(null);
@@ -1350,6 +1353,59 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                   )}
                 </div>
               )}
+              <div className="w-full flex items-center gap-2 flex-wrap pt-2 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                <Input
+                  className="flex-1 min-w-[240px] h-7 font-mono text-[11.5px]"
+                  value={mcpSubUri}
+                  onChange={(e) => setMcpSubUri(e.target.value)}
+                  placeholder={`ontology://${session.ontology || ontology?.apiName || "mro"}/schema`}
+                  data-testid="playground-mcp-sub-uri"
+                />
+                <Button
+                  size="xs"
+                  loading={mcpBusy}
+                  data-testid="playground-mcp-subscribe"
+                  onClick={async () => {
+                    setMcpBusy(true);
+                    setMcpErr("");
+                    try {
+                      const sid = await ensureMCPSession(mcpVersion, mcpSessionId);
+                      const opts = mcpVersion === "2026-07-28" && !sid ? undefined : { protocolVersion: mcpVersion, sessionId: sid };
+                      const res = await callPlaygroundMCP(session, "resources/subscribe", { uri: mcpSubUri.trim() }, opts);
+                      setMcpRes(res);
+                      if (res.error) setMcpErr(`${res.error.code}: ${res.error.message}`);
+                    } catch (e) {
+                      setMcpErr((e as Error).message);
+                    } finally {
+                      setMcpBusy(false);
+                    }
+                  }}
+                >
+                  {t("aipSubgraphMatrix.mcpSubscribePreset")}
+                </Button>
+                <Button
+                  size="xs"
+                  loading={mcpBusy}
+                  data-testid="playground-mcp-unsubscribe"
+                  onClick={async () => {
+                    setMcpBusy(true);
+                    setMcpErr("");
+                    try {
+                      const sid = await ensureMCPSession(mcpVersion, mcpSessionId);
+                      const opts = mcpVersion === "2026-07-28" && !sid ? undefined : { protocolVersion: mcpVersion, sessionId: sid };
+                      const res = await callPlaygroundMCP(session, "resources/unsubscribe", { uri: mcpSubUri.trim() }, opts);
+                      setMcpRes(res);
+                      if (res.error) setMcpErr(`${res.error.code}: ${res.error.message}`);
+                    } catch (e) {
+                      setMcpErr((e as Error).message);
+                    } finally {
+                      setMcpBusy(false);
+                    }
+                  }}
+                >
+                  {t("aipSubgraphMatrix.mcpUnsubscribePreset")}
+                </Button>
+              </div>
             </CardBody>
           </Card>
 

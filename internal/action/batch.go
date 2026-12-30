@@ -6,15 +6,195 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
+
+var (
+	reBatchStepID  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
+	reBatchStepRef = regexp.MustCompile(`\{\{\s*\$batch\.([A-Za-z_][A-Za-z0-9_-]{0,63})(?:\.([A-Za-z_][A-Za-z0-9_]*))?\s*\}\}`)
+)
+
+type batchStepPKRegistry struct {
+	primary map[string]string
+	byType  map[string]map[string]string
+}
+
+func newBatchStepPKRegistry() *batchStepPKRegistry {
+	return &batchStepPKRegistry{
+		primary: map[string]string{},
+		byType:  map[string]map[string]string{},
+	}
+}
+
+func (r *batchStepPKRegistry) recordEdits(stepID string, edits []objstore.Edit) string {
+	stepID = strings.TrimSpace(stepID)
+	if stepID == "" {
+		return ""
+	}
+	if r.byType[stepID] == nil {
+		r.byType[stepID] = map[string]string{}
+	}
+	var primaryPK string
+	for _, ed := range edits {
+		if ed.Op == objstore.OpCreate && ed.Ref.PK != "" {
+			if primaryPK == "" {
+				primaryPK = ed.Ref.PK
+			}
+			if _, exists := r.byType[stepID][ed.Ref.Type]; !exists {
+				r.byType[stepID][ed.Ref.Type] = ed.Ref.PK
+			}
+		}
+	}
+	if primaryPK == "" {
+		for _, ed := range edits {
+			if ed.Op == objstore.OpModify && ed.Ref.PK != "" {
+				primaryPK = ed.Ref.PK
+				if _, exists := r.byType[stepID][ed.Ref.Type]; !exists {
+					r.byType[stepID][ed.Ref.Type] = ed.Ref.PK
+				}
+				break
+			}
+		}
+	}
+	if primaryPK != "" {
+		r.primary[stepID] = primaryPK
+	}
+	return primaryPK
+}
+
+func (r *batchStepPKRegistry) recordSummary(stepID string, sum EditSummary) string {
+	stepID = strings.TrimSpace(stepID)
+	if stepID == "" {
+		return ""
+	}
+	if r.byType[stepID] == nil {
+		r.byType[stepID] = map[string]string{}
+	}
+	var primaryPK string
+	for _, c := range sum.Created {
+		if c.PK != "" {
+			if primaryPK == "" {
+				primaryPK = c.PK
+			}
+			if _, exists := r.byType[stepID][c.Type]; !exists {
+				r.byType[stepID][c.Type] = c.PK
+			}
+		}
+	}
+	if primaryPK == "" {
+		for _, m := range sum.Modified {
+			if m.PK != "" {
+				primaryPK = m.PK
+				if _, exists := r.byType[stepID][m.Type]; !exists {
+					r.byType[stepID][m.Type] = m.PK
+				}
+				break
+			}
+		}
+	}
+	if primaryPK != "" {
+		r.primary[stepID] = primaryPK
+	}
+	return primaryPK
+}
+
+func (r *batchStepPKRegistry) lookup(stepID, objType string) (string, bool) {
+	if objType != "" {
+		if m := r.byType[stepID]; m != nil {
+			if pk, ok := m[objType]; ok && pk != "" {
+				return pk, true
+			}
+		}
+		return "", false
+	}
+	pk, ok := r.primary[stepID]
+	return pk, ok && pk != ""
+}
+
+func (r *batchStepPKRegistry) resolveParams(in map[string]any) (map[string]any, error) {
+	if len(in) == 0 {
+		return map[string]any{}, nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		rv, err := r.resolveValue(v)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = rv
+	}
+	return out, nil
+}
+
+func (r *batchStepPKRegistry) resolveValue(v any) (any, error) {
+	switch tv := v.(type) {
+	case string:
+		if !strings.Contains(tv, "$batch.") {
+			return tv, nil
+		}
+		var resolveErr error
+		replaced := reBatchStepRef.ReplaceAllStringFunc(tv, func(match string) string {
+			if resolveErr != nil {
+				return match
+			}
+			sub := reBatchStepRef.FindStringSubmatch(match)
+			stepID := sub[1]
+			objType := ""
+			if len(sub) > 2 {
+				objType = sub[2]
+			}
+			pk, ok := r.lookup(stepID, objType)
+			if !ok {
+				target := stepID
+				if objType != "" {
+					target += "." + objType
+				}
+				resolveErr = apperr.BadRequest("UNRESOLVED_BATCH_STEP_REF",
+					"symbolic batch reference %q does not match any primary key created by an earlier step", match).
+					WithDetails(map[string]any{"stepId": stepID, "target": target})
+				return match
+			}
+			return pk
+		})
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return replaced, nil
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			rv, err := r.resolveValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = rv
+		}
+		return out, nil
+	case []string:
+		out := make([]string, len(tv))
+		for i, item := range tv {
+			rv, err := r.resolveValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i], _ = rv.(string)
+		}
+		return out, nil
+	case map[string]any:
+		return r.resolveParams(tv)
+	default:
+		return v, nil
+	}
+}
 
 // batchOverlayLoader wraps a base ObjectLoader with in-memory mutations from earlier requests
 // inside an atomic applyBatch call so request k+1 reads objects created/modified/deleted by 0..k.
@@ -194,9 +374,10 @@ func clonePropMap(in map[string]any) map[string]any {
 	return out
 }
 
-// ApplyBatchAtomic validates and executes a batch of invocations of the same ActionType inside a
-// single atomic PostgreSQL transaction. If any item fails validation, authorization, criteria, or
-// commit constraints, the entire batch fails and zero mutations are persisted.
+// ApplyBatchAtomic validates and executes a batch of action invocations (homogeneous or heterogeneous
+// ActionTypes with optional symbolic {{$batch.<stepId>}} primary key references) inside a single
+// atomic PostgreSQL transaction. If any item fails validation, authorization, criteria, or commit
+// constraints, the entire batch fails and zero mutations are persisted.
 func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*ApplyResult, error) {
 	if len(reqs) == 0 {
 		return nil, apperr.BadRequest("INVALID_BATCH", "batch requests must not be empty")
@@ -218,31 +399,66 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		return nil, apperr.New(http.StatusNotImplemented, "ATOMIC_BATCH_UNSUPPORTED",
 			"configured committer does not support single-transaction atomic batches")
 	}
+	if first.Actor.ID == "" {
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
 	ont, err := e.resolveOntology(ctx, first.OntologyVersion)
 	if err != nil {
 		return nil, err
 	}
-	at, ok := ont.ActionTypes[first.ActionType]
-	if !ok {
-		return nil, apperr.New(http.StatusNotFound, "ACTION_TYPE_NOT_FOUND", "action type %q not found", first.ActionType)
+
+	type compiledEntry struct {
+		at       *spec.ActionType
+		env      *expr.Env
+		criteria []*expr.Program
 	}
-	if hasWriteback(at) {
-		return nil, apperr.BadRequest("ATOMIC_BATCH_WRITEBACK_UNSUPPORTED",
-			"action %q declares a WRITEBACK webhook and cannot run in atomic batch mode", at.APIName)
+	compiledByAction := map[string]compiledEntry{}
+	seenStepIDs := map[string]int{}
+	for idx, req := range reqs {
+		actName := strings.TrimSpace(req.ActionType)
+		if actName == "" {
+			return nil, apperr.BadRequest("INVALID_BATCH", "batch[%d]: actionType is required", idx).
+				WithDetails(map[string]any{"batchIndex": idx})
+		}
+		if sid := strings.TrimSpace(req.StepID); sid != "" {
+			if !reBatchStepID.MatchString(sid) {
+				return nil, apperr.BadRequest("INVALID_BATCH_STEP_ID",
+					"batch[%d]: stepId %q must match %s", idx, sid, reBatchStepID.String()).
+					WithDetails(map[string]any{"batchIndex": idx, "stepId": sid})
+			}
+			if prev, dup := seenStepIDs[sid]; dup {
+				return nil, apperr.BadRequest("DUPLICATE_BATCH_STEP_ID",
+					"batch[%d]: duplicate stepId %q (already used at batch[%d])", idx, sid, prev).
+					WithDetails(map[string]any{"batchIndex": idx, "stepId": sid, "previousIndex": prev})
+			}
+			seenStepIDs[sid] = idx
+		}
+		if _, cached := compiledByAction[actName]; !cached {
+			at, ok := ont.ActionTypes[actName]
+			if !ok {
+				return nil, apperr.New(http.StatusNotFound, "ACTION_TYPE_NOT_FOUND", "action type %q not found", actName).
+					WithDetails(map[string]any{"batchIndex": idx})
+			}
+			if hasWriteback(at) {
+				return nil, apperr.BadRequest("ATOMIC_BATCH_WRITEBACK_UNSUPPORTED",
+					"action %q declares a WRITEBACK webhook and cannot run in atomic batch mode", at.APIName).
+					WithDetails(map[string]any{"batchIndex": idx})
+			}
+			env, criteria, err := e.compiledAction(ont, at)
+			if err != nil {
+				return nil, err
+			}
+			compiledByAction[actName] = compiledEntry{at: at, env: env, criteria: criteria}
+		}
 	}
-	if first.Actor.ID == "" {
-		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
-	}
+
 	if prior, err := e.batchAnsweredBefore(ctx, reqs); prior != nil || err != nil {
 		return prior, err
-	}
-	env, criteria, err := e.compiledAction(ont, at)
-	if err != nil {
-		return nil, err
 	}
 
 	overlay := newBatchOverlayLoader(e.loader(ctx))
 	staged := e.withObjects(overlay)
+	stepPKs := newBatchStepPKRegistry()
 
 	inputs := make([]*CommitInput, 0, len(reqs))
 	totalTouched := map[objstore.ObjectRef]bool{}
@@ -251,13 +467,24 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		failAt := func(err error) error {
 			ae := apperr.As(err)
 			details := map[string]any{"batchIndex": idx}
+			if strings.TrimSpace(req.StepID) != "" {
+				details["stepId"] = strings.TrimSpace(req.StepID)
+			}
 			for k, v := range ae.Details {
 				details[k] = v
 			}
 			return apperr.New(ae.HTTPStatus, ae.Code, "batch[%d]: %s", idx, ae.Message).WithDetails(details)
 		}
 
-		rp, err := resolveParams(ont, at, req.Parameters)
+		entry := compiledByAction[strings.TrimSpace(req.ActionType)]
+		at, env, criteria := entry.at, entry.env, entry.criteria
+
+		resolvedInputParams, err := stepPKs.resolveParams(req.Parameters)
+		if err != nil {
+			return nil, failAt(err)
+		}
+
+		rp, err := resolveParams(ont, at, resolvedInputParams)
 		if err != nil {
 			return nil, failAt(err)
 		}
@@ -364,7 +591,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err != nil {
 			return nil, failAt(err)
 		}
-		auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
+		auditParams := maskCipherAuditParams(ont, at, resolvedInputParams, sealedMasks)
 		if len(expandedOS) > 0 {
 			auditParams = cloneMapShallow(auditParams)
 			auditParams["_expandedObjectSets"] = expandedOS
@@ -397,7 +624,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 
-		hash := requestHash(req.ActionType, req.Parameters, nil)
+		hash := requestHash(at.APIName, req.Parameters, nil)
 		summary := summarize(edits)
 		summary.SkippedRules = skippedRules
 		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summary}
@@ -425,6 +652,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			maps.Copy(objs, found)
 		}
 		overlay.applyEdits(ont, edits, objs)
+		stepPKs.recordEdits(req.StepID, edits)
 	}
 
 	results, err := bc.CommitBatch(ctx, inputs)

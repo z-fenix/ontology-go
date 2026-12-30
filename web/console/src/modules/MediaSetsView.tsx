@@ -142,6 +142,9 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [pipeForm, setPipeForm] = useState({
     name: "",
     targetActionType: "",
+    extractionMode: "SINGLE" as "SINGLE" | "SUBGRAPH",
+    childActionType: "",
+    childParentParam: "",
     attachmentParam: "",
     providerMode: "live" as "live" | "replay",
     autoCommitEnabled: true,
@@ -263,6 +266,22 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       await createMediaPipeline(session, selectedSetId, {
         name: pipeForm.name.trim(),
         targetActionType: pipeForm.targetActionType,
+        extractionMode: pipeForm.extractionMode,
+        subgraphBlueprint:
+          pipeForm.extractionMode === "SUBGRAPH" && pipeForm.childActionType
+            ? {
+                rootStepId: "root",
+                childExtractions: [
+                  {
+                    stepPrefix: "line",
+                    targetActionType: pipeForm.childActionType,
+                    parentBindings: pipeForm.childParentParam
+                      ? { [pipeForm.childParentParam]: "{{$batch.root}}" }
+                      : undefined,
+                  },
+                ],
+              }
+            : undefined,
         attachmentParam: pipeForm.attachmentParam || undefined,
         providerMode: pipeForm.providerMode,
         autoCommitEnabled: pipeForm.autoCommitEnabled,
@@ -1360,6 +1379,46 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
               </Select>
             </div>
           </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div>
+              <FieldLabel>{t("aipSubgraphMatrix.extractionModeLabel")}</FieldLabel>
+              <Select
+                className="w-full"
+                value={pipeForm.extractionMode}
+                onChange={(e) => setPipeForm((s) => ({ ...s, extractionMode: e.target.value as "SINGLE" | "SUBGRAPH" }))}
+              >
+                <option value="SINGLE">{t("aipSubgraphMatrix.modeSingle")}</option>
+                <option value="SUBGRAPH">{t("aipSubgraphMatrix.modeSubgraph")}</option>
+              </Select>
+            </div>
+            {pipeForm.extractionMode === "SUBGRAPH" && (
+              <div>
+                <FieldLabel>{t("aipSubgraphMatrix.childActionLabel")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={pipeForm.childActionType}
+                  onChange={(e) => setPipeForm((s) => ({ ...s, childActionType: e.target.value }))}
+                >
+                  <option value="">--</option>
+                  {actionList.map((a) => (
+                    <option key={a.apiName} value={a.apiName}>
+                      {resolveLabel(a)} ({a.apiName})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+          {pipeForm.extractionMode === "SUBGRAPH" && (
+            <div>
+              <FieldLabel>{t("aipSubgraphMatrix.parentParamLabel")}</FieldLabel>
+              <Input
+                value={pipeForm.childParentParam}
+                onChange={(e) => setPipeForm((s) => ({ ...s, childParentParam: e.target.value }))}
+                placeholder="poId ({{$batch.root}})"
+              />
+            </div>
+          )}
           <div>
             <FieldLabel>
               {t("extractionPipelines.thresholdLabel")}: {Math.round(pipeForm.autoCommitThreshold * 100)}%

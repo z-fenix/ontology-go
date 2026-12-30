@@ -85,7 +85,7 @@ var erasureCategories = []erasureCategory{
 	{name: "agentSessions", tables: []string{"agent.approval", "agent.event", "agent.message_feedback", "agent.message", "agent.tool_call",
 		"agent.tool_spill", "agent.turn", "agent.session", "agent.autonomous_run", "agent.execution_span", "agent.execution_trace"}},
 	{name: "agentMemory", tables: []string{"agent.memory", "agent.domain_memory"}},
-	{name: "agentConfiguration", tables: []string{"agent.online_eval_result", "agent.online_eval_policy", "agent.eval_run", "agent.eval_suite",
+	{name: "agentConfiguration", tables: []string{"agent.online_eval_result", "agent.online_eval_policy", "agent.eval_matrix_run", "agent.eval_run", "agent.eval_suite",
 		"agent.workflow_run", "agent.workflow_def", "agent.prompt_version", "agent.quota_policy"}},
 	{name: "analyses", tables: []string{"query.object_set", "query.saved_object_set_acl", "query.saved_object_set", "query.quiver_board_share",
 		"query.quiver_board", "query.vertex_graph_view_share", "query.vertex_graph_view", "query.live_report_share",

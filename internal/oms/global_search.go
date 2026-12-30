@@ -187,6 +187,23 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+			if wantKind("SKILL_TYPE") {
+				for _, sk := range compiled.SkillTypes {
+					if sk == nil {
+						continue
+					}
+					addIfMatch(CatalogSearchItem{
+						ID:          "SKILL_TYPE:" + ont.APIName + ":" + sk.APIName,
+						Kind:        "SKILL_TYPE",
+						Ontology:    ont.APIName,
+						APIName:     sk.APIName,
+						DisplayName: firstNonEmpty(sk.DisplayName, sk.APIName),
+						Description: sk.Description,
+						I18n:        sk.I18n,
+						TargetPage:  "agent-studio",
+					})
+				}
+			}
 			if wantKind("AGENT_TYPE") {
 				for _, ag := range compiled.AgentTypes {
 					if ag == nil {

@@ -14,6 +14,7 @@ import (
 type CitationRef struct {
 	Kind       string `json:"kind"` // object | document
 	Raw        string `json:"raw"`
+	Ontology   string `json:"ontology,omitempty"`
 	ObjectType string `json:"objectType,omitempty"`
 	PK         string `json:"pk,omitempty"`
 	MediaSet   string `json:"mediaSet,omitempty"`
@@ -84,6 +85,26 @@ func (s *AllowedCitationSet) AddObject(objectType, pk string) {
 		return
 	}
 	s.objects[ot+"\x00"+id] = true
+}
+
+// AddFederatedObject records an authorized object from a federated upstream ontology under its
+// ontology-qualified key, alias-qualified key (when provided), and unqualified objectType key.
+func (s *AllowedCitationSet) AddFederatedObject(ontology, alias, objectType, pk string) {
+	if s == nil {
+		return
+	}
+	ot := strings.TrimSpace(objectType)
+	id := strings.TrimSpace(pk)
+	if ot == "" || id == "" {
+		return
+	}
+	s.AddObject(ot, id)
+	if ont := strings.TrimSpace(ontology); ont != "" {
+		s.AddObject(ont+"."+ot, id)
+	}
+	if al := strings.TrimSpace(alias); al != "" {
+		s.AddObject(al+"."+ot, id)
+	}
 }
 
 // AddDocument records an authorized media document (and optional 1-based page number).
@@ -189,6 +210,16 @@ func (s *AllowedCitationSet) IngestToolOutput(toolName string, input map[string]
 	if s == nil || output == nil {
 		return
 	}
+	// If the tool queried a federated "<alias>.<ObjectType>", record the alias prefix so
+	// both [[obj:<alias>.<Type>:<PK>]] and ri.object.<ont>.<Type>.<PK> verify without DB probes.
+	aliasPrefix := ""
+	if input != nil {
+		if otArg, _ := input["objectType"].(string); strings.Contains(otArg, ".") {
+			if al, _, ok := strings.Cut(strings.TrimSpace(otArg), "."); ok {
+				aliasPrefix = al
+			}
+		}
+	}
 	if rawStr, ok := output.(string); ok {
 		cleaned := strings.TrimSpace(rawStr)
 		if m := reCitationUntrustedEnvelope.FindStringSubmatch(cleaned); len(m) == 2 {
@@ -196,58 +227,63 @@ func (s *AllowedCitationSet) IngestToolOutput(toolName string, input map[string]
 		}
 		var parsed any
 		if err := json.Unmarshal([]byte(cleaned), &parsed); err == nil {
-			s.IngestValue(parsed)
+			s.ingestValueWithAlias(parsed, aliasPrefix)
 			return
 		}
 		// Fallback: scan any authorized ri.object.* RIDs emitted in plain-text tool outputs (e.g. markdown context).
 		for _, match := range reObjRID.FindAllStringSubmatch(cleaned, -1) {
 			if len(match) == 4 {
-				s.AddObject(match[2], match[3])
+				s.AddFederatedObject(match[1], aliasPrefix, match[2], match[3])
 			}
 		}
 		return
 	}
-	s.IngestValue(output)
+	s.ingestValueWithAlias(output, aliasPrefix)
 }
 
 // IngestValue recursively extracts authorized objects and document chunks from any decoded JSON structure.
 func (s *AllowedCitationSet) IngestValue(v any) {
+	s.ingestValueWithAlias(v, "")
+}
+
+func (s *AllowedCitationSet) ingestValueWithAlias(v any, aliasPrefix string) {
 	if s == nil || v == nil {
 		return
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		s.ingestMap(x)
+		s.ingestMap(x, aliasPrefix)
 	case []any:
 		for _, item := range x {
-			s.IngestValue(item)
+			s.ingestValueWithAlias(item, aliasPrefix)
 		}
 	case []map[string]any:
 		for _, item := range x {
-			s.ingestMap(item)
+			s.ingestMap(item, aliasPrefix)
 		}
 	case string:
 		for _, match := range reObjRID.FindAllStringSubmatch(x, -1) {
 			if len(match) == 4 {
-				s.AddObject(match[2], match[3])
+				s.AddFederatedObject(match[1], aliasPrefix, match[2], match[3])
 			}
 		}
 	}
 }
 
-func (s *AllowedCitationSet) ingestMap(m map[string]any) {
+func (s *AllowedCitationSet) ingestMap(m map[string]any, aliasPrefix string) {
 	if len(m) == 0 {
 		return
 	}
-	// 1. Object identity: (type|objectType, pk|objectPk) or rid.
-	ot := firstMapString(m, "type", "objectType")
+	// 1. Object identity: (type|objectType|_objectType, pk|objectPk) or rid.
+	ontName := firstMapString(m, "_ontology", "ontology", "sourceOntology")
+	ot := firstMapString(m, "type", "objectType", "_objectType")
 	pk := firstMapString(m, "pk", "objectPk")
 	if ot != "" && pk != "" && ot != "object" && ot != "document" && ot != "text" && ot != "tool_result" {
-		s.AddObject(ot, pk)
+		s.AddFederatedObject(ontName, aliasPrefix, ot, pk)
 	}
 	if rid := firstMapString(m, "rid"); rid != "" {
 		if match := reObjRID.FindStringSubmatch(rid); len(match) == 4 {
-			s.AddObject(match[2], match[3])
+			s.AddFederatedObject(match[1], aliasPrefix, match[2], match[3])
 		}
 	}
 
@@ -273,7 +309,7 @@ func (s *AllowedCitationSet) ingestMap(m map[string]any) {
 	for _, val := range m {
 		switch val.(type) {
 		case map[string]any, []any, []map[string]any:
-			s.IngestValue(val)
+			s.ingestValueWithAlias(val, aliasPrefix)
 		}
 	}
 }
@@ -319,6 +355,9 @@ func firstMapInt(m map[string]any, keys ...string) int {
 
 func verifyCitationRef(ref CitationRef, allowed *AllowedCitationSet) (bool, string) {
 	if ref.Kind == "object" {
+		if ref.Ontology != "" && allowed.HasObject(ref.Ontology+"."+ref.ObjectType, ref.PK) {
+			return true, ""
+		}
 		if allowed.HasObject(ref.ObjectType, ref.PK) {
 			return true, ""
 		}
@@ -421,6 +460,7 @@ func extractTextCitations(text string) []textCitationMatch {
 			ref: CitationRef{
 				Kind:       "object",
 				Raw:        raw,
+				Ontology:   strings.TrimSpace(text[idx[2]:idx[3]]),
 				ObjectType: strings.TrimSpace(text[idx[4]:idx[5]]),
 				PK:         strings.TrimSpace(text[idx[6]:pkEnd]),
 			},

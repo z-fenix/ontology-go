@@ -114,6 +114,17 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 				}, "seeds"),
 			},
 			ToolDef{
+				Name:        "ontology_interface_search",
+				Description: "Search across local and cross-ontology federated ObjectTypes implementing a declared or imported InterfaceType (strictly read-only, dual-side security trimmed).",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"interfaceType":    propStr("InterfaceType apiName (local or '<alias>.<InterfaceType>')."),
+					"where":            map[string]any{"type": "object", "description": "Optional filter DSL over interface properties."},
+					"includeFederated": map[string]any{"type": "boolean", "description": "Include same-org federated implementers (default true)."},
+					"pageSize":         map[string]any{"type": "integer", "description": "Page size (default 20, max 100)."},
+				}, "interfaceType"),
+			},
+			ToolDef{
 				Name:        "search_media_chunks",
 				Description: "Search governed Media Sets documents (PDF/Excel/CSV/Markdown) with pgvector hybrid RAG under the caller's Tenant RLS, Restricted View, OpenFGA, and CBAC Markings permissions. Returns traceable citations like [filename · 第 N 页].",
 				ReadOnly:    true, Category: "media",
@@ -295,9 +306,23 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 		},
 		ToolDef{
 			Name:        "skill_load",
-			Description: "Load the full instructions of a domain SKILL.md playbook by name.",
+			Description: "Load the full instructions of a declarative ontology SkillType or domain SKILL.md playbook by name.",
 			ReadOnly:    true, Category: "meta",
 			InputSchema: objSchema(map[string]any{"name": propStr("Skill name from the Available Domain Skills list.")}, "name"),
+		},
+		ToolDef{
+			Name:        ToolAskClarification,
+			Description: "Suspend the current turn and present a typed structured form to the user when required non-default parameters for an action or query are missing. Supports enum options, optionsFrom dynamic dropdowns hydrated under caller permissions, and numeric/pattern validation.",
+			ReadOnly:    false, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"question":         propStr("Clear question explaining what missing information is needed."),
+				"targetActionType": propStr("Optional ActionType apiName whose missing required parameters should be auto-included."),
+				"fields": map[string]any{
+					"type":        "array",
+					"description": "Typed structured fields to ask the user (name, label, type, required, enum, optionsFrom, min, max, pattern).",
+					"items":       map[string]any{"type": "object"},
+				},
+			}, "question"),
 		},
 		ToolDef{
 			Name:        "tool_output_read",
@@ -425,7 +450,26 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	return tools
 }
 
-// objectTypeAllowedByAgent verifies an AgentType's (or delegated session's intersected) capabilities.objectTypes allowlist (supporting @Interface).
+// resolveFederatedObjectTarget splits "<alias>.<ObjectType>" or "<upstreamOnt>.<ObjectType>"
+// into (targetOntology, remoteObjectType, alias, isFederated). Local objectTypes return ("", objectType, "", false).
+func resolveFederatedObjectTarget(ont *spec.CompiledOntology, objectType string) (targetOnt, remoteType, alias string, isFed bool) {
+	prefix, name, hasDot := strings.Cut(strings.TrimSpace(objectType), ".")
+	if !hasDot || ont == nil {
+		return "", strings.TrimSpace(objectType), "", false
+	}
+	for _, imp := range ont.Imports {
+		if imp.Alias == prefix || imp.Ontology == prefix {
+			return imp.Ontology, name, imp.Alias, true
+		}
+	}
+	if impOT := ont.ImportedObjectTypes[prefix+"."+name]; impOT != nil {
+		return impOT.Ontology, impOT.APIName, impOT.Alias, true
+	}
+	return "", strings.TrimSpace(objectType), "", false
+}
+
+// objectTypeAllowedByAgent verifies an AgentType's (or delegated session's intersected) capabilities.objectTypes
+// allowlist, supporting local ObjectTypes, @InterfaceTypes, and federated <alias>.<ObjectType> / @<alias>.<InterfaceType>.
 func objectTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, objectType string) error {
 	if ont == nil || sess == nil || objectType == "" {
 		return nil
@@ -434,22 +478,48 @@ func objectTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, objectT
 	if effCaps == nil || effCaps.ObjectTypes == nil {
 		return nil
 	}
+	reqTargetOnt, reqRemoteType, reqAlias, isFed := resolveFederatedObjectTarget(ont, objectType)
 	for _, allowed := range effCaps.ObjectTypes {
 		if allowed == objectType {
 			return nil
 		}
+		if isFed && strings.Contains(allowed, ".") && !strings.HasPrefix(allowed, "@") {
+			aOnt, aRemote, aAlias, aFed := resolveFederatedObjectTarget(ont, allowed)
+			if aFed && aRemote == reqRemoteType && (aOnt == reqTargetOnt || (aAlias != "" && aAlias == reqAlias)) {
+				return nil
+			}
+		}
 		if strings.HasPrefix(allowed, "@") {
 			ifaceName := strings.TrimPrefix(allowed, "@")
-			if ot := ont.ObjectTypes[objectType]; ot != nil {
-				for _, impl := range ot.Implements {
-					if impl == ifaceName {
-						return nil
+			if !isFed {
+				if ot := ont.ObjectTypes[objectType]; ot != nil {
+					for _, impl := range ot.Implements {
+						if impl == ifaceName {
+							return nil
+						}
 					}
 				}
 			}
 		}
 	}
 	return fmt.Errorf("CAPABILITY_DENIED: agentType %q is not authorized to read objectType %q", sess.AgentType, objectType)
+}
+
+func interfaceTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, ifaceName string) error {
+	if ont == nil || sess == nil || ifaceName == "" {
+		return nil
+	}
+	effCaps := EffectiveSessionCapabilities(ont, sess)
+	if effCaps == nil || effCaps.ObjectTypes == nil {
+		return nil
+	}
+	clean := strings.TrimPrefix(strings.TrimSpace(ifaceName), "@")
+	for _, allowed := range effCaps.ObjectTypes {
+		if strings.TrimPrefix(allowed, "@") == clean {
+			return nil
+		}
+	}
+	return fmt.Errorf("CAPABILITY_DENIED: agentType %q is not authorized to query interfaceType %q", sess.AgentType, clean)
 }
 
 // multimodalObjectTypesForSession returns the sorted list of in-scope ObjectTypes that declare
@@ -505,17 +575,42 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 			}
 		}
 	}
+	if tool.Name == "ontology_interface_search" {
+		if err := interfaceTypeAllowedByAgent(ont, sess, strArg(args, "interfaceType")); err != nil {
+			return err.Error(), true
+		}
+	}
+
+	resolveTargetBackend := func(otArg string) (*mcp.Backend, string, string) {
+		targetOnt, remoteType, _, isFed := resolveFederatedObjectTarget(ont, otArg)
+		if isFed && targetOnt != "" {
+			return rt.backendFor(targetOnt), remoteType, targetOnt
+		}
+		return backend, otArg, sess.Ontology
+	}
 
 	switch tool.Name {
 	case "ontology_describe":
-		_, md := mcp.Describe(ont, strArg(args, "objectType"))
+		otArg := strArg(args, "objectType")
+		if targetOnt, remoteType, _, isFed := resolveFederatedObjectTarget(ont, otArg); isFed && ont != nil {
+			if imp := ont.ImportedObjectTypes[targetOnt+"."+remoteType]; imp != nil {
+				b, _ := json.MarshalIndent(imp, "", "  ")
+				return string(b), false
+			}
+		}
+		_, md := mcp.Describe(ont, otArg)
 		return md, false
 
 	case "ontology_get":
-		out, err := backend.GetObject(ctx, hdrs, strArg(args, "objectType"), strArg(args, "pk"))
+		tb, targetType, targetOnt := resolveTargetBackend(strArg(args, "objectType"))
+		out, err := tb.GetObject(ctx, hdrs, targetType, strArg(args, "pk"))
+		if err == nil && out != nil && targetOnt != sess.Ontology {
+			out["_ontology"] = targetOnt
+		}
 		return formatBackendOut(out, err)
 
 	case "ontology_search":
+		tb, targetType, targetOnt := resolveTargetBackend(strArg(args, "objectType"))
 		body := map[string]any{}
 		if w, ok := args["where"].(map[string]any); ok && w != nil {
 			body["where"] = w
@@ -527,21 +622,64 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 			ps = 100
 		}
 		body["pageSize"] = ps
-		out, err := backend.Search(ctx, hdrs, strArg(args, "objectType"), body)
+		out, err := tb.Search(ctx, hdrs, targetType, body)
+		if err == nil && out != nil && targetOnt != sess.Ontology {
+			out["_ontology"] = targetOnt
+		}
 		return formatBackendOut(out, err)
 
 	case "ontology_aggregate":
+		tb, targetType, targetOnt := resolveTargetBackend(strArg(args, "objectType"))
 		body := map[string]any{}
 		for _, k := range []string{"where", "groupBy", "metrics", "limit"} {
 			if v, ok := args[k]; ok {
 				body[k] = v
 			}
 		}
-		out, err := backend.Aggregate(ctx, hdrs, strArg(args, "objectType"), body)
+		out, err := tb.Aggregate(ctx, hdrs, targetType, body)
+		if err == nil && out != nil && targetOnt != sess.Ontology {
+			out["_ontology"] = targetOnt
+		}
 		return formatBackendOut(out, err)
 
 	case "ontology_links":
-		out, err := backend.Links(ctx, hdrs, strArg(args, "objectType"), strArg(args, "pk"), strArg(args, "link"), intArgVal(args, "pageSize"))
+		tb, targetType, targetOnt := resolveTargetBackend(strArg(args, "objectType"))
+		out, err := tb.Links(ctx, hdrs, targetType, strArg(args, "pk"), strArg(args, "link"), intArgVal(args, "pageSize"))
+		if err == nil && out != nil && targetOnt != sess.Ontology {
+			out["_ontology"] = targetOnt
+		}
+		return formatBackendOut(out, err)
+
+	case "ontology_interface_search":
+		ifaceName := strings.TrimPrefix(strings.TrimSpace(strArg(args, "interfaceType")), "@")
+		if ifaceName == "" {
+			return "interfaceType is required", true
+		}
+		body := map[string]any{"includeFederated": true}
+		if incFed, ok := args["includeFederated"].(bool); ok {
+			body["includeFederated"] = incFed
+		}
+		if w, ok := args["where"].(map[string]any); ok && w != nil {
+			body["where"] = w
+		}
+		ps := intArgVal(args, "pageSize")
+		if ps <= 0 {
+			ps = 20
+		} else if ps > 100 {
+			ps = 100
+		}
+		body["pageSize"] = ps
+		// If querying an imported upstream interface `<alias>.<Iface>`, route to the provider ontology
+		// with includeFederated=true so both provider and downstream implementers are searched.
+		if alias, remoteIface, hasDot := strings.Cut(ifaceName, "."); hasDot && ont != nil {
+			for _, imp := range ont.Imports {
+				if imp.Alias == alias || imp.Ontology == alias {
+					out, err := rt.backendFor(imp.Ontology).InterfaceSearch(ctx, hdrs, remoteIface, body)
+					return formatBackendOut(out, err)
+				}
+			}
+		}
+		out, err := backend.InterfaceSearch(ctx, hdrs, ifaceName, body)
 		return formatBackendOut(out, err)
 
 	case "ontology_context":
@@ -635,10 +773,7 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 		return string(b), false
 
 	case "skill_load":
-		if rt.Skills == nil {
-			return "skill registry not configured", true
-		}
-		sk, ok := rt.Skills.Load(strArg(args, "name"))
+		sk, ok := LoadSkillForSession(ont, sess, rt.Skills, strArg(args, "name"))
 		if !ok {
 			return fmt.Sprintf("skill %q not found", strArg(args, "name")), true
 		}

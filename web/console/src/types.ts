@@ -975,11 +975,34 @@ export interface AgentTypeCapabilities {
   linkTypes?: string[];
   actionTypes?: string[];
   functionTypes?: string[];
+  skills?: string[];
   savedObjectSets?: string[];
   mcpServers?: string[];
   knowledgeSources?: AgentKnowledgeSource[];
   subAgents?: string[];
   allowReadTools?: boolean;
+}
+
+export interface SkillStep {
+  id: string;
+  title: string;
+  instruction: string;
+  actionType?: string;
+  functionType?: string;
+}
+
+export interface SkillType {
+  apiName: string;
+  displayName?: string;
+  description: string;
+  i18n?: I18nMap;
+  triggers?: string[];
+  when?: string;
+  steps?: SkillStep[];
+  body?: string;
+  actionTypes?: string[];
+  functionTypes?: string[];
+  tags?: string[];
 }
 
 export interface ModelEndpointHealth {
@@ -1140,6 +1163,7 @@ export interface CompiledOntology {
   objectViews?: Record<string, ObjectViewSpec>;
   workshopApps?: Record<string, WorkshopAppSpec>;
   writebackSinks?: Record<string, WritebackSinkSpec>;
+  skillTypes?: Record<string, SkillType>;
   agentTypes?: Record<string, AgentType>;
 }
 
@@ -1538,6 +1562,7 @@ export interface HealthCheckResult {
     | "NUMERIC_BOUNDS"
     | "DISTRIBUTION"
     | "CUSTOM_PREDICATE"
+    | "CROSS_OBJECT_INVARIANT"
     | string;
   status: "HEALTHY" | "WARNING" | "UNHEALTHY" | "ERROR" | string;
   severity: "INFO" | "WARNING" | "CRITICAL" | string;
@@ -3862,6 +3887,50 @@ export interface MediaFieldCitation {
   bboxes?: CitationBBox[];
 }
 
+export interface SubgraphChildSpec {
+  stepPrefix?: string;
+  relationName?: string;
+  targetObjectType?: string;
+  targetActionType: string;
+  parentBindings?: Record<string, string>;
+  instructions?: string;
+}
+
+export interface SubgraphBlueprint {
+  rootStepId?: string;
+  childExtractions: SubgraphChildSpec[];
+}
+
+export interface ExtractedChildRecord {
+  relationName?: string;
+  stepId: string;
+  rowIndex: number;
+  targetObjectType?: string;
+  targetActionType: string;
+  fields: Record<string, unknown>;
+  fieldCitations?: MediaFieldCitation[];
+  rowBboxes?: CitationBBox[];
+  citationBboxes?: Record<string, CitationBBox[]>;
+  minConfidence: number;
+}
+
+export interface SubgraphExtractionPayload {
+  rootStepId: string;
+  children: ExtractedChildRecord[];
+}
+
+export interface ChildCitationBBoxEntry {
+  stepId: string;
+  relationName?: string;
+  rowIndex: number;
+  targetActionType: string;
+  targetObjectType?: string;
+  page: number;
+  rowBboxes?: CitationBBox[];
+  fieldBboxes?: Record<string, CitationBBox[]>;
+  minConfidence: number;
+}
+
 export interface MediaExtractionDraft {
   id: string;
   orgId: string;
@@ -3872,6 +3941,7 @@ export interface MediaExtractionDraft {
   pipelineId?: string;
   targetObjectType?: string;
   targetActionType: string;
+  extractionMode?: "SINGLE" | "SUBGRAPH" | string;
   providerMode: "live" | "replay" | string;
   providerName?: string;
   modelName?: string;
@@ -3879,6 +3949,8 @@ export interface MediaExtractionDraft {
   extractedFields: Record<string, unknown>;
   fieldCitations: MediaFieldCitation[];
   citationBboxes?: Record<string, CitationBBox[]>;
+  subgraphPayload?: SubgraphExtractionPayload;
+  childCitationBboxes?: ChildCitationBBoxEntry[];
   minConfidence?: number;
   warnings: string[];
   status: "PENDING_REVIEW" | "AUTO_COMMITTED" | "SUBMITTED" | "REJECTED" | string;
@@ -3903,6 +3975,8 @@ export interface MediaExtractionPipeline {
   triggerOnIngest: boolean;
   targetObjectType?: string;
   targetActionType: string;
+  extractionMode?: "SINGLE" | "SUBGRAPH" | string;
+  subgraphBlueprint?: SubgraphBlueprint;
   attachmentParam?: string;
   providerMode: "live" | "replay" | string;
   modelName?: string;
@@ -3923,6 +3997,8 @@ export interface MediaExtractionPipelineInput {
   triggerOnIngest?: boolean;
   targetObjectType?: string;
   targetActionType: string;
+  extractionMode?: "SINGLE" | "SUBGRAPH";
+  subgraphBlueprint?: SubgraphBlueprint;
   attachmentParam?: string;
   providerMode?: "live" | "replay";
   modelName?: string;
@@ -4022,7 +4098,107 @@ export interface ObjectCommentMutationResult {
 
 export interface MediaCommitDraftResult {
   draft: MediaExtractionDraft;
-  actionResult: Record<string, unknown>;
+  actionResult?: Record<string, unknown>;
+  batchResult?: Record<string, unknown>;
+  stagedInScenario?: boolean;
+  scenarioId?: string;
+  scenario?: Record<string, unknown>;
+}
+
+export interface ClarificationOptionsSource {
+  objectType: string;
+  valueProperty?: string;
+  labelProperty?: string;
+  where?: Record<string, unknown>;
+  limit?: number;
+}
+
+export interface ClarificationOption {
+  value: string;
+  label: string;
+}
+
+export interface ClarificationField {
+  name: string;
+  label: string;
+  description?: string;
+  type: "string" | "integer" | "number" | "boolean" | "date" | "timestamp" | "enum" | "objectRef" | string;
+  required: boolean;
+  default?: unknown;
+  enum?: string[];
+  optionsFrom?: ClarificationOptionsSource;
+  options?: ClarificationOption[];
+  min?: number;
+  max?: number;
+  pattern?: string;
+}
+
+export interface PendingClarification {
+  clarificationId: string;
+  sessionId: string;
+  turnId: string;
+  callId: string;
+  targetActionType?: string;
+  targetToolName?: string;
+  question: string;
+  fields: ClarificationField[];
+  createdAt: string;
+}
+
+export interface EvalMatrixModelSpec {
+  provider?: string;
+  model: string;
+  label?: string;
+}
+
+export interface EvalMatrixPromptSpec {
+  id?: string;
+  versionTag?: string;
+  systemPrompt?: string;
+  promptTemplate?: string;
+  temperature?: number;
+}
+
+export interface EvalMatrixCell {
+  cellId: string;
+  provider?: string;
+  model: string;
+  promptVersionId?: string;
+  promptVersionTag: string;
+  evalRunId: string;
+  status: "PASSED" | "FAILED" | string;
+  totalCases: number;
+  passedCases: number;
+  passRate: number;
+  avgScore: number;
+  securityCases: number;
+  securityPassed: number;
+  securityPassRate: number;
+  citationCheckedCases: number;
+  zeroUnverifiedCitationRate: number;
+  p95LatencyMs: number;
+  totalTokens: number;
+  totalCostCny: number;
+  isParetoOptimal: boolean;
+}
+
+export interface EvalMatrixRun {
+  id: string;
+  orgId: string;
+  suiteId?: string;
+  suiteName: string;
+  ontology: string;
+  targetKind: string;
+  targetName: string;
+  providerMode: "live" | "replay" | string;
+  models: EvalMatrixModelSpec[];
+  promptVersions: EvalMatrixPromptSpec[];
+  cells: EvalMatrixCell[];
+  paretoFrontier: string[];
+  recommendedCell?: EvalMatrixCell;
+  status: "COMPLETED" | "FAILED" | string;
+  triggeredBy?: string;
+  createdAt: string;
 }
 
 export interface MediaDocumentVersion {

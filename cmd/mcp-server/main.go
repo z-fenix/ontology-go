@@ -69,9 +69,6 @@ func main() {
 		loader.Actor = omsActor
 		return loader
 	}, nil)
-	if dsn := os.Getenv("ONTO_DB_DSN"); dsn != "" {
-		go oms.ListenAllVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, reg.OnVersionChange)
-	}
 
 	s := &mcp.Server{
 		Ontologies: reg,
@@ -100,6 +97,14 @@ func main() {
 			MaxDuration:  envDuration("ONTO_MCP_LISTEN_MAX", 30*time.Minute),
 			MaxResources: envInt("ONTO_MCP_MAX_SUBSCRIPTIONS", 100),
 		},
+	}
+	if dsn := os.Getenv("ONTO_DB_DSN"); dsn != "" {
+		connectPG := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
+		go oms.ListenAllVersions(ctx, connectPG, func(ontName string, ver int64) {
+			reg.OnVersionChange(ontName, ver)
+			s.NotifyVersionChange(ontName, ver)
+		})
+		go mcp.ListenOutbox(ctx, connectPG, s.NotifyObjectChange)
 	}
 	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(s.Routes())), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

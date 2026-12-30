@@ -51,6 +51,7 @@ type Server struct {
 	sessionMu       sync.Mutex
 	ephemeralKey    []byte
 	revokedSessions map[string]int64
+	subs            *subscriptionManager
 }
 
 func (s *Server) now() time.Time {
@@ -163,6 +164,7 @@ func (s *Server) serveDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.revokeSession(st.Nonce, st.Expires, s.now())
+	s.subManager().clearSession("sess:" + st.Nonce)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -171,13 +173,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		rpcErr(w, http.StatusForbidden, nil, CodeInvalidRequest, "origin not allowed", nil)
 		return
 	}
+	if r.Method == http.MethodGet {
+		s.serveGetStream(w, r)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		s.serveDeleteSession(w, r)
 		return
 	}
 	if r.Method != http.MethodPost {
-		// Streamable HTTP accepts POST (JSON-RPC) and DELETE (close Mcp-Session-Id).
-		w.Header().Set("Allow", "POST, DELETE")
+		// Streamable HTTP accepts GET (SSE notifications), POST (JSON-RPC) and DELETE (close Mcp-Session-Id).
+		w.Header().Set("Allow", "GET, POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -250,9 +256,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// Determine whether this call uses an initialized handshake session or stateless 2026-07-28 headers.
 	useSessionMode := rawSessionID != "" || isHandshakeProtocolVersion(hdrVersion)
 	var (
-		p             auth.Principal
-		negotiatedVer string
-		clientCaps    map[string]json.RawMessage
+		p              auth.Principal
+		negotiatedVer  string
+		clientCaps     map[string]json.RawMessage
+		sessionNonce   string
+		sessionExpires int64
 	)
 
 	if useSessionMode {
@@ -282,6 +290,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		negotiatedVer = sess.Version
 		clientCaps = mergeClientCapabilities(sess.Capabilities, bp.Meta)
+		sessionNonce = sess.Nonce
+		sessionExpires = sess.Expires
 		w.Header().Set(SessionHeader, rawSessionID)
 		w.Header().Set("MCP-Protocol-Version", negotiatedVer)
 	} else {
@@ -335,6 +345,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.replyForVersion(w, req.ID, negotiatedVer, res)
 		return
+	case "resources/subscribe":
+		s.handleResourcesSubscribe(w, r, &req, &bp, ont, p, negotiatedVer, sessionNonce, sessionExpires)
+		return
+	case "resources/unsubscribe":
+		s.handleResourcesUnsubscribe(w, &req, &bp, ont, p, negotiatedVer, sessionNonce)
+		return
 	case "prompts/list":
 		s.replyForVersion(w, req.ID, negotiatedVer, s.listPrompts(ont))
 		return
@@ -363,7 +379,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.replyForVersion(w, req.ID, negotiatedVer, res)
 		return
 	case "subscriptions/listen":
-		s.listen(w, r, req.ID, req.Params, ont)
+		sessKey, _ := s.sessionSubscriptionKey(ont, p, sessionNonce)
+		s.listenWithSession(w, r, req.ID, req.Params, ont, sessKey)
 		return
 	}
 	switch req.Method {
@@ -507,9 +524,9 @@ func (s *Server) checkHeaders(r *http.Request, req *rpcRequest, bp *baseParams) 
 		return mismatch("Mcp-Method header %q does not match method %q", m, req.Method)
 	}
 	switch req.Method {
-	case "tools/call", "resources/read", "prompts/get":
+	case "tools/call", "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get":
 		want := bp.Name
-		if req.Method == "resources/read" {
+		if req.Method == "resources/read" || req.Method == "resources/subscribe" || req.Method == "resources/unsubscribe" {
 			want = bp.URI
 		}
 		got, ok := decodeHeaderValue(r.Header.Get("Mcp-Name"))

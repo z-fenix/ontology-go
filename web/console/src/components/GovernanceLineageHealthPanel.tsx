@@ -158,16 +158,57 @@ function healthTone(status?: string): BadgeTone {
   }
 }
 
-/** Sample objects and the error behind a check; the server sends them to ontology owners only. */
-function HealthDetails({ details }: { details?: Record<string, unknown> }) {
+/** Sample objects, invariant metadata, and error details behind a check; samplePKs are sent to ontology owners only. */
+function HealthDetails({ details, checkKind }: { details?: Record<string, unknown>; checkKind?: string }) {
   const { t } = useTranslation();
   const samples = Array.isArray(details?.samplePKs) ? details.samplePKs.map(String) : [];
   const error = typeof details?.error === "string" ? details.error : "";
-  if (!samples.length && !error) return null;
+  const isInvariant = checkKind === "CROSS_OBJECT_INVARIANT";
+  const invKind = typeof details?.invariantKind === "string" ? details.invariantKind : "";
+  const invLink = typeof details?.link === "string" ? details.link : "";
+  const violationCount = typeof details?.violationCount === "number" ? details.violationCount : undefined;
+  if (!samples.length && !error && !isInvariant) return null;
   return (
-    <p className="mt-0.5 break-words font-mono text-[11px] text-slate-500 dark:text-slate-400">
-      {error || `${t("common.sampleObjects")}: ${samples.join(", ")}`}
-    </p>
+    <div className="mt-1 flex flex-col gap-1">
+      {isInvariant && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="cross-object-invariant-meta">
+          <Badge tone="ai">
+            {invKind === "LINK_CARDINALITY"
+              ? t("aipSubgraphMatrix.invariantCardinality")
+              : invKind === "AGGREGATE_EQUALITY"
+                ? t("aipSubgraphMatrix.invariantAggregate")
+                : invKind || t("aipSubgraphMatrix.invariantBadge")}
+          </Badge>
+          {invLink && (
+            <Badge tone="blue" mono>
+              link:{invLink}
+            </Badge>
+          )}
+          {violationCount !== undefined && (
+            <Badge tone={violationCount > 0 ? "red" : "green"} mono>
+              {t("aipSubgraphMatrix.invariantViolations", { count: violationCount })}
+            </Badge>
+          )}
+        </div>
+      )}
+      {samples.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1" data-testid="invariant-sample-pks">
+          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {isInvariant ? t("aipSubgraphMatrix.invariantSamplePks") : t("common.sampleObjects")}:
+          </span>
+          {samples.map((pk) => (
+            <Badge key={pk} tone="neutral" mono>
+              {pk}
+            </Badge>
+          ))}
+        </div>
+      )}
+      {error && (
+        <p className="mt-0.5 break-words font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -390,6 +431,9 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
 
   const checkKindLabel = useCallback(
     (kind: string) => {
+      if (kind === "CROSS_OBJECT_INVARIANT") {
+        return t("aipSubgraphMatrix.invariantBadge");
+      }
       const key = `dataHealth.kind_${kind}`;
       const translated = t(key);
       return translated === key ? kind : translated;
@@ -778,7 +822,7 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                               )}
                             </div>
                             <p className="mt-0.5 break-words" style={{ color: "var(--text-secondary)" }}>{chk.message}</p>
-                            <HealthDetails details={chk.details} />
+                            <HealthDetails details={chk.details} checkKind={chk.checkKind} />
                           </div>
                           <div className="flex shrink-0 flex-col items-end gap-1">
                             <Badge tone={healthTone(chk.status)}>{statusLabel(chk.status)}</Badge>

@@ -137,65 +137,74 @@ type FieldCitation struct {
 
 // ExtractionDraft persists a Multimodal Vision structured extraction pending human review and Action commit.
 type ExtractionDraft struct {
-	ID                 string                    `json:"id"`
-	OrgID              string                    `json:"orgId"`
-	Ontology           string                    `json:"ontology"`
-	MediaSetID         string                    `json:"mediaSetId"`
-	DocumentID         string                    `json:"documentId"`
-	DocumentVersion    int                       `json:"documentVersion"`
-	PipelineID         string                    `json:"pipelineId,omitempty"`
-	TargetObjectType   string                    `json:"targetObjectType,omitempty"`
-	TargetActionType   string                    `json:"targetActionType"`
-	ProviderMode       string                    `json:"providerMode"`
-	ProviderName       string                    `json:"providerName,omitempty"`
-	ModelName          string                    `json:"modelName,omitempty"`
-	Instructions       string                    `json:"instructions,omitempty"`
-	ExtractedFields    map[string]any            `json:"extractedFields"`
-	FieldCitations     []FieldCitation           `json:"fieldCitations"`
-	CitationBBoxes     map[string][]CitationBBox `json:"citationBboxes,omitempty"`
-	MinConfidence      float64                   `json:"minConfidence"`
-	Warnings           []string                  `json:"warnings"`
-	Status             string                    `json:"status"` // PENDING_REVIEW | AUTO_COMMITTED | SUBMITTED | REJECTED
-	BoundAttachmentID  string                    `json:"boundAttachmentId,omitempty"`
-	SubmittedActionRID string                    `json:"submittedActionRid,omitempty"`
-	ActionResponse     map[string]any            `json:"actionResponse,omitempty"`
-	CreatedBy          string                    `json:"createdBy,omitempty"`
-	Reviewer           string                    `json:"reviewer,omitempty"`
-	ReviewNotes        string                    `json:"reviewNotes,omitempty"`
-	CreatedAt          time.Time                 `json:"createdAt"`
-	UpdatedAt          time.Time                 `json:"updatedAt"`
-	SubmittedAt        *time.Time                `json:"submittedAt,omitempty"`
+	ID                  string                     `json:"id"`
+	OrgID               string                     `json:"orgId"`
+	Ontology            string                     `json:"ontology"`
+	MediaSetID          string                     `json:"mediaSetId"`
+	DocumentID          string                     `json:"documentId"`
+	DocumentVersion     int                        `json:"documentVersion"`
+	PipelineID          string                     `json:"pipelineId,omitempty"`
+	TargetObjectType    string                     `json:"targetObjectType,omitempty"`
+	TargetActionType    string                     `json:"targetActionType"`
+	ExtractionMode      string                     `json:"extractionMode"` // SINGLE | SUBGRAPH
+	ProviderMode        string                     `json:"providerMode"`
+	ProviderName        string                     `json:"providerName,omitempty"`
+	ModelName           string                     `json:"modelName,omitempty"`
+	Instructions        string                     `json:"instructions,omitempty"`
+	ExtractedFields     map[string]any             `json:"extractedFields"`
+	FieldCitations      []FieldCitation            `json:"fieldCitations"`
+	CitationBBoxes      map[string][]CitationBBox  `json:"citationBboxes,omitempty"`
+	SubgraphPayload     *SubgraphExtractionPayload `json:"subgraphPayload,omitempty"`
+	ChildCitationBBoxes []ChildCitationBBoxEntry   `json:"childCitationBboxes,omitempty"`
+	MinConfidence       float64                    `json:"minConfidence"`
+	Warnings            []string                   `json:"warnings"`
+	Status              string                     `json:"status"` // PENDING_REVIEW | AUTO_COMMITTED | SUBMITTED | REJECTED
+	BoundAttachmentID   string                     `json:"boundAttachmentId,omitempty"`
+	SubmittedActionRID  string                     `json:"submittedActionRid,omitempty"`
+	ActionResponse      map[string]any             `json:"actionResponse,omitempty"`
+	CreatedBy           string                     `json:"createdBy,omitempty"`
+	Reviewer            string                     `json:"reviewer,omitempty"`
+	ReviewNotes         string                     `json:"reviewNotes,omitempty"`
+	CreatedAt           time.Time                  `json:"createdAt"`
+	UpdatedAt           time.Time                  `json:"updatedAt"`
+	SubmittedAt         *time.Time                 `json:"submittedAt,omitempty"`
 }
 
 // ExtractDraftRequest triggers Multimodal Vision structured extraction from a Media Set document.
 type ExtractDraftRequest struct {
-	MediaSetID       string `json:"mediaSetId,omitempty"`
-	DocumentID       string `json:"documentId"`
-	TargetObjectType string `json:"targetObjectType,omitempty"`
-	TargetActionType string `json:"targetActionType"`
-	ProviderMode     string `json:"providerMode,omitempty"` // live (default) | replay
-	Model            string `json:"model,omitempty"`
-	Instructions     string `json:"instructions,omitempty"`
+	MediaSetID        string             `json:"mediaSetId,omitempty"`
+	DocumentID        string             `json:"documentId"`
+	TargetObjectType  string             `json:"targetObjectType,omitempty"`
+	TargetActionType  string             `json:"targetActionType"`
+	ExtractionMode    string             `json:"extractionMode,omitempty"` // SINGLE (default) | SUBGRAPH
+	SubgraphBlueprint *SubgraphBlueprint `json:"subgraphBlueprint,omitempty"`
+	ProviderMode      string             `json:"providerMode,omitempty"` // live (default) | replay
+	Model             string             `json:"model,omitempty"`
+	Instructions      string             `json:"instructions,omitempty"`
 }
 
 // UpdateDraftRequest updates a PENDING_REVIEW draft during human verification or rejects it.
 type UpdateDraftRequest struct {
-	ExtractedFields  map[string]any `json:"extractedFields,omitempty"`
-	TargetActionType string         `json:"targetActionType,omitempty"`
-	ReviewNotes      string         `json:"reviewNotes,omitempty"`
-	Status           string         `json:"status,omitempty"` // PENDING_REVIEW | REJECTED
+	ExtractedFields  map[string]any             `json:"extractedFields,omitempty"`
+	SubgraphPayload  *SubgraphExtractionPayload `json:"subgraphPayload,omitempty"`
+	TargetActionType string                     `json:"targetActionType,omitempty"`
+	ReviewNotes      string                     `json:"reviewNotes,omitempty"`
+	Status           string                     `json:"status,omitempty"` // PENDING_REVIEW | REJECTED
 }
 
 // VisionExtractionOutput holds the raw output of VisionExtractor before persistence.
 type VisionExtractionOutput struct {
-	TargetObjectType string
-	TargetActionType string
-	ProviderMode     string
-	ProviderName     string
-	ModelName        string
-	Fields           map[string]any
-	Citations        []FieldCitation
-	Warnings         []string
+	TargetObjectType    string
+	TargetActionType    string
+	ExtractionMode      string
+	ProviderMode        string
+	ProviderName        string
+	ModelName           string
+	Fields              map[string]any
+	Citations           []FieldCitation
+	SubgraphPayload     *SubgraphExtractionPayload
+	ChildCitationBBoxes []ChildCitationBBoxEntry
+	Warnings            []string
 }
 
 // VisionExtractor invokes a real OpenAI-compatible or Anthropic multimodal Vision LLM (or explicit replay mode).
@@ -273,6 +282,13 @@ func (v *VisionExtractor) Extract(
 	rawBytes []byte,
 	req ExtractDraftRequest,
 ) (*VisionExtractionOutput, error) {
+	extMode, err := NormalizeExtractionMode(req.ExtractionMode)
+	if err != nil {
+		return nil, err
+	}
+	if extMode == ExtractionModeSubgraph {
+		return v.ExtractSubgraph(ctx, compiled, doc, chunks, rawBytes, req)
+	}
 	if compiled == nil {
 		return nil, apperr.BadRequest("ONTOLOGY_UNAVAILABLE", "compiled ontology schema is required for extraction")
 	}
@@ -1159,27 +1175,32 @@ func maxInt(a, b int) int {
 // Extraction Draft PostgreSQL Persistence (Strict PG 19 Tenant RLS)
 // ============================================================================
 
+func encodeBase64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
 const extractionDraftSelectCols = `
 id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
-target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
-extracted_fields, field_citations, citation_bboxes, min_confidence, warnings, status, bound_attachment_id,
+target_object_type, target_action_type, extraction_mode, provider_mode, provider_name, model_name, instructions,
+extracted_fields, field_citations, citation_bboxes, subgraph_payload, child_citation_bboxes, min_confidence, warnings, status, bound_attachment_id,
 submitted_action_rid, action_response, created_by, reviewer, review_notes,
 created_at, updated_at, submitted_at`
 
 func scanExtractionDraft(row pgx.Row) (ExtractionDraft, error) {
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outBBoxesRaw, outActionRespRaw []byte
+	var outFieldsRaw, outCitationsRaw, outBBoxesRaw, outSubgraphRaw, outChildBBoxesRaw, outActionRespRaw []byte
 	err := row.Scan(
 		&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion, &out.PipelineID,
-		&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-		&out.Instructions, &outFieldsRaw, &outCitationsRaw, &outBBoxesRaw, &out.MinConfidence, &out.Warnings, &out.Status,
+		&out.TargetObjectType, &out.TargetActionType, &out.ExtractionMode, &out.ProviderMode, &out.ProviderName, &out.ModelName,
+		&out.Instructions, &outFieldsRaw, &outCitationsRaw, &outBBoxesRaw, &outSubgraphRaw, &outChildBBoxesRaw, &out.MinConfidence, &out.Warnings, &out.Status,
 		&out.BoundAttachmentID, &out.SubmittedActionRID, &outActionRespRaw, &out.CreatedBy, &out.Reviewer,
 		&out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt,
 	)
 	if err != nil {
 		return out, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outBBoxesRaw, outActionRespRaw)
+	if out.ExtractionMode == "" {
+		out.ExtractionMode = ExtractionModeSingle
+	}
+	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outBBoxesRaw, outSubgraphRaw, outChildBBoxesRaw, outActionRespRaw)
 	return out, nil
 }
 
@@ -1239,6 +1260,9 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 	if draft.Status == "" {
 		draft.Status = "PENDING_REVIEW"
 	}
+	if draft.ExtractionMode == "" {
+		draft.ExtractionMode = ExtractionModeSingle
+	}
 	if draft.ExtractedFields == nil {
 		draft.ExtractedFields = map[string]any{}
 	}
@@ -1248,8 +1272,8 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 	if draft.Warnings == nil {
 		draft.Warnings = []string{}
 	}
-	if draft.MinConfidence == 0 && len(draft.FieldCitations) > 0 {
-		draft.MinConfidence = ComputeMinConfidence(draft.FieldCitations)
+	if draft.MinConfidence == 0 && (len(draft.FieldCitations) > 0 || draft.SubgraphPayload != nil) {
+		draft.MinConfidence = ComputeSubgraphMinConfidence(draft.FieldCitations, draft.SubgraphPayload)
 	}
 	if len(draft.CitationBBoxes) == 0 && len(draft.FieldCitations) > 0 {
 		draft.CitationBBoxes = NormalizeFieldCitationBBoxes(draft.FieldCitations, nil)
@@ -1257,9 +1281,24 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 	if draft.CitationBBoxes == nil {
 		draft.CitationBBoxes = map[string][]CitationBBox{}
 	}
+	if len(draft.ChildCitationBBoxes) == 0 && draft.SubgraphPayload != nil {
+		draft.ChildCitationBBoxes = BuildChildCitationBBoxEntries(draft.SubgraphPayload)
+	}
 	fieldsJSON, _ := json.Marshal(draft.ExtractedFields)
 	citationsJSON, _ := json.Marshal(draft.FieldCitations)
 	bboxesJSON, _ := json.Marshal(draft.CitationBBoxes)
+	subgraphJSON := "{}"
+	if draft.SubgraphPayload != nil {
+		if b, merr := json.Marshal(draft.SubgraphPayload); merr == nil {
+			subgraphJSON = string(b)
+		}
+	}
+	childBBoxesJSON := "[]"
+	if len(draft.ChildCitationBBoxes) > 0 {
+		if b, merr := json.Marshal(draft.ChildCitationBBoxes); merr == nil {
+			childBBoxesJSON = string(b)
+		}
+	}
 
 	var out ExtractionDraft
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -1267,13 +1306,13 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
 INSERT INTO media.extraction_draft
   (id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
-   target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
-   extracted_fields, field_citations, citation_bboxes, min_confidence, warnings, status, bound_attachment_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19, $20, $21)
+   target_object_type, target_action_type, extraction_mode, provider_mode, provider_name, model_name, instructions,
+   extracted_fields, field_citations, citation_bboxes, subgraph_payload, child_citation_bboxes, min_confidence, warnings, status, bound_attachment_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb, $20, $21, $22, $23, $24)
 RETURNING `+extractionDraftSelectCols,
 			draft.ID, orgID, draft.Ontology, draft.MediaSetID, draft.DocumentID, maxInt(draft.DocumentVersion, 1),
-			draft.PipelineID, draft.TargetObjectType, draft.TargetActionType, draft.ProviderMode, draft.ProviderName,
-			draft.ModelName, draft.Instructions, string(fieldsJSON), string(citationsJSON), string(bboxesJSON), draft.MinConfidence,
+			draft.PipelineID, draft.TargetObjectType, draft.TargetActionType, draft.ExtractionMode, draft.ProviderMode, draft.ProviderName,
+			draft.ModelName, draft.Instructions, string(fieldsJSON), string(citationsJSON), string(bboxesJSON), subgraphJSON, childBBoxesJSON, draft.MinConfidence,
 			draft.Warnings, draft.Status, draft.BoundAttachmentID, draft.CreatedBy,
 		))
 		return serr
@@ -1347,12 +1386,12 @@ func (s *Store) UpdateExtractionDraft(ctx context.Context, ontology, draftID, re
 	var out ExtractionDraft
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var curStatus, curAction, curNotes string
-		var curFields []byte
+		var curFields, curSubgraph, curChildBBoxes []byte
 		err := tx.QueryRow(ctx, `
-SELECT status, target_action_type, review_notes, extracted_fields
+SELECT status, target_action_type, review_notes, extracted_fields, subgraph_payload, child_citation_bboxes
 FROM media.extraction_draft
 WHERE org_id = $1 AND ontology = $2 AND id = $3
-FOR UPDATE`, orgID, ontology, draftID).Scan(&curStatus, &curAction, &curNotes, &curFields)
+FOR UPDATE`, orgID, ontology, draftID).Scan(&curStatus, &curAction, &curNotes, &curFields, &curSubgraph, &curChildBBoxes)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "EXTRACTION_DRAFT_NOT_FOUND", "extraction draft %q not found", draftID)
 		}
@@ -1382,18 +1421,38 @@ FOR UPDATE`, orgID, ontology, draftID).Scan(&curStatus, &curAction, &curNotes, &
 			}
 			nextFields = b
 		}
+		nextSubgraph := curSubgraph
+		nextChildBBoxes := curChildBBoxes
+		if req.SubgraphPayload != nil {
+			b, merr := json.Marshal(req.SubgraphPayload)
+			if merr != nil {
+				return merr
+			}
+			nextSubgraph = b
+			if cb, cerr := json.Marshal(BuildChildCitationBBoxEntries(req.SubgraphPayload)); cerr == nil {
+				nextChildBBoxes = cb
+			}
+		}
+		if len(nextSubgraph) == 0 {
+			nextSubgraph = []byte("{}")
+		}
+		if len(nextChildBBoxes) == 0 {
+			nextChildBBoxes = []byte("[]")
+		}
 		var serr error
 		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
 UPDATE media.extraction_draft
 SET extracted_fields = $4::jsonb,
-    target_action_type = $5,
-    review_notes = $6,
-    status = $7,
-    reviewer = $8,
+    subgraph_payload = $5::jsonb,
+    child_citation_bboxes = $6::jsonb,
+    target_action_type = $7,
+    review_notes = $8,
+    status = $9,
+    reviewer = $10,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
 RETURNING `+extractionDraftSelectCols,
-			orgID, ontology, draftID, string(nextFields), nextAction, nextNotes, nextStatus, reviewer,
+			orgID, ontology, draftID, string(nextFields), string(nextSubgraph), string(nextChildBBoxes), nextAction, nextNotes, nextStatus, reviewer,
 		))
 		return serr
 	})
@@ -1486,7 +1545,60 @@ RETURNING `+extractionDraftSelectCols,
 	return &out, nil
 }
 
-func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, bboxesRaw, actionRespRaw []byte) {
+// SaveDraftScenarioStaged records a CoW Scenario staging result on a PENDING_REVIEW draft without finalizing it.
+func (s *Store) SaveDraftScenarioStaged(
+	ctx context.Context,
+	ontology, draftID, reviewer, reviewNotes string,
+	finalFields map[string]any,
+	finalSubgraph *SubgraphExtractionPayload,
+	actionResp map[string]any,
+) (*ExtractionDraft, error) {
+	orgID := tenant.OrgFrom(ctx)
+	fieldsJSON := ""
+	if finalFields != nil {
+		b, _ := json.Marshal(finalFields)
+		fieldsJSON = string(b)
+	}
+	subgraphJSON := ""
+	childBBoxesJSON := ""
+	if finalSubgraph != nil {
+		b, _ := json.Marshal(finalSubgraph)
+		subgraphJSON = string(b)
+		cb, _ := json.Marshal(BuildChildCitationBBoxEntries(finalSubgraph))
+		childBBoxesJSON = string(cb)
+	}
+	respJSON, _ := json.Marshal(actionResp)
+	if len(respJSON) == 0 || string(respJSON) == "null" {
+		respJSON = []byte("{}")
+	}
+	var out ExtractionDraft
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
+UPDATE media.extraction_draft
+SET action_response = $4::jsonb,
+    reviewer = $5,
+    review_notes = COALESCE(NULLIF($6, ''), review_notes),
+    extracted_fields = CASE WHEN $7 <> '' THEN $7::jsonb ELSE extracted_fields END,
+    subgraph_payload = CASE WHEN $8 <> '' THEN $8::jsonb ELSE subgraph_payload END,
+    child_citation_bboxes = CASE WHEN $9 <> '' THEN $9::jsonb ELSE child_citation_bboxes END,
+    updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING `+extractionDraftSelectCols,
+			orgID, ontology, draftID, string(respJSON), reviewer, reviewNotes, fieldsJSON, subgraphJSON, childBBoxesJSON,
+		))
+		return serr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.New(http.StatusNotFound, "EXTRACTION_DRAFT_NOT_FOUND", "extraction draft %q not found", draftID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, bboxesRaw, subgraphRaw, childBBoxesRaw, actionRespRaw []byte) {
 	d.ExtractedFields = map[string]any{}
 	if len(fieldsRaw) > 0 {
 		_ = json.Unmarshal(fieldsRaw, &d.ExtractedFields)
@@ -1501,6 +1613,18 @@ func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, bboxesRaw, act
 	}
 	if len(d.CitationBBoxes) == 0 && len(d.FieldCitations) > 0 {
 		d.CitationBBoxes = NormalizeFieldCitationBBoxes(d.FieldCitations, nil)
+	}
+	if len(subgraphRaw) > 0 && string(subgraphRaw) != "{}" && string(subgraphRaw) != "null" {
+		var sp SubgraphExtractionPayload
+		if json.Unmarshal(subgraphRaw, &sp) == nil && (sp.RootStepID != "" || len(sp.Children) > 0) {
+			d.SubgraphPayload = &sp
+		}
+	}
+	if len(childBBoxesRaw) > 0 && string(childBBoxesRaw) != "[]" && string(childBBoxesRaw) != "null" {
+		_ = json.Unmarshal(childBBoxesRaw, &d.ChildCitationBBoxes)
+	}
+	if len(d.ChildCitationBBoxes) == 0 && d.SubgraphPayload != nil {
+		d.ChildCitationBBoxes = BuildChildCitationBBoxEntries(d.SubgraphPayload)
 	}
 	if len(actionRespRaw) > 0 && string(actionRespRaw) != "{}" {
 		_ = json.Unmarshal(actionRespRaw, &d.ActionResponse)

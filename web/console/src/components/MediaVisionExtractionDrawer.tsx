@@ -3,12 +3,16 @@ import {
   Eye,
   FileCheck2,
   FileImage,
+  GitBranch,
+  Plus,
   Save,
   Send,
   Sparkles,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   commitMediaDraft,
   extractMediaDraft,
@@ -38,10 +42,12 @@ import type {
   ActionType,
   CitationBBox,
   CompiledOntology,
+  ExtractedChildRecord,
   MediaChunk,
   MediaDocument,
   MediaExtractionDraft,
   MediaFieldCitation,
+  SubgraphChildSpec,
 } from "../types";
 
 export interface MediaVisionExtractionDrawerProps {
@@ -117,6 +123,7 @@ export function MediaVisionExtractionDrawer({
   document: doc,
   onDraftChanged,
 }: MediaVisionExtractionDrawerProps) {
+  const { t } = useTranslation();
   const isEn = getCurrentLocale() === "en-US";
   const { toast } = useToast();
 
@@ -133,19 +140,25 @@ export function MediaVisionExtractionDrawer({
   const [chunks, setChunks] = useState<MediaChunk[]>([]);
 
   const [targetActionType, setTargetActionType] = useState<string>(() => defaultActionName(ontology));
+  const [extractionMode, setExtractionMode] = useState<"SINGLE" | "SUBGRAPH">("SINGLE");
+  const [rootStepId, setRootStepId] = useState<string>("root");
+  const [childSpecs, setChildSpecs] = useState<Array<{ targetActionType: string; parentParam: string; relationName: string }>>([]);
   const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
   const [instructions, setInstructions] = useState<string>("");
 
   const [drafts, setDrafts] = useState<MediaExtractionDraft[]>([]);
   const [activeDraft, setActiveDraft] = useState<MediaExtractionDraft | null>(null);
   const [editableFields, setEditableFields] = useState<Record<string, unknown>>({});
+  const [editableChildren, setEditableChildren] = useState<ExtractedChildRecord[]>([]);
+  const [selectedChildStepId, setSelectedChildStepId] = useState<string>("");
   const [reviewNotes, setReviewNotes] = useState<string>("");
 
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [stagingScenario, setStagingScenario] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
-  const [commitBanner, setCommitBanner] = useState<{ rid: string; summary: string } | null>(null);
+  const [commitBanner, setCommitBanner] = useState<{ rid: string; summary: string; scenarioId?: string } | null>(null);
   const [activeCitation, setActiveCitation] = useState<{
     label: string;
     page?: number;
@@ -162,6 +175,16 @@ export function MediaVisionExtractionDrawer({
   const selectDraft = useCallback((d: MediaExtractionDraft | null) => {
     setActiveDraft(d);
     setEditableFields(d ? { ...(d.extractedFields || {}) } : {});
+    setEditableChildren(
+      d?.subgraphPayload?.children
+        ? d.subgraphPayload.children.map((c) => ({ ...c, fields: { ...(c.fields || {}) } }))
+        : [],
+    );
+    setSelectedChildStepId("");
+    if (d?.extractionMode === "SUBGRAPH") {
+      setExtractionMode("SUBGRAPH");
+      if (d.subgraphPayload?.rootStepId) setRootStepId(d.subgraphPayload.rootStepId);
+    }
     setReviewNotes(d?.reviewNotes || "");
     if (d?.targetActionType) {
       setTargetActionType(d.targetActionType);
@@ -263,10 +286,30 @@ export function MediaVisionExtractionDrawer({
     setErrorMsg("");
     setCommitBanner(null);
     try {
+      const normalizedRoot = rootStepId.trim() || "root";
+      const childExtractions: SubgraphChildSpec[] =
+        extractionMode === "SUBGRAPH"
+          ? childSpecs
+              .filter((c) => c.targetActionType)
+              .map((c, idx) => ({
+                stepPrefix: c.relationName || `child_${idx + 1}`,
+                relationName: c.relationName || undefined,
+                targetActionType: c.targetActionType,
+                parentBindings: c.parentParam
+                  ? { [c.parentParam]: `{{$batch.${normalizedRoot}}}` }
+                  : undefined,
+              }))
+          : [];
+
       const created = await extractMediaDraft(session, {
         mediaSetId: doc.mediaSetId,
         documentId: doc.id,
         targetActionType,
+        extractionMode,
+        subgraphBlueprint:
+          extractionMode === "SUBGRAPH" && childExtractions.length > 0
+            ? { rootStepId: normalizedRoot, childExtractions }
+            : undefined,
         providerMode,
         instructions: instructions.trim() || undefined,
       });
@@ -288,6 +331,16 @@ export function MediaVisionExtractionDrawer({
     }
   };
 
+  const isSubgraphDraft = activeDraft?.extractionMode === "SUBGRAPH" || editableChildren.length > 0;
+
+  const currentSubgraphPayload = useMemo(() => {
+    if (!isSubgraphDraft) return undefined;
+    return {
+      rootStepId: activeDraft?.subgraphPayload?.rootStepId || rootStepId.trim() || "root",
+      children: editableChildren,
+    };
+  }, [isSubgraphDraft, activeDraft?.subgraphPayload?.rootStepId, rootStepId, editableChildren]);
+
   const handleSaveDraft = async (nextStatus?: "PENDING_REVIEW" | "REJECTED") => {
     if (!activeDraft) return;
     setSaving(true);
@@ -295,6 +348,7 @@ export function MediaVisionExtractionDrawer({
     try {
       const updated = await updateMediaDraft(session, activeDraft.id, {
         extractedFields: editableFields,
+        subgraphPayload: currentSubgraphPayload,
         reviewNotes,
         status: nextStatus,
       });
@@ -318,26 +372,40 @@ export function MediaVisionExtractionDrawer({
     }
   };
 
-  const handleCommitDraft = async () => {
+  const handleCommitDraft = async (stageInScenario = false) => {
     if (!activeDraft) return;
-    setCommitting(true);
+    if (stageInScenario) {
+      setStagingScenario(true);
+    } else {
+      setCommitting(true);
+    }
     setErrorMsg("");
     try {
       const res = await commitMediaDraft(session, activeDraft.id, {
         parameters: editableFields,
+        subgraphPayload: currentSubgraphPayload,
+        stageInScenario: stageInScenario || undefined,
+        scenarioName: stageInScenario ? `${doc?.filename || "Draft"} CoW Scenario` : undefined,
         reviewNotes: reviewNotes || undefined,
       });
       setDrafts((prev) => prev.map((d) => (d.id === res.draft.id ? res.draft : d)));
       selectDraft(res.draft);
       setCommitBanner({
-        rid: res.draft.submittedActionRid || "APPLIED",
-        summary: formatCommitSummary(res.actionResult, isEn),
+        rid: res.stagedInScenario
+          ? res.scenarioId || "SCENARIO_STAGED"
+          : res.draft.submittedActionRid || "APPLIED",
+        summary: res.stagedInScenario
+          ? t("aipSubgraphMatrix.stagedScenarioBanner", { scenarioId: res.scenarioId || "" })
+          : formatCommitSummary(res.actionResult ?? res.batchResult, isEn),
+        scenarioId: res.scenarioId,
       });
       onDraftChanged?.();
       toast(
-        isEn
-          ? `Committed via standard action-service (${res.draft.submittedActionRid || "OK"})`
-          : `已通过标准 action-service 校验并落库（${res.draft.submittedActionRid || "已提交"}）`,
+        res.stagedInScenario
+          ? t("aipSubgraphMatrix.stagedScenarioBanner", { scenarioId: res.scenarioId || "" })
+          : isEn
+            ? `Committed via standard action-service (${res.draft.submittedActionRid || "OK"})`
+            : `已通过标准 action-service 校验并落库（${res.draft.submittedActionRid || "已提交"}）`,
         { tone: "success" },
       );
     } catch (e) {
@@ -346,6 +414,7 @@ export function MediaVisionExtractionDrawer({
       toast(isEn ? "Action commit rejected" : "Action 提交校验未通过", { tone: "danger", detail: msg });
     } finally {
       setCommitting(false);
+      setStagingScenario(false);
     }
   };
 
@@ -405,7 +474,7 @@ export function MediaVisionExtractionDrawer({
                       src={contentBlobUrl}
                       alt={doc.filename}
                       className="max-w-full rounded-[8px] border object-contain"
-                      style={{ borderColor: "var(--border-subtle)", background: "#fff" }}
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
                     />
                   </div>
                 ) : isPdfDoc(doc) && contentBlobUrl ? (
@@ -505,6 +574,105 @@ export function MediaVisionExtractionDrawer({
                   </Select>
                 </div>
               </div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <FieldLabel>{t("aipSubgraphMatrix.extractionModeLabel")}</FieldLabel>
+                <SegmentedControl
+                  value={extractionMode}
+                  onChange={(v) => {
+                    const next = v as "SINGLE" | "SUBGRAPH";
+                    setExtractionMode(next);
+                    if (next === "SUBGRAPH" && childSpecs.length === 0 && actionTypes.length > 0) {
+                      const second = actionTypes.find((a) => a.apiName !== targetActionType) ?? actionTypes[0];
+                      setChildSpecs([{ targetActionType: second.apiName, parentParam: second.paramOrder?.[1] || second.paramOrder?.[0] || "", relationName: "items" }]);
+                    }
+                  }}
+                  options={[
+                    { value: "SINGLE", label: t("aipSubgraphMatrix.modeSingle") },
+                    { value: "SUBGRAPH", label: t("aipSubgraphMatrix.modeSubgraph") },
+                  ]}
+                />
+              </div>
+              {extractionMode === "SUBGRAPH" && (
+                <div
+                  className="rounded-[8px] border p-2.5 flex flex-col gap-2"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  data-testid="vision-subgraph-blueprint-builder"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11.5px] font-semibold">{t("aipSubgraphMatrix.childSpecsTitle")}</span>
+                      <Badge tone="blue" mono>
+                        {t("aipSubgraphMatrix.parentRefHint")}
+                      </Badge>
+                    </div>
+                    <Button
+                      size="xs"
+                      icon={<Plus size={11} />}
+                      onClick={() => {
+                        const fallback = actionTypes[0]?.apiName || "";
+                        setChildSpecs((prev) => [...prev, { targetActionType: fallback, parentParam: "", relationName: `child_${prev.length + 1}` }]);
+                      }}
+                    >
+                      {t("aipSubgraphMatrix.addChildSpec")}
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <FieldLabel>{t("aipSubgraphMatrix.rootStepIdLabel")}</FieldLabel>
+                      <Input
+                        className="w-full font-mono text-[12px]"
+                        value={rootStepId}
+                        onChange={(e) => setRootStepId(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {childSpecs.map((cs, idx) => (
+                    <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                      <div className="sm:col-span-5">
+                        <FieldLabel>{t("aipSubgraphMatrix.childActionLabel")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={cs.targetActionType}
+                          onChange={(e) =>
+                            setChildSpecs((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, targetActionType: e.target.value } : item)),
+                            )
+                          }
+                        >
+                          {actionTypes.map((at) => (
+                            <option key={at.apiName} value={at.apiName}>
+                              {at.apiName}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div className="sm:col-span-5">
+                        <FieldLabel>{t("aipSubgraphMatrix.parentParamLabel")}</FieldLabel>
+                        <Input
+                          className="w-full font-mono text-[12px]"
+                          value={cs.parentParam}
+                          placeholder="poId"
+                          onChange={(e) =>
+                            setChildSpecs((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, parentParam: e.target.value } : item)),
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="sm:col-span-2 flex justify-end">
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          icon={<Trash2 size={11} />}
+                          onClick={() => setChildSpecs((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          {t("aipSubgraphMatrix.removeChildRow")}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex items-end gap-2">
                 <div className="flex-1">
                   <FieldLabel>{isEn ? "Extraction Instructions (optional)" : "附加抽取指令（可选）"}</FieldLabel>
@@ -706,6 +874,130 @@ export function MediaVisionExtractionDrawer({
                   })}
                 </div>
 
+                {isSubgraphDraft && (
+                  <div
+                    className="rounded-[8px] border p-2.5 flex flex-col gap-2"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                    data-testid="vision-subgraph-children-table"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12px] font-semibold">{t("aipSubgraphMatrix.childRowsTitle")}</span>
+                        <Badge tone="blue" mono>{editableChildren.length}</Badge>
+                      </div>
+                      {!isReadOnlyDraft && (
+                        <Button
+                          size="xs"
+                          icon={<Plus size={11} />}
+                          onClick={() => {
+                            const template = editableChildren[0];
+                            const nextIdx = editableChildren.length;
+                            const nextAction = template?.targetActionType || childSpecs[0]?.targetActionType || targetActionType;
+                            setEditableChildren((prev) => [
+                              ...prev,
+                              {
+                                stepId: `row_${nextIdx + 1}`,
+                                rowIndex: nextIdx,
+                                relationName: template?.relationName || "items",
+                                targetActionType: nextAction,
+                                targetObjectType: template?.targetObjectType,
+                                fields: template ? Object.fromEntries(Object.keys(template.fields).map((k) => [k, String(template.fields[k] ?? "").includes("$batch.") ? template.fields[k] : ""])) : {},
+                                minConfidence: 1.0,
+                              },
+                            ]);
+                          }}
+                        >
+                          {t("aipSubgraphMatrix.addChildRow")}
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {editableChildren.map((child, rowIdx) => {
+                        const isSelected = selectedChildStepId === child.stepId;
+                        const rowBboxes =
+                          child.rowBboxes && child.rowBboxes.length > 0
+                            ? child.rowBboxes
+                            : activeDraft?.childCitationBboxes?.find((e) => e.stepId === child.stepId)?.rowBboxes;
+                        return (
+                          <div
+                            key={child.stepId || rowIdx}
+                            data-testid={`vision-child-row-${rowIdx}`}
+                            onClick={() => {
+                              setSelectedChildStepId(child.stepId);
+                              if (rowBboxes && rowBboxes.length > 0) {
+                                setActiveCitation({
+                                  label: `${child.targetActionType} #${rowIdx + 1}`,
+                                  page: rowBboxes[0].page || 1,
+                                  bboxes: rowBboxes,
+                                });
+                                setPreviewTab("source");
+                              }
+                            }}
+                            className="rounded-[8px] border p-2 flex flex-col gap-1.5 cursor-pointer"
+                            style={{
+                              borderColor: isSelected ? "var(--accent)" : "var(--border-subtle)",
+                              background: "var(--bg-surface)",
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <Badge tone="blue" mono>{child.stepId}</Badge>
+                                <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                  {child.targetActionType}
+                                </span>
+                                <Badge tone={child.minConfidence >= 0.85 ? "green" : "amber"} mono>
+                                  {Math.round((child.minConfidence || 0) * 100)}%
+                                </Badge>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {rowBboxes && rowBboxes.length > 0 && (
+                                  <Badge tone="ai" data-testid={`vision-child-bbox-badge-${rowIdx}`}>
+                                    P.{rowBboxes[0].page} · {t("aipSubgraphMatrix.highlightBbox")}
+                                  </Badge>
+                                )}
+                                {!isReadOnlyDraft && (
+                                  <Button
+                                    size="xs"
+                                    variant="danger"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setEditableChildren((prev) => prev.filter((_, i) => i !== rowIdx));
+                                    }}
+                                  >
+                                    {t("aipSubgraphMatrix.removeChildRow")}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                              {Object.entries(child.fields || {}).map(([fk, fv]) => (
+                                <div key={fk} onClick={(e) => e.stopPropagation()}>
+                                  <span className="block font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                    {fk}
+                                  </span>
+                                  <Input
+                                    className="w-full h-7 text-[11.5px]"
+                                    disabled={isReadOnlyDraft}
+                                    value={fv == null ? "" : String(fv)}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setEditableChildren((prev) =>
+                                        prev.map((item, i) =>
+                                          i === rowIdx ? { ...item, fields: { ...item.fields, [fk]: val } } : item,
+                                        ),
+                                      );
+                                    }}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <FieldLabel>{isEn ? "Reviewer Notes" : "核对审批备注"}</FieldLabel>
                   <Textarea
@@ -740,16 +1032,35 @@ export function MediaVisionExtractionDrawer({
                         {isEn ? "Reject" : "拒绝草案"}
                       </Button>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Send size={13} />}
-                      loading={committing}
-                      onClick={() => void handleCommitDraft()}
-                      data-testid="vision-commit-action-btn"
-                    >
-                      {isEn ? "Commit via Action Service" : "通过标准 Action 校验提交入库"}
-                    </Button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isSubgraphDraft && (
+                        <Button
+                          size="sm"
+                          icon={<GitBranch size={13} />}
+                          loading={stagingScenario}
+                          disabled={committing || saving}
+                          onClick={() => void handleCommitDraft(true)}
+                          data-testid="vision-stage-scenario-btn"
+                        >
+                          {t("aipSubgraphMatrix.stageInScenario")}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<Send size={13} />}
+                        loading={committing}
+                        disabled={stagingScenario}
+                        onClick={() => void handleCommitDraft(false)}
+                        data-testid="vision-commit-action-btn"
+                      >
+                        {isSubgraphDraft
+                          ? t("aipSubgraphMatrix.commitSubgraphAtomic")
+                          : isEn
+                            ? "Commit via Action Service"
+                            : "通过标准 Action 校验提交入库"}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>

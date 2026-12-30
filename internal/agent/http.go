@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -41,6 +42,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/sessions", h.requireAuth(h.createSession))
 		r.Get("/sessions/{id}", h.requireAuth(h.getSession))
 		r.Post("/sessions/{id}/messages", h.requireAuth(h.sendMessage))
+		r.Post("/sessions/{id}/clarify", h.requireAuth(h.answerClarification))
 		r.Post("/sessions/{id}/messages/{messageId}/feedback", h.requireAuth(h.submitMessageFeedback))
 		r.Get("/sessions/{id}/events", h.requireAuth(h.streamEvents))
 		r.Post("/sessions/{id}/abort", h.requireAuth(h.abortSession))
@@ -98,9 +100,12 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/nl2query", h.requireAuth(h.nl2query))
 		r.Post("/copilot/generate", h.requireAuth(h.generateCopilotPatch))
 
-		// AIP Evals suites, LLM-as-a-Judge & Online Evaluation Policies
+		// AIP Evals suites, Multi-Model x Multi-Prompt Matrix, LLM-as-a-Judge & Online Evaluation Policies
 		r.Get("/evals/suites", h.requireAuth(h.listEvalSuites))
 		r.Put("/evals/suites", h.requireAuth(h.upsertEvalSuite))
+		r.Post("/evals/suites/{id}/matrix", h.requireAuth(h.runEvalMatrix))
+		r.Get("/evals/matrix-runs", h.requireAuth(h.listEvalMatrixRuns))
+		r.Get("/evals/matrix-runs/{id}", h.requireAuth(h.getEvalMatrixRun))
 		r.Post("/evals/run", h.requireAuth(h.runEvalSuite))
 		r.Get("/evals/runs", h.requireAuth(h.listEvalRuns))
 		r.Get("/evals/online-policies", h.requireAuth(h.listOnlineEvalPolicies))
@@ -193,21 +198,11 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 	if !ok {
 		return
 	}
-	skills := []Skill{}
-	if h.Runtime.Skills != nil {
-		skills = h.Runtime.Skills.List(ont)
-	}
-	hooks := []string{}
-	if h.Runtime.Hooks != nil {
-		hooks = h.Runtime.Hooks.Names()
-	}
-	mcpServers := []string{}
-	if h.Runtime.ExternalMCP != nil {
-		mcpServers = h.Runtime.ExternalMCP.ServerNames()
-	}
+	var compiledOnt *spec.CompiledOntology
 	agentTypes := []map[string]any{}
 	if h.Runtime.Ontologies != nil {
 		if compiled, err := h.Runtime.resolveOntologyVersion(r.Context(), ont, 0); err == nil && compiled != nil {
+			compiledOnt = compiled
 			for _, ag := range compiled.AgentTypes {
 				agentTypes = append(agentTypes, map[string]any{
 					"apiName":        ag.APIName,
@@ -222,6 +217,15 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 				})
 			}
 		}
+	}
+	skills := MergeOntologySkills(compiledOnt, nil, h.Runtime.Skills)
+	hooks := []string{}
+	if h.Runtime.Hooks != nil {
+		hooks = h.Runtime.Hooks.Names()
+	}
+	mcpServers := []string{}
+	if h.Runtime.ExternalMCP != nil {
+		mcpServers = h.Runtime.ExternalMCP.ServerNames()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"actor":          caller.ID,
@@ -356,7 +360,74 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 	if cit := latestCitationVerification(msgs); cit != nil {
 		resp["citationVerification"] = cit
 	}
+	if sess.PendingClarification != nil {
+		resp["pendingClarification"] = sess.PendingClarification
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) answerClarification(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		ClarificationID string         `json:"clarificationId"`
+		Answers         map[string]any `json:"answers"`
+		Sync            bool           `json:"sync"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	if body.Answers == nil {
+		body.Answers = map[string]any{}
+	}
+	sess, payload, err := h.Runtime.AnswerClarification(r.Context(), caller, id, body.ClarificationID, body.Answers, !body.Sync)
+	if err != nil {
+		var verr *ClarificationValidationError
+		if errors.As(err, &verr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"errorCode":   "CLARIFICATION_VALIDATION_FAILED",
+				"message":     verr.Error(),
+				"fieldErrors": verr.FieldErrors,
+			})
+			return
+		}
+		var lerr *LogicError
+		if errors.As(err, &lerr) {
+			status := lerr.Status
+			if status <= 0 {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]any{"errorCode": lerr.Code, "message": lerr.Message})
+			return
+		}
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
+		status := http.StatusInternalServerError
+		if errors.Is(err, ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"errorCode": "CLARIFICATION_FAILED", "message": err.Error()})
+		return
+	}
+	if body.Sync {
+		msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
+		hydrateMessageProposals(msgs)
+		approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Status: ApprovalPending})
+		resp := map[string]any{
+			"session":       sess,
+			"clarification": payload,
+			"answer":        lastAssistantText(msgs),
+			"messages":      msgs,
+			"approvals":     approvals,
+		}
+		if sess != nil && sess.PendingClarification != nil {
+			resp["pendingClarification"] = sess.PendingClarification
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"session": sess, "clarification": payload, "status": "RUNNING"})
 }
 
 func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -460,6 +531,9 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 		}
 		if cit := latestCitationVerification(msgs); cit != nil {
 			resp["citationVerification"] = cit
+		}
+		if sess != nil && sess.PendingClarification != nil {
+			resp["pendingClarification"] = sess.PendingClarification
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -673,10 +747,11 @@ func (h *Handler) listSkills(w http.ResponseWriter, r *http.Request, caller Call
 	if !ok {
 		return
 	}
-	var skills []Skill
-	if h.Runtime.Skills != nil {
-		skills = h.Runtime.Skills.List(ont)
+	var compiled *spec.CompiledOntology
+	if h.Runtime.Ontologies != nil {
+		compiled, _ = h.Runtime.resolveOntologyVersion(r.Context(), ont, 0)
 	}
+	skills := MergeOntologySkills(compiled, nil, h.Runtime.Skills)
 	writeJSON(w, http.StatusOK, map[string]any{"skills": skills})
 }
 

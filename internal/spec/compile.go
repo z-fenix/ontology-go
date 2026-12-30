@@ -16,7 +16,7 @@ import (
 const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "cipherChannel", "cipherChannels", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
-	"actionType", "actionTypes", "functionType", "functionTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
+	"actionType", "actionTypes", "functionType", "functionTypes", "skillType", "skillTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks", "eventSubscription", "eventSubscriptions"}
 
 type located[T any] struct {
@@ -197,6 +197,7 @@ type compiler struct {
 	workshopApps       []located[WorkshopApp]
 	writebackSinks     []located[rawWritebackSink]
 	eventSubscriptions []located[rawEventSubscription]
+	skillTypes         []located[rawSkillType]
 	agentTypes         []located[rawAgentType]
 }
 
@@ -236,6 +237,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 			WorkshopApps:       map[string]*WorkshopApp{},
 			WritebackSinks:     map[string]*WritebackSink{},
 			EventSubscriptions: map[string]*EventSubscription{},
+			SkillTypes:         map[string]*SkillType{},
 			AgentTypes:         map[string]*AgentType{},
 		},
 	}
@@ -300,6 +302,9 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 		}
 	}
 	c.synthesizeActionLogs()
+	for _, l := range c.skillTypes {
+		c.compileSkillType(l)
+	}
 	for _, l := range c.agentTypes {
 		c.compileAgentType(l)
 	}
@@ -453,6 +458,10 @@ func (c *compiler) collect(f *File) {
 		c.addFunctionType(f, val)
 	case "functionTypes":
 		c.eachItem(f, val, "functionTypes", func(n *yaml.Node) { c.addFunctionType(f, n) })
+	case "skillType":
+		c.addSkillType(f, val)
+	case "skillTypes":
+		c.eachItem(f, val, "skillTypes", func(n *yaml.Node) { c.addSkillType(f, n) })
 	case "agentType":
 		c.addAgentType(f, val)
 	case "agentTypes":
