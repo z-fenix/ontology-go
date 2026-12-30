@@ -361,22 +361,29 @@ func (d PipelineDefinition) OutputDatasets() []string {
 
 // ContentHash computes a deterministic SHA-256 digest of the branch-governed definition fields
 // (excluding runtime watermarks and timestamps) for three-way conflict detection on global branch merge.
+//
+// Open branches hold hashes that earlier releases computed: a field added here must be absent from the JSON while a
+// definition does not use it. omitempty does not leave out a struct, hence the pointer for the triggers.
 func (d PipelineDefinition) ContentHash() string {
+	var triggers *PipelineTriggers
+	if len(d.Triggers.Upstreams) > 0 {
+		triggers = &d.Triggers
+	}
 	payload := struct {
-		APIName           string           `json:"apiName"`
-		DisplayName       string           `json:"displayName"`
-		Description       string           `json:"description"`
-		TargetObjectType  string           `json:"targetObjectType"`
-		Nodes             []PipelineNode   `json:"nodes"`
-		Edges             []PipelineEdge   `json:"edges"`
-		ScheduleCron      string           `json:"scheduleCron"`
-		WatermarkColumn   string           `json:"watermarkColumn"`
-		WatermarkLookback string           `json:"watermarkLookback"`
-		DependsOnDatasets []string         `json:"dependsOnDatasets,omitempty"`
-		Triggers          PipelineTriggers `json:"triggers,omitempty"`
-		CascadeEnabled    bool             `json:"cascadeEnabled"`
-		CooldownSeconds   int              `json:"cooldownSeconds,omitempty"`
-		Status            string           `json:"status"`
+		APIName           string            `json:"apiName"`
+		DisplayName       string            `json:"displayName"`
+		Description       string            `json:"description"`
+		TargetObjectType  string            `json:"targetObjectType"`
+		Nodes             []PipelineNode    `json:"nodes"`
+		Edges             []PipelineEdge    `json:"edges"`
+		ScheduleCron      string            `json:"scheduleCron"`
+		WatermarkColumn   string            `json:"watermarkColumn"`
+		WatermarkLookback string            `json:"watermarkLookback"`
+		DependsOnDatasets []string          `json:"dependsOnDatasets,omitempty"`
+		Triggers          *PipelineTriggers `json:"triggers,omitempty"`
+		CascadeEnabled    bool              `json:"cascadeEnabled"`
+		CooldownSeconds   int               `json:"cooldownSeconds,omitempty"`
+		Status            string            `json:"status"`
 	}{
 		APIName:           d.APIName,
 		DisplayName:       d.DisplayName,
@@ -388,7 +395,7 @@ func (d PipelineDefinition) ContentHash() string {
 		WatermarkColumn:   d.WatermarkColumn,
 		WatermarkLookback: strings.TrimSpace(d.WatermarkLookback),
 		DependsOnDatasets: d.DependsOnDatasets,
-		Triggers:          d.Triggers,
+		Triggers:          triggers,
 		CascadeEnabled:    d.EffectiveCascadeEnabled(),
 		CooldownSeconds:   d.CooldownSeconds,
 		Status:            d.Status,
