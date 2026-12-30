@@ -272,6 +272,9 @@ paths:
     post:
       operationId: createActionJob
       summary: Enqueue a persistent asynchronous bulk action job (CHUNKED or ATOMIC, up to 10,000 items)
+      description: >-
+        The job goes on after the service has stopped, without applying an item twice. A PRE_COMMIT webhook may be
+        called again with the same X-Onto-Idempotency-Key.
       tags:
       - actions
       requestBody:
@@ -287,7 +290,10 @@ paths:
                 objectSetParam: { type: string }
                 objectSet: { type: object, additionalProperties: true }
                 parameters: { type: object, additionalProperties: true }
-                ontologyVersion: { type: integer, format: int64 }
+                ontologyVersion:
+                  type: integer
+                  format: int64
+                  description: Version the whole job uses. Defaults to the version that is active when the job is created.
                 notifyOnComplete: { type: boolean }
       responses:
         '202':
