@@ -1,7 +1,8 @@
-import { CheckCheck, RefreshCw, RotateCcw, Send } from "lucide-react";
+import { CheckCheck, Plus, RefreshCw, RotateCcw, Send } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  createNotificationChannel,
   getNotificationPreferences,
   isForbidden,
   listNotificationChannels,
@@ -18,6 +19,7 @@ import { translateApiError } from "../i18n/ontology";
 import type {
   NotificationCategory,
   NotificationChannel,
+  NotificationChannelKind,
   NotificationDelivery,
   NotificationInboxItem,
   NotificationPreference,
@@ -87,6 +89,14 @@ export function NotificationsHubPage({
   const [testingChannelId, setTestingChannelId] = useState("");
   const [lastTestByChannel, setLastTestByChannel] = useState<Record<string, NotificationTestResult>>({});
   const [retryingId, setRetryingId] = useState("");
+  const [showCreateChannel, setShowCreateChannel] = useState(false);
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [newChName, setNewChName] = useState("");
+  const [newChKind, setNewChKind] = useState<NotificationChannelKind>("WECOM");
+  const [newChUrl, setNewChUrl] = useState("");
+  const [newChSecretRef, setNewChSecretRef] = useState("");
+  const [newChSignAlg, setNewChSignAlg] = useState<"HMAC-SHA256" | "HMAC-SM3">("HMAC-SHA256");
+  const [newChAtAll, setNewChAtAll] = useState(false);
 
   const onInboxChangedRef = useRef(onInboxChanged);
   onInboxChangedRef.current = onInboxChanged;
@@ -121,6 +131,8 @@ export function NotificationsHubPage({
           emailEnabled: cur ? cur.emailEnabled : false,
           feishuEnabled: isLiveReport ? false : cur ? cur.feishuEnabled : false,
           dingtalkEnabled: isLiveReport ? false : cur ? cur.dingtalkEnabled : false,
+          wecomEnabled: isLiveReport ? false : cur ? (cur.wecomEnabled ?? true) : true,
+          webhookEnabled: isLiveReport ? false : cur ? (cur.webhookEnabled ?? true) : true,
         };
       });
       setPrefs(merged);
@@ -197,12 +209,43 @@ export function NotificationsHubPage({
 
   const togglePref = (
     category: NotificationCategory,
-    channel: "inAppEnabled" | "emailEnabled" | "feishuEnabled" | "dingtalkEnabled",
+    channel: "inAppEnabled" | "emailEnabled" | "feishuEnabled" | "dingtalkEnabled" | "wecomEnabled" | "webhookEnabled",
     val: boolean,
   ) => {
     setPrefs((prev) =>
       prev.map((row) => (row.category === category ? { ...row, [channel]: val } : row)),
     );
+  };
+
+  const handleCreateChannel = async () => {
+    if (!newChName.trim() || !newChUrl.trim()) return;
+    setCreatingChannel(true);
+    setChannelsError("");
+    try {
+      const cfg: Record<string, unknown> = { webhookUrl: newChUrl.trim() };
+      if (newChKind === "WECOM") {
+        cfg.atAll = newChAtAll;
+      } else if (newChKind === "WEBHOOK") {
+        cfg.signAlgorithm = newChSignAlg;
+      }
+      await createNotificationChannel(session, {
+        name: newChName.trim(),
+        kind: newChKind,
+        enabled: true,
+        config: cfg,
+        secretRef: newChSecretRef.trim() || undefined,
+      });
+      pushToast(t("notifyExt.createdToast", { name: newChName.trim() }), { tone: "success" });
+      setNewChName("");
+      setNewChUrl("");
+      setNewChSecretRef("");
+      setShowCreateChannel(false);
+      await loadChannels();
+    } catch (e) {
+      setChannelsError(translateApiError(e, t));
+    } finally {
+      setCreatingChannel(false);
+    }
   };
 
   const handleSavePrefs = async () => {
@@ -460,6 +503,12 @@ export function NotificationsHubPage({
                   <th className="px-3 text-center text-[12px] font-medium w-[110px]" style={{ color: "var(--er-text-2)" }}>
                     {t("workspace.notificationsHub.channelDingtalk")}
                   </th>
+                  <th className="px-3 text-center text-[12px] font-medium w-[110px]" style={{ color: "var(--er-text-2)" }}>
+                    {t("notifyExt.channelWeCom")}
+                  </th>
+                  <th className="px-3 text-center text-[12px] font-medium w-[120px]" style={{ color: "var(--er-text-2)" }}>
+                    {t("notifyExt.channelWebhook")}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -528,6 +577,34 @@ export function NotificationsHubPage({
                           />
                         )}
                       </td>
+                      <td className="px-3 text-center">
+                        {isLiveReport ? (
+                          <span className="text-[12px]" style={{ color: "var(--er-text-3)" }}>
+                            {t("workspace.notificationsHub.notApplicable")}
+                          </span>
+                        ) : (
+                          <SwitchField
+                            aria-label={`${row.category}-wecom`}
+                            checked={row.wecomEnabled ?? true}
+                            disabled={prefsLoading}
+                            onChange={(v) => togglePref(row.category, "wecomEnabled", v)}
+                          />
+                        )}
+                      </td>
+                      <td className="px-3 text-center">
+                        {isLiveReport ? (
+                          <span className="text-[12px]" style={{ color: "var(--er-text-3)" }}>
+                            {t("workspace.notificationsHub.notApplicable")}
+                          </span>
+                        ) : (
+                          <SwitchField
+                            aria-label={`${row.category}-webhook`}
+                            checked={row.webhookEnabled ?? true}
+                            disabled={prefsLoading}
+                            onChange={(v) => togglePref(row.category, "webhookEnabled", v)}
+                          />
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -561,6 +638,119 @@ export function NotificationsHubPage({
               <>
                 {channelsError && (
                   <NoticeBanner tone="danger">{channelsError}</NoticeBanner>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[13px] font-semibold">{t("workspace.notificationsHub.tabChannels")}</div>
+                  <ModernButton
+                    size="sm"
+                    variant="primary"
+                    icon={<Plus size={13} />}
+                    onPress={() => setShowCreateChannel((v) => !v)}
+                    data-testid="notify-add-channel-btn"
+                  >
+                    {t("notifyExt.btnCreateChannel")}
+                  </ModernButton>
+                </div>
+
+                {showCreateChannel && (
+                  <div
+                    className="rounded-lg border p-4 flex flex-col gap-3"
+                    style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+                    data-testid="notify-create-channel-form"
+                  >
+                    <div className="text-[13px] font-semibold">{t("notifyExt.createTitle")}</div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <label className="flex flex-col gap-1 text-[12px]">
+                        <span style={{ color: "var(--er-text-2)" }}>{t("notifyExt.nameLabel")}</span>
+                        <input
+                          value={newChName}
+                          onChange={(e) => setNewChName(e.target.value)}
+                          placeholder="ops-wecom-bot"
+                          className="h-8 px-2.5 rounded border text-[13px]"
+                          style={{ borderColor: "var(--er-line)", background: "var(--er-surface)", color: "var(--er-text-1)" }}
+                          data-testid="notify-channel-name-input"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-[12px]">
+                        <span style={{ color: "var(--er-text-2)" }}>{t("notifyExt.kindLabel")}</span>
+                        <select
+                          value={newChKind}
+                          onChange={(e) => setNewChKind(e.target.value as NotificationChannelKind)}
+                          className="h-8 px-2 rounded border text-[13px]"
+                          style={{ borderColor: "var(--er-line)", background: "var(--er-surface)", color: "var(--er-text-1)" }}
+                          data-testid="notify-channel-kind-select"
+                        >
+                          <option value="WECOM">{t("notifyExt.kind_WECOM")}</option>
+                          <option value="WEBHOOK">{t("notifyExt.kind_WEBHOOK")}</option>
+                          <option value="FEISHU">{t("notifyExt.kind_FEISHU")}</option>
+                          <option value="DINGTALK">{t("notifyExt.kind_DINGTALK")}</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-[12px]">
+                        <span style={{ color: "var(--er-text-2)" }}>{t("notifyExt.secretRefLabel")}</span>
+                        <input
+                          value={newChSecretRef}
+                          onChange={(e) => setNewChSecretRef(e.target.value)}
+                          placeholder="vault://notify/signing-key"
+                          className="h-8 px-2.5 rounded border text-[13px]"
+                          style={{ borderColor: "var(--er-line)", background: "var(--er-surface)", color: "var(--er-text-1)" }}
+                          data-testid="notify-channel-secret-input"
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                      <label className="flex flex-col gap-1 text-[12px] md:col-span-2">
+                        <span style={{ color: "var(--er-text-2)" }}>{t("notifyExt.webhookUrlLabel")}</span>
+                        <input
+                          value={newChUrl}
+                          onChange={(e) => setNewChUrl(e.target.value)}
+                          placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+                          className="h-8 px-2.5 rounded border text-[13px]"
+                          style={{ borderColor: "var(--er-line)", background: "var(--er-surface)", color: "var(--er-text-1)" }}
+                          data-testid="notify-channel-url-input"
+                        />
+                      </label>
+                      {newChKind === "WEBHOOK" ? (
+                        <label className="flex flex-col gap-1 text-[12px]">
+                          <span style={{ color: "var(--er-text-2)" }}>{t("notifyExt.signAlgLabel")}</span>
+                          <select
+                            value={newChSignAlg}
+                            onChange={(e) => setNewChSignAlg(e.target.value as "HMAC-SHA256" | "HMAC-SM3")}
+                            className="h-8 px-2 rounded border text-[13px]"
+                            style={{ borderColor: "var(--er-line)", background: "var(--er-surface)", color: "var(--er-text-1)" }}
+                            data-testid="notify-channel-signalg-select"
+                          >
+                            <option value="HMAC-SHA256">HMAC-SHA256</option>
+                            <option value="HMAC-SM3">HMAC-SM3</option>
+                          </select>
+                        </label>
+                      ) : newChKind === "WECOM" ? (
+                        <CheckboxField
+                          label={t("notifyExt.atAllLabel")}
+                          checked={newChAtAll}
+                          onChange={setNewChAtAll}
+                        />
+                      ) : (
+                        <div />
+                      )}
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <ModernButton size="sm" variant="secondary" onPress={() => setShowCreateChannel(false)}>
+                        {t("common.cancel")}
+                      </ModernButton>
+                      <ModernButton
+                        size="sm"
+                        variant="primary"
+                        loading={creatingChannel}
+                        isDisabled={!newChName.trim() || !newChUrl.trim()}
+                        onPress={() => void handleCreateChannel()}
+                        data-testid="notify-save-channel-btn"
+                      >
+                        {t("notifyExt.btnSaveChannel")}
+                      </ModernButton>
+                    </div>
+                  </div>
                 )}
 
                 <DataTable

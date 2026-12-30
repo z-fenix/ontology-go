@@ -347,7 +347,7 @@ func (p *PGStore) ListPreferences(ctx context.Context, userID string) ([]UserPre
 	byCat := map[string]UserPreference{}
 	err := p.withTx(ctx, true, func(tx pgx.Tx, orgID string) error {
 		rows, err := tx.Query(ctx, `
-SELECT org_id, user_id, category, in_app_enabled, email_enabled, feishu_enabled, dingtalk_enabled, updated_at
+SELECT org_id, user_id, category, in_app_enabled, email_enabled, feishu_enabled, dingtalk_enabled, wecom_enabled, webhook_enabled, updated_at
 FROM notify.user_preference
 WHERE org_id = $1 AND user_id = $2`, orgID, userID)
 		if err != nil {
@@ -357,7 +357,8 @@ WHERE org_id = $1 AND user_id = $2`, orgID, userID)
 		for rows.Next() {
 			var pref UserPreference
 			if err := rows.Scan(&pref.OrgID, &pref.UserID, &pref.Category,
-				&pref.InAppEnabled, &pref.EmailEnabled, &pref.FeishuEnabled, &pref.DingTalkEnabled, &pref.UpdatedAt); err != nil {
+				&pref.InAppEnabled, &pref.EmailEnabled, &pref.FeishuEnabled, &pref.DingTalkEnabled,
+				&pref.WeComEnabled, &pref.WebhookEnabled, &pref.UpdatedAt); err != nil {
 				return err
 			}
 			byCat[pref.Category] = pref
@@ -387,16 +388,19 @@ func (p *PGStore) UpsertPreferences(ctx context.Context, userID string, prefs []
 			}
 			if _, err := tx.Exec(ctx, `
 INSERT INTO notify.user_preference (
-  org_id, user_id, category, in_app_enabled, email_enabled, feishu_enabled, dingtalk_enabled, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+  org_id, user_id, category, in_app_enabled, email_enabled, feishu_enabled, dingtalk_enabled, wecom_enabled, webhook_enabled, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now())
 ON CONFLICT (org_id, user_id, category) DO UPDATE SET
   in_app_enabled = EXCLUDED.in_app_enabled,
   email_enabled = EXCLUDED.email_enabled,
   feishu_enabled = EXCLUDED.feishu_enabled,
   dingtalk_enabled = EXCLUDED.dingtalk_enabled,
+  wecom_enabled = EXCLUDED.wecom_enabled,
+  webhook_enabled = EXCLUDED.webhook_enabled,
   updated_at = now()`,
 				orgID, userID, pref.Category,
-				pref.InAppEnabled, pref.EmailEnabled, pref.FeishuEnabled, pref.DingTalkEnabled); err != nil {
+				pref.InAppEnabled, pref.EmailEnabled, pref.FeishuEnabled, pref.DingTalkEnabled,
+				pref.WeComEnabled, pref.WebhookEnabled); err != nil {
 				return err
 			}
 		}
@@ -946,6 +950,8 @@ func DefaultPreference(orgID, userID, category string) UserPreference {
 		EmailEnabled:    true,
 		FeishuEnabled:   true,
 		DingTalkEnabled: true,
+		WeComEnabled:    true,
+		WebhookEnabled:  true,
 	}
 }
 

@@ -450,3 +450,14 @@
 ### 路线图之外已加入的功能
 
 以下功能由后续提交加入，此前没有写进路线图，现按第五节的门槛统一管理：受限视图、密钥库与出网白名单、Media Sets 与视觉抽取、SQL 管道与可视化 Pipeline Builder、回写目标、对象历史、Quiver 分析、智能体工作流与记忆、合规治理中心、跨本体联邦契约与依赖保护、HyperAuto 数据源自动发现引导建库、流程挖掘引擎、零锁表对象类型重命名、大规模主数据实体解析（MDM 2.0）、Atlas 零外键空间连接与动态地理围栏自动化、Quiver 群体时序 Rollup 与异常窗口、动态跨沙箱 Cherry-Pick 组合与参数网格扫描、全资产日落生命周期契约、零阻塞使用遥测账本与提案活跃消费门禁、以及 AIP 确定性引用真伪核验护栏。
+
+### 门槛七：全量 Palantir Foundry Ontology 对齐交付（`v1.3.0`，**已完成**，2026-12-30）
+
+1. **单元格级动态脱敏、物理量纲、属性溯源与跨类型混合检索**（规则 `OT046`、`VT004`）：`maskingPolicy` 逐单元格脱敏、`GET /objects/{type}/{pk}/provenance`、物理量纲/单位、`array<struct>` `arrayUnnest`/`elemMatch` 及多态跨对象类型混合检索。
+2. **跨本体联邦 2.0**（规则 `FD003`）：跨本体双向只读关联、跨本体一跳派生属性与联邦接口多态聚合。
+3. **动态动作编排、异步批量作业与外部写回对账**（迁移 `000107`–`000108`，规则 `AT017`–`AT019`、`WS003`）：`PRE_COMMIT` 同步 Webhook、条件规则 `when` 与步骤引用、`objectSet` 参数、持久化异步批量作业与 REST HMAC 写回对账。
+4. **Vertex 拓扑分析与 Motif、Machinery 跨对象流程挖掘与根因归因、Quiver 时序预测与事件叠加**：`pagerank`/`degree`/`betweenness`/`components`（上限 10,000 节点 / 50,000 边）、多阶段流程漏斗与 Lift Ratio 根因排行、`forecast`（Linear / Holt-Winters）与 `/timeseries/correlate`、`/timeseries/events-overlay`。
+5. **AIP 多实体子图抽取、跨对象守恒不变量、联邦智能体、评测矩阵、`ask_clarification`、MCP 订阅与 `skillTypes`**（迁移 `000109`，规则 `HC006`、`SK001`、`AG002`）：`SUBGRAPH` 主从原子批量写入（`{{$batch.<stepId>}}`）、第 45 条告警 `OntologyCrossObjectInvariantViolated`、多模型×Prompt 评测矩阵与实时安全裁剪 MCP `resources/subscribe`。
+6. **ObjectView 360° 受控多页签、参数化水印档案与 Workshop 嵌入子模块/暂存动作购物车**（迁移 `000110`，规则 `VW017`、`VW018`）：服务端无权页签剥离与 `ETag` 隔离、单对象/批量（上限 100）水印 PDF/ZIP 档案及 `embedded_module` + Staged Action Cart。
+7. **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、S3/SFTP 增量清单、HyperAuto 启发式关系、Drift 一键提案、软删列回收、托管函数第 9 门禁与 Automate 历史回测**（迁移 `000111`，规则 `FT010`）。
+8. **定期权限复核战役、到期授权自动回收、企业微信/签名通用 Webhook、租户 FinOps 统一归因、双向 GitOps 与 `.ontopkg` 推广语义预检**（迁移 `000113`）：后台秒级过期授权清扫器、严禁自我复核（`403 SELF_REVIEW_FORBIDDEN`）+ `SHA-256`/`SM3` 哈希链存证战役、`WECOM`/`WEBHOOK`（`HMAC-SHA256` / `HMAC-SM3`）、`GET /api/v1/finops/summary` + `ontoctl finops summary`、`ontoctl branch pull`/`diff` + `.onto-branch-lock.json` + `409 BRANCH_HEAD_CONFLICT`、`POST /api/v1/packages/preflight-diff` + `ontoctl package preflight`。

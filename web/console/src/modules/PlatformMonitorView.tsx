@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, SegmentedControl, Spinner } from "../design-system";
 import { ActionUndoModal } from "../components/ActionUndoModal";
+import { FinOpsAttributionPanel } from "../components/FinOpsAttributionPanel";
 import { AutomateOpsPanel, PipelineWritebackOpsPanel } from "../components/PipelineAndAutomateOpsPanel";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
@@ -44,7 +45,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
   const [runtimes, setRuntimes] = useState<FunctionRuntimeRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [tab, setTab] = useState<"telemetry" | "pipelines" | "automations">("telemetry");
+  const [tab, setTab] = useState<"telemetry" | "pipelines" | "automations" | "finops">("telemetry");
   const [undoTarget, setUndoTarget] = useState<ActionRunRecord | null>(null);
 
   const refresh = useCallback(async () => {
@@ -113,12 +114,14 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
             { value: "telemetry", label: t("monitor.tabTelemetry") },
             { value: "pipelines", label: t("monitor.tabPipelines") },
             { value: "automations", label: t("monitor.tabAutomations") },
+            { value: "finops", label: t("finops.tabTitle") },
           ]}
         />
       </div>
 
       {tab === "pipelines" && <PipelineWritebackOpsPanel session={session} />}
       {tab === "automations" && <AutomateOpsPanel session={session} actionTypes={Object.keys(ontology.actionTypes ?? {}).sort()} />}
+      {tab === "finops" && <FinOpsAttributionPanel session={session} />}
 
       {tab === "telemetry" && (
         <>

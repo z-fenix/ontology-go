@@ -34,6 +34,7 @@ type publishRequest struct {
 	DryRun              bool         `json:"dryRun"`
 	AllowTighten        bool         `json:"allowConstraintTightening"`
 	ConfirmDropAllEdits []string     `json:"confirmDropAllEdits,omitempty"`
+	ExpectedHeadVersion *int64       `json:"expectedHeadVersion,omitempty"`
 }
 
 type migrationStep struct {

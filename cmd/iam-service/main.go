@@ -205,6 +205,7 @@ func main() {
 		os.Exit(1)
 	}
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
+	go svc.StartExpiringGrantsSweeper(ctx, 30*time.Second)
 	go svc.KeepOpenFGAUpdated(ctx, 5*time.Second, time.Minute)
 	go func() {
 		svc.KeepSeparatingOrganizationNames(ctx, 30*time.Second)

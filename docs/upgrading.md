@@ -2,16 +2,54 @@
 
 ---
 
-## 下一个版本（未发布，从 1.3.0 升级）
+## 升级到 1.3.0（从 1.2.0 升级）
 
-这个版本新增一批里提交不同类型的动作、智能体暂停提问、随本体发布的智能体技能、提示词与模型的对比评测、从一份文档提取主对象和多行明细、跨对象数据检查和 MCP 资源订阅。会影响现有用户的变化有三处：智能体会话的[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)、批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作)，以及 [MCP 通知](#mcp-客户端可以订阅资源变化)。其他功能不使用就不生效。数据库迁移为 `000109`–`000112`。
+**1.3.0 修复了 1.2.0 及以前版本的权限漏洞，有多个组织的部署请尽快升级**：[同名的组和角色跨组织共用权限](#同名的组和角色不再跨组织生效安全修复迁移-000106)，以及[移除成员、角色或授权后对象权限没有收回](#移除成员角色和授权后立即收回对象权限迁移-000105)。同时完整补齐企业级本体全量能力：函数以服务账号读取、单元格级脱敏、属性写入来源、跨类型混合检索、双向跨本体关系、提交前 Webhook、异步批量动作、外部写回对账、图拓扑/流程根因/时序预测分析、文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000104`–`000113`。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 执行数据库迁移 `000109`–`000112`（Helm 升级会自动按序执行）。四项迁移不改动业务对象表 `obj.*`：新增表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription` 和 `indexer.file_sync_manifest`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition` 和 `oms.branch_protection` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result` 的检查约束，重建时会短暂锁住这些表。**请先完成迁移，再更新 `agent-service`**：缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
-3. 滚动更新全部平台服务与控制台。请先升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），最后升级 `web-console`。
-4. 全部服务完成升级前，请勿发布使用 `skillTypes`、`capabilities.skills`、`crossObjectInvariants` 或跨本体智能体对象类型的本体版本（规则 `SK001`、`HC006`、`AG002`）；建议先用新版 `ontoctl validate` 完成编译期校验。
+2. 完成下面各节标有“升级前”的检查，主要是：
+   - 函数返回的修改要[带版本号](#函数修改对象必须带版本号)，用查询结果求和、查重的函数要[读全数据](#函数查询不再悄悄少返回对象)；
+   - 服务账号[所在的组和角色](#服务账号按所在组和角色获得权限)、多个组织[共用的组名和角色名](#同名的组和角色不再跨组织生效安全修复迁移-000106)；
+   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)。
+3. 执行数据库迁移 `000104`–`000113`（Helm 升级会自动按序执行）。十项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `iam.service_principal_grant`、`edits.action_job`、`edits.writeback_drift_report`、`agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `iam.security_change_request`、`edits.side_effect_run`、`agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成迁移，再更新 `agent-service`**：缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话，运行会失败。
+4. 滚动更新全部平台服务与控制台：请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `oms` 和 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`pipeline-runner`，最后重启 `web-console`。
+5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`、`HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及 `array<struct>` 的 `fields` 和跨本体的反向关系）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
+6. 升级后[清理以前遗留的授权](#移除成员角色和授权后立即收回对象权限迁移-000105)：升级不会自动删除它们。
+
+### 1.3.0 核心新能力与变更说明
+
+- **数据保护与检索（无需迁移，规则 `VT004`、`OT046`）**：
+  - 属性可以声明 `maskingPolicy`，按对象和用户的属性逐个单元格脱敏，方式为 `NULL`、`LAST4`、`EMAIL` 或 `SHA256_PREFIX`。
+  - `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/provenance` 返回每个属性最近一次写入来自动作、数据源还是流水线，不返回调用者看不到明文的属性。
+  - 数值类型可以声明物理量纲和单位；`array<struct>` 可以声明 `fields`。
+  - 全文、语义和混合检索可以按接口进行，`POST /api/v1/ontologies/{ont}/objects/search/hybrid` 跨多个对象类型检索。
+- **跨本体关系（无需迁移，规则 `FD002`、`FD003`）**：
+  - 跨本体关系可以声明反向名称，两端都能只读查询；派生属性可以沿一跳跨本体关系取值或聚合；按接口查询和聚合可以包括同一组织内其他本体的实现类型。
+- **动作与外部写回（迁移 `000107`、`000108`，规则 `AT002`、`AT018`、`AT019`、`WS003`）**：
+  - 动作可以声明一个 `PRE_COMMIT` Webhook，在提交前同步调用，并在规则里使用它的响应。
+  - 规则可以带条件 `when`，也可以引用前面的规则创建的对象；参数可以是 `objectSet`。
+  - `POST /api/v1/ontologies/{ont}/actions/{action}/jobs` 提交异步批量作业，重启后的行为见[下文](#异步批量动作在服务重启后继续迁移-000107000108)。
+  - `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/reconcile` 比较对象与外部系统并保存差异报告；REST 写回可以用 `hmacSecretRef` 签名。
+- **图拓扑、流程根因与时序预测分析（无需迁移）**：
+  - `POST /api/v1/ontologies/{ont}/graph/analytics` 计算中心度和连通分量，`/graph/motifs` 按路径模式查找，可见的节点最多 10,000 个、边最多 50,000 条。
+  - 流程挖掘可以关联多个对象阶段，并用风险抬升比（Lift Ratio）比较违规根因。
+  - 时序公式新增 `forecast`（线性或 Holt-Winters）；`/timeseries/correlate` 计算两条时序的领先滞后相关，`/timeseries/events-overlay` 返回同一时段的对象变更和动作。
+- **ObjectView 360° 多页签、参数化档案模板与 Workshop 子模块/动作购物车（迁移 `000110`，规则 `VW017`、`VW018`）**：
+  - `ObjectView` 支持受控 `tabs[]`（服务端按 `access` 剥离无权页签并按权限指纹隔离 `ETag`），可组合渲染 `propertyGroups`、`linkedTables`、`spatial_map`、`process_flow`、`media_preview` 与 `quiver_card`。
+  - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。
+  - `WorkshopWidget` 新增 `embedded_module`（`VW018` 校验参数类型、环引用与最大深度 3）及 `enableActionCart: true` 暂存动作购物车（支持 `ModeValidate` 预检、原子批量提交或一键转存 CoW Scenario）。
+- **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`，规则 `FT010`）**：
+  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）；S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`）。
+  - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。
+  - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。
+- **定期权限复核战役、到期授权回收、企微/签名 Webhook、FinOps 归因、双向 GitOps 与 `.ontopkg` 推广预检（迁移 `000113`）**：
+  - `iam.user_group`、`iam.role_assignment`、`iam.principal_marking`、`iam.cipher_license` 均支持可选 `expiresAt` 与后台定时清扫回收（`POST /api/v1/iam/grants/sweep-expired`），同步刷新 OpenFGA 并记录 `grant.expired_revoked` 审计日志。
+  - 新增定期权限复核战役接口 `/api/v1/iam/access-reviews/campaigns*`：按 `MARKING | ROLE | GROUP | CIPHER_LICENSE | ALL_HIGH_SENSITIVITY` 快照活跃授权，严禁自我复核（`403 SELF_REVIEW_FORBIDDEN`），封存时原子撤权并生成 `SHA-256` / 国密 `SM3` 哈希链存证回执。
+  - 通知中心新增 `WECOM`（企业微信机器人 Markdown）与 `WEBHOOK`（支持 `HMAC-SHA256` 与国密 `HMAC-SM3` 签名头 `X-Onto-Signature-256` / `X-Onto-Signature-SM3`），先验出站白名单再解析 `secretRef`；同步扩展用户偏好 `wecomEnabled` / `webhookEnabled`。
+  - 新增租户级统一 FinOps 归因接口 `GET /api/v1/finops/summary` 与 `ontoctl finops summary`，按组织/本体/消费者/模型汇总 API、AI 成本、管道/同步、托管函数与对象存储占用。
+  - 新增双向 GitOps 命令 `ontoctl branch pull`、`ontoctl branch diff` 与 `.onto-branch-lock.json` 乐观并发锁（远端分支头推进时 `POST .../branches/{branch}/versions` 严格返回 `409 BRANCH_HEAD_CONFLICT`）；新增 `POST /api/v1/packages/preflight-diff` 与 `ontoctl package preflight` 零写入检查目标环境连接器/密钥/Webhook 槽位、OSDK 应用漂移与下游联邦本体兼容性。
 
 ### 一批里提交不同类型的动作
 
@@ -92,44 +130,6 @@
   - `graphql-gateway` 现在每 20 秒发送一行 SSE 注释（`: keepalive`），控制台代理的读取超时改为 1 小时，与 `/query/`、`/agent/` 相同。
   - 平台的 SDK 和控制台会忽略注释行。自行解析 SSE 的客户端须忽略以 `:` 开头的行，这是 SSE 标准的要求。
   - 网络中断或服务重启时连接仍会断开，客户端仍需要自动重连，并用 `lastEventId` 接着接收。
-
----
-
-## 升级到 1.3.0（从 1.2.0 升级）
-
-**1.3.0 修复了 1.2.0 及以前版本的权限漏洞，有多个组织的部署请尽快升级**：[同名的组和角色跨组织共用权限](#同名的组和角色不再跨组织生效安全修复迁移-000106)，以及[移除成员、角色或授权后对象权限没有收回](#移除成员角色和授权后立即收回对象权限迁移-000105)。同时新增函数以服务账号读取、单元格级脱敏、属性写入来源、跨类型混合检索、双向跨本体关系、提交前 Webhook、异步批量动作、外部写回对账，以及图拓扑、流程根因和时序预测分析。数据库迁移为 `000104`–`000108`。
-
-升级步骤：
-
-1. 执行[备份](backup-and-restore.md)。
-2. 完成下面各节标有“升级前”的检查，主要是：
-   - 函数返回的修改要[带版本号](#函数修改对象必须带版本号)，用查询结果求和、查重的函数要[读全数据](#函数查询不再悄悄少返回对象)；
-   - 服务账号[所在的组和角色](#服务账号按所在组和角色获得权限)、多个组织[共用的组名和角色名](#同名的组和角色不再跨组织生效安全修复迁移-000106)；
-   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)。
-3. 执行数据库迁移 `000104`–`000108`（Helm 升级会自动按序执行）。五项迁移不改动业务对象表 `obj.*`，只新增表和列，并重建 `iam.security_change_request` 和 `edits.side_effect_run` 的检查约束，重建时会短暂锁住这两张表。
-4. 滚动更新全部平台服务与控制台：这次请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `oms`，再升级 `query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`pipeline-runner`，最后重启 `web-console`。
-5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`，以及 `array<struct>` 的 `fields` 和跨本体的反向关系）；建议先用新版 `ontoctl validate` 完成编译期校验。
-6. 升级后[清理以前遗留的授权](#移除成员角色和授权后立即收回对象权限迁移-000105)：升级不会自动删除它们。
-
-### 1.3.0 核心新能力与变更说明
-
-- **数据保护与检索（无需迁移，规则 `VT004`、`OT046`）**：
-  - 属性可以声明 `maskingPolicy`，按对象和用户的属性逐个单元格脱敏，方式为 `NULL`、`LAST4`、`EMAIL` 或 `SHA256_PREFIX`。
-  - `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/provenance` 返回每个属性最近一次写入来自动作、数据源还是流水线，不返回调用者看不到明文的属性。
-  - 数值类型可以声明物理量纲和单位；`array<struct>` 可以声明 `fields`。
-  - 全文、语义和混合检索可以按接口进行，`POST /api/v1/ontologies/{ont}/objects/search/hybrid` 跨多个对象类型检索。
-- **跨本体关系（无需迁移，规则 `FD002`、`FD003`）**：
-  - 跨本体关系可以声明反向名称，两端都能只读查询；派生属性可以沿一跳跨本体关系取值或聚合；按接口查询和聚合可以包括同一组织内其他本体的实现类型。
-- **动作与外部写回（迁移 `000107`，规则 `AT002`、`AT018`、`AT019`、`WS003`）**：
-  - 动作可以声明一个 `PRE_COMMIT` Webhook，在提交前同步调用，并在规则里使用它的响应。
-  - 规则可以带条件 `when`，也可以引用前面的规则创建的对象；参数可以是 `objectSet`。
-  - `POST /api/v1/ontologies/{ont}/actions/{action}/jobs` 提交异步批量作业，重启后的行为见[下文](#异步批量动作在服务重启后继续迁移-000107000108)。
-  - `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/reconcile` 比较对象与外部系统并保存差异报告；REST 写回可以用 `hmacSecretRef` 签名。
-- **GraphQL 订阅可以用 SSE 接收（无需迁移）**：没有事件时网关不发送心跳，反向代理的读取超时到了就会断开连接（Helm 部署的控制台代理为 60 秒），客户端需要自动重连。
-- **分析（无需迁移）**：
-  - `POST /api/v1/ontologies/{ont}/graph/analytics` 计算中心度和连通分量，`/graph/motifs` 按路径模式查找，可见的节点最多 10,000 个、边最多 50,000 条。
-  - 流程挖掘可以关联多个流程，并用提升度（Lift Ratio）比较违规原因。
-  - 时序公式新增 `forecast`（线性或 Holt-Winters）；`/timeseries/correlate` 计算两条时序的领先滞后相关，`/timeseries/events-overlay` 返回同一时段的对象变更和动作。
 
 ### 函数修改对象必须带版本号
 

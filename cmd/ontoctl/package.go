@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pkgbundle"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -34,6 +35,7 @@ func newPackageCmd(stdout, stderr io.Writer) *cobra.Command {
 		newPackagePublishCmd(stdout, stderr),
 		newPackageReleasesCmd(stdout),
 		newPackagePlanCmd(stdout, stderr),
+		newPackagePreflightCmd(stdout, stderr),
 		newPackageUpgradeCmd(stdout, stderr),
 		newPackageRollbackCmd(stdout, stderr),
 		newPackageUninstallCmd(stdout, stderr),
@@ -851,6 +853,138 @@ func newPackagePlanCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackagePreflightCmd(stdout, stderr io.Writer) *cobra.Command {
+	var (
+		omsURL         string
+		targetOntology string
+		pkgName        string
+		pkgVersion     string
+		bindPairs      []string
+		actor          string
+		orgID          string
+		asJSON         bool
+		timeout        time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "preflight [file.ontopkg.tar.gz]",
+		Short: "Run a zero-side-effect cross-environment promotion preflight check (semantic diff, secrets/connectors, OSDK & federation compatibility)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(omsURL) == "" {
+				return fmt.Errorf("--oms is required (or set $ONTO_OMS_URL)")
+			}
+			bindings := map[string]string{}
+			for _, pair := range bindPairs {
+				idx := strings.Index(pair, "=")
+				if idx <= 0 {
+					return fmt.Errorf("invalid --bind %q: expected key=value", pair)
+				}
+				bindings[strings.TrimSpace(pair[:idx])] = strings.TrimSpace(pair[idx+1:])
+			}
+			payload := map[string]any{
+				"targetOntology": targetOntology,
+				"bindings":       bindings,
+			}
+			if len(args) == 1 {
+				raw, err := os.ReadFile(args[0])
+				if err != nil {
+					return err
+				}
+				if _, err := pkgbundle.ReadAndVerifyArchive(raw); err != nil {
+					return fmt.Errorf("package verification failed: %w", err)
+				}
+				payload["archiveBase64"] = base64.StdEncoding.EncodeToString(raw)
+			} else {
+				if strings.TrimSpace(pkgName) == "" {
+					return fmt.Errorf("provide <file.ontopkg.tar.gz> or --package <name>")
+				}
+				payload["packageName"] = pkgName
+				payload["packageVersion"] = pkgVersion
+			}
+
+			body, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			endpoint := fmt.Sprintf("%s/api/v1/packages/preflight-diff", strings.TrimRight(omsURL, "/"))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if strings.TrimSpace(orgID) != "" {
+				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if err := authorize(req, actor); err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return fmt.Errorf("package preflight request failed: %w", err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			if resp.StatusCode >= 300 {
+				fmt.Fprintf(stderr, "OMS preflight failed (%s): %s\n", resp.Status, strings.TrimSpace(string(raw)))
+				return errFailed
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+				return err
+			}
+
+			var res oms.PackagePreflightResult
+			if err := json.Unmarshal(raw, &res); err != nil {
+				return fmt.Errorf("decode preflight response: %w", err)
+			}
+			verdict := "READY"
+			if !res.ReadyToInstall {
+				verdict = "BLOCKED"
+			}
+			fmt.Fprintf(stdout, "Promotion Preflight [%s]: %s@%s -> %s (targetExists=%v v%d)\n",
+				verdict, res.Manifest.Name, res.Manifest.Version, res.TargetOntology, res.TargetExists, res.ExistingVersion)
+			fmt.Fprintf(stdout, "  Signature:     %s (allowed=%v)\n", res.Signature.Status, res.Signature.Allowed)
+			fmt.Fprintf(stdout, "  Semantic Diff: %d total (%d breaking, %d non-breaking)\n",
+				res.SemanticDiffSummary.TotalChanges, res.SemanticDiffSummary.BreakingChanges, res.SemanticDiffSummary.NonBreakingChanges)
+			fmt.Fprintf(stdout, "  Environment:   %d connector(s), %d webhook(s), %d secretRef(s), %d missing vault secret(s)\n",
+				len(res.RequiredConnectors), len(res.RequiredWebhooks), len(res.RequiredSecretRefs), len(res.MissingSecrets))
+			fmt.Fprintf(stdout, "  Compatibility: OSDK=%v (%d impacted app(s)), Federation=%v (%d impacted consumer(s))\n",
+				res.SDKCompatible, len(res.ImpactedSDKApps), res.FederationCompatible, len(res.ImpactedFederatedConsumers))
+			for _, m := range res.MissingSecrets {
+				fmt.Fprintf(stdout, "  ! MISSING SECRET: %s\n", m)
+			}
+			for _, app := range res.ImpactedSDKApps {
+				fmt.Fprintf(stdout, "  ! OSDK DRIFT: %s (%s) — %d issue(s)\n", app.APIName, app.LatestSDKVersion, app.DriftCount)
+			}
+			for _, fc := range res.ImpactedFederatedConsumers {
+				fmt.Fprintf(stdout, "  ! FEDERATED CONSUMER BROKEN: %s (v%d): %s\n", fc.ConsumerOntology, fc.ConsumerVersion, strings.Join(fc.Reasons, "; "))
+			}
+			for _, b := range res.PromotionBlockers {
+				fmt.Fprintf(stdout, "  BLOCKER: %s\n", b)
+			}
+			for _, w := range res.PromotionWarnings {
+				fmt.Fprintf(stdout, "  WARNING: %s\n", w)
+			}
+			if !res.ReadyToInstall {
+				return errFailed
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL (default $ONTO_OMS_URL)")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName (default sourceOntology)")
+	cmd.Flags().StringVar(&pkgName, "package", "", "registry packageName instead of local file")
+	cmd.Flags().StringVar(&pkgVersion, "version", "", "optional registry packageVersion")
+	cmd.Flags().StringArrayVar(&bindPairs, "bind", nil, "parameter binding override in key=value format (repeatable)")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
 	return cmd
 }
 

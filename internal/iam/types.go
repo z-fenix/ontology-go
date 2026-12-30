@@ -245,12 +245,13 @@ type Role struct {
 
 // RoleAssignment binds a user or group to a role.
 type RoleAssignment struct {
-	RoleID      string    `json:"roleId"`
-	RoleName    string    `json:"roleName,omitempty"`
-	SubjectType string    `json:"subjectType"` // user | group
-	SubjectID   string    `json:"subjectId"`
-	SubjectName string    `json:"subjectName,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	RoleID      string     `json:"roleId"`
+	RoleName    string     `json:"roleName,omitempty"`
+	SubjectType string     `json:"subjectType"` // user | group
+	SubjectID   string     `json:"subjectId"`
+	SubjectName string     `json:"subjectName,omitempty"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
 }
 
 // PermissionGrant is an auditable platform authorization tuple mirrored into OpenFGA.
@@ -281,13 +282,14 @@ type Marking struct {
 
 // MarkingAssignment grants a Marking to a user or group within an organization.
 type MarkingAssignment struct {
-	MarkingID   string    `json:"markingId"`
-	OrgID       string    `json:"orgId"`
-	SubjectType string    `json:"subjectType"` // user | group
-	SubjectID   string    `json:"subjectId"`
-	SubjectName string    `json:"subjectName,omitempty"`
-	GrantedBy   string    `json:"grantedBy,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	MarkingID   string     `json:"markingId"`
+	OrgID       string     `json:"orgId"`
+	SubjectType string     `json:"subjectType"` // user | group
+	SubjectID   string     `json:"subjectId"`
+	SubjectName string     `json:"subjectName,omitempty"`
+	GrantedBy   string     `json:"grantedBy,omitempty"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
 }
 
 // Application is an OAuth 2.0 / OIDC client registered in IAM.

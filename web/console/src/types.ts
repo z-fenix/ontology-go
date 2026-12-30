@@ -3346,6 +3346,57 @@ export interface PackagePlanResult {
   signature?: PackageSignatureVerification;
 }
 
+export interface PreflightConnectorRequirement {
+  name: string;
+  kind: string;
+  dsnRef?: string;
+  baseUrl?: string;
+  secretRefs?: string[];
+}
+
+export interface PreflightWebhookRequirement {
+  name: string;
+  method: string;
+  url: string;
+  authType?: string;
+  secretRef?: string;
+}
+
+export interface PreflightSDKAppImpact {
+  appId: string;
+  apiName: string;
+  displayName: string;
+  latestSdkVersion: string;
+  driftCount: number;
+  issues: Array<{ kind: string; asset?: string; detail?: string; message?: string }>;
+}
+
+export interface PreflightFederatedConsumerImpact {
+  consumerOntology: string;
+  consumerVersion: number;
+  alias: string;
+  minVersion: number;
+  reasons: string[];
+}
+
+export interface PreflightDiffSummary {
+  totalChanges: number;
+  breakingChanges: number;
+  nonBreakingChanges: number;
+  addedObjectTypes: string[];
+  removedObjectTypes: string[];
+  addedLinkTypes: string[];
+  removedLinkTypes: string[];
+  addedActionTypes: string[];
+  removedActionTypes: string[];
+  addedFunctionTypes: string[];
+  removedFunctionTypes: string[];
+  addedSkillTypes: string[];
+  removedSkillTypes: string[];
+  addedAgentTypes: string[];
+  removedAgentTypes: string[];
+}
+
 export interface PackagePreflightResult {
   targetOntology: string;
   targetExists: boolean;
@@ -3359,9 +3410,20 @@ export interface PackagePreflightResult {
   bindings: PackageBindingSlot[];
   missingRequiredBindings: string[];
   ownershipConflicts: PackageOwnershipConflict[];
+  requiredConnectors?: PreflightConnectorRequirement[];
+  requiredSecretRefs?: string[];
+  missingSecrets?: string[];
+  requiredWebhooks?: PreflightWebhookRequirement[];
+  impactedSdkApps?: PreflightSDKAppImpact[];
+  impactedFederatedConsumers?: PreflightFederatedConsumerImpact[];
+  sdkCompatible?: boolean;
+  federationCompatible?: boolean;
+  semanticDiffSummary?: PreflightDiffSummary;
   changeset?: { changes?: SpecChange[] | null };
   breakingChanges: SpecChange[];
   compileErrors: string[];
+  promotionWarnings?: string[];
+  promotionBlockers?: string[];
   readyToInstall: boolean;
 }
 
@@ -5733,9 +5795,9 @@ export interface FunctionReleaseLogsResponse {
   logs: string;
 }
 
-// ---------- Notification Center (In-App Inbox, Preferences, SMTP / Feishu / DingTalk) ----------
+// ---------- Notification Center (In-App Inbox, Preferences, SMTP / Feishu / DingTalk / WeCom / Signed Webhook) ----------
 
-export type NotificationChannelKind = "EMAIL_SMTP" | "FEISHU" | "DINGTALK";
+export type NotificationChannelKind = "EMAIL_SMTP" | "FEISHU" | "DINGTALK" | "WECOM" | "WEBHOOK";
 export type NotificationCategory =
   | "ACTION_APPROVAL"
   | "SCENARIO_APPROVAL"
@@ -5780,7 +5842,154 @@ export interface NotificationPreference {
   emailEnabled: boolean;
   feishuEnabled: boolean;
   dingtalkEnabled: boolean;
+  wecomEnabled?: boolean;
+  webhookEnabled?: boolean;
   updatedAt?: string;
+}
+
+// ---------- IAM Expiring Grants & Access Recertification ----------
+
+export interface ExpiringGrantSweepResult {
+  sweptAt: string;
+  groupMembersRevoked: number;
+  rolesRevoked: number;
+  markingsRevoked: number;
+  cipherLicensesRevoked: number;
+  totalRevoked: number;
+}
+
+export type AccessReviewScopeKind = "MARKING" | "ROLE" | "GROUP" | "CIPHER_LICENSE" | "ALL_HIGH_SENSITIVITY";
+
+export interface AccessReviewCampaign {
+  id: string;
+  orgId: string;
+  name: string;
+  description?: string;
+  scopeKind: AccessReviewScopeKind;
+  scopeTarget?: string;
+  status: "OPEN" | "SEALED" | "CANCELLED";
+  dueAt?: string;
+  createdBy: string;
+  sealedBy?: string;
+  sealedAt?: string;
+  prevReceiptHash?: string;
+  receiptHash?: string;
+  hashAlgorithm: string;
+  revokedCount: number;
+  keptCount: number;
+  totalItems?: number;
+  pendingItems?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccessReviewItem {
+  id: string;
+  orgId: string;
+  campaignId: string;
+  grantKind: "GROUP_MEMBER" | "ROLE_ASSIGNMENT" | "PRINCIPAL_MARKING" | "CIPHER_LICENSE";
+  targetId: string;
+  targetLabel: string;
+  ontology?: string;
+  subjectType: string;
+  subjectId: string;
+  expiresAt?: string;
+  decision: "PENDING" | "KEEP" | "REVOKE";
+  decidedBy?: string;
+  decidedAt?: string;
+  note?: string;
+  revokedApplied: boolean;
+  createdAt: string;
+}
+
+export interface AccessReviewCampaignDetail {
+  campaign: AccessReviewCampaign;
+  items: AccessReviewItem[];
+}
+
+// ---------- Unified Tenant FinOps Attribution ----------
+
+export interface FinOpsTotals {
+  apiReads: number;
+  apiWrites: number;
+  apiErrors: number;
+  apiCalls: number;
+  activeConsumers: number;
+  aiRequests: number;
+  aiInputTokens: number;
+  aiOutputTokens: number;
+  aiCacheReadTokens: number;
+  aiTotalTokens: number;
+  aiCostCny: number;
+  pipelineRuns: number;
+  pipelineFailed: number;
+  pipelineDurationMs: number;
+  pipelineInputRows: number;
+  pipelineOutputRows: number;
+  syncRuns: number;
+  syncFailed: number;
+  syncRows: number;
+  functionCalls: number;
+  activeRuntimes: number;
+  totalRuntimes: number;
+  datasetCount: number;
+  objectTableCount: number;
+  storageBytes: number;
+}
+
+export interface FinOpsOntologySummary {
+  ontology: string;
+  apiReads: number;
+  apiWrites: number;
+  apiErrors: number;
+  apiCalls: number;
+  aiRequests: number;
+  aiTotalTokens: number;
+  aiCostCny: number;
+  pipelineRuns: number;
+  pipelineFailed: number;
+  pipelineDurationMs: number;
+  pipelineOutputRows: number;
+  syncRuns: number;
+  syncRows: number;
+  functionCalls: number;
+  activeRuntimes: number;
+  datasetCount: number;
+  storageBytes: number;
+}
+
+export interface FinOpsConsumerSummary {
+  consumerId: string;
+  ontologies: string[];
+  readCount: number;
+  writeCount: number;
+  errorCount: number;
+  totalCalls: number;
+  sharePercent: number;
+}
+
+export interface FinOpsModelSummary {
+  provider: string;
+  model: string;
+  sourceKind: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  costCny: number;
+}
+
+export interface FinOpsSummaryResponse {
+  orgId: string;
+  windowDays: number;
+  ontology?: string;
+  since: string;
+  generatedAt: string;
+  totals: FinOpsTotals;
+  byOntology: FinOpsOntologySummary[];
+  byConsumer: FinOpsConsumerSummary[];
+  byModel: FinOpsModelSummary[];
 }
 
 export interface NotificationChannel {
