@@ -10,7 +10,7 @@ import {
   validateAction,
   type SessionConfig,
 } from "../api";
-import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, Select } from "../design-system";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, Select, Textarea } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectView } from "../types";
@@ -269,7 +269,12 @@ export function GovernedActionForm({
     for (const pn of paramNames) {
       const p = action.parameters[pn];
       if (p?.default !== undefined && p?.default !== null) {
-        next[pn] = String(p.default);
+        next[pn] = typeof p.default === "object" ? JSON.stringify(p.default, null, 2) : String(p.default);
+      } else if (p?.type?.kind === "objectSet") {
+        const base = p.type.interface
+          ? { interfaceType: p.type.interface }
+          : { objectType: p.type.objectType || "" };
+        next[pn] = JSON.stringify({ base }, null, 2);
       }
     }
     for (const [k, v] of Object.entries(initialValues ?? {})) {
@@ -277,6 +282,11 @@ export function GovernedActionForm({
     }
     return next;
   }, [action, initialValues, paramNames]);
+
+  const hasPreCommitWebhook = useMemo(
+    () => (action.sideEffects ?? []).some((se) => (se.mode || se.webhookMode || "").toUpperCase() === "PRE_COMMIT"),
+    [action],
+  );
 
   const [values, setValues] = useState<Record<string, string>>(() => computeBaseValues());
   const touchedRef = useRef<Set<string>>(new Set());
@@ -295,6 +305,8 @@ export function GovernedActionForm({
   } | null>(null);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledLocal, setScheduledLocal] = useState("");
+  const [returnEdits, setReturnEdits] = useState(false);
+  const [lastResult, setLastResult] = useState<ApplyResult | null>(null);
 
   // Reset form state when switching ActionType or explicit initialValues.
   useEffect(() => {
@@ -307,6 +319,7 @@ export function GovernedActionForm({
     setActiveStepIdx(0);
     setParamErrors({});
     setStatusMsg(null);
+    setLastResult(null);
   }, [action.apiName, initialKey, computeBaseValues]);
 
   // Sync live Workshop paramBindings (without overriding explicit initialValues or user-edited fields).
@@ -808,6 +821,16 @@ export function GovernedActionForm({
         } else {
           out[pn] = raw;
         }
+      } else if (kind === "objectSet") {
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("not-object");
+          }
+          out[pn] = parsed;
+        } catch {
+          throw new Error(t("kineticOps.objectSetInvalidJson", { param: pn }));
+        }
       } else {
         out[pn] = raw;
       }
@@ -869,8 +892,12 @@ export function GovernedActionForm({
         }
         scheduledAtISO = parsed.toISOString();
       }
-      const res = await submitAction(session, action.apiName, buildPayload(), scheduledAtISO ? { scheduledAt: scheduledAtISO } : {});
+      const res = await submitAction(session, action.apiName, buildPayload(), {
+        ...(scheduledAtISO ? { scheduledAt: scheduledAtISO } : {}),
+        ...(returnEdits ? { returnEdits: true } : {}),
+      });
       setParamErrors({});
+      setLastResult(res);
       if (res.status === "PENDING_APPROVAL" && res.scheduledActionId) {
         setStatusMsg({
           tone: "warning",
@@ -945,7 +972,23 @@ export function GovernedActionForm({
           )}
         </div>
 
-        {p.type.base === "mediaReference" ? (
+        {p.type.kind === "objectSet" ? (
+          <div className="flex flex-col gap-1">
+            <Textarea
+              rows={4}
+              value={values[pn] ?? ""}
+              onChange={(e) => handleUserChange(pn, e.target.value)}
+              className="w-full text-[11.5px] font-mono-num"
+              style={errStyle}
+              aria-invalid={Boolean(fieldErr)}
+              data-testid={`action-param-${action.apiName}-${pn}`}
+              placeholder={`{"base":{"${p.type.interface ? "interfaceType" : "objectType"}":"${p.type.interface || p.type.objectType || ""}"}}`}
+            />
+            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("kineticOps.objectSetHint")}
+            </div>
+          </div>
+        ) : p.type.base === "mediaReference" ? (
           <Input
             type="text"
             value={values[pn] ?? ""}
@@ -1074,6 +1117,18 @@ export function GovernedActionForm({
 
   const formBody = (
     <div className="flex flex-col gap-3" data-testid={`governed-action-form-${action.apiName}`}>
+      {hasPreCommitWebhook && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid={`action-precommit-badge-${action.apiName}`}>
+          <Badge tone="amber" mono>
+            {t("kineticOps.preCommitBadge")}
+          </Badge>
+          {session.scenarioId && (
+            <Badge tone="ai" mono>
+              {t("kineticOps.simulatedWebhookBadge")}
+            </Badge>
+          )}
+        </div>
+      )}
       {action.approval && action.approval.stages?.length > 0 && (
         <Callout tone="info">
           {action.approval.when
@@ -1224,6 +1279,73 @@ export function GovernedActionForm({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      <div
+        className="rounded-lg border px-3 py-2 flex items-center justify-between gap-2 flex-wrap"
+        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+      >
+        <label className="inline-flex items-center gap-2 text-[12px] font-medium cursor-pointer select-none" style={{ color: "var(--text-secondary)" }}>
+          <input
+            type="checkbox"
+            checked={returnEdits}
+            onChange={(e) => setReturnEdits(e.target.checked)}
+            data-testid={`action-return-edits-toggle-${action.apiName}`}
+          />
+          <span>{t("kineticOps.returnEditsLabel")}</span>
+        </label>
+        {lastResult?.simulatedWebhook && (
+          <Badge tone="ai" mono data-testid={`action-simulated-webhook-${action.apiName}`}>
+            {t("kineticOps.simulatedWebhookBadge")}
+          </Badge>
+        )}
+      </div>
+
+      {lastResult && (returnEdits || (lastResult.createdObjects?.length ?? 0) > 0 || (lastResult.modifiedObjects?.length ?? 0) > 0 || (lastResult.deletedObjectKeys?.length ?? 0) > 0 || (lastResult.hiddenEditCount ?? 0) > 0) && (
+        <div
+          className="rounded-lg border p-3 flex flex-col gap-2"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+          data-testid={`action-returned-edits-${action.apiName}`}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <strong className="text-[12px]">{t("kineticOps.returnEditsTitle")}</strong>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Badge tone="green" mono>
+                {t("kineticOps.returnEditsCreated", { count: lastResult.createdObjects?.length ?? 0 })}
+              </Badge>
+              <Badge tone="blue" mono>
+                {t("kineticOps.returnEditsModified", { count: lastResult.modifiedObjects?.length ?? 0 })}
+              </Badge>
+              <Badge tone="red" mono>
+                {t("kineticOps.returnEditsDeleted", { count: lastResult.deletedObjectKeys?.length ?? 0 })}
+              </Badge>
+              {(lastResult.hiddenEditCount ?? 0) > 0 && (
+                <Badge tone="amber" mono>
+                  {t("kineticOps.returnEditsHidden", { count: lastResult.hiddenEditCount })}
+                </Badge>
+              )}
+            </div>
+          </div>
+          {[...(lastResult.createdObjects ?? []), ...(lastResult.modifiedObjects ?? [])].slice(0, 6).map((obj) => (
+            <div
+              key={`${obj.type}:${obj.pk}`}
+              className="rounded-md border px-2.5 py-1.5 text-[11px] font-mono-num flex flex-col gap-1"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <strong>{obj.type}/{obj.pk} (v{obj.version})</strong>
+                {obj.__redacted && obj.__redacted.length > 0 && (
+                  <Badge tone="amber" mono>
+                    {t("kineticOps.returnEditsRedacted", { fields: obj.__redacted.join(", ") })}
+                  </Badge>
+                )}
+              </div>
+              <div className="truncate" style={{ color: "var(--text-secondary)" }}>
+                {JSON.stringify(obj.properties)}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

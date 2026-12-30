@@ -1,6 +1,7 @@
 package oms
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -281,6 +282,59 @@ func (h *Handler) backfillWritebackSink(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sinkName": sink, "changes": changes})
+}
+
+func (h *Handler) reconcileWritebackSink(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var body struct {
+		PKs   []string `json:"pks,omitempty"`
+		Limit int      `json:"limit,omitempty"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_BODY", "invalid JSON body: %v", err))
+			return
+		}
+	}
+	sink := chi.URLParam(r, "sink")
+	report, err := h.writeback(pool).Reconcile(r.Context(), ont, sink, writeback.ReconcileOptions{
+		PKs:         body.PKs,
+		Limit:       body.Limit,
+		TriggeredBy: principalFrom(r).ID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.WriteError(w, r, apperr.NotFound("writebackSink %q is not declared", sink))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, apperr.BadRequest("WRITEBACK_RECONCILE_FAILED", "%v", err))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) listWritebackDriftReports(w http.ResponseWriter, r *http.Request) {
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	reports, err := h.writeback(pool).ListDriftReports(r.Context(), chi.URLParam(r, "ont"), r.URL.Query().Get("sink"), limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"reports": reports})
 }
 
 func (h *Handler) writeback(pool *pgxpool.Pool) *writeback.Engine {

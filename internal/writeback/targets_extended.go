@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,6 +269,7 @@ type restTarget struct {
 	conn          spec.Connector
 	endpoint      string
 	method        string
+	hmacSecretRef string
 	addresses     connector.Addresses
 	client        *http.Client
 }
@@ -288,6 +292,7 @@ func openREST(ctx context.Context, c *Connectors, sink *spec.WritebackSink, conn
 		conn:          conn,
 		endpoint:      strings.TrimSpace(sink.Endpoint),
 		method:        method,
+		hmacSecretRef: strings.TrimSpace(sink.HMACSecretRef),
 		addresses:     addr,
 		client:        baseClient,
 	}, nil
@@ -316,7 +321,20 @@ func (t *restTarget) Deliver(ctx context.Context, ev DeliveryEvent) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Idempotency-Key", ev.IdempotencyKey)
 	req.Header.Set("X-Onto-Idempotency-Key", ev.IdempotencyKey)
+	if t.hmacSecretRef != "" {
+		if t.addresses.Secrets == nil {
+			return unusable(errors.New("hmacSecretRef requires a secret provider"))
+		}
+		sec, serr := t.addresses.Secrets.Secret(ctx, t.hmacSecretRef)
+		if serr != nil || strings.TrimSpace(sec) == "" {
+			return unusable(fmt.Errorf("resolve hmacSecretRef %q: %w", t.hmacSecretRef, serr))
+		}
+		mac := hmac.New(sha256.New, []byte(sec))
+		_, _ = mac.Write(payload)
+		req.Header.Set("X-Onto-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
 	for k, v := range t.conn.Headers {
 		req.Header.Set(k, v)
 	}

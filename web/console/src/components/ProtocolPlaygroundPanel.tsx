@@ -10,14 +10,16 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   callPlaygroundMCP,
   closePlaygroundMCPSession,
   executePlaygroundGraphQL,
   executePlaygroundRest,
+  subscribePlaygroundGraphQL,
   type PlaygroundGraphQLResponse,
+  type PlaygroundGraphQLSubscriptionEvent,
   type PlaygroundMCPPrompt,
   type PlaygroundMCPResponse,
   type PlaygroundMCPTool,
@@ -61,6 +63,7 @@ const INTROSPECTION_QUERY = `query PlaygroundSchemaIntrospection {
   __schema {
     queryType { name fields { name description args { name } } }
     mutationType { name fields { name description args { name } } }
+    subscriptionType { name fields { name description args { name } } }
   }
 }`;
 
@@ -236,6 +239,18 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
   const [gqlLoadingSchema, setGqlLoadingSchema] = useState<boolean>(false);
   const [gqlQueryFields, setGqlQueryFields] = useState<GraphQLIntrospectionField[]>([]);
   const [gqlMutationFields, setGqlMutationFields] = useState<GraphQLIntrospectionField[]>([]);
+  const [gqlSubscriptionFields, setGqlSubscriptionFields] = useState<GraphQLIntrospectionField[]>([]);
+  const [gqlSubActive, setGqlSubActive] = useState<boolean>(false);
+  const [gqlSubEvents, setGqlSubEvents] = useState<PlaygroundGraphQLSubscriptionEvent[]>([]);
+  const [gqlSubNotice, setGqlSubNotice] = useState<string>("");
+  const gqlSubAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      gqlSubAbortRef.current?.abort();
+      gqlSubAbortRef.current = null;
+    };
+  }, []);
 
   const loadGraphQLSchema = useCallback(async () => {
     setGqlLoadingSchema(true);
@@ -245,13 +260,16 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
         __schema?: {
           queryType?: { fields?: GraphQLIntrospectionField[] };
           mutationType?: { fields?: GraphQLIntrospectionField[] };
+          subscriptionType?: { fields?: GraphQLIntrospectionField[] };
         };
       })?.__schema;
       setGqlQueryFields(schema?.queryType?.fields ?? []);
       setGqlMutationFields(schema?.mutationType?.fields ?? []);
+      setGqlSubscriptionFields(schema?.subscriptionType?.fields ?? []);
     } catch {
       setGqlQueryFields([]);
       setGqlMutationFields([]);
+      setGqlSubscriptionFields([]);
     } finally {
       setGqlLoadingSchema(false);
     }
@@ -314,6 +332,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
       tsFormula: `query EvaluateTimeSeriesFormula {\n  timeseriesFormula(\n    series: [\n      { alias: "egt", objectType: "Aircraft", pk: "B-1234", property: "engineEgtSeries", interval: "1h", agg: "avg" }\n    ]\n    steps: [\n      { output: "avg6", op: "rollingMean", input: "egt", window: 6 }\n    ]\n    limit: 50\n  ) {\n    ontologyVersion\n    series {\n      alias\n      op\n      points { ts value }\n    }\n  }\n}`,
       batchAction: `mutation AtomicBatchAction {\n  ${actLower}Batch(\n    atomic: true\n    inputs: [{}]\n  ) {\n    atomic\n    results {\n      index\n      result {\n        actionRid\n        status\n      }\n    }\n  }\n}`,
       undoAction: `mutation UndoCommittedAction {\n  undoAction(actionRid: "ri.ontology.action-run.replace-me", reason: "Revert via GraphQL Playground") {\n    undoActionRid\n    revertedActionRid\n    status\n    ontologyVersion\n  }\n}`,
+      watchSub: `subscription WatchLiveObjects {\n  watchObjectSet(objectType: "${primaryOT}") {\n    seq\n    op\n    type\n    pk\n    object\n  }\n}`,
     };
   }, [objectTypes, actionTypes, ontology]);
 
@@ -349,7 +368,66 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
     setGqlQuery(`query Query_${fieldName} {\n  ${fieldName}(pageSize: 5) {\n    data {\n      pk\n      version\n    }\n    ontologyVersion\n  }\n}`);
   };
 
+  const handleStopGraphQLSub = useCallback(() => {
+    gqlSubAbortRef.current?.abort();
+    gqlSubAbortRef.current = null;
+    setGqlSubActive(false);
+  }, []);
+
+  const handleStartGraphQLSub = async () => {
+    setGqlErr("");
+    setGqlSubNotice("");
+    let parsedVars: Record<string, unknown> | undefined = undefined;
+    if (gqlVars.trim() && gqlVars.trim() !== "{}") {
+      try {
+        parsedVars = JSON.parse(gqlVars) as Record<string, unknown>;
+      } catch {
+        setGqlErr(t("playground.invalidJsonErr"));
+        return;
+      }
+    }
+    gqlSubAbortRef.current?.abort();
+    const ac = new AbortController();
+    gqlSubAbortRef.current = ac;
+    setGqlSubActive(true);
+    try {
+      await subscribePlaygroundGraphQL(
+        session,
+        gqlQuery,
+        parsedVars,
+        {
+          onEvent: (ev) => {
+            setGqlSubEvents((prev) => [ev, ...prev].slice(0, 100));
+          },
+          onComplete: () => {
+            setGqlSubActive(false);
+            setGqlSubNotice(t("kineticOps.gqlSubCompleteMsg"));
+          },
+          onError: (msg) => {
+            setGqlSubActive(false);
+            setGqlErr(msg);
+          },
+        },
+        ac.signal,
+      );
+    } catch (e) {
+      if ((e as Error)?.name !== "AbortError") {
+        setGqlErr((e as Error).message);
+      }
+      setGqlSubActive(false);
+    }
+  };
+
+  const isSubscriptionQuery = useMemo(
+    () => /^\s*subscription\b/i.test(gqlQuery),
+    [gqlQuery],
+  );
+
   const handleRunGraphQL = async () => {
+    if (isSubscriptionQuery) {
+      await handleStartGraphQLSub();
+      return;
+    }
     setGqlErr("");
     let parsedVars: Record<string, unknown> | undefined = undefined;
     if (gqlVars.trim() && gqlVars.trim() !== "{}") {
@@ -1010,6 +1088,27 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                       </div>
                     </div>
                   )}
+                  {gqlSubscriptionFields.length > 0 && (
+                    <div data-testid="playground-graphql-schema-subscriptions">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: "var(--text-muted)" }}>
+                        {t("kineticOps.gqlSubscriptionsLabel")} ({gqlSubscriptionFields.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {gqlSubscriptionFields.map((f) => (
+                          <button
+                            key={`s-${f.name}`}
+                            type="button"
+                            title={t("playground.gqlInsertTooltip")}
+                            onClick={() => setGqlQuery(gqlPresetDocs.watchSub)}
+                            className="px-2 py-1 rounded-md border text-[11px] font-mono hover:border-[var(--accent)] transition-colors cursor-pointer"
+                            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)", color: "var(--accent)" }}
+                          >
+                            {f.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </CardBody>
@@ -1032,6 +1131,7 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                         { id: "ts-formula", label: t("playground.gqlPresetTsFormula"), doc: gqlPresetDocs.tsFormula },
                         { id: "batch-action", label: t("playground.gqlPresetBatchAction"), doc: gqlPresetDocs.batchAction },
                         { id: "undo-action", label: t("playground.gqlPresetUndoAction"), doc: gqlPresetDocs.undoAction },
+                        { id: "watch-sub", label: t("kineticOps.gqlPresetWatchSub"), doc: gqlPresetDocs.watchSub },
                       ] as const
                     ).map((preset) => (
                       <Button
@@ -1064,19 +1164,109 @@ export function ProtocolPlaygroundPanel({ session, ontology }: ProtocolPlaygroun
                     onChange={(e) => setGqlVars(e.target.value)}
                   />
                 </div>
-                <div className="flex justify-end">
-                  <Button
-                    variant="primary"
-                    icon={<Play size={13} />}
-                    loading={gqlBusy}
-                    onClick={() => void handleRunGraphQL()}
-                    data-testid="playground-graphql-run"
-                  >
-                    {t("playground.btnRunGraphql")}
-                  </Button>
+                <div className="flex items-center justify-end gap-2">
+                  {gqlSubActive ? (
+                    <Button
+                      variant="danger"
+                      icon={<XCircle size={13} />}
+                      onClick={handleStopGraphQLSub}
+                      data-testid="playground-graphql-sub-stop"
+                    >
+                      {t("kineticOps.gqlSubStopBtn")}
+                    </Button>
+                  ) : isSubscriptionQuery ? (
+                    <Button
+                      variant="primary"
+                      icon={<Play size={13} />}
+                      onClick={() => void handleStartGraphQLSub()}
+                      data-testid="playground-graphql-sub-start"
+                    >
+                      {t("kineticOps.gqlSubStartBtn")}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="primary"
+                      icon={<Play size={13} />}
+                      loading={gqlBusy}
+                      onClick={() => void handleRunGraphQL()}
+                      data-testid="playground-graphql-run"
+                    >
+                      {t("playground.btnRunGraphql")}
+                    </Button>
+                  )}
                 </div>
               </CardBody>
             </Card>
+
+            {(isSubscriptionQuery || gqlSubActive || gqlSubEvents.length > 0) && (
+              <Card data-testid="playground-graphql-sub-panel">
+                <CardHeader
+                  title={t("kineticOps.gqlSubEventsTitle")}
+                  action={
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        tone={gqlSubActive ? "green" : "neutral"}
+                        mono
+                        data-testid="playground-graphql-sub-status"
+                      >
+                        {gqlSubActive ? t("kineticOps.gqlSubActiveBadge") : t("kineticOps.gqlSubIdleBadge")}
+                      </Badge>
+                      {gqlSubEvents.length > 0 && (
+                        <Button size="xs" onClick={() => setGqlSubEvents([])}>
+                          {t("kineticOps.gqlSubClearBtn")}
+                        </Button>
+                      )}
+                    </div>
+                  }
+                />
+                <CardBody className="flex flex-col gap-2">
+                  {gqlSubNotice && <Callout tone="info">{gqlSubNotice}</Callout>}
+                  {gqlSubEvents.length === 0 ? (
+                    <EmptyState title={t("kineticOps.gqlSubEventsEmpty")} />
+                  ) : (
+                    <div className="flex flex-col gap-2 max-h-[300px] overflow-y-auto" data-testid="playground-graphql-sub-events">
+                      {gqlSubEvents.map((ev) => {
+                        const watch = (ev.data as { watchObjectSet?: { seq?: number; op?: string; type?: string; pk?: string; object?: unknown } })?.watchObjectSet;
+                        const opTone = watch?.op === "CREATED" ? "green" : watch?.op === "DELETED" ? "red" : "blue";
+                        return (
+                          <div
+                            key={ev.id}
+                            className="rounded-lg border p-2.5 flex flex-col gap-1.5"
+                            style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                            data-testid={`playground-graphql-sub-event-${ev.id}`}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <Badge tone={ev.event === "error" ? "red" : opTone} mono>
+                                  {watch?.op || ev.event.toUpperCase()}
+                                </Badge>
+                                {watch?.type && (
+                                  <span className="font-mono text-[11.5px] font-semibold">
+                                    {watch.type}/{watch.pk}
+                                  </span>
+                                )}
+                                {watch?.seq !== undefined && (
+                                  <Badge tone="neutral" mono>seq:{watch.seq}</Badge>
+                                )}
+                              </div>
+                              <span className="font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                {new Date(ev.receivedAt).toLocaleTimeString()}
+                              </span>
+                            </div>
+                            <pre
+                              className="text-[11px] font-mono m-0 overflow-x-auto whitespace-pre-wrap break-all"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {JSON.stringify(ev.errors ? { data: ev.data, errors: ev.errors } : ev.data, null, 2)}
+                            </pre>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+            )}
 
             <Card>
               <CardHeader

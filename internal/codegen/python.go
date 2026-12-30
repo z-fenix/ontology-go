@@ -67,7 +67,7 @@ func pyClassName(apiName string) string {
 		"Attachment", "AttachmentDownload", "AttachmentsAPI",
 		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsAPI", "MediaAPI",
 		"AgentContentBlock", "AgentSession", "AgentMessage", "AgentFeedback", "AgentSendResult", "AgentSessionDetail", "TypedAgentClient", "Agents",
-		"UndoActionResult", "ActionRunsAPI",
+		"UndoActionResult", "ActionRunsAPI", "ReturnedObject", "ActionJob", "ActionJobsAPI",
 		"CipherDecryptResult", "CipherAPI",
 		"ScheduledAction", "ScheduledActionsAPI",
 		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
@@ -681,8 +681,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		seen[an+"Params"] = name
 		actionClass[name] = an
 
-		taken := map[string]bool{"ontology_version": true, "idempotency_key": true, "scheduled_at": true, "params": true, "items": true}
+		taken := map[string]bool{"ontology_version": true, "idempotency_key": true, "scheduled_at": true, "return_edits": true, "params": true, "items": true}
 		var params []pyParam
+		objectSetParam := map[string]bool{}
 		for _, pn := range at.ParamOrder {
 			p := at.Parameters[pn]
 			var typ string
@@ -691,11 +692,16 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				typ = "str"
 			case spec.KindObjectRefList:
 				typ = "List[str]"
+			case spec.KindObjectSet:
+				typ = "Union[ObjectSetExpr, JSONObject]"
 			default:
 				typ = pyType(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
 			}
 			pname := pyName(pn, taken)
 			taken[pname] = true
+			if p.Type.Kind == spec.KindObjectSet {
+				objectSetParam[pname] = true
+			}
 			params = append(params, pyParam{api: pn, name: pname, typ: typ, required: p.Required && p.Default == nil})
 		}
 		// Required parameters first: Python needs them before the ones with defaults.
@@ -733,7 +739,11 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		} else {
 			b.WriteString("        return _drop_none({\n")
 			for _, p := range params {
-				fmt.Fprintf(&b, "            %s: self.%s,\n", quote(p.api), p.name)
+				if objectSetParam[p.name] {
+					fmt.Fprintf(&b, "            %s: self.%s.to_json() if isinstance(self.%s, ObjectSetExpr) else self.%s,\n", quote(p.api), p.name, p.name, p.name)
+				} else {
+					fmt.Fprintf(&b, "            %s: self.%s,\n", quote(p.api), p.name)
+				}
 			}
 			b.WriteString("        })\n")
 		}
@@ -765,15 +775,21 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "\n    def validate(%s) -> ActionResult:\n", sig("ontology_version: Optional[int] = None"))
 		b.WriteString("        \"\"\"Checks parameters, permissions and preconditions without writing anything.\"\"\"\n")
 		fmt.Fprintf(&b, "        return self._call(\"validate\", %s.to_json(), ontology_version, None)\n", build())
-		fmt.Fprintf(&b, "\n    def apply(%s) -> ActionResult:\n", sig("idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None"))
+		fmt.Fprintf(&b, "\n    def apply(%s) -> ActionResult:\n", sig("idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None", "return_edits: bool = False"))
 		b.WriteString("        \"\"\"Runs the action; raises OntologyError on rejection (422 criteria, 403 permission, 409 conflict).\"\"\"\n")
-		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key)\n", build())
+		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key, return_edits=return_edits)\n", build())
+		fmt.Fprintf(&b, "\n    def apply_with_edits(%s) -> ActionResult:\n", sig("idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None"))
+		b.WriteString("        \"\"\"Runs the action with return_edits=True to receive security-trimmed object edits inline.\"\"\"\n")
+		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key, return_edits=True)\n", build())
 		fmt.Fprintf(&b, "\n    def schedule(%s) -> ActionResult:\n", sig("scheduled_at: str", "idempotency_key: Optional[str] = None", "ontology_version: Optional[int] = None"))
 		b.WriteString("        \"\"\"Schedules the action for deferred execution at an RFC 3339 timestamp.\"\"\"\n")
 		fmt.Fprintf(&b, "        return self._call(\"apply\", %s.to_json(), ontology_version, idempotency_key, scheduled_at=scheduled_at)\n", build())
 		fmt.Fprintf(&b, "\n    def apply_batch(self, items: Sequence[%sParams], *, atomic: bool = False) -> List[BatchItem]:\n", an)
 		b.WriteString("        \"\"\"Runs the action for each parameter set; set atomic=True for a single all-or-nothing transaction.\"\"\"\n")
 		b.WriteString("        return self._batch([p.to_json() for p in items], atomic=atomic)\n")
+		fmt.Fprintf(&b, "\n    def submit_job(self, items: Sequence[%sParams]) -> ActionJob:\n", an)
+		b.WriteString("        \"\"\"Submits an asynchronous bulk action job (/actionJobs) for up to 10,000 parameter sets.\"\"\"\n")
+		b.WriteString("        return self._submit_job([p.to_json() for p in items])\n")
 	}
 
 	// Client.
@@ -895,6 +911,7 @@ class OntologyClient:
         self.approvals = ApprovalsAPI(t)
         self.attachments = AttachmentsAPI(t)
         self.action_runs = ActionRunsAPI(t)
+        self.action_jobs = ActionJobsAPI(t)
         self.cipher = CipherAPI(t)
         self.scheduled_actions = ScheduledActionsAPI(t)
         self.security = SecurityAPI(t)

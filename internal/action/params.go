@@ -11,9 +11,11 @@ import (
 )
 
 type resolvedParams struct {
-	values   map[string]any                  // primitive parameters (coerced, defaults applied)
-	refs     map[string]objstore.ObjectRef   // objectRef parameters
-	refLists map[string][]objstore.ObjectRef // objectRefList parameters
+	values         map[string]any                  // primitive parameters (coerced, defaults applied)
+	refs           map[string]objstore.ObjectRef   // objectRef parameters
+	refLists       map[string][]objstore.ObjectRef // objectRefList parameters
+	objectSetSpecs map[string]*objectSetSpec       // parsed objectSet<T/@I> definitions prior to expansion
+	objectSets     map[string][]objstore.ObjectRef // expanded objectSet<T/@I> references
 }
 
 func (r *resolvedParams) allRefs() []objstore.ObjectRef {
@@ -29,6 +31,11 @@ func (r *resolvedParams) allRefs() []objstore.ObjectRef {
 		add(ref)
 	}
 	for _, list := range r.refLists {
+		for _, ref := range list {
+			add(ref)
+		}
+	}
+	for _, list := range r.objectSets {
 		for _, ref := range list {
 			add(ref)
 		}
@@ -97,7 +104,13 @@ func toInterfaceRef(ont *spec.CompiledOntology, iface string, v any) (objstore.O
 // resolveParams validates raw parameters against the action type (Spec §7.3 step 3).
 // All problems are collected and returned together.
 func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[string]any) (*resolvedParams, error) {
-	rp := &resolvedParams{values: map[string]any{}, refs: map[string]objstore.ObjectRef{}, refLists: map[string][]objstore.ObjectRef{}}
+	rp := &resolvedParams{
+		values:         map[string]any{},
+		refs:           map[string]objstore.ObjectRef{},
+		refLists:       map[string][]objstore.ObjectRef{},
+		objectSetSpecs: map[string]*objectSetSpec{},
+		objectSets:     map[string][]objstore.ObjectRef{},
+	}
 	var problems []paramProblem
 	add := func(code, name, format string, args ...any) {
 		problems = append(problems, paramProblem{Code: code, Parameter: name, Message: fmt.Sprintf(format, args...)})
@@ -165,6 +178,16 @@ func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[stri
 				refs = append(refs, ref)
 			}
 			rp.refLists[name] = refs
+		case spec.KindObjectSet:
+			osSpec, err := parseObjectSetParam(ont, p, v)
+			if err != nil {
+				if ae := apperr.As(err); ae != nil && ae.Code == "ACTION_OBJECT_SET_LIMIT_EXCEEDED" {
+					return nil, err
+				}
+				add("INVALID_PARAMETER", name, "%v", err)
+				continue
+			}
+			rp.objectSetSpecs[name] = osSpec
 		default:
 			cv, err := coerce(p.Type.Base, v)
 			if err != nil {

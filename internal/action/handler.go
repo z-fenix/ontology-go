@@ -86,6 +86,9 @@ type Handler struct {
 	Eraser ObjectEraser
 	// Merger serves governed master-data entity resolution merge and unmerge operations.
 	Merger EntityMerger
+	// JobStore and JobWorker back persistent asynchronous bulk action jobs (edits.action_job).
+	JobStore  ActionJobStore
+	JobWorker *ActionJobWorker
 	// Usage records lock-free daily asset usage telemetry.
 	Usage *usage.Recorder
 }
@@ -110,6 +113,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/actions/{action}/validate", wrap(h.run(ModeValidate)))
 		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
 		r.Post("/actions/{action}/applyBatch", wrap(h.applyBatch))
+		r.Post("/actions/{action}/jobs", wrap(h.createActionJob))
+		r.Get("/actionJobs", wrap(h.listActionJobs))
+		r.Get("/actionJobs/{jobId}", wrap(h.getActionJob))
+		r.Get("/actionJobs/{jobId}/errors.csv", wrap(h.getActionJobErrorsCSV))
+		r.Post("/actionJobs/{jobId}/cancel", wrap(h.cancelActionJob))
 		r.Post("/import/preview", wrap(h.importPreview))
 		r.Post("/import/commit", wrap(h.importCommit))
 		r.Get("/actionRuns", wrap(h.listRuns))
@@ -151,9 +159,11 @@ func (h *Handler) Routes() http.Handler {
 }
 
 type applyBody struct {
-	Parameters      map[string]any `json:"parameters"`
-	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
-	ScheduledAt     string         `json:"scheduledAt,omitempty"`
+	Parameters               map[string]any `json:"parameters"`
+	OntologyVersion          *int64         `json:"ontologyVersion,omitempty"`
+	ScheduledAt              string         `json:"scheduledAt,omitempty"`
+	ReturnEdits              bool           `json:"returnEdits,omitempty"`
+	SimulatedWebhookResponse map[string]any `json:"simulatedWebhookResponse,omitempty"`
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
@@ -318,8 +328,10 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 			IdempotencyKey: r.Header.Get("Idempotency-Key"),
 			ScenarioID:     strings.TrimSpace(r.Header.Get(ScenarioHeader)),
 			Actor:          actor, Mode: mode,
-			CausalDepth: causalDepthHeader(r, actor),
-			ScheduledAt: scheduledAt,
+			CausalDepth:              causalDepthHeader(r, actor),
+			ScheduledAt:              scheduledAt,
+			ReturnEdits:              body.ReturnEdits,
+			SimulatedWebhookResponse: body.SimulatedWebhookResponse,
 		})
 		if err != nil {
 			h.emitAndRecordAction(w, r, actionName, 0, mode == ModeApply, true)
@@ -354,8 +366,9 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Atomic   bool        `json:"atomic,omitempty"`
-		Requests []applyBody `json:"requests"`
+		Atomic      bool        `json:"atomic,omitempty"`
+		ReturnEdits bool        `json:"returnEdits,omitempty"`
+		Requests    []applyBody `json:"requests"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -389,13 +402,15 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 				params = map[string]any{}
 			}
 			reqs[i] = ApplyRequest{
-				ActionType:      chi.URLParam(r, "action"),
-				Parameters:      params,
-				OntologyVersion: item.OntologyVersion,
-				ScenarioID:      strings.TrimSpace(r.Header.Get(ScenarioHeader)),
-				Actor:           actor,
-				Mode:            ModeApply,
-				CausalDepth:     causalDepthHeader(r, actor),
+				ActionType:               chi.URLParam(r, "action"),
+				Parameters:               params,
+				OntologyVersion:          item.OntologyVersion,
+				ScenarioID:               strings.TrimSpace(r.Header.Get(ScenarioHeader)),
+				Actor:                    actor,
+				Mode:                     ModeApply,
+				CausalDepth:              causalDepthHeader(r, actor),
+				ReturnEdits:              body.ReturnEdits || item.ReturnEdits,
+				SimulatedWebhookResponse: item.SimulatedWebhookResponse,
 			}
 		}
 		results, err := h.Engine.ApplyBatchAtomic(r.Context(), reqs)
@@ -418,7 +433,9 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		res, err := h.Engine.Apply(r.Context(), ApplyRequest{ActionType: chi.URLParam(r, "action"),
 			Parameters: item.Parameters, OntologyVersion: item.OntologyVersion,
 			ScenarioID: strings.TrimSpace(r.Header.Get(ScenarioHeader)),
-			Actor:      actor, Mode: ModeApply})
+			Actor:      actor, Mode: ModeApply,
+			ReturnEdits:              body.ReturnEdits || item.ReturnEdits,
+			SimulatedWebhookResponse: item.SimulatedWebhookResponse})
 		bi := batchItem{Index: i, Result: res}
 		if err != nil {
 			bi.Error = apperr.As(err)

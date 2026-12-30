@@ -1076,8 +1076,23 @@ const confirmKey = "confirm"
 func (s *Server) runAction(ctx context.Context, backend *Backend, h http.Header, p auth.Principal, at *spec.ActionType, tool string,
 	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
 
+	params := args
+	returnEdits := false
+	if _, declared := at.Parameters["returnEdits"]; !declared {
+		if rawRE, exists := args["returnEdits"]; exists {
+			returnEdits, _ = rawRE.(bool)
+			cp := make(map[string]any, len(args))
+			for k, v := range args {
+				if k != "returnEdits" {
+					cp[k] = v
+				}
+			}
+			params = cp
+		}
+	}
+
 	if !at.AI.RequireHumanConfirmation {
-		return backendResult(backend.Apply(ctx, h, at.APIName, args, "")), nil
+		return backendResult(backend.ApplyWithOptions(ctx, h, at.APIName, params, "", returnEdits)), nil
 	}
 	if _, ok := caps["elicitation"]; !ok && state == "" {
 		return nil, &protoErr{Code: CodeMissingClientCapability,
@@ -1089,7 +1104,7 @@ func (s *Server) runAction(ctx context.Context, backend *Backend, h http.Header,
 	}
 	if state == "" {
 		// Validate first so the user is never asked to approve something that would fail anyway.
-		if out, err := backend.Validate(ctx, h, at.APIName, args); err != nil {
+		if out, err := backend.Validate(ctx, h, at.APIName, params); err != nil {
 			return backendResult(out, err), nil
 		}
 		token, _ := newState(s.ConfirmSecret, tool, args, p.ID, s.now())
@@ -1099,7 +1114,7 @@ func (s *Server) runAction(ctx context.Context, backend *Backend, h http.Header,
 				"method": "elicitation/create",
 				"params": map[string]any{
 					"mode":    "form",
-					"message": confirmMessage(at, args),
+					"message": confirmMessage(at, params),
 					"requestedSchema": map[string]any{"type": "object",
 						"properties": map[string]any{"confirm": map[string]any{"type": "boolean", "title": "Run this action"}},
 						"required":   []string{"confirm"}},
@@ -1124,7 +1139,7 @@ func (s *Server) runAction(ctx context.Context, backend *Backend, h http.Header,
 	if answer.Action != "accept" || !answer.Content.Confirm {
 		return textResult("The user did not confirm the action; nothing was changed.", map[string]any{"status": "DECLINED"}, false), nil
 	}
-	return backendResult(backend.Apply(ctx, h, at.APIName, args, "mcp-"+st.Nonce)), nil
+	return backendResult(backend.ApplyWithOptions(ctx, h, at.APIName, params, "mcp-"+st.Nonce, returnEdits)), nil
 }
 
 func confirmMessage(at *spec.ActionType, args map[string]any) string {

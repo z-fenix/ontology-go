@@ -727,6 +727,8 @@ func paramSchema(ont *spec.CompiledOntology, p *spec.ActionParam) map[string]any
 	case spec.KindObjectRefList:
 		s = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 			"description": "Primary keys of " + p.Type.ObjectType + " objects"}
+	case spec.KindObjectSet:
+		s = objectSetSchema()
 	default:
 		s = typeRefSchema(ont, spec.TypeRef{Base: p.Type.Base}, p.ValueType, p.Constraints, nil, nil)
 	}
@@ -827,6 +829,13 @@ func actionTool(ont *spec.CompiledOntology, at *spec.ActionType) Tool {
 		props[name] = paramSchema(ont, p)
 		if p.Required && p.Default == nil {
 			required = append(required, name)
+		}
+	}
+	if _, exists := props["returnEdits"]; !exists {
+		props["returnEdits"] = map[string]any{
+			"type":        "boolean",
+			"default":     false,
+			"description": "When true, return security-trimmed createdObjects, modifiedObjects, and deletedObjectKeys inline.",
 		}
 	}
 	desc := strings.TrimSpace(at.Description)

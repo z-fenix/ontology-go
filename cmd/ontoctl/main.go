@@ -66,6 +66,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newSecretCmd(stdout, stderr),
 		newEraseCmd(stdout, stderr),
 		newActionCmd(stdout, stderr),
+		newWritebackCmd(stdout, stderr),
 		newObjectSetCmd(stdout, stderr),
 		newQuiverCmd(stdout, stderr),
 		newNotifyCmd(stdout, stderr),

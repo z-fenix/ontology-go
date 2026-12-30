@@ -255,6 +255,149 @@ paths:
           $ref: '#/components/responses/Internal'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/ontologies/{ont}/actions/{action}/jobs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: action
+      in: path
+      required: true
+      description: Action type apiName.
+      schema:
+        type: string
+    post:
+      operationId: createActionJob
+      summary: Enqueue a persistent asynchronous bulk action job (CHUNKED or ATOMIC, up to 10,000 items)
+      tags:
+      - actions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [CHUNKED, ATOMIC] }
+                chunkSize: { type: integer, minimum: 1, maximum: 10000 }
+                items: { type: array, items: { type: object, additionalProperties: true } }
+                objectSetParam: { type: string }
+                objectSet: { type: object, additionalProperties: true }
+                parameters: { type: object, additionalProperties: true }
+                ontologyVersion: { type: integer, format: int64 }
+                notifyOnComplete: { type: boolean }
+      responses:
+        '202':
+          description: Job queued in edits.action_job.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actionJobs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listActionJobs
+      summary: List asynchronous bulk action jobs in this ontology
+      tags:
+      - actions
+      parameters:
+      - name: status
+        in: query
+        schema: { type: string }
+      - name: limit
+        in: query
+        schema: { type: integer }
+      responses:
+        '200':
+          description: List of action jobs visible to the caller.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/actionJobs/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionJob
+      summary: Get status and progress counters for one asynchronous bulk action job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: Action job details.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actionJobs/{jobId}/errors.csv:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionJobErrorsCSV
+      summary: Download RFC 4180 CSV report of failed items for an asynchronous bulk action job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: RFC 4180 CSV file with item_index,object_ref,error_code,message columns.
+          content:
+            text/csv:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actionJobs/{jobId}/cancel:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: cancelActionJob
+      summary: Request cancellation of a queued or running asynchronous bulk action job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: Updated action job status.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/actionRuns:
     parameters:
     - name: ont

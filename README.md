@@ -94,7 +94,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | HC004 | 错误 | 数据唯一性质检配置非法：healthChecks.uniqueness 引用的属性必须是当前对象类型的已声明存储列。 |
 | HC005 | 错误 | 高阶数据质检或级联熔断配置非法：healthChecks.volumeDrift、numericBounds/distribution、customPredicate（受控声明式 where 谓词）参数非法，或 onFailure（ALERT_ONLY / BLOCK_DOWNSTREAM）与严重级别配置冲突。 |
 | AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
-| AT002 | 错误 | 参数类型非法：参数类型必须是标量、objectRef<T> 或 objectRefList<T>，且 T 存在。 |
+| AT002 | 错误 | 参数类型非法：参数类型必须是标量、attachment、mediaReference、objectRef<T/@I>、objectRefList<T/@I> 或 objectSet<T/@I>，且目标类型存在。 |
 | AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |
 | AT004 | 错误 | 规则或副作用非法：Set 中的属性必须存在且类型匹配；副作用必须是 webhook 或 notifyTo。 |
 | AT005 | 错误 | 编辑目标不是对象参数：modifyObject 和 deleteObject 的 object 必须引用 objectRef 参数。 |
@@ -110,6 +110,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
 | AT016 | 错误 | 动作函数型提交校验器配置非法：submissionCriteria 每项必须精确声明 expr 或 function 之一；function.ref 仅允许绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 非确定性函数），params 模板引用的动作参数与函数参数必须匹配，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | AT017 | 错误 | 函数的系统身份读取声明非法：function.systemReader 须写明 IAM 服务账号 principalId，并逐个列出可读的已物化对象类型和属性；不支持加密属性、向量和查询时计算的派生属性。发布时该账号须启用，且已由管理员授权给本体。 |
+| AT018 | 错误 | PRE_COMMIT 同步动作 Webhook 或模板参数配置非法：单动作最多声明 1 个 mode=PRE_COMMIT 的同步 Webhook，timeoutMs 须位于 [200, 10000] 毫秒范围内，responseMapping 的 JSONPath 须以 $ 开头且键符合成员命名规范；Webhook URL/Body 模板引用的参数与对象属性以及规则中引用的 {{webhookResponse.<key>}} 必须已声明且不可读取 Cipher 密文列。 |
+| AT019 | 错误 | 条件规则 when、objectSet 批量参数或跨规则引用 {{rules.<id>}} 非法：规则 id 在动作内须唯一且符合成员命名规范，when 必须是合法布尔 CEL 表达式且禁止读取 Cipher 密文列；{{rules.<id>}} 仅允许引用前序已声明的 createObject 或 createOrModifyObject 规则且目标类型与外键/链接端点兼容；modifyObject 绑定接口集合参数时赋值属性须为接口已声明的非主键非派生存储列。 |
 | WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
 | WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
 | MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |
@@ -181,6 +183,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT046 | 错误 | 单元格级动态 ABAC 属性脱敏策略（maskingPolicy）非法：property.maskingPolicy 仅允许声明在非主键、非向量、非函数派生、非 Cipher、非全文/向量索引源的标量属性上；combine 仅支持 ALL/ANY，maskMode 仅支持 NULL/LAST4/EMAIL/SHA256_PREFIX（其中 LAST4/EMAIL 仅限 string），rules 不可为空且表达式仅允许引用同对象非主键、非派生、非向量、非 Cipher 的合法受控属性与主体属性。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
+| WS003 | 错误 | Writeback Sink 签名密钥或外部对账配置非法：hmacSecretRef 仅支持 rest 连接器且须以 vault:// 或 env:// 开头；reconcile 仅支持 rest、postgres、mysql 或 mssql 连接器，method 须为 GET 或 POST，且 rest 写回对账必须提供以 / 开头的相对 endpoint。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |

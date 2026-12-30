@@ -118,7 +118,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
       </div>
 
       {tab === "pipelines" && <PipelineWritebackOpsPanel session={session} />}
-      {tab === "automations" && <AutomateOpsPanel session={session} />}
+      {tab === "automations" && <AutomateOpsPanel session={session} actionTypes={Object.keys(ontology.actionTypes ?? {}).sort()} />}
 
       {tab === "telemetry" && (
         <>

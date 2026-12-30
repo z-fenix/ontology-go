@@ -8,46 +8,58 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// WritebackReconcileConfig declares how external state is read back for writeback drift reconciliation (WS003).
+type WritebackReconcileConfig struct {
+	Endpoint        string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Method          string `yaml:"method,omitempty" json:"method,omitempty"` // GET (default) | POST
+	ItemsPath       string `yaml:"itemsPath,omitempty" json:"itemsPath,omitempty"`
+	PrimaryKeyField string `yaml:"primaryKeyField,omitempty" json:"primaryKeyField,omitempty"`
+}
+
 // WritebackSink declares outbound idempotent synchronization from edits.outbox to an external system.
 type WritebackSink struct {
-	APIName        string            `yaml:"apiName" json:"apiName"`
-	DisplayName    string            `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Description    string            `yaml:"description,omitempty" json:"description,omitempty"`
-	I18n           I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	Enabled        bool              `yaml:"-" json:"enabled"`
-	ObjectType     string            `yaml:"objectType" json:"objectType"`
-	Connector      string            `yaml:"connector,omitempty" json:"connector,omitempty"`
-	TargetTable    string            `yaml:"targetTable,omitempty" json:"targetTable,omitempty"`
-	Topic          string            `yaml:"topic,omitempty" json:"topic,omitempty"`
-	Prefix         string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Method         string            `yaml:"method,omitempty" json:"method,omitempty"`
-	Webhook        string            `yaml:"webhook,omitempty" json:"webhook,omitempty"`
-	Operations     []string          `yaml:"operations,omitempty" json:"operations,omitempty"`
-	ColumnMapping  map[string]string `yaml:"columnMapping,omitempty" json:"columnMapping,omitempty"`
-	IdempotencyKey string            `yaml:"idempotencyKey,omitempty" json:"idempotencyKey,omitempty"`
-	BatchSize      int               `yaml:"batchSize,omitempty" json:"batchSize,omitempty"`
-	Pos            SourcePos         `yaml:"-" json:"-"`
+	APIName        string                    `yaml:"apiName" json:"apiName"`
+	DisplayName    string                    `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description    string                    `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n           I18nMap                   `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Enabled        bool                      `yaml:"-" json:"enabled"`
+	ObjectType     string                    `yaml:"objectType" json:"objectType"`
+	Connector      string                    `yaml:"connector,omitempty" json:"connector,omitempty"`
+	TargetTable    string                    `yaml:"targetTable,omitempty" json:"targetTable,omitempty"`
+	Topic          string                    `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Prefix         string                    `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Endpoint       string                    `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Method         string                    `yaml:"method,omitempty" json:"method,omitempty"`
+	Webhook        string                    `yaml:"webhook,omitempty" json:"webhook,omitempty"`
+	Operations     []string                  `yaml:"operations,omitempty" json:"operations,omitempty"`
+	ColumnMapping  map[string]string         `yaml:"columnMapping,omitempty" json:"columnMapping,omitempty"`
+	IdempotencyKey string                    `yaml:"idempotencyKey,omitempty" json:"idempotencyKey,omitempty"`
+	HMACSecretRef  string                    `yaml:"hmacSecretRef,omitempty" json:"hmacSecretRef,omitempty"`
+	Reconcile      *WritebackReconcileConfig `yaml:"reconcile,omitempty" json:"reconcile,omitempty"`
+	BatchSize      int                       `yaml:"batchSize,omitempty" json:"batchSize,omitempty"`
+	Pos            SourcePos                 `yaml:"-" json:"-"`
 }
 
 type rawWritebackSink struct {
-	APIName        string            `yaml:"apiName"`
-	DisplayName    string            `yaml:"displayName"`
-	Description    string            `yaml:"description"`
-	I18n           I18nMap           `yaml:"i18n"`
-	Enabled        *bool             `yaml:"enabled"`
-	ObjectType     string            `yaml:"objectType"`
-	Connector      string            `yaml:"connector"`
-	TargetTable    string            `yaml:"targetTable"`
-	Topic          string            `yaml:"topic"`
-	Prefix         string            `yaml:"prefix"`
-	Endpoint       string            `yaml:"endpoint"`
-	Method         string            `yaml:"method"`
-	Webhook        string            `yaml:"webhook"`
-	Operations     []string          `yaml:"operations"`
-	ColumnMapping  map[string]string `yaml:"columnMapping"`
-	IdempotencyKey string            `yaml:"idempotencyKey"`
-	BatchSize      int               `yaml:"batchSize"`
+	APIName        string                    `yaml:"apiName"`
+	DisplayName    string                    `yaml:"displayName"`
+	Description    string                    `yaml:"description"`
+	I18n           I18nMap                   `yaml:"i18n"`
+	Enabled        *bool                     `yaml:"enabled"`
+	ObjectType     string                    `yaml:"objectType"`
+	Connector      string                    `yaml:"connector"`
+	TargetTable    string                    `yaml:"targetTable"`
+	Topic          string                    `yaml:"topic"`
+	Prefix         string                    `yaml:"prefix"`
+	Endpoint       string                    `yaml:"endpoint"`
+	Method         string                    `yaml:"method"`
+	Webhook        string                    `yaml:"webhook"`
+	Operations     []string                  `yaml:"operations"`
+	ColumnMapping  map[string]string         `yaml:"columnMapping"`
+	IdempotencyKey string                    `yaml:"idempotencyKey"`
+	HMACSecretRef  string                    `yaml:"hmacSecretRef"`
+	Reconcile      *WritebackReconcileConfig `yaml:"reconcile"`
+	BatchSize      int                       `yaml:"batchSize"`
 }
 
 var (
@@ -97,7 +109,7 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 	p := "writebackSinks." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled",
 		"objectType", "connector", "targetTable", "topic", "prefix", "endpoint", "method", "webhook", "operations",
-		"columnMapping", "idempotencyKey", "batchSize")
+		"columnMapping", "idempotencyKey", "hmacSecretRef", "reconcile", "batchSize")
 
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("WS001", fieldPos(f, n, "apiName"), p+".apiName", "writebackSink apiName %q must match %s", r.APIName, reMemberName)
@@ -190,6 +202,56 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 		}
 	}
 
+	// WS003: validate optional HMAC secret ref and external drift reconciliation config.
+	connKind := ""
+	if hasConn {
+		if conn, ok := c.out.Connectors[r.Connector]; ok {
+			connKind = strings.ToLower(strings.TrimSpace(conn.Kind))
+			if connKind == "" {
+				connKind = "postgres"
+			}
+		}
+	}
+	hmacRef := strings.TrimSpace(r.HMACSecretRef)
+	if hmacRef != "" {
+		if !hasConn || connKind != "rest" {
+			c.errf("WS003", fieldPos(f, n, "hmacSecretRef"), p+".hmacSecretRef",
+				"writebackSink %q hmacSecretRef is only supported on rest connector sinks", r.APIName)
+		} else if !strings.HasPrefix(hmacRef, "vault://") && !strings.HasPrefix(hmacRef, "env://") {
+			c.errf("WS003", fieldPos(f, n, "hmacSecretRef"), p+".hmacSecretRef",
+				"writebackSink %q hmacSecretRef must start with vault:// or env://; got %q", r.APIName, hmacRef)
+		}
+	}
+	var recCfg *WritebackReconcileConfig
+	if r.Reconcile != nil {
+		if !hasConn || (connKind != "rest" && connKind != "postgres" && connKind != "mysql" && connKind != "mssql") {
+			c.errf("WS003", fieldPos(f, n, "reconcile"), p+".reconcile",
+				"writebackSink %q reconcile is only supported on rest, postgres, mysql, or mssql connector sinks", r.APIName)
+		} else {
+			ep := strings.TrimSpace(r.Reconcile.Endpoint)
+			rm := strings.ToUpper(strings.TrimSpace(r.Reconcile.Method))
+			if rm == "" {
+				rm = "GET"
+			}
+			if rm != "GET" && rm != "POST" {
+				c.errf("WS003", fieldPos(f, n, "reconcile"), p+".reconcile.method",
+					"writebackSink %q reconcile.method must be GET or POST; got %q", r.APIName, r.Reconcile.Method)
+			}
+			if connKind == "rest" {
+				if ep == "" || !strings.HasPrefix(ep, "/") {
+					c.errf("WS003", fieldPos(f, n, "reconcile"), p+".reconcile.endpoint",
+						"writebackSink %q targeting rest connector requires reconcile.endpoint starting with '/'", r.APIName)
+				}
+			}
+			recCfg = &WritebackReconcileConfig{
+				Endpoint:        ep,
+				Method:          rm,
+				ItemsPath:       strings.TrimSpace(r.Reconcile.ItemsPath),
+				PrimaryKeyField: strings.TrimSpace(r.Reconcile.PrimaryKeyField),
+			}
+		}
+	}
+
 	enabled := true
 	if r.Enabled != nil {
 		enabled = *r.Enabled
@@ -219,6 +281,8 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 		Operations:     ops,
 		ColumnMapping:  r.ColumnMapping,
 		IdempotencyKey: strings.TrimSpace(r.IdempotencyKey),
+		HMACSecretRef:  hmacRef,
+		Reconcile:      recCfg,
 		BatchSize:      batchSize,
 		Pos:            posOf(f, n),
 	}

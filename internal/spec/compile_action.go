@@ -51,6 +51,8 @@ type rawActionParam struct {
 }
 
 type rawRule struct {
+	ID           string `yaml:"id"`
+	When         string `yaml:"when"`
 	ModifyObject *struct {
 		Object string            `yaml:"object"`
 		Set    map[string]string `yaml:"set"`
@@ -198,8 +200,8 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	c.compileActionParams(f, n, p, at, r.Parameters)
 	c.checkActionDefaultFunctionsAndSections(f, n, p, at)
 	c.checkActionParamDependencyDAG(f, n, p, at)
-	c.compileActionRules(f, n, p, at, r.Rules)
 	c.compileSideEffects(f, n, p, at, r.SideEffects)
+	c.compileActionRules(f, n, p, at, r.Rules)
 
 	// AT001: exactly one of rules / function.
 	hasRules, hasFn := len(at.Rules) > 0, at.Function != nil
@@ -766,11 +768,29 @@ func (c *compiler) checkActionParamDependencyDAG(f string, n *yaml.Node, p strin
 
 var reObjectRefList = regexp.MustCompile(`^objectRefList<([A-Za-z0-9]+)>$`)
 var reObjectRef = regexp.MustCompile(`^objectRef<([A-Za-z0-9]+)>$`)
+var reObjectSet = regexp.MustCompile(`^objectSet<([A-Za-z0-9]+)>$`)
 
-// reObjectRefIface / reObjectRefListIface match the interface form objectRef<@Name>: the leading
-// "@" disambiguates an interface name from an object type name sharing the same character set.
+// reObjectRefIface / reObjectRefListIface / reObjectSetIface match the interface form
+// objectRef<@Name> / objectRefList<@Name> / objectSet<@Name>.
 var reObjectRefListIface = regexp.MustCompile(`^objectRefList<@([A-Za-z0-9]+)>$`)
 var reObjectRefIface = regexp.MustCompile(`^objectRef<@([A-Za-z0-9]+)>$`)
+var reObjectSetIface = regexp.MustCompile(`^objectSet<@([A-Za-z0-9]+)>$`)
+
+var (
+	reRuleRefBare      = regexp.MustCompile(`^\{\{\s*rules\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.pk)?\s*\}\}$`)
+	reRuleRefAny       = regexp.MustCompile(`\brules\.([a-zA-Z_][a-zA-Z0-9_]*)`)
+	reWebhookRespRef   = regexp.MustCompile(`\bwebhookResponse\.([a-zA-Z_][a-zA-Z0-9_]*)`)
+	rePreCommitJSONPth = regexp.MustCompile(`^\$(?:\.[a-zA-Z0-9_-]+|\[\d+\])*$`)
+)
+
+// RuleRef extracts the rule ID from a bare "{{rules.<id>}}" or "{{rules.<id>.pk}}" reference, or "" otherwise.
+func RuleRef(s string) string {
+	m := reRuleRefBare.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
 
 func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType {
 	if m := reObjectRefIface.FindStringSubmatch(s); m != nil {
@@ -785,6 +805,12 @@ func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType
 		}
 		return ParamType{Kind: KindObjectRefList, Interface: m[1]}
 	}
+	if m := reObjectSetIface.FindStringSubmatch(s); m != nil {
+		if _, ok := c.out.InterfaceTypes[m[1]]; !ok {
+			c.errf("AT002", posOf(f, n), p, "objectSet<@%s> references unknown interface type%s", m[1], didYouMean(m[1], keys(c.out.InterfaceTypes)))
+		}
+		return ParamType{Kind: KindObjectSet, Interface: m[1]}
+	}
 	if m := reObjectRef.FindStringSubmatch(s); m != nil {
 		if _, ok := c.out.ObjectTypes[m[1]]; !ok {
 			c.errf("AT002", posOf(f, n), p, "objectRef references unknown object type %q%s", m[1], didYouMean(m[1], keys(c.out.ObjectTypes)))
@@ -797,24 +823,104 @@ func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType
 		}
 		return ParamType{Kind: KindObjectRefList, ObjectType: m[1]}
 	}
+	if m := reObjectSet.FindStringSubmatch(s); m != nil {
+		if _, ok := c.out.ObjectTypes[m[1]]; !ok {
+			c.errf("AT002", posOf(f, n), p, "objectSet references unknown object type %q%s", m[1], didYouMean(m[1], keys(c.out.ObjectTypes)))
+		}
+		return ParamType{Kind: KindObjectSet, ObjectType: m[1]}
+	}
 	tr, err := ParseTypeRef(s)
 	if err != nil || (!tr.Base.IsScalar() && tr.Base != TAttachment && tr.Base != TMediaReference) {
-		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, attachment, mediaReference, objectRef<T>, objectRefList<T>, objectRef<@I> or objectRefList<@I>; got %q", s)
+		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I>; got %q", s)
 		return ParamType{Kind: KindPrimitive, Base: TString}
 	}
 	return ParamType{Kind: KindPrimitive, Base: tr.Base}
 }
 
 func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *ActionType, raws []rawRule) {
+	// Pre-register declared rule IDs so expr.NewEnv(at) binds `rules` while validating templates/when.
+	preIDs := map[string]int{}
+	for i, raw := range raws {
+		id := strings.TrimSpace(raw.ID)
+		if id == "" {
+			continue
+		}
+		rp := fmt.Sprintf("%s.rules[%d].id", p, i)
+		if !reMemberName.MatchString(id) {
+			c.errf("AT019", posOf(f, n), rp, "rule id %q must match %s", id, reMemberName)
+			continue
+		}
+		if prevIdx, dup := preIDs[id]; dup {
+			c.errf("AT019", posOf(f, n), rp, "duplicate rule id %q (first used at rules[%d])", id, prevIdx)
+			continue
+		}
+		preIDs[id] = i
+	}
+	if len(preIDs) > 0 {
+		// Temporarily seed IDs on at.Rules? Instead, build at.Rules incrementally while pre-seeding one sentinel
+		// so HasRuleIDs() returns true during templateChecker / boolCompiler validation.
+		at.Rules = make([]Rule, 0, len(raws))
+		for _, raw := range raws {
+			at.Rules = append(at.Rules, Rule{ID: strings.TrimSpace(raw.ID)})
+		}
+		defer func() {
+			// at.Rules is overwritten cleanly below.
+		}()
+	}
+
+	preCommit := at.PreCommitEffect()
+	createdRuleType := map[string]string{} // earlier create/upsert rule id -> objectType
+	seenRuleKind := map[string]RuleKind{}  // earlier rule id -> kind
+
+	checkWebhookRespRefs := func(ppath, text string) {
+		for _, m := range reWebhookRespRef.FindAllStringSubmatch(text, -1) {
+			key := m[1]
+			if preCommit == nil {
+				c.errf("AT018", posOf(f, n), ppath, "references webhookResponse.%s without a PRE_COMMIT webhook sideEffect", key)
+				continue
+			}
+			if _, ok := preCommit.ResponseMapping[key]; !ok {
+				c.errf("AT018", posOf(f, n), ppath, "webhookResponse.%s is not declared in PRE_COMMIT responseMapping", key)
+			}
+		}
+	}
+
+	checkRuleRefsInExpr := func(ppath, text string, targetProp *Property) {
+		for _, m := range reRuleRefAny.FindAllStringSubmatch(text, -1) {
+			rid := m[1]
+			if prevType, ok := createdRuleType[rid]; ok {
+				if targetProp != nil && RuleRef(text) == rid {
+					if targetOT := c.out.ObjectTypes[prevType]; targetOT != nil {
+						if pkProp := targetOT.Properties[targetOT.PrimaryKey]; pkProp != nil {
+							if targetProp.Type.Base != pkProp.Type.Base && targetProp.Type.Base != TString {
+								c.errf("AT019", posOf(f, n), ppath,
+									"property type %s is incompatible with {{rules.%s}} primary key type %s (%s.%s)",
+									targetProp.Type, rid, pkProp.Type, targetOT.APIName, targetOT.PrimaryKey)
+							}
+						}
+					}
+				}
+				continue
+			}
+			if kind, seenEarlier := seenRuleKind[rid]; seenEarlier {
+				c.errf("AT019", posOf(f, n), ppath, "{{rules.%s}} references %s rule %q; only createObject or createOrModifyObject rules can be referenced", rid, kind, rid)
+			} else if _, declaredLater := preIDs[rid]; declaredLater {
+				c.errf("AT019", posOf(f, n), ppath, "{{rules.%s}} references a later or current rule; rules must be referenced in topological order", rid)
+			} else {
+				c.errf("AT019", posOf(f, n), ppath, "{{rules.%s}} references unknown rule id %q", rid, rid)
+			}
+		}
+	}
+
 	checkObjParam := func(ppath, ref string) *ActionParam {
 		name := paramRef(ref)
 		ap, ok := at.Parameters[name]
 		if name == "" || !ok {
-			c.errf("AT005", posOf(f, n), ppath, "rule object must reference an objectRef parameter as {{param}}; got %q", ref)
+			c.errf("AT005", posOf(f, n), ppath, "rule object must reference an objectRef, objectRefList, or objectSet parameter as {{param}}; got %q", ref)
 			return nil
 		}
-		if ap.Type.Kind != KindObjectRef {
-			c.errf("AT005", posOf(f, n), ppath, "rule parameter %q must be an objectRef", name)
+		if ap.Type.Kind != KindObjectRef && ap.Type.Kind != KindObjectRefList && ap.Type.Kind != KindObjectSet {
+			c.errf("AT005", posOf(f, n), ppath, "rule parameter %q must be an objectRef, objectRefList, or objectSet", name)
 			return nil
 		}
 		return ap
@@ -836,6 +942,8 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 				continue
 			}
 			assigned[prop] = true
+			checkWebhookRespRefs(ppath+"."+prop, set[prop])
+			checkRuleRefsInExpr(ppath+"."+prop, set[prop], pr)
 			if templateChecker != nil {
 				if err := templateChecker(at, set[prop]); err != nil {
 					c.errf("AT004", posOf(f, n), ppath+"."+prop, "invalid value template: %v", err)
@@ -861,16 +969,90 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			}
 		}
 	}
+	checkInterfaceSet := func(ppath, ifaceName string, set map[string]string) {
+		it := c.out.InterfaceTypes[ifaceName]
+		if it == nil {
+			return
+		}
+		for _, prop := range keys(set) {
+			ip := it.Properties[prop]
+			if ip == nil {
+				c.errf("AT019", posOf(f, n), ppath+"."+prop, "property %q is not declared on interface @%s%s", prop, ifaceName, didYouMean(prop, it.PropertyOrder))
+				continue
+			}
+			for _, otName := range keys(c.out.ObjectTypes) {
+				ot := c.out.ObjectTypes[otName]
+				if !implementsInterface(ot, ifaceName) {
+					continue
+				}
+				if ot.PrimaryKey == prop {
+					c.errf("AT019", posOf(f, n), ppath+"."+prop, "interface property %q is the primaryKey on implementing type %s and cannot be modified", prop, ot.APIName)
+				} else if pDef := ot.Properties[prop]; pDef != nil && pDef.IsDerived() {
+					c.errf("AT019", posOf(f, n), ppath+"."+prop, "interface property %q is derived/read-only on implementing type %s", prop, ot.APIName)
+				}
+			}
+			checkWebhookRespRefs(ppath+"."+prop, set[prop])
+			checkRuleRefsInExpr(ppath+"."+prop, set[prop], nil)
+			if templateChecker != nil {
+				if err := templateChecker(at, set[prop]); err != nil {
+					c.errf("AT004", posOf(f, n), ppath+"."+prop, "invalid value template: %v", err)
+				}
+			}
+		}
+	}
+	checkLinkEndpoint := func(ppath, exprStr, expectedOT string) {
+		if rid := RuleRef(exprStr); rid != "" {
+			if prevType, ok := createdRuleType[rid]; ok {
+				if expectedOT != "" && prevType != expectedOT {
+					c.errf("AT019", posOf(f, n), ppath,
+						"{{rules.%s}} creates %s, which does not match link endpoint object type %s", rid, prevType, expectedOT)
+				}
+				return
+			}
+			checkRuleRefsInExpr(ppath, exprStr, nil)
+			return
+		}
+		if strings.Contains(exprStr, "rules.") {
+			checkRuleRefsInExpr(ppath, exprStr, nil)
+		}
+		if pname := paramRef(exprStr); pname != "" {
+			if ap := at.Parameters[pname]; ap != nil {
+				if (ap.Type.Kind == KindObjectRef || ap.Type.Kind == KindObjectRefList || ap.Type.Kind == KindObjectSet) &&
+					ap.Type.ObjectType != "" && expectedOT != "" && ap.Type.ObjectType != expectedOT {
+					c.errf("AT019", posOf(f, n), ppath,
+						"parameter %q targets %s, which does not match link endpoint object type %s", pname, ap.Type.ObjectType, expectedOT)
+				}
+			}
+		}
+	}
 
+	compiledRules := make([]Rule, 0, len(raws))
 	for i, raw := range raws {
 		rp := fmt.Sprintf("%s.rules[%d]", p, i)
+		rid := strings.TrimSpace(raw.ID)
+		whenExpr := strings.TrimSpace(raw.When)
+		if whenExpr != "" {
+			checkWebhookRespRefs(rp+".when", whenExpr)
+			checkRuleRefsInExpr(rp+".when", whenExpr, nil)
+			c.checkEncryptedReads(posOf(f, n), rp+".when", at, whenExpr)
+			if boolCompiler != nil {
+				if err := boolCompiler(at, whenExpr); err != nil {
+					c.errf("AT019", posOf(f, n), rp+".when", "invalid rule when expression: %v", err)
+				}
+			}
+		}
 		set := 0
+		var built Rule
 		if raw.ModifyObject != nil {
 			set++
 			if ap := checkObjParam(rp+".modifyObject.object", raw.ModifyObject.Object); ap != nil {
-				checkSet(rp+".modifyObject.set", ap.Type.ObjectType, raw.ModifyObject.Set, false)
+				if ap.Type.Interface != "" {
+					checkInterfaceSet(rp+".modifyObject.set", ap.Type.Interface, raw.ModifyObject.Set)
+				} else {
+					checkSet(rp+".modifyObject.set", ap.Type.ObjectType, raw.ModifyObject.Set, false)
+				}
 			}
-			at.Rules = append(at.Rules, Rule{Kind: RuleModify, Object: raw.ModifyObject.Object, Set: raw.ModifyObject.Set, Pos: posOf(f, n)})
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleModify, Object: raw.ModifyObject.Object, Set: raw.ModifyObject.Set, Pos: posOf(f, n)}
 		}
 		if raw.CreateObject != nil {
 			set++
@@ -878,7 +1060,7 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			if _, ok := c.out.ObjectTypes[raw.CreateObject.ObjectType]; !ok {
 				c.errf("AT004", posOf(f, n), rp+".createObject.objectType", "unknown object type %q", raw.CreateObject.ObjectType)
 			}
-			at.Rules = append(at.Rules, Rule{Kind: RuleCreate, ObjectType: raw.CreateObject.ObjectType, Set: raw.CreateObject.Set, Pos: posOf(f, n)})
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleCreate, ObjectType: raw.CreateObject.ObjectType, Set: raw.CreateObject.Set, Pos: posOf(f, n)}
 		}
 		if raw.CreateOrModifyObject != nil {
 			set++
@@ -898,39 +1080,70 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 					checkSet(rp+".createOrModifyObject.onModify", cm.ObjectType, cm.OnModify, false)
 				}
 			}
-			at.Rules = append(at.Rules, Rule{
+			built = Rule{
+				ID:         rid,
+				When:       whenExpr,
 				Kind:       RuleCreateOrModify,
 				ObjectType: cm.ObjectType,
 				Set:        cm.Set,
 				OnCreate:   cm.OnCreate,
 				OnModify:   cm.OnModify,
 				Pos:        posOf(f, n),
-			})
+			}
 		}
 		if raw.DeleteObject != nil {
 			set++
 			checkObjParam(rp+".deleteObject.object", raw.DeleteObject.Object)
-			at.Rules = append(at.Rules, Rule{Kind: RuleDelete, Object: raw.DeleteObject.Object, Pos: posOf(f, n)})
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleDelete, Object: raw.DeleteObject.Object, Pos: posOf(f, n)}
 		}
 		if raw.AddLink != nil {
 			set++
 			c.checkLinkRule(f, n, rp+".addLink", at, raw.AddLink.LinkType, raw.AddLink.Set, false)
-			at.Rules = append(at.Rules, Rule{Kind: RuleLink, LinkType: raw.AddLink.LinkType, From: raw.AddLink.From, To: raw.AddLink.To, Set: raw.AddLink.Set, Pos: posOf(f, n)})
+			if lt := c.out.LinkTypes[raw.AddLink.LinkType]; lt != nil {
+				checkLinkEndpoint(rp+".addLink.from", raw.AddLink.From, lt.From.ObjectType)
+				checkLinkEndpoint(rp+".addLink.to", raw.AddLink.To, lt.To.ObjectType)
+			}
+			for _, pv := range raw.AddLink.Set {
+				checkWebhookRespRefs(rp+".addLink.set", pv)
+				checkRuleRefsInExpr(rp+".addLink.set", pv, nil)
+			}
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleLink, LinkType: raw.AddLink.LinkType, From: raw.AddLink.From, To: raw.AddLink.To, Set: raw.AddLink.Set, Pos: posOf(f, n)}
 		}
 		if raw.UpdateLink != nil {
 			set++
 			c.checkLinkRule(f, n, rp+".updateLink", at, raw.UpdateLink.LinkType, raw.UpdateLink.Set, true)
-			at.Rules = append(at.Rules, Rule{Kind: RuleUpdateLink, LinkType: raw.UpdateLink.LinkType, From: raw.UpdateLink.From, To: raw.UpdateLink.To, Set: raw.UpdateLink.Set, Pos: posOf(f, n)})
+			if lt := c.out.LinkTypes[raw.UpdateLink.LinkType]; lt != nil {
+				checkLinkEndpoint(rp+".updateLink.from", raw.UpdateLink.From, lt.From.ObjectType)
+				checkLinkEndpoint(rp+".updateLink.to", raw.UpdateLink.To, lt.To.ObjectType)
+			}
+			for _, pv := range raw.UpdateLink.Set {
+				checkWebhookRespRefs(rp+".updateLink.set", pv)
+				checkRuleRefsInExpr(rp+".updateLink.set", pv, nil)
+			}
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleUpdateLink, LinkType: raw.UpdateLink.LinkType, From: raw.UpdateLink.From, To: raw.UpdateLink.To, Set: raw.UpdateLink.Set, Pos: posOf(f, n)}
 		}
 		if raw.RemoveLink != nil {
 			set++
 			c.checkLinkRule(f, n, rp+".removeLink", at, raw.RemoveLink.LinkType, nil, false)
-			at.Rules = append(at.Rules, Rule{Kind: RuleUnlink, LinkType: raw.RemoveLink.LinkType, From: raw.RemoveLink.From, To: raw.RemoveLink.To, Pos: posOf(f, n)})
+			if lt := c.out.LinkTypes[raw.RemoveLink.LinkType]; lt != nil {
+				checkLinkEndpoint(rp+".removeLink.from", raw.RemoveLink.From, lt.From.ObjectType)
+				checkLinkEndpoint(rp+".removeLink.to", raw.RemoveLink.To, lt.To.ObjectType)
+			}
+			built = Rule{ID: rid, When: whenExpr, Kind: RuleUnlink, LinkType: raw.RemoveLink.LinkType, From: raw.RemoveLink.From, To: raw.RemoveLink.To, Pos: posOf(f, n)}
 		}
 		if set != 1 {
 			c.errf("AT004", posOf(f, n), rp, "each rule must contain exactly one of modifyObject, createObject, createOrModifyObject, deleteObject, addLink, updateLink, removeLink")
+		} else {
+			compiledRules = append(compiledRules, built)
+			if rid != "" {
+				seenRuleKind[rid] = built.Kind
+				if built.Kind == RuleCreate || built.Kind == RuleCreateOrModify {
+					createdRuleType[rid] = built.ObjectType
+				}
+			}
 		}
 	}
+	at.Rules = compiledRules
 }
 
 func (c *compiler) checkLinkRule(f string, n *yaml.Node, p string, at *ActionType, linkType string, set map[string]string, requireSet bool) {
@@ -1148,25 +1361,91 @@ func (c *compiler) checkApproverFromProperty(f string, n *yaml.Node, sp string, 
 
 func (c *compiler) compileSideEffects(f string, n *yaml.Node, p string, at *ActionType, raws []map[string]any) {
 	writeback := 0
+	preCommit := 0
 	for i, raw := range raws {
 		sp := fmt.Sprintf("%s.sideEffects[%d]", p, i)
 		se := SideEffect{Pos: posOf(f, n)}
 		if wh, ok := raw["webhook"]; ok {
 			name, _ := wh.(string)
 			se.Webhook = name
+			modeStr, hasMode := raw["mode"].(string)
+			wmStr, hasWM := raw["webhookMode"].(string)
+			if hasMode && hasWM && modeStr != "" && wmStr != "" && modeStr != wmStr {
+				c.errf("AT018", posOf(f, n), sp+".webhookMode", "sideEffect specifies conflicting mode %q and webhookMode %q", modeStr, wmStr)
+			}
 			mode := WebhookSideEffect
-			if m, ok := raw["mode"].(string); ok && m != "" {
-				mode = WebhookMode(m)
+			if wmStr != "" {
+				mode = WebhookMode(wmStr)
+			} else if modeStr != "" {
+				mode = WebhookMode(modeStr)
 			}
 			se.WebhookMode = mode
-			if mode != WebhookWriteback && mode != WebhookSideEffect {
-				c.errf("AT004", posOf(f, n), sp+".mode", "webhook mode must be WRITEBACK or SIDE_EFFECT; got %q", mode)
+			if mode != WebhookWriteback && mode != WebhookSideEffect && mode != WebhookPreCommit {
+				c.errf("AT004", posOf(f, n), sp+".mode", "webhook mode must be WRITEBACK, SIDE_EFFECT, or PRE_COMMIT; got %q", mode)
 			}
 			if mode == WebhookWriteback {
 				writeback++
 			}
-			if _, ok := c.out.Webhooks[name]; !ok {
+			if mode == WebhookPreCommit {
+				preCommit++
+			}
+			if rawTimeout, ok := raw["timeoutMs"]; ok && rawTimeout != nil {
+				if mode != WebhookPreCommit {
+					c.errf("AT018", posOf(f, n), sp+".timeoutMs", "timeoutMs is only supported on PRE_COMMIT webhook sideEffects")
+				} else {
+					var tv int
+					switch v := rawTimeout.(type) {
+					case int:
+						tv = v
+					case int64:
+						tv = int(v)
+					case float64:
+						tv = int(v)
+					default:
+						c.errf("AT018", posOf(f, n), sp+".timeoutMs", "timeoutMs must be an integer between %d and %d", MinPreCommitTimeoutMs, MaxPreCommitTimeoutMs)
+					}
+					if tv < MinPreCommitTimeoutMs || tv > MaxPreCommitTimeoutMs {
+						c.errf("AT018", posOf(f, n), sp+".timeoutMs", "PRE_COMMIT timeoutMs must be between %d and %d (got %d)", MinPreCommitTimeoutMs, MaxPreCommitTimeoutMs, tv)
+					}
+					se.TimeoutMs = tv
+				}
+			}
+			if rawMap, ok := raw["responseMapping"]; ok && rawMap != nil {
+				if mode != WebhookPreCommit {
+					c.errf("AT018", posOf(f, n), sp+".responseMapping", "responseMapping is only supported on PRE_COMMIT webhook sideEffects")
+				} else if rm, isMap := rawMap.(map[string]any); !isMap {
+					c.errf("AT018", posOf(f, n), sp+".responseMapping", "responseMapping must be a map of variable names to JSONPath strings")
+				} else {
+					se.ResponseMapping = make(map[string]string, len(rm))
+					for _, k := range keysAny(rm) {
+						if !reMemberName.MatchString(k) {
+							c.errf("AT018", posOf(f, n), sp+".responseMapping."+k, "responseMapping key %q must match %s", k, reMemberName)
+							continue
+						}
+						pathStr, isStr := rm[k].(string)
+						pathStr = strings.TrimSpace(pathStr)
+						if !isStr || pathStr == "" || !rePreCommitJSONPth.MatchString(pathStr) {
+							c.errf("AT018", posOf(f, n), sp+".responseMapping."+k, "responseMapping path %q must be a deterministic JSONPath starting with '$' (e.g. $.data.orderId)", pathStr)
+							continue
+						}
+						se.ResponseMapping[k] = pathStr
+					}
+				}
+			}
+			if rawMock, ok := raw["sandboxMockResponse"]; ok && rawMock != nil {
+				if mode != WebhookPreCommit {
+					c.errf("AT018", posOf(f, n), sp+".sandboxMockResponse", "sandboxMockResponse is only supported on PRE_COMMIT webhook sideEffects")
+				} else if m, isMap := rawMock.(map[string]any); !isMap {
+					c.errf("AT018", posOf(f, n), sp+".sandboxMockResponse", "sandboxMockResponse must be an object map")
+				} else {
+					se.SandboxMockResponse = m
+				}
+			}
+			whDef, exists := c.out.Webhooks[name]
+			if !exists {
 				c.errf("AT007", posOf(f, n), sp+".webhook", "webhook %q is not defined%s", name, didYouMean(name, keys(c.out.Webhooks)))
+			} else {
+				c.validateActionWebhookTemplates(posOf(f, n), sp, at, whDef)
 			}
 		} else if to, ok := raw["notifyTo"]; ok {
 			se.NotifyTo, _ = to.(string)
@@ -1193,6 +1472,110 @@ func (c *compiler) compileSideEffects(f string, n *yaml.Node, p string, at *Acti
 	}
 	if writeback > 1 {
 		c.errf("AT008", posOf(f, n), p+".sideEffects", "an action type may have at most one WRITEBACK webhook, found %d", writeback)
+	}
+	if preCommit > 1 {
+		c.errf("AT018", posOf(f, n), p+".sideEffects", "an action type may have at most one PRE_COMMIT webhook, found %d", preCommit)
+	}
+}
+
+func collectAllBodyStrings(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case map[string]any:
+		var out []string
+		for _, k := range keysAny(x) {
+			out = append(out, collectAllBodyStrings(x[k])...)
+		}
+		return out
+	case []any:
+		var out []string
+		for _, item := range x {
+			out = append(out, collectAllBodyStrings(item)...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// validateActionWebhookTemplates checks that every {{...}} template inside a webhook's URL or body
+// references declared parameters and properties of at (AT018) and never reads Cipher-encrypted columns.
+func (c *compiler) validateActionWebhookTemplates(pos SourcePos, sp string, at *ActionType, wh *Webhook) {
+	if wh == nil {
+		return
+	}
+	templates := append([]string{wh.URL}, collectAllBodyStrings(wh.Body)...)
+	if wh.Compensate != nil {
+		templates = append(templates, wh.Compensate.URL)
+		templates = append(templates, collectAllBodyStrings(wh.Compensate.Body)...)
+	}
+	builtins := map[string]bool{
+		"user": true, "now": true, "uuid": true, "convertUnit": true,
+		"true": true, "false": true, "null": true,
+	}
+	for _, raw := range templates {
+		if !strings.Contains(raw, "{{") {
+			continue
+		}
+		if openN, closeN := countTemplates(raw); openN != closeN {
+			c.errf("AT018", pos, sp+".webhook", "webhook %q has unbalanced template braces in %q", wh.Name, raw)
+			continue
+		}
+		c.checkEncryptedReads(pos, sp+".webhook", at, normalizeParamsPrefixInTemplate(raw))
+		for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
+			inner := strings.TrimSpace(m[1])
+			if inner == "" {
+				continue
+			}
+			// Check simple identifier or dotted selector chain rooted at params.* or an action parameter.
+			norm := strings.TrimPrefix(inner, "params.")
+			if strings.HasPrefix(inner, "params.") {
+				parts := strings.Split(norm, ".")
+				pname := strings.TrimSpace(parts[0])
+				ap := at.Parameters[pname]
+				if ap == nil {
+					c.errf("AT018", pos, sp+".webhook", "webhook %q template %q references unknown action parameter %q%s", wh.Name, m[0], pname, didYouMean(pname, at.ParamOrder))
+					continue
+				}
+				if len(parts) >= 2 && ap.Type.Kind == KindObjectRef {
+					propName := strings.TrimSpace(parts[1])
+					if propName != "pk" && ap.Type.ObjectType != "" {
+						if ot := c.out.ObjectTypes[ap.Type.ObjectType]; ot != nil {
+							if ot.Properties[propName] == nil {
+								if _, isNav := c.out.Navigate(ot.APIName, propName); !isNav {
+									c.errf("AT018", pos, sp+".webhook", "webhook %q template %q references unknown property %q on %s", wh.Name, m[0], propName, ot.APIName)
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if parsed := reActionParamPath.FindStringSubmatch(inner); parsed != nil {
+				root, propName := parsed[1], parsed[2]
+				if builtins[root] {
+					continue
+				}
+				ap := at.Parameters[root]
+				if ap == nil {
+					c.errf("AT018", pos, sp+".webhook", "webhook %q template %q references unknown action parameter %q%s", wh.Name, m[0], root, didYouMean(root, at.ParamOrder))
+					continue
+				}
+				if propName != "" && propName != "pk" && ap.Type.Kind == KindObjectRef && ap.Type.ObjectType != "" {
+					if ot := c.out.ObjectTypes[ap.Type.ObjectType]; ot != nil && ot.Properties[propName] == nil {
+						if _, isNav := c.out.Navigate(ot.APIName, propName); !isNav {
+							c.errf("AT018", pos, sp+".webhook", "webhook %q template %q references unknown property %q on %s", wh.Name, m[0], propName, ot.APIName)
+						}
+					}
+				}
+			}
+		}
+		if templateChecker != nil {
+			if err := templateChecker(at, raw); err != nil {
+				c.errf("AT018", pos, sp+".webhook", "webhook %q template %q is invalid for action %q: %v", wh.Name, raw, at.APIName, err)
+			}
+		}
 	}
 }
 

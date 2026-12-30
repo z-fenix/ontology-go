@@ -89,7 +89,7 @@ func celType(t spec.ParamType) *cel.Type {
 	switch t.Kind {
 	case spec.KindObjectRef:
 		return cel.MapType(cel.StringType, cel.DynType)
-	case spec.KindObjectRefList:
+	case spec.KindObjectRefList, spec.KindObjectSet:
 		return cel.ListType(cel.MapType(cel.StringType, cel.DynType))
 	}
 	switch t.Base {
@@ -110,6 +110,13 @@ func celType(t spec.ParamType) *cel.Type {
 // NewEnv builds the CEL environment for an action type.
 func NewEnv(at *spec.ActionType) (*Env, error) {
 	opts := baseEnvOptions()
+	opts = append(opts, cel.Variable("params", cel.MapType(cel.StringType, cel.DynType)))
+	if at != nil && at.PreCommitEffect() != nil {
+		opts = append(opts, cel.Variable("webhookResponse", cel.MapType(cel.StringType, cel.DynType)))
+	}
+	if at != nil && at.HasRuleIDs() {
+		opts = append(opts, cel.Variable("rules", cel.MapType(cel.StringType, cel.DynType)))
+	}
 	for _, name := range at.ParamOrder {
 		opts = append(opts, cel.Variable(name, celType(at.Parameters[name].Type)))
 	}

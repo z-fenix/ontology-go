@@ -303,8 +303,8 @@
         },
         "type": {
           "type": "string",
-          "description": "A scalar type, attachment, mediaReference, objectRef<T> or objectRefList<T> (AT002).",
-          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|attachment|mediaReference|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
+          "description": "A scalar type, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I> (AT002).",
+          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|attachment|mediaReference|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
         },
         "required": {
           "type": "boolean"
@@ -458,9 +458,25 @@
     "rule": {
       "type": "object",
       "additionalProperties": false,
-      "minProperties": 1,
-      "maxProperties": 1,
+      "oneOf": [
+        { "required": ["modifyObject"] },
+        { "required": ["createObject"] },
+        { "required": ["createOrModifyObject"] },
+        { "required": ["deleteObject"] },
+        { "required": ["addLink"] },
+        { "required": ["updateLink"] },
+        { "required": ["removeLink"] }
+      ],
       "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/memberName",
+          "description": "Optional unique rule identifier within this action type for symbolic {{rules.<id>}} references (AT019)."
+        },
+        "when": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional CEL boolean guard condition; when false, the rule is skipped safely (AT019)."
+        },
         "modifyObject": {
           "type": "object",
           "additionalProperties": false,
@@ -664,8 +680,36 @@
             "type": "string",
             "enum": [
               "WRITEBACK",
-              "SIDE_EFFECT"
+              "SIDE_EFFECT",
+              "PRE_COMMIT"
             ]
+          },
+          "webhookMode": {
+            "type": "string",
+            "enum": [
+              "WRITEBACK",
+              "SIDE_EFFECT",
+              "PRE_COMMIT"
+            ]
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 10000
+          },
+          "responseMapping": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "sandboxMockResponse": {
+            "type": "object",
+            "additionalProperties": true
           }
         }
       },

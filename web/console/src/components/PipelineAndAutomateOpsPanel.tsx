@@ -17,11 +17,14 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   backfillWritebackSink,
+  cancelActionJob,
   cancelScheduledAction,
   discardAutomationDLQ,
   discardEventSubscriptionDLQ,
   discardWritebackDLQ,
   dryRunAutomation,
+  getActionJobErrorsCsv,
+  listActionJobs,
   listAutomationDLQ,
   listAutomationRuns,
   listEventSubscriptionDLQ,
@@ -29,22 +32,26 @@ import {
   listPipelineRuns,
   listScheduledActions,
   listWritebackDLQ,
+  listWritebackDriftReports,
   listWritebackStatus,
   ownerRows,
+  reconcileWritebackSink,
   replayAutomationDLQ,
   replayEventSubscriptionDLQ,
   replayWritebackDLQ,
   runEventSubscriptions,
   runPipelineDriftCheck,
   runWritebackFlush,
+  submitActionJob,
   type OwnerRows,
   type SessionConfig,
 } from "../api";
-import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Spinner, useToast, type BadgeTone } from "../design-system";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, FieldLabel, Input, Select, Spinner, Textarea, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveDescription, resolveLabel, translateApiError } from "../i18n/ontology";
 import { OwnerOnlyNotice } from "./OwnerOnlyNotice";
 import type {
+  ActionJob,
   AutomationDeadLetterEntry,
   AutomationDryRunResult,
   AutomationRunHistoryEntry,
@@ -56,6 +63,7 @@ import type {
   ScheduledAction,
   SyncRunRecord,
   WritebackDLQEntry,
+  WritebackDriftReport,
   WritebackSinkStatus,
 } from "../types";
 
@@ -295,6 +303,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
   const [runs, setRuns] = useState<SyncRunRecord[]>([]);
   const [sinks, setSinks] = useState<WritebackSinkStatus[]>([]);
   const [dlq, setDlq] = useState<OwnerRows<WritebackDLQEntry>>({ rows: [], forbidden: false });
+  const [driftReports, setDriftReports] = useState<OwnerRows<WritebackDriftReport>>({ rows: [], forbidden: false });
   const [eventSubs, setEventSubs] = useState<EventSubscriptionStatus[]>([]);
   const [eventSubDlq, setEventSubDlq] = useState<OwnerRows<EventSubscriptionDLQEntry>>({ rows: [], forbidden: false });
   const [loading, setLoading] = useState(false);
@@ -303,10 +312,11 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, sList, dList, esList, esDlq] = await Promise.all([
+      const [pRes, sList, dList, drList, esList, esDlq] = await Promise.all([
         listPipelineRuns(session),
         listWritebackStatus(session).catch(() => [] as WritebackSinkStatus[]),
         ownerRows(listWritebackDLQ(session)),
+        ownerRows(listWritebackDriftReports(session).catch(() => [] as WritebackDriftReport[])),
         listEventSubscriptions(session).catch(() => [] as EventSubscriptionStatus[]),
         ownerRows(listEventSubscriptionDLQ(session)),
       ]);
@@ -314,6 +324,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       setRuns(pRes.runs);
       setSinks(sList);
       setDlq(dList);
+      setDriftReports(drList);
       setEventSubs(esList);
       setEventSubDlq(esDlq);
     } finally {
@@ -378,6 +389,27 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       await load();
     } catch (e) {
       toast(isEn ? "Backfill failed" : "补发失败", { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleReconcile = async (sink: string) => {
+    setBusy(`reconcile:${sink}`);
+    try {
+      const rep = await reconcileWritebackSink(session, sink);
+      toast(
+        t("kineticOps.reconcileSuccessToast", {
+          checked: rep.checkedCount,
+          matched: rep.matchedCount,
+          drifted: rep.driftedCount,
+          missing: rep.missingExternalCount,
+        }),
+        { tone: rep.driftedCount > 0 || rep.missingExternalCount > 0 ? "warning" : "success" },
+      );
+      await load();
+    } catch (e) {
+      toast(t("kineticOps.reconcileFailedToast"), { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -611,7 +643,9 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                         <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>{sv.sink.objectType}</div>
                       </td>
                       <td className="font-mono-num text-[11.5px]">
-                        {sv.sink.webhook ? `webhook:${sv.sink.webhook}` : `${sv.sink.connector}/${sv.sink.targetTable || sv.sink.topic}`}
+                        {sv.sink.webhook
+                          ? `webhook:${sv.sink.webhook}`
+                          : `${sv.sink.connector}/${sv.sink.endpoint || sv.sink.targetTable || sv.sink.topic || ""}`}
                         {(sv.lastError || sv.failing) && (
                           <div className="text-[10.5px] max-w-[260px] break-words" style={{ color: "var(--danger)" }} data-testid={`writeback-error-${sv.sink.apiName}`}>
                             {sv.lastError || t("common.errorForOwners")}
@@ -622,16 +656,30 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                         <Badge tone="green">{sv.deliveredCount}</Badge>{" "}
                         <Badge tone={sv.pendingDlq > 0 ? "red" : "neutral"}>{sv.pendingDlq} DLQ</Badge>
                       </td>
-                      <td className="text-right">
-                        <Button
-                          size="xs"
-                          icon={<History size={10} />}
-                          loading={busy === `backfill:${sv.sink.apiName}`}
-                          onClick={() => void handleBackfill(sv.sink.apiName)}
-                          data-testid={`writeback-backfill-${sv.sink.apiName}`}
-                        >
-                          {isEn ? "Backfill" : "补发历史"}
-                        </Button>
+                      <td className="text-right whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 justify-end">
+                          {Boolean(sv.sink.reconcile?.endpoint || sv.sink.targetTable) && (
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<ShieldCheck size={10} />}
+                              loading={busy === `reconcile:${sv.sink.apiName}`}
+                              onClick={() => void handleReconcile(sv.sink.apiName)}
+                              data-testid={`writeback-reconcile-${sv.sink.apiName}`}
+                            >
+                              {t("kineticOps.reconcileBtn")}
+                            </Button>
+                          )}
+                          <Button
+                            size="xs"
+                            icon={<History size={10} />}
+                            loading={busy === `backfill:${sv.sink.apiName}`}
+                            onClick={() => void handleBackfill(sv.sink.apiName)}
+                            data-testid={`writeback-backfill-${sv.sink.apiName}`}
+                          >
+                            {isEn ? "Backfill" : "补发历史"}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -710,6 +758,93 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
           )}
         </Card>
       </div>
+
+      {/* Writeback External Drift Reconciliation Reports */}
+      <Card className="overflow-hidden" data-testid="writeback-drift-reports-panel">
+        <CardHeader
+          title={
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
+              {t("kineticOps.driftReportsTitle")}
+            </span>
+          }
+          action={<Badge mono>{driftReports.forbidden ? "—" : driftReports.rows.length}</Badge>}
+        />
+        {driftReports.forbidden ? (
+          <OwnerOnlyNotice />
+        ) : driftReports.rows.length === 0 ? (
+          <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+            {t("kineticOps.driftReportsEmpty")}
+          </CardBody>
+        ) : (
+          <div className="overflow-x-auto max-h-[280px]">
+            <table className="console-table compact" data-testid="writeback-drift-reports-table">
+              <thead>
+                <tr>
+                  <th>{t("kineticOps.colSink")}</th>
+                  <th>{t("kineticOps.colStatus")}</th>
+                  <th>{t("kineticOps.colCounts")}</th>
+                  <th>{t("kineticOps.colDrifts")}</th>
+                  <th>{t("kineticOps.colTime")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {driftReports.rows.map((rep) => {
+                  const stLabel =
+                    rep.status === "CLEAN"
+                      ? t("kineticOps.driftStatusClean")
+                      : rep.status === "DRIFT_DETECTED"
+                        ? t("kineticOps.driftStatusDetected")
+                        : t("kineticOps.driftStatusError");
+                  const stTone: BadgeTone =
+                    rep.status === "CLEAN"
+                      ? "green"
+                      : rep.status === "DRIFT_DETECTED"
+                        ? "amber"
+                        : "red";
+                  return (
+                    <tr key={rep.id} data-testid={`writeback-drift-row-${rep.id}`}>
+                      <td className="font-mono-num text-[11.5px]">
+                        <strong>{rep.sinkName}</strong>
+                        <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                          {rep.objectType}
+                        </div>
+                      </td>
+                      <td>
+                        <Badge tone={stTone}>{stLabel}</Badge>
+                      </td>
+                      <td className="font-mono-num text-[11.5px] whitespace-nowrap">
+                        {rep.checkedCount} / {rep.matchedCount} / {rep.driftedCount} / {rep.missingExternalCount}
+                      </td>
+                      <td className="text-[11px] font-mono-num max-w-[340px]">
+                        {rep.drifts && rep.drifts.length > 0 ? (
+                          <div className="flex flex-col gap-0.5">
+                            {rep.drifts.slice(0, 3).map((item) => (
+                              <div key={item.pk} className="truncate">
+                                <strong>{item.pk}</strong>:{" "}
+                                {item.kind === "MISSING_EXTERNAL"
+                                  ? t("kineticOps.driftMissingExternal")
+                                  : (item.diffs ?? [])
+                                      .map((d) => `${d.column}(${JSON.stringify(d.ontologyValue)}→${JSON.stringify(d.externalValue)})`)
+                                      .join(", ")}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="font-mono-num text-[11px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                        {new Date(rep.createdAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       {/* Governed Real-Time Security-Trimmed Event Subscriptions & DLQ */}
       <div className="grid grid-cols-12 gap-4" data-testid="event-subscriptions-section">
@@ -872,7 +1007,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
 // Enterprise Automate Dry-Run, Run History & DLQ Replay Panel
 // ============================================================================
 
-export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
+export function AutomateOpsPanel({ session, actionTypes = [] }: { session: SessionConfig; actionTypes?: string[] }) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
@@ -881,27 +1016,93 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
   const [runs, setRuns] = useState<AutomationRunHistoryEntry[]>([]);
   const [dlq, setDlq] = useState<OwnerRows<AutomationDeadLetterEntry>>({ rows: [], forbidden: false });
   const [scheduled, setScheduled] = useState<ScheduledAction[]>([]);
+  const [jobs, setJobs] = useState<ActionJob[]>([]);
+  const [jobActionType, setJobActionType] = useState<string>(actionTypes[0] || "");
+  const [jobMode, setJobMode] = useState<"CHUNKED" | "ATOMIC">("CHUNKED");
+  const [jobItemsText, setJobItemsText] = useState<string>(`[\n  {}\n]`);
+  const [jobSubmitting, setJobSubmitting] = useState<boolean>(false);
+  const [jobCancelBusy, setJobCancelBusy] = useState<string>("");
+  const [jobCsvViewer, setJobCsvViewer] = useState<{ id: string; csv: string } | null>(null);
   const [cancelBusy, setCancelBusy] = useState("");
   const [loading, setLoading] = useState(false);
   const [dryBusy, setDryBusy] = useState("");
   const [dryResult, setDryResult] = useState<AutomationDryRunResult | null>(null);
 
+  useEffect(() => {
+    if (!jobActionType && actionTypes.length > 0) {
+      setJobActionType(actionTypes[0]);
+    }
+  }, [actionTypes, jobActionType]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [rRes, dList, sList] = await Promise.all([
+      const [rRes, dList, sList, jList] = await Promise.all([
         listAutomationRuns(session),
         ownerRows(listAutomationDLQ(session)),
         listScheduledActions(session).catch(() => [] as ScheduledAction[]),
+        listActionJobs(session, { limit: 30 }).catch(() => [] as ActionJob[]),
       ]);
       setAutomations(rRes.automations);
       setRuns(rRes.runs);
       setDlq(dList);
       setScheduled(sList);
+      setJobs(jList);
     } finally {
       setLoading(false);
     }
   }, [session]);
+
+  const handleSubmitBulkJob = async () => {
+    const act = jobActionType.trim();
+    if (!act) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jobItemsText);
+    } catch {
+      toast(t("kineticOps.jobInvalidItemsJson"), { tone: "warning" });
+      return;
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.some((x) => !x || typeof x !== "object" || Array.isArray(x))) {
+      toast(t("kineticOps.jobInvalidItemsJson"), { tone: "warning" });
+      return;
+    }
+    setJobSubmitting(true);
+    try {
+      const created = await submitActionJob(session, act, {
+        mode: jobMode,
+        items: parsed as Array<Record<string, unknown>>,
+      });
+      toast(t("kineticOps.jobSubmitSuccess", { id: created.id, total: created.totalItems }), { tone: "success" });
+      await load();
+    } catch (e) {
+      toast(t("kineticOps.jobSubmitFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setJobSubmitting(false);
+    }
+  };
+
+  const handleCancelJob = async (jobId: string) => {
+    setJobCancelBusy(jobId);
+    try {
+      await cancelActionJob(session, jobId);
+      toast(t("kineticOps.jobCancelSuccess", { id: jobId }), { tone: "success" });
+      await load();
+    } catch (e) {
+      toast(t("kineticOps.jobSubmitFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setJobCancelBusy("");
+    }
+  };
+
+  const handleViewJobCsv = async (jobId: string) => {
+    try {
+      const csv = await getActionJobErrorsCsv(session, jobId);
+      setJobCsvViewer({ id: jobId, csv });
+    } catch (e) {
+      toast(t("kineticOps.jobSubmitFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    }
+  };
 
   const handleCancelScheduled = async (id: string) => {
     setCancelBusy(id);
@@ -1267,6 +1468,183 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
               </table>
             </div>
           )}
+        </Card>
+
+        {/* Async Bulk Action Jobs (/actionJobs) */}
+        <Card className="overflow-hidden" data-testid="async-action-jobs-panel">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <Database size={14} style={{ color: "var(--accent)" }} />
+                {t("kineticOps.jobsTitle")}
+              </span>
+            }
+            subtitle={t("kineticOps.jobsSubtitle")}
+            action={<Badge mono>{jobs.length}</Badge>}
+          />
+          <CardBody className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+              <div className="md:col-span-4">
+                <FieldLabel>{t("kineticOps.jobActionLabel")}</FieldLabel>
+                {actionTypes.length > 0 ? (
+                  <Select
+                    className="w-full font-mono text-[12px]"
+                    value={jobActionType}
+                    onChange={(e) => setJobActionType(e.target.value)}
+                    data-testid="action-job-action-select"
+                  >
+                    {actionTypes.map((a) => (
+                      <option key={a} value={a}>{a}</option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    className="w-full font-mono text-[12px]"
+                    value={jobActionType}
+                    onChange={(e) => setJobActionType(e.target.value)}
+                    placeholder={t("kineticOps.jobActionPlaceholder")}
+                    data-testid="action-job-action-input"
+                  />
+                )}
+              </div>
+              <div className="md:col-span-3">
+                <FieldLabel>{t("kineticOps.jobModeLabel")}</FieldLabel>
+                <Select
+                  className="w-full text-[12px]"
+                  value={jobMode}
+                  onChange={(e) => setJobMode(e.target.value as "CHUNKED" | "ATOMIC")}
+                  data-testid="action-job-mode-select"
+                >
+                  <option value="CHUNKED">{t("kineticOps.jobModeChunked")}</option>
+                  <option value="ATOMIC">{t("kineticOps.jobModeAtomic")}</option>
+                </Select>
+              </div>
+              <div className="md:col-span-5 flex justify-end">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Play size={12} />}
+                  loading={jobSubmitting}
+                  disabled={!jobActionType.trim()}
+                  onClick={() => void handleSubmitBulkJob()}
+                  data-testid="action-job-submit-btn"
+                >
+                  {t("kineticOps.jobSubmitBtn")}
+                </Button>
+              </div>
+            </div>
+            <div>
+              <FieldLabel>{t("kineticOps.jobItemsLabel")}</FieldLabel>
+              <Textarea
+                className="w-full font-mono text-[11.5px]"
+                rows={3}
+                value={jobItemsText}
+                onChange={(e) => setJobItemsText(e.target.value)}
+                data-testid="action-job-items-input"
+              />
+            </div>
+
+            {jobCsvViewer && (
+              <div
+                className="rounded-lg border p-3 flex flex-col gap-2"
+                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                data-testid="action-job-csv-viewer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-[12px] font-mono">
+                    {t("kineticOps.jobErrorsCsvTitle", { id: jobCsvViewer.id })}
+                  </strong>
+                  <Button size="xs" onClick={() => setJobCsvViewer(null)}>
+                    {t("kineticOps.jobCloseBtn")}
+                  </Button>
+                </div>
+                <pre className="m-0 text-[11px] font-mono overflow-x-auto max-h-[180px] whitespace-pre-wrap">
+                  {jobCsvViewer.csv}
+                </pre>
+              </div>
+            )}
+
+            {jobs.length === 0 ? (
+              <div className="text-[12px] py-2" style={{ color: "var(--text-muted)" }}>
+                {t("kineticOps.jobsEmpty")}
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-[280px]">
+                <table className="console-table compact" data-testid="action-jobs-table">
+                  <thead>
+                    <tr>
+                      <th>{t("kineticOps.colJob")}</th>
+                      <th>{t("kineticOps.colMode")}</th>
+                      <th>{t("kineticOps.colStatus")}</th>
+                      <th>{t("kineticOps.colProgress")}</th>
+                      <th className="text-right">{t("kineticOps.colActions")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jobs.map((job) => {
+                      const canCancel = job.status === "QUEUED" || job.status === "RUNNING";
+                      const jobTone: BadgeTone =
+                        job.status === "SUCCEEDED"
+                          ? "green"
+                          : job.status === "QUEUED" || job.status === "RUNNING"
+                            ? "blue"
+                            : job.status === "PARTIAL_FAILED"
+                              ? "amber"
+                              : job.status === "FAILED"
+                                ? "red"
+                                : "neutral";
+                      return (
+                        <tr key={job.id} data-testid={`action-job-row-${job.id}`}>
+                          <td className="font-mono-num text-[11.5px]">
+                            <strong>{job.actionType}</strong>
+                            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                              {job.id} · {job.actorId}
+                            </div>
+                          </td>
+                          <td>
+                            <Badge tone="neutral" mono>{job.mode}</Badge>
+                          </td>
+                          <td>
+                            <Badge tone={jobTone} mono data-testid={`action-job-status-${job.id}`}>
+                              {job.status}
+                            </Badge>
+                          </td>
+                          <td className="font-mono-num text-[11.5px] whitespace-nowrap">
+                            {job.processedItems}/{job.totalItems} ({job.succeededItems} / {job.failedItems})
+                          </td>
+                          <td className="text-right whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 justify-end">
+                              {job.failedItems > 0 && (
+                                <Button
+                                  size="xs"
+                                  onClick={() => void handleViewJobCsv(job.id)}
+                                  data-testid={`action-job-csv-${job.id}`}
+                                >
+                                  {t("kineticOps.jobErrorsCsvBtn")}
+                                </Button>
+                              )}
+                              {canCancel && (
+                                <Button
+                                  size="xs"
+                                  variant="danger"
+                                  icon={<XCircle size={11} />}
+                                  loading={jobCancelBusy === job.id}
+                                  onClick={() => void handleCancelJob(job.id)}
+                                  data-testid={`action-job-cancel-${job.id}`}
+                                >
+                                  {t("kineticOps.jobCancelBtn")}
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardBody>
         </Card>
 
         {/* Scheduled Deferred Actions Queue */}

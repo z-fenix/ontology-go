@@ -330,6 +330,16 @@ class CriterionResult:
 
 
 @dataclass(frozen=True)
+class ReturnedObject:
+    type: str
+    pk: str
+    version: int
+    properties: JSONObject
+    ontology: Optional[str] = None
+    redacted: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ActionResult:
     status: str
     """VALID (validate), COMMITTED, WRITEBACK_PENDING, SCENARIO_RECORDED, SCHEDULED, or PENDING_APPROVAL."""
@@ -343,6 +353,34 @@ class ActionResult:
     scheduled_action_id: Optional[str] = None
     scheduled_at: Optional[str] = None
     approval_id: Optional[str] = None
+    created_objects: List[ReturnedObject] = field(default_factory=list)
+    modified_objects: List[ReturnedObject] = field(default_factory=list)
+    deleted_object_keys: List[ObjectRef] = field(default_factory=list)
+    hidden_edit_count: int = 0
+    simulated_webhook: bool = False
+
+
+@dataclass(frozen=True)
+class ActionJob:
+    id: str
+    ontology: str
+    action_type: str
+    status: str
+    total_items: int
+    processed_items: int
+    succeeded_items: int
+    failed_items: int
+    actor_id: Optional[str] = None
+    branch: Optional[str] = None
+    mode: Optional[str] = None
+    chunk_size: int = 0
+    action_rids: Tuple[str, ...] = ()
+    error_summary: Optional[str] = None
+    cancel_requested: bool = False
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1269,6 +1307,41 @@ def _edit_summary(e: Mapping[str, Any]) -> EditSummary:
     )
 
 
+def _returned_object(d: Mapping[str, Any]) -> ReturnedObject:
+    return ReturnedObject(
+        ontology=_str(d.get("ontology")),
+        type=str(d.get("type", "")),
+        pk=str(d.get("pk", "")),
+        version=_int(d.get("version")),
+        properties=_dict(d.get("properties")),
+        redacted=tuple(str(x) for x in _list(d.get("__redacted"))),
+    )
+
+
+def _action_job(d: Mapping[str, Any]) -> ActionJob:
+    return ActionJob(
+        id=str(d.get("id", "")),
+        ontology=str(d.get("ontology", "")),
+        action_type=str(d.get("actionType", "")),
+        status=str(d.get("status", "")),
+        total_items=_int(d.get("totalItems")),
+        processed_items=_int(d.get("processedItems")),
+        succeeded_items=_int(d.get("succeededItems")),
+        failed_items=_int(d.get("failedItems")),
+        actor_id=_str(d.get("actorId")),
+        branch=_str(d.get("branch")),
+        mode=_str(d.get("mode")),
+        chunk_size=_int(d.get("chunkSize")),
+        action_rids=tuple(str(x) for x in _list(d.get("actionRids"))),
+        error_summary=_str(d.get("errorSummary")),
+        cancel_requested=bool(d.get("cancelRequested", False)),
+        created_at=_str(d.get("createdAt")),
+        updated_at=_str(d.get("updatedAt")),
+        started_at=_str(d.get("startedAt")),
+        finished_at=_str(d.get("finishedAt")),
+    )
+
+
 def _action_result(d: Mapping[str, Any]) -> ActionResult:
     v = _dict(d.get("validation"))
     e = _dict(d.get("edits"))
@@ -1285,6 +1358,11 @@ def _action_result(d: Mapping[str, Any]) -> ActionResult:
         scheduled_action_id=_str(d.get("scheduledActionId")),
         scheduled_at=_str(d.get("scheduledAt")),
         approval_id=_str(d.get("approvalId")),
+        created_objects=[_returned_object(_dict(x)) for x in _list(d.get("createdObjects"))],
+        modified_objects=[_returned_object(_dict(x)) for x in _list(d.get("modifiedObjects"))],
+        deleted_object_keys=[_ref(x) for x in _list(d.get("deletedObjectKeys"))],
+        hidden_edit_count=_int(d.get("hiddenEditCount")),
+        simulated_webhook=bool(d.get("simulatedWebhook", False)),
     )
 
 
@@ -1452,6 +1530,31 @@ class Transport:
     def request_bytes(self, service: str, method: str, path: str, data: bytes,
                       headers: Optional[Mapping[str, str]] = None) -> JSONObject:
         return self._send(service, method, path, data, headers)
+
+    def request_text(self, service: str, method: str, path: str,
+                     headers: Optional[Mapping[str, str]] = None) -> str:
+        url = self._url_for(service, path)
+        h: Dict[str, str] = {"Accept": "text/csv, text/plain, */*", "X-Onto-Client": self.client_id}
+        h.update(self.headers)
+        if self.scenario_id:
+            h["X-Onto-Scenario"] = self.scenario_id
+        if self.branch:
+            h["X-Onto-Branch"] = self.branch
+        h.update(headers or {})
+        if self.token is not None:
+            h["Authorization"] = "Bearer " + self.token()
+        req = urllib.request.Request(url, data=None, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw: bytes = resp.read()
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            try:
+                parsed: Any = json.loads(text) if text else None
+            except ValueError:
+                parsed = None
+            raise _error(e.code, parsed, text) from None
+        return raw.decode("utf-8", "replace")
 
     def stream_sse(self, service: str, method: str, path: str, body: Optional[Any] = None,
                    headers: Optional[Mapping[str, str]] = None) -> Iterator[Tuple[str, Optional[str], str]]:
@@ -2390,10 +2493,13 @@ class Action:
         return "/actions/" + _q(self.api_name) + "/" + op
 
     def _call(self, op: str, params: JSONObject, ontology_version: Optional[int],
-              idempotency_key: Optional[str], scheduled_at: Optional[str] = None) -> ActionResult:
+              idempotency_key: Optional[str], scheduled_at: Optional[str] = None,
+              return_edits: bool = False) -> ActionResult:
         body: JSONObject = {"parameters": params}
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
+        if return_edits:
+            body["returnEdits"] = True
         if scheduled_at is not None:
             trimmed = scheduled_at.strip()
             if not trimmed:
@@ -2401,6 +2507,9 @@ class Action:
             body["scheduledAt"] = trimmed
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return _action_result(self._t.request("action", "POST", self._path(op), body, headers))
+
+    def _submit_job(self, items: Sequence[JSONObject]) -> ActionJob:
+        return ActionJobsAPI(self._t).submit(self.api_name, items)
 
     def _batch(self, items: Sequence[JSONObject], atomic: bool = False) -> List[BatchItem]:
         body: JSONObject = {"requests": [{"parameters": p} for p in items]}
@@ -2449,6 +2558,42 @@ class ActionRunsAPI:
             compensated_writebacks=tuple(str(w) for w in _list(d.get("compensatedWritebacks"))),
             notices=tuple(str(n) for n in _list(d.get("notices"))),
         )
+
+
+class ActionJobsAPI:
+    """Client operations for asynchronous bulk action jobs (/actionJobs)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def submit(self, action_type: str, items: Sequence[JSONObject], *,
+               mode: Optional[str] = None, chunk_size: Optional[int] = None) -> ActionJob:
+        body: JSONObject = {"items": list(items)}
+        if mode:
+            body["mode"] = mode
+        if chunk_size is not None:
+            body["chunkSize"] = chunk_size
+        return _action_job(self._t.request("action", "POST", "/actions/" + _q(action_type) + "/jobs", body))
+
+    def list(self, *, status: Optional[str] = None, limit: Optional[int] = None) -> List[ActionJob]:
+        params: Dict[str, str] = {}
+        if status:
+            params["status"] = status
+        if limit is not None:
+            params["limit"] = str(limit)
+        qs = ("?" + urllib.parse.urlencode(params)) if params else ""
+        d = self._t.request("action", "GET", "/actionJobs" + qs)
+        rows = d.get("jobs") if d.get("jobs") is not None else d.get("data")
+        return [_action_job(_dict(x)) for x in _list(rows)]
+
+    def get(self, job_id: str) -> ActionJob:
+        return _action_job(self._t.request("action", "GET", "/actionJobs/" + _q(job_id)))
+
+    def errors_csv(self, job_id: str) -> str:
+        return self._t.request_text("action", "GET", "/actionJobs/" + _q(job_id) + "/errors.csv")
+
+    def cancel(self, job_id: str) -> ActionJob:
+        return _action_job(self._t.request("action", "POST", "/actionJobs/" + _q(job_id) + "/cancel", {}))
 
 
 def _saved_object_set(d: Mapping[str, Any]) -> SavedObjectSet:

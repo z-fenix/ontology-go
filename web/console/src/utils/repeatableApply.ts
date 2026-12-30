@@ -12,7 +12,7 @@ type Apply = (
   cfg: SessionConfig,
   actionName: string,
   parameters: Record<string, unknown>,
-  opts?: { scenarioId?: string; scheduledAt?: string; objects?: AboutObject[] },
+  opts?: { scenarioId?: string; scheduledAt?: string; returnEdits?: boolean; objects?: AboutObject[] },
 ) => Promise<ApplyResult>;
 
 interface Submission {
@@ -50,7 +50,7 @@ function newKey(): string {
 export function useRepeatableApply(): Apply {
   const unsettled = useRef<Submission[]>([]);
   return useCallback<Apply>(async (cfg, actionName, parameters, { objects = [], ...opts } = {}) => {
-    const request = JSON.stringify([cfg.ontology, opts.scenarioId ?? cfg.scenarioId, actionName, parameters, opts.scheduledAt]);
+    const request = JSON.stringify([cfg.ontology, opts.scenarioId ?? cfg.scenarioId, actionName, parameters, opts.scheduledAt, Boolean(opts.returnEdits)]);
     const submission = unsettled.current.find((s) => s.request === request) ?? {
       request,
       key: newKey(),

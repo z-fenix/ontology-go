@@ -202,6 +202,7 @@ func main() {
 				InsecureSkipVerify: os.Getenv("ONTO_SEARCH_INSECURE_SKIP_VERIFY") == "true",
 			}
 		}
+		jobStore := &action.PGActionJobStore{Pool: pool}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
 				CipherStore:       secretProvider.BuiltIn,
@@ -235,6 +236,7 @@ func main() {
 			MaxBatch:          100,
 			Audit:             committer,
 			Limiter:           mustLimiter(pool),
+			JobStore:          jobStore,
 			Eraser: &action.PGObjectEraser{
 				Pool:        pool,
 				Ontologies:  reg,
@@ -253,6 +255,8 @@ func main() {
 				AuditGroups: auditGroups,
 			},
 		}
+		h.JobWorker = action.NewActionJobWorker(h.Engine, jobStore)
+		go h.JobWorker.Run(ctx)
 		usageRec := usage.NewRecorder(pool)
 		go usageRec.Run(ctx)
 		defer func() {

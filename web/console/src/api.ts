@@ -755,7 +755,7 @@ export function applyAction(
   cfg: SessionConfig,
   actionName: string,
   parameters: Record<string, unknown>,
-  opts: { scenarioId?: string; idempotencyKey?: string; scheduledAt?: string } = {},
+  opts: { scenarioId?: string; idempotencyKey?: string; scheduledAt?: string; returnEdits?: boolean } = {},
 ): Promise<ApplyResult> {
   const headers: Record<string, string> = {};
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
@@ -764,6 +764,7 @@ export function applyAction(
   }
   const body: Record<string, unknown> = { parameters };
   if (opts.scheduledAt) body.scheduledAt = opts.scheduledAt;
+  if (opts.returnEdits) body.returnEdits = true;
   return requestJson<ApplyResult>(
     ACTION_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionName)}/apply`,
@@ -774,6 +775,69 @@ export function applyAction(
       includeScenario: opts.scenarioId === undefined,
       headers,
     },
+  );
+}
+
+export function submitActionJob(
+  cfg: SessionConfig,
+  actionType: string,
+  req: import("./types").SubmitActionJobRequest,
+): Promise<import("./types").ActionJob> {
+  return requestJson<import("./types").ActionJob>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionType)}/jobs`,
+    cfg,
+    {
+      method: "POST",
+      body: req,
+    },
+  );
+}
+
+export async function listActionJobs(
+  cfg: SessionConfig,
+  opts: { status?: string; limit?: number } = {},
+): Promise<import("./types").ActionJob[]> {
+  const qs = new URLSearchParams();
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ jobs?: import("./types").ActionJob[]; data?: import("./types").ActionJob[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actionJobs${q}`,
+    cfg,
+  );
+  return res.jobs ?? res.data ?? [];
+}
+
+export function getActionJob(cfg: SessionConfig, jobId: string): Promise<import("./types").ActionJob> {
+  return requestJson<import("./types").ActionJob>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actionJobs/${enc(jobId)}`,
+    cfg,
+  );
+}
+
+export async function getActionJobErrorsCsv(cfg: SessionConfig, jobId: string): Promise<string> {
+  const headers = buildHeaders(cfg, false);
+  headers["Accept"] = "text/csv, text/plain, */*";
+  const resp = await authorizedFetch(
+    `${ACTION_URL}/api/v1/ontologies/${enc(cfg.ontology)}/actionJobs/${enc(jobId)}/errors.csv`,
+    { method: "GET", headers },
+  );
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new ApiError(resp.status, "HTTP_" + resp.status, text || resp.statusText);
+  }
+  return text;
+}
+
+export function cancelActionJob(cfg: SessionConfig, jobId: string): Promise<import("./types").ActionJob> {
+  return requestJson<import("./types").ActionJob>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actionJobs/${enc(jobId)}/cancel`,
+    cfg,
+    { method: "POST", body: {} },
   );
 }
 
@@ -2720,6 +2784,36 @@ export function discardWritebackDLQ(cfg: SessionConfig, id: string): Promise<{ d
     cfg,
     { method: "POST" },
   );
+}
+
+export function reconcileWritebackSink(
+  cfg: SessionConfig,
+  sink: string,
+  opts: { pks?: string[]; limit?: number } = {},
+): Promise<import("./types").WritebackDriftReport> {
+  return requestJson<import("./types").WritebackDriftReport>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/sinks/${enc(sink)}/reconcile`,
+    cfg,
+    { method: "POST", body: opts },
+  );
+}
+
+export async function listWritebackDriftReports(
+  cfg: SessionConfig,
+  sink?: string,
+  limit?: number,
+): Promise<import("./types").WritebackDriftReport[]> {
+  const qs = new URLSearchParams();
+  if (sink) qs.set("sink", sink);
+  if (limit && limit > 0) qs.set("limit", String(limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ reports?: import("./types").WritebackDriftReport[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/drift-reports${q}`,
+    cfg,
+  );
+  return res.reports ?? [];
 }
 
 export async function listEventSubscriptions(cfg: SessionConfig): Promise<EventSubscriptionStatus[]> {
@@ -5908,6 +6002,111 @@ export async function executePlaygroundGraphQL(
     errors: parsed.errors,
     rawText,
   };
+}
+
+export interface PlaygroundGraphQLSubscriptionEvent {
+  id: number;
+  event: "next" | "complete" | "error";
+  receivedAt: string;
+  data?: unknown;
+  errors?: Array<{ message: string; [k: string]: unknown }>;
+}
+
+/** Streams a W3C GraphQL-over-SSE Subscription operation until completion or AbortSignal cancellation. */
+export async function subscribePlaygroundGraphQL(
+  cfg: SessionConfig,
+  query: string,
+  variables: Record<string, unknown> | undefined,
+  callbacks: {
+    onEvent: (ev: PlaygroundGraphQLSubscriptionEvent) => void;
+    onComplete?: () => void;
+    onError?: (err: string) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
+  headers["Accept"] = "text/event-stream";
+  const url = cfg.ontology
+    ? `${GRAPHQL_URL}/api/v1/ontologies/${enc(cfg.ontology)}/graphql`
+    : GRAPHQL_URL;
+  const resp = await authorizedFetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ query, ...(variables ? { variables } : {}) }),
+    signal,
+  });
+  const ct = resp.headers.get("content-type") || "";
+  if (!resp.ok || !ct.includes("text/event-stream")) {
+    const raw = await resp.text();
+    let msg = raw || `HTTP ${resp.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { errors?: Array<{ message?: string }> };
+      if (parsed.errors && parsed.errors.length > 0) {
+        msg = parsed.errors.map((e) => e.message || JSON.stringify(e)).join("; ");
+      }
+    } catch {
+      // keep raw text
+    }
+    callbacks.onError?.(msg);
+    return;
+  }
+  if (!resp.body) {
+    callbacks.onComplete?.();
+    return;
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let seqId = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let sep: number;
+      while ((sep = buf.indexOf("\n\n")) !== -1) {
+        const frame = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        let evName = "message";
+        const dataLines: string[] = [];
+        for (const line of frame.split("\n")) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) {
+            const val = line.slice(5);
+            dataLines.push(val.startsWith(" ") ? val.slice(1) : val);
+          }
+        }
+        if (evName === "complete") {
+          callbacks.onComplete?.();
+          return;
+        }
+        if (dataLines.length === 0) continue;
+        const rawData = dataLines.join("\n");
+        try {
+          const parsed = JSON.parse(rawData) as { data?: unknown; errors?: Array<{ message: string; [k: string]: unknown }> };
+          seqId += 1;
+          callbacks.onEvent({
+            id: seqId,
+            event: parsed.errors && parsed.errors.length > 0 && !parsed.data ? "error" : "next",
+            receivedAt: new Date().toISOString(),
+            data: parsed.data,
+            errors: parsed.errors,
+          });
+        } catch {
+          // ignore malformed keepalive frame
+        }
+      }
+    }
+    callbacks.onComplete?.();
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") {
+      callbacks.onComplete?.();
+      return;
+    }
+    callbacks.onError?.((err as Error)?.message || String(err));
+  }
 }
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";

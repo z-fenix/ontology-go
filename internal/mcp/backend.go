@@ -487,11 +487,87 @@ func (b *Backend) Validate(ctx context.Context, h http.Header, action string, pa
 
 // Apply executes an action. idemKey, when set, makes retries of the same call safe.
 func (b *Backend) Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error) {
+	return b.ApplyWithOptions(ctx, h, action, params, idemKey, false)
+}
+
+// ApplyWithOptions executes an action with optional idempotency key and inline returnEdits projection.
+func (b *Backend) ApplyWithOptions(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string, returnEdits bool) (map[string]any, error) {
 	extra := map[string]string{}
 	if idemKey != "" {
 		extra["Idempotency-Key"] = idemKey
 	}
-	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), map[string]any{"parameters": params}, extra)
+	body := map[string]any{"parameters": params}
+	if returnEdits {
+		body["returnEdits"] = true
+	}
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), body, extra)
+}
+
+// WatchObjectSet opens a live SSE stream against query-service /objectSets/watch.
+// Caller is responsible for closing the returned response body.
+func (b *Backend) WatchObjectSet(ctx context.Context, h http.Header, body map[string]any, lastEventID string) (*http.Response, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(b.QueryURL, "/")+b.objectSetsPath("watch"), bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	channel := h.Get("X-Onto-Channel")
+	if channel == "" {
+		channel = "mcp"
+	}
+	req.Header.Set("X-Onto-Channel", channel)
+	for _, k := range forwardedHeaders {
+		if v := h.Get(k); v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if req.Header.Get("X-Onto-Client") == "" {
+		req.Header.Set("X-Onto-Client", "mcp/ontology-mcp")
+	}
+	if strings.TrimSpace(lastEventID) != "" {
+		req.Header.Set("Last-Event-ID", strings.TrimSpace(lastEventID))
+	}
+	if b.Exchange != nil {
+		if tok := bearerToken(h.Get("Authorization")); tok != "" {
+			backendToken, err := b.Exchange.Exchange(ctx, tok)
+			if err != nil {
+				return nil, &BackendError{Status: http.StatusUnauthorized, Code: "TOKEN_EXCHANGE_FAILED", Message: err.Error()}
+			}
+			req.Header.Set("Authorization", "Bearer "+backendToken)
+		}
+	}
+	var tr http.RoundTripper
+	if b.HTTP != nil && b.HTTP.Transport != nil {
+		tr = b.HTTP.Transport
+	} else {
+		tr = obs.Client(0).Transport
+	}
+	streamClient := &http.Client{Transport: tr, Timeout: 0}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("backend unavailable: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var out map[string]any
+		_ = json.Unmarshal(errBody, &out)
+		be := &BackendError{Status: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
+		if out != nil {
+			be.Code, _ = out["errorCode"].(string)
+			if m, ok := out["message"].(string); ok {
+				be.Message = m
+			}
+			be.Details, _ = out["details"].(map[string]any)
+		}
+		return nil, be
+	}
+	return resp, nil
 }
 
 // ApplyBatch executes a batch of action invocations, optionally in a single atomic transaction.

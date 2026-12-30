@@ -432,13 +432,32 @@ func (f *fakeBackend) Validate(_ context.Context, h http.Header, action string, 
 }
 
 func (f *fakeBackend) Apply(_ context.Context, h http.Header, action string, params map[string]any, idem string) (map[string]any, error) {
+	return f.ApplyWithOptions(context.Background(), h, action, params, idem, false)
+}
+
+func (f *fakeBackend) ApplyWithOptions(_ context.Context, h http.Header, action string, params map[string]any, idem string, returnEdits bool) (map[string]any, error) {
+	rec := map[string]any{"parameters": params}
+	if returnEdits {
+		rec["returnEdits"] = true
+	}
 	f.record(call{op: "apply:" + action, auth: h.Get("Authorization"), body: params, idem: idem})
 	if params["workOrder"] == "WO-DONE" {
 		return nil, &mcp.BackendError{Status: http.StatusUnprocessableEntity, Code: "SUBMISSION_CRITERIA_FAILED", Message: "只有 OPEN 状态的工单可以指派"}
 	}
-	return map[string]any{"actionRid": "ri.run.1", "status": "COMMITTED", "ontologyVersion": float64(5),
+	out := map[string]any{"actionRid": "ri.run.1", "status": "COMMITTED", "ontologyVersion": float64(5),
 		"validation": map[string]any{"result": "VALID", "criteria": []any{map[string]any{"index": float64(0), "passed": true}}},
-		"edits":      map[string]any{"modified": []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}}}}, nil
+		"edits":      map[string]any{"modified": []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}}}}
+	if returnEdits {
+		out["modifiedObjects"] = []any{
+			map[string]any{"type": "WorkOrder", "pk": "WO-1", "version": float64(2), "properties": map[string]any{"status": "ASSIGNED"}, "__redacted": []any{"cost"}},
+		}
+		out["hiddenEditCount"] = 0
+	}
+	return out, nil
+}
+
+func (f *fakeBackend) WatchObjectSet(_ context.Context, _ http.Header, _ map[string]any, _ string) (*http.Response, error) {
+	return nil, &mcp.BackendError{Status: http.StatusNotImplemented, Code: "WATCH_UNAVAILABLE", Message: "watch not configured in fakeBackend"}
 }
 
 func (f *fakeBackend) ApplyBatch(_ context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error) {

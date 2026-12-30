@@ -21,9 +21,9 @@ import (
 func newActionCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "action",
-		Short: "Operate on ontology action runs (undo, etc.)",
+		Short: "Operate on ontology action runs and bulk jobs (undo, job)",
 	}
-	cmd.AddCommand(newActionUndoCmd(stdout, stderr))
+	cmd.AddCommand(newActionUndoCmd(stdout, stderr), newActionJobCmd(stdout, stderr))
 	return cmd
 }
 

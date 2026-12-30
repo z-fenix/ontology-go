@@ -3130,6 +3130,105 @@ paths:
           description: Number of recorded changes that will be sent.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/writeback/sinks/{sink}/reconcile:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: sink
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: reconcileWritebackSink
+      summary: Reconcile ontology objects against an external REST or SQL Writeback Sink
+      description: Reads back external records by primary key, detects missing external rows or field-level drift against mapped ontology properties, and persists an immutable drift report in edits.writeback_drift_report.
+      tags:
+      - pipelines
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pks:
+                  type: array
+                  items: { type: string }
+                limit:
+                  type: integer
+      responses:
+        '200':
+          description: Persisted writeback drift reconciliation report.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/writeback/{sink}/reconcile:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: sink
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: reconcileWritebackSinkAlias
+      summary: Reconcile ontology objects against an external REST or SQL Writeback Sink (short path alias)
+      tags:
+      - pipelines
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pks:
+                  type: array
+                  items: { type: string }
+                limit:
+                  type: integer
+      responses:
+        '200':
+          description: Persisted writeback drift reconciliation report.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/writeback/drift-reports:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listWritebackDriftReports
+      summary: List persisted Writeback Sink drift reconciliation reports
+      tags:
+      - pipelines
+      parameters:
+      - name: sink
+        in: query
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Recent writeback drift reports in descending creation order.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/dlq:
     parameters:
     - name: ont

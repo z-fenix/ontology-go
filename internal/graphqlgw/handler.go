@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	gql "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
@@ -41,6 +42,9 @@ type Limits struct {
 	MaxBody int64
 	// DisableIntrospection rejects __schema and __type queries.
 	DisableIntrospection bool
+	// SubscriptionReauthInterval controls how often active GraphQL SSE subscriptions
+	// re-verify the caller's token via Gateway.Auth (default 5s).
+	SubscriptionReauthInterval time.Duration
 }
 
 func (l Limits) withDefaults() Limits {
@@ -75,8 +79,8 @@ type Gateway struct {
 	cached map[string]*built
 }
 
-// forwardedHeaders carry the caller's identity, tenant org, markings, consistency preference, branch, asOf timestamp, and scenario overlay ID to the backends.
-var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Consistency", "X-Onto-Scenario", "X-Onto-Branch", "X-Onto-As-Of"}
+// forwardedHeaders carry the caller's identity, tenant org, markings, consistency preference, branch, asOf timestamp, resume cursor, and scenario overlay ID to the backends.
+var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Consistency", "X-Onto-Scenario", "X-Onto-Branch", "X-Onto-As-Of", "Last-Event-ID"}
 
 // Routes mounts /graphql, /api/v1/ontologies/{ont}/graphql, and /healthz.
 func (g *Gateway) Routes() http.Handler {
@@ -258,6 +262,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.Set("X-Onto-Channel", "graphql")
+	if op := selectedOperation(doc, req.OperationName); op != nil && op.Operation == ast.OperationTypeSubscription {
+		g.serveSubscriptionSSE(w, r, b, req, doc, p, h)
+		return
+	}
 	res := gql.Do(gql.Params{
 		Schema:         b.schema,
 		RequestString:  req.Query,
@@ -267,6 +275,179 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+func selectedOperation(doc *ast.Document, opName string) *ast.OperationDefinition {
+	if doc == nil {
+		return nil
+	}
+	var first *ast.OperationDefinition
+	count := 0
+	for _, d := range doc.Definitions {
+		op, ok := d.(*ast.OperationDefinition)
+		if !ok {
+			continue
+		}
+		if opName != "" {
+			if op.Name != nil && op.Name.Value == opName {
+				return op
+			}
+			continue
+		}
+		count++
+		if first == nil {
+			first = op
+		}
+	}
+	if opName == "" && count == 1 {
+		return first
+	}
+	return nil
+}
+
+// serveSubscriptionSSE streams GraphQL Subscription operations over W3C GraphQL-over-SSE
+// (distinct connections mode: event: next + event: complete) and re-verifies caller auth periodically.
+func (g *Gateway) serveSubscriptionSSE(w http.ResponseWriter, r *http.Request, b *built, req request, doc *ast.Document, p auth.Principal, h http.Header) {
+	vr := gql.ValidateDocument(&b.schema, doc, nil)
+	if !vr.IsValid {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(&gql.Result{Errors: vr.Errors})
+		return
+	}
+	subCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var authCloseMu sync.Mutex
+	var authCloseErr *gqlErr
+	if g.Auth != nil {
+		interval := g.Limits.SubscriptionReauthInterval
+		if interval <= 0 {
+			interval = 5 * time.Second
+		}
+		go func() {
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case <-t.C:
+					nowP, err := g.Auth.Authenticate(r.WithContext(subCtx))
+					if err == nil && (nowP.ID != p.ID || nowP.OrgID != p.OrgID) {
+						err = apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "credential identity changed")
+					}
+					if err != nil {
+						code, msg, status := "UNAUTHENTICATED", err.Error(), http.StatusUnauthorized
+						if ae := apperr.As(err); ae != nil {
+							code, msg, status = ae.Code, ae.Message, ae.HTTPStatus
+						}
+						authCloseMu.Lock()
+						authCloseErr = &gqlErr{
+							Message:    msg,
+							Extensions: map[string]any{"code": code, "status": status},
+						}
+						authCloseMu.Unlock()
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErrors(w, http.StatusInternalServerError, "STREAMING_UNSUPPORTED", "streaming not supported")
+		return
+	}
+
+	hooks := &subHooks{ready: make(chan struct{})}
+	resCh := gql.Subscribe(gql.Params{
+		Schema:         b.schema,
+		RequestString:  req.Query,
+		VariableValues: req.Variables,
+		OperationName:  req.OperationName,
+		Context:        withSubHooks(withHeaders(subCtx, h), hooks),
+	})
+
+	startSSE := func() {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, ": ready\n\n")
+		flusher.Flush()
+	}
+	writeNext := func(payload any) bool {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return false
+		}
+		if _, err := fmt.Fprintf(w, "event: next\ndata: %s\n\n", raw); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	var firstResult *gql.Result
+	var hasFirst bool
+	select {
+	case <-hooks.ready:
+		startSSE()
+	case first, more := <-resCh:
+		select {
+		case <-hooks.ready:
+			startSSE()
+			if more && first != nil {
+				firstResult = first
+				hasFirst = true
+			}
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			if more && first != nil {
+				_ = json.NewEncoder(w).Encode(first)
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"errors": []gqlErr{{
+					Message: "subscription closed before start", Extensions: map[string]any{"code": "SUBSCRIPTION_FAILED"}}}})
+			}
+			return
+		}
+	case <-subCtx.Done():
+		authCloseMu.Lock()
+		ce := authCloseErr
+		authCloseMu.Unlock()
+		if r.Context().Err() == nil && ce != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []gqlErr{*ce}})
+		}
+		return
+	}
+
+	if hasFirst {
+		if !writeNext(firstResult) {
+			return
+		}
+	}
+	for res := range resCh {
+		if res == nil {
+			continue
+		}
+		if !writeNext(res) {
+			return
+		}
+	}
+	authCloseMu.Lock()
+	ce := authCloseErr
+	authCloseMu.Unlock()
+	if r.Context().Err() == nil && ce != nil {
+		_ = writeNext(map[string]any{"errors": []gqlErr{*ce}})
+	}
+	_, _ = fmt.Fprint(w, "event: complete\ndata: \n\n")
+	flusher.Flush()
 }
 
 // analysis is the static cost estimate of a document.

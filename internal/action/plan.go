@@ -255,6 +255,9 @@ func planEffects(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 	var out []PlannedEffect
 	for i, se := range at.SideEffects {
 		if se.Webhook != "" {
+			if se.WebhookMode == spec.WebhookPreCommit {
+				continue // PRE_COMMIT executes synchronously in Stage 2 before commit
+			}
 			wh := ont.Webhooks[se.Webhook]
 			if wh == nil {
 				return nil, fail(i, fmt.Errorf("webhook %q is not defined", se.Webhook))

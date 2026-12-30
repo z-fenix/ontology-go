@@ -207,10 +207,43 @@ function actionCreatesObjectType(act: ActionType, objectTypeApiName: string): bo
     if (!r || typeof r !== "object") return false;
     const rec = r as Record<string, unknown>;
     const cr = rec.createObject as Record<string, unknown> | undefined;
-    if (cr && cr.type === objectTypeApiName) return true;
-    if (rec.kind === "createObject" && rec.type === objectTypeApiName) return true;
+    if (cr && (cr.objectType === objectTypeApiName || cr.type === objectTypeApiName)) return true;
+    if (rec.kind === "createObject" && (rec.objectType === objectTypeApiName || rec.type === objectTypeApiName)) return true;
     return false;
   });
+}
+
+function buildDrawerActionPrefill(
+  act: ActionType | undefined,
+  obj: ObjectView,
+  ontology: CompiledOntology,
+): Record<string, string> {
+  const objOT = ontology.objectTypes[obj.type];
+  const pkField = objOT?.primaryKey || "id";
+  const objImpls = new Set(objOT?.implements ?? []);
+  const prefill: Record<string, string> = {};
+  for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
+    if (param.type.kind === "objectSet") {
+      if (param.type.objectType === obj.type) {
+        prefill[pk] = JSON.stringify(
+          { base: { objectType: obj.type }, where: { field: pkField, op: "eq", value: obj.pk } },
+          null,
+          2,
+        );
+      } else if (param.type.interface && objImpls.has(param.type.interface)) {
+        prefill[pk] = JSON.stringify(
+          { base: { interfaceType: param.type.interface }, where: { field: pkField, op: "eq", value: obj.pk } },
+          null,
+          2,
+        );
+      }
+    } else if (param.type.objectType === obj.type) {
+      prefill[pk] = obj.pk;
+    } else if (param.type.interface && objImpls.has(param.type.interface)) {
+      prefill[pk] = JSON.stringify({ objectType: obj.type, primaryKey: obj.pk, type: obj.type, pk: obj.pk });
+    }
+  }
+  return prefill;
 }
 
 function enumOptionsForParam(param: ActionParam, ontology: CompiledOntology): string[] | undefined {
@@ -857,15 +890,7 @@ export function ObjectExplorerView({
     if (actionsForObj.length > 0) {
       const firstAct = actionsForObj[0];
       setChosenAction(firstAct.apiName);
-      const prefill: Record<string, string> = {};
-      for (const [pk, param] of Object.entries(firstAct.parameters ?? {})) {
-        if (param.type.objectType === obj.type) {
-          prefill[pk] = obj.pk;
-        } else if (param.type.interface && objImpls.has(param.type.interface)) {
-          prefill[pk] = JSON.stringify({ objectType: obj.type, primaryKey: obj.pk, type: obj.type, pk: obj.pk });
-        }
-      }
-      setActionInitialValues(prefill);
+      setActionInitialValues(buildDrawerActionPrefill(firstAct, obj, ontology));
     } else {
       setChosenAction("");
       setActionInitialValues({});
@@ -2735,11 +2760,7 @@ export function ObjectExplorerView({
                           const nextName = e.target.value;
                           setChosenAction(nextName);
                           const act = ontology.actionTypes[nextName];
-                          const prefill: Record<string, string> = {};
-                          for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
-                            if (param.type.objectType === selectedObj.type) prefill[pk] = selectedObj.pk;
-                          }
-                          setActionInitialValues(prefill);
+                          setActionInitialValues(buildDrawerActionPrefill(act, selectedObj, ontology));
                         }}
                         className="w-full"
                       >

@@ -42,7 +42,7 @@ func TestPythonSDK(t *testing.T) {
 		"        self.object_sets = ObjectSetsAPI(t)",
 		"class ObjectSetExpr:",
 		// required parameters are keyword-only without defaults, optional ones default to None
-		"    def apply(self, *, workOrder: str, technician: str, note: Optional[str] = None, idempotency_key: Optional[str] = None, ontology_version: Optional[int] = None) -> ActionResult:",
+		"    def apply(self, *, workOrder: str, technician: str, note: Optional[str] = None, idempotency_key: Optional[str] = None, ontology_version: Optional[int] = None, return_edits: bool = False) -> ActionResult:",
 		"class AssignWorkOrderParams:",
 		"    workOrder: str\n    technician: str\n    note: Optional[str] = None\n",
 		`        self.WorkOrder = WorkOrderSet(t, "WorkOrder", WorkOrderProperties.from_json)`,

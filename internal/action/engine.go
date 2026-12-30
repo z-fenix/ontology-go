@@ -383,7 +383,9 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 	for attempt := 0; ; attempt++ {
 		res, err := e.attempt(baseCtx, ctx, req, ont, at, env, criteria, rp, hash, scenarioRec)
-		if (errors.Is(err, objstore.ErrStale) || (errors.Is(err, objstore.ErrAlreadyExists) && hasCreateOrModify(at))) && attempt < retries && req.ScenarioID == "" {
+		if !errors.Is(err, ErrPreCommitVersionConflict) &&
+			(errors.Is(err, objstore.ErrStale) || (errors.Is(err, objstore.ErrAlreadyExists) && hasCreateOrModify(at))) &&
+			attempt < retries && req.ScenarioID == "" {
 			continue // re-read objects (step 4) and try again
 		}
 		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
@@ -399,8 +401,19 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 // unused. That request ran the action, asked for approval or scheduled the action.
 func (e *Engine) answeredBefore(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
 	res, err := e.replay(ctx, req, hash)
-	if res != nil || err != nil || req.BypassApproval {
-		return res, err
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		if req.ReturnEdits && res.Status == StatusCommitted {
+			if perr := e.populateReturnedEdits(ctx, ont, req.Actor, res); perr != nil {
+				return nil, perr
+			}
+		}
+		return res, nil
+	}
+	if req.BypassApproval {
+		return nil, nil
 	}
 	if res, err = e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
 		return res, err
@@ -438,12 +451,17 @@ func (e *Engine) replay(ctx context.Context, req ApplyRequest, hash string) (*Ap
 func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *spec.CompiledOntology, at *spec.ActionType,
 	env *expr.Env, criteria []*expr.Program, rp *resolvedParams, hash string, scenarioRec *objstore.ScenarioRecord) (*ApplyResult, error) {
 
-	// 4. load referenced objects; missing or invisible ones are reported identically
+	// 4. expand objectSet<T/@I> parameters under caller visibility + load referenced objects; missing or invisible ones are reported identically
+	expandedObjectSets, err := e.expandObjectSetParams(ctx, ont, at, rp, req.Actor)
+	if err != nil {
+		return nil, err
+	}
 	refs := rp.allRefs()
 	objs, err := e.loader(ctx).GetMany(ctx, ont, refs)
 	if err != nil {
 		return nil, err
 	}
+	phase1Versions := make(map[objstore.ObjectRef]int64, len(refs))
 	for _, ref := range refs {
 		obj, ok := objs[ref]
 		if !ok {
@@ -468,6 +486,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 				}
 			}
 		}
+		phase1Versions[ref] = obj.Version
 	}
 
 	// 5. action permission
@@ -507,13 +526,56 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, err
 	}
 
-	// 7. validate-only stops here (nothing is written)
+	// 7. validate-only stops here (nothing is written; no PRE_COMMIT external webhook call)
 	if req.Mode == ModeValidate {
 		return &ApplyResult{Status: StatusValid, OntologyVersion: ont.Version, Validation: val}, nil
 	}
 
+	// 7b. Two-phase zero-DB-lock PRE_COMMIT synchronous webhook handling:
+	// - Deferred when waiting for approval or scheduled execution (real call runs on final commit).
+	// - Inside CoW Scenarios: strictly no outbound network; resolves simulatedWebhookResponse / sandboxMockResponse.
+	// - On live main commit: executes Stage 2 with zero open SQL transaction before Stage 3 optimistic commit.
+	actionRID := newActionRID()
+	var preCommitEffect *PlannedEffect
+	simulatedWebhook := false
+	deferredForApproval := false
+	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 && scenarioRec == nil {
+		need, aerr := e.shouldRequireApproval(ont, at, vars)
+		if aerr != nil {
+			return nil, aerr
+		}
+		deferredForApproval = need
+	}
+	deferredForSchedule := req.ScheduledAt != nil && scenarioRec == nil
+	if pe := at.PreCommitEffect(); pe != nil {
+		switch {
+		case scenarioRec != nil:
+			mockVals, merr := buildPreCommitMockValues(pe, req.SimulatedWebhookResponse, true)
+			if merr != nil {
+				return nil, merr
+			}
+			vars["webhookResponse"] = mockVals
+			simulatedWebhook = true
+			preCommitEffect = &PlannedEffect{Kind: EffectWebhook, Name: pe.Webhook, Mode: "SIMULATED_WEBHOOK"}
+		case deferredForApproval || deferredForSchedule:
+			mockVals, _ := buildPreCommitMockValues(pe, req.SimulatedWebhookResponse, false)
+			vars["webhookResponse"] = mockVals
+		default:
+			idemKey := req.IdempotencyKey
+			if idemKey == "" {
+				idemKey = "precommit:" + actionRID
+			}
+			respVals, perr := e.executePreCommitWebhook(ctx, ont, pe, env, vars, idemKey)
+			if perr != nil {
+				return nil, perr
+			}
+			vars["webhookResponse"] = respVals
+			preCommitEffect = &PlannedEffect{Kind: EffectWebhook, Name: pe.Webhook, Mode: string(spec.WebhookPreCommit)}
+		}
+	}
+
 	// 8. build edits + resolve createOrModifyObject + auto-generate PK / business codes
-	edits, err := e.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
+	edits, skippedRules, err := e.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -557,6 +619,10 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, err
 	}
 	auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
+	if len(expandedObjectSets) > 0 {
+		auditParams = cloneMapShallow(auditParams)
+		auditParams["_expandedObjectSets"] = expandedObjectSets
+	}
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
@@ -564,24 +630,33 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, err
 	}
 	if scenarioRec != nil {
+		if simulatedWebhook && preCommitEffect != nil {
+			effects = append([]PlannedEffect{*preCommitEffect}, effects...)
+		}
 		// Simulating needs no approval; committing the scenario asks for the approvals noted here.
 		need, aerr := e.shouldRequireApproval(ont, at, vars)
 		if aerr != nil {
 			return nil, aerr
 		}
-		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
+		scRes, serr := e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need, sealedMasks)
+		if serr != nil {
+			return nil, serr
+		}
+		scRes.Edits.SkippedRules = skippedRules
+		scRes.SimulatedWebhook = simulatedWebhook
+		if req.ReturnEdits {
+			if recAfter, lerr := e.Scenarios.GetScenario(baseCtx, ont.APIName, req.ScenarioID); lerr == nil && recAfter != nil {
+				scCtx := objstore.WithScenarioOverlay(baseCtx, recAfter.Overlay)
+				_ = e.populateReturnedEdits(scCtx, ont, req.Actor, scRes)
+			}
+		}
+		return scRes, nil
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
-	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
-		need, aerr := e.shouldRequireApproval(ont, at, vars)
-		if aerr != nil {
-			return nil, aerr
-		}
-		if need {
-			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs, sealedMasks)
-		}
+	if deferredForApproval {
+		return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs, sealedMasks)
 	}
-	if req.ScheduledAt != nil {
+	if deferredForSchedule {
 		return e.createScheduledAction(ctx, ont, at, req, hash, val, edits, objs, sealedMasks, "", ScheduledStatusScheduled)
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
@@ -605,26 +680,50 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, apperr.New(http.StatusNotImplemented, "WRITEBACK_NOT_SUPPORTED",
 			"action %s uses a WRITEBACK webhook but no workflow dispatcher is configured", at.APIName)
 	}
-	res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
+	summary := summarize(edits)
+	summary.SkippedRules = skippedRules
+	res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summary}
+	var phase1Check map[objstore.ObjectRef]int64
+	if preCommitEffect != nil && preCommitEffect.Mode == string(spec.WebhookPreCommit) {
+		phase1Check = phase1Versions
+	}
 	in := &CommitInput{
-		Ontology: ont, ActionRID: newActionRID(), ActionType: at.APIName, Actor: req.Actor,
+		Ontology: ont, ActionRID: actionRID, ActionType: at.APIName, Actor: req.Actor,
 		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: auditParams,
 		Edits: edits, Before: before, BeforeVersions: beforeVers, BeforeMarkings: beforeMarks,
+		Phase1ReadVersions: phase1Check, PreCommitEffect: preCommitEffect,
 		Effects: effects, Result: res, CausalDepth: req.CausalDepth,
 	}
 	if writeback {
-		return e.applyWriteback(ctx, in)
+		wbRes, werr := e.applyWriteback(ctx, in)
+		if werr != nil {
+			return nil, werr
+		}
+		if req.ReturnEdits && wbRes != nil && wbRes.Status == StatusCommitted {
+			if perr := e.populateReturnedEdits(ctx, ont, req.Actor, wbRes); perr != nil {
+				return nil, perr
+			}
+		}
+		return wbRes, nil
 	}
 
 	// 11. commit synchronously, then bind attachments (for non-PG test committers) and dispatch side effects
 	committed, err := e.Committer.Commit(ctx, in)
 	if err != nil {
+		if errors.Is(err, objstore.ErrStale) && preCommitEffect != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPreCommitVersionConflict, err)
+		}
 		return nil, err
 	}
 	if _, isPG := e.Committer.(*PGCommitter); !isPG && e.Attachments != nil {
 		_ = e.Attachments.BindEdits(ctx, ont, req.Actor.ID, edits)
 	}
 	e.dispatchSideEffects(ctx, committed.ActionRID, len(effects))
+	if req.ReturnEdits {
+		if perr := e.populateReturnedEdits(ctx, ont, req.Actor, committed); perr != nil {
+			return nil, perr
+		}
+	}
 	return committed, nil
 }
 
@@ -685,8 +784,16 @@ func (e *Engine) dispatchSideEffects(ctx context.Context, actionRID string, n in
 	}
 }
 
+func cloneMapShallow(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
-	vars map[string]any, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) ([]objstore.Edit, error) {
+	vars map[string]any, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) ([]objstore.Edit, []string, error) {
 
 	if at.Function == nil {
 		return expandRules(ont, at, env, vars, rp, objs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
@@ -712,7 +819,7 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		rt = e.Runtimes[at.Function.Runtime]
 	}
 	if rt == nil {
-		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
+		return nil, nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
 			"function runtime %q is not configured for ontology %q", at.Function.Runtime, ont.APIName)
 	}
 	fn = rt.Func(ont, at.Function.Ref, at.Function.Webhooks...)
@@ -733,20 +840,25 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 			in.Lists[name] = append(in.Lists[name], e.redactObjectForActor(ctx, ont, actor, objs[ref]))
 		}
 	}
+	for name, list := range rp.objectSets {
+		for _, ref := range list {
+			in.Lists[name] = append(in.Lists[name], e.redactObjectForActor(ctx, ont, actor, objs[ref]))
+		}
+	}
 	edits, err := fn(ctx, in)
 	if system != nil {
 		if failed := system.failure(); failed != nil { // whatever the function made of it
-			return nil, failed
+			return nil, nil, failed
 		}
 	}
 	if err != nil {
 		var ae *apperr.Error
 		if errors.As(err, &ae) {
-			return nil, ae
+			return nil, nil, ae
 		}
-		return nil, apperr.New(http.StatusInternalServerError, "FUNCTION_FAILED", "function %s failed", at.Function.Ref).Wrap(err)
+		return nil, nil, apperr.New(http.StatusInternalServerError, "FUNCTION_FAILED", "function %s failed", at.Function.Ref).Wrap(err)
 	}
-	return edits, nil
+	return edits, nil, nil
 }
 
 // mayEdit checks one object that at's function edits or links without it being a parameter: the caller must see it
@@ -1554,6 +1666,8 @@ func mapCommitErr(err error) error {
 		details["object"] = ee.Edit.Ref.String()
 	}
 	switch {
+	case errors.Is(err, ErrPreCommitVersionConflict):
+		return apperr.New(http.StatusConflict, "PRE_COMMIT_VERSION_CONFLICT", "an object changed while PRE_COMMIT webhook was executing: %v", err).Wrap(err).WithDetails(details)
 	case errors.Is(err, objstore.ErrStale):
 		return apperr.New(http.StatusConflict, "STALE_OBJECT", "an object was modified concurrently; retry").Wrap(err).WithDetails(details)
 	case errors.Is(err, objstore.ErrPKReuseForbidden):

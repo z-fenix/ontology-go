@@ -518,6 +518,13 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			case spec.KindObjectRefList:
 				t = "PK[]"
 				doc(&b, "  ", "Primary keys of "+p.Type.ObjectType+" objects.")
+			case spec.KindObjectSet:
+				t = "ObjectSetDef | ObjectSetExpr<any, any>"
+				if p.Type.Interface != "" {
+					doc(&b, "  ", "Composable ObjectSet targeting interface @"+p.Type.Interface+".")
+				} else {
+					doc(&b, "  ", "Composable ObjectSet targeting "+p.Type.ObjectType+".")
+				}
 			default:
 				t = tsType(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
 			}
@@ -574,7 +581,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "    readonly %s: InterfaceSet<%sProperties, %sWhere, %s>;\n", key(iname), itn, itn, ifaceImplUnion[iname])
 	}
-	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly savedObjectSets: SavedObjectSetsClient;\n  readonly timeseries: TimeSeriesClient;\n  readonly scenarios: ScenarioClient;\n  readonly approvals: ApprovalClient;\n  readonly attachments: AttachmentClient;\n  readonly actionRuns: ActionRunsClient;\n  readonly cipher: CipherClient;\n  readonly scheduledActions: ScheduledActionsClient;\n  readonly security: SecurityClient;\n  readonly process: ProcessClient;\n  readonly entityResolution: EntityResolutionClient;\n")
+	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly savedObjectSets: SavedObjectSetsClient;\n  readonly timeseries: TimeSeriesClient;\n  readonly scenarios: ScenarioClient;\n  readonly approvals: ApprovalClient;\n  readonly attachments: AttachmentClient;\n  readonly actionRuns: ActionRunsClient;\n  readonly actionJobs: ActionJobsClient;\n  readonly cipher: CipherClient;\n  readonly scheduledActions: ScheduledActionsClient;\n  readonly security: SecurityClient;\n  readonly process: ProcessClient;\n  readonly entityResolution: EntityResolutionClient;\n")
 	if withMedia {
 		b.WriteString("  readonly mediaSets: MediaSetsClient;\n  readonly media: MediaSetsClient;\n")
 	}
@@ -623,7 +630,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		itn := ifaceTypeOf[iname]
 		fmt.Fprintf(&b, "      %s: new InterfaceSet<%sProperties, %sWhere, %s>(t, %s),\n", key(iname), itn, itn, ifaceImplUnion[iname], quote(iname))
 	}
-	b.WriteString("    },\n    objectSets: new ObjectSetClient(t),\n    savedObjectSets: new SavedObjectSetsClient(t),\n    timeseries: new TimeSeriesClient(t),\n    scenarios: new ScenarioClient(t),\n    approvals: new ApprovalClient(t),\n    attachments: new AttachmentClient(t),\n    actionRuns,\n    cipher: new CipherClient(t),\n    scheduledActions: new ScheduledActionsClient(t),\n    security: new SecurityClient(t),\n    process: new ProcessClient(t),\n    entityResolution: new EntityResolutionClient(t),\n")
+	b.WriteString("    },\n    objectSets: new ObjectSetClient(t),\n    savedObjectSets: new SavedObjectSetsClient(t),\n    timeseries: new TimeSeriesClient(t),\n    scenarios: new ScenarioClient(t),\n    approvals: new ApprovalClient(t),\n    attachments: new AttachmentClient(t),\n    actionRuns,\n    actionJobs: new ActionJobsClient(t),\n    cipher: new CipherClient(t),\n    scheduledActions: new ScheduledActionsClient(t),\n    security: new SecurityClient(t),\n    process: new ProcessClient(t),\n    entityResolution: new EntityResolutionClient(t),\n")
 	if withMedia {
 		b.WriteString("    mediaSets,\n    media: mediaSets,\n")
 	}

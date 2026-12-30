@@ -257,6 +257,10 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err != nil {
 			return nil, failAt(err)
 		}
+		expandedOS, err := staged.expandObjectSetParams(ctx, ont, at, rp, req.Actor)
+		if err != nil {
+			return nil, failAt(err)
+		}
 		refs := rp.allRefs()
 		objs, err := overlay.GetMany(ctx, ont, refs)
 		if err != nil {
@@ -330,7 +334,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			}
 		}
 
-		edits, err := staged.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
+		edits, skippedRules, err := staged.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
 		if err != nil {
 			return nil, failAt(err)
 		}
@@ -357,6 +361,10 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 		auditParams := maskCipherAuditParams(ont, at, req.Parameters, sealedMasks)
+		if len(expandedOS) > 0 {
+			auditParams = cloneMapShallow(auditParams)
+			auditParams["_expandedObjectSets"] = expandedOS
+		}
 		var unknown []objstore.ObjectRef // objects that a function edits without being parameters
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
@@ -386,7 +394,9 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 
 		hash := requestHash(req.ActionType, req.Parameters, nil)
-		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
+		summary := summarize(edits)
+		summary.SkippedRules = skippedRules
+		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summary}
 		inputs = append(inputs, &CommitInput{
 			Ontology:       ont,
 			ActionRID:      newActionRID(),
@@ -418,6 +428,11 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	}
 	for i, res := range results {
 		e.dispatchSideEffects(ctx, res.ActionRID, len(inputs[i].Effects))
+		if reqs[i].ReturnEdits {
+			if perr := e.populateReturnedEdits(ctx, ont, reqs[i].Actor, res); perr != nil {
+				return nil, perr
+			}
+		}
 	}
 	return results, nil
 }

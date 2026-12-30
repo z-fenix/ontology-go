@@ -763,7 +763,7 @@ export interface ActionType {
   }>;
   rules?: unknown[];
   function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string>; systemReader?: { principalId: string; objectTypes: Record<string, string[]> } };
-  sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
+  sideEffects?: Array<{ webhook?: string; mode?: string; webhookMode?: string; notifyTo?: string[] }>;
   ai?: { exposeToAgents?: boolean; requireHumanConfirmation?: boolean; agentHint?: string };
 }
 
@@ -923,7 +923,18 @@ export interface WritebackSinkSpec {
   connector?: string;
   targetTable?: string;
   topic?: string;
+  prefix?: string;
+  endpoint?: string;
+  method?: string;
   webhook?: string;
+  hmacSecretRef?: string;
+  reconcile?: {
+    endpoint?: string;
+    method?: string;
+    mode?: string;
+    responseItemsPath?: string;
+    pkField?: string;
+  };
   operations?: string[];
   columnMapping?: Record<string, string>;
   batchSize?: number;
@@ -1336,6 +1347,15 @@ export interface EditSummary {
   links: Array<{ op: string; linkType: string; from: ObjectRef; to: ObjectRef }>;
 }
 
+export interface ReturnedObject {
+  ontology?: string;
+  type: string;
+  pk: string;
+  version: number;
+  properties: Record<string, unknown>;
+  __redacted?: string[];
+}
+
 export interface ApplyResult {
   actionRid?: string;
   approvalId?: string;
@@ -1357,8 +1377,48 @@ export interface ApplyResult {
     parameterErrors?: Record<string, string>;
   };
   edits?: EditSummary;
+  createdObjects?: ReturnedObject[];
+  modifiedObjects?: ReturnedObject[];
+  deletedObjectKeys?: ObjectRef[];
+  hiddenEditCount?: number;
+  simulatedWebhook?: boolean;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
+}
+
+export interface ActionJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  branch?: string;
+  actionType: string;
+  actorId: string;
+  mode: "CHUNKED" | "ATOMIC" | string;
+  chunkSize: number;
+  status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "PARTIAL_FAILED" | "FAILED" | "CANCELLED" | string;
+  totalItems: number;
+  processedItems: number;
+  succeededItems: number;
+  failedItems: number;
+  actionRids?: string[];
+  errorSummary?: string;
+  notificationId?: string;
+  cancelRequested?: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SubmitActionJobRequest {
+  mode?: "CHUNKED" | "ATOMIC";
+  chunkSize?: number;
+  items?: Array<Record<string, unknown>>;
+  objectSetParam?: string;
+  objectSet?: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
+  ontologyVersion?: number;
+  notifyOnComplete?: boolean;
 }
 
 export interface ScheduledAction {
@@ -3452,6 +3512,35 @@ export interface WritebackDLQEntry {
   status: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WritebackDriftDiff {
+  column: string;
+  ontologyValue: unknown;
+  externalValue: unknown;
+}
+
+export interface WritebackDriftItem {
+  pk: string;
+  kind: "FIELD_MISMATCH" | "MISSING_EXTERNAL" | string;
+  diffs?: WritebackDriftDiff[];
+}
+
+export interface WritebackDriftReport {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  sinkName: string;
+  objectType: string;
+  checkedCount: number;
+  matchedCount: number;
+  driftedCount: number;
+  missingExternalCount: number;
+  status: "CLEAN" | "DRIFT_DETECTED" | "ERROR" | string;
+  drifts?: WritebackDriftItem[];
+  errorMessage?: string;
+  triggeredBy?: string;
+  createdAt: string;
 }
 
 export interface EventSubscriptionPartitionCursor {

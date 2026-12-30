@@ -434,6 +434,15 @@ export interface EditSummary {
   links: Array<{ op: string; linkType: string; from: ObjectRef; to: ObjectRef }>;
 }
 
+export interface ReturnedObject {
+  ontology?: string;
+  type: string;
+  pk: PK;
+  version: number;
+  properties: Record<string, unknown>;
+  __redacted?: string[];
+}
+
 export interface ActionResult {
   actionRid?: string;
   scenarioId?: string;
@@ -444,7 +453,60 @@ export interface ActionResult {
   ontologyVersion: number;
   validation: { result: "VALID" | "INVALID"; criteria: CriterionResult[] };
   edits: EditSummary;
+  createdObjects?: ReturnedObject[];
+  modifiedObjects?: ReturnedObject[];
+  deletedObjectKeys?: ObjectRef[];
+  hiddenEditCount?: number;
+  simulatedWebhook?: boolean;
   consistencyToken?: string;
+}
+
+export type ApplyResultWithEdits = ActionResult & {
+  createdObjects: ReturnedObject[];
+  modifiedObjects: ReturnedObject[];
+  deletedObjectKeys: ObjectRef[];
+  hiddenEditCount: number;
+};
+
+export interface ActionJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  branch?: string;
+  actionType: string;
+  actorId?: string;
+  mode?: "CHUNKED" | "ATOMIC" | string;
+  chunkSize?: number;
+  status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "PARTIAL_FAILED" | "FAILED" | "CANCELLED" | string;
+  totalItems: number;
+  processedItems: number;
+  succeededItems: number;
+  failedItems: number;
+  actionRids?: string[];
+  errorSummary?: string;
+  notificationId?: string;
+  cancelRequested?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface SubmitActionJobRequest {
+  actionType: string;
+  items?: Array<Record<string, unknown>>;
+  mode?: "CHUNKED" | "ATOMIC";
+  chunkSize?: number;
+  objectSetParam?: string;
+  objectSet?: ObjectSetDef;
+  parameters?: Record<string, unknown>;
+  ontologyVersion?: number;
+  notifyOnComplete?: boolean;
+}
+
+export interface ActionJobListOptions {
+  status?: string;
+  limit?: number;
 }
 
 export interface CipherDecryptResult {
@@ -1360,6 +1422,25 @@ export class Transport {
     return this.send<T>(service, method, path, body, h);
   }
 
+  async requestText(service: "query" | "action" | "agent", method: string, path: string, headers?: Record<string, string>): Promise<string> {
+    const h = this.buildHeaders({ Accept: "text/csv, text/plain, */*", ...(headers ?? {}) }, false);
+    if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
+    const res = await this.f(this.urlFor(service, path), { method, headers: h });
+    const text = await res.text();
+    if (!res.ok) {
+      let json: any = undefined;
+      if (text) {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = undefined;
+        }
+      }
+      throw new OntologyError(res.status, json?.errorCode ?? "HTTP_" + res.status, json?.message ?? text, json?.details);
+    }
+    return text;
+  }
+
   async *streamSSE(
     service: "query" | "action" | "agent",
     method: string,
@@ -1816,6 +1897,21 @@ export interface ApplyOptions {
   /** Makes retries safe: the same key with the same parameters returns the first result. */
   idempotencyKey?: string;
   ontologyVersion?: number;
+  /** When true, return security-trimmed createdObjects, modifiedObjects, and deletedObjectKeys inline. */
+  returnEdits?: boolean;
+}
+
+function serializeActionParams(params: unknown): Record<string, unknown> {
+  if (!params || typeof params !== "object") return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
+    if (v && typeof v === "object" && "toJson" in v && typeof (v as { toJson?: unknown }).toJson === "function") {
+      out[k] = (v as { toJson: () => unknown }).toJson();
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 /** Typed access to one action type. */
@@ -1828,13 +1924,38 @@ export class Action<A> {
 
   /** Checks parameters, permissions and preconditions without writing anything. */
   validate(params: A, opts: ApplyOptions = {}): Promise<ActionResult> {
-    return this.t.request("action", "POST", this.path("validate"), { parameters: params, ontologyVersion: opts.ontologyVersion });
+    return this.t.request("action", "POST", this.path("validate"), {
+      parameters: serializeActionParams(params),
+      ontologyVersion: opts.ontologyVersion,
+    });
   }
 
   /** Runs the action. Throws OntologyError on rejection (422 criteria, 403 permission, 409 conflict). */
   apply(params: A, opts: ApplyOptions = {}): Promise<ActionResult> {
     const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-    return this.t.request("action", "POST", this.path("apply"), { parameters: params, ontologyVersion: opts.ontologyVersion }, headers);
+    return this.t.request(
+      "action",
+      "POST",
+      this.path("apply"),
+      {
+        parameters: serializeActionParams(params),
+        ontologyVersion: opts.ontologyVersion,
+        ...(opts.returnEdits ? { returnEdits: true } : {}),
+      },
+      headers,
+    );
+  }
+
+  /** Runs the action with `returnEdits: true` to receive security-trimmed created/modified objects inline. */
+  async applyWithEdits(params: A, opts: Omit<ApplyOptions, "returnEdits"> = {}): Promise<ApplyResultWithEdits> {
+    const res = await this.apply(params, { ...opts, returnEdits: true });
+    return {
+      ...res,
+      createdObjects: res.createdObjects ?? [],
+      modifiedObjects: res.modifiedObjects ?? [],
+      deletedObjectKeys: res.deletedObjectKeys ?? [],
+      hiddenEditCount: res.hiddenEditCount ?? 0,
+    };
   }
 
   /** Schedules the action for deferred execution at an RFC 3339 timestamp (`scheduledAt`). */
@@ -1849,7 +1970,7 @@ export class Action<A> {
       "POST",
       this.path("apply"),
       {
-        parameters: params,
+        parameters: serializeActionParams(params),
         scheduledAt,
         ...(opts.ontologyVersion !== undefined ? { ontologyVersion: opts.ontologyVersion } : {}),
       },
@@ -1862,9 +1983,17 @@ export class Action<A> {
     items: A[],
     opts?: BatchApplyOptions,
   ): Promise<{ atomic?: boolean; results: Array<{ index: number; result?: ActionResult; error?: { errorCode: string; message: string } }> }> {
-    const body: Record<string, unknown> = { requests: items.map((p) => ({ parameters: p })) };
+    const body: Record<string, unknown> = { requests: items.map((p) => ({ parameters: serializeActionParams(p) })) };
     if (opts?.atomic) body.atomic = true;
     return this.t.request("action", "POST", this.path("applyBatch"), body);
+  }
+
+  /** Submits an asynchronous bulk action job (/actionJobs) for up to 10,000 parameter sets. */
+  submitJob(items: A[]): Promise<ActionJob> {
+    return new ActionJobsClient(this.t).submit({
+      actionType: this.apiName,
+      items: items.map((p) => serializeActionParams(p)),
+    });
   }
 
   /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
@@ -1880,6 +2009,42 @@ export class ActionRunsClient {
   /** Reverts a previously committed action run by RID. */
   undo(actionRid: string, opts: UndoActionOptions = {}): Promise<UndoActionResult> {
     return this.t.request("action", "POST", `/actionRuns/${encodeURIComponent(actionRid)}/undo`, opts);
+  }
+}
+
+/** Client operations for asynchronous bulk action jobs (/actionJobs). */
+export class ActionJobsClient {
+  constructor(private readonly t: Transport) {}
+
+  /** Submits a new asynchronous bulk action job (202 Accepted) via /actions/{action}/jobs. */
+  submit(req: SubmitActionJobRequest): Promise<ActionJob> {
+    const { actionType, ...body } = req;
+    return this.t.request("action", "POST", `/actions/${encodeURIComponent(actionType)}/jobs`, body);
+  }
+
+  /** Lists asynchronous bulk action jobs visible to the caller. */
+  async list(opts: ActionJobListOptions = {}): Promise<ActionJob[]> {
+    const qs = new URLSearchParams();
+    if (opts.status) qs.set("status", opts.status);
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await this.t.request<{ jobs?: ActionJob[]; data?: ActionJob[] }>("action", "GET", `/actionJobs${q}`);
+    return res?.jobs ?? res?.data ?? [];
+  }
+
+  /** Reads status and progress counters for one bulk action job. */
+  get(jobId: string): Promise<ActionJob> {
+    return this.t.request("action", "GET", `/actionJobs/${encodeURIComponent(jobId)}`);
+  }
+
+  /** Downloads the row-level failures report as CSV text. */
+  errorsCsv(jobId: string): Promise<string> {
+    return this.t.requestText("action", "GET", `/actionJobs/${encodeURIComponent(jobId)}/errors.csv`);
+  }
+
+  /** Requests cooperative cancellation of a QUEUED or RUNNING bulk action job. */
+  cancel(jobId: string): Promise<ActionJob> {
+    return this.t.request("action", "POST", `/actionJobs/${encodeURIComponent(jobId)}/cancel`, {});
   }
 }
 

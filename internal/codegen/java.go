@@ -68,7 +68,7 @@ func javaClassName(apiName string) string {
 		"Attachment", "AttachmentDownload", "AttachmentApi",
 		"MediaSet", "MediaDocument", "MediaChunkHit", "MediaSearchResponse", "MediaSetsApi", "MediaApi",
 		"AgentContentBlock", "AgentSession", "AgentMessage", "AgentFeedback", "AgentSendResult", "AgentSessionDetail", "TypedAgentClient", "Agents",
-		"UndoActionResult", "ActionRunsApi",
+		"UndoActionResult", "ActionRunsApi", "ReturnedObject", "ActionJob", "ActionJobsApi",
 		"CipherDecryptResult", "CipherApi",
 		"ScheduledAction", "ScheduledActionApi",
 		"ObjectWritebackSinkStatus", "ObjectWritebackStatus", "BatchWritebackStatusResult",
@@ -707,7 +707,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		b.WriteString("        @Override\n        public Map<String, Object> toJson() {\n")
 		b.WriteString("            Map<String, Object> m = new LinkedHashMap<>();\n")
 		for _, p := range params {
-			fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
+			if p.typ == "ObjectSetExpr" {
+				fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s.toJson());\n            }\n", p.name, javaString(p.api), p.name)
+			} else {
+				fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
+			}
 		}
 		b.WriteString("            return m;\n        }\n    }\n")
 		if fnDep != "" {
@@ -741,6 +745,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		type jp struct {
 			api, name, typ string
 			required       bool
+			isObjectSet    bool
 		}
 		var params []jp
 		for _, pn := range at.ParamOrder {
@@ -751,12 +756,14 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				typ = "String"
 			case spec.KindObjectRefList:
 				typ = "List<String>"
+			case spec.KindObjectSet:
+				typ = "ObjectSetExpr"
 			default:
 				typ, _ = javaType(spec.TypeRef{Base: p.Type.Base})
 			}
 			n := javaName(pn, taken)
 			taken[n] = true
-			params = append(params, jp{api: pn, name: n, typ: typ, required: p.Required && p.Default == nil})
+			params = append(params, jp{api: pn, name: n, typ: typ, required: p.Required && p.Default == nil, isObjectSet: p.Type.Kind == spec.KindObjectSet})
 		}
 		var req []string
 		for _, p := range params {
@@ -794,7 +801,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		b.WriteString("        @Override\n        public Map<String, Object> toJson() {\n")
 		b.WriteString("            Map<String, Object> m = new LinkedHashMap<>();\n")
 		for _, p := range params {
-			fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
+			if p.isObjectSet {
+				fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s.toJson());\n            }\n", p.name, javaString(p.api), p.name)
+			} else {
+				fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
+			}
 		}
 		b.WriteString("            return m;\n        }\n    }\n")
 		if actDep != "" {
@@ -916,6 +927,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final ApprovalApi approvals;
         public final AttachmentApi attachments;
         public final ActionRunsApi actionRuns;
+        public final ActionJobsApi actionJobs;
         public final CipherApi cipher;
         public final ScheduledActionApi scheduledActions;
         public final SecurityApi security;
@@ -942,6 +954,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.approvals = new ApprovalApi(t);
             this.attachments = new AttachmentApi(t);
             this.actionRuns = new ActionRunsApi(t);
+            this.actionJobs = new ActionJobsApi(t);
             this.cipher = new CipherApi(t);
             this.scheduledActions = new ScheduledActionApi(t);
             this.security = new SecurityApi(t);
@@ -961,6 +974,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Reverts a previously committed action run by RID with optimistic concurrency checks. */
         public UndoActionResult undoAction(String actionRid, String reason, boolean force, boolean skipWriteback) {
             return this.actionRuns.undo(actionRid, reason, force, skipWriteback);
+        }
+
+        /** Accessor for asynchronous bulk action jobs (/actionJobs). */
+        public ActionJobsApi actionJobs() {
+            return this.actionJobs;
         }
 
         /** Accessor for audited Cipher property decryption operations. */

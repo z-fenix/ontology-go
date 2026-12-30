@@ -121,6 +121,11 @@ func (c *PGCommitter) Commit(ctx context.Context, in *CommitInput) (*ApplyResult
 	if err := insertRun(ctx, tx, in, "VALIDATED", nil); err != nil {
 		return nil, err
 	}
+	if len(in.Phase1ReadVersions) > 0 {
+		if err := verifyPhase1VersionsTx(ctx, tx, in.Ontology, in.Phase1ReadVersions); err != nil {
+			return nil, err
+		}
+	}
 	res, err := c.applyAndFinish(ctx, tx, in)
 	if err != nil {
 		return nil, err
@@ -458,6 +463,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 	if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
 VALUES ($1,$2,'action_run',$3,'ActionCommitted',$4)`, orgID, in.Ontology.APIName, in.ActionRID, resJSON); err != nil {
 		return nil, err
+	}
+	if in.PreCommitEffect != nil && in.PreCommitEffect.Mode == string(spec.WebhookPreCommit) {
+		if _, err := tx.Exec(ctx, `INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, attempt, status)
+VALUES ($1,$2,$3,$4,$5,1,'SUCCEEDED') ON CONFLICT (action_rid, name, mode) DO NOTHING`,
+			orgID, in.ActionRID, in.PreCommitEffect.Kind, in.PreCommitEffect.Name, in.PreCommitEffect.Mode); err != nil {
+			return nil, err
+		}
 	}
 	for _, ef := range in.Effects {
 		if ef.Mode == ModeWriteback {

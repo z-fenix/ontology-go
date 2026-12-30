@@ -874,7 +874,7 @@ func (e *Engine) restageStep(baseCtx context.Context, ont *spec.CompiledOntology
 	// Re-compute/adjust step edits against rebased state.
 	var stepEdits []objstore.Edit
 	if at.Function == nil {
-		stepEdits, err = expandRules(ont, at, env, vars, rp, stepObjs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
+		stepEdits, _, err = expandRules(ont, at, env, vars, rp, stepObjs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
 			return e.lookupUpsertTarget(stepCtx, ont, at, ref, stepActor)
 		})
 		if err != nil {

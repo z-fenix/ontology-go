@@ -85,6 +85,8 @@ type ApplyRequest struct {
 	BypassApproval           bool
 	ExpectedBaselineVersions map[string]int64
 	ScheduledAt              *time.Time
+	ReturnEdits              bool
+	SimulatedWebhookResponse map[string]any
 }
 
 // CriterionResult is the outcome of one submission criterion.
@@ -119,10 +121,11 @@ type LinkJSON struct {
 
 // EditSummary lists what an action changed.
 type EditSummary struct {
-	Created  []RefJSON  `json:"created"`
-	Modified []RefJSON  `json:"modified"`
-	Deleted  []RefJSON  `json:"deleted"`
-	Links    []LinkJSON `json:"links"`
+	Created      []RefJSON  `json:"created"`
+	Modified     []RefJSON  `json:"modified"`
+	Deleted      []RefJSON  `json:"deleted"`
+	Links        []LinkJSON `json:"links"`
+	SkippedRules []string   `json:"skippedRules,omitempty"`
 }
 
 // ApplyResult is returned to clients and stored in action_run.result.
@@ -140,6 +143,11 @@ type ApplyResult struct {
 	Edits             EditSummary       `json:"edits"`
 	PromotedCodes     map[string]string `json:"promotedCodes,omitempty"`
 	ConsistencyToken  string            `json:"consistencyToken,omitempty"`
+	SimulatedWebhook  bool              `json:"simulatedWebhook,omitempty"`
+	CreatedObjects    []ReturnedObject  `json:"createdObjects,omitempty"`
+	ModifiedObjects   []ReturnedObject  `json:"modifiedObjects,omitempty"`
+	DeletedKeys       []RefJSON         `json:"deletedKeys,omitempty"`
+	HiddenEditCount   int               `json:"hiddenEditCount,omitempty"`
 }
 
 // Run status values (Spec §7.2).
@@ -165,24 +173,26 @@ type ObjectLoader interface {
 
 // CommitInput is everything the committer writes in one transaction.
 type CommitInput struct {
-	Ontology         *spec.CompiledOntology
-	ActionRID        string
-	ActionType       string
-	Actor            Actor
-	IdempotencyKey   string
-	RequestHash      string
-	Parameters       map[string]any
-	Edits            []objstore.Edit
-	Before           map[objstore.ObjectRef]map[string]any
-	BeforeVersions   map[objstore.ObjectRef]int64
-	BeforeMarkings   map[objstore.ObjectRef][]string
-	Effects          []PlannedEffect // rendered side effects; recorded as PENDING side_effect_run rows
-	Result           *ApplyResult    // committer fills ConsistencyToken and stores it
-	CausalDepth      int
-	ScenarioID       string // when set, atomically marks edits.scenario COMMITTED in the same tx
-	ScenarioActor    string // actor credited on edits.scenario.approved_by
-	RevertsActionRID string // when set, atomically marks the original action_run UNDONE in the same tx
-	UndoReason       string
+	Ontology           *spec.CompiledOntology
+	ActionRID          string
+	ActionType         string
+	Actor              Actor
+	IdempotencyKey     string
+	RequestHash        string
+	Parameters         map[string]any
+	Edits              []objstore.Edit
+	Before             map[objstore.ObjectRef]map[string]any
+	BeforeVersions     map[objstore.ObjectRef]int64
+	BeforeMarkings     map[objstore.ObjectRef][]string
+	Phase1ReadVersions map[objstore.ObjectRef]int64 // Stage 1 baseline versions verified inside Stage 3 tx after PRE_COMMIT
+	PreCommitEffect    *PlannedEffect               // PRE_COMMIT webhook already succeeded in Stage 2 (recorded as SUCCEEDED)
+	Effects            []PlannedEffect              // rendered side effects; recorded as PENDING side_effect_run rows
+	Result             *ApplyResult                 // committer fills ConsistencyToken and stores it
+	CausalDepth        int
+	ScenarioID         string // when set, atomically marks edits.scenario COMMITTED in the same tx
+	ScenarioActor      string // actor credited on edits.scenario.approved_by
+	RevertsActionRID   string // when set, atomically marks the original action_run UNDONE in the same tx
+	UndoReason         string
 }
 
 // PriorRun is an earlier run found by idempotency key.

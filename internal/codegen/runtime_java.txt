@@ -1077,16 +1077,41 @@
     public record ObjectRef(String type, String pk) {
     }
 
+    /** Read-trimmed object snapshot returned inline when returnEdits is true. */
+    public record ReturnedObject(String ontology, String type, String pk, long version,
+            Map<String, Object> properties, List<String> redacted) {
+    }
+
+    /** Asynchronous bulk action job status record (/actionJobs). */
+    public record ActionJob(String id, String ontology, String branch, String actionType, String actorId,
+            String mode, int chunkSize, String status,
+            int totalItems, int processedItems, int succeededItems, int failedItems,
+            List<String> actionRids, String errorSummary, boolean cancelRequested,
+            String createdAt, String startedAt, String finishedAt) {
+    }
+
     /** The result of validate, apply, or schedule. status: VALID, COMMITTED, WRITEBACK_PENDING, SCENARIO_RECORDED, SCHEDULED or PENDING_APPROVAL. */
     public record ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
             List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
             List<Map<String, Object>> links, String consistencyToken, String scenarioId,
-            String scheduledActionId, String scheduledAt, String approvalId) {
+            String scheduledActionId, String scheduledAt, String approvalId,
+            List<ReturnedObject> createdObjects, List<ReturnedObject> modifiedObjects,
+            List<ObjectRef> deletedObjectKeys, int hiddenEditCount, boolean simulatedWebhook) {
         public ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
                 List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
                 List<Map<String, Object>> links, String consistencyToken, String scenarioId) {
             this(actionRid, status, ontologyVersion, validationResult, criteria, created, modified, deleted,
-                    links, consistencyToken, scenarioId, null, null, null);
+                    links, consistencyToken, scenarioId, null, null, null,
+                    List.of(), List.of(), List.of(), 0, false);
+        }
+
+        public ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
+                List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
+                List<Map<String, Object>> links, String consistencyToken, String scenarioId,
+                String scheduledActionId, String scheduledAt, String approvalId) {
+            this(actionRid, status, ontologyVersion, validationResult, criteria, created, modified, deleted,
+                    links, consistencyToken, scenarioId, scheduledActionId, scheduledAt, approvalId,
+                    List.of(), List.of(), List.of(), 0, false);
         }
     }
 
@@ -1828,6 +1853,54 @@
             return send(service, method, path, HttpRequest.BodyPublishers.ofByteArray(data), extra);
         }
 
+        String requestText(String service, String method, String path, Map<String, String> extra) {
+            Map<String, String> merged = new LinkedHashMap<>();
+            merged.put("X-Onto-Client", defaultClientId);
+            merged.putAll(options.headers);
+            if (options.clientId != null && !options.clientId.isEmpty()) {
+                merged.put("X-Onto-Client", options.clientId);
+            }
+            if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
+                merged.put("X-Onto-Scenario", options.scenarioId);
+            }
+            if (options.branch != null && !options.branch.isEmpty()) {
+                merged.put("X-Onto-Branch", options.branch);
+            }
+            if (extra != null) {
+                merged.putAll(extra);
+            }
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(urlFor(service, path)))
+                    .timeout(options.timeout)
+                    .header("Accept", "text/csv, text/plain, */*");
+            for (Map.Entry<String, String> h : merged.entrySet()) {
+                rb.header(h.getKey(), h.getValue());
+            }
+            if (options.token != null) {
+                rb.header("Authorization", "Bearer " + options.token.get());
+            }
+            rb.method(method, HttpRequest.BodyPublishers.noBody());
+            HttpResponse<String> resp;
+            try {
+                resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new OntologyException(0, "UNAVAILABLE", String.valueOf(e.getMessage()), new LinkedHashMap<>());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new OntologyException(0, "INTERRUPTED", "the request was interrupted", new LinkedHashMap<>());
+            }
+            String text = resp.body() == null ? "" : resp.body();
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                Object parsed = null;
+                try {
+                    parsed = text.isEmpty() ? null : Json.parse(text);
+                } catch (RuntimeException ignored) {
+                    parsed = null;
+                }
+                throw Conv.error(resp.statusCode(), parsed, text);
+            }
+            return text;
+        }
+
         void streamSSE(String service, String method, String path, Object body, Map<String, String> extra,
                 Consumer<WatchEvent> onEvent) {
             Map<String, String> merged = new LinkedHashMap<>();
@@ -2148,15 +2221,62 @@
             return out;
         }
 
+        static List<ReturnedObject> returnedObjects(Object v) {
+            List<ReturnedObject> out = new ArrayList<>();
+            for (Object x : Json.list(v)) {
+                Map<String, Object> m = Json.obj(x);
+                Long ver = Json.lng(m.get("version"));
+                out.add(new ReturnedObject(
+                        Json.str(m.get("ontology")),
+                        Json.str(m.get("type")),
+                        Json.str(m.get("pk")),
+                        ver == null ? 0L : ver.longValue(),
+                        Json.obj(m.get("properties")),
+                        Json.strList(m.get("__redacted"))));
+            }
+            return out;
+        }
+
+        static ActionJob actionJob(Map<String, Object> d) {
+            Long chunkSize = Json.lng(d.get("chunkSize"));
+            Long total = Json.lng(d.get("totalItems"));
+            Long proc = Json.lng(d.get("processedItems"));
+            Long succ = Json.lng(d.get("succeededItems"));
+            Long fail = Json.lng(d.get("failedItems"));
+            return new ActionJob(
+                    Json.str(d.get("id")),
+                    Json.str(d.get("ontology")),
+                    Json.str(d.get("branch")),
+                    Json.str(d.get("actionType")),
+                    Json.str(d.get("actorId")),
+                    Json.str(d.get("mode")),
+                    chunkSize == null ? 0 : chunkSize.intValue(),
+                    Json.str(d.get("status")),
+                    total == null ? 0 : total.intValue(),
+                    proc == null ? 0 : proc.intValue(),
+                    succ == null ? 0 : succ.intValue(),
+                    fail == null ? 0 : fail.intValue(),
+                    Json.strList(d.get("actionRids")),
+                    Json.str(d.get("errorSummary")),
+                    Boolean.TRUE.equals(d.get("cancelRequested")),
+                    Json.str(d.get("createdAt")),
+                    Json.str(d.get("startedAt")),
+                    Json.str(d.get("finishedAt")));
+        }
+
         static ActionResult actionResult(Map<String, Object> d) {
             Map<String, Object> v = Json.obj(d.get("validation"));
             Map<String, Object> e = Json.obj(d.get("edits"));
             Long version = Json.lng(d.get("ontologyVersion"));
+            Long hidden = Json.lng(d.get("hiddenEditCount"));
             return new ActionResult(Json.str(d.get("actionRid")), String.valueOf(d.get("status")),
                     version == null ? 0L : version.longValue(), Json.str(v.get("result")), objs(v.get("criteria")),
                     refs(e.get("created")), refs(e.get("modified")), refs(e.get("deleted")), objs(e.get("links")),
                     Json.str(d.get("consistencyToken")), Json.str(d.get("scenarioId")),
-                    Json.str(d.get("scheduledActionId")), Json.str(d.get("scheduledAt")), Json.str(d.get("approvalId")));
+                    Json.str(d.get("scheduledActionId")), Json.str(d.get("scheduledAt")), Json.str(d.get("approvalId")),
+                    returnedObjects(d.get("createdObjects")), returnedObjects(d.get("modifiedObjects")),
+                    refs(d.get("deletedObjectKeys")), hidden == null ? 0 : hidden.intValue(),
+                    Boolean.TRUE.equals(d.get("simulatedWebhook")));
         }
 
         static ObjectWritebackStatus writebackStatus(Map<String, Object> d) {
@@ -2936,9 +3056,12 @@
             return "/actions/" + Transport.enc(apiName) + "/" + op;
         }
 
-        private ActionResult call(String op, A params, String idempotencyKey) {
+        private ActionResult call(String op, A params, String idempotencyKey, boolean returnEdits) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("parameters", params.toJson());
+            if (returnEdits) {
+                body.put("returnEdits", Boolean.TRUE);
+            }
             Map<String, String> headers = new LinkedHashMap<>();
             if (idempotencyKey != null && !idempotencyKey.isEmpty()) {
                 headers.put("Idempotency-Key", idempotencyKey);
@@ -2948,17 +3071,41 @@
 
         /** Checks parameters, permissions and preconditions without writing anything. */
         public ActionResult validate(A params) {
-            return call("validate", params, null);
+            return call("validate", params, null, false);
         }
 
         /** Runs the action; throws OntologyException on rejection (422 criteria, 403 permission, 409 conflict). */
         public ActionResult apply(A params) {
-            return call("apply", params, null);
+            return call("apply", params, null, false);
         }
 
         /** Runs the action; retries with the same key return the first result. */
         public ActionResult apply(A params, String idempotencyKey) {
-            return call("apply", params, idempotencyKey);
+            return call("apply", params, idempotencyKey, false);
+        }
+
+        /** Runs the action with optional idempotency key and inline returnEdits projection. */
+        public ActionResult apply(A params, String idempotencyKey, boolean returnEdits) {
+            return call("apply", params, idempotencyKey, returnEdits);
+        }
+
+        /** Runs the action with returnEdits=true to receive security-trimmed created/modified objects inline. */
+        public ActionResult applyWithEdits(A params) {
+            return call("apply", params, null, true);
+        }
+
+        /** Runs the action with returnEdits=true and an idempotency key. */
+        public ActionResult applyWithEdits(A params, String idempotencyKey) {
+            return call("apply", params, idempotencyKey, true);
+        }
+
+        /** Submits an asynchronous bulk action job (/actionJobs) for up to 10,000 parameter sets. */
+        public ActionJob submitJob(List<A> items) {
+            List<Map<String, Object>> rawItems = new ArrayList<>();
+            for (A p : items) {
+                rawItems.add(p.toJson());
+            }
+            return new ActionJobsApi(transport).submit(apiName, rawItems);
         }
 
         /** Schedules the action for deferred execution at an RFC 3339 timestamp. */
@@ -3016,6 +3163,60 @@
         /** Reverts a previously committed action run by RID. */
         public UndoActionResult undo(String actionRid, String reason, boolean force, boolean skipWriteback) {
             return new ActionRunsApi(transport).undo(actionRid, reason, force, skipWriteback);
+        }
+    }
+
+    /** Client operations for asynchronous bulk action jobs (/actionJobs). */
+    public static final class ActionJobsApi {
+        private final Transport transport;
+
+        ActionJobsApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        /** Submits an asynchronous bulk action job (202 Accepted) via /actions/{actionType}/jobs. */
+        public ActionJob submit(String actionType, List<Map<String, Object>> items) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("items", java.util.Objects.requireNonNull(items, "items is required"));
+            return Conv.actionJob(transport.request("action", "POST",
+                    "/actions/" + Transport.enc(java.util.Objects.requireNonNull(actionType, "actionType is required")) + "/jobs",
+                    body, null));
+        }
+
+        /** Lists asynchronous bulk action jobs visible to the caller. */
+        public List<ActionJob> list(String status, Integer limit) {
+            StringBuilder qs = new StringBuilder();
+            if (status != null && !status.isEmpty()) {
+                qs.append(qs.isEmpty() ? "?" : "&").append("status=").append(Transport.enc(status));
+            }
+            if (limit != null && limit.intValue() > 0) {
+                qs.append(qs.isEmpty() ? "?" : "&").append("limit=").append(limit.intValue());
+            }
+            Map<String, Object> d = transport.request("action", "GET", "/actionJobs" + qs, null, null);
+            Object rawList = d.get("jobs") != null ? d.get("jobs") : d.get("data");
+            List<ActionJob> out = new ArrayList<>();
+            for (Object x : Json.list(rawList)) {
+                out.add(Conv.actionJob(Json.obj(x)));
+            }
+            return out;
+        }
+
+        /** Reads status and progress counters for one bulk action job. */
+        public ActionJob get(String jobId) {
+            return Conv.actionJob(transport.request("action", "GET",
+                    "/actionJobs/" + Transport.enc(jobId), null, null));
+        }
+
+        /** Downloads the row-level errors CSV report for a bulk action job. */
+        public String errorsCsv(String jobId) {
+            return transport.requestText("action", "GET",
+                    "/actionJobs/" + Transport.enc(jobId) + "/errors.csv", null);
+        }
+
+        /** Cancels a QUEUED or RUNNING asynchronous bulk action job. */
+        public ActionJob cancel(String jobId) {
+            return Conv.actionJob(transport.request("action", "POST",
+                    "/actionJobs/" + Transport.enc(jobId) + "/cancel", new LinkedHashMap<>(), null));
         }
     }
 

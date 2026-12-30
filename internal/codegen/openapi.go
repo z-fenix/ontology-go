@@ -255,15 +255,64 @@ func sharedSchemas() m {
 		"EditSummary": m{"type": "object", "required": []string{"created", "modified", "deleted", "links"}, "properties": m{
 			"created": m{"type": "array", "items": ref("ObjectRef")}, "modified": m{"type": "array", "items": ref("ObjectRef")},
 			"deleted": m{"type": "array", "items": ref("ObjectRef")}, "links": m{"type": "array", "items": ref("LinkEdit")}}},
+		"ReturnedObject": m{"type": "object", "required": []string{"type", "pk", "version", "properties"}, "properties": m{
+			"ontology":   m{"type": "string"},
+			"type":       m{"type": "string"},
+			"pk":         m{"type": "string"},
+			"version":    m{"type": "integer", "format": "int64"},
+			"properties": m{"type": "object", "additionalProperties": true},
+			"__redacted": m{"type": "array", "items": m{"type": "string"}},
+		}},
 		"ApplyResult": m{"type": "object", "required": []string{"status", "ontologyVersion", "validation", "edits"}, "properties": m{
-			"actionRid":        m{"type": "string"},
-			"scenarioId":       m{"type": "string"},
-			"status":           m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING", "SCENARIO_RECORDED", "PENDING_APPROVAL"}},
-			"approvalId":       m{"type": "string", "description": "Approval request to decide when status is PENDING_APPROVAL; nothing is written before."},
+			"actionRid":         m{"type": "string"},
+			"scenarioId":        m{"type": "string"},
+			"status":            m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING", "SCENARIO_RECORDED", "SCHEDULED", "PENDING_APPROVAL"}},
+			"approvalId":        m{"type": "string", "description": "Approval request to decide when status is PENDING_APPROVAL; nothing is written before."},
+			"ontologyVersion":   m{"type": "integer", "format": "int64"},
+			"validation":        ref("Validation"),
+			"edits":             ref("EditSummary"),
+			"createdObjects":    m{"type": "array", "items": ref("ReturnedObject")},
+			"modifiedObjects":   m{"type": "array", "items": ref("ReturnedObject")},
+			"deletedObjectKeys": m{"type": "array", "items": ref("ObjectRef")},
+			"hiddenEditCount":   m{"type": "integer"},
+			"simulatedWebhook":  m{"type": "boolean"},
+			"consistencyToken":  m{"type": "string"}}},
+		"ActionJob": m{"type": "object", "required": []string{"id", "ontology", "actionType", "status", "totalItems", "processedItems", "succeededItems", "failedItems"}, "properties": m{
+			"id":              m{"type": "string"},
+			"orgId":           m{"type": "string"},
+			"ontology":        m{"type": "string"},
+			"branch":          m{"type": "string"},
+			"actionType":      m{"type": "string"},
+			"actorId":         m{"type": "string"},
+			"mode":            m{"type": "string", "enum": []string{"CHUNKED", "ATOMIC"}},
+			"chunkSize":       m{"type": "integer"},
+			"status":          m{"type": "string", "enum": []string{"QUEUED", "RUNNING", "SUCCEEDED", "PARTIAL_FAILED", "FAILED", "CANCELLED"}},
+			"totalItems":      m{"type": "integer"},
+			"processedItems":  m{"type": "integer"},
+			"succeededItems":  m{"type": "integer"},
+			"failedItems":     m{"type": "integer"},
+			"actionRids":      m{"type": "array", "items": m{"type": "string"}},
+			"errorSummary":    m{"type": "string"},
+			"notificationId":  m{"type": "string"},
+			"cancelRequested": m{"type": "boolean"},
+			"createdAt":       m{"type": "string", "format": "date-time"},
+			"updatedAt":       m{"type": "string", "format": "date-time"},
+			"startedAt":       m{"type": "string", "format": "date-time"},
+			"finishedAt":      m{"type": "string", "format": "date-time"},
+		}},
+		"ActionJobList": m{"type": "object", "required": []string{"jobs"}, "properties": m{
+			"jobs": m{"type": "array", "items": ref("ActionJob")},
+		}},
+		"SubmitActionJobRequest": m{"type": "object", "properties": m{
+			"mode":             m{"type": "string", "enum": []string{"CHUNKED", "ATOMIC"}},
+			"chunkSize":        m{"type": "integer"},
+			"items":            m{"type": "array", "items": m{"type": "object", "additionalProperties": true}},
+			"objectSetParam":   m{"type": "string"},
+			"objectSet":        m{"type": "object", "additionalProperties": true},
+			"parameters":       m{"type": "object", "additionalProperties": true},
 			"ontologyVersion":  m{"type": "integer", "format": "int64"},
-			"validation":       ref("Validation"),
-			"edits":            ref("EditSummary"),
-			"consistencyToken": m{"type": "string"}}},
+			"notifyOnComplete": m{"type": "boolean"},
+		}},
 		"BatchItem": m{"type": "object", "required": []string{"index"}, "properties": m{
 			"index": m{"type": "integer"}, "result": ref("ApplyResult"), "error": ref("Error")}},
 		"BatchResponse": m{"type": "object", "required": []string{"results"}, "properties": m{"results": m{"type": "array", "items": ref("BatchItem")}}},
@@ -986,6 +1035,12 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				s = m{"type": "string", "description": "Primary key of a " + p.Type.ObjectType + ".", "x-object-type": p.Type.ObjectType}
 			case spec.KindObjectRefList:
 				s = m{"type": "array", "items": m{"type": "string"}, "description": "Primary keys of " + p.Type.ObjectType + " objects.", "x-object-type": p.Type.ObjectType}
+			case spec.KindObjectSet:
+				target := p.Type.ObjectType
+				if p.Type.Interface != "" {
+					target = "@" + p.Type.Interface
+				}
+				s = m{"type": "object", "additionalProperties": true, "description": "Composable ObjectSet AST targeting " + target + ".", "x-object-set-target": target}
 			default:
 				s = valueSchema(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
 			}
@@ -1009,7 +1064,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}
 		schemas[an+"Params"] = params
 		schemas[an+"Request"] = m{"type": "object", "required": []string{"parameters"}, "additionalProperties": false, "properties": m{
-			"parameters": ref(an + "Params"), "ontologyVersion": m{"type": "integer", "format": "int64"}}}
+			"parameters": ref(an + "Params"), "ontologyVersion": m{"type": "integer", "format": "int64"}, "returnEdits": m{"type": "boolean"}}}
 		schemas[an+"BatchRequest"] = m{"type": "object", "required": []string{"requests"}, "properties": m{
 			"requests": m{"type": "array", "minItems": 1, "maxItems": 100, "items": ref(an + "Request")}}}
 		actionErrors := mergeM(stdErrors(), m{
@@ -1049,6 +1104,65 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		paths[actBase+"/validate"] = m{"servers": actionSrv, "post": valOp}
 		paths[actBase+"/apply"] = m{"servers": actionSrv, "post": applyOp}
 		paths[actBase+"/applyBatch"] = m{"servers": actionSrv, "post": batchOp}
+		paths[actBase+"/jobs"] = m{
+			"servers": actionSrv,
+			"post": m{
+				"operationId": "submitActionJob" + an,
+				"summary":     "Submit an asynchronous bulk job for " + name,
+				"tags":        []string{"actions"},
+				"requestBody": jsonBody(ref("SubmitActionJobRequest")),
+				"responses":   mergeM(m{"202": okResponse("Bulk action job accepted.", ref("ActionJob"))}, stdErrors()),
+			},
+		}
+	}
+
+	if len(ont.ActionTypes) > 0 {
+		jobIDParam := m{"name": "jobId", "in": "path", "required": true, "schema": m{"type": "string"}}
+		paths[base+"/actionJobs"] = m{
+			"servers": actionSrv,
+			"get": m{
+				"operationId": "listActionJobs",
+				"summary":     "List asynchronous bulk action jobs",
+				"tags":        []string{"actions"},
+				"parameters": []m{
+					{"name": "status", "in": "query", "required": false, "schema": m{"type": "string"}},
+					{"name": "limit", "in": "query", "required": false, "schema": m{"type": "integer"}},
+				},
+				"responses": mergeM(m{"200": okResponse("Bulk action jobs visible to the caller.", ref("ActionJobList"))}, stdErrors()),
+			},
+		}
+		paths[base+"/actionJobs/{jobId}"] = m{
+			"servers": actionSrv,
+			"get": m{
+				"operationId": "getActionJob",
+				"summary":     "Get asynchronous bulk action job status and progress",
+				"tags":        []string{"actions"},
+				"parameters":  []m{jobIDParam},
+				"responses":   mergeM(m{"200": okResponse("Bulk action job record.", ref("ActionJob"))}, stdErrors()),
+			},
+		}
+		paths[base+"/actionJobs/{jobId}/errors.csv"] = m{
+			"servers": actionSrv,
+			"get": m{
+				"operationId": "getActionJobErrorsCsv",
+				"summary":     "Download row-level errors CSV for an async bulk action job",
+				"tags":        []string{"actions"},
+				"parameters":  []m{jobIDParam},
+				"responses": mergeM(m{
+					"200": m{"description": "CSV report of failed items.", "content": m{"text/csv": m{"schema": m{"type": "string"}}}},
+				}, stdErrors()),
+			},
+		}
+		paths[base+"/actionJobs/{jobId}/cancel"] = m{
+			"servers": actionSrv,
+			"post": m{
+				"operationId": "cancelActionJob",
+				"summary":     "Cancel a queued or running async bulk action job",
+				"tags":        []string{"actions"},
+				"parameters":  []m{jobIDParam},
+				"responses":   mergeM(m{"200": okResponse("Updated bulk action job.", ref("ActionJob"))}, stdErrors()),
+			},
+		}
 	}
 
 	tags := []m{}

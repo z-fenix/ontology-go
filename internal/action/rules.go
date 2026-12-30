@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/idgen"
@@ -13,17 +14,21 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// celVars builds the CEL activation: primitives as-is, objects as property maps, plus `user`.
+// celVars builds the CEL activation: primitives as-is, objects as property maps, plus `user`, `params`, and `rules`.
 func celVars(ont *spec.CompiledOntology, at *spec.ActionType, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) map[string]any {
 	vars := map[string]any{}
+	paramsMap := map[string]any{}
 	for _, name := range at.ParamOrder {
 		p := at.Parameters[name]
 		switch p.Type.Kind {
 		case spec.KindObjectRef:
 			if ref, ok := rp.refs[name]; ok {
-				vars[name] = celObject(ont, objs[ref])
+				v := celObject(ont, objs[ref])
+				vars[name] = v
+				paramsMap[name] = v
 			} else {
 				vars[name] = map[string]any{}
+				paramsMap[name] = map[string]any{}
 			}
 		case spec.KindObjectRefList:
 			list := []any{}
@@ -31,6 +36,14 @@ func celVars(ont *spec.CompiledOntology, at *spec.ActionType, rp *resolvedParams
 				list = append(list, celObject(ont, objs[ref]))
 			}
 			vars[name] = list
+			paramsMap[name] = list
+		case spec.KindObjectSet:
+			list := []any{}
+			for _, ref := range rp.objectSets[name] {
+				list = append(list, celObject(ont, objs[ref]))
+			}
+			vars[name] = list
+			paramsMap[name] = list
 		default:
 			v, ok := rp.values[name]
 			if !ok {
@@ -42,7 +55,12 @@ func celVars(ont *spec.CompiledOntology, at *spec.ActionType, rp *resolvedParams
 				}
 			}
 			vars[name] = v
+			paramsMap[name] = v
 		}
+	}
+	vars["params"] = paramsMap
+	if at.HasRuleIDs() {
+		vars["rules"] = map[string]any{}
 	}
 	groups := make([]any, len(actor.Groups))
 	for i, g := range actor.Groups {
@@ -111,13 +129,76 @@ func objectMap(o *objstore.Object) map[string]any {
 	return m
 }
 
-func paramObject(rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, tmpl string) (*objstore.Object, error) {
-	name := spec.ParamRef(tmpl)
-	ref, ok := rp.refs[name]
-	if !ok {
-		return nil, fmt.Errorf("rule references parameter %q, which was not provided", name)
+func paramObjects(rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, ruleObjs map[string]*objstore.Object, tmpl string) ([]*objstore.Object, error) {
+	if rid := spec.RuleRef(tmpl); rid != "" {
+		o, ok := ruleObjs[rid]
+		if !ok || o == nil {
+			return nil, fmt.Errorf("rule references {{rules.%s}}, which did not produce an object", rid)
+		}
+		return []*objstore.Object{o}, nil
 	}
-	return objs[ref], nil
+	name := spec.ParamRef(tmpl)
+	if ref, ok := rp.refs[name]; ok {
+		return []*objstore.Object{objs[ref]}, nil
+	}
+	if list, ok := rp.refLists[name]; ok {
+		out := make([]*objstore.Object, 0, len(list))
+		for _, ref := range list {
+			if o := objs[ref]; o != nil {
+				out = append(out, o)
+			}
+		}
+		return out, nil
+	}
+	if list, ok := rp.objectSets[name]; ok {
+		out := make([]*objstore.Object, 0, len(list))
+		for _, ref := range list {
+			if o := objs[ref]; o != nil {
+				out = append(out, o)
+			}
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("rule references parameter %q, which was not provided", name)
+}
+
+func ruleSkippedDependency(r spec.Rule, skipped map[string]bool) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	check := func(s string) string {
+		if rid := spec.RuleRef(s); rid != "" && skipped[rid] {
+			return rid
+		}
+		for sid := range skipped {
+			if sid != "" && strings.Contains(s, "rules."+sid) {
+				return sid
+			}
+		}
+		return ""
+	}
+	if dep := check(r.From); dep != "" {
+		return dep
+	}
+	if dep := check(r.To); dep != "" {
+		return dep
+	}
+	for _, v := range r.Set {
+		if dep := check(v); dep != "" {
+			return dep
+		}
+	}
+	for _, v := range r.OnCreate {
+		if dep := check(v); dep != "" {
+			return dep
+		}
+	}
+	for _, v := range r.OnModify {
+		if dep := check(v); dep != "" {
+			return dep
+		}
+	}
+	return ""
 }
 
 func renderValue(env *expr.Env, vars map[string]any, tmpl string, prop *spec.Property) (any, error) {
@@ -192,46 +273,88 @@ func renderLinkSet(ont *spec.CompiledOntology, env *expr.Env, vars map[string]an
 	return out, nil
 }
 
-// expandRules turns built-in rules into edits (Spec §7.3 step 8).
+// expandRules turns built-in rules into edits (Spec §7.3 step 8), evaluating conditional Rule.when,
+// objectSet/objectRefList fan-out, and symbolic {{rules.<id>}} cross-rule primary key references.
 // lookupExisting resolves the current live object (if any) for createOrModifyObject rules.
 func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env, vars map[string]any,
 	rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object,
-	lookupExisting func(objstore.ObjectRef) (*objstore.Object, error)) ([]objstore.Edit, error) {
+	lookupExisting func(objstore.ObjectRef) (*objstore.Object, error)) ([]objstore.Edit, []string, error) {
 
 	fail := func(i int, err error) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", "rule %d: %v", i, err)
 	}
 	var edits []objstore.Edit
+	var skippedList []string
+	skippedByID := map[string]bool{}
+	ruleObjs := map[string]*objstore.Object{}
+	ruleVars, _ := vars["rules"].(map[string]any)
+	if ruleVars == nil {
+		ruleVars = map[string]any{}
+		vars["rules"] = ruleVars
+	}
 	// Track intra-action creates/deletes so subsequent createOrModifyObject rules see earlier rules in the same action.
 	localCreated := map[objstore.ObjectRef]bool{}
 	localDeleted := map[objstore.ObjectRef]bool{}
 
+	recordSkip := func(i int, r spec.Rule) {
+		label := r.ID
+		if label == "" {
+			label = fmt.Sprintf("rules[%d]", i)
+		} else {
+			skippedByID[r.ID] = true
+		}
+		skippedList = append(skippedList, label)
+	}
+
 	for i, r := range at.Rules {
-		switch r.Kind {
-		case spec.RuleModify, spec.RuleDelete:
-			o, err := paramObject(rp, objs, r.Object)
+		if dep := ruleSkippedDependency(r, skippedByID); dep != "" {
+			recordSkip(i, r)
+			continue
+		}
+		if r.When != "" {
+			prg, err := env.Compile(r.When)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, fmt.Errorf("when: %w", err))
 			}
-			if r.Kind == spec.RuleDelete {
-				edits = append(edits, objstore.Edit{Op: objstore.OpDelete, Ref: o.Ref, ExpectedVersion: o.Version})
-				localDeleted[o.Ref] = true
-				delete(localCreated, o.Ref)
+			ok, err := prg.EvalBool(vars)
+			if err != nil {
+				return nil, nil, fail(i, fmt.Errorf("when: %w", err))
+			}
+			if !ok {
+				recordSkip(i, r)
 				continue
 			}
-			changes, err := renderSet(env, vars, at, rp, ont.ObjectTypes[o.Ref.Type], r.Set)
+		}
+		switch r.Kind {
+		case spec.RuleModify, spec.RuleDelete:
+			targets, err := paramObjects(rp, objs, ruleObjs, r.Object)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, err)
 			}
-			edits = append(edits, objstore.Edit{Op: objstore.OpModify, Ref: o.Ref, Changes: changes, ExpectedVersion: o.Version})
+			for _, o := range targets {
+				if o == nil {
+					continue
+				}
+				if r.Kind == spec.RuleDelete {
+					edits = append(edits, objstore.Edit{Op: objstore.OpDelete, Ref: o.Ref, ExpectedVersion: o.Version})
+					localDeleted[o.Ref] = true
+					delete(localCreated, o.Ref)
+					continue
+				}
+				changes, err := renderSet(env, vars, at, rp, ont.ObjectTypes[o.Ref.Type], r.Set)
+				if err != nil {
+					return nil, nil, fail(i, err)
+				}
+				edits = append(edits, objstore.Edit{Op: objstore.OpModify, Ref: o.Ref, Changes: changes, ExpectedVersion: o.Version})
+			}
 		case spec.RuleCreate:
 			ot := ont.ObjectTypes[r.ObjectType]
 			if ot == nil {
-				return nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
+				return nil, nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
 			}
 			changes, err := renderSet(env, vars, at, rp, ot, r.Set)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, err)
 			}
 			pk, ok := changes[ot.PrimaryKey]
 			pkStr := ""
@@ -240,14 +363,21 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			}
 			if isAutoSentinel(pkStr) {
 				if !ot.PrimaryKeyStrategy.IsAuto() {
-					return nil, fail(i, fmt.Errorf("createObject must set primary key %q", ot.PrimaryKey))
+					return nil, nil, fail(i, fmt.Errorf("createObject must set primary key %q", ot.PrimaryKey))
 				}
-				if pkStr == "" {
+				if r.ID != "" {
+					pkStr = idgen.AutoSentinel + ":rule_" + r.ID
+					changes[ot.PrimaryKey] = pkStr
+				} else if pkStr == "" {
 					pkStr = idgen.AutoSentinel
 				}
 			}
 			ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
 			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: changes})
+			if r.ID != "" {
+				ruleVars[r.ID] = pkStr
+				ruleObjs[r.ID] = &objstore.Object{Ref: ref, Props: changes}
+			}
 			if !isAutoSentinel(pkStr) {
 				localCreated[ref] = true
 				delete(localDeleted, ref)
@@ -255,11 +385,11 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 		case spec.RuleCreateOrModify:
 			ot := ont.ObjectTypes[r.ObjectType]
 			if ot == nil {
-				return nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
+				return nil, nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
 			}
 			baseChanges, err := renderSet(env, vars, at, rp, ot, r.Set)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, err)
 			}
 			// Resolve candidate primary key from set or onCreate.
 			pkVal, hasPK := baseChanges[ot.PrimaryKey]
@@ -267,7 +397,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				if tmpl, ok := r.OnCreate[ot.PrimaryKey]; ok {
 					pkVal, err = renderValue(env, vars, tmpl, ot.Properties[ot.PrimaryKey])
 					if err != nil {
-						return nil, fail(i, fmt.Errorf("property %s: %w", ot.PrimaryKey, err))
+						return nil, nil, fail(i, fmt.Errorf("property %s: %w", ot.PrimaryKey, err))
 					}
 					hasPK = true
 				}
@@ -289,7 +419,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					} else if lookupExisting != nil {
 						o, lerr := lookupExisting(ref)
 						if lerr != nil {
-							return nil, lerr
+							return nil, nil, lerr
 						}
 						if o != nil && !o.Deleted {
 							existing = o
@@ -309,7 +439,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				if len(r.OnModify) > 0 {
 					extra, err := renderSet(env, vars, at, rp, ot, r.OnModify)
 					if err != nil {
-						return nil, fail(i, err)
+						return nil, nil, fail(i, err)
 					}
 					for k, v := range extra {
 						if k == ot.PrimaryKey {
@@ -325,12 +455,18 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					objs[ref] = existing
 				}
 				edits = append(edits, objstore.Edit{Op: objstore.OpModify, Ref: ref, Changes: modChanges, ExpectedVersion: expVer})
+				if r.ID != "" {
+					ruleVars[r.ID] = pkStr
+					ruleObjs[r.ID] = &objstore.Object{Ref: ref, Version: expVer, Props: modChanges}
+				}
 			} else {
 				if isAutoSentinel(pkStr) {
 					if !ot.PrimaryKeyStrategy.IsAuto() {
-						return nil, fail(i, fmt.Errorf("createOrModifyObject must set primary key %q when creating", ot.PrimaryKey))
+						return nil, nil, fail(i, fmt.Errorf("createOrModifyObject must set primary key %q when creating", ot.PrimaryKey))
 					}
-					if pkStr == "" {
+					if r.ID != "" {
+						pkStr = idgen.AutoSentinel + ":rule_" + r.ID
+					} else if pkStr == "" {
 						pkStr = idgen.AutoSentinel
 					}
 				}
@@ -341,27 +477,34 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				if len(r.OnCreate) > 0 {
 					extra, err := renderSet(env, vars, at, rp, ot, r.OnCreate)
 					if err != nil {
-						return nil, fail(i, err)
+						return nil, nil, fail(i, err)
 					}
 					for k, v := range extra {
 						createChanges[k] = v
 					}
 				}
+				if r.ID != "" && isAutoSentinel(pkStr) {
+					createChanges[ot.PrimaryKey] = pkStr
+				}
 				ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
 				edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: createChanges})
+				if r.ID != "" {
+					ruleVars[r.ID] = pkStr
+					ruleObjs[r.ID] = &objstore.Object{Ref: ref, Props: createChanges}
+				}
 				if !isAutoSentinel(pkStr) {
 					localCreated[ref] = true
 					delete(localDeleted, ref)
 				}
 			}
 		case spec.RuleLink, spec.RuleUpdateLink, spec.RuleUnlink:
-			from, err := paramObject(rp, objs, r.From)
+			fromList, err := paramObjects(rp, objs, ruleObjs, r.From)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, err)
 			}
-			to, err := paramObject(rp, objs, r.To)
+			toList, err := paramObjects(rp, objs, ruleObjs, r.To)
 			if err != nil {
-				return nil, fail(i, err)
+				return nil, nil, fail(i, err)
 			}
 			op := objstore.OpLink
 			if r.Kind == spec.RuleUnlink {
@@ -373,21 +516,31 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			if len(r.Set) > 0 {
 				lt := ont.LinkTypes[r.LinkType]
 				if lt == nil {
-					return nil, fail(i, fmt.Errorf("unknown link type %q", r.LinkType))
+					return nil, nil, fail(i, fmt.Errorf("unknown link type %q", r.LinkType))
 				}
 				edgeChanges, err = renderLinkSet(ont, env, vars, lt, r.Set)
 				if err != nil {
-					return nil, fail(i, err)
+					return nil, nil, fail(i, err)
 				}
 			}
-			ed := objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, Changes: edgeChanges, ExpectedVersion: from.Version}
-			if objstore.EditedObject(ont, ed) == to.Ref {
-				ed.ExpectedVersion = to.Version
+			for _, from := range fromList {
+				if from == nil {
+					continue
+				}
+				for _, to := range toList {
+					if to == nil {
+						continue
+					}
+					ed := objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, Changes: edgeChanges, ExpectedVersion: from.Version}
+					if objstore.EditedObject(ont, ed) == to.Ref {
+						ed.ExpectedVersion = to.Version
+					}
+					edits = append(edits, ed)
+				}
 			}
-			edits = append(edits, ed)
 		default:
-			return nil, fail(i, fmt.Errorf("unsupported rule kind %q", r.Kind))
+			return nil, nil, fail(i, fmt.Errorf("unsupported rule kind %q", r.Kind))
 		}
 	}
-	return edits, nil
+	return edits, skippedList, nil
 }

@@ -129,6 +129,7 @@ writebackSinks:
 		`DELETE FROM edits.writeback_sink_cursor`,
 		`DELETE FROM edits.outbox`,
 		`DELETE FROM edits.object_edit`,
+		`DELETE FROM edits.side_effect_run`,
 		`DELETE FROM edits.action_run`,
 		`DELETE FROM edits.scenario_action`,
 		`DELETE FROM edits.scenario_object_overlay`,

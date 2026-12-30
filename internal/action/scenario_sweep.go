@@ -218,7 +218,7 @@ func (e *Engine) simulateActionInMemory(
 			WithDetails(details)
 	}
 
-	edits, err := e.buildEdits(simCtx, ont, at, env, vars, rp, objs, actor)
+	edits, _, err := e.buildEdits(simCtx, ont, at, env, vars, rp, objs, actor)
 	if err != nil {
 		return nil, err
 	}

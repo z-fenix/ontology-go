@@ -16,6 +16,7 @@ const (
 	KindPrimitive     ParamKind = "primitive"
 	KindObjectRef     ParamKind = "objectRef"
 	KindObjectRefList ParamKind = "objectRefList"
+	KindObjectSet     ParamKind = "objectSet"
 )
 
 // ParamType is the resolved type of an action parameter.
@@ -42,6 +43,11 @@ func (p ParamType) String() string {
 			return "objectRefList<@" + p.Interface + ">"
 		}
 		return "objectRefList<" + p.ObjectType + ">"
+	case KindObjectSet:
+		if p.Interface != "" {
+			return "objectSet<@" + p.Interface + ">"
+		}
+		return "objectSet<" + p.ObjectType + ">"
 	default:
 		if p.Base != "" {
 			return string(p.Base)
@@ -159,6 +165,8 @@ const (
 
 // Rule is one built-in edit within an action type.
 type Rule struct {
+	ID         string            `json:"id,omitempty"`   // optional unique rule ID for {{rules.<id>}} symbolic references (AT019)
+	When       string            `json:"when,omitempty"` // optional boolean CEL guard condition (AT019)
 	Kind       RuleKind          `json:"kind"`
 	ObjectType string            `json:"objectType,omitempty"` // createObject / createOrModifyObject
 	Object     string            `json:"object,omitempty"`     // "{{param}}" for modify/delete
@@ -177,16 +185,32 @@ type WebhookMode string
 const (
 	WebhookWriteback  WebhookMode = "WRITEBACK"
 	WebhookSideEffect WebhookMode = "SIDE_EFFECT"
+	WebhookPreCommit  WebhookMode = "PRE_COMMIT"
+
+	MinPreCommitTimeoutMs     = 200
+	MaxPreCommitTimeoutMs     = 10000
+	DefaultPreCommitTimeoutMs = 3000
 )
 
-// SideEffect is a post-validation effect of an action.
+// SideEffect is a post-validation effect (or PRE_COMMIT synchronous pre-commit call) of an action.
 type SideEffect struct {
-	Webhook     string         `json:"webhook,omitempty"`
-	WebhookMode WebhookMode    `json:"webhookMode,omitempty"`
-	NotifyTo    string         `json:"notifyTo,omitempty"`
-	Template    string         `json:"template,omitempty"`
-	Data        map[string]any `json:"data,omitempty"`
-	Pos         SourcePos      `json:"-"`
+	Webhook             string            `json:"webhook,omitempty"`
+	WebhookMode         WebhookMode       `json:"webhookMode,omitempty"`
+	TimeoutMs           int               `json:"timeoutMs,omitempty"`
+	ResponseMapping     map[string]string `json:"responseMapping,omitempty"`
+	SandboxMockResponse map[string]any    `json:"sandboxMockResponse,omitempty"`
+	NotifyTo            string            `json:"notifyTo,omitempty"`
+	Template            string            `json:"template,omitempty"`
+	Data                map[string]any    `json:"data,omitempty"`
+	Pos                 SourcePos         `json:"-"`
+}
+
+// EffectiveTimeoutMs returns the bounded synchronous timeout for a PRE_COMMIT webhook.
+func (se SideEffect) EffectiveTimeoutMs() int {
+	if se.TimeoutMs <= 0 {
+		return DefaultPreCommitTimeoutMs
+	}
+	return se.TimeoutMs
 }
 
 // ActionAI configures how an action is exposed to agents.
@@ -293,6 +317,32 @@ type ActionType struct {
 // IsUndoable reports whether committed runs of this action type allow Undo (defaults to true).
 func (a *ActionType) IsUndoable() bool {
 	return a == nil || a.Undoable == nil || *a.Undoable
+}
+
+// PreCommitEffect returns the single PRE_COMMIT synchronous webhook effect on a, or nil.
+func (a *ActionType) PreCommitEffect() *SideEffect {
+	if a == nil {
+		return nil
+	}
+	for i := range a.SideEffects {
+		if a.SideEffects[i].Webhook != "" && a.SideEffects[i].WebhookMode == WebhookPreCommit {
+			return &a.SideEffects[i]
+		}
+	}
+	return nil
+}
+
+// HasRuleIDs reports whether any rule on a declares an explicit ID for {{rules.<id>}} references.
+func (a *ActionType) HasRuleIDs() bool {
+	if a == nil {
+		return false
+	}
+	for _, r := range a.Rules {
+		if r.ID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // WebhookRetry configures webhook retry behavior.

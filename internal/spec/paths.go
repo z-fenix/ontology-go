@@ -155,6 +155,9 @@ func (o *CompiledOntology) ActionLinkPaths(at *ActionType) ([]LinkPath, error) {
 		srcs = append(srcs, c.Expr)
 	}
 	for _, r := range at.Rules {
+		if r.When != "" {
+			srcs = append(srcs, r.When)
+		}
 		for _, k := range keys(r.Set) {
 			srcs = append(srcs, r.Set[k])
 		}

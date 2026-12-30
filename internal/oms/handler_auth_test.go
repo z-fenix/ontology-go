@@ -79,7 +79,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/secrets/": true, "/api/v1/secrets/audit": true,
 		"/api/v1/portal/workspaces":      true,
 		"/api/v1/notifications/channels": true, "/api/v1/notifications/deliveries": true,
-		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/event-subscriptions/dlq": true, ont + "/automations/dlq": true,
+		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/writeback/drift-reports": true, ont + "/event-subscriptions/dlq": true, ont + "/automations/dlq": true,
 		ont + "/ingest/receipts": true,
 	}
 	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned

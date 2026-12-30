@@ -109,6 +109,39 @@
      "type": "string",
      "minLength": 1
     },
+    "hmacSecretRef": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Optional vault:// or env:// HMAC-SHA256 signing secret reference for REST connector writeback sinks (WS003)."
+    },
+    "reconcile": {
+     "type": "object",
+     "additionalProperties": false,
+     "description": "Optional external drift reconciliation configuration for REST or SQL writeback sinks (WS003).",
+     "properties": {
+      "endpoint": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Relative endpoint path starting with / (may include {pk} placeholder) for REST writeback reconciliation."
+      },
+      "method": {
+       "type": "string",
+       "enum": [
+        "GET",
+        "POST"
+       ],
+       "description": "HTTP method for REST writeback reconciliation (defaults to GET)."
+      },
+      "itemsPath": {
+       "type": "string",
+       "description": "Optional dot-separated JSON path to the array of objects in batch REST reconciliation responses."
+      },
+      "primaryKeyField": {
+       "type": "string",
+       "description": "Optional external JSON field name holding the object primary key."
+      }
+     }
+    },
     "batchSize": {
      "type": "integer",
      "minimum": 1,

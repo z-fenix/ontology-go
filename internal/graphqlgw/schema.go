@@ -6,7 +6,9 @@
 package graphqlgw
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	gql "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
@@ -64,13 +67,36 @@ type Backend interface {
 	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
 	Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error)
+	ApplyWithOptions(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string, returnEdits bool) (map[string]any, error)
 	ApplyBatch(ctx context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error)
 	UndoAction(ctx context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error)
+	WatchObjectSet(ctx context.Context, h http.Header, body map[string]any, lastEventID string) (*http.Response, error)
 }
 
 var _ Backend = (*mcp.Backend)(nil)
 
 type headersKey struct{}
+type subHooksKey struct{}
+
+type subHooks struct {
+	once  sync.Once
+	ready chan struct{}
+}
+
+func withSubHooks(ctx context.Context, hooks *subHooks) context.Context {
+	return context.WithValue(ctx, subHooksKey{}, hooks)
+}
+
+func subHooksFrom(ctx context.Context) *subHooks {
+	h, _ := ctx.Value(subHooksKey{}).(*subHooks)
+	return h
+}
+
+func (h *subHooks) markReady() {
+	if h != nil {
+		h.once.Do(func() { close(h.ready) })
+	}
+}
 
 // withHeaders stores the caller's request headers for the resolvers.
 func withHeaders(ctx context.Context, h http.Header) context.Context {
@@ -246,6 +272,7 @@ var reservedTypes = map[string]bool{
 	"ProcessFlowNode": true, "ProcessFlowEdge": true, "ProcessFlowVariant": true, "ProcessFlowSummary": true, "ProcessFlowResult": true,
 	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
 	"PropertyProvenance": true, "ObjectProvenance": true, "PolymorphicSearchHit": true, "PolymorphicSearchPage": true,
+	"ObjectChangeEvent": true, "ReturnedObject": true, "DeletedObjectKey": true,
 }
 
 // built is a generated schema plus what the query analyzer needs.
@@ -368,13 +395,38 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"result":   &gql.Field{Type: gql.String},
 		"criteria": &gql.Field{Type: gql.NewList(gql.NewNonNull(criterion))},
 	}})
+	returnedObjectObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "ReturnedObject",
+		Description: "Read-trimmed object snapshot returned inline when returnEdits is true.",
+		Fields: gql.Fields{
+			"ontology":   &gql.Field{Type: gql.String, Resolve: srcField("ontology")},
+			"type":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+			"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+			"version":    &gql.Field{Type: longScalar, Resolve: srcField("version")},
+			"properties": &gql.Field{Type: jsonScalar, Resolve: srcField("properties")},
+			"redacted":   &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
+		},
+	})
+	deletedObjectKeyObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "DeletedObjectKey",
+		Description: "Identifier of an object deleted by an action.",
+		Fields: gql.Fields{
+			"type": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+			"pk":   &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		},
+	})
 	actionResult := gql.NewObject(gql.ObjectConfig{Name: "ActionResult", Fields: gql.Fields{
-		"actionRid":        &gql.Field{Type: gql.String},
-		"status":           &gql.Field{Type: gql.String, Description: "VALID, COMMITTED or WRITEBACK_PENDING."},
-		"ontologyVersion":  &gql.Field{Type: longScalar},
-		"validation":       &gql.Field{Type: validation},
-		"edits":            &gql.Field{Type: jsonScalar, Description: "Created, modified and deleted objects and link edits."},
-		"consistencyToken": &gql.Field{Type: gql.String},
+		"actionRid":         &gql.Field{Type: gql.String},
+		"status":            &gql.Field{Type: gql.String, Description: "VALID, COMMITTED, SCENARIO_RECORDED or WRITEBACK_PENDING."},
+		"ontologyVersion":   &gql.Field{Type: longScalar},
+		"validation":        &gql.Field{Type: validation},
+		"edits":             &gql.Field{Type: jsonScalar, Description: "Created, modified and deleted objects and link edits."},
+		"createdObjects":    &gql.Field{Type: gql.NewList(gql.NewNonNull(returnedObjectObj)), Resolve: srcField("createdObjects")},
+		"modifiedObjects":   &gql.Field{Type: gql.NewList(gql.NewNonNull(returnedObjectObj)), Resolve: srcField("modifiedObjects")},
+		"deletedObjectKeys": &gql.Field{Type: gql.NewList(gql.NewNonNull(deletedObjectKeyObj)), Resolve: srcField("deletedObjectKeys")},
+		"hiddenEditCount":   &gql.Field{Type: gql.Int, Resolve: srcField("hiddenEditCount")},
+		"simulatedWebhook":  &gql.Field{Type: gql.Boolean, Resolve: srcField("simulatedWebhook")},
+		"consistencyToken":  &gql.Field{Type: gql.String},
 	}})
 	ontInfo := gql.NewObject(gql.ObjectConfig{Name: "OntologyInfo", Fields: gql.Fields{
 		"apiName":  &gql.Field{Type: gql.String},
@@ -2045,6 +2097,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		args := gql.FieldConfigArgument{
 			"validateOnly":   &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: false, Description: "Check without writing anything."},
 			"idempotencyKey": &gql.ArgumentConfig{Type: gql.String, Description: "Makes retries safe."},
+			"returnEdits":    &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: false, Description: "When true, return security-trimmed createdObjects, modifiedObjects, and deletedObjectKeys inline."},
 		}
 		wireName := map[string]string{}
 		var inObj *gql.InputObject
@@ -2065,6 +2118,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					t = gql.ID
 				case spec.KindObjectRefList:
 					t = gql.NewList(gql.NewNonNull(gql.ID))
+				case spec.KindObjectSet:
+					t = jsonScalar
 				default:
 					t = scalarFor(p.Type.Base)
 				}
@@ -2073,7 +2128,13 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					required = true
 				}
 				desc := ""
-				if p.Type.ObjectType != "" {
+				if p.Type.Kind == spec.KindObjectSet {
+					if p.Type.Interface != "" {
+						desc = "Composable ObjectSet AST targeting interface @" + p.Type.Interface + "."
+					} else {
+						desc = "Composable ObjectSet AST targeting " + p.Type.ObjectType + "."
+					}
+				} else if p.Type.ObjectType != "" {
 					desc = "Primary key of " + p.Type.ObjectType + "."
 				}
 				fields[f] = &gql.InputObjectFieldConfig{Type: t, Description: desc}
@@ -2106,7 +2167,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					out, err = be.Validate(p.Context, h, name, params)
 				} else {
 					idem, _ := p.Args["idempotencyKey"].(string)
-					out, err = be.Apply(p.Context, h, name, params, idem)
+					returnEdits, _ := p.Args["returnEdits"].(bool)
+					out, err = be.ApplyWithOptions(p.Context, h, name, params, idem, returnEdits)
 				}
 				if err != nil {
 					return nil, toGraphQLError(err)
@@ -2413,6 +2475,148 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	if len(mutation) > 0 {
 		cfg.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Fields: mutation})
 	}
+	objectChangeEventObj := gql.NewObject(gql.ObjectConfig{
+		Name:        "ObjectChangeEvent",
+		Description: "Live CREATED, UPDATED, or DELETED change event streamed from an ObjectSet watch.",
+		Fields: gql.Fields{
+			"seq":    &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("seq")},
+			"op":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("op")},
+			"type":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+			"pk":     &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+			"object": &gql.Field{Type: jsonScalar, Resolve: srcField("object")},
+		},
+	})
+	cfg.Subscription = gql.NewObject(gql.ObjectConfig{
+		Name:        "Subscription",
+		Description: "Real-time GraphQL-over-SSE subscriptions backed by query-service live ObjectSet watch.",
+		Fields: gql.Fields{
+			"watchObjectSet": &gql.Field{
+				Type:        objectChangeEventObj,
+				Description: "Stream live CREATED, UPDATED, and DELETED events matching an ObjectType (or @InterfaceType) and optional filter.",
+				Args: gql.FieldConfigArgument{
+					"objectType":  &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String), Description: "Target ObjectType apiName, or @InterfaceType apiName."},
+					"where":       &gql.ArgumentConfig{Type: jsonScalar, Description: "Optional filter DSL condition."},
+					"scenarioId":  &gql.ArgumentConfig{Type: gql.String, Description: "Optional Copy-on-Write Scenario overlay ID."},
+					"lastEventId": &gql.ArgumentConfig{Type: gql.String, Description: "Optional outbox cursor sequence ID to resume from."},
+				},
+				Subscribe: func(p gql.ResolveParams) (any, error) {
+					rawType, _ := p.Args["objectType"].(string)
+					rawType = strings.TrimSpace(rawType)
+					if rawType == "" {
+						return nil, &backendError{msg: "objectType is required", code: "INVALID_WATCH", status: http.StatusBadRequest}
+					}
+					var base map[string]any
+					if strings.HasPrefix(rawType, "@") {
+						base = map[string]any{"interfaceType": strings.TrimPrefix(rawType, "@")}
+					} else if ont.ObjectTypes[rawType] == nil && ont.InterfaceTypes[rawType] != nil {
+						base = map[string]any{"interfaceType": rawType}
+					} else {
+						base = map[string]any{"objectType": rawType}
+					}
+					osDef := map[string]any{"base": base}
+					if where := p.Args["where"]; where != nil {
+						osDef = map[string]any{"filter": map[string]any{"from": osDef, "where": where}}
+					}
+					h := headersFrom(p.Context).Clone()
+					if scenarioID, _ := p.Args["scenarioId"].(string); strings.TrimSpace(scenarioID) != "" {
+						h.Set("X-Onto-Scenario", strings.TrimSpace(scenarioID))
+					}
+					lastEventID, _ := p.Args["lastEventId"].(string)
+					if strings.TrimSpace(lastEventID) == "" {
+						lastEventID = strings.TrimSpace(h.Get("Last-Event-ID"))
+					}
+					body := map[string]any{"objectSet": osDef}
+					resp, err := be.WatchObjectSet(p.Context, h, body, lastEventID)
+					if err != nil {
+						return nil, toGraphQLError(err)
+					}
+					subHooksFrom(p.Context).markReady()
+					ch := make(chan any, 16)
+					go func() {
+						stopClose := context.AfterFunc(p.Context, func() { _ = resp.Body.Close() })
+						defer stopClose()
+						defer resp.Body.Close()
+						defer close(ch)
+
+						scanner := bufio.NewScanner(resp.Body)
+						scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+						var evName string
+						var dataLines []string
+						dispatch := func() bool {
+							if len(dataLines) == 0 {
+								evName = ""
+								return true
+							}
+							rawData := strings.Join(dataLines, "\n")
+							curEv := evName
+							evName = ""
+							dataLines = dataLines[:0]
+							if curEv == "ready" || curEv == "heartbeat" {
+								return true
+							}
+							var payload map[string]any
+							if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
+								return true
+							}
+							if curEv == "closed" {
+								code, _ := payload["code"].(string)
+								if code == "" {
+									code = "STREAM_CLOSED"
+								}
+								msg, _ := payload["message"].(string)
+								if msg == "" {
+									msg = "subscription stream closed by server"
+								}
+								select {
+								case ch <- &backendError{msg: msg, code: code, status: http.StatusUnauthorized}:
+								case <-p.Context.Done():
+								}
+								return false
+							}
+							if _, hasOp := payload["op"]; !hasOp && curEv != "" {
+								payload["op"] = curEv
+							}
+							select {
+							case ch <- payload:
+								return true
+							case <-p.Context.Done():
+								return false
+							}
+						}
+						for scanner.Scan() {
+							line := strings.TrimSuffix(scanner.Text(), "\r")
+							if line == "" {
+								if !dispatch() {
+									return
+								}
+								continue
+							}
+							if strings.HasPrefix(line, ":") {
+								continue
+							}
+							if strings.HasPrefix(line, "event:") {
+								evName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+							} else if strings.HasPrefix(line, "data:") {
+								val := strings.TrimPrefix(line, "data:")
+								if strings.HasPrefix(val, " ") {
+									val = val[1:]
+								}
+								dataLines = append(dataLines, val)
+							}
+						}
+						_ = dispatch()
+					}()
+					return ch, nil
+				},
+				Resolve: func(p gql.ResolveParams) (any, error) {
+					if err, ok := p.Source.(error); ok {
+						return nil, err
+					}
+					return p.Source, nil
+				},
+			},
+		},
+	})
 	schema, err := gql.NewSchema(cfg)
 	if err != nil {
 		return nil, err
