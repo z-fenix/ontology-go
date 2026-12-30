@@ -1,6 +1,7 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -979,8 +981,66 @@ type resolvedReportParam struct {
 	Raw      any
 	Object   *ObjectView
 	ObjSet   *objstore.ObjectSetDef
-	ObjPKs   []string
+	ObjPKs   []any // primary keys of an object set given as a list; empty, not nil, for an empty list
 	Redacted map[string]bool
+}
+
+// parseObjectSetParamValue reads the value of an objectSet parameter: a list of primary keys, which may be empty, or
+// an object set. Exactly one result is not nil unless there is an error.
+func parseObjectSetParamValue(val any) (*objstore.ObjectSetDef, []any, error) {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return nil, nil, err
+	}
+	if raw[0] == '[' {
+		pks := []any{}
+		if err := json.Unmarshal(raw, &pks); err != nil {
+			return nil, nil, err
+		}
+		for _, pk := range pks {
+			if _, ok := pk.(string); !ok {
+				return nil, nil, fmt.Errorf("primary keys must be strings, got %v", pk)
+			}
+		}
+		return nil, pks, nil
+	}
+	if raw[0] != '{' {
+		return nil, nil, errors.New("neither a list of primary keys nor an object set")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+	set := &objstore.ObjectSetDef{}
+	if err := dec.Decode(set); err != nil {
+		return nil, nil, err
+	}
+	if err := set.CheckOperators(); err != nil {
+		return nil, nil, err
+	}
+	return set, nil, nil
+}
+
+// restrictSection returns the object set and the filter that limit a section to its object set parameter. It fails
+// if they cannot: a section must never cover more than the set it was made for.
+func restrictSection(ont *spec.CompiledOntology, sec LiveReportSection, where *objstore.Where, resolved map[string]resolvedReportParam) (*objstore.ObjectSetDef, *objstore.Where, error) {
+	if sec.ObjectSetParam == "" {
+		return nil, where, nil
+	}
+	rp, ok := resolved[sec.ObjectSetParam]
+	if !ok {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs the object set parameter %q, which was not given", sec.ObjectSetParam)
+	}
+	if rp.ObjSet != nil {
+		return rp.ObjSet, where, nil
+	}
+	if rp.ObjPKs == nil {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs an object set, but parameter %q is of kind %s", sec.ObjectSetParam, rp.Def.Kind)
+	}
+	ot := ont.ObjectTypes[sec.ObjectType]
+	if ot == nil || ot.PrimaryKey == "" {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "parameter %q lists primary keys, but %q is no object type with a primary key", sec.ObjectSetParam, sec.ObjectType)
+	}
+	return nil, mergeWhereAnd(where, &objstore.Where{In: &objstore.InCmp{Field: ot.PrimaryKey, Values: rp.ObjPKs}}), nil
 }
 
 func resolveParamLookup(name, prop string, resolved map[string]resolvedReportParam, redAll map[string]struct{}) (any, bool) {
@@ -1222,17 +1282,11 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 				paramsUsed[pdef.Name] = map[string]any{"objectType": loaded.Type, "pk": loaded.PK}
 			}
 		case "objectSet":
-			if rawBytes, merr := json.Marshal(val); merr == nil {
-				var osDef objstore.ObjectSetDef
-				if json.Unmarshal(rawBytes, &osDef) == nil && (osDef.Base != nil || osDef.Filter != nil || osDef.SearchAround != nil || osDef.NarrowTo != nil || len(osDef.Union) > 0 || len(osDef.Intersect) > 0 || osDef.Subtract != nil) {
-					rp.ObjSet = &osDef
-				} else {
-					var pks []string
-					if json.Unmarshal(rawBytes, &pks) == nil && len(pks) > 0 {
-						rp.ObjPKs = pks
-					}
-				}
+			set, pks, perr := parseObjectSetParamValue(val)
+			if perr != nil {
+				return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectSet parameter %q is not valid: %v", pdef.Name, perr)
 			}
+			rp.ObjSet, rp.ObjPKs = set, pks
 			paramsUsed[pdef.Name] = val
 		default:
 			paramsUsed[pdef.Name] = val
@@ -1261,23 +1315,6 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	for _, sec := range rec.Sections {
 		secTitle := interpolateReportString(sec.Title, resolved, redAll)
 		secWhere := interpolateReportWhere(sec.Where, resolved, redAll)
-		var secObjSet *objstore.ObjectSetDef
-		if sec.ObjectSetParam != "" {
-			if rp, ok := resolved[sec.ObjectSetParam]; ok {
-				if rp.ObjSet != nil {
-					secObjSet = rp.ObjSet
-				} else if len(rp.ObjPKs) > 0 {
-					if ot := ont.ObjectTypes[sec.ObjectType]; ot != nil && ot.PrimaryKey != "" {
-						vals := make([]any, len(rp.ObjPKs))
-						for i, pk := range rp.ObjPKs {
-							vals[i] = pk
-						}
-						secWhere = mergeWhereAnd(secWhere, &objstore.Where{In: &objstore.InCmp{Field: ot.PrimaryKey, Values: vals}})
-					}
-				}
-			}
-		}
-
 		ev := EvaluatedReportSection{
 			ID:         sec.ID,
 			Kind:       sec.Kind,
@@ -1292,6 +1329,16 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 				if m != "" {
 					markAll[m] = struct{}{}
 				}
+			}
+		}
+
+		var secObjSet *objstore.ObjectSetDef
+		if sec.Kind != "markdown" && sec.Kind != "graph_summary" { // these two do not query objects
+			var rerr error
+			if secObjSet, secWhere, rerr = restrictSection(ont, sec, secWhere, resolved); rerr != nil {
+				ev.Error = rerr.Error()
+				out.Sections = append(out.Sections, ev)
+				continue
 			}
 		}
 
@@ -1503,13 +1550,13 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 					StateProperty:   pRes.StateProperty,
 					TotalCases:      int(pRes.Summary.TotalCases),
 					SLABreachCases:  int(pRes.Summary.ViolatedCases),
-					AvgCycleSeconds: pRes.Summary.MedianCycleSeconds,
+					AvgCycleSeconds: pRes.Summary.AvgCycleSeconds,
 					Bottlenecks:     make([]EvaluatedProcessEdge, 0, len(pRes.Edges)),
 				}
 				edges := append([]objstore.ProcessFlowEdge(nil), pRes.Edges...)
 				sort.Slice(edges, func(i, j int) bool {
-					if edges[i].MedianTransitionSeconds != edges[j].MedianTransitionSeconds {
-						return edges[i].MedianTransitionSeconds > edges[j].MedianTransitionSeconds
+					if edges[i].AvgTransitionSeconds != edges[j].AvgTransitionSeconds {
+						return edges[i].AvgTransitionSeconds > edges[j].AvgTransitionSeconds
 					}
 					return edges[i].Count > edges[j].Count
 				})
@@ -1517,17 +1564,13 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 					if i >= 6 {
 						break
 					}
-					breaches := 0
-					if sec.SLAThresholdSeconds > 0 && e.MedianTransitionSeconds > float64(sec.SLAThresholdSeconds) {
-						breaches = int(e.Count)
-					}
 					ps.Bottlenecks = append(ps.Bottlenecks, EvaluatedProcessEdge{
 						From:            e.FromState,
 						To:              e.ToState,
 						TransitionCount: int(e.Count),
-						AvgSeconds:      e.MedianTransitionSeconds,
-						P90Seconds:      e.MedianTransitionSeconds,
-						SLABreachCount:  breaches,
+						AvgSeconds:      e.AvgTransitionSeconds,
+						P90Seconds:      e.P90TransitionSeconds,
+						SLABreachCount:  int(e.SLABreachCount),
 					})
 				}
 				ev.ProcessSummary = ps

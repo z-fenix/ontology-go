@@ -84,6 +84,7 @@ import type {
   VertexGraphView,
 } from "../types";
 import { ReportDossiersModal } from "../components/ReportDossiersModal";
+import { reportParameterText, reportParameterValue } from "../reportParameters";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 
 const REPORT_CHART_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
@@ -313,7 +314,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
       const initRuntime: Record<string, string> = {};
       for (const p of rpt.parameters ?? []) {
         if (p.defaultValue !== undefined && p.defaultValue !== null) {
-          initRuntime[p.name] = String(p.defaultValue);
+          initRuntime[p.name] = reportParameterText(p.defaultValue);
         }
       }
       setRuntimeParams(initRuntime);
@@ -520,10 +521,10 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
   const cleanedRuntimeParams = useCallback(() => {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(runtimeParams)) {
-      if (v.trim() !== "") out[k] = v.trim();
+      if (v.trim() !== "") out[k] = reportParameterValue(parameters.find((p) => p.name === k)?.kind ?? "string", v);
     }
     return Object.keys(out).length > 0 ? out : undefined;
-  }, [runtimeParams]);
+  }, [parameters, runtimeParams]);
 
   const handleRefreshLive = async () => {
     if (!selectedId) return;

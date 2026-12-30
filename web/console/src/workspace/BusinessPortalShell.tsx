@@ -686,7 +686,8 @@ export function BusinessPortalShell({
                   >
                     <h3 className="text-[14px] font-semibold m-0 mb-2">{sec.title || `Section ${idx + 1}`}</h3>
                     <div className="text-[13px] whitespace-pre-wrap" style={{ color: "var(--er-text-2)" }}>
-                      {sec.markdown ||
+                      {sec.error ||
+                        sec.markdown ||
                         (sec.metricValue !== undefined && sec.metricValue !== null
                           ? `${sec.metricValue}${sec.unit ? ` ${sec.unit}` : ""}`
                           : sec.rowCount !== undefined

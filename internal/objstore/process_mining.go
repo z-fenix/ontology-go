@@ -107,6 +107,9 @@ type ProcessFlowEdge struct {
 	Count                   int64   `json:"count"`
 	Ratio                   float64 `json:"ratio"`
 	MedianTransitionSeconds float64 `json:"medianTransitionSeconds"`
+	AvgTransitionSeconds    float64 `json:"avgTransitionSeconds"`
+	P90TransitionSeconds    float64 `json:"p90TransitionSeconds"`
+	SLABreachCount          int64   `json:"slaBreachCount"` // transitions that took longer than slaThresholdSeconds
 	IsRework                bool    `json:"isRework"`
 	IsCrossObject           bool    `json:"isCrossObject,omitempty"`
 }
@@ -125,6 +128,7 @@ type ProcessFlowSummary struct {
 	TotalCases         int64   `json:"totalCases"`
 	TotalTransitions   int64   `json:"totalTransitions"`
 	ReworkRate         float64 `json:"reworkRate"`
+	AvgCycleSeconds    float64 `json:"avgCycleSeconds"`
 	MedianCycleSeconds float64 `json:"medianCycleSeconds"`
 	P50CycleSeconds    float64 `json:"p50CycleSeconds"`
 	P90CycleSeconds    float64 `json:"p90CycleSeconds"`
@@ -447,7 +451,12 @@ edge_raw AS (
 		state AS from_state,
 		next_state AS to_state,
 		COUNT(*)::bigint AS cnt,
-		COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY transition_seconds), 0.0::float8) AS median_transition_seconds,
+		COALESCE(AVG(transition_seconds), 0.0::float8) AS avg_transition_seconds,
+		percentile_cont(ARRAY[0.5, 0.9]) WITHIN GROUP (ORDER BY transition_seconds) AS transition_pcts,
+		CASE
+			WHEN %[4]s > 0.0 THEN COUNT(*) FILTER (WHERE transition_seconds > %[4]s)::bigint
+			ELSE 0::bigint
+		END AS sla_breach_count,
 		BOOL_OR(is_rework_step) AS is_rework
 	FROM enriched_steps
 	WHERE next_state IS NOT NULL
@@ -462,7 +471,10 @@ edge_stats AS (
 			WHEN SUM(cnt) OVER (PARTITION BY from_state) > 0 THEN cnt::float8 / (SUM(cnt) OVER (PARTITION BY from_state))::float8
 			ELSE 0.0::float8
 		END AS ratio,
-		median_transition_seconds,
+		avg_transition_seconds,
+		COALESCE(transition_pcts[1], 0.0::float8) AS median_transition_seconds,
+		COALESCE(transition_pcts[2], 0.0::float8) AS p90_transition_seconds,
+		sla_breach_count,
 		is_rework
 	FROM edge_raw
 ),
@@ -489,6 +501,7 @@ summary_raw AS (
 			WHEN COUNT(*) > 0 THEN (COUNT(*) FILTER (WHERE has_rework))::float8 / COUNT(*)::float8
 			ELSE 0.0::float8
 		END AS rework_rate,
+		COALESCE(AVG(end_to_end_seconds), 0.0::float8) AS avg_cycle_seconds,
 		percentile_cont(ARRAY[0.5, 0.9, 0.95]) WITHIN GROUP (ORDER BY end_to_end_seconds) AS cycle_pcts,
 		CASE
 			WHEN %[4]s > 0.0 THEN COUNT(*) FILTER (WHERE end_to_end_seconds > %[4]s OR has_sla_step_breach)::bigint
@@ -501,6 +514,7 @@ summary_stats AS (
 		total_cases,
 		total_transitions,
 		rework_rate,
+		avg_cycle_seconds,
 		COALESCE(cycle_pcts[1], 0.0::float8) AS median_cycle_seconds,
 		COALESCE(cycle_pcts[1], 0.0::float8) AS p50_cycle_seconds,
 		COALESCE(cycle_pcts[2], 0.0::float8) AS p90_cycle_seconds,
@@ -546,6 +560,9 @@ SELECT
 		'count', cnt,
 		'ratio', ratio,
 		'medianTransitionSeconds', median_transition_seconds,
+		'avgTransitionSeconds', avg_transition_seconds,
+		'p90TransitionSeconds', p90_transition_seconds,
+		'slaBreachCount', sla_breach_count,
 		'isRework', is_rework
 	) ORDER BY cnt DESC, from_state ASC, to_state ASC) FROM edge_stats), '[]'::jsonb)::text,
 	COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -559,13 +576,14 @@ SELECT
 		'totalCases', total_cases,
 		'totalTransitions', total_transitions,
 		'reworkRate', rework_rate,
+		'avgCycleSeconds', avg_cycle_seconds,
 		'medianCycleSeconds', median_cycle_seconds,
 		'p50CycleSeconds', p50_cycle_seconds,
 		'p90CycleSeconds', p90_cycle_seconds,
 		'p95CycleSeconds', p95_cycle_seconds,
 		'violatedCases', violated_cases,
 		'violationRate', violation_rate
-	) FROM summary_stats), '{"totalCases":0,"totalTransitions":0,"reworkRate":0,"medianCycleSeconds":0,"p50CycleSeconds":0,"p90CycleSeconds":0,"p95CycleSeconds":0,"violatedCases":0,"violationRate":0}'::jsonb)::text`,
+	) FROM summary_stats), '{"totalCases":0,"totalTransitions":0,"reworkRate":0,"avgCycleSeconds":0,"medianCycleSeconds":0,"p50CycleSeconds":0,"p90CycleSeconds":0,"p95CycleSeconds":0,"violatedCases":0,"violationRate":0}'::jsonb)::text`,
 		eventsCTE, termArg, refNowArg, slaArg, q.TopVariants)
 
 	return sql, b.args, nil

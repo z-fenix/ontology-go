@@ -4545,9 +4545,24 @@ paths:
       summary: Evaluate all sections of a live report in real time under caller permissions
       tags:
       - reports
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                parameters:
+                  $ref: '#/components/schemas/LiveReportParameterValues'
       responses:
         '200':
-          description: Security-trimmed evaluated live report.
+          description: >-
+            Security-trimmed evaluated live report. A section whose object set parameter was not given has an error
+            instead of data.
+        '400':
+          description: >-
+            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS for a missing required
+            parameter or a value that does not fit its parameter.
   /api/v1/ontologies/{ont}/reports/{reportId}/export-pdf:
     parameters:
     - name: ont
@@ -4565,9 +4580,24 @@ paths:
       summary: Generate an air-gapped pure-Go watermarked CJK PDF from live caller-trimmed report data and log to audit.read_log
       tags:
       - reports
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                parameters:
+                  $ref: '#/components/schemas/LiveReportParameterValues'
+                justification:
+                  type: string
       responses:
         '200':
           description: Watermarked PDF attachment stream.
+        '400':
+          description: >-
+            INVALID_BODY for a body that is not JSON or has unknown fields, INVALID_REPORT_PARAMS for a missing required
+            parameter or a value that does not fit its parameter.
         '428':
           description: Checkpoint justification required for sensitive/marking-protected reports.
   /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers:
@@ -4610,8 +4640,7 @@ paths:
                 savedObjectSetId:
                   type: string
                 parameters:
-                  type: object
-                  additionalProperties: true
+                  $ref: '#/components/schemas/LiveReportParameterValues'
                 justification:
                   type: string
       responses:
@@ -6646,6 +6675,12 @@ components:
           type: number
         isTerminal:
           type: boolean
+    LiveReportParameterValues:
+      type: object
+      description: >-
+        Values by parameter name. An objectSet parameter takes a list of primary keys (strings) or an object set; an
+        empty list is an empty set.
+      additionalProperties: true
     ProcessFlowEdge:
       type: object
       required:
@@ -6667,6 +6702,14 @@ components:
           type: number
         medianTransitionSeconds:
           type: number
+        avgTransitionSeconds:
+          type: number
+        p90TransitionSeconds:
+          type: number
+        slaBreachCount:
+          type: integer
+          format: int64
+          description: Transitions that took longer than slaThresholdSeconds; 0 without a threshold.
         isRework:
           type: boolean
         isCrossObject:
@@ -6786,6 +6829,8 @@ components:
           type: integer
           format: int64
         reworkRate:
+          type: number
+        avgCycleSeconds:
           type: number
         medianCycleSeconds:
           type: number

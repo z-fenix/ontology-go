@@ -239,6 +239,23 @@ VALUES ('org_chain_it', 'chain_proc_it', $1, $2, $3, 'MODIFY', 'ACTION', 'tester
 	if math.Abs(res.StageFunnel[2].ConversionFromStart-0.75) > 1e-4 {
 		t.Fatalf("expected stage 2 conversion 0.75, got %f", res.StageFunnel[2].ConversionFromStart)
 	}
+	// Cycles: 7200 s, 9000 s, 43200 s and 72000 s. Requisitions were approved after 1800 s, 1800 s and 3600 s;
+	// PO3 waited 7200 s and SHP3 travelled 21600 s, longer than the SLA of 14400 s.
+	if sum := res.Summary; math.Abs(sum.AvgCycleSeconds-32850) > 1e-3 || math.Abs(sum.MedianCycleSeconds-26100) > 1e-3 {
+		t.Errorf("cycle average %v and median %v, want 32850 and 26100", sum.AvgCycleSeconds, sum.MedianCycleSeconds)
+	}
+	for _, e := range res.Edges {
+		switch e.FromState + " -> " + e.ToState {
+		case "Requisition:DRAFT -> Requisition:APPROVED":
+			if math.Abs(e.MedianTransitionSeconds-1800) > 1e-3 || math.Abs(e.AvgTransitionSeconds-2400) > 1e-3 || math.Abs(e.P90TransitionSeconds-3240) > 1e-3 || e.SLABreachCount != 0 {
+				t.Errorf("edge %+v, want median 1800, average 2400, P90 3240 and no SLA breach", e)
+			}
+		case "Shipment:DISPATCHED -> Shipment:DELIVERED":
+			if e.Count != 3 || e.SLABreachCount != 1 {
+				t.Errorf("edge %+v, want 3 transitions and 1 SLA breach", e)
+			}
+		}
+	}
 	sawCross := false
 	for _, e := range res.Edges {
 		if e.IsCrossObject {

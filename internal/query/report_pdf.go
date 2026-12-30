@@ -668,8 +668,9 @@ func (h *Handler) renderLiveReport(w http.ResponseWriter, r *http.Request) {
 	}
 	reportID := chi.URLParam(r, "reportId")
 	var req RenderLiveReportRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decode(w, r, &req)
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
 	ev, err := h.Service.EvaluateLiveReportWithParams(r.Context(), c, reportID, req.Parameters)
 	if err != nil {
@@ -698,8 +699,9 @@ func (h *Handler) exportLiveReportPDF(w http.ResponseWriter, r *http.Request) {
 	}
 	reportID := chi.URLParam(r, "reportId")
 	var req ExportLiveReportPDFRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decode(w, r, &req)
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
 	just := strings.TrimSpace(req.Justification)
 	if just == "" {
