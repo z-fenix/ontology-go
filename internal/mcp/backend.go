@@ -391,6 +391,42 @@ func (b *Backend) TimeSeriesRollup(ctx context.Context, h http.Header, body map[
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
 }
 
+// TimeSeriesCorrelate computes Pearson & Spearman lead/lag cross-correlation across two authorized series.
+func (b *Backend) TimeSeriesCorrelate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/correlate"
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
+// TimeSeriesEventsOverlay extracts security-trimmed ontology state transitions and action runs in a time window.
+func (b *Backend) TimeSeriesEventsOverlay(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/events-overlay"
+	var extra map[string]string
+	if sid := strings.TrimSpace(scenarioID); sid != "" {
+		extra = map[string]string{"X-Onto-Scenario": sid}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, extra)
+}
+
+// GraphAnalytics runs security-trimmed subgraph topology algorithms (PageRank, degree, betweenness, components).
+func (b *Backend) GraphAnalytics(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/graph/analytics"
+	var extra map[string]string
+	if sid := strings.TrimSpace(scenarioID); sid != "" {
+		extra = map[string]string{"X-Onto-Scenario": sid}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, extra)
+}
+
+// GraphMotifs finds security-trimmed multi-hop paths matching an ordered typed motif pattern.
+func (b *Backend) GraphMotifs(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/graph/motifs"
+	var extra map[string]string
+	if sid := strings.TrimSpace(scenarioID); sid != "" {
+		extra = map[string]string{"X-Onto-Scenario": sid}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, extra)
+}
+
 // GetObjectMediaReferenceMeta fetches governed metadata and chunks for a mediaReference property on an object.
 func (b *Backend) GetObjectMediaReferenceMeta(ctx context.Context, h http.Header, typ, pk, prop string) (map[string]any, error) {
 	p := b.objectsPath(typ, pk, "media", prop) + "?meta=true"

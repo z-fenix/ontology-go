@@ -353,10 +353,17 @@ export function ProcessFlowDiagram({
             if (!fromPos || !toPos) return null;
 
             const isBackwardOrRework = edge.isRework || fromIdx >= toIdx;
+            const isCrossObj = Boolean(edge.isCrossObject);
             const strokeWidth = Math.max(1.8, Math.min(5.2, 1.8 + edge.ratio * 3.4));
             const edgeKey = `${edge.fromState}->${edge.toState}`;
             const selected = activeCohort?.kind === "edge" && activeCohort.key === edgeKey;
-            const strokeColor = selected ? "#38bdf8" : isBackwardOrRework ? "#f59e0b" : "#60a5fa";
+            const strokeColor = selected
+              ? "#38bdf8"
+              : isBackwardOrRework
+                ? "#f59e0b"
+                : isCrossObj
+                  ? "#a78bfa"
+                  : "#60a5fa";
 
             let pathD = "";
             let labelX = 0;
@@ -411,7 +418,7 @@ export function ProcessFlowDiagram({
                   fill="none"
                   stroke={strokeColor}
                   strokeWidth={strokeWidth}
-                  strokeDasharray={isBackwardOrRework ? "6 4" : undefined}
+                  strokeDasharray={isBackwardOrRework ? "6 4" : isCrossObj ? "4 3" : undefined}
                   markerEnd={isBackwardOrRework ? "url(#pf-arrow-rework)" : "url(#pf-arrow-normal)"}
                   opacity={selected ? 1 : 0.9}
                 />
@@ -559,7 +566,145 @@ export function ProcessFlowDiagram({
             {t("processFlow.nodeSlaBreach")}
           </span>
         )}
+        {data.edges.some((e) => e.isCrossObject) && (
+          <span className="inline-flex items-center gap-1" style={{ color: "#a78bfa" }}>
+            <GitBranch size={12} />
+            {t("processRootCause.crossObjectBadge")}
+          </span>
+        )}
       </div>
+
+      {/* Interlinked Multi-Object Stage Funnel */}
+      {data.stageFunnel && data.stageFunnel.length > 0 && (
+        <div
+          className="rounded-lg border overflow-hidden"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+          data-testid="process-stage-funnel"
+        >
+          <div
+            className="px-3 py-2 text-[11.5px] font-semibold border-b"
+            style={{
+              borderColor: "var(--border-subtle)",
+              background: "var(--bg-subtle)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            {t("processRootCause.funnelTitle")}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[12px]">
+              <thead>
+                <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                  <th className="px-3 py-1.5 font-medium">{t("processRootCause.colStage")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("processRootCause.colStageObject")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colReached")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colConvStart")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colConvPrev")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colHandoffMedian")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colStageDwell")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.stageFunnel.map((sf) => (
+                  <tr key={sf.stageIndex} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                    <td className="px-3 py-2 font-mono font-semibold" style={{ color: "var(--accent)" }}>
+                      #{sf.stageIndex + 1}
+                    </td>
+                    <td className="px-3 py-2" style={{ color: "var(--text-primary)" }}>
+                      <span className="font-semibold">{sf.objectType}</span>
+                      {sf.linkFromPrev && (
+                        <span className="ml-1.5 text-[11px] font-mono" style={{ color: "#a78bfa" }}>
+                          via {sf.linkFromPrev}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold" style={{ color: "var(--text-primary)" }}>
+                      {sf.reachedCases}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {(sf.conversionFromStart * 100).toFixed(1)}%
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {(sf.conversionFromPrev * 100).toFixed(1)}%
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {formatProcessDuration(sf.medianHandoffWaitSeconds, locale)} /{" "}
+                      {formatProcessDuration(sf.p90HandoffWaitSeconds, locale)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {formatProcessDuration(sf.medianStageDwellSeconds, locale)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Root-Cause SLA Violation Lift Ratio Attribution Table */}
+      {data.rootCauseAttributions && data.rootCauseAttributions.length > 0 && (
+        <div
+          className="rounded-lg border overflow-hidden"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+          data-testid="process-root-cause-table"
+        >
+          <div
+            className="px-3 py-2 text-[11.5px] font-semibold border-b"
+            style={{
+              borderColor: "var(--border-subtle)",
+              background: "var(--bg-subtle)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            {t("processRootCause.rootCauseTitle")}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[12px]">
+              <thead>
+                <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                  <th className="px-3 py-1.5 font-medium">{t("processRootCause.colDimension")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("processRootCause.colDimValue")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colSupport")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colViolationRate")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colLiftRatio")}</th>
+                  <th className="px-3 py-1.5 font-medium text-right">{t("processRootCause.colMedianCycle")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rootCauseAttributions.map((rc, idx) => (
+                  <tr
+                    key={`${rc.dimension}:${rc.value}:${idx}`}
+                    className="border-b"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <td className="px-3 py-2 font-mono text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                      {rc.dimension}
+                    </td>
+                    <td className="px-3 py-2 font-semibold" style={{ color: "var(--text-primary)" }}>
+                      {rc.value}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {rc.supportCount} ({(rc.supportShare * 100).toFixed(0)}%)
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {(rc.violationRate * 100).toFixed(1)}% ({(rc.baselineViolationRate * 100).toFixed(1)}%)
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono">
+                      <Badge tone={rc.liftRatio >= 1.5 ? "red" : rc.liftRatio >= 1.1 ? "amber" : "green"} mono>
+                        {rc.liftRatio.toFixed(2)}x
+                      </Badge>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {formatProcessDuration(rc.medianCycleSeconds, locale)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Top Path Variants Table */}
       {data.topVariants.length > 0 && (

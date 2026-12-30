@@ -22,16 +22,60 @@ const (
 	DefaultProcessTopVariants = 10
 	// MaxProcessTopVariants bounds the maximum number of path variants returned.
 	MaxProcessTopVariants = 50
+	// MaxProcessStages caps how many interlinked object stages can be chained in one process mining query.
+	MaxProcessStages = 6
+	// MaxProcessRootCauseDimensions caps how many attribution dimensions can be requested in one query.
+	MaxProcessRootCauseDimensions = 10
+	// MaxRootCauseValuesPerDimension bounds attribution rows emitted per dimension.
+	MaxRootCauseValuesPerDimension = 25
 )
 
 // ErrProcessWindowTooLarge is returned when a process mining query exceeds MaxProcessCases or MaxProcessEvents.
 var ErrProcessWindowTooLarge = errors.New("process mining query exceeds window limits")
+
+// ProcessStageSpec declares one object stage in an interlinked multi-object process mining query.
+type ProcessStageSpec struct {
+	ObjectType     string   `json:"objectType"`
+	StateProperty  string   `json:"stateProperty,omitempty"`
+	LinkFromPrev   string   `json:"linkFromPrev,omitempty"`
+	TerminalStates []string `json:"terminalStates,omitempty"`
+}
+
+// ProcessStageFunnelStep summarizes conversion and cross-object handoff wait times for one stage.
+type ProcessStageFunnelStep struct {
+	StageIndex               int     `json:"stageIndex"`
+	ObjectType               string  `json:"objectType"`
+	StateProperty            string  `json:"stateProperty,omitempty"`
+	LinkFromPrev             string  `json:"linkFromPrev,omitempty"`
+	ReachedCases             int64   `json:"reachedCases"`
+	ConversionFromStart      float64 `json:"conversionFromStart"`
+	ConversionFromPrev       float64 `json:"conversionFromPrev"`
+	MedianHandoffWaitSeconds float64 `json:"medianHandoffWaitSeconds"`
+	P90HandoffWaitSeconds    float64 `json:"p90HandoffWaitSeconds"`
+	P95HandoffWaitSeconds    float64 `json:"p95HandoffWaitSeconds"`
+	MedianStageDwellSeconds  float64 `json:"medianStageDwellSeconds"`
+}
+
+// ProcessRootCauseAttribution ranks discrete dimension values by slow/non-compliant risk Lift Ratio.
+type ProcessRootCauseAttribution struct {
+	Dimension             string  `json:"dimension"`
+	Value                 string  `json:"value"`
+	SupportCount          int64   `json:"supportCount"`
+	SupportShare          float64 `json:"supportShare"`
+	ViolatedCount         int64   `json:"violatedCount"`
+	ViolationRate         float64 `json:"violationRate"`
+	BaselineViolationRate float64 `json:"baselineViolationRate"`
+	LiftRatio             float64 `json:"liftRatio"`
+	MedianCycleSeconds    float64 `json:"medianCycleSeconds"`
+}
 
 // ProcessFlowQuery configures a SQL-pushed state-machine process mining query over obj_history.object_snapshot.
 type ProcessFlowQuery struct {
 	ObjectType          string
 	StateProperty       string
 	Set                 *ObjectSetDef
+	Stages              []ProcessStageSpec
+	RootCauseDimensions []string
 	From                time.Time
 	To                  time.Time
 	SLAThresholdSeconds float64
@@ -64,6 +108,7 @@ type ProcessFlowEdge struct {
 	Ratio                   float64 `json:"ratio"`
 	MedianTransitionSeconds float64 `json:"medianTransitionSeconds"`
 	IsRework                bool    `json:"isRework"`
+	IsCrossObject           bool    `json:"isCrossObject,omitempty"`
 }
 
 // ProcessFlowVariant summarizes one distinct end-to-end state sequence path.
@@ -81,15 +126,22 @@ type ProcessFlowSummary struct {
 	TotalTransitions   int64   `json:"totalTransitions"`
 	ReworkRate         float64 `json:"reworkRate"`
 	MedianCycleSeconds float64 `json:"medianCycleSeconds"`
+	P50CycleSeconds    float64 `json:"p50CycleSeconds"`
+	P90CycleSeconds    float64 `json:"p90CycleSeconds"`
+	P95CycleSeconds    float64 `json:"p95CycleSeconds"`
+	ViolatedCases      int64   `json:"violatedCases"`
+	ViolationRate      float64 `json:"violationRate"`
 	ScenarioID         string  `json:"scenarioId,omitempty"`
 }
 
 // ProcessFlowResult is the complete output of a state-machine process mining query.
 type ProcessFlowResult struct {
-	Nodes       []ProcessFlowNode    `json:"nodes"`
-	Edges       []ProcessFlowEdge    `json:"edges"`
-	TopVariants []ProcessFlowVariant `json:"topVariants"`
-	Summary     ProcessFlowSummary   `json:"summary"`
+	Nodes                 []ProcessFlowNode             `json:"nodes"`
+	Edges                 []ProcessFlowEdge             `json:"edges"`
+	TopVariants           []ProcessFlowVariant          `json:"topVariants"`
+	StageFunnel           []ProcessStageFunnelStep      `json:"stageFunnel,omitempty"`
+	RootCauseAttributions []ProcessRootCauseAttribution `json:"rootCauseAttributions,omitempty"`
+	Summary               ProcessFlowSummary            `json:"summary"`
 }
 
 func emptyProcessFlowResult(scenarioID string) *ProcessFlowResult {
@@ -104,10 +156,19 @@ func emptyProcessFlowResult(scenarioID string) *ProcessFlowResult {
 }
 
 func normalizeProcessFlowQuery(q ProcessFlowQuery) (ProcessFlowQuery, error) {
+	if len(q.Stages) > MaxProcessStages {
+		return q, fmt.Errorf("%w: stages exceeds maximum %d", ErrInvalidQuery, MaxProcessStages)
+	}
+	if len(q.RootCauseDimensions) > MaxProcessRootCauseDimensions {
+		return q, fmt.Errorf("%w: rootCauseDimensions exceeds maximum %d", ErrInvalidQuery, MaxProcessRootCauseDimensions)
+	}
+	if len(q.Stages) > 0 && strings.TrimSpace(q.ObjectType) == "" {
+		q.ObjectType = strings.TrimSpace(q.Stages[0].ObjectType)
+	}
 	if strings.TrimSpace(q.ObjectType) == "" {
 		return q, fmt.Errorf("%w: objectType is required", ErrInvalidQuery)
 	}
-	if strings.TrimSpace(q.StateProperty) == "" {
+	if len(q.Stages) == 0 && strings.TrimSpace(q.StateProperty) == "" {
 		return q, fmt.Errorf("%w: stateProperty is required", ErrInvalidQuery)
 	}
 	if q.Set == nil {
@@ -410,6 +471,7 @@ case_stats AS (
 		pk,
 		ARRAY_AGG(state ORDER BY step_no ASC) AS path,
 		BOOL_OR(is_rework_step) AS has_rework,
+		BOOL_OR(%[4]s > 0.0 AND dwell_seconds IS NOT NULL AND dwell_seconds > %[4]s) AS has_sla_step_breach,
 		CASE
 			WHEN BOOL_OR(step_no = total_steps AND is_terminal) THEN
 				GREATEST(0.0::float8, EXTRACT(EPOCH FROM (MAX(ts) - MIN(ts)))::float8)
@@ -419,7 +481,7 @@ case_stats AS (
 	FROM enriched_steps
 	GROUP BY pk
 ),
-summary_stats AS (
+summary_raw AS (
 	SELECT
 		COUNT(*)::bigint AS total_cases,
 		COALESCE((SELECT SUM(cnt)::bigint FROM edge_raw), 0::bigint) AS total_transitions,
@@ -427,8 +489,28 @@ summary_stats AS (
 			WHEN COUNT(*) > 0 THEN (COUNT(*) FILTER (WHERE has_rework))::float8 / COUNT(*)::float8
 			ELSE 0.0::float8
 		END AS rework_rate,
-		COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY end_to_end_seconds), 0.0::float8) AS median_cycle_seconds
+		percentile_cont(ARRAY[0.5, 0.9, 0.95]) WITHIN GROUP (ORDER BY end_to_end_seconds) AS cycle_pcts,
+		CASE
+			WHEN %[4]s > 0.0 THEN COUNT(*) FILTER (WHERE end_to_end_seconds > %[4]s OR has_sla_step_breach)::bigint
+			ELSE COUNT(*) FILTER (WHERE has_rework)::bigint
+		END AS violated_cases
 	FROM case_stats
+),
+summary_stats AS (
+	SELECT
+		total_cases,
+		total_transitions,
+		rework_rate,
+		COALESCE(cycle_pcts[1], 0.0::float8) AS median_cycle_seconds,
+		COALESCE(cycle_pcts[1], 0.0::float8) AS p50_cycle_seconds,
+		COALESCE(cycle_pcts[2], 0.0::float8) AS p90_cycle_seconds,
+		COALESCE(cycle_pcts[3], 0.0::float8) AS p95_cycle_seconds,
+		violated_cases,
+		CASE
+			WHEN total_cases > 0 THEN violated_cases::float8 / total_cases::float8
+			ELSE 0.0::float8
+		END AS violation_rate
+	FROM summary_raw
 ),
 variant_stats AS (
 	SELECT
@@ -477,8 +559,13 @@ SELECT
 		'totalCases', total_cases,
 		'totalTransitions', total_transitions,
 		'reworkRate', rework_rate,
-		'medianCycleSeconds', median_cycle_seconds
-	) FROM summary_stats), '{"totalCases":0,"totalTransitions":0,"reworkRate":0,"medianCycleSeconds":0}'::jsonb)::text`,
+		'medianCycleSeconds', median_cycle_seconds,
+		'p50CycleSeconds', p50_cycle_seconds,
+		'p90CycleSeconds', p90_cycle_seconds,
+		'p95CycleSeconds', p95_cycle_seconds,
+		'violatedCases', violated_cases,
+		'violationRate', violation_rate
+	) FROM summary_stats), '{"totalCases":0,"totalTransitions":0,"reworkRate":0,"medianCycleSeconds":0,"p50CycleSeconds":0,"p90CycleSeconds":0,"p95CycleSeconds":0,"violatedCases":0,"violationRate":0}'::jsonb)::text`,
 		eventsCTE, termArg, refNowArg, slaArg, q.TopVariants)
 
 	return sql, b.args, nil
@@ -499,6 +586,10 @@ func (s *Store) AnalyzeProcessFlow(ctx context.Context, ont *spec.CompiledOntolo
 	}
 	now := time.Now().UTC()
 	refNow := processRefNow(q, now)
+
+	if len(q.Stages) > 0 {
+		return s.analyzeInterlinkedProcessFlow(ctx, ont, q, ov, now)
+	}
 
 	var result *ProcessFlowResult
 	err = s.withQueryDB(ctx, func(db DB) error {
@@ -580,6 +671,13 @@ func (s *Store) AnalyzeProcessFlow(ctx context.Context, ont *spec.CompiledOntolo
 		}
 		if out.TopVariants == nil {
 			out.TopVariants = []ProcessFlowVariant{}
+		}
+		if len(q.RootCauseDimensions) > 0 {
+			attrs, rerr := s.computeSingleObjectRootCauses(ctx, db, ont, q, ov, refNow)
+			if rerr != nil {
+				return rerr
+			}
+			out.RootCauseAttributions = attrs
 		}
 		result = out
 		return nil

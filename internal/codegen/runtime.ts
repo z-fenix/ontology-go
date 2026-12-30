@@ -646,11 +646,46 @@ export interface SecurityExplainResult {
   actions: SecurityExplainAction[];
 }
 
+export interface ProcessStageSpec {
+  objectType: string;
+  stateProperty?: string;
+  linkFromPrev?: string;
+  terminalStates?: string[];
+}
+
+export interface ProcessStageFunnelStep {
+  stageIndex: number;
+  objectType: string;
+  stateProperty?: string;
+  linkFromPrev?: string;
+  reachedCases: number;
+  conversionFromStart: number;
+  conversionFromPrev: number;
+  medianHandoffWaitSeconds: number;
+  p90HandoffWaitSeconds: number;
+  p95HandoffWaitSeconds: number;
+  medianStageDwellSeconds: number;
+}
+
+export interface ProcessRootCauseAttribution {
+  dimension: string;
+  value: string;
+  supportCount: number;
+  supportShare: number;
+  violatedCount: number;
+  violationRate: number;
+  baselineViolationRate: number;
+  liftRatio: number;
+  medianCycleSeconds: number;
+}
+
 export interface ProcessAnalyzeRequest {
   objectType?: string;
   objectSet?: ObjectSetDef | ObjectSetExpr<any, any>;
   where?: Where<string>;
   stateProperty?: string;
+  stages?: ProcessStageSpec[];
+  rootCauseDimensions?: string[];
   from?: string;
   to?: string;
   slaThresholdSeconds?: number;
@@ -681,6 +716,7 @@ export interface ProcessFlowEdge {
   ratio: number;
   medianTransitionSeconds: number;
   isRework: boolean;
+  isCrossObject?: boolean;
 }
 
 export interface ProcessFlowVariant {
@@ -696,6 +732,11 @@ export interface ProcessFlowSummary {
   totalTransitions: number;
   reworkRate: number;
   medianCycleSeconds: number;
+  p50CycleSeconds?: number;
+  p90CycleSeconds?: number;
+  p95CycleSeconds?: number;
+  violatedCases?: number;
+  violationRate?: number;
   scenarioId?: string;
 }
 
@@ -708,9 +749,146 @@ export interface ProcessAnalyzeResponse {
   nodes: ProcessFlowNode[];
   edges: ProcessFlowEdge[];
   topVariants: ProcessFlowVariant[];
+  stageFunnel?: ProcessStageFunnelStep[];
+  rootCauseAttributions?: ProcessRootCauseAttribution[];
   summary: ProcessFlowSummary;
   ontologyVersion: number;
   visibility: Visibility | string;
+}
+
+export interface GraphNodeRef {
+  objectType: string;
+  pk: PK;
+}
+
+export interface GraphPathEdge {
+  fromObjectType: string;
+  fromPk: PK;
+  toObjectType: string;
+  toPk: PK;
+  linkType: string;
+  navName: string;
+}
+
+export interface GraphPathNode {
+  objectType: string;
+  pk: PK;
+  title: string;
+  properties?: Record<string, unknown>;
+  __redacted?: string[];
+  markings?: string[];
+}
+
+export interface ShortestPathRequest {
+  from: GraphNodeRef;
+  to: GraphNodeRef;
+  maxHops?: number;
+  maxVisited?: number;
+  linkTypes?: string[];
+  asOf?: string;
+  ontologyVersion?: number;
+}
+
+export interface ShortestPathResult {
+  found: boolean;
+  hops: number;
+  visitedCount: number;
+  path: GraphPathNode[];
+  edges: GraphPathEdge[];
+  asOf?: string;
+  ontologyVersion: number;
+}
+
+export interface GraphAnalyticsRequest {
+  seeds?: GraphNodeRef[];
+  objectSet?: ObjectSetDef | ObjectSetExpr<any, any>;
+  linkTypes?: string[];
+  maxHops?: number;
+  maxNodes?: number;
+  maxEdges?: number;
+  algorithms?: Array<"pagerank" | "degree" | "betweenness" | "components" | string>;
+  directed?: boolean;
+  dampingFactor?: number;
+  scenarioId?: string;
+  compareBaseline?: boolean;
+  includeEdges?: boolean;
+  ontologyVersion?: number;
+}
+
+export interface GraphNodeMetrics {
+  objectType: string;
+  pk: PK;
+  title: string;
+  hop: number;
+  inDegree: number;
+  outDegree: number;
+  totalDegree: number;
+  degreeDelta?: number;
+  pageRank: number;
+  pageRankDelta?: number;
+  betweenness: number;
+  betweennessDelta?: number;
+  componentId: number;
+  componentSize: number;
+  baselineComponentId?: number;
+}
+
+export interface GraphComponentSummary {
+  componentId: number;
+  size: number;
+  sampleNodes: GraphNodeRef[];
+}
+
+export interface GraphAnalyticsResult {
+  ontologyVersion: number;
+  scenarioId?: string;
+  algorithms: string[];
+  nodeCount: number;
+  edgeCount: number;
+  componentCount: number;
+  baselineComponentCount?: number;
+  componentSplitDelta?: number;
+  removedNodes?: GraphNodeRef[];
+  nodes: GraphNodeMetrics[];
+  components: GraphComponentSummary[];
+  edges?: GraphPathEdge[];
+}
+
+export interface GraphMotifHop {
+  fromType: string;
+  link: string;
+  direction?: "OUTBOUND" | "INBOUND" | "ANY" | string;
+  toType: string;
+  nodeWhere?: Where<string>;
+  edgeWhere?: Where<string>;
+}
+
+export interface GraphMotifRequest {
+  seeds?: GraphNodeRef[];
+  objectSet?: ObjectSetDef | ObjectSetExpr<any, any>;
+  startWhere?: Where<string>;
+  hops: GraphMotifHop[];
+  allowCycles?: boolean;
+  limit?: number;
+  maxNodes?: number;
+  maxEdges?: number;
+  scenarioId?: string;
+  ontologyVersion?: number;
+}
+
+export interface GraphMotifMatch {
+  nodes: GraphPathNode[];
+  edges: GraphPathEdge[];
+}
+
+export interface GraphMotifResult {
+  ontologyVersion: number;
+  scenarioId?: string;
+  matchCount: number;
+  truncated?: boolean;
+  exploredNodes: number;
+  exploredEdges: number;
+  paths: GraphMotifMatch[];
 }
 
 export interface DuplicateFieldScore {
@@ -949,6 +1127,8 @@ export interface TimeSeriesFormulaStep {
     | "binaryOp"
     | "zscoreAnomaly"
     | "detectWindows"
+    | "convertUnit"
+    | "forecast"
     | string;
   input?: string;
   left?: string;
@@ -961,6 +1141,16 @@ export interface TimeSeriesFormulaStep {
   thresholdValue?: number;
   minDuration?: string;
   maxGap?: string;
+  fromUnit?: string;
+  toUnit?: string;
+  method?: "linear" | "holt_winters" | string;
+  forecastMethod?: "linear" | "holt_winters" | string;
+  horizonSteps?: number;
+  periodSteps?: number;
+  damping?: number;
+  alpha?: number;
+  beta?: number;
+  gamma?: number;
 }
 
 export interface TimeSeriesFormulaRequest {
@@ -980,6 +1170,78 @@ export interface TimeSeriesFormulaPoint {
   lowerBand?: number;
   zscore?: number;
   anomaly?: boolean;
+  forecast?: boolean;
+  lower80?: number;
+  upper80?: number;
+  lower95?: number;
+  upper95?: number;
+}
+
+export interface TimeSeriesCorrelateRequest {
+  left: TimeSeriesFormulaRef;
+  right: TimeSeriesFormulaRef;
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: string;
+  maxLagSteps?: number;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesLagCorrelation {
+  lagSteps: number;
+  lagOffsetSeconds: number;
+  overlapCount: number;
+  pearson: number;
+  spearman: number;
+}
+
+export interface TimeSeriesCorrelateResult {
+  ontologyVersion: number;
+  interval: string;
+  stepIntervalSeconds: number;
+  alignedPointCount: number;
+  maxLagSteps: number;
+  bestPearsonLag: number;
+  bestPearson: number;
+  bestSpearmanLag: number;
+  bestSpearman: number;
+  lags: TimeSeriesLagCorrelation[];
+}
+
+export interface TimeSeriesEventsOverlayRequest {
+  objectType: string;
+  pk: PK;
+  from?: string;
+  to?: string;
+  properties?: string[];
+  includeActions?: boolean;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesOverlayEvent {
+  ts: string;
+  kind: "STATE_TRANSITION" | "PROPERTY_CHANGE" | "ACTION_EXECUTED" | string;
+  objectType: string;
+  pk: PK;
+  property?: string;
+  fromValue?: unknown;
+  toValue?: unknown;
+  actionType?: string;
+  actionRid?: string;
+  actor?: string;
+  summary: string;
+}
+
+export interface TimeSeriesEventsOverlayResult {
+  objectType: string;
+  pk: PK;
+  from?: string;
+  to?: string;
+  ontologyVersion: number;
+  events: TimeSeriesOverlayEvent[];
 }
 
 export interface TimeWindow {
@@ -2061,6 +2323,16 @@ export class TimeSeriesClient {
   rollup(req: TimeSeriesRollupRequest): Promise<TimeSeriesRollupResult> {
     return this.t.request("query", "POST", "/timeseries/rollup", req);
   }
+
+  /** Computes Pearson & Spearman cross-correlation curves across [-maxLagSteps, +maxLagSteps] for two authorized timeseries. */
+  correlate(req: TimeSeriesCorrelateRequest): Promise<TimeSeriesCorrelateResult> {
+    return this.t.request("query", "POST", "/timeseries/correlate", req);
+  }
+
+  /** Extracts security-trimmed ontology state transitions and action runs within a time window for chart overlay. */
+  eventsOverlay(req: TimeSeriesEventsOverlayRequest): Promise<TimeSeriesEventsOverlayResult> {
+    return this.t.request("query", "POST", "/timeseries/events-overlay", req);
+  }
 }
 
 /** Client operations for permanent, shareable SavedObjectSets (/savedObjectSets). */
@@ -2308,5 +2580,30 @@ export class EntityResolutionClient {
 
   previewMerge(objectType: string, req: DuplicateMergePreviewRequest): Promise<DuplicateMergePreviewResult> {
     return this.t.request("query", "POST", `/objects/${encodeURIComponent(objectType)}/duplicates/preview-merge`, req);
+  }
+}
+
+/** Client operations for security-trimmed graph topology analytics, motif matching, and shortest paths (/graph/*). */
+export class GraphClient {
+  constructor(private readonly t: Transport) {}
+
+  analytics(req: GraphAnalyticsRequest): Promise<GraphAnalyticsResult> {
+    const wire: Record<string, unknown> = { ...req };
+    if (req.objectSet !== undefined) {
+      wire.objectSet = unwrapObjectSet(req.objectSet);
+    }
+    return this.t.request("query", "POST", "/graph/analytics", wire);
+  }
+
+  motifs(req: GraphMotifRequest): Promise<GraphMotifResult> {
+    const wire: Record<string, unknown> = { ...req };
+    if (req.objectSet !== undefined) {
+      wire.objectSet = unwrapObjectSet(req.objectSet);
+    }
+    return this.t.request("query", "POST", "/graph/motifs", wire);
+  }
+
+  shortestPath(req: ShortestPathRequest): Promise<ShortestPathResult> {
+    return this.t.request("query", "POST", "/graph/shortestPath", req);
   }
 }

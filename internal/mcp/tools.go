@@ -39,7 +39,11 @@ const (
 	ToolScenarioSweepMaterialize  = "scenario_sweep_materialize"
 	ToolTimeSeriesFormula         = "timeseries_formula"
 	ToolTimeSeriesRollup          = "timeseries_rollup"
+	ToolTimeSeriesCorrelate       = "timeseries_correlate"
+	ToolTimeSeriesEventsOverlay   = "timeseries_events_overlay"
 	ToolProcessFlowAnalyze        = "process_flow_analyze"
+	ToolGraphAnalytics            = "graph_analytics"
+	ToolGraphMotifs               = "graph_motifs"
 	ToolEntityDuplicatesScan      = "entity_duplicates_scan"
 	ToolEntityDuplicateCandidates = "entity_duplicate_candidates"
 	ToolEntityDuplicateDismiss    = "entity_duplicate_dismiss"
@@ -318,7 +322,7 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"asOf":           asOfSchema()}, "objectSet"),
 			Annotations: readOnly("Aggregate an ObjectSet")},
 		{Name: ToolTimeSeriesFormula, Title: "Evaluate a timeseries formula pipeline",
-			Description: "Run a deterministic multi-step timeseries formula pipeline (rollingMean, rollingStd, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows) over authorized timeseries properties.",
+			Description: "Run a deterministic multi-step timeseries formula pipeline (rollingMean, rollingStd, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, forecast) over authorized timeseries properties.",
 			InputSchema: schema(map[string]any{
 				"series": map[string]any{
 					"type": "array", "minItems": 1,
@@ -355,6 +359,14 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 							"maxGap":         map[string]any{"type": "string"},
 							"fromUnit":       map[string]any{"type": "string", "description": "Source physical unit when op is convertUnit"},
 							"toUnit":         map[string]any{"type": "string", "description": "Target physical unit when op is convertUnit"},
+							"method":         map[string]any{"type": "string", "enum": []string{"linear", "holt_winters"}, "description": "Forecast method when op is forecast"},
+							"forecastMethod": map[string]any{"type": "string", "enum": []string{"linear", "holt_winters"}},
+							"horizonSteps":   map[string]any{"type": "integer", "minimum": 1, "maximum": 365},
+							"periodSteps":    map[string]any{"type": "integer", "minimum": 0, "maximum": 365},
+							"damping":        map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+							"alpha":          map[string]any{"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+							"beta":           map[string]any{"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+							"gamma":          map[string]any{"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
 						},
 						"required": []string{"output", "op"},
 					},
@@ -378,13 +390,71 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
 			}, "objectSet", "property", "interval"),
 			Annotations: readOnly("Roll up fleet timeseries")},
-		{Name: ToolProcessFlowAnalyze, Title: "Analyze state-machine process flow and bottlenecks",
-			Description: "Run SQL-pushed process mining over an object type's state transition history (obj_history.object_snapshot) to compute node WIP, P50/P90/P95 dwell times, SLA breaches, rework loopback edges, and top path variants. Pass scenarioId to overlay Copy-on-Write Scenario state changes.",
+		{Name: ToolTimeSeriesCorrelate, Title: "Compute cross-series lead/lag correlation",
+			Description: "Compute Pearson and Spearman cross-correlation curves over [-maxLagSteps, +maxLagSteps] (<= 120) between two authorized timeseries properties (same or cross-object).",
 			InputSchema: schema(map[string]any{
-				"objectType":          objType,
-				"objectSet":           objectSetSchema(),
-				"where":               whereSchema(),
-				"stateProperty":       map[string]any{"type": "string", "description": "Optional stored enum state property (defaults to objectType's stateMachine.property)"},
+				"left": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"alias":      map[string]any{"type": "string"},
+						"objectType": objType,
+						"pk":         map[string]any{"type": "string"},
+						"property":   map[string]any{"type": "string"},
+					},
+					"required": []string{"objectType", "pk", "property"},
+				},
+				"right": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"alias":      map[string]any{"type": "string"},
+						"objectType": objType,
+						"pk":         map[string]any{"type": "string"},
+						"property":   map[string]any{"type": "string"},
+					},
+					"required": []string{"objectType", "pk", "property"},
+				},
+				"from":        map[string]any{"type": "string"},
+				"to":          map[string]any{"type": "string"},
+				"interval":    map[string]any{"type": "string"},
+				"agg":         map[string]any{"type": "string"},
+				"maxLagSteps": map[string]any{"type": "integer", "minimum": 0, "maximum": 120},
+				"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+			}, "left", "right"),
+			Annotations: readOnly("Correlate two timeseries")},
+		{Name: ToolTimeSeriesEventsOverlay, Title: "Overlay ontology state transitions and actions on a time window",
+			Description: "Fetch security-trimmed state transitions, property changes, and authorized [ActionLog] executions for an object in a time window.",
+			InputSchema: schema(map[string]any{
+				"objectType":     objType,
+				"pk":             map[string]any{"type": "string"},
+				"from":           map[string]any{"type": "string"},
+				"to":             map[string]any{"type": "string"},
+				"properties":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"includeActions": map[string]any{"type": "boolean"},
+				"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": 500},
+				"scenarioId":     map[string]any{"type": "string"},
+			}, "objectType", "pk"),
+			Annotations: readOnly("Overlay ontology events on timeseries")},
+		{Name: ToolProcessFlowAnalyze, Title: "Analyze state-machine and interlinked multi-object process flow",
+			Description: "Run SQL-pushed process mining over single or interlinked multi-object stages (up to 6 linked stages) to compute funnel conversion, cross-object wait bottlenecks, WIP, dwell percentiles, SLA breaches, rework loops, and root-cause Lift Ratio attributions.",
+			InputSchema: schema(map[string]any{
+				"objectType":    objType,
+				"objectSet":     objectSetSchema(),
+				"where":         whereSchema(),
+				"stateProperty": map[string]any{"type": "string", "description": "Optional stored enum state property (defaults to objectType's stateMachine.property)"},
+				"stages": map[string]any{
+					"type": "array", "maxItems": 6,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"objectType":     objType,
+							"stateProperty":  map[string]any{"type": "string"},
+							"linkFromPrev":   map[string]any{"type": "string"},
+							"terminalStates": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						},
+						"required": []string{"objectType"},
+					},
+				},
+				"rootCauseDimensions": map[string]any{"type": "array", "maxItems": 10, "items": map[string]any{"type": "string"}},
 				"from":                map[string]any{"type": "string", "description": "Inclusive RFC3339 start timestamp (defaults to 90 days ago)"},
 				"to":                  map[string]any{"type": "string", "description": "Inclusive RFC3339 end timestamp (defaults to now)"},
 				"slaThresholdSeconds": map[string]any{"type": "number", "minimum": 0, "description": "Optional per-state dwell SLA threshold in seconds"},
@@ -392,6 +462,67 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"scenarioId":          map[string]any{"type": "string", "description": "Optional Copy-on-Write Scenario ID to overlay simulated state transitions"},
 			}),
 			Annotations: readOnly("Analyze process flow")},
+		{Name: ToolGraphAnalytics, Title: "Run subgraph topology algorithms (PageRank, degree, betweenness, components)",
+			Description: "Extract a security-trimmed subgraph (<= 10,000 nodes / 50,000 edges) around seed objects or an ObjectSet and compute PageRank, degree, Brandes betweenness centrality, weakly connected components, and CoW Scenario split deltas.",
+			InputSchema: schema(map[string]any{
+				"seeds": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"objectType": objType,
+							"pk":         map[string]any{"type": "string"},
+						},
+						"required": []string{"objectType", "pk"},
+					},
+				},
+				"objectSet":       objectSetSchema(),
+				"linkTypes":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"maxHops":         map[string]any{"type": "integer", "minimum": 1, "maximum": 5},
+				"algorithms":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"pagerank", "degree", "betweenness", "components"}}},
+				"directed":        map[string]any{"type": "boolean"},
+				"dampingFactor":   map[string]any{"type": "number"},
+				"compareBaseline": map[string]any{"type": "boolean"},
+				"includeEdges":    map[string]any{"type": "boolean"},
+				"scenarioId":      map[string]any{"type": "string"},
+			}),
+			Annotations: readOnly("Analyze graph topology")},
+		{Name: ToolGraphMotifs, Title: "Match typed multi-hop graph path motifs",
+			Description: "Find all security-trimmed multi-hop instance paths matching an ordered typed motif pattern (1..5 hops) with optional nodeWhere/edgeWhere constraints.",
+			InputSchema: schema(map[string]any{
+				"seeds": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"objectType": objType,
+							"pk":         map[string]any{"type": "string"},
+						},
+						"required": []string{"objectType", "pk"},
+					},
+				},
+				"objectSet":   objectSetSchema(),
+				"startWhere":  whereSchema(),
+				"allowCycles": map[string]any{"type": "boolean"},
+				"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+				"scenarioId":  map[string]any{"type": "string"},
+				"hops": map[string]any{
+					"type": "array", "minItems": 1, "maxItems": 5,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"fromType":  objType,
+							"link":      map[string]any{"type": "string"},
+							"direction": map[string]any{"type": "string", "enum": []string{"OUTBOUND", "INBOUND", "ANY"}},
+							"toType":    objType,
+							"nodeWhere": whereSchema(),
+							"edgeWhere": whereSchema(),
+						},
+						"required": []string{"fromType", "link", "toType"},
+					},
+				},
+			}, "hops"),
+			Annotations: readOnly("Match graph motifs")},
 		{Name: ToolMediaReferenceMeta, Title: "Inspect a governed mediaReference property",
 			Description: "Read governed Media Set document metadata and authorized text chunks referenced by an object's mediaReference property under dual object + mediaSet authorization.",
 			InputSchema: schema(map[string]any{

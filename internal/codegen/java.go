@@ -933,6 +933,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final SecurityApi security;
         public final ProcessApi process;
         public final EntityResolutionApi entityResolution;
+        public final GraphApi graph;
 `)
 	if withMedia {
 		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
@@ -960,6 +961,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.security = new SecurityApi(t);
             this.process = new ProcessApi(t);
             this.entityResolution = new EntityResolutionApi(t);
+            this.graph = new GraphApi(t);
 `)
 	if withMedia {
 		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")
@@ -1004,6 +1006,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Accessor for scalable master-data entity resolution triage and survivorship preview operations. */
         public EntityResolutionApi entityResolution() {
             return this.entityResolution;
+        }
+
+        /** Accessor for security-trimmed graph topology analytics, motif matching, and shortest path operations. */
+        public GraphApi graph() {
+            return this.graph;
         }
 
         /** Cross-type or interface-scoped hybrid search with global RRF ranking and redaction-safe highlights. */

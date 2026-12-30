@@ -51,7 +51,11 @@ type Backend interface {
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	TimeSeriesRollup(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	TimeSeriesCorrelate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	TimeSeriesEventsOverlay(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
 	AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
+	GraphAnalytics(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
+	GraphMotifs(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
 	ScanDuplicates(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	ListDuplicateCandidates(ctx context.Context, h http.Header, typ, status string, minScore float64, limit, offset int) (map[string]any, error)
 	DismissDuplicateCandidate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
@@ -1389,7 +1393,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 	}})
 	tsStepInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesFormulaStepInput", Fields: gql.InputObjectConfigFieldMap{
 		"output":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
-		"op":             &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, or convertUnit."},
+		"op":             &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, or forecast."},
 		"input":          &gql.InputObjectFieldConfig{Type: gql.String},
 		"left":           &gql.InputObjectFieldConfig{Type: gql.String},
 		"right":          &gql.InputObjectFieldConfig{Type: gql.String},
@@ -1403,6 +1407,14 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"maxGap":         &gql.InputObjectFieldConfig{Type: gql.String},
 		"fromUnit":       &gql.InputObjectFieldConfig{Type: gql.String, Description: "Source physical unit when op is convertUnit."},
 		"toUnit":         &gql.InputObjectFieldConfig{Type: gql.String, Description: "Target physical unit when op is convertUnit."},
+		"method":         &gql.InputObjectFieldConfig{Type: gql.String, Description: "Forecast method: linear or holt_winters."},
+		"forecastMethod": &gql.InputObjectFieldConfig{Type: gql.String, Description: "Alias for method when op is forecast."},
+		"horizonSteps":   &gql.InputObjectFieldConfig{Type: gql.Int, Description: "Future prediction steps (1..365) when op is forecast."},
+		"periodSteps":    &gql.InputObjectFieldConfig{Type: gql.Int, Description: "Optional seasonal period (>=2) for holt_winters forecast."},
+		"damping":        &gql.InputObjectFieldConfig{Type: gql.Float, Description: "Optional trend damping factor in (0, 1]."},
+		"alpha":          &gql.InputObjectFieldConfig{Type: gql.Float},
+		"beta":           &gql.InputObjectFieldConfig{Type: gql.Float},
+		"gamma":          &gql.InputObjectFieldConfig{Type: gql.Float},
 	}})
 	tsFormulaPoint := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesFormulaPoint", Fields: gql.Fields{
 		"ts":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
@@ -1412,6 +1424,11 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"lowerBand": &gql.Field{Type: gql.Float, Resolve: srcField("lowerBand")},
 		"zscore":    &gql.Field{Type: gql.Float, Resolve: srcField("zscore")},
 		"anomaly":   &gql.Field{Type: gql.Boolean, Resolve: srcField("anomaly")},
+		"forecast":  &gql.Field{Type: gql.Boolean, Resolve: srcField("forecast")},
+		"lower80":   &gql.Field{Type: gql.Float, Resolve: srcField("lower80")},
+		"upper80":   &gql.Field{Type: gql.Float, Resolve: srcField("upper80")},
+		"lower95":   &gql.Field{Type: gql.Float, Resolve: srcField("lower95")},
+		"upper95":   &gql.Field{Type: gql.Float, Resolve: srcField("upper95")},
 	}})
 	tsWindow := gql.NewObject(gql.ObjectConfig{Name: "TimeWindow", Fields: gql.Fields{
 		"start":           &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("start")},
@@ -1549,6 +1566,235 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 	}
 
+	tsLagCorrObj := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesLagCorrelation", Fields: gql.Fields{
+		"lagSteps":         &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("lagSteps")},
+		"lagOffsetSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lagOffsetSeconds")},
+		"overlapCount":     &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("overlapCount")},
+		"pearson":          &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("pearson")},
+		"spearman":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("spearman")},
+	}})
+	tsCorrelateResultObj := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesCorrelateResult", Fields: gql.Fields{
+		"ontologyVersion":     &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"interval":            &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("interval")},
+		"stepIntervalSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("stepIntervalSeconds")},
+		"alignedPointCount":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("alignedPointCount")},
+		"maxLagSteps":         &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("maxLagSteps")},
+		"bestPearsonLag":      &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("bestPearsonLag")},
+		"bestPearson":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("bestPearson")},
+		"bestSpearmanLag":     &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("bestSpearmanLag")},
+		"bestSpearman":        &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("bestSpearman")},
+		"lags":                &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsLagCorrObj))), Resolve: srcField("lags")},
+	}})
+	if _, dup := query["timeseriesCorrelate"]; !dup {
+		query["timeseriesCorrelate"] = &gql.Field{
+			Type:        gql.NewNonNull(tsCorrelateResultObj),
+			Description: "Compute Pearson and Spearman cross-correlation across [-maxLagSteps, +maxLagSteps] for two authorized timeseries.",
+			Args: gql.FieldConfigArgument{
+				"left":        &gql.ArgumentConfig{Type: gql.NewNonNull(tsRefInput)},
+				"right":       &gql.ArgumentConfig{Type: gql.NewNonNull(tsRefInput)},
+				"from":        &gql.ArgumentConfig{Type: gql.String},
+				"to":          &gql.ArgumentConfig{Type: gql.String},
+				"interval":    &gql.ArgumentConfig{Type: gql.String},
+				"agg":         &gql.ArgumentConfig{Type: gql.String},
+				"maxLagSteps": &gql.ArgumentConfig{Type: gql.Int},
+				"limit":       &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"left": p.Args["left"], "right": p.Args["right"]}
+				for _, k := range []string{"from", "to", "interval", "agg", "maxLagSteps", "limit"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				out, err := be.TimeSeriesCorrelate(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	tsOverlayEventObj := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesOverlayEvent", Fields: gql.Fields{
+		"ts":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
+		"kind":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("kind")},
+		"objectType": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"property":   &gql.Field{Type: gql.String, Resolve: srcField("property")},
+		"fromValue":  &gql.Field{Type: jsonScalar, Resolve: srcField("fromValue")},
+		"toValue":    &gql.Field{Type: jsonScalar, Resolve: srcField("toValue")},
+		"actionType": &gql.Field{Type: gql.String, Resolve: srcField("actionType")},
+		"actionRid":  &gql.Field{Type: gql.String, Resolve: srcField("actionRid")},
+		"actor":      &gql.Field{Type: gql.String, Resolve: srcField("actor")},
+		"summary":    &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("summary")},
+	}})
+	tsOverlayResultObj := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesEventsOverlayResult", Fields: gql.Fields{
+		"objectType":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":              &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"from":            &gql.Field{Type: gql.String, Resolve: srcField("from")},
+		"to":              &gql.Field{Type: gql.String, Resolve: srcField("to")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"events":          &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsOverlayEventObj))), Resolve: srcField("events")},
+	}})
+	if _, dup := query["timeseriesEventsOverlay"]; !dup {
+		query["timeseriesEventsOverlay"] = &gql.Field{
+			Type:        gql.NewNonNull(tsOverlayResultObj),
+			Description: "Extract security-trimmed ontology state transitions and executed action markers over a time window.",
+			Args: gql.FieldConfigArgument{
+				"objectType":     &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"pk":             &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)},
+				"from":           &gql.ArgumentConfig{Type: gql.String},
+				"to":             &gql.ArgumentConfig{Type: gql.String},
+				"properties":     &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"includeActions": &gql.ArgumentConfig{Type: gql.Boolean},
+				"limit":          &gql.ArgumentConfig{Type: gql.Int},
+				"scenarioId":     &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"objectType": p.Args["objectType"], "pk": p.Args["pk"]}
+				for _, k := range []string{"from", "to", "properties", "includeActions", "limit"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				sc, _ := p.Args["scenarioId"].(string)
+				out, err := be.TimeSeriesEventsOverlay(p.Context, headersFrom(p.Context), body, sc)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	graphNodeRefInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GraphNodeRefInput", Fields: gql.InputObjectConfigFieldMap{
+		"objectType": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"pk":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.ID)},
+	}})
+	graphNodeRefObj := gql.NewObject(gql.ObjectConfig{Name: "GraphNodeRef", Fields: gql.Fields{
+		"objectType": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+	}})
+	graphNodeMetricsObj := gql.NewObject(gql.ObjectConfig{Name: "GraphNodeMetrics", Fields: gql.Fields{
+		"objectType":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":                  &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"title":               &gql.Field{Type: gql.String, Resolve: srcField("title")},
+		"hop":                 &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("hop")},
+		"inDegree":            &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("inDegree")},
+		"outDegree":           &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("outDegree")},
+		"totalDegree":         &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("totalDegree")},
+		"degreeDelta":         &gql.Field{Type: gql.Int, Resolve: srcField("degreeDelta")},
+		"pageRank":            &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("pageRank")},
+		"pageRankDelta":       &gql.Field{Type: gql.Float, Resolve: srcField("pageRankDelta")},
+		"betweenness":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("betweenness")},
+		"betweennessDelta":    &gql.Field{Type: gql.Float, Resolve: srcField("betweennessDelta")},
+		"componentId":         &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("componentId")},
+		"componentSize":       &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("componentSize")},
+		"baselineComponentId": &gql.Field{Type: gql.Int, Resolve: srcField("baselineComponentId")},
+	}})
+	graphComponentSummaryObj := gql.NewObject(gql.ObjectConfig{Name: "GraphComponentSummary", Fields: gql.Fields{
+		"componentId": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("componentId")},
+		"size":        &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("size")},
+		"sampleNodes": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(graphNodeRefObj))), Resolve: srcField("sampleNodes")},
+	}})
+	graphAnalyticsResultObj := gql.NewObject(gql.ObjectConfig{Name: "GraphAnalyticsResult", Fields: gql.Fields{
+		"ontologyVersion":        &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"scenarioId":             &gql.Field{Type: gql.String, Resolve: srcField("scenarioId")},
+		"algorithms":             &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("algorithms")},
+		"nodeCount":              &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("nodeCount")},
+		"edgeCount":              &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("edgeCount")},
+		"componentCount":         &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("componentCount")},
+		"baselineComponentCount": &gql.Field{Type: gql.Int, Resolve: srcField("baselineComponentCount")},
+		"componentSplitDelta":    &gql.Field{Type: gql.Int, Resolve: srcField("componentSplitDelta")},
+		"removedNodes":           &gql.Field{Type: gql.NewList(gql.NewNonNull(graphNodeRefObj)), Resolve: srcField("removedNodes")},
+		"nodes":                  &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(graphNodeMetricsObj))), Resolve: srcField("nodes")},
+		"components":             &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(graphComponentSummaryObj))), Resolve: srcField("components")},
+		"edges":                  &gql.Field{Type: jsonScalar, Resolve: srcField("edges")},
+	}})
+	if _, dup := query["graphAnalytics"]; !dup {
+		query["graphAnalytics"] = &gql.Field{
+			Type:        gql.NewNonNull(graphAnalyticsResultObj),
+			Description: "Run security-trimmed subgraph topology algorithms (PageRank, degree, Brandes betweenness, weakly connected components) with optional CoW Scenario delta comparison.",
+			Args: gql.FieldConfigArgument{
+				"seeds":           &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(graphNodeRefInput))},
+				"objectSet":       &gql.ArgumentConfig{Type: jsonScalar},
+				"linkTypes":       &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"maxHops":         &gql.ArgumentConfig{Type: gql.Int},
+				"algorithms":      &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"directed":        &gql.ArgumentConfig{Type: gql.Boolean},
+				"dampingFactor":   &gql.ArgumentConfig{Type: gql.Float},
+				"compareBaseline": &gql.ArgumentConfig{Type: gql.Boolean},
+				"includeEdges":    &gql.ArgumentConfig{Type: gql.Boolean},
+				"scenarioId":      &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{}
+				for _, k := range []string{"seeds", "objectSet", "linkTypes", "maxHops", "algorithms", "directed", "dampingFactor", "compareBaseline", "includeEdges"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				sc, _ := p.Args["scenarioId"].(string)
+				out, err := be.GraphAnalytics(p.Context, headersFrom(p.Context), body, sc)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	graphMotifHopInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GraphMotifHopInput", Fields: gql.InputObjectConfigFieldMap{
+		"fromType":  &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"link":      &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"direction": &gql.InputObjectFieldConfig{Type: gql.String},
+		"toType":    &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"nodeWhere": &gql.InputObjectFieldConfig{Type: jsonScalar},
+		"edgeWhere": &gql.InputObjectFieldConfig{Type: jsonScalar},
+	}})
+	graphMotifMatchObj := gql.NewObject(gql.ObjectConfig{Name: "GraphMotifMatch", Fields: gql.Fields{
+		"nodes": &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("nodes")},
+		"edges": &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("edges")},
+	}})
+	graphMotifResultObj := gql.NewObject(gql.ObjectConfig{Name: "GraphMotifResult", Fields: gql.Fields{
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"scenarioId":      &gql.Field{Type: gql.String, Resolve: srcField("scenarioId")},
+		"matchCount":      &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("matchCount")},
+		"truncated":       &gql.Field{Type: gql.Boolean, Resolve: srcField("truncated")},
+		"exploredNodes":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("exploredNodes")},
+		"exploredEdges":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("exploredEdges")},
+		"paths":           &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(graphMotifMatchObj))), Resolve: srcField("paths")},
+	}})
+	if _, dup := query["graphMotifs"]; !dup {
+		query["graphMotifs"] = &gql.Field{
+			Type:        gql.NewNonNull(graphMotifResultObj),
+			Description: "Find all security-trimmed multi-hop instance paths matching an ordered typed graph motif (1..5 hops).",
+			Args: gql.FieldConfigArgument{
+				"seeds":       &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(graphNodeRefInput))},
+				"objectSet":   &gql.ArgumentConfig{Type: jsonScalar},
+				"startWhere":  &gql.ArgumentConfig{Type: jsonScalar},
+				"hops":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(graphMotifHopInput)))},
+				"allowCycles": &gql.ArgumentConfig{Type: gql.Boolean},
+				"limit":       &gql.ArgumentConfig{Type: gql.Int},
+				"scenarioId":  &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"hops": p.Args["hops"]}
+				for _, k := range []string{"seeds", "objectSet", "startWhere", "allowCycles", "limit"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				sc, _ := p.Args["scenarioId"].(string)
+				out, err := be.GraphMotifs(p.Context, headersFrom(p.Context), body, sc)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
 	ctxCitation := gql.NewObject(gql.ObjectConfig{Name: "ContextCitation", Fields: gql.Fields{
 		"rid":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("rid")},
 		"type":  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
@@ -1606,13 +1852,14 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"slaBreachRate":   &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("slaBreachRate")},
 		"isTerminal":      &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("isTerminal")},
 	}})
-	processFlowEdgeObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowEdge", Description: "Directed state transition edge with dynamic rework detection.", Fields: gql.Fields{
+	processFlowEdgeObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowEdge", Description: "Directed state transition edge with dynamic rework and cross-object handoff detection.", Fields: gql.Fields{
 		"fromState":               &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("fromState")},
 		"toState":                 &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("toState")},
 		"count":                   &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("count")},
 		"ratio":                   &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("ratio")},
 		"medianTransitionSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianTransitionSeconds")},
 		"isRework":                &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("isRework")},
+		"isCrossObject":           &gql.Field{Type: gql.Boolean, Resolve: srcField("isCrossObject")},
 	}})
 	processFlowVariantObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowVariant", Description: "Frequent end-to-end state path variant with sample visible primary keys.", Fields: gql.Fields{
 		"path":                  &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("path")},
@@ -1621,35 +1868,74 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"medianEndToEndSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianEndToEndSeconds")},
 		"samplePks":             &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: srcField("samplePks")},
 	}})
-	processFlowSummaryObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowSummary", Description: "Top-level process throughput, cycle time, and rework rate summary.", Fields: gql.Fields{
+	processStageFunnelObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessStageFunnelStep", Description: "Interlinked multi-object process funnel conversion and handoff wait percentiles.", Fields: gql.Fields{
+		"stageIndex":               &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("stageIndex")},
+		"objectType":               &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"stateProperty":            &gql.Field{Type: gql.String, Resolve: srcField("stateProperty")},
+		"linkFromPrev":             &gql.Field{Type: gql.String, Resolve: srcField("linkFromPrev")},
+		"reachedCases":             &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("reachedCases")},
+		"conversionFromStart":      &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("conversionFromStart")},
+		"conversionFromPrev":       &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("conversionFromPrev")},
+		"medianHandoffWaitSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianHandoffWaitSeconds")},
+		"p90HandoffWaitSeconds":    &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("p90HandoffWaitSeconds")},
+		"p95HandoffWaitSeconds":    &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("p95HandoffWaitSeconds")},
+		"medianStageDwellSeconds":  &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianStageDwellSeconds")},
+	}})
+	processRootCauseObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessRootCauseAttribution", Description: "Root-cause Lift Ratio ranking for slow or non-compliant process variants.", Fields: gql.Fields{
+		"dimension":             &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("dimension")},
+		"value":                 &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("value")},
+		"supportCount":          &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("supportCount")},
+		"supportShare":          &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("supportShare")},
+		"violatedCount":         &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("violatedCount")},
+		"violationRate":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("violationRate")},
+		"baselineViolationRate": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("baselineViolationRate")},
+		"liftRatio":             &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("liftRatio")},
+		"medianCycleSeconds":    &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianCycleSeconds")},
+	}})
+	processStageInput := gql.NewInputObject(gql.InputObjectConfig{Name: "ProcessStageSpecInput", Fields: gql.InputObjectConfigFieldMap{
+		"objectType":     &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"stateProperty":  &gql.InputObjectFieldConfig{Type: gql.String},
+		"linkFromPrev":   &gql.InputObjectFieldConfig{Type: gql.String},
+		"terminalStates": &gql.InputObjectFieldConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+	}})
+	processFlowSummaryObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowSummary", Description: "Top-level process throughput, cycle time percentiles, and rework rate summary.", Fields: gql.Fields{
 		"totalCases":         &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("totalCases")},
 		"totalTransitions":   &gql.Field{Type: gql.NewNonNull(longScalar), Resolve: srcField("totalTransitions")},
 		"reworkRate":         &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("reworkRate")},
 		"medianCycleSeconds": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("medianCycleSeconds")},
+		"p50CycleSeconds":    &gql.Field{Type: gql.Float, Resolve: srcField("p50CycleSeconds")},
+		"p90CycleSeconds":    &gql.Field{Type: gql.Float, Resolve: srcField("p90CycleSeconds")},
+		"p95CycleSeconds":    &gql.Field{Type: gql.Float, Resolve: srcField("p95CycleSeconds")},
+		"violatedCases":      &gql.Field{Type: longScalar, Resolve: srcField("violatedCases")},
+		"violationRate":      &gql.Field{Type: gql.Float, Resolve: srcField("violationRate")},
 		"scenarioId":         &gql.Field{Type: gql.String, Resolve: srcField("scenarioId")},
 	}})
-	processFlowResultObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowResult", Description: "State-machine process mining analysis result.", Fields: gql.Fields{
-		"objectType":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
-		"stateProperty":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("stateProperty")},
-		"from":                &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("from")},
-		"to":                  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("to")},
-		"slaThresholdSeconds": &gql.Field{Type: gql.Float, Resolve: srcField("slaThresholdSeconds")},
-		"nodes":               &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowNodeObj))), Resolve: srcField("nodes")},
-		"edges":               &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowEdgeObj))), Resolve: srcField("edges")},
-		"topVariants":         &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowVariantObj))), Resolve: srcField("topVariants")},
-		"summary":             &gql.Field{Type: gql.NewNonNull(processFlowSummaryObj), Resolve: srcField("summary")},
-		"ontologyVersion":     &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
-		"visibility":          &gql.Field{Type: gql.String, Resolve: srcField("visibility")},
+	processFlowResultObj := gql.NewObject(gql.ObjectConfig{Name: "ProcessFlowResult", Description: "State-machine and interlinked multi-object process mining analysis result.", Fields: gql.Fields{
+		"objectType":            &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"stateProperty":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("stateProperty")},
+		"from":                  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("from")},
+		"to":                    &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("to")},
+		"slaThresholdSeconds":   &gql.Field{Type: gql.Float, Resolve: srcField("slaThresholdSeconds")},
+		"nodes":                 &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowNodeObj))), Resolve: srcField("nodes")},
+		"edges":                 &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowEdgeObj))), Resolve: srcField("edges")},
+		"topVariants":           &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(processFlowVariantObj))), Resolve: srcField("topVariants")},
+		"stageFunnel":           &gql.Field{Type: gql.NewList(gql.NewNonNull(processStageFunnelObj)), Resolve: srcField("stageFunnel")},
+		"rootCauseAttributions": &gql.Field{Type: gql.NewList(gql.NewNonNull(processRootCauseObj)), Resolve: srcField("rootCauseAttributions")},
+		"summary":               &gql.Field{Type: gql.NewNonNull(processFlowSummaryObj), Resolve: srcField("summary")},
+		"ontologyVersion":       &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+		"visibility":            &gql.Field{Type: gql.String, Resolve: srcField("visibility")},
 	}})
 	if _, dup := query["processFlow"]; !dup {
 		query["processFlow"] = &gql.Field{
 			Type:        gql.NewNonNull(processFlowResultObj),
-			Description: "Analyze state-machine transitions, WIP, dwell percentiles, SLA breaches, rework loops, and top variants over obj_history.",
+			Description: "Analyze single-object or interlinked multi-object process stages, funnel conversion, cross-object waits, rework loops, and root-cause Lift Ratio attributions.",
 			Args: gql.FieldConfigArgument{
 				"objectType":          &gql.ArgumentConfig{Type: gql.String},
 				"objectSet":           &gql.ArgumentConfig{Type: jsonScalar},
 				"where":               &gql.ArgumentConfig{Type: jsonScalar},
 				"stateProperty":       &gql.ArgumentConfig{Type: gql.String},
+				"stages":              &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(processStageInput))},
+				"rootCauseDimensions": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
 				"from":                &gql.ArgumentConfig{Type: gql.String},
 				"to":                  &gql.ArgumentConfig{Type: gql.String},
 				"slaThresholdSeconds": &gql.ArgumentConfig{Type: gql.Float},
@@ -1658,7 +1944,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			},
 			Resolve: func(p gql.ResolveParams) (any, error) {
 				body := map[string]any{}
-				for _, k := range []string{"objectType", "objectSet", "where", "stateProperty", "from", "to", "slaThresholdSeconds", "topVariants"} {
+				for _, k := range []string{"objectType", "objectSet", "where", "stateProperty", "stages", "rootCauseDimensions", "from", "to", "slaThresholdSeconds", "topVariants"} {
 					if v := p.Args[k]; v != nil {
 						body[k] = v
 					}

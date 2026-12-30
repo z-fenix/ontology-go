@@ -87,6 +87,8 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newHyperAutoCmd(stdout, stderr),
 		newEventsCmd(stdout, stderr),
 		newMDMCmd(stdout, stderr),
+		newGraphCmd(stdout, stderr),
+		newProcessCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

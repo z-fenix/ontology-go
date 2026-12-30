@@ -2548,6 +2548,39 @@ export interface ProcessFlowNode {
   isTerminal: boolean;
 }
 
+export interface ProcessStageSpec {
+  objectType: string;
+  stateProperty?: string;
+  linkFromPrev?: string;
+  terminalStates?: string[];
+}
+
+export interface ProcessStageFunnelStep {
+  stageIndex: number;
+  objectType: string;
+  stateProperty?: string;
+  linkFromPrev?: string;
+  reachedCases: number;
+  conversionFromStart: number;
+  conversionFromPrev: number;
+  medianHandoffWaitSeconds: number;
+  p90HandoffWaitSeconds: number;
+  p95HandoffWaitSeconds: number;
+  medianStageDwellSeconds: number;
+}
+
+export interface ProcessRootCauseAttribution {
+  dimension: string;
+  value: string;
+  supportCount: number;
+  supportShare: number;
+  violatedCount: number;
+  violationRate: number;
+  baselineViolationRate: number;
+  liftRatio: number;
+  medianCycleSeconds: number;
+}
+
 export interface ProcessFlowEdge {
   fromState: string;
   toState: string;
@@ -2555,6 +2588,7 @@ export interface ProcessFlowEdge {
   ratio: number;
   medianTransitionSeconds: number;
   isRework: boolean;
+  isCrossObject?: boolean;
 }
 
 export interface ProcessFlowVariant {
@@ -2570,6 +2604,11 @@ export interface ProcessFlowSummary {
   totalTransitions: number;
   reworkRate: number;
   medianCycleSeconds: number;
+  p50CycleSeconds?: number;
+  p90CycleSeconds?: number;
+  p95CycleSeconds?: number;
+  violatedCases?: number;
+  violationRate?: number;
   scenarioId?: string;
 }
 
@@ -2578,6 +2617,8 @@ export interface ProcessAnalyzeRequest {
   objectSet?: Record<string, unknown>;
   where?: Record<string, unknown>;
   stateProperty?: string;
+  stages?: ProcessStageSpec[];
+  rootCauseDimensions?: string[];
   from?: string;
   to?: string;
   slaThresholdSeconds?: number;
@@ -2597,6 +2638,8 @@ export interface ProcessAnalyzeResponse {
   nodes: ProcessFlowNode[];
   edges: ProcessFlowEdge[];
   topVariants: ProcessFlowVariant[];
+  stageFunnel?: ProcessStageFunnelStep[];
+  rootCauseAttributions?: ProcessRootCauseAttribution[];
   summary: ProcessFlowSummary;
   ontologyVersion: number;
   visibility: string;
@@ -5818,6 +5861,103 @@ export interface ShortestPathResult {
   ontologyVersion: number;
 }
 
+export interface GraphNodeRef {
+  objectType: string;
+  pk: string;
+}
+
+export interface GraphAnalyticsRequest {
+  seeds?: GraphNodeRef[];
+  objectSet?: Record<string, unknown>;
+  linkTypes?: string[];
+  maxHops?: number;
+  maxNodes?: number;
+  maxEdges?: number;
+  algorithms?: Array<"pagerank" | "degree" | "betweenness" | "components" | string>;
+  directed?: boolean;
+  dampingFactor?: number;
+  scenarioId?: string;
+  compareBaseline?: boolean;
+  includeEdges?: boolean;
+  ontologyVersion?: number;
+}
+
+export interface GraphNodeMetrics {
+  objectType: string;
+  pk: string;
+  title: string;
+  hop: number;
+  inDegree: number;
+  outDegree: number;
+  totalDegree: number;
+  degreeDelta?: number;
+  pageRank: number;
+  pageRankDelta?: number;
+  betweenness: number;
+  betweennessDelta?: number;
+  componentId: number;
+  componentSize: number;
+  baselineComponentId?: number;
+}
+
+export interface GraphComponentSummary {
+  componentId: number;
+  size: number;
+  sampleNodes: GraphNodeRef[];
+}
+
+export interface GraphAnalyticsResult {
+  ontologyVersion: number;
+  scenarioId?: string;
+  algorithms: string[];
+  nodeCount: number;
+  edgeCount: number;
+  componentCount: number;
+  baselineComponentCount?: number;
+  componentSplitDelta?: number;
+  removedNodes?: GraphNodeRef[];
+  nodes: GraphNodeMetrics[];
+  components: GraphComponentSummary[];
+  edges?: GraphPathEdge[];
+}
+
+export interface GraphMotifHop {
+  fromType: string;
+  link: string;
+  direction?: "OUTBOUND" | "INBOUND" | "ANY" | string;
+  toType: string;
+  nodeWhere?: Record<string, unknown>;
+  edgeWhere?: Record<string, unknown>;
+}
+
+export interface GraphMotifRequest {
+  seeds?: GraphNodeRef[];
+  objectSet?: Record<string, unknown>;
+  startWhere?: Record<string, unknown>;
+  hops: GraphMotifHop[];
+  allowCycles?: boolean;
+  limit?: number;
+  maxNodes?: number;
+  maxEdges?: number;
+  scenarioId?: string;
+  ontologyVersion?: number;
+}
+
+export interface GraphMotifMatch {
+  nodes: GraphPathNode[];
+  edges: GraphPathEdge[];
+}
+
+export interface GraphMotifResult {
+  ontologyVersion: number;
+  scenarioId?: string;
+  matchCount: number;
+  truncated?: boolean;
+  exploredNodes: number;
+  exploredEdges: number;
+  paths: GraphMotifMatch[];
+}
+
 export interface GraphTimelineEvent {
   timestamp: string;
   objectType: string;
@@ -6100,7 +6240,8 @@ export interface TimeSeriesFormulaStep {
     | "binaryOp"
     | "zscoreAnomaly"
     | "detectWindows"
-    | "convertUnit";
+    | "convertUnit"
+    | "forecast";
   input?: string;
   left?: string;
   right?: string;
@@ -6114,6 +6255,14 @@ export interface TimeSeriesFormulaStep {
   maxGap?: string;
   fromUnit?: string;
   toUnit?: string;
+  method?: "linear" | "holt_winters";
+  forecastMethod?: "linear" | "holt_winters";
+  horizonSteps?: number;
+  periodSteps?: number;
+  damping?: number;
+  alpha?: number;
+  beta?: number;
+  gamma?: number;
 }
 
 export interface TimeSeriesFormulaPoint {
@@ -6124,6 +6273,78 @@ export interface TimeSeriesFormulaPoint {
   lowerBand?: number;
   zscore?: number;
   anomaly?: boolean;
+  forecast?: boolean;
+  lower80?: number;
+  upper80?: number;
+  lower95?: number;
+  upper95?: number;
+}
+
+export interface TimeSeriesCorrelateRequest {
+  left: TimeSeriesFormulaRef;
+  right: TimeSeriesFormulaRef;
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: string;
+  maxLagSteps?: number;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesLagCorrelation {
+  lagSteps: number;
+  lagOffsetSeconds: number;
+  overlapCount: number;
+  pearson: number;
+  spearman: number;
+}
+
+export interface TimeSeriesCorrelateResult {
+  ontologyVersion: number;
+  interval: string;
+  stepIntervalSeconds: number;
+  alignedPointCount: number;
+  maxLagSteps: number;
+  bestPearsonLag: number;
+  bestPearson: number;
+  bestSpearmanLag: number;
+  bestSpearman: number;
+  lags: TimeSeriesLagCorrelation[];
+}
+
+export interface TimeSeriesEventsOverlayRequest {
+  objectType: string;
+  pk: string;
+  from?: string;
+  to?: string;
+  properties?: string[];
+  includeActions?: boolean;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesOverlayEvent {
+  ts: string;
+  kind: "STATE_TRANSITION" | "PROPERTY_CHANGE" | "ACTION_EXECUTED" | string;
+  objectType: string;
+  pk: string;
+  property?: string;
+  fromValue?: unknown;
+  toValue?: unknown;
+  actionType?: string;
+  actionRid?: string;
+  actor?: string;
+  summary: string;
+}
+
+export interface TimeSeriesEventsOverlayResult {
+  objectType: string;
+  pk: string;
+  from?: string;
+  to?: string;
+  ontologyVersion: number;
+  events: TimeSeriesOverlayEvent[];
 }
 
 export interface TimeWindow {

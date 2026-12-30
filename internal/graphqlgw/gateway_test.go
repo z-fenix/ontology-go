@@ -387,15 +387,110 @@ func (f *fakeBackend) AnalyzeProcessFlow(_ context.Context, h http.Header, body 
 				"samplePks":             []any{"WO-1", "WO-2", "WO-3"},
 			},
 		},
+		"stageFunnel": []any{
+			map[string]any{
+				"stageIndex": 0, "objectType": objType, "reachedCases": int64(4),
+				"conversionFromStart": 1.0, "conversionFromPrev": 1.0,
+				"medianHandoffWaitSeconds": 0.0, "p90HandoffWaitSeconds": 0.0,
+				"p95HandoffWaitSeconds": 0.0, "medianStageDwellSeconds": 600.0,
+			},
+		},
+		"rootCauseAttributions": []any{
+			map[string]any{
+				"dimension": "region", "value": "EMEA", "supportCount": int64(2),
+				"supportShare": 0.5, "violatedCount": int64(2), "violationRate": 1.0,
+				"baselineViolationRate": 0.5, "liftRatio": 2.0, "medianCycleSeconds": 7200.0,
+			},
+		},
 		"summary": map[string]any{
 			"totalCases":         int64(4),
 			"totalTransitions":   int64(3),
 			"reworkRate":         float64(0),
 			"medianCycleSeconds": float64(1500),
+			"p50CycleSeconds":    float64(1500),
+			"p90CycleSeconds":    float64(3200),
+			"p95CycleSeconds":    float64(3400),
+			"violatedCases":      int64(1),
+			"violationRate":      float64(0.25),
 			"scenarioId":         sc,
 		},
 		"ontologyVersion": float64(5),
 		"visibility":      "pushdown",
+	}, nil
+}
+
+func (f *fakeBackend) TimeSeriesCorrelate(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "timeseriesCorrelate", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontologyVersion":     float64(5),
+		"interval":            "1h",
+		"stepIntervalSeconds": 3600.0,
+		"alignedPointCount":   24,
+		"maxLagSteps":         6,
+		"bestPearsonLag":      3,
+		"bestPearson":         0.995,
+		"bestSpearmanLag":     3,
+		"bestSpearman":        0.991,
+		"lags": []any{
+			map[string]any{"lagSteps": 3, "lagOffsetSeconds": 10800.0, "overlapCount": 21, "pearson": 0.995, "spearman": 0.991},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) TimeSeriesEventsOverlay(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	f.record(call{op: "timeseriesEventsOverlay", auth: h.Get("Authorization"), scenario: scenarioID, body: body})
+	return map[string]any{
+		"objectType":      "Aircraft",
+		"pk":              "B-1234",
+		"ontologyVersion": float64(5),
+		"events": []any{
+			map[string]any{
+				"ts": "2026-12-01T10:00:00Z", "kind": "STATE_TRANSITION", "objectType": "Aircraft", "pk": "B-1234",
+				"property": "status", "fromValue": "ACTIVE", "toValue": "AOG", "summary": "status: ACTIVE -> AOG",
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) GraphAnalytics(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	f.record(call{op: "graphAnalytics", auth: h.Get("Authorization"), scenario: scenarioID, body: body})
+	return map[string]any{
+		"ontologyVersion":        float64(5),
+		"scenarioId":             scenarioID,
+		"algorithms":             []any{"pagerank", "degree", "betweenness", "components"},
+		"nodeCount":              4,
+		"edgeCount":              3,
+		"componentCount":         2,
+		"baselineComponentCount": 1,
+		"componentSplitDelta":    1,
+		"nodes": []any{
+			map[string]any{
+				"objectType": "Aircraft", "pk": "B-1234", "title": "B-1234", "hop": 0,
+				"inDegree": 1, "outDegree": 2, "totalDegree": 3, "pageRank": 0.42, "betweenness": 0.66,
+				"componentId": 0, "componentSize": 2,
+			},
+		},
+		"components": []any{
+			map[string]any{"componentId": 0, "size": 2, "sampleNodes": []any{map[string]any{"objectType": "Aircraft", "pk": "B-1234"}}},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) GraphMotifs(_ context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error) {
+	f.record(call{op: "graphMotifs", auth: h.Get("Authorization"), scenario: scenarioID, body: body})
+	return map[string]any{
+		"ontologyVersion": float64(5),
+		"scenarioId":      scenarioID,
+		"matchCount":      1,
+		"truncated":       false,
+		"exploredNodes":   3,
+		"exploredEdges":   2,
+		"paths": []any{
+			map[string]any{
+				"nodes": []any{map[string]any{"objectType": "Aircraft", "pk": "B-1234"}},
+				"edges": []any{},
+			},
+		},
 	}, nil
 }
 
