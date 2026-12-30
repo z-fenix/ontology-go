@@ -165,12 +165,14 @@ func (h *Handler) Routes() http.Handler {
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
 	r.With(h.authenticate).Get("/api/v1/search/catalog", h.searchCatalog)
+	r.With(h.authenticate).Get("/api/v1/finops/summary", h.requireOwner(h.getFinOpsSummary))
 	r.Route("/api/v1/packages", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Get("/", h.listPackages)
 		r.Post("/export", h.exportPackage)
 		r.Post("/inspect", h.inspectPackage)
 		r.Post("/plan", h.planPackageInstall)
+		r.Post("/preflight-diff", h.requireOwner(h.preflightPackageDiff))
 		r.Post("/install", h.requireOwner(h.installPackage))
 		r.Post("/upgrade", h.requireOwner(h.upgradePackage))
 		r.Post("/rollback", h.requireOwner(h.rollbackPackage))
@@ -504,7 +506,7 @@ func (h *Handler) publishBranch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, err := h.svc.PublishBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r), in.Files, principalFrom(r).ID)
+	res, err := h.svc.PublishBranchWithExpectedHead(r.Context(), chi.URLParam(r, "ont"), branchParam(r), in.Files, principalFrom(r).ID, in.ExpectedHeadVersion)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

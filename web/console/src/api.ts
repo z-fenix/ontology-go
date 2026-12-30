@@ -7471,3 +7471,113 @@ export function backtestAutomation(
     { method: "POST", body: req },
   );
 }
+
+// ---------- IAM Expiring Grants & Access Recertification ----------
+
+export function addGroupMemberWithExpiry(
+  cfg: SessionConfig,
+  groupId: string,
+  userId: string,
+  expiresAt?: string,
+): Promise<{ status: string; groupId: string; userId: string; expiresAt?: string }> {
+  return iamRequest(cfg, `/groups/${enc(groupId)}/members`, {
+    method: "POST",
+    body: { userId, expiresAt: expiresAt || undefined },
+  });
+}
+
+export function sweepExpiredGrants(cfg: SessionConfig): Promise<import("./types").ExpiringGrantSweepResult> {
+  return iamRequest<import("./types").ExpiringGrantSweepResult>(cfg, `/grants/sweep-expired`, {
+    method: "POST",
+  });
+}
+
+export async function listAccessReviewCampaigns(
+  cfg: SessionConfig,
+): Promise<import("./types").AccessReviewCampaign[]> {
+  const res = await iamRequest<{ campaigns?: import("./types").AccessReviewCampaign[] }>(
+    cfg,
+    `/access-reviews/campaigns`,
+  );
+  return res.campaigns ?? [];
+}
+
+export function createAccessReviewCampaign(
+  cfg: SessionConfig,
+  input: {
+    name: string;
+    description?: string;
+    scopeKind: import("./types").AccessReviewScopeKind;
+    scopeTarget?: string;
+    dueAt?: string;
+  },
+): Promise<import("./types").AccessReviewCampaignDetail> {
+  return iamRequest<import("./types").AccessReviewCampaignDetail>(cfg, `/access-reviews/campaigns`, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function getAccessReviewCampaign(
+  cfg: SessionConfig,
+  campaignId: string,
+): Promise<import("./types").AccessReviewCampaignDetail> {
+  return iamRequest<import("./types").AccessReviewCampaignDetail>(
+    cfg,
+    `/access-reviews/campaigns/${enc(campaignId)}`,
+  );
+}
+
+export function decideAccessReviewItem(
+  cfg: SessionConfig,
+  campaignId: string,
+  itemId: string,
+  decision: "KEEP" | "REVOKE",
+  note?: string,
+): Promise<{ item: import("./types").AccessReviewItem }> {
+  return iamRequest<{ item: import("./types").AccessReviewItem }>(
+    cfg,
+    `/access-reviews/campaigns/${enc(campaignId)}/items/${enc(itemId)}/decide`,
+    { method: "POST", body: { decision, note: note || "" } },
+  );
+}
+
+export function sealAccessReviewCampaign(
+  cfg: SessionConfig,
+  campaignId: string,
+): Promise<import("./types").AccessReviewCampaignDetail> {
+  return iamRequest<import("./types").AccessReviewCampaignDetail>(
+    cfg,
+    `/access-reviews/campaigns/${enc(campaignId)}/seal`,
+    { method: "POST" },
+  );
+}
+
+// ---------- Unified Tenant FinOps Attribution & Package Promotion Preflight ----------
+
+export function fetchFinOpsSummary(
+  cfg: SessionConfig,
+  opts?: { windowDays?: number; ontology?: string },
+): Promise<import("./types").FinOpsSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (opts?.windowDays) qs.set("windowDays", String(opts.windowDays));
+  if (opts?.ontology) qs.set("ontology", opts.ontology);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<import("./types").FinOpsSummaryResponse>(OMS_URL, `/api/v1/finops/summary${suffix}`, cfg);
+}
+
+export function preflightPackageDiff(
+  cfg: SessionConfig,
+  input: {
+    targetOntology?: string;
+    archiveBase64?: string;
+    packageName?: string;
+    packageVersion?: string;
+    bindings?: Record<string, string>;
+  },
+): Promise<PackagePreflightResult> {
+  return requestJson<PackagePreflightResult>(OMS_URL, `/api/v1/packages/preflight-diff`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}

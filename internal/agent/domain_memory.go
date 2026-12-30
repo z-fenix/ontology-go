@@ -1280,6 +1280,7 @@ func (rt *Runtime) ExecuteAutonomousTask(ctx context.Context, caller Caller, req
 	sess, err := rt.CreateSession(ctx, caller, CreateSessionInput{
 		Ontology:       ontName,
 		Title:          fmt.Sprintf("[Autonomous] %s", autoName),
+		Surface:        SurfaceAutomation,
 		PermissionMode: permMode,
 		ToolDomain:     DomainBusiness,
 		Provider:       req.Provider,

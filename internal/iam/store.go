@@ -415,7 +415,7 @@ func (s *PGStore) ListGroupMembers(ctx context.Context, groupID string) ([]User,
 		       u.mfa_recovery_hashes, u.failed_login_count, u.locked_until, u.last_login_at, u.created_at, u.updated_at
 		FROM iam.user u
 		JOIN iam.user_group ug ON ug.user_id = u.id
-		WHERE ug.group_id = $1
+		WHERE ug.group_id = $1 AND (ug.expires_at IS NULL OR ug.expires_at > now())
 		ORDER BY u.username ASC`, groupID)
 	if err != nil {
 		return nil, err
@@ -620,7 +620,7 @@ func (s *PGStore) GetUserGroups(ctx context.Context, userID string) ([]Group, er
 		       g.description, g.external_id, g.created_at, g.updated_at
 		FROM iam.group g
 		JOIN iam.user_group ug ON ug.group_id = g.id
-		WHERE ug.user_id=$1
+		WHERE ug.user_id=$1 AND (ug.expires_at IS NULL OR ug.expires_at > now())
 		ORDER BY g.path ASC, g.name ASC`, userID)
 	if err != nil {
 		return nil, err
@@ -639,7 +639,7 @@ func (s *PGStore) GetUserGroups(ctx context.Context, userID string) ([]Group, er
 }
 
 func (s *PGStore) ListAllUserGroups(ctx context.Context) (map[string][]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT user_id, group_id FROM iam.user_group`)
+	rows, err := s.Pool.Query(ctx, `SELECT user_id, group_id FROM iam.user_group WHERE expires_at IS NULL OR expires_at > now()`)
 	if err != nil {
 		return nil, err
 	}
@@ -713,7 +713,7 @@ func (s *PGStore) DeleteRole(ctx context.Context, id string) error {
 
 func (s *PGStore) ListRoleAssignments(ctx context.Context, roleID string) ([]RoleAssignment, error) {
 	q := `
-		SELECT ra.role_id, r.name, ra.subject_type, ra.subject_id, ra.created_at
+		SELECT ra.role_id, r.name, ra.subject_type, ra.subject_id, ra.expires_at, ra.created_at
 		FROM iam.role_assignment ra
 		JOIN iam.role r ON r.id = ra.role_id`
 	var args []any
@@ -730,7 +730,7 @@ func (s *PGStore) ListRoleAssignments(ctx context.Context, roleID string) ([]Rol
 	var out []RoleAssignment
 	for rows.Next() {
 		var a RoleAssignment
-		if err := rows.Scan(&a.RoleID, &a.RoleName, &a.SubjectType, &a.SubjectID, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.RoleID, &a.RoleName, &a.SubjectType, &a.SubjectID, &a.ExpiresAt, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -740,8 +740,10 @@ func (s *PGStore) ListRoleAssignments(ctx context.Context, roleID string) ([]Rol
 
 func (s *PGStore) AddRoleAssignment(ctx context.Context, a RoleAssignment) error {
 	_, err := s.Pool.Exec(ctx, `
-		INSERT INTO iam.role_assignment (role_id, subject_type, subject_id)
-		VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, a.RoleID, a.SubjectType, a.SubjectID)
+		INSERT INTO iam.role_assignment (role_id, subject_type, subject_id, expires_at)
+		VALUES ($1,$2,$3,$4)
+		ON CONFLICT (role_id, subject_type, subject_id) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+		a.RoleID, a.SubjectType, a.SubjectID, a.ExpiresAt)
 	return err
 }
 
@@ -760,8 +762,9 @@ func (s *PGStore) ListRolesForUser(ctx context.Context, userID string, groupIDs 
 		SELECT DISTINCT r.id, r.org_id, r.name, r.display_name, r.description, r.system_builtin, r.created_at, r.updated_at
 		FROM iam.role r
 		JOIN iam.role_assignment ra ON ra.role_id = r.id
-		WHERE (ra.subject_type = 'user' AND ra.subject_id = $1)
-		   OR (ra.subject_type = 'group' AND ra.subject_id = ANY($2))
+		WHERE (ra.expires_at IS NULL OR ra.expires_at > now())
+		  AND ((ra.subject_type = 'user' AND ra.subject_id = $1)
+		   OR (ra.subject_type = 'group' AND ra.subject_id = ANY($2)))
 		ORDER BY r.name ASC`, userID, groupIDs)
 	if err != nil {
 		return nil, err

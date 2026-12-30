@@ -1907,6 +1907,49 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/groups/{id}/members:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Group identifier.
+        schema:
+          type: string
+    post:
+      operationId: addGroupMemberWithExpiry
+      summary: Add or update a group member with an optional grant expiration timestamp
+      tags:
+        - directory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                expiresAt:
+                  type: string
+                  format: date-time
+                  description: Optional RFC3339 expiration timestamp after which the membership is automatically revoked.
+      responses:
+        "200":
+          description: Group membership added or updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/iam/users:
     get:
       operationId: listUsers
@@ -2253,6 +2296,192 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/grants/sweep-expired:
+    post:
+      operationId: sweepExpiredGrants
+      summary: Immediately sweep and revoke expired group memberships, role assignments, CBAC markings, and cipher licenses
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Summary of revoked expired grants across all IAM grant tables.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/access-reviews/campaigns:
+    get:
+      operationId: listAccessReviewCampaigns
+      summary: List periodic access recertification campaigns for the caller organization
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Access recertification campaign list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createAccessReviewCampaign
+      summary: Launch a periodic access recertification campaign snapshotting active matching grants
+      tags:
+        - rbac-markings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - scopeKind
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                scopeKind:
+                  type: string
+                  enum: [MARKING, ROLE, GROUP, CIPHER_LICENSE, ALL_HIGH_SENSITIVITY]
+                scopeTarget:
+                  type: string
+                dueAt:
+                  type: string
+                  format: date-time
+      responses:
+        "201":
+          description: Created campaign with snapshotted review items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/access-reviews/campaigns/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Access review campaign identifier.
+        schema:
+          type: string
+    get:
+      operationId: getAccessReviewCampaign
+      summary: Get an access recertification campaign and all its review items
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Campaign detail with review items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/access-reviews/campaigns/{id}/items/{itemId}/decide:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Access review campaign identifier.
+        schema:
+          type: string
+      - name: itemId
+        in: path
+        required: true
+        description: Access review item identifier.
+        schema:
+          type: string
+    post:
+      operationId: decideAccessReviewItem
+      summary: Record a KEEP or REVOKE decision for one access review item (forbids self-review with 403 SELF_REVIEW_FORBIDDEN)
+      tags:
+        - rbac-markings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - decision
+              properties:
+                decision:
+                  type: string
+                  enum: [KEEP, REVOKE]
+                note:
+                  type: string
+      responses:
+        "200":
+          description: Updated review item decision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: CAMPAIGN_NOT_OPEN when the campaign is already sealed or cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/iam/access-reviews/campaigns/{id}/seal:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Access review campaign identifier.
+        schema:
+          type: string
+    post:
+      operationId: sealAccessReviewCampaign
+      summary: Atomically revoke all REVOKE grants, refresh OpenFGA tuples, and seal the campaign with a SHA-256 or SM3 hash-chained receipt
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Sealed campaign with tamper-evident receipt hash chain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: CAMPAIGN_HAS_PENDING_ITEMS or CAMPAIGN_NOT_OPEN.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/iam/grants/{id}:
     parameters:
       - name: id

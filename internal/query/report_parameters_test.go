@@ -414,7 +414,7 @@ func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
 	inbox := notify.NewMemStore()
 	svc.Notify = notify.NewService(inbox, nil, nil, nil)
 	ctx := tenant.WithOrg(context.Background(), "default")
-	addGroupChannel(t, ctx, svc.Notify)
+	addGroupChannels(t, ctx, svc.Notify)
 	create := CreateLiveReportSubscriptionRequest{Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"bob"}}
 	_, err := svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, create)
 	wantMissingParams(t, err, "aircraft", "period")
@@ -472,15 +472,23 @@ func groupMessages(t *testing.T, ctx context.Context, store *notify.MemStore) []
 	if err != nil {
 		t.Fatalf("ListDeliveries: %v", err)
 	}
-	return slices.DeleteFunc(all, func(d notify.Delivery) bool { return d.ChannelKind != notify.ChannelFeishu })
+	return slices.DeleteFunc(all, func(d notify.Delivery) bool { return d.ChannelKind == notify.ChannelEmailSMTP })
 }
 
-func addGroupChannel(t *testing.T, ctx context.Context, svc *notify.Service) {
+// groupChannels are the kinds of channels whose readers are not known.
+var groupChannels = map[string]string{
+	notify.ChannelFeishu:   "https://open.feishu.cn/open-apis/bot/v2/hook/test",
+	notify.ChannelDingTalk: "https://oapi.dingtalk.com/robot/send?access_token=test",
+	notify.ChannelWeCom:    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test",
+	notify.ChannelWebhook:  "https://hooks.customer.example/reports",
+}
+
+func addGroupChannels(t *testing.T, ctx context.Context, svc *notify.Service) {
 	t.Helper()
-	if _, err := svc.CreateChannel(ctx, "admin", notify.ChannelInput{
-		Name: "ops-group", Kind: notify.ChannelFeishu, Config: map[string]any{"webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
-	}); err != nil {
-		t.Fatalf("CreateChannel: %v", err)
+	for kind, url := range groupChannels {
+		if _, err := svc.CreateChannel(ctx, "admin", notify.ChannelInput{Name: "ops-" + kind, Kind: kind, Config: map[string]any{"webhookUrl": url}}); err != nil {
+			t.Fatalf("CreateChannel %s: %v", kind, err)
+		}
 	}
 }
 
@@ -496,7 +504,7 @@ func TestGroupMessageHoldsNoReportData(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newDossierDelivery(t)
-			addGroupChannel(t, f.ctx, f.svc.Notify)
+			addGroupChannels(t, f.ctx, f.svc.Notify)
 			if _, err := f.svc.UpdateLiveReport(f.ctx, reportParamCaller, f.report.ID, UpdateLiveReportRequest{Title: &tc.title}); err != nil {
 				t.Fatalf("UpdateLiveReport: %v", err)
 			}
@@ -511,16 +519,21 @@ func TestGroupMessageHoldsNoReportData(t *testing.T) {
 				t.Fatalf("run %+v, error %v", res, err)
 			}
 			msgs := groupMessages(t, f.ctx, f.inbox)
-			if len(msgs) != 1 || msgs[0].Subject != tc.want {
-				t.Fatalf("group messages %+v, want one with the subject %q", msgs, tc.want)
+			if len(msgs) != len(groupChannels) {
+				t.Fatalf("%d group messages, want one for each of the %d channels", len(msgs), len(groupChannels))
 			}
-			payload, err := json.Marshal(msgs[0].Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, data := range []string{"990000", "9.9e", "B-1001", "REDACTED"} {
-				if strings.Contains(string(payload), data) {
-					t.Errorf("the group message holds %q: %s", data, payload)
+			for _, msg := range msgs {
+				payload, err := json.Marshal(msg.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if msg.Subject != tc.want {
+					t.Errorf("%s: subject %q, want %q", msg.ChannelKind, msg.Subject, tc.want)
+				}
+				for _, data := range []string{"990000", "9.9e", "B-1001", "REDACTED"} {
+					if strings.Contains(string(payload), data) {
+						t.Errorf("the %s message holds %q: %s", msg.ChannelKind, data, payload)
+					}
 				}
 			}
 			if tc.title != "Fleet budget" {

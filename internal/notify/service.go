@@ -126,6 +126,8 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 	orgID := tenant.OrgFrom(ctx)
 	anyFeishuEnabled := false
 	anyDingTalkEnabled := false
+	anyWeComEnabled := false
+	anyWebhookEnabled := false
 	hasUserRecipients := false
 
 	// 4. Write in-app inbox items and enqueue per-user SMTP email deliveries.
@@ -147,6 +149,12 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 		}
 		if pref.DingTalkEnabled {
 			anyDingTalkEnabled = true
+		}
+		if pref.WeComEnabled {
+			anyWeComEnabled = true
+		}
+		if pref.WebhookEnabled {
+			anyWebhookEnabled = true
 		}
 
 		var inboxID string
@@ -220,7 +228,7 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 		return res, nil
 	}
 
-	// 5. Queue deduplicated group-bot deliveries (Feishu / DingTalk) once per channel per event.
+	// 5. Queue deduplicated group-bot & webhook deliveries (Feishu / DingTalk / WeCom / Webhook) once per channel per event.
 	for _, ch := range matchedChannels {
 		switch ch.Kind {
 		case ChannelFeishu:
@@ -229,6 +237,14 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 			}
 		case ChannelDingTalk:
 			if hasUserRecipients && !anyDingTalkEnabled {
+				continue
+			}
+		case ChannelWeCom:
+			if hasUserRecipients && !anyWeComEnabled {
+				continue
+			}
+		case ChannelWebhook:
+			if hasUserRecipients && !anyWebhookEnabled {
 				continue
 			}
 		default:
@@ -485,7 +501,7 @@ func (s *Service) EmitReportSubscriptionGroupNotice(ctx context.Context, in Repo
 		return res, err
 	}
 	for _, ch := range channels {
-		if !ch.Enabled || (ch.Kind != ChannelFeishu && ch.Kind != ChannelDingTalk) {
+		if !ch.Enabled || (ch.Kind != ChannelFeishu && ch.Kind != ChannelDingTalk && ch.Kind != ChannelWeCom && ch.Kind != ChannelWebhook) {
 			continue
 		}
 		if len(in.ChannelIDs) > 0 && !slices.Contains(in.ChannelIDs, ch.ID) {
@@ -589,7 +605,7 @@ func validateChannelInput(in *ChannelInput) error {
 	}
 	in.Kind = strings.ToUpper(strings.TrimSpace(in.Kind))
 	if !ValidChannelKind(in.Kind) {
-		return apperr.BadRequest("INVALID_CHANNEL", "channel kind must be EMAIL_SMTP, FEISHU, or DINGTALK")
+		return apperr.BadRequest("INVALID_CHANNEL", "channel kind must be EMAIL_SMTP, FEISHU, DINGTALK, WECOM, or WEBHOOK")
 	}
 	for _, et := range in.EventTypes {
 		if !ValidCategory(et) {
@@ -621,11 +637,16 @@ func validateChannelInput(in *ChannelInput) error {
 		if tlsMode != "starttls" && tlsMode != "tls" && tlsMode != "none" {
 			return apperr.BadRequest("INVALID_CHANNEL", "EMAIL_SMTP config.tlsMode must be starttls, tls, or none")
 		}
-	case ChannelFeishu, ChannelDingTalk:
+	case ChannelFeishu, ChannelDingTalk, ChannelWeCom, ChannelWebhook:
 		rawURL := strings.TrimSpace(cfgString(in.Config, "webhookUrl"))
 		u, err := url.Parse(rawURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 			return apperr.BadRequest("INVALID_CHANNEL", "%s requires a valid http(s) config.webhookUrl", in.Kind)
+		}
+		if in.Kind == ChannelWebhook {
+			if alg := strings.ToUpper(strings.TrimSpace(cfgString(in.Config, "signAlgorithm"))); alg != "" && alg != "HMAC-SHA256" && alg != "HMAC-SM3" {
+				return apperr.BadRequest("INVALID_CHANNEL", "WEBHOOK config.signAlgorithm must be HMAC-SHA256 or HMAC-SM3")
+			}
 		}
 	}
 	return nil
@@ -781,6 +802,10 @@ func (s *Service) DispatchDelivery(ctx context.Context, ch *Channel, d Delivery)
 		return s.sendFeishu(ctx, ch, d)
 	case ChannelDingTalk:
 		return s.sendDingTalk(ctx, ch, d)
+	case ChannelWeCom:
+		return s.sendWeCom(ctx, ch, d)
+	case ChannelWebhook:
+		return s.sendWebhook(ctx, ch, d)
 	default:
 		return permanentErr("unsupported channel kind %q", ch.Kind)
 	}

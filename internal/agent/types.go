@@ -26,6 +26,8 @@ const (
 	SurfaceWorkshop     Surface = "workshop"
 	SurfaceCLI          Surface = "cli"
 	SurfaceSubagent     Surface = "subagent"
+	SurfaceAutomation   Surface = "automation" // autonomous runs
+	SurfaceEvaluation   Surface = "evaluation" // cases of evaluation suites
 )
 
 // ToolDomain separates business-ontology tools from local developer workspace tools.
@@ -170,6 +172,12 @@ type Session struct {
 	TotalCostCNY         float64                 `json:"totalCostCny"`
 	CreatedAt            time.Time               `json:"createdAt"`
 	UpdatedAt            time.Time               `json:"updatedAt"`
+}
+
+// answersQuestions reports whether somebody follows the session who can answer the agent. Nobody does in autonomous
+// runs and evaluations, and a subagent only reports to the agent that called it.
+func (s *Session) answersQuestions() bool {
+	return s.ParentSessionID == "" && s.Surface != SurfaceAutomation && s.Surface != SurfaceEvaluation
 }
 
 // Turn represents one model-inference + tool-execution cycle inside a session.

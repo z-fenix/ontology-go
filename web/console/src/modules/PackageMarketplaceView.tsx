@@ -1359,15 +1359,97 @@ export function PackageMarketplaceView({
                 )}
               </div>
 
-              {/* 5. Schema Diff & Breaking Changes */}
+              {/* 5. Target Environment Slots (Connectors, Secrets, Webhooks) */}
+              <div
+                className="rounded-lg border p-3 flex flex-col gap-2"
+                style={{ borderColor: "var(--border-subtle)" }}
+                data-testid="preflight-env-slots"
+              >
+                <div className="text-[12px] font-semibold">{t("preflightExt.envSlotsSection")}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge tone="neutral" mono>
+                    {t("preflightExt.connectorsCount", { count: preflightRes.requiredConnectors?.length ?? 0 })}
+                  </Badge>
+                  <Badge tone="neutral" mono>
+                    {t("preflightExt.webhooksCount", { count: preflightRes.requiredWebhooks?.length ?? 0 })}
+                  </Badge>
+                  <Badge tone="neutral" mono>
+                    {t("preflightExt.secretsCount", { count: preflightRes.requiredSecretRefs?.length ?? 0 })}
+                  </Badge>
+                </div>
+                {(preflightRes.missingSecrets?.length ?? 0) > 0 ? (
+                  <div className="flex flex-col gap-1 text-[12px]" style={{ color: "var(--danger-text)" }}>
+                    <span>{t("preflightExt.missingSecretsAlert")}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {preflightRes.missingSecrets!.map((s) => (
+                        <Badge key={s} tone="red" mono>
+                          {s}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("preflightExt.allSecretsReady")}
+                  </div>
+                )}
+              </div>
+
+              {/* 6. Downstream Compatibility (OSDK Apps & Federated Ontologies) */}
+              <div
+                className="rounded-lg border p-3 flex flex-col gap-2"
+                style={{ borderColor: "var(--border-subtle)" }}
+                data-testid="preflight-compat-section"
+              >
+                <div className="text-[12px] font-semibold">{t("preflightExt.compatSection")}</div>
+                <div className="flex flex-wrap gap-2">
+                  <Badge tone={preflightRes.sdkCompatible === false ? "amber" : "green"}>
+                    {preflightRes.sdkCompatible === false
+                      ? t("preflightExt.sdkDrifted", { count: preflightRes.impactedSdkApps?.length ?? 0 })
+                      : t("preflightExt.sdkCompatible")}
+                  </Badge>
+                  <Badge tone={preflightRes.federationCompatible === false ? "red" : "green"}>
+                    {preflightRes.federationCompatible === false
+                      ? t("preflightExt.fedBroken", { count: preflightRes.impactedFederatedConsumers?.length ?? 0 })
+                      : t("preflightExt.fedCompatible")}
+                  </Badge>
+                </div>
+                {(preflightRes.impactedSdkApps?.length ?? 0) > 0 && (
+                  <ul className="m-0 pl-4 list-disc text-[11.5px] font-mono" style={{ color: "var(--warning-text)" }}>
+                    {preflightRes.impactedSdkApps!.map((app) => (
+                      <li key={app.appId}>
+                        {app.apiName} ({app.latestSdkVersion}) — {app.driftCount} drift issue(s)
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {(preflightRes.impactedFederatedConsumers?.length ?? 0) > 0 && (
+                  <ul className="m-0 pl-4 list-disc text-[11.5px] font-mono" style={{ color: "var(--danger-text)" }}>
+                    {preflightRes.impactedFederatedConsumers!.map((fc) => (
+                      <li key={fc.consumerOntology}>
+                        {fc.consumerOntology} (v{fc.consumerVersion}): {fc.reasons.join("; ")}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 7. Schema Diff & Breaking Changes */}
               <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-semibold">{t("packages.preflightSchemaSection")}</span>
-                  {preflightRes.changeset?.changes && (
+                  {preflightRes.semanticDiffSummary ? (
+                    <Badge tone={preflightRes.semanticDiffSummary.breakingChanges > 0 ? "amber" : "neutral"} mono>
+                      {t("preflightExt.diffTotalBadge", {
+                        total: preflightRes.semanticDiffSummary.totalChanges,
+                        breaking: preflightRes.semanticDiffSummary.breakingChanges,
+                      })}
+                    </Badge>
+                  ) : preflightRes.changeset?.changes ? (
                     <Badge tone="neutral" mono>
                       {t("packages.preflightChangesCount", { count: preflightRes.changeset.changes.length })}
                     </Badge>
-                  )}
+                  ) : null}
                 </div>
                 {preflightRes.compileErrors.length > 0 && (
                   <Callout tone="danger" title={t("packages.preflightCompileErrorsTitle")}>

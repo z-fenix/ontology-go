@@ -90,6 +90,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newMDMCmd(stdout, stderr),
 		newGraphCmd(stdout, stderr),
 		newProcessCmd(stdout, stderr),
+		newFinOpsCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

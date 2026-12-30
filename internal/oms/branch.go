@@ -242,6 +242,12 @@ func (s *Service) CreateBranch(ctx context.Context, ontology, name, actor string
 // PublishBranch validates files and stores them as the branch's new head. It never runs
 // migrations, applies DDL, or activates anything: a branch is a draft until MergeBranch succeeds.
 func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, files []SourceFile, actor string) (*PublishResult, error) {
+	return s.PublishBranchWithExpectedHead(ctx, ontology, branch, files, actor, nil)
+}
+
+// PublishBranchWithExpectedHead is like PublishBranch, with an optional optimistic concurrency check
+// on the branch's current head_version (returning HTTP 409 BRANCH_HEAD_CONFLICT if stale).
+func (s *Service) PublishBranchWithExpectedHead(ctx context.Context, ontology, branch string, files []SourceFile, actor string, expectedHeadVersion *int64) (*PublishResult, error) {
 	b, err := s.store.GetBranch(ctx, ontology, branch)
 	if err != nil {
 		return nil, err
@@ -251,6 +257,15 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	}
 	if b.Status != "OPEN" {
 		return nil, apperr.Conflict("BRANCH_NOT_OPEN", "branch %q is %s, not OPEN", branch, b.Status)
+	}
+	if expectedHeadVersion != nil && b.HeadVersion != *expectedHeadVersion {
+		return nil, apperr.Conflict("BRANCH_HEAD_CONFLICT",
+			"branch %q head version is v%d, expected v%d; run `ontoctl branch pull %s` to sync remote changes before publishing",
+			branch, b.HeadVersion, *expectedHeadVersion, branch).WithDetails(map[string]any{
+			"branch":              branch,
+			"currentHeadVersion":  b.HeadVersion,
+			"expectedHeadVersion": *expectedHeadVersion,
+		})
 	}
 	ont, diags := s.compileFilesForOrg(ctx, files)
 	if diags.HasErrors(false) {
@@ -282,6 +297,30 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	defer tx.Rollback(ctx) //nolint:errcheck
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
 		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var lockedHead int64
+	var lockedStatus string
+	if err := tx.QueryRow(ctx, `
+SELECT head_version, status FROM oms.branch
+WHERE org_id = $1 AND ontology = $2 AND name = $3
+FOR UPDATE`, orgID, ontology, branch).Scan(&lockedHead, &lockedStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.NotFound("branch %q not found", branch)
+		}
+		return nil, err
+	}
+	if lockedStatus != "OPEN" {
+		return nil, apperr.Conflict("BRANCH_NOT_OPEN", "branch %q is %s, not OPEN", branch, lockedStatus)
+	}
+	if expectedHeadVersion != nil && lockedHead != *expectedHeadVersion {
+		return nil, apperr.Conflict("BRANCH_HEAD_CONFLICT",
+			"branch %q head version is v%d, expected v%d; run `ontoctl branch pull %s` to sync remote changes before publishing",
+			branch, lockedHead, *expectedHeadVersion, branch).WithDetails(map[string]any{
+			"branch":              branch,
+			"currentHeadVersion":  lockedHead,
+			"expectedHeadVersion": *expectedHeadVersion,
+		})
 	}
 	version, err := s.store.NextBranchVersion(ctx, tx, ontology, branch)
 	if err != nil {

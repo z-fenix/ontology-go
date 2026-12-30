@@ -101,7 +101,7 @@ func (s *PGStore) DeleteMarking(ctx context.Context, id string) error {
 }
 
 func (s *PGStore) ListMarkingAssignments(ctx context.Context, orgID, markingID string) ([]MarkingAssignment, error) {
-	q := `SELECT marking_id, org_id, subject_type, subject_id, granted_by, created_at FROM iam.principal_marking WHERE 1=1`
+	q := `SELECT marking_id, org_id, subject_type, subject_id, granted_by, expires_at, created_at FROM iam.principal_marking WHERE 1=1`
 	var args []any
 	if orgID != "" {
 		args = append(args, orgID)
@@ -120,7 +120,7 @@ func (s *PGStore) ListMarkingAssignments(ctx context.Context, orgID, markingID s
 	var out []MarkingAssignment
 	for rows.Next() {
 		var a MarkingAssignment
-		if err := rows.Scan(&a.MarkingID, &a.OrgID, &a.SubjectType, &a.SubjectID, &a.GrantedBy, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.MarkingID, &a.OrgID, &a.SubjectType, &a.SubjectID, &a.GrantedBy, &a.ExpiresAt, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -133,9 +133,10 @@ func (s *PGStore) AddMarkingAssignment(ctx context.Context, a MarkingAssignment)
 		a.OrgID = "default"
 	}
 	_, err := s.Pool.Exec(ctx, `
-		INSERT INTO iam.principal_marking (marking_id, org_id, subject_type, subject_id, granted_by)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-		a.MarkingID, a.OrgID, a.SubjectType, a.SubjectID, a.GrantedBy)
+		INSERT INTO iam.principal_marking (marking_id, org_id, subject_type, subject_id, granted_by, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (marking_id, subject_type, subject_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, granted_by = EXCLUDED.granted_by`,
+		a.MarkingID, a.OrgID, a.SubjectType, a.SubjectID, a.GrantedBy, a.ExpiresAt)
 	return err
 }
 
@@ -155,6 +156,7 @@ func (s *PGStore) ListMarkingsForPrincipal(ctx context.Context, orgID, userID st
 		FROM iam.principal_marking pm
 		JOIN iam.marking m ON m.id = pm.marking_id
 		WHERE pm.org_id = $1
+		  AND (pm.expires_at IS NULL OR pm.expires_at > now())
 		  AND (
 		    (pm.subject_type = 'user' AND pm.subject_id = $2)
 		    OR (pm.subject_type = 'group' AND pm.subject_id = ANY($3::text[]))
@@ -505,8 +507,9 @@ func (h *Handler) handleAddMarkingAssignment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		SubjectType string `json:"subjectType"` // user | group
-		SubjectID   string `json:"subjectId"`
+		SubjectType string     `json:"subjectType"` // user | group
+		SubjectID   string     `json:"subjectId"`
+		ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -531,6 +534,7 @@ func (h *Handler) handleAddMarkingAssignment(w http.ResponseWriter, r *http.Requ
 		SubjectType: st,
 		SubjectID:   sid,
 		GrantedBy:   cc.Identity.User.Username,
+		ExpiresAt:   req.ExpiresAt,
 	}
 	if h.maybeGuardSecurityChange(w, r, mk.OrgID, SecChangeMarkingPolicy, mk.ID, map[string]any{
 		"op":          "assign",
