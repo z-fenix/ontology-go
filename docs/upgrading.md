@@ -2,49 +2,34 @@
 
 ---
 
-## 升级到 1.3.0（从 1.2.0 升级）
+## 升级到 1.4.0（从 1.3.0 升级）
 
-**1.3.0 修复了 1.2.0 及以前版本的权限漏洞，有多个组织的部署请尽快升级**：[同名的组和角色跨组织共用权限](#同名的组和角色不再跨组织生效安全修复迁移-000106)，以及[移除成员、角色或授权后对象权限没有收回](#移除成员角色和授权后立即收回对象权限迁移-000105)。同时完整补齐企业级本体全量能力：函数以服务账号读取、单元格级脱敏、属性写入来源、跨类型混合检索、双向跨本体关系、提交前 Webhook、异步批量动作、外部写回对账、图拓扑/流程根因/时序预测分析、文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000104`–`000113`。
+**1.4.0** 在 1.3.0 基础上补齐其余全量企业级本体能力：文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅与 GraphQL 订阅保活、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测、共享对象表缺列自动补齐，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000109`–`000113`。从 1.2.0 或更早版本直接跨版本升级的部署，请先按[升级到 1.3.0](#升级到-130从-120-升级)完成安全修复相关的升级前检查、服务账号授权和遗留授权清理。
 
-除权限修复外，下面的变化不使用新功能也会遇到：
+下面的变化不使用新功能也会遇到：
 
 - 分支里修改过已有流水线的，升级后[合并会冲突](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)；
 - 智能体会话有[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)，提案的[检查项从 8 项变为 9 项](#函数可以声明契约测试规则-ft010)，自行开发的客户端请适配；
 - 批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作) 会被当作引用，[MCP 通知](#mcp-客户端可以订阅资源变化)的发送方式有变化；
 - 选中推演沙箱时提交的提取草稿，[不再标为已提交](#从一份文档提取主对象和多行明细迁移-000109)；
-- 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里。
+- 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里；
+- 多组织共用对象表发布同名但类型冲突的属性时，现在严格返回 [`409 COLUMN_TYPE_CONFLICT`](#首次发布时补齐对象表缺少的列)。
 
 升级步骤：
 
 1. 执行[备份](backup-and-restore.md)。
-2. 完成下面各节标有“升级前”的检查，主要是：
-   - 函数返回的修改要[带版本号](#函数修改对象必须带版本号)，用查询结果求和、查重的函数要[读全数据](#函数查询不再悄悄少返回对象)；
-   - 服务账号[所在的组和角色](#服务账号按所在组和角色获得权限)、多个组织[共用的组名和角色名](#同名的组和角色不再跨组织生效安全修复迁移-000106)；
-   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)；
-   - 修改或删除过已有流水线的分支，请[在升级前合并](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
-3. 执行数据库迁移 `000104`–`000113`（Helm 升级会自动按序执行）。十项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `iam.service_principal_grant`、`edits.action_job`、`edits.writeback_drift_report`、`agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `iam.security_change_request`、`edits.side_effect_run`、`agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
-4. 滚动更新全部平台服务与控制台：请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `pipeline-runner`，再升级 `oms`：旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集。接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口），之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
-5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`、`HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及 `array<struct>` 的 `fields`、跨本体的反向关系，和自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
-6. 升级后[清理以前遗留的授权](#移除成员角色和授权后立即收回对象权限迁移-000105)：升级不会自动删除它们。
+2. 完成升级前检查：
+   - 修改或删除过已有流水线的分支，请[在升级前合并](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)；
+   - 多组织共用一套部署的，请核对[共享对象表补列与类型冲突说明](#首次发布时补齐对象表缺少的列)。
+3. 执行数据库迁移 `000109`–`000113`（Helm 升级会自动按序执行）。五项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
+4. 滚动更新全部平台服务与控制台：请先升级 `iam-service` 与 `pipeline-runner`，再升级 `oms`（旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集）；接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）；之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
+5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
 
-### 1.3.0 核心新能力与变更说明
+### 1.4.0 核心新能力与变更说明
 
-- **数据保护与检索（无需迁移，规则 `VT004`、`OT046`）**：
-  - 属性可以声明 `maskingPolicy`，按对象和用户的属性逐个单元格脱敏，方式为 `NULL`、`LAST4`、`EMAIL` 或 `SHA256_PREFIX`。
-  - `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/provenance` 返回每个属性最近一次写入来自动作、数据源还是流水线，不返回调用者看不到明文的属性。
-  - 数值类型可以声明物理量纲和单位；`array<struct>` 可以声明 `fields`。
-  - 全文、语义和混合检索可以按接口进行，`POST /api/v1/ontologies/{ont}/objects/search/hybrid` 跨多个对象类型检索。
-- **跨本体关系（无需迁移，规则 `FD002`、`FD003`）**：
-  - 跨本体关系可以声明反向名称，两端都能只读查询；派生属性可以沿一跳跨本体关系取值或聚合；按接口查询和聚合可以包括同一组织内其他本体的实现类型。
-- **动作与外部写回（迁移 `000107`、`000108`，规则 `AT002`、`AT018`、`AT019`、`WS003`）**：
-  - 动作可以声明一个 `PRE_COMMIT` Webhook，在提交前同步调用，并在规则里使用它的响应。
-  - 规则可以带条件 `when`，也可以引用前面的规则创建的对象；参数可以是 `objectSet`。
-  - `POST /api/v1/ontologies/{ont}/actions/{action}/jobs` 提交异步批量作业，重启后的行为见[下文](#异步批量动作在服务重启后继续迁移-000107000108)。
-  - `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/reconcile` 比较对象与外部系统并保存差异报告；REST 写回可以用 `hmacSecretRef` 签名。
-- **图拓扑、流程根因与时序预测分析（无需迁移）**：
-  - `POST /api/v1/ontologies/{ont}/graph/analytics` 计算中心度和连通分量，`/graph/motifs` 按路径模式查找，可见的节点最多 10,000 个、边最多 50,000 条。
-  - 流程挖掘可以关联多个对象阶段，并用风险抬升比（Lift Ratio）比较违规根因。
-  - 时序公式新增 `forecast`（线性或 Holt-Winters）；`/timeseries/correlate` 计算两条时序的领先滞后相关，`/timeseries/events-overlay` 返回同一时段的对象变更和动作。
+- **文档多实体子图抽取、跨对象守恒不变量、联邦智能体、评测矩阵与实时订阅（迁移 `000109`、`000112`，规则 `HC006`、`SK001`、`AG002`）**：
+  - 支持 `POST /api/v1/ontologies/{ont}/actions/applyBatch` 异构批量动作与 `{{$batch.<stepId>}}` 引用、文档 `SUBGRAPH` 主从子图抽取与沙箱暂存、`crossObjectInvariants` 跨对象数量/合计不变量（含告警 `OntologyCrossObjectInvariantViolated`）；
+  - 本体可声明版本化 `skillTypes` 与跨本体联邦只读智能体；支持多模型 × 多提示词评测矩阵、`ask_clarification` 缺参追问、安全裁剪 MCP `resources/subscribe` 推送以及 GraphQL SSE 订阅心跳保活。
 - **ObjectView 360° 多页签、参数化档案模板与 Workshop 子模块/动作购物车（迁移 `000110`，规则 `VW017`、`VW018`）**：
   - `ObjectView` 支持受控 `tabs[]`（服务端按 `access` 剥离无权页签并按权限指纹隔离 `ETag`），可组合渲染 `propertyGroups`、`linkedTables`、`spatial_map`、`process_flow`、`media_preview` 与 `quiver_card`。
   - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。使用前请看[已知限制](#报告可以带参数按对象生成档案迁移-000110规则-au010vw007)。
@@ -233,6 +218,54 @@
   - `graphql-gateway` 现在每 20 秒发送一行 SSE 注释（`: keepalive`），控制台代理的读取超时改为 1 小时，与 `/query/`、`/agent/` 相同。
   - 平台的 SDK 和控制台会忽略注释行。自行解析 SSE 的客户端须忽略以 `:` 开头的行，这是 SSE 标准的要求。
   - 网络中断或服务重启时连接仍会断开，客户端仍需要自动重连，并用 `lastEventId` 接着接收。
+
+### 首次发布时补齐对象表缺少的列
+
+- **不同组织里同名的本体共用 `obj.*` 表，首次发布时现在会补上缺少的列（多个组织共用一套部署时请检查）**：
+  - 此前，表已由另一个组织建立、又缺少本组织需要的列时，发布显示成功，但读取对象时报错 `column … does not exist`。新增对象类型时也是如此。
+  - 升级不会修复已经发布的本体，再次发布也不会补列。请在本体里删除报错的属性并声明 `dropProperty` 迁移，发布一次；然后把属性加回来，同时改动它的定义（例如 `displayName`），再发布一次。内容与某个旧版本完全相同时，发布不会执行。最后运行 `indexer --once --full --org <组织>`，从数据源补上这个属性的值。
+- **已有同名但类型不同的列时，发布返回 `409 COLUMN_TYPE_CONFLICT`（新行为）**：
+  - 此前这样的发布会成功，之后读写这个属性可能出错。对象类型和多对多关系的新属性都会检查。
+  - 这一列可能来自本组织以前删除的属性，也可能来自其他组织。错误信息列出冲突的属性和它们需要的类型，不说明列的来源和现有类型。
+  - 请为属性换一个 `apiName` 或类型。`--dry-run` 不检查这一项。
+
+---
+
+## 升级到 1.3.0（从 1.2.0 升级）
+
+**1.3.0 修复了 1.2.0 及以前版本的权限漏洞，有多个组织的部署请尽快升级**：[同名的组和角色跨组织共用权限](#同名的组和角色不再跨组织生效安全修复迁移-000106)，以及[移除成员、角色或授权后对象权限没有收回](#移除成员角色和授权后立即收回对象权限迁移-000105)。同时新增函数以服务账号读取、单元格级脱敏、属性写入来源、跨类型混合检索、双向跨本体关系、提交前 Webhook、异步批量动作、外部写回对账，以及图拓扑、流程根因和时序预测分析。数据库迁移为 `000104`–`000108`。
+
+升级步骤：
+
+1. 执行[备份](backup-and-restore.md)。
+2. 完成下面各节标有“升级前”的检查，主要是：
+   - 函数返回的修改要[带版本号](#函数修改对象必须带版本号)，用查询结果求和、查重的函数要[读全数据](#函数查询不再悄悄少返回对象)；
+   - 服务账号[所在的组和角色](#服务账号按所在组和角色获得权限)、多个组织[共用的组名和角色名](#同名的组和角色不再跨组织生效安全修复迁移-000106)；
+   - 以 `automate:`、`client:` 开头的[用户名](#自动化和应用可以获得对象权限)，以及 [OpenFGA 无法保存的名称](#openfga-无法保存的名称不再接受)。
+3. 执行数据库迁移 `000104`–`000108`（Helm 升级会自动按序执行）。五项迁移不改动业务对象表 `obj.*`，只新增表和列，并重建 `iam.security_change_request` 和 `edits.side_effect_run` 的检查约束，重建时会短暂锁住这两张表。
+4. 滚动更新全部平台服务与控制台：这次请**先升级全部 `iam-service` 实例**；使用 `eventSubscriptions` 的，接着完成[服务账号授权](#事件订阅的服务账号须先授权规则-es001)。然后升级 `oms`，再升级 `query-service`、`action-service`、`agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server`、`graphql-gateway`、`pipeline-runner`，最后重启 `web-console`。
+5. 全部服务完成升级前，请勿发布使用[新能力](#130-核心新能力与变更说明)的本体版本（规则 `VT004`、`OT046`、`AT017`–`AT019`、`FD003`、`WS003`，以及 `array<struct>` 的 `fields` 和跨本体的反向关系）；建议先用新版 `ontoctl validate` 完成编译期校验。
+6. 升级后[清理以前遗留的授权](#移除成员角色和授权后立即收回对象权限迁移-000105)：升级不会自动删除它们。
+
+### 1.3.0 核心新能力与变更说明
+
+- **数据保护与检索（无需迁移，规则 `VT004`、`OT046`）**：
+  - 属性可以声明 `maskingPolicy`，按对象和用户的属性逐个单元格脱敏，方式为 `NULL`、`LAST4`、`EMAIL` 或 `SHA256_PREFIX`。
+  - `GET /api/v1/ontologies/{ont}/objects/{type}/{pk}/provenance` 返回每个属性最近一次写入来自动作、数据源还是流水线，不返回调用者看不到明文的属性。
+  - 数值类型可以声明物理量纲和单位；`array<struct>` 可以声明 `fields`。
+  - 全文、语义和混合检索可以按接口进行，`POST /api/v1/ontologies/{ont}/objects/search/hybrid` 跨多个对象类型检索。
+- **跨本体关系（无需迁移，规则 `FD002`、`FD003`）**：
+  - 跨本体关系可以声明反向名称，两端都能只读查询；派生属性可以沿一跳跨本体关系取值或聚合；按接口查询和聚合可以包括同一组织内其他本体的实现类型。
+- **动作与外部写回（迁移 `000107`，规则 `AT002`、`AT018`、`AT019`、`WS003`）**：
+  - 动作可以声明一个 `PRE_COMMIT` Webhook，在提交前同步调用，并在规则里使用它的响应。
+  - 规则可以带条件 `when`，也可以引用前面的规则创建的对象；参数可以是 `objectSet`。
+  - `POST /api/v1/ontologies/{ont}/actions/{action}/jobs` 提交异步批量作业，重启后的行为见[下文](#异步批量动作在服务重启后继续迁移-000107000108)。
+  - `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/reconcile` 比较对象与外部系统并保存差异报告；REST 写回可以用 `hmacSecretRef` 签名。
+- **GraphQL 订阅可以用 SSE 接收（无需迁移）**：没有事件时网关不发送心跳，反向代理的读取超时到了就会断开连接（Helm 部署的控制台代理为 60 秒），客户端需要自动重连。
+- **分析（无需迁移）**：
+  - `POST /api/v1/ontologies/{ont}/graph/analytics` 计算中心度和连通分量，`/graph/motifs` 按路径模式查找，可见的节点最多 10,000 个、边最多 50,000 条。
+  - 流程挖掘可以关联多个流程，并用提升度（Lift Ratio）比较违规原因。
+  - 时序公式新增 `forecast`（线性或 Holt-Winters）；`/timeseries/correlate` 计算两条时序的领先滞后相关，`/timeseries/events-overlay` 返回同一时段的对象变更和动作。
 
 ### 函数修改对象必须带版本号
 
@@ -447,17 +480,6 @@
   - 停在 `RUNNING` 的 `CHUNKED` 作业会在升级后继续，已执行的条目不会重复执行。
   - 停在 `RUNNING` 的 `ATOMIC` 作业会记为 `FAILED`，因为无法判断它们是否已经提交。重新提交前，请先查看这些作业的修改是否已经生效。
   - 创建时没有记录本体版本的作业，使用升级后第一次执行时生效的版本，之后不再改变。
-
-### 首次发布时补齐对象表缺少的列
-
-- **不同组织里同名的本体共用 `obj.*` 表，首次发布时现在会补上缺少的列（多个组织共用一套部署时请检查）**：
-  - 此前，表已由另一个组织建立、又缺少本组织需要的列时，发布显示成功，但读取对象时报错 `column … does not exist`。新增对象类型时也是如此。
-  - 升级不会修复已经发布的本体，再次发布也不会补列。请在本体里删除报错的属性并声明 `dropProperty` 迁移，发布一次；然后把属性加回来，同时改动它的定义（例如 `displayName`），再发布一次。内容与某个旧版本完全相同时，发布不会执行。最后运行 `indexer --once --full --org <组织>`，从数据源补上这个属性的值。
-- **已有同名但类型不同的列时，发布返回 `409 COLUMN_TYPE_CONFLICT`（新行为）**：
-  - 此前这样的发布会成功，之后读写这个属性可能出错。对象类型和多对多关系的新属性都会检查。
-  - 这一列可能来自本组织以前删除的属性，也可能来自其他组织。错误信息列出冲突的属性和它们需要的类型，不说明列的来源和现有类型。
-  - 请为属性换一个 `apiName` 或类型。`--dry-run` 不检查这一项。
-
 ---
 
 ## 升级到 1.2.0（从 1.1.0 升级）
