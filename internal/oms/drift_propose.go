@@ -78,6 +78,8 @@ func isCompatibleTypeWidening(currentType, sourceOntologyType string) bool {
 		return nxt == string(spec.TLong) || nxt == string(spec.TDouble) || strings.HasPrefix(nxt, "decimal(")
 	case string(spec.TLong):
 		return nxt == string(spec.TDouble) || strings.HasPrefix(nxt, "decimal(")
+	case string(spec.TDate):
+		return nxt == string(spec.TTimestamp)
 	}
 	return false
 }
@@ -326,12 +328,19 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		curTypeStr := curProp.Type.String()
-		if curProp.Type.Base == spec.TDate && mappedOntType == string(spec.TTimestamp) {
-			unproposed = append(unproposed, DriftUnproposedColumn{ObjectType: otName, Property: pn, Column: col, FromType: curTypeStr, ToType: mappedOntType,
-				Reason: "no migration converts stored dates to timestamps; keep the property as it is, or add a timestamp property for the column"})
+		if strings.EqualFold(strings.TrimSpace(curTypeStr), strings.TrimSpace(mappedOntType)) {
 			continue
 		}
 		if !isCompatibleTypeWidening(curTypeStr, mappedOntType) {
+			unproposed = append(unproposed, DriftUnproposedColumn{
+				ObjectType: otName,
+				Property:   pn,
+				Column:     col,
+				FromType:   curTypeStr,
+				ToType:     mappedOntType,
+				Reason: fmt.Sprintf("incompatible type change %s -> %s cannot be safely widened via castProperty; manual migration or a new property is required",
+					curTypeStr, mappedOntType),
+			})
 			continue
 		}
 		tNode := yamlMapValue(propsNode, pn)

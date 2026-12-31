@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1581,6 +1582,33 @@ func (c *compiler) validateActionWebhookTemplates(pos SourcePos, sp string, at *
 
 // ---------- webhooks ----------
 
+func isValidSecretRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	return strings.HasPrefix(ref, "vault://") || strings.HasPrefix(ref, "env://")
+}
+
+// checkTLSSpec enforces rule WH003 on Connector and Webhook TLS blocks.
+func (c *compiler) checkTLSSpec(pos SourcePos, path string, tlsSpec *TLSSpec) {
+	if tlsSpec == nil {
+		return
+	}
+	caRef := strings.TrimSpace(tlsSpec.CACertSecretRef)
+	certRef := strings.TrimSpace(tlsSpec.ClientCertSecretRef)
+	keyRef := strings.TrimSpace(tlsSpec.ClientKeySecretRef)
+	if caRef != "" && !isValidSecretRef(caRef) {
+		c.errf("WH003", pos, path+".caCertSecretRef", "tls.caCertSecretRef must start with vault:// or env://; got %q", tlsSpec.CACertSecretRef)
+	}
+	if (certRef == "") != (keyRef == "") {
+		c.errf("WH003", pos, path, "tls.clientCertSecretRef and tls.clientKeySecretRef must be provided together as a pair")
+	}
+	if certRef != "" && !isValidSecretRef(certRef) {
+		c.errf("WH003", pos, path+".clientCertSecretRef", "tls.clientCertSecretRef must start with vault:// or env://; got %q", tlsSpec.ClientCertSecretRef)
+	}
+	if keyRef != "" && !isValidSecretRef(keyRef) {
+		c.errf("WH003", pos, path+".clientKeySecretRef", "tls.clientKeySecretRef must start with vault:// or env://; got %q", tlsSpec.ClientKeySecretRef)
+	}
+}
+
 func (c *compiler) compileWebhook(l located[Webhook]) {
 	w, f, n := l.v, l.file, l.node
 	p := "webhooks." + w.Name
@@ -1598,13 +1626,39 @@ func (c *compiler) compileWebhook(l located[Webhook]) {
 	if w.Retry.Max == 0 {
 		w.Retry = WebhookRetry{Max: 3, Backoff: "exponential"}
 	}
+	// Normalize top-level webhook.oauth2 into auth.oauth2 (with auth.type="oauth2") for runtime parity.
+	if w.OAuth2 != nil && w.Auth.OAuth2 == nil {
+		w.Auth.OAuth2 = w.OAuth2
+	}
+	if w.Auth.OAuth2 != nil && (w.Auth.Type == "" || w.Auth.Type == "none") {
+		w.Auth.Type = "oauth2"
+	}
 	w.Pos = posOf(f, n)
 	wp := &w
 	c.out.Webhooks[w.Name] = wp
 
-	// WH002: secretRef must use vault:// or env://
-	if w.Auth.Type != "" && w.Auth.Type != "none" {
-		if sr := w.Auth.SecretRef; len(sr) < 8 || (sr[:8] != "vault://" && sr[:6] != "env://") {
+	// WH003: unified mTLS and inline RFC 6749 OAuth2 validation.
+	if w.TLS != nil {
+		c.checkTLSSpec(posOf(f, n), p+".tls", w.TLS)
+	}
+	if w.Auth.Type == "oauth2" || w.Auth.OAuth2 != nil {
+		oa := w.Auth.OAuth2
+		if oa == nil {
+			c.errf("WH003", posOf(f, n), p+".oauth2", "webhook auth type oauth2 requires an oauth2 configuration block (tokenUrl, clientId, clientSecretRef)")
+		} else {
+			if strings.TrimSpace(oa.TokenURL) == "" {
+				c.errf("WH003", posOf(f, n), p+".oauth2.tokenUrl", "webhook oauth2.tokenUrl is required")
+			}
+			if strings.TrimSpace(oa.ClientID) == "" {
+				c.errf("WH003", posOf(f, n), p+".oauth2.clientId", "webhook oauth2.clientId is required")
+			}
+			if !isValidSecretRef(oa.ClientSecretRef) {
+				c.errf("WH003", posOf(f, n), p+".oauth2.clientSecretRef", "webhook oauth2.clientSecretRef must start with vault:// or env://; got %q", oa.ClientSecretRef)
+			}
+		}
+	} else if w.Auth.Type != "" && w.Auth.Type != "none" {
+		// WH002: secretRef must use vault:// or env://
+		if sr := w.Auth.SecretRef; !isValidSecretRef(sr) {
 			c.errf("WH002", posOf(f, n), p+".auth.secretRef", "auth.secretRef must start with vault:// or env://; got %q", sr)
 		}
 	}
@@ -1660,7 +1714,7 @@ func (c *compiler) compileMigration(l located[Migration], i int) {
 		c.checkKeys(l.file, l.node, p, "id", "renameObjectType")
 		c.checkKeys(l.file, fieldNode(l.node, "renameObjectType"), p+".renameObjectType", "from", "to")
 	} else {
-		c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default", "expr")
+		c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default", "expr", "timezone")
 	}
 	c.out.Migrations = append(c.out.Migrations, m)
 	if code, msg := c.migrationProblemWithCode(m); msg != "" {
@@ -1849,6 +1903,11 @@ func (c *compiler) migrationProblem(m Migration) string {
 		}
 		if prop.Type.Base == TVector {
 			return fmt.Sprintf("%s: vector properties are not stored in PostgreSQL", m.Type)
+		}
+		if m.Type == MigCastProperty && strings.TrimSpace(m.Timezone) != "" {
+			if _, err := time.LoadLocation(strings.TrimSpace(m.Timezone)); err != nil {
+				return fmt.Sprintf("castProperty: invalid IANA timezone %q: %v", m.Timezone, err)
+			}
 		}
 		if m.Type == MigBackfill {
 			if m.Default == nil {

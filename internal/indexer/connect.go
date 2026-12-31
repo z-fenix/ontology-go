@@ -2,8 +2,14 @@ package indexer
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -11,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	mssql "github.com/microsoft/go-mssqldb"
 )
+
+var mysqlTLSMu sync.Mutex
 
 const (
 	sourceDialTimeout  = 10 * time.Second
@@ -28,6 +36,11 @@ var (
 // OpenPostgres opens connections to a source database. Without dial the address is the operator's own choice.
 // With dial it comes from an ontology: dial decides about every connection, and the platform's database is refused.
 func OpenPostgres(ctx context.Context, dsn string, dial pgconn.DialFunc) (*pgxpool.Pool, error) {
+	return OpenPostgresWithTLS(ctx, dsn, dial, nil)
+}
+
+// OpenPostgresWithTLS opens a PostgreSQL source pool with optional egress dialer and per-org mTLS config.
+func OpenPostgresWithTLS(ctx context.Context, dsn string, dial pgconn.DialFunc, tlsCfg *tls.Config) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, ErrInvalidAddress
@@ -37,6 +50,13 @@ func OpenPostgres(ctx context.Context, dsn string, dial pgconn.DialFunc) (*pgxpo
 	if dial != nil {
 		cfg.ConnConfig.DialFunc = dial
 		cfg.ConnConfig.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
+	}
+	if tlsCfg != nil {
+		cl := tlsCfg.Clone()
+		if cl.ServerName == "" {
+			cl.ServerName = cfg.ConnConfig.Host
+		}
+		cfg.ConnConfig.TLSConfig = cl
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil || dial == nil {
@@ -60,12 +80,21 @@ SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relname
 
 // OpenMySQL is OpenPostgres for MySQL, which the platform does not use itself.
 func OpenMySQL(ctx context.Context, dsn string, dial pgconn.DialFunc) (*sql.DB, error) {
+	return OpenMySQLWithTLS(ctx, dsn, dial, nil)
+}
+
+// OpenMySQLWithTLS opens a pooled MySQL connection with optional egress dialer and per-org mTLS config.
+func OpenMySQLWithTLS(ctx context.Context, dsn string, dial pgconn.DialFunc, tlsCfg *tls.Config) (*sql.DB, error) {
 	cfg, err := ParseMySQLDriverConfig(dsn)
 	if err != nil {
 		return nil, ErrInvalidAddress
 	}
 	if dial != nil {
 		cfg.DialFunc = dial
+	}
+	if tlsCfg != nil {
+		key := registerMySQLTLSConfig(cfg.Addr, tlsCfg)
+		cfg.TLSConfig = key
 	}
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
@@ -109,4 +138,22 @@ func OpenMSSQL(ctx context.Context, dsn string, dial pgconn.DialFunc) (*sql.DB, 
 		return nil, err
 	}
 	return db, nil
+}
+
+func registerMySQLTLSConfig(addr string, tlsCfg *tls.Config) string {
+	cl := tlsCfg.Clone()
+	if cl.ServerName == "" && addr != "" {
+		host := addr
+		if idx := strings.LastIndexByte(addr, ':'); idx > 0 {
+			host = addr[:idx]
+		}
+		cl.ServerName = host
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|%d|%d", cl.ServerName, len(cl.Certificates), time.Now().UnixNano())
+	key := "onto_mtls_" + hex.EncodeToString(h.Sum(nil))[:16]
+	mysqlTLSMu.Lock()
+	_ = mysql.RegisterTLSConfig(key, cl)
+	mysqlTLSMu.Unlock()
+	return key
 }

@@ -478,6 +478,46 @@ func (b *bitmap) set(i int) {
 
 func (b bitmap) has(i int) bool { return i/64 < len(b) && b[i/64]&(1<<(i%64)) != 0 }
 
+// ValidateQuarantineRowPayload checks a merged quarantine row payload against the owning pipeline's
+// declarative EXPECTATIONS rules without writing to PostgreSQL.
+func (e *Executor) ValidateQuarantineRowPayload(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	ontology, pipelineID, rowID string,
+	merged map[string]any,
+) error {
+	if e == nil || e.Store == nil || strings.TrimSpace(pipelineID) == "" {
+		return nil
+	}
+	def, err := e.Store.GetDefinition(ctx, ontology, pipelineID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("load owning pipeline %q: %w", pipelineID, err)
+	}
+	dag, err := ValidateAndSortDAG(def, ont)
+	if err != nil {
+		return err
+	}
+	out, err := newOutput(ont, dag)
+	if err != nil {
+		return err
+	}
+	qo, err := newExpectations(dag, "replay-"+rowID, e.refChecker(e.Objects, ont), out).outcome(ctx, []map[string]any{merged})
+	if err != nil {
+		return err
+	}
+	if qo.Report.Blocked || len(qo.ValidRows) == 0 {
+		reason := "patched row still violates pipeline expectations"
+		if len(qo.QuarantineRows) > 0 {
+			reason = qo.QuarantineRows[0].FailureReason
+		}
+		return fmt.Errorf("QUALITY_GATE_FAILED: %s", reason)
+	}
+	return nil
+}
+
 // ReplayQuarantineRow patches a quarantined record, re-checks it against the pipeline's EXPECTATIONS
 // rules (refusing to bypass quality gates), materializes it into targetObjectType, and marks it REPLAYED.
 func (e *Executor) ReplayQuarantineRow(

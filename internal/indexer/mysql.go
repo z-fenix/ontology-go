@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
@@ -67,26 +69,27 @@ func ParseMySQLDriverConfig(dsn string) (*mysql.Config, error) {
 	return cfg, nil
 }
 
-// MySQLSource reads MySQL 5.7+ / 8.0+ / TiDB / MariaDB tables using database/sql and go-sql-driver/mysql.
+// MySQLSource reads MySQL 5.7+ / 8.0+ / TiDB / MariaDB tables using database/sql and go-sql-driver/mysql,
+// and holds optional DSN/Dial/TLS fields so syncMode: mysql_binlog can open pure-Go GTID replication streams.
 type MySQLSource struct {
-	DB *sql.DB
+	DB   *sql.DB
+	DSN  string
+	Dial pgconn.DialFunc
+	TLS  *tls.Config
 }
 
 // NewMySQLSource parses dsn and opens a pooled *sql.DB using go-sql-driver/mysql.
 func NewMySQLSource(dsn string) (*MySQLSource, error) {
-	cfg, err := ParseMySQLDriverConfig(dsn)
+	return NewMySQLSourceWithTLS(dsn, nil, nil)
+}
+
+// NewMySQLSourceWithTLS opens a pooled MySQLSource with optional egress dialer and mTLS config.
+func NewMySQLSourceWithTLS(dsn string, dial pgconn.DialFunc, tlsCfg *tls.Config) (*MySQLSource, error) {
+	db, err := OpenMySQLWithTLS(context.Background(), dsn, dial, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("mysql connector: %w", err)
-	}
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxLifetime(5 * time.Minute)
-	return &MySQLSource{DB: db}, nil
+	return &MySQLSource{DB: db, DSN: dsn, Dial: dial, TLS: tlsCfg}, nil
 }
 
 // Close releases pooled MySQL connections.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -500,6 +501,20 @@ func (e *Engine) evaluateCrossObjectInvariantsInMemory(
 					if math.Abs(srcVal-aggVal) > tol {
 						violated = true
 					}
+				case "PROPERTY_COMPARISON":
+					srcVal := so.Props[chk.SourceProperty]
+					if srcVal != nil {
+						for _, to := range linked {
+							tgtVal := to.Props[chk.TargetProperty]
+							if tgtVal == nil {
+								continue
+							}
+							if !evalPropertyComparison(srcVal, tgtVal, chk.Operator) {
+								violated = true
+								break
+							}
+						}
+					}
 				}
 				if violated {
 					violations++
@@ -523,6 +538,79 @@ func (e *Engine) evaluateCrossObjectInvariantsInMemory(
 		}
 	}
 	return results, nil
+}
+
+func evalPropertyComparison(a, b any, op string) bool {
+	if fa, oka := toFloat64(a); oka {
+		if fb, okb := toFloat64(b); okb {
+			switch op {
+			case "==":
+				return fa == fb
+			case "!=":
+				return fa != fb
+			case "<":
+				return fa < fb
+			case "<=":
+				return fa <= fb
+			case ">":
+				return fa > fb
+			case ">=":
+				return fa >= fb
+			}
+		}
+	}
+	if ta, oka := parseInvariantTime(a); oka {
+		if tb, okb := parseInvariantTime(b); okb {
+			switch op {
+			case "==":
+				return ta.Equal(tb)
+			case "!=":
+				return !ta.Equal(tb)
+			case "<":
+				return ta.Before(tb)
+			case "<=":
+				return !ta.After(tb)
+			case ">":
+				return ta.After(tb)
+			case ">=":
+				return !ta.Before(tb)
+			}
+		}
+	}
+	sa, sb := fmt.Sprint(a), fmt.Sprint(b)
+	switch op {
+	case "==":
+		return sa == sb
+	case "!=":
+		return sa != sb
+	case "<":
+		return sa < sb
+	case "<=":
+		return sa <= sb
+	case ">":
+		return sa > sb
+	case ">=":
+		return sa >= sb
+	}
+	return true
+}
+
+func parseInvariantTime(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case time.Time:
+		return x.UTC(), true
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return time.Time{}, false
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC(), true
+			}
+		}
+	}
+	return time.Time{}, false
 }
 
 func isScenarioInvariantErr(err error) (*ErrScenarioInvariantViolated, bool) {

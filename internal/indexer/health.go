@@ -1120,3 +1120,166 @@ func quoteQualifiedTable(name string) string {
 	}
 	return pgx.Identifier{schema, table}.Sanitize()
 }
+
+// RefreshSharedHealthMetrics synchronizes shared cross-object invariant violation gauges and live
+// quarantine backlog gauges from PostgreSQL across every active organization (respecting strict
+// PG 19 Row-Level Security via per-org tenant transactions). Calling this periodically and on
+// /metrics scrapes guarantees that non-leader oms replicas never serve stale alert series.
+func RefreshSharedHealthMetrics(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return nil
+	}
+	orgIDs := []string{"default"}
+	rows, err := pool.Query(ctx, `SELECT id FROM iam.organization WHERE status = 'ACTIVE' ORDER BY id`)
+	if err == nil {
+		var loaded []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil && strings.TrimSpace(id) != "" {
+				loaded = append(loaded, id)
+			}
+		}
+		rows.Close()
+		if len(loaded) > 0 {
+			orgIDs = loaded
+		}
+	}
+
+	type invPoint struct {
+		org, ont, ot, checkName, invKind, sev string
+		violations                            int64
+	}
+	type quarPoint struct {
+		org, ont, source string
+		count            int64
+	}
+	var invPoints []invPoint
+	var quarPoints []quarPoint
+	var firstErr error
+
+	for _, orgID := range orgIDs {
+		orgCtx := tenant.WithOrg(ctx, orgID)
+		err := tenant.WithReadTx(orgCtx, pool, func(tx pgx.Tx) error {
+			// 1. Latest cross-object invariant check results per (ontology, object_type, check_name).
+			irows, err := tx.Query(orgCtx, `
+SELECT DISTINCT ON (ontology, object_type, check_name)
+       ontology, object_type, check_name, severity, status, sample_count, details
+FROM ops.health_check_result
+WHERE org_id = $1 AND check_kind = 'CROSS_OBJECT_INVARIANT'
+ORDER BY ontology, object_type, check_name, checked_at DESC, id DESC`, orgID)
+			if err != nil {
+				return err
+			}
+			for irows.Next() {
+				var ont, ot, checkName, sev, status string
+				var sampleCount int64
+				var rawDetails []byte
+				if serr := irows.Scan(&ont, &ot, &checkName, &sev, &status, &sampleCount, &rawDetails); serr != nil {
+					irows.Close()
+					return serr
+				}
+				var details map[string]any
+				if len(rawDetails) > 0 {
+					_ = json.Unmarshal(rawDetails, &details)
+				}
+				invKind, _ := details["invariantKind"].(string)
+				if invKind == "" {
+					invKind = "UNKNOWN"
+				}
+				var violations int64
+				if status != string(HealthHealthy) {
+					switch v := details["violationCount"].(type) {
+					case float64:
+						violations = int64(v)
+					case int64:
+						violations = v
+					default:
+						if status == string(HealthError) {
+							violations = 1
+						} else if sampleCount > 0 {
+							violations = sampleCount
+						} else {
+							violations = 1
+						}
+					}
+					if violations <= 0 {
+						violations = 1
+					}
+				}
+				invPoints = append(invPoints, invPoint{
+					org: orgID, ont: ont, ot: ot, checkName: checkName,
+					invKind: invKind, sev: sev, violations: violations,
+				})
+			}
+			if err := irows.Err(); err != nil {
+				irows.Close()
+				return err
+			}
+			irows.Close()
+
+			// 2. Unresolved indexer sync_quarantine backlog counts.
+			srows, err := tx.Query(orgCtx, `
+SELECT ontology, COUNT(*)
+FROM indexer.sync_quarantine
+WHERE org_id = $1 AND status = 'QUARANTINED'
+GROUP BY ontology`, orgID)
+			if err != nil {
+				return err
+			}
+			for srows.Next() {
+				var ont string
+				var cnt int64
+				if serr := srows.Scan(&ont, &cnt); serr != nil {
+					srows.Close()
+					return serr
+				}
+				quarPoints = append(quarPoints, quarPoint{org: orgID, ont: ont, source: "indexer", count: cnt})
+			}
+			if err := srows.Err(); err != nil {
+				srows.Close()
+				return err
+			}
+			srows.Close()
+
+			// 3. Unresolved pipeline quarantine_row backlog counts.
+			prows, err := tx.Query(orgCtx, `
+SELECT ontology, COUNT(*)
+FROM pipeline.quarantine_row
+WHERE org_id = $1 AND status = 'QUARANTINED'
+GROUP BY ontology`, orgID)
+			if err != nil {
+				return err
+			}
+			for prows.Next() {
+				var ont string
+				var cnt int64
+				if serr := prows.Scan(&ont, &cnt); serr != nil {
+					prows.Close()
+					return serr
+				}
+				quarPoints = append(quarPoints, quarPoint{org: orgID, ont: ont, source: "pipeline", count: cnt})
+			}
+			if err := prows.Err(); err != nil {
+				prows.Close()
+				return err
+			}
+			prows.Close()
+			return nil
+		})
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if firstErr == nil {
+		metrics.DataHealthInvariantViolations.Reset()
+		for _, pt := range invPoints {
+			metrics.SetDataHealthInvariantViolations(pt.org, pt.ont, pt.ot, pt.checkName, pt.invKind, pt.sev, pt.violations)
+		}
+		metrics.QuarantineBacklogRows.Reset()
+		for _, qp := range quarPoints {
+			metrics.SetQuarantineBacklogRows(qp.org, qp.ont, qp.source, qp.count)
+		}
+	}
+	return firstErr
+}

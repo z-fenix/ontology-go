@@ -611,6 +611,9 @@ func (c *compiler) compileOntology() {
 					"connector %q oauth2.clientSecretRef must start with vault:// or env://", k)
 			}
 		}
+		if v.TLS != nil {
+			c.checkTLSSpec(fieldPos(first.file, first.node, "connectors"), cp+".tls", v.TLS)
+		}
 		if v.Pagination != nil {
 			mode := strings.TrimSpace(v.Pagination.Mode)
 			switch mode {
@@ -1106,8 +1109,11 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	if syncMode == "" {
 		syncMode = DatasourceSyncModePolling
 	}
-	if syncMode != DatasourceSyncModePolling && syncMode != DatasourceSyncModeLogicalReplication && syncMode != DatasourceSyncModeIncrementalFiles {
-		c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode must be polling, logical_replication, or incremental_files; got %q", rd.SyncMode)
+	if syncMode != DatasourceSyncModePolling &&
+		syncMode != DatasourceSyncModeLogicalReplication &&
+		syncMode != DatasourceSyncModeMySQLBinlog &&
+		syncMode != DatasourceSyncModeIncrementalFiles {
+		c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode must be polling, logical_replication, mysql_binlog, or incremental_files; got %q", rd.SyncMode)
 		syncMode = DatasourceSyncModePolling
 	}
 	if rd.FullReconcileEveryRuns < 0 {
@@ -1195,8 +1201,8 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 			if ds.TransformSQL != "" {
 				c.errf("OT042", fieldPos(f, dn, "transformSql"), dp+".transformSql", "hosted iceberg virtual datasource cannot declare transformSql")
 			}
-			if ds.SyncMode == DatasourceSyncModeLogicalReplication {
-				c.errf("OT042", fieldPos(f, dn, "syncMode"), dp+".syncMode", "hosted iceberg virtual datasource cannot use logical_replication")
+			if ds.SyncMode == DatasourceSyncModeLogicalReplication || ds.SyncMode == DatasourceSyncModeMySQLBinlog {
+				c.errf("OT042", fieldPos(f, dn, "syncMode"), dp+".syncMode", "hosted iceberg virtual datasource cannot use %s", ds.SyncMode)
 			}
 		}
 	} else {
@@ -1224,6 +1230,9 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 					c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication only supports postgres connectors; got %q", conn.Kind)
 				}
 			}
+			if ds.SyncMode == DatasourceSyncModeMySQLBinlog && kind != "mysql" {
+				c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode mysql_binlog only supports mysql connectors; got %q", conn.Kind)
+			}
 			if ds.SyncMode == DatasourceSyncModeIncrementalFiles && kind != "s3_parquet" && kind != "sftp" {
 				c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode incremental_files only supports s3_parquet and sftp connectors; got %q", conn.Kind)
 			}
@@ -1232,12 +1241,12 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 			c.errf("G005", posOf(f, dn), dp+".table", "datasource.table is required")
 		}
 	}
-	if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+	if ds.SyncMode == DatasourceSyncModeLogicalReplication || ds.SyncMode == DatasourceSyncModeMySQLBinlog {
 		if ds.Mode == DatasourceModeVirtual {
-			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication cannot be used with mode VIRTUAL")
+			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode %s cannot be used with mode VIRTUAL", ds.SyncMode)
 		}
 		if ds.TransformSQL != "" {
-			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication cannot be combined with transformSql")
+			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode %s cannot be combined with transformSql", ds.SyncMode)
 		}
 	}
 	if ds.ConflictStrategy == MostRecentValue && ds.TimestampColumn == "" {

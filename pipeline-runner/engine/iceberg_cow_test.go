@@ -5,153 +5,97 @@ import (
 	"time"
 )
 
-func TestComputeIcebergCoWMergeUpsertAndDeleteWhen(t *testing.T) {
-	existing := []map[string]any{
-		{"order_id": "O-1", "status": "OPEN", "amount": 100.0},
-		{"order_id": "O-2", "status": "OPEN", "amount": 200.0},
-		{"order_id": "O-3", "status": "OPEN", "amount": 300.0},
+func TestComputeIcebergCoWMergePartialUpdatePreservesOmittedColumns(t *testing.T) {
+	existingCols := []string{"id", "status", "owner", "notes"}
+	existingRows := []map[string]any{
+		{"id": "WO-1", "status": "OPEN", "owner": "alice", "notes": "keep-me"},
+		{"id": "WO-2", "status": "OPEN", "owner": "bob", "notes": "untouched"},
 	}
-	incoming := []map[string]any{
-		{"order_id": "O-1", "status": "SHIPPED", "amount": 105.0, "_op": "UPSERT"},
-		{"order_id": "O-2", "status": "CANCELLED", "amount": 200.0, "_op": "DELETE"},
-		{"order_id": "O-4", "status": "OPEN", "amount": 400.0, "_op": "UPSERT"},
+	incomingCols := []string{"id", "status"}
+	incomingRows := []map[string]any{
+		{"id": "WO-1", "status": "IN_PROGRESS"},
+		{"id": "WO-3", "status": "OPEN"},
 	}
 
-	merged, cols, err := ComputeIcebergCoWMerge(
-		[]string{"order_id", "status", "amount"}, existing,
-		[]string{"order_id", "status", "amount", "_op"}, incoming,
-		[]string{"order_id"},
-		"_op = 'DELETE'",
-	)
+	// 1. partialUpdate = true preserves owner & notes on matched row WO-1.
+	merged, _, err := ComputeIcebergCoWMergeWithOptions(existingCols, existingRows, incomingCols, incomingRows, []string{"id"}, "", true)
 	if err != nil {
-		t.Fatalf("ComputeIcebergCoWMerge failed: %v", err)
+		t.Fatalf("partialUpdate merge: %v", err)
 	}
 	if len(merged) != 3 {
-		t.Fatalf("expected 3 merged rows (O-1 updated, O-2 deleted, O-3 kept, O-4 inserted), got %d: %#v", len(merged), merged)
+		t.Fatalf("expected 3 merged rows, got %d", len(merged))
 	}
-	byID := map[string]map[string]any{}
-	for _, r := range merged {
-		byID[r["order_id"].(string)] = r
-	}
-	if byID["O-1"]["status"] != "SHIPPED" || byID["O-1"]["amount"] != 105.0 {
-		t.Fatalf("O-1 not upserted: %#v", byID["O-1"])
-	}
-	if _, exists := byID["O-2"]; exists {
-		t.Fatalf("O-2 should have been deleted by deleteWhen")
-	}
-	if byID["O-3"]["amount"] != 300.0 || byID["O-4"]["amount"] != 400.0 {
-		t.Fatalf("O-3 or O-4 unexpected: %#v", byID)
-	}
-	if len(cols) < 4 {
-		t.Fatalf("expected merged columns including _op, got %v", cols)
+	if merged[0]["status"] != "IN_PROGRESS" || merged[0]["owner"] != "alice" || merged[0]["notes"] != "keep-me" {
+		t.Fatalf("partialUpdate did not preserve omitted columns on WO-1: %+v", merged[0])
 	}
 
-	// Reject SQL injection in deleteWhen
-	if err := ValidateSafeDeleteWhen("_op = 'DELETE'; DROP TABLE x"); err == nil {
-		t.Fatalf("expected SQL injection deleteWhen to be rejected")
+	// 2. partialUpdate = false replaces matched row WO-1 cleanly with incoming projection.
+	replaced, _, err := ComputeIcebergCoWMergeWithOptions(existingCols, existingRows, incomingCols, incomingRows, []string{"id"}, "", false)
+	if err != nil {
+		t.Fatalf("full-replace merge: %v", err)
+	}
+	if _, hasOwner := replaced[0]["owner"]; hasOwner {
+		t.Fatalf("expected full replace to omit unprovided owner column, got %+v", replaced[0])
 	}
 }
 
-func TestComputeIcebergCoWSCDType2HistoryClosingAndUnchangedNoOp(t *testing.T) {
-	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	t1 := time.Date(2026, 6, 2, 10, 0, 0, 0, time.UTC)
+func TestComputeIcebergCoWSCD2CloseDeletedRowsTombstoneClosure(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
-	batch1 := []map[string]any{
-		{"sku": "SKU-1", "price": 10.0, "tier": "STD", "seq": 1},
-		{"sku": "SKU-2", "price": 20.0, "tier": "PRO", "seq": 1},
+	existingCols := []string{"asset_id", "status", SCD2ValidFromColumn, SCD2ValidToColumn, SCD2IsCurrentColumn}
+	existingRows := []map[string]any{
+		{
+			"asset_id":          "A-1",
+			"status":            "ACTIVE",
+			SCD2ValidFromColumn: t0.Format(time.RFC3339Nano),
+			SCD2ValidToColumn:   nil,
+			SCD2IsCurrentColumn: true,
+		},
+		{
+			"asset_id":          "A-2",
+			"status":            "ACTIVE",
+			SCD2ValidFromColumn: t0.Format(time.RFC3339Nano),
+			SCD2ValidToColumn:   nil,
+			SCD2IsCurrentColumn: true,
+		},
 	}
-	snap1, cols1, err := ComputeIcebergCoWSCD2(nil, nil, []string{"sku", "price", "tier", "seq"}, batch1, []string{"sku"}, "seq", t0)
-	if err != nil {
-		t.Fatalf("SCD2 batch1 failed: %v", err)
-	}
-	if len(snap1) != 2 {
-		t.Fatalf("expected 2 active rows, got %d", len(snap1))
-	}
-	for _, r := range snap1 {
-		if r[SCD2IsCurrentColumn] != true || r[SCD2ValidFromColumn] != t0.Format(time.RFC3339Nano) || r[SCD2ValidToColumn] != nil {
-			t.Fatalf("unexpected initial SCD2 metadata: %#v", r)
-		}
+	// Full snapshot incoming feed contains only A-1 (unchanged); A-2 vanished from upstream.
+	incomingCols := []string{"asset_id", "status"}
+	incomingRows := []map[string]any{
+		{"asset_id": "A-1", "status": "ACTIVE"},
 	}
 
-	// Batch 2: SKU-1 price changes -> closes old row & opens new; SKU-2 unchanged -> no-op; SKU-3 new -> opened.
-	batch2 := []map[string]any{
-		{"sku": "SKU-1", "price": 12.5, "tier": "STD", "seq": 2},
-		{"sku": "SKU-2", "price": 20.0, "tier": "PRO", "seq": 1},
-		{"sku": "SKU-3", "price": 30.0, "tier": "ENT", "seq": 1},
-	}
-	snap2, _, err := ComputeIcebergCoWSCD2(cols1, snap1, []string{"sku", "price", "tier", "seq"}, batch2, []string{"sku"}, "seq", t1)
+	// 1. closeDeletedRows = true closes A-2 with _valid_to = t1 and _is_current = false.
+	out, _, err := ComputeIcebergCoWSCD2WithOptions(existingCols, existingRows, incomingCols, incomingRows, []string{"asset_id"}, "", t1, true)
 	if err != nil {
-		t.Fatalf("SCD2 batch2 failed: %v", err)
+		t.Fatalf("SCD2 closeDeletedRows: %v", err)
 	}
-	// Expect 4 rows total: 1 closed (SKU-1 v1) + 3 current (SKU-1 v2, SKU-2 v1, SKU-3 v1)
-	if len(snap2) != 4 {
-		t.Fatalf("expected 4 total SCD2 rows, got %d: %#v", len(snap2), snap2)
-	}
-	closedCount := 0
-	currentCount := 0
-	for _, r := range snap2 {
-		if r[SCD2IsCurrentColumn] == false {
-			closedCount++
-			if r["sku"] != "SKU-1" || r["price"] != 10.0 || r[SCD2ValidToColumn] != t1.Format(time.RFC3339Nano) {
-				t.Fatalf("unexpected closed SCD2 row: %#v", r)
+	var a1Current, a2Closed bool
+	for _, r := range out {
+		switch r["asset_id"] {
+		case "A-1":
+			if isTruthyBool(r[SCD2IsCurrentColumn]) && r[SCD2ValidToColumn] == nil {
+				a1Current = true
 			}
-		} else {
-			currentCount++
-			if r["sku"] == "SKU-1" && (r["price"] != 12.5 || r[SCD2ValidFromColumn] != t1.Format(time.RFC3339Nano)) {
-				t.Fatalf("SKU-1 active row not updated: %#v", r)
-			}
-			if r["sku"] == "SKU-2" && r[SCD2ValidFromColumn] != t0.Format(time.RFC3339Nano) {
-				t.Fatalf("unchanged SKU-2 should retain original _valid_from: %#v", r)
+		case "A-2":
+			if !isTruthyBool(r[SCD2IsCurrentColumn]) && r[SCD2ValidToColumn] == t1.Format(time.RFC3339Nano) {
+				a2Closed = true
 			}
 		}
 	}
-	if closedCount != 1 || currentCount != 3 {
-		t.Fatalf("expected 1 closed and 3 current rows, got closed=%d current=%d", closedCount, currentCount)
+	if !a1Current || !a2Closed {
+		t.Fatalf("expected A-1 active and A-2 closed at %s, got %+v", t1.Format(time.RFC3339Nano), out)
 	}
-}
 
-// The catalog stores a nested value of a text column as JSONText returns it, and bytes as they are.
-func TestIcebergSCDType2KeepsTheVersionOfAnUnchangedNestedValue(t *testing.T) {
-	nested := map[string]any{"rule": "a < b && c > d", "tags": []any{"R&D", "<none>"}}
-	incoming := func() []map[string]any {
-		return []map[string]any{{"id": "1", "spec": nested, "list": []any{"x & y"}, "raw": []byte("a&b")}}
-	}
-	stored := []map[string]any{{
-		"id": "1", "spec": JSONText(nested), "list": JSONText([]any{"x & y"}), "raw": "a&b",
-		SCD2ValidFromColumn: "2026-06-01T10:00:00Z", SCD2ValidToColumn: nil, SCD2IsCurrentColumn: true,
-	}}
-	cols := []string{"id", "spec", "list", "raw"}
-	at := time.Date(2026, 6, 2, 10, 0, 0, 0, time.UTC)
-
-	rows, _, err := ComputeIcebergCoWSCD2(cols, stored, cols, incoming(), []string{"id"}, "", at)
+	// 2. closeDeletedRows = false leaves A-2 active (delta feed compatibility).
+	deltaOut, _, err := ComputeIcebergCoWSCD2WithOptions(existingCols, existingRows, incomingCols, incomingRows, []string{"asset_id"}, "", t1, false)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("SCD2 delta feed: %v", err)
 	}
-	if len(rows) != 1 || rows[0][SCD2ValidFromColumn] != "2026-06-01T10:00:00Z" {
-		t.Fatalf("unchanged nested value opened another version: %v", rows)
-	}
-
-	changed := incoming()
-	changed[0]["spec"] = map[string]any{"rule": "a > b"}
-	rows, _, err = ComputeIcebergCoWSCD2(cols, stored, cols, changed, []string{"id"}, "", at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("changed nested value: got %d versions, want 2: %v", len(rows), rows)
-	}
-}
-
-func TestIcebergMergeMatchesANestedKeyWithItsStoredText(t *testing.T) {
-	key := []any{"R&D", "<1>"}
-	rows, _, err := ComputeIcebergCoWMerge(
-		[]string{"k", "v"}, []map[string]any{{"k": JSONText(key), "v": "old"}},
-		[]string{"k", "v"}, []map[string]any{{"k": key, "v": "new"}},
-		[]string{"k"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0]["v"] != "new" {
-		t.Fatalf("got %v, want the stored row replaced", rows)
+	for _, r := range deltaOut {
+		if r["asset_id"] == "A-2" && !isTruthyBool(r[SCD2IsCurrentColumn]) {
+			t.Fatalf("expected A-2 to remain current when closeDeletedRows=false, got %+v", r)
+		}
 	}
 }

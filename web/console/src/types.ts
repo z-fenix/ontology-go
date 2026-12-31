@@ -5026,6 +5026,57 @@ export interface PipelineQuarantineRow {
   createdAt: string;
 }
 
+export interface QuarantineTriageItem {
+  id: string;
+  source: "indexer" | "pipeline";
+  orgId?: string;
+  ontology: string;
+  objectType: string;
+  sourceId?: string;
+  pipelineId?: string;
+  pipelineName?: string;
+  runId?: string;
+  nodeId?: string;
+  ruleName?: string;
+  fromState?: string;
+  toState?: string;
+  rowPk: string;
+  rowPayload: Record<string, unknown>;
+  patchedPayload?: Record<string, unknown>;
+  redactedFields?: string[];
+  failureReason: string;
+  status: "QUARANTINED" | "REPLAYED" | "DISCARDED" | string;
+  resolutionReason?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  replayedVersion?: number;
+  createdAt: string;
+}
+
+export interface QuarantineTriageListResponse {
+  ontology: string;
+  items: QuarantineTriageItem[];
+  total: number;
+  hiddenByAuth?: number;
+}
+
+export interface QuarantineBatchReplayOutcome {
+  id: string;
+  source: string;
+  status: "REPLAYED" | "REJECTED" | "ERROR" | string;
+  errorCode?: string;
+  error?: string;
+  violations?: string[];
+  item?: QuarantineTriageItem;
+}
+
+export interface QuarantineBatchReplayResponse {
+  ontology: string;
+  replayed: number;
+  rejected: number;
+  results: QuarantineBatchReplayOutcome[];
+}
+
 export interface IcebergCommitRef {
   dataset: string;
   branch: string;

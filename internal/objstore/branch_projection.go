@@ -85,6 +85,8 @@ func isSafeWideningCast(fromPG, toPG string) bool {
 		return toPG == "double precision" || toPG == "numeric"
 	case "double precision", "float8":
 		return toPG == "numeric"
+	case "date":
+		return toPG == "timestamptz" || toPG == "timestamp with time zone"
 	}
 	return false
 }

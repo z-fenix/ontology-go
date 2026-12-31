@@ -505,6 +505,15 @@ spec:
           annotations:
             summary: "Break-Glass emergency access activated ({{ `{{ $labels.org }}` }})"
             description: "An emergency responder activated a time-bounded Break-Glass emergency access session in organization {{ `{{ $labels.org }}` }}. Immediate security oversight and mandatory post-incident review by another administrator are required."
+        - alert: OntologyQuarantineBacklogHigh
+          expr: onto_quarantine_backlog_rows{namespace="{{ .Release.Namespace }}"} > 0
+          for: 15m
+          labels:
+            severity: warning
+            domain: data_health
+          annotations:
+            summary: "Unresolved quarantine backlog awaiting steward triage ({{ `{{ $labels.ontology }}` }}/{{ `{{ $labels.source }}` }})"
+            description: "Organization {{ `{{ $labels.org }}` }} ontology {{ `{{ $labels.ontology }}` }} has {{ `{{ $value }}` }} unresolved QUARANTINED row(s) from {{ `{{ $labels.source }}` }} awaiting steward triage and replay/discard for more than 15 minutes."
     {{- with .Values.metrics.prometheusRule.extraGroups }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

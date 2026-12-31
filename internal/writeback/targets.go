@@ -394,7 +394,7 @@ func (t *webhookTarget) Deliver(ctx context.Context, ev DeliveryEvent) error {
 		return rejected(err)
 	}
 	_, err = t.exec.Do(ctx, webhook.Request{Name: t.hook.Name, Method: t.hook.Method, URL: t.hook.URL, Body: body,
-		TimeoutMs: t.hook.TimeoutMs, Auth: t.hook.Auth, Headers: map[string]string{"X-Onto-Idempotency-Key": ev.IdempotencyKey},
+		TimeoutMs: t.hook.TimeoutMs, Auth: t.hook.Auth, TLS: t.hook.TLS, Headers: map[string]string{"X-Onto-Idempotency-Key": ev.IdempotencyKey},
 	}, ev.IdempotencyKey)
 	if err == nil {
 		return nil

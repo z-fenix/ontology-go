@@ -269,7 +269,10 @@ func (s *RESTSource) loadPlanRows(ctx context.Context, p *sourcePlan) ([]objstor
 	if cli == nil {
 		cli = &http.Client{Timeout: 30 * time.Second}
 	}
-	cli = s.Addresses.Client(ctx, cli)
+	cli, err = s.Addresses.HTTPClientWithTLS(ctx, s.Connector, cli)
+	if err != nil {
+		return nil, err
+	}
 
 	recs, err := FetchRESTPages(ctx, cli, base, endpoint, authHdr, s.Connector.Headers, s.Connector.Pagination, nil, p.ds.ItemsPath)
 	if err != nil {
@@ -360,7 +363,10 @@ func (s *RESTSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.Lin
 	if cli == nil {
 		cli = &http.Client{Timeout: 30 * time.Second}
 	}
-	cli = s.Addresses.Client(ctx, cli)
+	cli, err = s.Addresses.HTTPClientWithTLS(ctx, s.Connector, cli)
+	if err != nil {
+		return nil, err
+	}
 	recs, err := FetchRESTPages(ctx, cli, base, p.Table, authHdr, s.Connector.Headers, s.Connector.Pagination, nil, "")
 	if err != nil {
 		return nil, err

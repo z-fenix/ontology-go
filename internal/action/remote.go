@@ -513,6 +513,7 @@ func (c *FunctionCallbacks) callWebhook(w http.ResponseWriter, r *http.Request) 
 		TimeoutMs: wh.TimeoutMs,
 		Retry:     wh.Retry,
 		Auth:      wh.Auth,
+		TLS:       wh.TLS,
 	}, "")
 	if err != nil {
 		ae := apperr.New(http.StatusBadGateway, "WEBHOOK_CALL_FAILED", "webhook %s failed: %v", name, err)

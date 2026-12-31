@@ -3695,6 +3695,324 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/{name}/schema:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getEventSubscriptionSchema
+      summary: Export security-trimmed Draft 2020-12 JSON Schema for an EventSubscription
+      description: >-
+        Exports a strong-typed Draft 2020-12 JSON Schema (native or CNCF CloudEvents 1.0 envelope)
+        for the named eventSubscription, trimmed to the properties the bound service principal is
+        permitted to read under live sensitivity clearance, Markings, Cipher policy, and PBAC purpose.
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Exported security-trimmed subscription JSON Schema contract.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  subscription:
+                    type: string
+                  objectType:
+                    type: string
+                  principalId:
+                    type: string
+                  envelope:
+                    type: string
+                    enum:
+                    - native
+                    - cloudevents_1_0
+                  readableFields:
+                    type: array
+                    items:
+                      type: string
+                  omittedFields:
+                    type: array
+                    items:
+                      type: string
+                  cloudEventHeaders:
+                    type: array
+                    items:
+                      type: string
+                  schema:
+                    type: object
+                    additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/quarantine:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listQuarantineTriage
+      summary: List quarantined dirty records across indexer and pipeline with RBAC/Markings/PBAC redaction
+      description: >-
+        Returns quarantined rows from indexer.sync_quarantine and pipeline.quarantine_row filtered by
+        target ObjectType read access, Markings, and PBAC purpose. Unauthorized properties (Cipher,
+        above-clearance sensitivity, unheld Markings, unsatisfied PBAC purpose, or maskingPolicy) are
+        masked to `[REDACTED]`, and every read is recorded in `audit.read_log(channel='quarantine_triage')`.
+      tags:
+      - health
+      parameters:
+      - name: source
+        in: query
+        schema:
+          type: string
+          enum:
+          - all
+          - indexer
+          - pipeline
+      - name: objectType
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - QUARANTINED
+          - REPLAYED
+          - DISCARDED
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+      responses:
+        '200':
+          description: Unified security-trimmed quarantine triage records.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  total:
+                    type: integer
+                  hiddenByAuth:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/quarantine/replay-batch:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayQuarantineTriageBatch
+      summary: Patch and replay up to 200 quarantined rows through full schema, stateMachine, and healthCheck validation
+      description: >-
+        Applies optional per-row property patches and re-validates every row against required fields,
+        property types/constraints, pipeline expectations, stateMachine transitions, row healthChecks,
+        and post-upsert crossObjectInvariants inside atomic transactions before emitting
+        `edits.outbox(source='QUARANTINE_REPLAY')`.
+      tags:
+      - health
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                reason:
+                  type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                    - id
+                    properties:
+                      id:
+                        type: string
+                      source:
+                        type: string
+                        enum:
+                        - indexer
+                        - pipeline
+                      patch:
+                        type: object
+                        additionalProperties: true
+      responses:
+        '200':
+          description: Per-item batch replay results.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology:
+                    type: string
+                  replayed:
+                    type: integer
+                  rejected:
+                    type: integer
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/quarantine/{id}/replay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayQuarantineTriage
+      summary: Patch and replay one quarantined row into live obj.* tables
+      description: >-
+        Merges an optional steward field patch onto the stored quarantine payload (preserving untouched
+        `[REDACTED]` fields while refusing blind overwrites), re-validates schema, stateMachine,
+        healthChecks, and crossObjectInvariants, commits `obj.*` + `edits.outbox(source='QUARANTINE_REPLAY')`,
+        and marks the quarantine row `REPLAYED`.
+      tags:
+      - health
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source:
+                  type: string
+                  enum:
+                  - indexer
+                  - pipeline
+                patch:
+                  type: object
+                  additionalProperties: true
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Quarantined row validated and replayed into live storage.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Quarantine row was already replayed or discarded.
+        '422':
+          description: Patched row failed schema, stateMachine, healthCheck, or invariant re-validation.
+  /api/v1/ontologies/{ont}/quarantine/{id}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardQuarantineTriage
+      summary: Discard one quarantined row with mandatory >=8-character audit justification
+      description: >-
+        Marks a quarantined record `DISCARDED` with a mandatory steward justification of at least 8
+        characters and records both studio governance audit and `audit.read_log(channel='quarantine_triage')`.
+      tags:
+      - health
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              properties:
+                source:
+                  type: string
+                  enum:
+                  - indexer
+                  - pipeline
+                reason:
+                  type: string
+                  minLength: 8
+      responses:
+        '200':
+          description: Quarantined row discarded and audited.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Quarantine row was already replayed or discarded.
   /api/v1/ontologies/{ont}/event-subscriptions/run:
     parameters:
     - name: ont

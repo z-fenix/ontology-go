@@ -236,7 +236,7 @@ func renderRequest(env *expr.Env, vars map[string]any, wh *spec.Webhook, method,
 		b = r.(map[string]any)
 	}
 	return &webhook.Request{Name: wh.Name, Method: method, URL: u, Body: b,
-		TimeoutMs: wh.TimeoutMs, Retry: wh.Retry, Auth: wh.Auth}, nil
+		TimeoutMs: wh.TimeoutMs, Retry: wh.Retry, Auth: wh.Auth, TLS: wh.TLS}, nil
 }
 
 // planEffects renders every side effect of an action against the request's variables.

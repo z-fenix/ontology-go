@@ -4264,6 +4264,61 @@ export async function listPipelineQuarantine(
   return res.rows ?? [];
 }
 
+export async function listOntologyQuarantine(
+  cfg: SessionConfig,
+  opts: { source?: "all" | "indexer" | "pipeline"; objectType?: string; status?: string; limit?: number } = {},
+): Promise<import("./types").QuarantineTriageListResponse> {
+  const qs = new URLSearchParams();
+  if (opts.source) qs.set("source", opts.source);
+  if (opts.objectType) qs.set("objectType", opts.objectType);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<import("./types").QuarantineTriageListResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quarantine${q}`,
+    cfg,
+  );
+}
+
+export async function replayOntologyQuarantine(
+  cfg: SessionConfig,
+  id: string,
+  body: { source?: "indexer" | "pipeline"; patch?: Record<string, unknown>; reason?: string },
+): Promise<{ item: import("./types").QuarantineTriageItem }> {
+  return requestJson<{ item: import("./types").QuarantineTriageItem }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quarantine/${enc(id)}/replay`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export async function replayOntologyQuarantineBatch(
+  cfg: SessionConfig,
+  body: { items: Array<{ id: string; source?: "indexer" | "pipeline"; patch?: Record<string, unknown> }>; reason?: string },
+): Promise<import("./types").QuarantineBatchReplayResponse> {
+  return requestJson<import("./types").QuarantineBatchReplayResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quarantine/replay-batch`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export async function discardOntologyQuarantine(
+  cfg: SessionConfig,
+  id: string,
+  body: { source?: "indexer" | "pipeline"; reason: string },
+): Promise<{ item: import("./types").QuarantineTriageItem }> {
+  return requestJson<{ item: import("./types").QuarantineTriageItem }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quarantine/${enc(id)}/discard`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
 export function replayPipelineQuarantine(
   cfg: SessionConfig,
   rowId: string,

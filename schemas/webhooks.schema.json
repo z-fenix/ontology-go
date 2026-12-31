@@ -58,18 +58,35 @@
                 "none",
                 "bearer",
                 "basic",
+                "oauth2",
                 "oauth2_client_credentials",
                 "hmac_sha256"
               ]
             },
             "secretRef": {
               "$ref": "common.schema.json#/$defs/secretRef"
+            },
+            "oauth2": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "tokenUrl",
+                "clientId",
+                "clientSecretRef"
+              ],
+              "properties": {
+                "tokenUrl": { "type": "string", "minLength": 1 },
+                "clientId": { "type": "string", "minLength": 1 },
+                "clientSecretRef": { "$ref": "common.schema.json#/$defs/secretRef" },
+                "scope": { "type": "string" },
+                "audience": { "type": "string" }
+              }
             }
           },
           "if": {
             "properties": {
               "type": {
-                "const": "none"
+                "enum": ["none", "oauth2"]
               }
             }
           },
@@ -77,6 +94,32 @@
             "required": [
               "secretRef"
             ]
+          }
+        },
+        "oauth2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tokenUrl",
+            "clientId",
+            "clientSecretRef"
+          ],
+          "properties": {
+            "tokenUrl": { "type": "string", "minLength": 1 },
+            "clientId": { "type": "string", "minLength": 1 },
+            "clientSecretRef": { "$ref": "common.schema.json#/$defs/secretRef" },
+            "scope": { "type": "string" },
+            "audience": { "type": "string" }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Custom CA and/or mutual TLS (mTLS) client certificate secret references resolved per organization (WH003).",
+          "properties": {
+            "caCertSecretRef": { "$ref": "common.schema.json#/$defs/secretRef" },
+            "clientCertSecretRef": { "$ref": "common.schema.json#/$defs/secretRef" },
+            "clientKeySecretRef": { "$ref": "common.schema.json#/$defs/secretRef" }
           }
         },
         "timeoutMs": {

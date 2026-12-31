@@ -324,6 +324,12 @@ var (
 		Help: "Violating object count observed by cross-object semantic invariant checks (HC006), by org, ontology, object_type, check_name, invariant_kind, and severity.",
 	}, []string{"org", "ontology", "object_type", "check_name", "invariant_kind", "severity"})
 
+	// QuarantineBacklogRows reports the live count of unresolved QUARANTINED rows awaiting steward triage.
+	QuarantineBacklogRows = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_quarantine_backlog_rows",
+		Help: "Current number of unresolved QUARANTINED rows awaiting steward triage, by org, ontology, and source (indexer|pipeline).",
+	}, []string{"org", "ontology", "source"})
+
 	// FGASyncErrors counts permission sync failures by stage: those of fga-sync (settle|full|outbox|ontology) and those
 	// of iam-service (iam: OpenFGA did not get a change yet; iam_refused: OpenFGA refuses a grant).
 	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -461,7 +467,7 @@ func init() {
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
-		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks, DataHealthInvariantViolations,
+		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks, DataHealthInvariantViolations, QuarantineBacklogRows,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
@@ -957,6 +963,21 @@ func SetAuditSIEMLag(org, sinkID string, lagSeconds float64) {
 		lagSeconds = 0
 	}
 	AuditSIEMLagSeconds.WithLabelValues(org, sinkID).Set(lagSeconds)
+}
+
+// SetQuarantineBacklogRows updates the live unresolved quarantine row backlog gauge.
+func SetQuarantineBacklogRows(org, ontology, source string, count int64) {
+	if org == "" {
+		org = "default"
+	}
+	if count < 0 {
+		count = 0
+	}
+	QuarantineBacklogRows.WithLabelValues(
+		org,
+		actionTypes.bound(ontology),
+		source,
+	).Set(float64(count))
 }
 
 // CountEmergencyAccessActivated records one Break-Glass emergency access session activation.

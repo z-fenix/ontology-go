@@ -91,6 +91,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newHyperAutoCmd(stdout, stderr),
 		newStorageCmd(stdout, stderr),
 		newEventsCmd(stdout, stderr),
+		newQuarantineCmd(stdout, stderr),
 		newMDMCmd(stdout, stderr),
 		newGraphCmd(stdout, stderr),
 		newProcessCmd(stdout, stderr),

@@ -570,8 +570,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 					IcebergWriteOptions{
 						MergeKeys:                outNode.Config.MergeKeys,
 						DeleteWhen:               outNode.Config.DeleteWhen,
+						PartialUpdate:            outNode.Config.PartialUpdate,
 						BusinessKeys:             outNode.Config.BusinessKeys,
 						OrderByColumn:            outNode.Config.OrderByColumn,
+						CloseDeletedRows:         outNode.Config.CloseDeletedRows,
 						ExpectedParentSnapshotID: outNode.Config.ExpectedParentSnapshotID,
 					},
 				)

@@ -27,6 +27,7 @@ func newEventsCmd(stdout, _ io.Writer) *cobra.Command {
 	}
 	cmd.AddCommand(
 		newEventsListCmd(stdout),
+		newEventsSchemaCmd(stdout),
 		newEventsDLQCmd(stdout),
 		newEventsReplayCmd(stdout),
 		newEventsDiscardCmd(stdout),
@@ -73,6 +74,59 @@ func newEventsListCmd(stdout io.Writer) *cobra.Command {
 		},
 	}
 	addEventCommonFlags(cmd, &serverURL, &ontology, &orgID, &actor, &asJSON, &timeout)
+	return cmd
+}
+
+func newEventsSchemaCmd(stdout io.Writer) *cobra.Command {
+	var serverURL, ontology, orgID, actor string
+	var asJSON, schemaOnly bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "schema <subscription>",
+		Short: "Export the security-trimmed JSON Schema (native or CloudEvents 1.0) for an event subscription",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ont, srv, err := requireOntAndServer(ontology, serverURL)
+			if err != nil {
+				return err
+			}
+			subName := strings.TrimSpace(args[0])
+			endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/event-subscriptions/%s/schema",
+				srv, url.PathEscape(ont), url.PathEscape(subName))
+			raw, err := doEventsOMSRequest(cmd.Context(), timeout, http.MethodGet, endpoint, orgID, actor, nil)
+			if err != nil {
+				return err
+			}
+			if schemaOnly {
+				var parsed eventsub.SubscriptionSchemaResult
+				if err := json.Unmarshal(raw, &parsed); err != nil {
+					return fmt.Errorf("parse event subscription schema response: %w", err)
+				}
+				enc, err := json.MarshalIndent(parsed.JSONSchema, "", "  ")
+				if err != nil {
+					return err
+				}
+				_, err = stdout.Write(append(enc, '\n'))
+				return err
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+				return err
+			}
+			var parsed eventsub.SubscriptionSchemaResult
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				return fmt.Errorf("parse event subscription schema response: %w", err)
+			}
+			enc, err := json.MarshalIndent(parsed, "", "  ")
+			if err != nil {
+				return err
+			}
+			_, err = stdout.Write(append(enc, '\n'))
+			return err
+		},
+	}
+	addEventCommonFlags(cmd, &serverURL, &ontology, &orgID, &actor, &asJSON, &timeout)
+	cmd.Flags().BoolVar(&schemaOnly, "schema-only", false, "output only the raw Draft 2020-12 JSON Schema object")
 	return cmd
 }
 

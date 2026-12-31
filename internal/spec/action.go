@@ -360,8 +360,9 @@ type WebhookCompensate struct {
 
 // WebhookAuth configures webhook authentication.
 type WebhookAuth struct {
-	Type      string `yaml:"type" json:"type"` // none | bearer | basic | oauth2_client_credentials | hmac_sha256
-	SecretRef string `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
+	Type      string           `yaml:"type" json:"type"` // none | bearer | basic | oauth2 | oauth2_client_credentials | hmac_sha256
+	SecretRef string           `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
+	OAuth2    *ConnectorOAuth2 `yaml:"oauth2,omitempty" json:"oauth2,omitempty"`
 }
 
 // Webhook is an external HTTP call usable as an action side effect.
@@ -370,6 +371,8 @@ type Webhook struct {
 	Method     string             `yaml:"method" json:"method"`
 	URL        string             `yaml:"url" json:"url"`
 	Auth       WebhookAuth        `yaml:"auth" json:"auth"`
+	OAuth2     *ConnectorOAuth2   `yaml:"oauth2,omitempty" json:"oauth2,omitempty"`
+	TLS        *TLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
 	Body       map[string]any     `yaml:"body,omitempty" json:"body,omitempty"`
 	TimeoutMs  int                `yaml:"timeoutMs" json:"timeoutMs"`
 	Retry      WebhookRetry       `yaml:"retry" json:"retry"`
@@ -399,6 +402,7 @@ type Migration struct {
 	From       string        `yaml:"from,omitempty" json:"from,omitempty"`
 	To         string        `yaml:"to,omitempty" json:"to,omitempty"`
 	Property   string        `yaml:"property,omitempty" json:"property,omitempty"`
+	Timezone   string        `yaml:"timezone,omitempty" json:"timezone,omitempty"`
 	Default    any           `yaml:"default,omitempty" json:"default,omitempty"`
 	Expr       string        `yaml:"expr,omitempty" json:"expr,omitempty"`
 	Pos        SourcePos     `yaml:"-" json:"-"`

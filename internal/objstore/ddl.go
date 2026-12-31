@@ -459,6 +459,7 @@ func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
 func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]string, error) {
 	renamed := map[string]map[string]string{} // object type -> new property -> old property
 	casts := map[string]map[string]bool{}
+	castTimezones := map[string]map[string]string{}
 	renamedTypes := map[string]string{} // new object type -> old object type
 	for _, m := range apply {
 		switch m.Type {
@@ -476,6 +477,12 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 				casts[m.ObjectType] = map[string]bool{}
 			}
 			casts[m.ObjectType][m.Property] = true
+			if tz := strings.TrimSpace(m.Timezone); tz != "" {
+				if castTimezones[m.ObjectType] == nil {
+					castTimezones[m.ObjectType] = map[string]string{}
+				}
+				castTimezones[m.ObjectType][m.Property] = tz
+			}
 		}
 	}
 	var stmts []string
@@ -578,6 +585,22 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			if !casts[name][c.prop.APIName] {
 				return nil, fmt.Errorf("%s.%s: column type change %s -> %s requires a castProperty migration",
 					name, c.prop.APIName, oldTyp, typ)
+			}
+			if pp.Type.Base == spec.TDate && c.prop.Type.Base == spec.TTimestamp {
+				tz := "UTC"
+				if customTZ := strings.TrimSpace(castTimezones[name][c.prop.APIName]); customTZ != "" {
+					tz = customTZ
+				}
+				schemaName, rawTable := splitTable(ot.TableName)
+				tzLit := "'" + strings.ReplaceAll(tz, "'", "''") + "'"
+				stmts = append(stmts, fmt.Sprintf(
+					"DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '%s' AND table_name = '%s' AND column_name = '%s' AND data_type = 'date') THEN ALTER TABLE %s ALTER COLUMN %s TYPE TIMESTAMPTZ USING ((%s::timestamp) AT TIME ZONE %s); END IF; END $$;",
+					strings.ReplaceAll(schemaName, "'", "''"),
+					strings.ReplaceAll(rawTable, "'", "''"),
+					strings.ReplaceAll(c.name, "'", "''"),
+					tableIdent(ot.TableName), ident(c.name), ident(c.name), tzLit,
+				))
+				continue
 			}
 			// Re-running the statement is harmless: casting a column to its own type is a no-op.
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s USING %s::%s",

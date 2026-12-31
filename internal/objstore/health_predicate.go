@@ -71,7 +71,7 @@ func CountHealthPredicateViolations(
 }
 
 // CountCrossObjectInvariantViolations evaluates a declarative HC006 cross-object conservation
-// invariant (LINK_CARDINALITY or AGGREGATE_EQUALITY) completely inside PostgreSQL via LEFT JOIN
+// invariant (LINK_CARDINALITY, AGGREGATE_EQUALITY, or PROPERTY_COMPARISON) completely inside PostgreSQL via LEFT JOIN
 // + GROUP BY + HAVING pushdown. Supports foreignKey, joinTable, viaObjectType, and same-database
 // materialized cross-ontology links.
 func CountCrossObjectInvariantViolations(
@@ -302,6 +302,43 @@ func CountCrossObjectInvariantViolations(
 		default:
 			return 0, 0, nil, fmt.Errorf("%w: unsupported aggregate %q", ErrInvalidQuery, chk.Aggregate)
 		}
+	case "PROPERTY_COMPARISON":
+		srcProp := srcMeta.ot.Properties[chk.SourceProperty]
+		if srcProp == nil {
+			return 0, 0, nil, fmt.Errorf("%w: sourceProperty %q not found on %s", ErrInvalidQuery, chk.SourceProperty, otName)
+		}
+		tgtProp := tgtMeta.ot.Properties[chk.TargetProperty]
+		if tgtProp == nil {
+			return 0, 0, nil, fmt.Errorf("%w: targetProperty %q not found on %s", ErrInvalidQuery, chk.TargetProperty, tgtMeta.ot.APIName)
+		}
+		sqlOp, ok := map[string]string{
+			"==": "=",
+			"!=": "<>",
+			"<":  "<",
+			"<=": "<=",
+			">":  ">",
+			">=": ">=",
+		}[strings.TrimSpace(chk.Operator)]
+		if !ok {
+			return 0, 0, nil, fmt.Errorf("%w: unsupported PROPERTY_COMPARISON operator %q", ErrInvalidQuery, chk.Operator)
+		}
+		srcCol := ident(srcAlias, ColumnName(srcProp))
+		tgtCol := ident(tgtAlias, ColumnName(tgtProp))
+		groupByCols = append(groupByCols, srcCol)
+		lhs, rhs := srcCol, tgtCol
+		switch {
+		case isHealthNumericBase(srcProp.Type.Base) && isHealthNumericBase(tgtProp.Type.Base):
+			lhs = fmt.Sprintf("(%s)::numeric", srcCol)
+			rhs = fmt.Sprintf("(%s)::numeric", tgtCol)
+		case (srcProp.Type.Base == spec.TDate || srcProp.Type.Base == spec.TTimestamp) &&
+			(tgtProp.Type.Base == spec.TDate || tgtProp.Type.Base == spec.TTimestamp):
+			lhs = fmt.Sprintf("(%s)::timestamptz", srcCol)
+			rhs = fmt.Sprintf("(%s)::timestamptz", tgtCol)
+		}
+		violExpr = fmt.Sprintf(
+			"COALESCE(BOOL_OR(%s IS NOT NULL AND %s IS NOT NULL AND %s IS NOT NULL AND NOT (%s %s %s)), FALSE)",
+			ident(tgtAlias, "_pk"), srcCol, tgtCol, lhs, sqlOp, rhs,
+		)
 	default:
 		return 0, 0, nil, fmt.Errorf("%w: unsupported crossObjectInvariant kind %q", ErrInvalidQuery, chk.Kind)
 	}
@@ -340,4 +377,12 @@ func CountCrossObjectInvariantViolations(
 		}
 	}
 	return total, violations, samplePKs, nil
+}
+
+func isHealthNumericBase(b spec.BaseType) bool {
+	switch b {
+	case spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal:
+		return true
+	}
+	return false
 }

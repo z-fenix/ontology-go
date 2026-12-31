@@ -204,9 +204,12 @@ func classifyMigration(active, next *CompiledOntology, m Migration) (migrationVe
 }
 
 // WideningCast reports whether stored values of type from can be converted to type to without
-// loss: integer -> long/double/decimal/string, a wider decimal, and so on (castProperty).
+// loss: integer -> long/double/decimal/string, date -> timestamp, a wider decimal, and so on (castProperty).
 func WideningCast(from, to TypeRef) bool {
 	if numericWidening[from.Base][to.Base] {
+		return true
+	}
+	if from.Base == TDate && to.Base == TTimestamp {
 		return true
 	}
 	if from.Base == TDecimal && to.Base == TDecimal {

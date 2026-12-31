@@ -26,6 +26,7 @@ const assetTypesYAML = `objectTypes:
     datasource: { connector: mro_db, table: public.assets }
     properties:
       assetId: { type: string, required: true }
+      label: { type: string }
       qty: { type: integer }
       hours: integer
       builtOn: { type: date }
@@ -108,7 +109,7 @@ func testWideningDriftProposal(t *testing.T, extra ...SourceFile) string {
 	t.Helper()
 	ctx, svc, store, h, scalar := driftSetup(t, extra...)
 	status, out := proposeDrift(t, h, `{"objectType":"Asset","submitImmediately":true,"extraColumns":["serial_no"],
-		"sourceColumnTypes":{"serial_no":"text","qty":"bigint","hours":"numeric(12,2)","built_on":"timestamp without time zone"}}`)
+		"sourceColumnTypes":{"serial_no":"text","qty":"bigint","hours":"numeric(12,2)","built_on":"timestamp without time zone","label":"integer"}}`)
 	if status != http.StatusCreated {
 		t.Fatalf("%d %v", status, out)
 	}
@@ -117,16 +118,16 @@ func testWideningDriftProposal(t *testing.T, extra ...SourceFile) string {
 		t.Errorf("the diff does not show the migrations: %s", diff)
 	}
 	widened, _ := out["widenedProperties"].([]any)
-	if len(widened) != 2 {
-		t.Errorf("widened = %v, want qty and hours", widened)
+	if len(widened) != 3 {
+		t.Errorf("widened = %v, want qty, hours, and builtOn", widened)
 	}
 	raw, _ := json.Marshal(out["unproposedColumns"])
-	if s := string(raw); !strings.Contains(s, `"column":"built_on"`) || !strings.Contains(s, `"fromType":"date"`) || !strings.Contains(s, `"toType":"timestamp"`) || !strings.Contains(s, "reason") {
-		t.Errorf("unproposed columns = %s, want built_on", s)
+	if s := string(raw); !strings.Contains(s, `"column":"label"`) || !strings.Contains(s, `"fromType":"string"`) || !strings.Contains(s, `"toType":"integer"`) || !strings.Contains(s, "reason") {
+		t.Errorf("unproposed columns = %s, want label (string -> integer)", s)
 	}
 	proposal, _ := out["proposal"].(map[string]any)
-	if desc, _ := proposal["description"].(string); !strings.Contains(desc, "built_on") {
-		t.Errorf("the description does not tell the reviewers about built_on: %q", desc)
+	if desc, _ := proposal["description"].(string); !strings.Contains(desc, "label") {
+		t.Errorf("the description does not tell the reviewers about label: %q", desc)
 	}
 
 	id, _ := proposal["id"].(string)
@@ -138,14 +139,14 @@ func testWideningDriftProposal(t *testing.T, extra ...SourceFile) string {
 		t.Fatal(err)
 	}
 	props := ont.ObjectTypes["Asset"].Properties
-	if props["qty"].Type.Base != spec.TLong || props["hours"].Type.String() != "decimal(12,2)" || props["builtOn"].Type.Base != spec.TDate || props["serialNo"] == nil {
+	if props["qty"].Type.Base != spec.TLong || props["hours"].Type.String() != "decimal(12,2)" || props["builtOn"].Type.Base != spec.TTimestamp || props["serialNo"] == nil {
 		t.Errorf("after the merge: qty %s, hours %s, builtOn %s, serialNo %v", props["qty"].Type, props["hours"].Type, props["builtOn"].Type, props["serialNo"])
 	}
 	if got := scalar(`SELECT string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_name) FROM information_schema.columns
-		WHERE table_schema = 'obj' AND table_name = 'mro__asset' AND column_name IN ('qty', 'hours', 'built_on')`); got != "built_on date, hours numeric, qty bigint" {
+		WHERE table_schema = 'obj' AND table_name = 'mro__asset' AND column_name IN ('qty', 'hours', 'built_on')`); got != "built_on timestamp with time zone, hours numeric, qty bigint" {
 		t.Errorf("columns = %s", got)
 	}
-	if got := scalar(`SELECT qty || ' ' || hours || ' ' || built_on FROM obj.mro__asset WHERE asset_id = 'A-1'`); got != "2147483647 12.00 2026-07-01" {
+	if got := scalar(`SELECT qty || ' ' || hours || ' ' || to_char(built_on AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM obj.mro__asset WHERE asset_id = 'A-1'`); got != "2147483647 12.00 2026-07-01T00:00:00Z" {
 		t.Errorf("stored values = %s", got)
 	}
 
@@ -176,10 +177,10 @@ func testWideningDriftProposal(t *testing.T, extra ...SourceFile) string {
 
 func TestDriftWithoutAMigrationIsReportedInsteadOfProposed(t *testing.T) {
 	ctx, _, store, h, _ := driftSetup(t)
-	status, out := proposeDrift(t, h, `{"objectType":"Asset","sourceColumnTypes":{"built_on":"timestamp without time zone"}}`)
+	status, out := proposeDrift(t, h, `{"objectType":"Asset","sourceColumnTypes":{"label":"integer"}}`)
 	raw, _ := json.Marshal(out)
-	if status != http.StatusBadRequest || out["errorCode"] != "NO_DRIFT_CHANGES" || !strings.Contains(string(raw), "built_on") {
-		t.Errorf("%d %s, want an error that names built_on", status, raw)
+	if status != http.StatusBadRequest || out["errorCode"] != "NO_DRIFT_CHANGES" || !strings.Contains(string(raw), "label") {
+		t.Errorf("%d %s, want an error that names label", status, raw)
 	}
 	branches, err := store.ListBranches(ctx, "mro")
 	if err != nil {

@@ -496,7 +496,7 @@ func (m *Manager) WriteRowsWithOptions(
 			existingRows = scanRes.Rows
 		}
 		if mode == engine.IcebergModeMerge {
-			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWMerge(existingCols, existingRows, columns, rows, opts.MergeKeys, opts.DeleteWhen)
+			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWMergeWithOptions(existingCols, existingRows, columns, rows, opts.MergeKeys, opts.DeleteWhen, opts.PartialUpdate)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -505,7 +505,7 @@ func (m *Manager) WriteRowsWithOptions(
 			if opts.NowFunc != nil {
 				now = opts.NowFunc().UTC()
 			}
-			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWSCD2(existingCols, existingRows, columns, rows, opts.BusinessKeys, opts.OrderByColumn, now)
+			effectiveRows, effectiveCols, err = engine.ComputeIcebergCoWSCD2WithOptions(existingCols, existingRows, columns, rows, opts.BusinessKeys, opts.OrderByColumn, now, opts.CloseDeletedRows)
 			if err != nil {
 				return 0, 0, err
 			}

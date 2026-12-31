@@ -197,6 +197,22 @@
                   }
                 }
               },
+              "tls": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Custom CA and/or mutual TLS (mTLS) client certificate secret references resolved per organization (WH003).",
+                "properties": {
+                  "caCertSecretRef": {
+                    "$ref": "common.schema.json#/$defs/secretRef"
+                  },
+                  "clientCertSecretRef": {
+                    "$ref": "common.schema.json#/$defs/secretRef"
+                  },
+                  "clientKeySecretRef": {
+                    "$ref": "common.schema.json#/$defs/secretRef"
+                  }
+                }
+              },
               "pagination": {
                 "type": "object",
                 "additionalProperties": false,

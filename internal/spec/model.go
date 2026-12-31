@@ -244,6 +244,14 @@ type ConnectorPagination struct {
 	MaxPages      int    `yaml:"maxPages,omitempty" json:"maxPages,omitempty"`
 }
 
+// TLSSpec configures custom CA verification and/or mutual TLS (mTLS) client certificates
+// resolved strictly from the active organization's isolated secret store (Rule WH003).
+type TLSSpec struct {
+	CACertSecretRef     string `yaml:"caCertSecretRef,omitempty" json:"caCertSecretRef,omitempty"`
+	ClientCertSecretRef string `yaml:"clientCertSecretRef,omitempty" json:"clientCertSecretRef,omitempty"`
+	ClientKeySecretRef  string `yaml:"clientKeySecretRef,omitempty" json:"clientKeySecretRef,omitempty"`
+}
+
 // Connector is a named source system declared in ontology.yaml.
 type Connector struct {
 	Kind               string               `yaml:"kind" json:"kind"` // postgres | mysql | mssql | clickhouse | kafka | s3_parquet | sftp | webhook_push | rest | timeseries_http
@@ -263,6 +271,7 @@ type Connector struct {
 	HostKeyFingerprint string               `yaml:"hostKeyFingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
 	HMACSecretRef      string               `yaml:"hmacSecretRef,omitempty" json:"hmacSecretRef,omitempty"`
 	OAuth2             *ConnectorOAuth2     `yaml:"oauth2,omitempty" json:"oauth2,omitempty"`
+	TLS                *TLSSpec             `yaml:"tls,omitempty" json:"tls,omitempty"`
 	Pagination         *ConnectorPagination `yaml:"pagination,omitempty" json:"pagination,omitempty"`
 }
 
@@ -581,12 +590,13 @@ func (l DatasourceLifecycle) Effective() DatasourceLifecycle {
 }
 
 // DatasourceSyncMode selects polling (default), PostgreSQL logical replication WAL CDC,
-// or incremental manifest-tracked file ingestion (S3 Parquet / SFTP).
+// MySQL binlog GTID CDC, or incremental manifest-tracked file ingestion (S3 Parquet / SFTP).
 type DatasourceSyncMode string
 
 const (
 	DatasourceSyncModePolling            DatasourceSyncMode = "polling"
 	DatasourceSyncModeLogicalReplication DatasourceSyncMode = "logical_replication"
+	DatasourceSyncModeMySQLBinlog        DatasourceSyncMode = "mysql_binlog"
 	DatasourceSyncModeIncrementalFiles   DatasourceSyncMode = "incremental_files"
 )
 
@@ -594,6 +604,8 @@ func (m DatasourceSyncMode) Effective() DatasourceSyncMode {
 	switch m {
 	case DatasourceSyncModeLogicalReplication:
 		return DatasourceSyncModeLogicalReplication
+	case DatasourceSyncModeMySQLBinlog:
+		return DatasourceSyncModeMySQLBinlog
 	case DatasourceSyncModeIncrementalFiles:
 		return DatasourceSyncModeIncrementalFiles
 	default:
@@ -1265,7 +1277,7 @@ func (l *CustomPredicateList) UnmarshalJSON(data []byte) error {
 // CrossObjectInvariantCheck declares a SQL-pushed cross-object semantic conservation invariant (HC006).
 type CrossObjectInvariantCheck struct {
 	Name              string          `yaml:"name" json:"name"`
-	Kind              string          `yaml:"kind" json:"kind"` // LINK_CARDINALITY | AGGREGATE_EQUALITY
+	Kind              string          `yaml:"kind" json:"kind"` // LINK_CARDINALITY | AGGREGATE_EQUALITY | PROPERTY_COMPARISON
 	Link              string          `yaml:"link" json:"link"` // navigation apiName on this ObjectType or LinkType apiName
 	Where             map[string]any  `yaml:"where,omitempty" json:"where,omitempty"`
 	TargetWhere       map[string]any  `yaml:"targetWhere,omitempty" json:"targetWhere,omitempty"`
@@ -1273,6 +1285,7 @@ type CrossObjectInvariantCheck struct {
 	MaxCount          *int64          `yaml:"maxCount,omitempty" json:"maxCount,omitempty"`
 	SourceProperty    string          `yaml:"sourceProperty,omitempty" json:"sourceProperty,omitempty"`
 	TargetProperty    string          `yaml:"targetProperty,omitempty" json:"targetProperty,omitempty"`
+	Operator          string          `yaml:"operator,omitempty" json:"operator,omitempty"`   // == | != | < | <= | > | >= (for PROPERTY_COMPARISON)
 	Aggregate         string          `yaml:"aggregate,omitempty" json:"aggregate,omitempty"` // sum | count | min | max
 	Tolerance         *float64        `yaml:"tolerance,omitempty" json:"tolerance,omitempty"`
 	MaxViolationRatio float64         `yaml:"maxViolationRatio,omitempty" json:"maxViolationRatio,omitempty"`

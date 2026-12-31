@@ -1,4 +1,4 @@
-import { Cpu, Database, History, RefreshCw, RotateCcw } from "lucide-react";
+import { Cpu, Database, History, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -14,6 +14,7 @@ import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, SegmentedC
 import { ActionUndoModal } from "../components/ActionUndoModal";
 import { FinOpsAttributionPanel } from "../components/FinOpsAttributionPanel";
 import { AutomateOpsPanel, PipelineWritebackOpsPanel } from "../components/PipelineAndAutomateOpsPanel";
+import { QuarantineTriageDrawer } from "../components/QuarantineTriageDrawer";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { ActionRunRecord, CompiledOntology, OpsStatus } from "../types";
@@ -47,6 +48,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<"telemetry" | "pipelines" | "automations" | "finops">("telemetry");
   const [undoTarget, setUndoTarget] = useState<ActionRunRecord | null>(null);
+  const [quarantineOpen, setQuarantineOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -98,6 +100,13 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
             <span className="pulse-dot" style={{ width: 6, height: 6, boxShadow: "none" }} />
             {t("monitor.badgeLiveProbe")}
           </Badge>
+          <Button
+            icon={<ShieldAlert size={13} />}
+            onClick={() => setQuarantineOpen(true)}
+            data-testid="open-quarantine-triage-btn"
+          >
+            {t("monitor.btnQuarantineTriage")}
+          </Button>
           <Button icon={<RefreshCw size={13} className={loading ? "animate-spin" : ""} />} loading={loading} onClick={() => void refresh()}>
             {t("monitor.btnRefreshAll")}
           </Button>
@@ -305,7 +314,12 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                       <tbody>
                         {ops.indexer.sources.map((ix, i) => {
                           const chunkedInProgress = Boolean(ix.fullSyncAfterPk) || (ix.fullSyncSeen ?? 0) > 0;
-                          const hasWalCdc = Boolean(ix.cdcSlot || ix.cdcLsn);
+                          const isMysqlGtid = ix.cdcSlot === "mysql_gtid";
+                          const hasWalCdc = !isMysqlGtid && Boolean(ix.cdcSlot || ix.cdcLsn);
+                          const lagSeconds =
+                            ix.lastRunAt && ops.generatedAt
+                              ? Math.max(0, Math.round((new Date(ops.generatedAt).getTime() - new Date(ix.lastRunAt).getTime()) / 1000))
+                              : null;
                           return (
                             <tr key={i} data-testid={`monitor-indexer-row-${ix.source}`}>
                               <td className="font-mono-num">{ix.source}</td>
@@ -323,6 +337,27 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                                         <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
                                           {t("monitor.syncChunkedAfterPk", { pk: ix.fullSyncAfterPk })}
                                         </span>
+                                      )}
+                                    </>
+                                  ) : isMysqlGtid ? (
+                                    <>
+                                      <Badge tone="blue" data-testid="sync-mysql-gtid">
+                                        {t("monitor.syncMysqlGtid")}
+                                      </Badge>
+                                      {ix.cdcLsn && (
+                                        <span
+                                          className="font-mono-num text-[11px] truncate"
+                                          style={{ color: "var(--text-secondary)", maxWidth: 260 }}
+                                          title={ix.cdcLsn}
+                                          data-testid="sync-mysql-gtid-cursor"
+                                        >
+                                          {t("monitor.syncMysqlGtidCursor", { gtid: ix.cdcLsn })}
+                                        </span>
+                                      )}
+                                      {lagSeconds !== null && (
+                                        <Badge tone={lagSeconds > 60 ? "amber" : "green"} mono data-testid="sync-mysql-gtid-lag">
+                                          {t("monitor.syncLagSeconds", { seconds: lagSeconds })}
+                                        </Badge>
                                       )}
                                     </>
                                   ) : hasWalCdc ? (
@@ -441,6 +476,12 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
         session={session}
         onClose={() => setUndoTarget(null)}
         onUndone={() => void refresh()}
+      />
+
+      <QuarantineTriageDrawer
+        open={quarantineOpen}
+        onClose={() => setQuarantineOpen(false)}
+        session={session}
       />
     </div>
   );

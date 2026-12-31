@@ -29,6 +29,8 @@ type TriggerSubscription struct {
 	Enabled              bool       `json:"enabled"`
 	LastEventToken       string     `json:"lastEventToken,omitempty"`
 	LastTriggeredAt      *time.Time `json:"lastTriggeredAt,omitempty"`
+	PendingAfterCooldown bool       `json:"pendingAfterCooldown"`
+	PendingEventToken    string     `json:"pendingEventToken,omitempty"`
 	CreatedAt            time.Time  `json:"createdAt"`
 	UpdatedAt            time.Time  `json:"updatedAt"`
 }
@@ -88,7 +90,7 @@ func (o *Orchestrator) ListTriggerSubscriptions(ctx context.Context, ontology st
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, downstream_pipeline_id, upstream_kind, upstream_name,
        upstream_branch, debounce_seconds, enabled, last_event_token, last_triggered_at,
-       created_at, updated_at
+       pending_after_cooldown, pending_event_token, created_at, updated_at
 FROM pipeline.trigger_subscription
 WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at ASC`, orgID, ontology)
@@ -102,7 +104,8 @@ ORDER BY created_at ASC`, orgID, ontology)
 				&sub.ID, &sub.OrgID, &sub.Ontology, &sub.DownstreamPipelineID,
 				&sub.UpstreamKind, &sub.UpstreamName, &sub.UpstreamBranch,
 				&sub.DebounceSeconds, &sub.Enabled, &sub.LastEventToken,
-				&sub.LastTriggeredAt, &sub.CreatedAt, &sub.UpdatedAt,
+				&sub.LastTriggeredAt, &sub.PendingAfterCooldown, &sub.PendingEventToken,
+				&sub.CreatedAt, &sub.UpdatedAt,
 			); err != nil {
 				return err
 			}
@@ -124,10 +127,11 @@ func NoteBranchSnapshot(ctx context.Context, datasets DatasetStore, ontology, na
 	}
 }
 
-// ReconcileTriggerSubscriptions claims due rows in pipeline.trigger_subscription via PostgreSQL
-// FOR UPDATE SKIP LOCKED (multi-replica mutual exclusion) and enqueues downstream runs when upstream ICEBERG_DATASET
-// snapshots or OBJECT_TYPE sync runs advance. A subscription is due debounce_seconds after it last triggered, and then
-// for the newest upstream event only. What it triggered for is saved together with the run, so that none is lost.
+// ReconcileTriggerSubscriptions claims active rows in pipeline.trigger_subscription via PostgreSQL
+// FOR UPDATE SKIP LOCKED (multi-replica mutual exclusion) and enqueues downstream runs when upstream
+// ICEBERG_DATASET snapshots or OBJECT_TYPE sync runs advance. If a new upstream event arrives while a
+// subscription is inside its debounce_seconds cooldown window, pending_after_cooldown is persisted so
+// the newest event is never silently dropped and fires automatically as soon as the cooldown expires.
 func (o *Orchestrator) ReconcileTriggerSubscriptions(ctx context.Context, ont *spec.CompiledOntology) (int, error) {
 	if o == nil || o.Pool == nil || ont == nil {
 		return 0, nil
@@ -137,21 +141,33 @@ func (o *Orchestrator) ReconcileTriggerSubscriptions(ctx context.Context, ont *s
 	enqueued := 0
 	err := tenant.WithTx(ctx, o.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT s.id, s.downstream_pipeline_id, d.api_name, s.upstream_kind, s.upstream_name, s.upstream_branch, s.last_event_token
+SELECT s.id, s.downstream_pipeline_id, d.api_name, s.upstream_kind, s.upstream_name, s.upstream_branch,
+       s.debounce_seconds, s.last_event_token, s.last_triggered_at, s.pending_after_cooldown, s.pending_event_token
 FROM pipeline.trigger_subscription s
 JOIN pipeline.definition d ON d.id = s.downstream_pipeline_id AND d.org_id = s.org_id
 WHERE s.org_id = $1 AND s.ontology = $2 AND s.enabled AND d.status = 'ACTIVE' AND NOT d.deleted_in_branch
-  AND (s.last_triggered_at IS NULL OR s.last_triggered_at + s.debounce_seconds * interval '1 second' <= $3)
-FOR UPDATE OF s SKIP LOCKED`, orgID, ont.APIName, now)
+FOR UPDATE OF s SKIP LOCKED`, orgID, ont.APIName)
 		if err != nil {
 			return err
 		}
-		type subscription struct{ ID, PipelineID, PipelineName, Kind, Name, Branch, LastToken string }
-		due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[subscription])
+		type subscription struct {
+			ID                   string
+			PipelineID           string
+			PipelineName         string
+			Kind                 string
+			Name                 string
+			Branch               string
+			DebounceSeconds      int
+			LastToken            string
+			LastTriggeredAt      *time.Time
+			PendingAfterCooldown bool
+			PendingEventToken    string
+		}
+		subs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[subscription])
 		if err != nil {
 			return err
 		}
-		for _, s := range due {
+		for _, s := range subs {
 			ev := OrchestrationEvent{
 				Ontology: ont.APIName, UpstreamDataset: s.Name, TargetKind: OrchestrationTargetPipeline,
 				TargetID: s.PipelineID, TargetName: s.PipelineName, Status: OrchestrationEventPending,
@@ -166,7 +182,6 @@ WHERE org_id = $1 AND ontology = $2 AND name = $3 AND branch_snapshots ? $4`, or
 				token = "snap:" + strconv.FormatInt(snapshot, 10)
 				ev.UpstreamSnapshotID = SnapshotID(snapshot)
 			case TriggerUpstreamObjectType:
-				// A sync that the drift policy stopped has an error. Others than the indexer only inspect the source.
 				var syncID string
 				err = tx.QueryRow(ctx, `
 SELECT id FROM oms.sync_run
@@ -177,16 +192,51 @@ ORDER BY started_at DESC LIMIT 1`, orgID, ont.APIName, s.Name).Scan(&syncID)
 				ev.UpstreamDataset = "objectType:" + s.Name
 				ev.UpstreamSnapshotID = SnapshotID(now.UnixNano())
 			}
-			if errors.Is(err, pgx.ErrNoRows) { // no event so far
-				continue
-			}
-			if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				if !s.PendingAfterCooldown || s.PendingEventToken == "" {
+					continue
+				}
+				token = s.PendingEventToken
+			} else if err != nil {
 				return fmt.Errorf("newest event of %s %q: %w", s.Kind, s.Name, err)
 			}
-			if token == s.LastToken {
+
+			hasNewEvent := token != "" && token != s.LastToken
+			if !hasNewEvent && !s.PendingAfterCooldown {
 				continue
 			}
-			ev.Reason = fmt.Sprintf("trigger_subscription:%s(%s)", s.Kind, token)
+
+			inCooldown := s.LastTriggeredAt != nil && s.DebounceSeconds > 0 &&
+				now.Before(s.LastTriggeredAt.Add(time.Duration(s.DebounceSeconds)*time.Second))
+			if inCooldown {
+				// Queue the newest event token rather than silently dropping it during cooldown.
+				if !s.PendingAfterCooldown || s.PendingEventToken != token {
+					if _, err := tx.Exec(ctx, `
+UPDATE pipeline.trigger_subscription
+SET pending_after_cooldown = true, pending_event_token = $3, updated_at = now()
+WHERE org_id = $1 AND id = $2`, orgID, s.ID, token); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+
+			effectiveToken := token
+			if effectiveToken == "" || effectiveToken == s.LastToken {
+				effectiveToken = s.PendingEventToken
+			}
+			if effectiveToken == "" || effectiveToken == s.LastToken {
+				// Clear stale pending flag if token already matched.
+				if s.PendingAfterCooldown {
+					_, _ = tx.Exec(ctx, `
+UPDATE pipeline.trigger_subscription
+SET pending_after_cooldown = false, pending_event_token = '', updated_at = now()
+WHERE org_id = $1 AND id = $2`, orgID, s.ID)
+				}
+				continue
+			}
+
+			ev.Reason = fmt.Sprintf("trigger_subscription:%s(%s)", s.Kind, effectiveToken)
 			inserted, err := enqueueEvent(ctx, tx, ev)
 			if err != nil {
 				return fmt.Errorf("trigger pipeline %q: %w", s.PipelineName, err)
@@ -196,8 +246,9 @@ ORDER BY started_at DESC LIMIT 1`, orgID, ont.APIName, s.Name).Scan(&syncID)
 			}
 			if _, err := tx.Exec(ctx, `
 UPDATE pipeline.trigger_subscription
-SET last_event_token = $3, last_triggered_at = $4, updated_at = now()
-WHERE org_id = $1 AND id = $2`, orgID, s.ID, token, now); err != nil {
+SET last_event_token = $3, last_triggered_at = $4,
+    pending_after_cooldown = false, pending_event_token = '', updated_at = now()
+WHERE org_id = $1 AND id = $2`, orgID, s.ID, effectiveToken, now); err != nil {
 				return err
 			}
 		}

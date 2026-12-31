@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -36,6 +38,7 @@ type Request struct {
 	TimeoutMs int               `json:"timeoutMs"`
 	Retry     spec.WebhookRetry `json:"retry"`
 	Auth      spec.WebhookAuth  `json:"auth"`
+	TLS       *spec.TLSSpec     `json:"tls,omitempty"`
 }
 
 // Response is what the remote system returned (body truncated for audit storage).
@@ -103,15 +106,101 @@ func NewExecutor(secrets SecretProvider, allowedHosts []string) *Executor {
 
 // client sends webhook and token requests. Redirects are refused.
 func (x *Executor) client(timeout time.Duration) *http.Client {
+	return x.clientWithTLS(timeout, nil)
+}
+
+func (x *Executor) clientWithTLS(timeout time.Duration, tlsCfg *tls.Config) *http.Client {
+	var c *http.Client
 	if x.Egress != nil {
-		c := x.Egress.Client(timeout)
-		c.CheckRedirect = noRedirect
+		ec := x.Egress.Client(timeout)
+		ec.CheckRedirect = noRedirect
+		c = ec
+	} else if x.Client != nil {
+		cp := *x.Client
+		if timeout > 0 {
+			cp.Timeout = timeout
+		}
+		c = &cp
+	} else {
+		c = &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil), Timeout: timeout}
+	}
+	if tlsCfg == nil {
 		return c
 	}
-	if x.Client != nil {
-		return x.Client
+	cp := *c
+	cp.Transport = cloneRoundTripperWithTLS(c.Transport, tlsCfg)
+	return &cp
+}
+
+func cloneRoundTripperWithTLS(rt http.RoundTripper, tlsCfg *tls.Config) http.RoundTripper {
+	if tr, ok := rt.(*http.Transport); ok && tr != nil {
+		cl := tr.Clone()
+		cl.TLSClientConfig = tlsCfg
+		return cl
 	}
-	return &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil), Timeout: timeout}
+	// Preserve obs.Transport wrapper if present by wrapping a cloned default transport.
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsCfg
+	return obs.Transport(tr)
+}
+
+func (x *Executor) resolveTLS(ctx context.Context, tlsSpec *spec.TLSSpec) (*tls.Config, error) {
+	if tlsSpec == nil {
+		return nil, nil
+	}
+	caRef := strings.TrimSpace(tlsSpec.CACertSecretRef)
+	certRef := strings.TrimSpace(tlsSpec.ClientCertSecretRef)
+	keyRef := strings.TrimSpace(tlsSpec.ClientKeySecretRef)
+	if caRef == "" && certRef == "" && keyRef == "" {
+		return nil, nil
+	}
+	if (certRef == "") != (keyRef == "") {
+		return nil, fmt.Errorf("tls requires both clientCertSecretRef and clientKeySecretRef")
+	}
+	if x.Secrets == nil {
+		return nil, fmt.Errorf("no secret provider configured for tls")
+	}
+	readSecret := func(ref string) (string, error) {
+		if ref == "" {
+			return "", nil
+		}
+		val, err := x.credential(ctx, ref)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(val) == "" {
+			return "", fmt.Errorf("tls secret %s is empty", ref)
+		}
+		return val, nil
+	}
+	caPEM, err := readSecret(caRef)
+	if err != nil {
+		return nil, err
+	}
+	certPEM, err := readSecret(certRef)
+	if err != nil {
+		return nil, err
+	}
+	keyPEM, err := readSecret(keyRef)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caPEM != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+			return nil, fmt.Errorf("invalid tls CA certificate PEM")
+		}
+		cfg.RootCAs = pool
+	}
+	if certPEM != "" {
+		cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+		if err != nil {
+			return nil, fmt.Errorf("invalid mTLS client certificate/key pair: %w", err)
+		}
+		cfg.Certificates = []tls.Certificate{cert}
+	}
+	return cfg, nil
 }
 
 func (x *Executor) hostAllowed(host string) bool {
@@ -182,10 +271,14 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 	for k, v := range req.Headers {
 		hreq.Header.Set(k, v)
 	}
-	if err := x.authorize(ctx, hreq, req.Auth, rawBody); err != nil {
+	tlsCfg, err := x.resolveTLS(ctx, req.TLS)
+	if err != nil {
+		return nil, permanent(0, "tls: %v", err)
+	}
+	if err := x.authorize(ctx, hreq, req.Auth, rawBody, tlsCfg); err != nil {
 		return nil, permanent(0, "auth: %v", err)
 	}
-	resp, err := x.client(0).Do(hreq)
+	resp, err := x.clientWithTLS(0, tlsCfg).Do(hreq)
 	if err != nil {
 		return nil, &Error{Retryable: !IsPermanent(err), Msg: fmt.Sprintf("request failed: %v", err)}
 	}
@@ -234,12 +327,23 @@ func (x *Executor) credential(ctx context.Context, ref string) (string, error) {
 }
 
 // authorize adds credentials. Secrets never appear in Response or in recorded requests.
-func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.WebhookAuth, rawBody []byte) error {
-	if a.Type == "" || a.Type == "none" {
+func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.WebhookAuth, rawBody []byte, tlsCfg *tls.Config) error {
+	if (a.Type == "" || a.Type == "none") && a.OAuth2 == nil {
 		return nil
 	}
 	if x.Secrets == nil {
 		return fmt.Errorf("no secret provider configured")
+	}
+	if a.Type == "oauth2" || a.OAuth2 != nil {
+		if a.OAuth2 == nil {
+			return fmt.Errorf("oauth2 auth requires oauth2 configuration")
+		}
+		tok, err := x.inlineOAuth2Token(ctx, a.OAuth2, tlsCfg)
+		if err != nil {
+			return err
+		}
+		tok.SetAuthHeader(r)
+		return nil
 	}
 	secret, err := x.credential(ctx, a.SecretRef)
 	if err != nil {
@@ -258,7 +362,7 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 		}
 		r.SetBasicAuth(user, pass)
 	case "oauth2_client_credentials":
-		tok, err := x.token(ctx, a.SecretRef, secret)
+		tok, err := x.token(ctx, a.SecretRef, secret, tlsCfg)
 		if err != nil {
 			return err
 		}
@@ -277,9 +381,57 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 	return nil
 }
 
+// inlineOAuth2Token performs cached RFC 6749 Client Credentials token exchange for Webhook.OAuth2,
+// enforcing tenant egress policy on tokenUrl before resolving clientSecretRef.
+func (x *Executor) inlineOAuth2Token(ctx context.Context, cfg *spec.ConnectorOAuth2, tlsCfg *tls.Config) (*oauth2.Token, error) {
+	tokenURL := strings.TrimSpace(cfg.TokenURL)
+	u, err := url.Parse(tokenURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("invalid oauth2 tokenUrl %q", tokenURL)
+	}
+	if x.Egress != nil {
+		if err := x.Egress.AllowURL(ctx, u.String()); err != nil {
+			return nil, err
+		}
+	} else if !x.hostAllowed(u.Hostname()) {
+		return nil, fmt.Errorf("oauth2 tokenUrl host %q is not in webhook allowlist", u.Hostname())
+	}
+	clientSecret, err := x.credential(ctx, cfg.ClientSecretRef)
+	if err != nil {
+		return nil, err
+	}
+	clientSecret = strings.TrimSpace(clientSecret)
+	if clientSecret == "" {
+		return nil, fmt.Errorf("oauth2 clientSecretRef %s is empty", cfg.ClientSecretRef)
+	}
+	key := strings.Join([]string{tenant.OrgFrom(ctx), "inline_oauth2", tokenURL, cfg.ClientID, cfg.Scope, cfg.Audience, cfg.ClientSecretRef}, "|")
+	x.mu.Lock()
+	ts, ok := x.tokens[key]
+	if !ok {
+		cc := clientcredentials.Config{
+			ClientID:     strings.TrimSpace(cfg.ClientID),
+			ClientSecret: clientSecret,
+			TokenURL:     tokenURL,
+		}
+		if s := strings.TrimSpace(cfg.Scope); s != "" {
+			cc.Scopes = strings.Fields(s)
+		}
+		if aud := strings.TrimSpace(cfg.Audience); aud != "" {
+			cc.EndpointParams = url.Values{"audience": {aud}}
+		}
+		ts = cc.TokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, x.clientWithTLS(10*time.Second, tlsCfg)))
+		if x.tokens == nil {
+			x.tokens = map[string]oauth2.TokenSource{}
+		}
+		x.tokens[key] = ts
+	}
+	x.mu.Unlock()
+	return ts.Token()
+}
+
 // token caches one token source per tenant and secret so tokens are reused until they expire. The token endpoint is
 // subject to the same egress policy as the webhook.
-func (x *Executor) token(ctx context.Context, ref, secret string) (*oauth2.Token, error) {
+func (x *Executor) token(ctx context.Context, ref, secret string, tlsCfg *tls.Config) (*oauth2.Token, error) {
 	key := tenant.OrgFrom(ctx) + "|" + ref
 	x.mu.Lock()
 	ts, ok := x.tokens[key]
@@ -295,7 +447,7 @@ func (x *Executor) token(ctx context.Context, ref, secret string) (*oauth2.Token
 			return nil, fmt.Errorf("oauth2 secret must be JSON {clientId, clientSecret, tokenUrl}: %v", err)
 		}
 		cc := clientcredentials.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, TokenURL: cfg.TokenURL, Scopes: cfg.Scopes}
-		ts = cc.TokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, x.client(10*time.Second)))
+		ts = cc.TokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, x.clientWithTLS(10*time.Second, tlsCfg)))
 		if x.tokens == nil {
 			x.tokens = map[string]oauth2.TokenSource{}
 		}

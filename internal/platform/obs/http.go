@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -125,9 +126,48 @@ func Handler(h http.Handler) http.Handler {
 	})
 }
 
+var (
+	metricsRefreshMu   sync.Mutex
+	metricsRefreshFns  []func(context.Context)
+	metricsLastRefresh time.Time
+)
+
+// RegisterMetricsRefresh installs a hook executed (throttled to at most once per second with a 2s
+// timeout) right before /metrics is rendered so multi-replica services synchronize shared gauges
+// from PostgreSQL prior to Prometheus scrapes.
+func RegisterMetricsRefresh(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	metricsRefreshMu.Lock()
+	metricsRefreshFns = append(metricsRefreshFns, fn)
+	metricsRefreshMu.Unlock()
+}
+
+func runMetricsRefreshHooks(ctx context.Context) {
+	metricsRefreshMu.Lock()
+	if len(metricsRefreshFns) == 0 || time.Since(metricsLastRefresh) < time.Second {
+		metricsRefreshMu.Unlock()
+		return
+	}
+	metricsLastRefresh = time.Now()
+	fns := append([]func(context.Context){}, metricsRefreshFns...)
+	metricsRefreshMu.Unlock()
+
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for _, fn := range fns {
+		fn(rctx)
+	}
+}
+
 // MetricsHandler serves the metrics registry in the Prometheus exposition format.
 func MetricsHandler() http.Handler {
-	return promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{})
+	prom := promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		runMetricsRefreshHooks(r.Context())
+		prom.ServeHTTP(w, r)
+	})
 }
 
 // StartMetricsServer serves /metrics and /healthz on ONTO_METRICS_ADDR (e.g. ":9090") until ctx

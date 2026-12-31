@@ -12,6 +12,7 @@ import (
 	"github.com/acme/ontology/internal/eventsub"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/serviceprincipal"
 )
 
 // SetEventSubscriptions attaches an optional direct eventsub.Engine (used in tests; in production
@@ -136,6 +137,32 @@ func (h *Handler) listEventSubscriptionDLQ(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": items})
+}
+
+func (h *Handler) getEventSubscriptionSchema(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	subName := chi.URLParam(r, "name")
+	sub := ont.EventSubscriptions[subName]
+	if sub == nil {
+		httpx.WriteError(w, r, apperr.NotFound("event subscription %q not found in ontology %q", subName, ont.APIName))
+		return
+	}
+	var sp *serviceprincipal.Profile
+	if pool, perr := h.pgPool(); perr == nil && pool != nil {
+		if prof, serr := serviceprincipal.NewPGResolver(pool).ResolveGranted(r.Context(), ont.APIName, sub.PrincipalID); serr == nil {
+			sp = prof
+		}
+	}
+	res, err := eventsub.BuildSubscriptionJSONSchema(ont, sub, sp)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.BadRequest("EVENT_SUBSCRIPTION_SCHEMA_FAILED", "%v", err))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) replayEventSubscriptionDLQ(w http.ResponseWriter, r *http.Request) {

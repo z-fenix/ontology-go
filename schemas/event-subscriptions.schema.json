@@ -74,6 +74,14 @@
       ]
      }
     },
+    "envelope": {
+     "type": "string",
+     "enum": [
+      "native",
+      "cloudevents_1_0"
+     ],
+     "description": "Outbound wire envelope format: native (default) or CNCF CloudEvents 1.0 (cloudevents_1_0)."
+    },
     "target": {
      "type": "object",
      "unevaluatedProperties": false,

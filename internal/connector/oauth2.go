@@ -101,6 +101,13 @@ func (a Addresses) OAuth2Authorization(ctx context.Context, conn spec.Connector)
 		// Enforce egress check on non-default or explicit allowlisted environments too if configured.
 		httpClient = a.Client(ctx, httpClient)
 	}
+	if conn.TLS != nil {
+		tlsCfg, terr := a.TLSConfig(ctx, conn.TLS)
+		if terr != nil {
+			return "", terr
+		}
+		httpClient = CloneHTTPClientWithTLS(httpClient, tlsCfg)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", &Error{Reason: "oauth2 token exchange failed", cause: err}

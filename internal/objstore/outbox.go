@@ -11,8 +11,9 @@ import (
 
 // Outbox event sources for ObjectEdited events.
 const (
-	OutboxSourceAction     = "ACTION"
-	OutboxSourceDatasource = "DATASOURCE"
+	OutboxSourceAction           = "ACTION"
+	OutboxSourceDatasource       = "DATASOURCE"
+	OutboxSourceQuarantineReplay = "QUARANTINE_REPLAY"
 )
 
 // ObjectEditedPayload is the unified payload written to edits.outbox for every effective object

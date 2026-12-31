@@ -30,8 +30,10 @@ const (
 type IcebergWriteOptions struct {
 	MergeKeys                []string
 	DeleteWhen               string
+	PartialUpdate            bool
 	BusinessKeys             []string
 	OrderByColumn            string
+	CloseDeletedRows         bool
 	ExpectedParentSnapshotID SnapshotID
 	NowFunc                  func() time.Time
 }
@@ -144,6 +146,20 @@ func ComputeIcebergCoWMerge(
 	mergeKeys []string,
 	deleteWhen string,
 ) ([]map[string]any, []string, error) {
+	return ComputeIcebergCoWMergeWithOptions(existingCols, existingRows, incomingCols, incomingRows, mergeKeys, deleteWhen, false)
+}
+
+// ComputeIcebergCoWMergeWithOptions performs Copy-on-Write MERGE with optional partialUpdate support.
+// When partialUpdate is true, existing matched rows retain target columns absent from the incoming projection.
+func ComputeIcebergCoWMergeWithOptions(
+	existingCols []string,
+	existingRows []map[string]any,
+	incomingCols []string,
+	incomingRows []map[string]any,
+	mergeKeys []string,
+	deleteWhen string,
+	partialUpdate bool,
+) ([]map[string]any, []string, error) {
 	if len(mergeKeys) == 0 {
 		return nil, nil, NewAPIError(http.StatusBadRequest, "INVALID_MERGE_KEYS", "MERGE mode requires at least one mergeKey column")
 	}
@@ -174,10 +190,21 @@ func ComputeIcebergCoWMerge(
 			delete(byKey, k)
 			continue
 		}
-		if _, exists := byKey[k]; !exists {
+		prev, exists := byKey[k]
+		if !exists {
 			order = append(order, k)
+			byKey[k] = cloneRow(r)
+			continue
 		}
-		byKey[k] = cloneRow(r)
+		if partialUpdate {
+			merged := cloneRow(prev)
+			for col, val := range r {
+				merged[col] = val
+			}
+			byKey[k] = merged
+		} else {
+			byKey[k] = cloneRow(r)
+		}
 	}
 
 	merged := make([]map[string]any, 0, len(byKey))
@@ -281,6 +308,22 @@ func ComputeIcebergCoWSCD2(
 	businessKeys []string,
 	orderByColumn string,
 	batchTS time.Time,
+) ([]map[string]any, []string, error) {
+	return ComputeIcebergCoWSCD2WithOptions(existingCols, existingRows, incomingCols, incomingRows, businessKeys, orderByColumn, batchTS, false)
+}
+
+// ComputeIcebergCoWSCD2WithOptions computes Type-2 SCD history rows with optional closeDeletedRows support.
+// When closeDeletedRows is true, active target business keys absent from incomingRows are closed with
+// _valid_to = batchTS and _is_current = false (tombstone closure for full snapshot feeds).
+func ComputeIcebergCoWSCD2WithOptions(
+	existingCols []string,
+	existingRows []map[string]any,
+	incomingCols []string,
+	incomingRows []map[string]any,
+	businessKeys []string,
+	orderByColumn string,
+	batchTS time.Time,
+	closeDeletedRows bool,
 ) ([]map[string]any, []string, error) {
 	if len(businessKeys) == 0 {
 		return nil, nil, NewAPIError(http.StatusBadRequest, "INVALID_SCD2_KEYS", "SCD_TYPE_2 mode requires at least one businessKey column")
@@ -390,6 +433,21 @@ func ComputeIcebergCoWSCD2(
 			cand[SCD2ValidToColumn] = nil
 			cand[SCD2IsCurrentColumn] = true
 			activeByKey[k] = cand
+		}
+	}
+
+	if closeDeletedRows {
+		for _, k := range activeOrder {
+			if _, stillPresent := incomingGroups[k]; stillPresent {
+				continue
+			}
+			if cur, exists := activeByKey[k]; exists {
+				closed := cloneRow(cur)
+				closed[SCD2ValidToColumn] = batchTSStr
+				closed[SCD2IsCurrentColumn] = false
+				closedHistory = append(closedHistory, closed)
+				delete(activeByKey, k)
+			}
 		}
 	}
 

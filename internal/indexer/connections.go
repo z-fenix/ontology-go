@@ -3,6 +3,7 @@ package indexer
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 // ErrNotConfigured means that a connector has no address. Its object and link types are left out.
@@ -149,7 +151,9 @@ func (c *Connections) news(source, reason string) bool {
 
 // OperatorAddresses are those of the deployment: ONTO_SOURCE_<CONNECTOR>_DSN and, for files on S3, the variables
 // with the same prefix. They serve the default organization only.
-type OperatorAddresses struct{}
+type OperatorAddresses struct {
+	Secrets webhook.SecretProvider
+}
 
 func operatorVariable(connector string) string {
 	return "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(connector, "-", "_"))
@@ -161,8 +165,9 @@ func (OperatorAddresses) Revision(_ context.Context, _ string, conn spec.Connect
 }
 
 // Open implements Addresses.
-func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connector) (Connection, error) {
+func (o OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connector) (Connection, error) {
 	prefix := operatorVariable(name)
+	addr := connector.Addresses{Secrets: o.Secrets}
 	if conn.Kind == "s3_parquet" {
 		s3 := &attachment.S3Client{
 			Endpoint:        cmp.Or(os.Getenv(prefix+"_ENDPOINT"), os.Getenv("ONTO_S3_ENDPOINT")),
@@ -178,7 +183,6 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 		return Connection{Rows: NewS3ParquetSource(s3, conn.Prefix)}, nil
 	}
 	if conn.Kind == "rest" {
-		addr := connector.Addresses{}
 		if _, err := addr.BaseURL(ctx, name, conn); err != nil {
 			return Connection{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
 		}
@@ -188,15 +192,26 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 	if dsn == "" {
 		return Connection{}, fmt.Errorf("%w: set %s_DSN", ErrNotConfigured, prefix)
 	}
+	tlsCfg, err := addr.TLSConfig(ctx, conn.TLS)
+	if err != nil {
+		return Connection{}, fmt.Errorf("cannot be used: %w", err)
+	}
 	switch conn.Kind {
 	case "", "postgres":
+		if tlsCfg != nil {
+			pool, err := OpenPostgresWithTLS(ctx, dsn, nil, tlsCfg)
+			if err != nil {
+				return Connection{}, ErrInvalidAddress
+			}
+			return Connection{Rows: &PostgresSource{Q: pool, DSN: dsn}, Close: pool.Close}, nil
+		}
 		pool, err := obs.NewSourcePool(ctx, dsn)
 		if err != nil {
 			return Connection{}, ErrInvalidAddress
 		}
 		return Connection{Rows: &PostgresSource{Q: pool, DSN: dsn}, Close: pool.Close}, nil
 	case "mysql":
-		source, err := NewMySQLSource(dsn)
+		source, err := NewMySQLSourceWithTLS(dsn, nil, tlsCfg)
 		if err != nil {
 			return Connection{}, ErrInvalidAddress
 		}
@@ -224,7 +239,7 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 		}
 		return Connection{Rows: source}, nil
 	case "kafka":
-		return kafkaConnection(dsn, cmp.Or(os.Getenv(prefix+"_TOPIC"), conn.Topic), "ontology-indexer-"+name, nil)
+		return kafkaConnection(dsn, cmp.Or(os.Getenv(prefix+"_TOPIC"), conn.Topic), "ontology-indexer-"+name, nil, tlsCfg)
 	}
 	return Connection{}, fmt.Errorf("is of kind %q, which cannot be synchronized", conn.Kind)
 }
@@ -256,7 +271,17 @@ func (a OrganizationAddresses) Revision(ctx context.Context, _ string, conn spec
 	if err != nil {
 		return nil, fmt.Errorf("cannot be used: the egress policy is not available: %w", err)
 	}
-	return []any{conn, version, policy}, nil
+	var tlsVers []string
+	if conn.TLS != nil {
+		for _, tref := range []string{conn.TLS.CACertSecretRef, conn.TLS.ClientCertSecretRef, conn.TLS.ClientKeySecretRef} {
+			if name, ok := strings.CutPrefix(strings.TrimSpace(tref), "vault://"); ok && name != "" {
+				if v, verr := a.Secrets.Version(ctx, name); verr == nil {
+					tlsVers = append(tlsVers, v)
+				}
+			}
+		}
+	}
+	return []any{conn, version, policy, tlsVers}, nil
 }
 
 // Open implements Addresses.
@@ -272,19 +297,24 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) { // pools also dial on their own
 		return a.Egress.DialContext(tenant.WithOrg(ctx, org), network, addr)
 	}
+	addrHelper := connector.Addresses{Secrets: &secrets.Provider{BuiltIn: a.Secrets, Consumer: "indexer"}, Egress: a.Egress}
+	tlsCfg, err := addrHelper.TLSConfig(ctx, conn.TLS)
+	if err != nil {
+		return Connection{}, fmt.Errorf("cannot be used: %w", err)
+	}
 	switch conn.Kind {
 	case "", "postgres":
-		pool, err := OpenPostgres(ctx, address, dial)
+		pool, err := OpenPostgresWithTLS(ctx, address, dial, tlsCfg)
 		if err != nil {
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
 		return Connection{Rows: &PostgresSource{Q: pool, DSN: address, Dial: dial}, Close: pool.Close}, nil
 	case "mysql":
-		db, err := OpenMySQL(ctx, address, dial)
+		db, err := OpenMySQLWithTLS(ctx, address, dial, tlsCfg)
 		if err != nil {
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
-		return Connection{Rows: &MySQLSource{DB: db}, Close: func() { _ = db.Close() }}, nil
+		return Connection{Rows: &MySQLSource{DB: db, DSN: address, Dial: dial, TLS: tlsCfg}, Close: func() { _ = db.Close() }}, nil
 	case "mssql":
 		db, err := OpenMSSQL(ctx, address, dial)
 		if err != nil {
@@ -298,11 +328,10 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 		}
 		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
 	case "rest":
-		addr := connector.Addresses{Secrets: &secrets.Provider{BuiltIn: a.Secrets, Consumer: "indexer"}, Egress: a.Egress}
-		if _, err := addr.BaseURL(ctx, name, conn); err != nil {
+		if _, err := addrHelper.BaseURL(ctx, name, conn); err != nil {
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
-		return Connection{Rows: &RESTSource{ConnectorName: name, Connector: conn, Addresses: addr}}, nil
+		return Connection{Rows: &RESTSource{ConnectorName: name, Connector: conn, Addresses: addrHelper}}, nil
 	case "sftp":
 		cfg, err := ParseSFTPConfig(address, conn)
 		if err != nil {
@@ -315,25 +344,28 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 		}
 		return Connection{Rows: source}, nil
 	case "kafka":
-		return kafkaConnection(address, conn.Topic, "ontology-indexer-"+org+"-"+name, dial)
+		return kafkaConnection(address, conn.Topic, "ontology-indexer-"+org+"-"+name, dial, tlsCfg)
 	case "s3_parquet":
 		s3, err := bucketAddress(address, conn)
 		if err != nil {
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
-		s3.HTTP = a.Egress.Client(10 * time.Minute)
+		s3.HTTP = connector.CloneHTTPClientWithTLS(a.Egress.Client(10*time.Minute), tlsCfg)
 		return Connection{Rows: NewS3ParquetSource(s3, conn.Prefix)}, nil
 	}
 	return Connection{}, fmt.Errorf("is of kind %q, which cannot be synchronized", conn.Kind)
 }
 
-func kafkaConnection(dsn, topic, clientID string, dial pgconn.DialFunc) (Connection, error) {
+func kafkaConnection(dsn, topic, clientID string, dial pgconn.DialFunc, tlsCfg *tls.Config) (Connection, error) {
 	source := &KafkaSource{Brokers: ParseKafkaBrokers(dsn), Topic: topic, ClientID: clientID}
 	if len(source.Brokers) == 0 {
 		return Connection{}, ErrInvalidAddress
 	}
 	if dial != nil {
-		source.ExtraOpts = []kgo.Opt{kgo.Dialer(dial)}
+		source.ExtraOpts = append(source.ExtraOpts, kgo.Dialer(dial))
+	}
+	if tlsCfg != nil {
+		source.ExtraOpts = append(source.ExtraOpts, kgo.DialTLSConfig(tlsCfg))
 	}
 	return Connection{Kafka: source}, nil
 }

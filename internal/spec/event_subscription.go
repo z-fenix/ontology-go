@@ -8,11 +8,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Governed event subscription event edge types.
+// Governed event subscription event edge types and wire envelopes.
 const (
 	EventSubAdded    = "ADDED"
 	EventSubModified = "MODIFIED"
 	EventSubRemoved  = "REMOVED"
+
+	EventEnvelopeNative        = "native"
+	EventEnvelopeCloudEvents10 = "cloudevents_1_0"
 )
 
 // EventSubscriptionKafkaTarget declares a Kafka topic target for an EventSubscription.
@@ -41,6 +44,7 @@ type EventSubscription struct {
 	Purpose     string                  `yaml:"purpose,omitempty" json:"purpose,omitempty"`
 	Filter      map[string]any          `yaml:"filter,omitempty" json:"filter,omitempty"`
 	Events      []string                `yaml:"events" json:"events"`
+	Envelope    string                  `yaml:"envelope,omitempty" json:"envelope,omitempty"` // native (default) | cloudevents_1_0
 	Target      EventSubscriptionTarget `yaml:"target" json:"target"`
 	Partitions  int                     `yaml:"partitions,omitempty" json:"partitions,omitempty"`
 	BatchSize   int                     `yaml:"batchSize,omitempty" json:"batchSize,omitempty"`
@@ -58,6 +62,7 @@ type rawEventSubscription struct {
 	Purpose     string                  `yaml:"purpose"`
 	Filter      map[string]any          `yaml:"filter"`
 	Events      []string                `yaml:"events"`
+	Envelope    string                  `yaml:"envelope"`
 	Target      EventSubscriptionTarget `yaml:"target"`
 	Partitions  int                     `yaml:"partitions"`
 	BatchSize   int                     `yaml:"batchSize"`
@@ -80,7 +85,7 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 	r, f, n := l.v, l.file, l.node
 	p := "eventSubscriptions." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled",
-		"objectType", "principalId", "purpose", "filter", "events", "target", "partitions", "batchSize")
+		"objectType", "principalId", "purpose", "filter", "events", "envelope", "target", "partitions", "batchSize")
 
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("ES001", fieldPos(f, n, "apiName"), p+".apiName",
@@ -246,6 +251,16 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 		}
 	}
 
+	envelope := strings.ToLower(strings.TrimSpace(r.Envelope))
+	if envelope == "" {
+		envelope = EventEnvelopeNative
+	}
+	if envelope != EventEnvelopeNative && envelope != EventEnvelopeCloudEvents10 {
+		c.errf("ES001", fieldPos(f, n, "envelope"), p+".envelope",
+			"eventSubscription %q envelope must be %q or %q; got %q", r.APIName, EventEnvelopeNative, EventEnvelopeCloudEvents10, r.Envelope)
+		envelope = EventEnvelopeNative
+	}
+
 	c.out.EventSubscriptions[r.APIName] = &EventSubscription{
 		APIName:     r.APIName,
 		DisplayName: displayName,
@@ -257,6 +272,7 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 		Purpose:     purpose,
 		Filter:      r.Filter,
 		Events:      append([]string(nil), r.Events...),
+		Envelope:    envelope,
 		Target:      target,
 		Partitions:  partitions,
 		BatchSize:   batchSize,

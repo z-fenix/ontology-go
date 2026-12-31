@@ -21,6 +21,7 @@ import (
 	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
@@ -62,6 +63,29 @@ func main() {
 		slog.Error("database roles", "err", err)
 		os.Exit(1)
 	}
+	obs.RegisterMetricsRefresh(func(rctx context.Context) {
+		if rerr := indexer.RefreshSharedHealthMetrics(rctx, pool); rerr != nil {
+			slog.Debug("refresh shared health metrics on scrape", "err", rerr)
+		}
+	})
+	go func() {
+		// Keep shared cross-object invariant & quarantine backlog gauges synchronized across all oms replicas.
+		_ = indexer.RefreshSharedHealthMetrics(ctx, pool)
+		t := time.NewTicker(15 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				if rerr := indexer.RefreshSharedHealthMetrics(rctx, pool); rerr != nil {
+					slog.Debug("periodic shared health metrics refresh", "err", rerr)
+				}
+				cancel()
+			}
+		}
+	}()
 
 	authn, _, err := auth.FromEnv(ctx)
 	if err != nil {

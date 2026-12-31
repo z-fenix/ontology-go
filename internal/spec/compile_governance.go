@@ -205,7 +205,7 @@ func (c *compiler) checkCrossObjectInvariants(
 			itemNode = invListNode.Content[i]
 			c.checkKeys(f, itemNode, ip,
 				"name", "kind", "link", "where", "targetWhere",
-				"minCount", "maxCount", "sourceProperty", "targetProperty", "aggregate", "tolerance",
+				"minCount", "maxCount", "sourceProperty", "targetProperty", "operator", "aggregate", "tolerance",
 				"maxViolationRatio", "severity", "onFailure",
 			)
 		}
@@ -344,8 +344,46 @@ func (c *compiler) checkCrossObjectInvariants(
 			if chk.Tolerance != nil && *chk.Tolerance < 0 {
 				c.errf("HC006", pos, ip+".tolerance", "tolerance must be >= 0; got %v", *chk.Tolerance)
 			}
+		case "PROPERTY_COMPARISON":
+			op := strings.TrimSpace(chk.Operator)
+			switch op {
+			case "==", "!=", "<", "<=", ">", ">=":
+				chk.Operator = op
+			default:
+				c.errf("HC006", pos, ip+".operator", "PROPERTY_COMPARISON operator must be one of ==, !=, <, <=, >, >=; got %q", chk.Operator)
+			}
+			srcPropName := strings.TrimSpace(chk.SourceProperty)
+			srcProp := ot.Properties[srcPropName]
+			switch {
+			case srcPropName == "":
+				c.errf("HC006", pos, ip+".sourceProperty", "PROPERTY_COMPARISON invariant requires sourceProperty")
+			case srcProp == nil:
+				c.errf("HC006", pos, ip+".sourceProperty", "sourceProperty %q not found on %s%s", srcPropName, ot.APIName, didYouMean(srcPropName, ot.PropertyOrder))
+			case srcProp.IsDerived() || srcProp.Cipher != nil || !isComparableHealthBase(srcProp.Type.Base):
+				c.errf("HC006", pos, ip+".sourceProperty", "sourceProperty %s.%s must be a stored non-Cipher comparable scalar column, got %s", ot.APIName, srcPropName, srcProp.Type.String())
+			}
+			tgtPropName := strings.TrimSpace(chk.TargetProperty)
+			var tgtProp *Property
+			switch {
+			case tgtPropName == "":
+				c.errf("HC006", pos, ip+".targetProperty", "PROPERTY_COMPARISON invariant requires targetProperty")
+			case targetProps != nil:
+				tgtProp = targetProps[tgtPropName]
+				switch {
+				case tgtProp == nil:
+					c.errf("HC006", pos, ip+".targetProperty", "targetProperty %q not found on linked objectType %s", tgtPropName, targetOT.APIName)
+				case tgtProp.IsDerived() || tgtProp.Cipher != nil || !isComparableHealthBase(tgtProp.Type.Base):
+					c.errf("HC006", pos, ip+".targetProperty", "targetProperty %s.%s must be a stored non-Cipher comparable scalar column, got %s", targetOT.APIName, tgtPropName, tgtProp.Type.String())
+				}
+			}
+			if srcProp != nil && tgtProp != nil && !srcProp.IsDerived() && !tgtProp.IsDerived() && srcProp.Cipher == nil && tgtProp.Cipher == nil {
+				if !healthBasesComparable(srcProp.Type.Base, tgtProp.Type.Base, chk.Operator) {
+					c.errf("HC006", pos, ip, "PROPERTY_COMPARISON cannot compare %s.%s (%s) with %s.%s (%s) using operator %q",
+						ot.APIName, srcPropName, srcProp.Type.String(), targetOT.APIName, tgtPropName, tgtProp.Type.String(), chk.Operator)
+				}
+			}
 		default:
-			c.errf("HC006", pos, ip+".kind", "crossObjectInvariant kind must be LINK_CARDINALITY or AGGREGATE_EQUALITY; got %q", chk.Kind)
+			c.errf("HC006", pos, ip+".kind", "crossObjectInvariant kind must be LINK_CARDINALITY, AGGREGATE_EQUALITY, or PROPERTY_COMPARISON; got %q", chk.Kind)
 		}
 
 		validateSeverityAndOnFailure("HC006", ip, &chk.Severity, &chk.OnFailure)
@@ -355,6 +393,34 @@ func (c *compiler) checkCrossObjectInvariants(
 func isNumericHealthBase(b BaseType) bool {
 	switch b {
 	case TInteger, TLong, TDouble, TDecimal:
+		return true
+	}
+	return false
+}
+
+func isTemporalHealthBase(b BaseType) bool {
+	return b == TDate || b == TTimestamp
+}
+
+func isComparableHealthBase(b BaseType) bool {
+	switch b {
+	case TInteger, TLong, TDouble, TDecimal, TDate, TTimestamp, TString, TUUID, TBoolean:
+		return true
+	}
+	return false
+}
+
+func healthBasesComparable(a, b BaseType, op string) bool {
+	if isNumericHealthBase(a) && isNumericHealthBase(b) {
+		return true
+	}
+	if isTemporalHealthBase(a) && isTemporalHealthBase(b) {
+		return true
+	}
+	if a == b {
+		if a == TBoolean {
+			return op == "==" || op == "!="
+		}
 		return true
 	}
 	return false

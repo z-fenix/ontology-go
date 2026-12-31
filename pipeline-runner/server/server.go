@@ -579,8 +579,10 @@ func (s *Server) handleDatasetWrite(w http.ResponseWriter, r *http.Request) {
 		engine.IcebergWriteOptions{
 			MergeKeys:                req.MergeKeys,
 			DeleteWhen:               req.DeleteWhen,
+			PartialUpdate:            req.PartialUpdate,
 			BusinessKeys:             req.BusinessKeys,
 			OrderByColumn:            req.OrderByColumn,
+			CloseDeletedRows:         req.CloseDeletedRows,
 			ExpectedParentSnapshotID: req.ExpectedParentSnapshotID,
 		},
 	)

@@ -85,6 +85,11 @@
             "property": {
               "$ref": "common.schema.json#/$defs/memberName"
             },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional IANA timezone (default UTC) when casting date -> timestamp via castProperty."
+            },
             "default": {
               "$ref": "common.schema.json#/$defs/literal"
             },

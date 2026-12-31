@@ -367,8 +367,10 @@ type RunnerDatasetWriteRequest struct {
 	Mode                     string     `json:"mode,omitempty"` // APPEND | OVERWRITE | MERGE | SCD_TYPE_2
 	MergeKeys                []string   `json:"mergeKeys,omitempty"`
 	DeleteWhen               string     `json:"deleteWhen,omitempty"`
+	PartialUpdate            bool       `json:"partialUpdate,omitempty"`
 	BusinessKeys             []string   `json:"businessKeys,omitempty"`
 	OrderByColumn            string     `json:"orderByColumn,omitempty"`
+	CloseDeletedRows         bool       `json:"closeDeletedRows,omitempty"`
 	ExpectedParentSnapshotID SnapshotID `json:"expectedParentSnapshotId,omitempty"`
 	SchemaEvolution          string     `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
 	RunID                    string     `json:"runId,omitempty"`

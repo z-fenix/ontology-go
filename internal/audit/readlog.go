@@ -34,6 +34,9 @@ const (
 	// ChannelFunctionSystemRead marks reads of functions as a service account.
 	ChannelFunctionSystemRead = "function_system_read"
 
+	// ChannelQuarantineTriage marks steward reads of quarantined rows in the triage workbench.
+	ChannelQuarantineTriage = "quarantine_triage"
+
 	ModeSensitive = "sensitive"
 	ModeAllSync   = "all_sync"
 
@@ -198,7 +201,7 @@ func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
-	case "media_reference", "virtual_table", "aip_multimodal", "event_subscription", ChannelFunctionSystemRead:
+	case "media_reference", "virtual_table", "aip_multimodal", "event_subscription", ChannelFunctionSystemRead, ChannelQuarantineTriage:
 		return true
 	}
 	return IsSensitiveRead(evt.Operation, evt.Sensitivity, evt.Markings)

@@ -370,7 +370,7 @@
    "required": ["name", "kind", "link"],
    "properties": {
     "name": { "type": "string", "minLength": 1 },
-    "kind": { "type": "string", "enum": ["LINK_CARDINALITY", "AGGREGATE_EQUALITY"] },
+    "kind": { "type": "string", "enum": ["LINK_CARDINALITY", "AGGREGATE_EQUALITY", "PROPERTY_COMPARISON"] },
     "link": { "type": "string", "minLength": 1 },
     "where": { "type": "object" },
     "targetWhere": { "type": "object" },
@@ -378,6 +378,7 @@
     "maxCount": { "type": "integer", "minimum": 0 },
     "sourceProperty": { "type": "string", "minLength": 1 },
     "targetProperty": { "type": "string", "minLength": 1 },
+    "operator": { "type": "string", "enum": ["==", "!=", "<", "<=", ">", ">="] },
     "aggregate": { "type": "string", "enum": ["sum", "count", "min", "max"] },
     "tolerance": { "type": "number", "minimum": 0 },
     "maxViolationRatio": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -1051,9 +1052,10 @@
      "enum": [
       "polling",
       "logical_replication",
+      "mysql_binlog",
       "incremental_files"
      ],
-     "description": "Datasource synchronization strategy: polling (default), PostgreSQL WAL logical_replication, or incremental_files, which reads only new and changed files (s3_parquet and sftp connectors)."
+     "description": "Datasource synchronization strategy: polling (default), PostgreSQL WAL logical_replication, MySQL binlog GTID CDC (mysql_binlog), or incremental_files (s3_parquet and sftp connectors)."
     },
     "fullReconcileEveryRuns": {
      "type": "integer",

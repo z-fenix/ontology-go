@@ -355,6 +355,7 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 	}
 	initialSync := cur.lastFull == nil && cur.ts == nil
 	useCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeLogicalReplication
+	useMySQLCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeMySQLBinlog
 	useIncrementalFiles := ds.SyncMode.Effective() == spec.DatasourceSyncModeIncrementalFiles
 	due := cur.lastFull == nil || time.Since(*cur.lastFull) > interval
 	if every := ds.FullReconcileEveryRuns; useIncrementalFiles && every > 0 { // replaces the interval
@@ -397,6 +398,11 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		if err == nil {
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
+	case useMySQLCDC:
+		res.Mode, res.Stats, err = ix.syncMySQLBinlog(ctx, ont, plan, q, source, cur, forceFull, initialSync)
+		if err == nil {
+			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
+		}
 	case useIncrementalFiles:
 		res.Mode, res.Stats, err = ix.syncFiles(ctx, ont, plan, q, source, cur, full, initialSync)
 		if err == nil {
@@ -422,11 +428,15 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 	} else if drift.Detected {
 		status = "DRIFT_DETECTED"
 	}
+	modeLbl := syncModeLabel(res.Mode == "full", plan.transformSQL != "", res.Mode == "logical_replication")
+	if res.Mode == "mysql_binlog" {
+		modeLbl = "MYSQL_BINLOG"
+	}
 	ix.recordPipelineRunBestEffort(ctx, SyncRunRecord{
 		Ontology:     ont.APIName,
 		ObjectType:   typ,
 		Connector:    ds.Connector,
-		Mode:         syncModeLabel(res.Mode == "full", plan.transformSQL != "", res.Mode == "logical_replication"),
+		Mode:         modeLbl,
 		Status:       status,
 		RowsSynced:   int64(res.Stats.Inserted + res.Stats.Updated),
 		RowsDeleted:  int64(res.Stats.Deleted),
