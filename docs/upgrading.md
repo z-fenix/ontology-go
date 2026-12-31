@@ -8,7 +8,7 @@
 
 下面的变化不使用新功能也会遇到：
 
-- 分支里修改过已有流水线的，升级后[合并会冲突](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)；
+- 从分支合并来的流水线，可能已经丢失[冷却时间和级联开关](#流水线的冷却时间和级联开关随分支合并)，请检查；
 - 智能体会话有[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)，提案的[检查项从 8 项变为 9 项](#函数可以声明契约测试规则-ft010)，自行开发的客户端请适配；
 - 批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作) 会被当作引用，[MCP 通知](#mcp-客户端可以订阅资源变化)的发送方式有变化；
 - 选中推演沙箱时提交的提取草稿，[不再标为已提交](#从一份文档提取主对象和多行明细迁移-000109)；
@@ -35,7 +35,7 @@
   - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。使用前请看[已知限制](#报告可以带参数按对象生成档案迁移-000110规则-au010vw007)。
   - `WorkshopWidget` 新增 `embedded_module`（`VW018` 校验参数类型、环引用与最大深度 3）及 `enableActionCart: true` 暂存动作购物车（支持 `ModeValidate` 预检、原子批量提交或一键转存 CoW Scenario）。
 - **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`，规则 `FT010`）**：
-  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
+  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[说明和已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
   - S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`），但[目前会使 `indexer` 崩溃，请勿使用](#按文件增量同步暂时不能使用迁移-000111)。
   - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。执行前请看[说明](#回收已删除属性占用的物理列)。
   - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。函数契约测试和回测都有已知限制，见[函数契约测试](#函数可以声明契约测试规则-ft010)和[历史回测](#自动化可以用历史事件回测)。
@@ -136,19 +136,28 @@
 
 ### 流水线可以按主键合并、保留历史版本，并由上游触发（迁移 `000111`）
 
-- **修改了已有流水线的分支，请在升级前合并（请检查）**：平台现在用新的方式判断主干上的流水线是否变过。升级前在分支里修改或删除过主干已有的流水线时，升级后合并会返回 `409 MERGE_CONFLICT`，即使主干没有变化。来不及合并的，请在升级后新建分支，重做流水线的修改。
 - **写入数据集时可以选择 `MERGE` 或 `SCD_TYPE_2`（新功能，无需操作）**：
   - `MERGE` 按 `mergeKeys` 更新或新增行，`deleteWhen` 删除满足条件的行。`SCD_TYPE_2` 按 `businessKeys` 保留每次变化，并增加 `_valid_from`、`_valid_to`、`_is_current` 三列。现有流水线的写入模式不变。
+  - `deleteWhen` 可以用 `=`、`!=`、`<>`、`IN`、`IS NULL`、`IS NOT NULL`、`IS TRUE`、`IS FALSE`，并用 `AND`、`OR` 和括号组合，优先级与 SQL 相同。其他写法在运行时返回 `INVALID_DELETE_WHEN`，保存时不检查。
   - 这两种模式每次运行都在内存里读取并重写整个数据集，下游流水线随后也会读取全部数据。数据集较大时，请先评估 `pipeline-runner` 的内存。
   - 运行期间数据集被其他写入修改时，本次运行失败，错误为 `ICEBERG_COMMIT_CONFLICT`，请重新运行。
-- **流水线可以用 `triggers.upstreams` 声明上游（新功能，无需操作）**：上游数据集有新快照（`ICEBERG_DATASET`）或对象类型完成同步（`OBJECT_TYPE`）后自动运行。上下游形成循环时，保存返回 `409 PIPELINE_TRIGGER_CYCLE`。
+- **流水线可以用 `triggers.upstreams` 声明上游（新功能，无需操作）**：
+  - 上游数据集有新快照（`ICEBERG_DATASET`）或对象类型完成同步（`OBJECT_TYPE`）后自动运行。上下游形成循环时，保存返回 `409 PIPELINE_TRIGGER_CYCLE`。
+  - `debounceSeconds` 是同一上游两次触发的最短间隔，默认 15 秒，填 0 也按 15 秒。第一次变化立即触发，间隔内的后续变化合并为一次，在间隔结束时按最新的变化运行。
+  - `branch` 指定数据集的分支，默认 `main`，其他分支的快照不会触发。对象类型只在 `main` 上同步，填写其他分支时，保存返回 `400 INVALID_PIPELINE_TRIGGER`。
+  - 流水线对某个数据集声明了启用的触发后，何时运行只由这个触发决定，不再因为读取该数据集或 `dependsOnDatasets` 而对每个快照立即运行。
+  - 同步完成但发现来源表结构有变化（`DRIFT_DETECTED`）时照常触发；被 `BLOCK` 策略阻止的同步，以及只检查结构的操作不触发。
+  - 首次保存触发，或触发随分支合并到主干时，如果上游已有数据，流水线会立即运行一次。
 - **已知限制**：
-  - **`deleteWhen` 从左到右计算 `AND` 和 `OR`，不按 SQL 的优先级，也忽略括号，因此可能删错行。** 请不要在一个条件里同时使用 `AND` 和 `OR`。
   - `MERGE` 用新行替换整行：本次结果里没有的列会变为空值，请输出全部列。
-  - `SCD_TYPE_2` 不处理来源里已删除的行，它们仍是当前版本。嵌套字段的内容含有 `&`、`<` 或 `>` 时，每次运行都会多出一个版本，即使数据没有变化。
-  - 由对象类型触发的流水线从分支合并到主干后不会触发，需要在主干上再保存一次。对象类型同步成功过以后，每次在主干保存这类流水线，它都会立即运行一次，即使没有新的同步。
-  - 同步成功但发现来源表结构有变化（状态为 `DRIFT_DETECTED`）时，不会触发下游流水线。
-  - `debounceSeconds` 对数据集触发不起作用，每个新快照都会触发一次；触发源的 `branch` 目前也不起作用。
+  - `SCD_TYPE_2` 不处理来源里已删除的行，它们仍是当前版本。
+  - 触发发生在流水线的 `cooldownSeconds` 冷却时间内时会被跳过，要等上游下一次变化才运行。声明了触发的流水线，请用 `debounceSeconds` 控制频率。
+
+### 流水线的冷却时间和级联开关随分支合并
+
+- **请检查从分支合并来的流水线**：此前合并分支时会漏掉 `cooldownSeconds` 和 `cascadeEnabled`，在分支里新建的流水线，合并后变回默认值（冷却 0 秒、启用级联）。升级不会补回这些值，需要时请重新设置。
+- **不再误报冲突（无需操作）**：主干流水线设置过冷却时间或关闭过级联时，在分支里修改或删除它，合并时此前会返回 `409 MERGE_CONFLICT`，即使主干没有变化。主干没有变化时，已打开的分支现在可以直接合并。
+- **主干改了这两项时会报告冲突**：分支里也修改或删除了同一条流水线时，合并返回 `409 MERGE_CONFLICT`，此前不会发现。
 
 ### 按文件增量同步暂时不能使用（迁移 `000111`）
 
