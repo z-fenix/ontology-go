@@ -69,6 +69,62 @@ export class Rejected extends Error {
 
 export class ReadError extends Error {}
 
+export interface SearchOptions {
+  where?: Record<string, unknown>;
+  orderBy?: Array<{ field: string; direction?: "asc" | "desc" }>;
+  pageSize?: number;
+  pageToken?: string;
+}
+
+export interface SearchPage {
+  data: Obj[];
+  nextPageToken?: string;
+}
+
+export interface SearchAroundHop {
+  link: string;
+  edgeWhere?: Record<string, unknown>;
+  where?: Record<string, unknown>;
+}
+
+export interface SearchAroundOptions {
+  type: string;
+  pk?: string;
+  where?: Record<string, unknown>;
+  link?: string;
+  edgeWhere?: Record<string, unknown>;
+  hops?: SearchAroundHop[];
+  targetWhere?: Record<string, unknown>;
+  orderBy?: Array<{ field: string; direction?: "asc" | "desc" }>;
+  pageSize?: number;
+  pageToken?: string;
+}
+
+export interface AggregateMetric {
+  op: "count" | "countDistinct" | "sum" | "avg" | "min" | "max" | string;
+  field?: string;
+  name?: string;
+}
+
+export interface AggregateOptions {
+  type?: string;
+  objectSet?: Record<string, unknown>;
+  where?: Record<string, unknown>;
+  groupBy?: string[];
+  metrics?: AggregateMetric[];
+  limit?: number;
+}
+
+export interface AggregateGroup {
+  group?: Record<string, unknown>;
+  metrics: Record<string, unknown>;
+}
+
+export interface AggregateResult {
+  groups: AggregateGroup[];
+  truncated?: boolean;
+}
+
 /**
  * Reads the properties that the action type lists in function.systemReader, as the service account named there and
  * whatever the caller may see. If a read is not complete, or fails for another reason than a missing object, the whole
@@ -79,6 +135,12 @@ export interface SystemReader {
   get(type: string, pk: string): Promise<Obj>;
   /** Finds every object that matches; more than 10000 are an error. */
   find(type: string, opts?: { eq?: Record<string, unknown>; in?: Record<string, unknown[]> }): Promise<Obj[]>;
+  /** Searches declared properties with full Where filtering, sorting, and pagination. */
+  search(type: string, opts?: SearchOptions): Promise<SearchPage>;
+  /** Traverses 1..3 declared graph hops with optional edgeWhere filtering. */
+  searchAround(opts: SearchAroundOptions): Promise<SearchPage>;
+  /** Runs server-side aggregations over declared object types and properties. */
+  aggregate(opts: AggregateOptions): Promise<AggregateResult>;
 }
 
 export class Context {
@@ -114,6 +176,18 @@ export class Context {
       this.systemReader = {
         get: (type, pk) => this.call("get", { type, pk }, systemUrl),
         find: async (type, opts = {}) => (await this.call("find", { type, eq: opts.eq, in: opts.in }, systemUrl)).data ?? [],
+        search: async (type, opts = {}) => {
+          const out = await this.call("search", { type, ...opts }, systemUrl);
+          return { data: (out.data ?? []) as Obj[], nextPageToken: out.nextPageToken };
+        },
+        searchAround: async (opts) => {
+          const out = await this.call("search-around", opts, systemUrl);
+          return { data: (out.data ?? []) as Obj[], nextPageToken: out.nextPageToken };
+        },
+        aggregate: async (opts) => {
+          const out = await this.call("aggregate", opts, systemUrl);
+          return { groups: (out.groups ?? []) as AggregateGroup[], truncated: out.truncated === true };
+        },
       };
     }
     this.osdkUrl = req.reader?.osdkUrl ?? (this.readerURL ? `${this.readerURL}/osdk` : "");
@@ -144,6 +218,24 @@ export class Context {
   async find(type: string, opts: { eq?: Record<string, unknown>; in?: Record<string, unknown[]>; limit?: number } = {}): Promise<Found> {
     const out = await this.call("find", { type, eq: opts.eq, in: opts.in, limit: opts.limit });
     return Object.assign((out.data ?? []) as Obj[], { hasMore: out.hasMore === true });
+  }
+
+  /** Searches objects with full Where filtering, sorting, and cursor pagination under the caller's permissions. */
+  async search(type: string, opts: SearchOptions = {}): Promise<SearchPage> {
+    const out = await this.call("search", { type, ...opts });
+    return { data: (out.data ?? []) as Obj[], nextPageToken: out.nextPageToken };
+  }
+
+  /** Traverses 1..3 relationship hops (with optional edgeWhere) under the caller's permissions. */
+  async searchAround(opts: SearchAroundOptions): Promise<SearchPage> {
+    const out = await this.call("search-around", opts);
+    return { data: (out.data ?? []) as Obj[], nextPageToken: out.nextPageToken };
+  }
+
+  /** Runs server-side aggregations (count/sum/avg/min/max/groupBy) under the caller's permissions. */
+  async aggregate(opts: AggregateOptions): Promise<AggregateResult> {
+    const out = await this.call("aggregate", opts);
+    return { groups: (out.groups ?? []) as AggregateGroup[], truncated: out.truncated === true };
   }
 
   /** Calls a declarative webhook declared in this function's `webhooks` allowlist via the host egress proxy. */

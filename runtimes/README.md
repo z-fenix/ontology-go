@@ -66,14 +66,23 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 - 业务规则拒绝返回 `422 {"errorCode": "...", "message": "..."}`，错误码原样返回给调用者。
 - 其他非 200 状态都按 `FUNCTION_FAILED` 处理。
 
-函数需要读更多对象时，调用 `reader.url` 下的两个接口：
+函数需要读更多对象、遍历关系图或执行服务端聚合时，调用 `reader.url` 下的五个接口：
 - `POST /get`，请求体 `{type, pk}`。
 - `POST /find`，请求体 `{type, eq?, in?, limit?}`，返回 `{data, hasMore}`。
   - 带 `limit`（1 到 10000）时最多返回这么多个对象。`hasMore` 为 `true` 表示还有别的对象符合条件，或平台无法排除这种可能。TypeScript 读结果的 `hasMore`，Python 读 `has_more`，Go 用 `FindUpTo`。
   - 不带 `limit` 时返回全部符合条件的对象，超过 10000 个则返回 `422 TOO_MANY_OBJECTS`，不会只给一部分。**求和、查重和批量修改请不带 `limit`**（Go 的 `Find` 传 `0`）。
   - 个数只计调用者看得到的对象。函数无从得知有对象因权限不可见。
+- `POST /search`，请求体 `{type, where?, orderBy?, pageSize?, pageToken?}`，返回 `{data, nextPageToken?}`，支持完整 `Where` 过滤树、多列排序与游标分页。
+- `POST /search-around`，请求体 `{type, pk?, where?, link?, edgeWhere?, hops?, targetWhere?, orderBy?, pageSize?, pageToken?}`，返回 `{data, nextPageToken?}`，支持 1–3 跳关系遍历与关系边属性 `edgeWhere` 过滤（同时执行边属性脱敏与防侧信道校验）。
+- `POST /aggregate`，请求体 `{type?, objectSet?, where?, groupBy?, metrics, limit?}`，返回 `{groups, truncated?}`，将 `count`/`countDistinct`/`sum`/`avg`/`min`/`max`/`groupBy` 下推至服务端计算，避免将大结果集拉入函数内存。
 
-这两个接口和 Go 函数走同样的规则：按调用者做可见性检查（看不到的对象等同于不存在），共用每次调用 10 万个对象的读取上限。读回调的令牌在调用结束后立即失效。
+| 能力 | Go (`pkg/functionsdk`) | TypeScript (`runtimes/typescript`) | Python (`runtimes/python`) |
+|---|---|---|---|
+| 条件搜索 | `req.Reader.Search(ctx, functionsdk.SearchRequest{...})` | `ctx.search("WorkOrder", { where, orderBy, pageSize })` | `ctx.search("WorkOrder", where=..., order_by=..., page_size=...)` |
+| 图遍历（含 `edgeWhere`） | `req.Reader.SearchAround(ctx, functionsdk.SearchAroundRequest{...})` | `ctx.searchAround({ type, pk, link, edgeWhere })` | `ctx.search_around("Aircraft", pk=..., link=..., edge_where=...)` |
+| 服务端聚合 | `req.Reader.Aggregate(ctx, functionsdk.AggregateRequest{...})` | `ctx.aggregate({ type, where, groupBy, metrics })` | `ctx.aggregate(type_=..., where=..., group_by=..., metrics=...)` |
+
+这些接口与 Go 函数走同样的安全裁剪规则：完整执行调用者的 OpenFGA、RestrictedView、Markings、PBAC 合规事由（`X-Onto-Purpose`）与单元格级脱敏策略，共用每次调用 10 万个对象的读取上限。读回调令牌在调用结束后立即失效。
 
 ### 以服务账号读取
 
@@ -99,13 +108,13 @@ curl -X POST "$IAM_URL/api/v1/iam/service-principal-grants" -H "Authorization: B
 
 函数用单独的接口读取，原来的 `get`、`find` 不变，仍按调用者的权限：
 
-| | 读一个对象 | 查询 |
-|---|---|---|
-| Go | `req.SystemReader.Get(ctx, "Invoice", pk)` | `req.SystemReader.Find(ctx, "Invoice", map[string]any{"invoiceNo": no})` |
-| TypeScript | `ctx.systemReader.get("Invoice", pk)` | `ctx.systemReader.find("Invoice", { eq: { invoiceNo: no } })` |
-| Python | `ctx.system_reader.get("Invoice", pk)` | `ctx.system_reader.find("Invoice", eq={"invoiceNo": no})` |
+| | 读一个对象 | 简单查询 | 完整搜索 / 图遍历 / 服务端聚合 |
+|---|---|---|---|
+| Go | `req.SystemReader.Get(ctx, "Invoice", pk)` | `req.SystemReader.Find(ctx, "Invoice", map[string]any{"invoiceNo": no})` | `req.SystemReader.Search` / `SearchAround` / `Aggregate` |
+| TypeScript | `ctx.systemReader.get("Invoice", pk)` | `ctx.systemReader.find("Invoice", { eq: { invoiceNo: no } })` | `ctx.systemReader.search` / `searchAround` / `aggregate` |
+| Python | `ctx.system_reader.get("Invoice", pk)` | `ctx.system_reader.find("Invoice", eq={"invoiceNo": no})` | `ctx.system_reader.search` / `search_around` / `aggregate` |
 
-自行实现协议的服务向 `reader.systemUrl` 下的 `POST /get` 和 `POST /find` 发请求，格式与上面相同，但 `/find` 不接受 `limit`。动作类型没有声明时，请求里没有 `systemUrl`。
+自行实现协议的服务向 `reader.systemUrl` 下的 `POST /get`、`/find`、`/search`、`/search-around` 和 `/aggregate` 发请求，格式与上面相同（其中 `/find` 不接受 `limit`）。动作类型没有声明时，请求里没有 `systemUrl`。所有遍历涉及的源/目标对象类型及属性均须在 `function.systemReader.objectTypes` 中显式声明。
 
 - **以账号自己的权限为上限。** 对象按 OpenFGA 里 `user:<用户名>` 的 `viewer` 关系、密级、标记和行级规则检查。权限在每次函数调用时查询，停用账号或撤销授权后，下一次调用就读不到。
 - **读不全就失败。** 有对象或声明的属性对该账号不可见、符合条件的对象超过 10000 个，或读取出错时，整个动作失败，即使函数忽略了这个错误。对象不存在不算失败。
@@ -121,11 +130,11 @@ curl -X POST "$IAM_URL/api/v1/iam/service-principal-grants" -H "Authorization: B
 
 ### 契约测试
 
-`functionTests` 由 OMS 执行。它用同一套协议、同一个令牌调用函数所在分支的运行时，与真实调用有以下区别：
+`functionTests` 由 OMS 执行。它用同一套协议、同一个令牌调用函数所在分支的运行时，并与真实调用保持以下确定性语义：
 
-- `actor` 固定是 `{"id": "function-contract-test", "kind": "USER"}`，没有组、角色和标记，因此结果与谁运行测试、谁打开提案无关。表达式里的 `caller` 也是它。
-- 函数只读得到测试的 `mockObjects`，读不到平台上的对象。`reader` 的 `get` 和 `find`、对象 API 的按主键读取和 `search` 可用；聚合、关系等其他查询返回 `422 FUNCTION_TEST_READ_UNSUPPORTED`。没有写出的属性是空值。
-- 不会调用 webhook，函数得到 `501 WEBHOOK_UNAVAILABLE`。`kind: llm` 的函数不执行，测试直接失败；它们请用 `evalSuite` 测试。函数自己直接访问的其他系统，平台拦不住。分支保护的契约测试门禁为 WARN 或 BLOCK 时，每次打开提案都会执行测试，所以函数不应有这类副作用。
+- **可声明 `asPrincipal`**：默认以 `{"id": "function-contract-test", "kind": "USER"}` 执行；需要测试权限裁剪时，可在用例中声明 `asPrincipal: { id, kind, groups, roles, markings, clearance, purpose, email, department, attributes }`，契约测试回调服务器会对 `mockObjects` 与 `mockLinks` 完整执行 Markings、密级、RestrictedView、PBAC 事由与单元格级 `maskingPolicy` 裁剪及防侧信道校验。
+- **全量只读图与聚合回调**：函数仅可访问测试用例的 `mockObjects`（行内支持 `__markings`）与 `mockLinks`（含边属性 `properties` 及 `markings`），不会读取或修改生产库。`reader` 的 `/get`、`/find`、`/search`、`/search-around`（含 1–3 跳与 `edgeWhere`）、`/aggregate` 以及对象 API（`/objects/{type}/{pk}`、`/objects/{type}/search`、`/objects/{type}/aggregate`、`/objectSets/search`、`/objectSets/aggregate`）均完整可用。未写出的属性为 `null`。
+- **零外部费用与 `kind: llm` 回放**：契约测试不会调用外部 webhook（返回 `501 WEBHOOK_UNAVAILABLE`）或真实 LLM API；针对 `kind: llm` 函数可声明 `mockLlmOutput`（或匹配 `llm.replayFixtures`）以确定性零费用模式校验入参、提示模板变量绑定、输出 JSON Schema 约束与 `expect` 断言。分支保护的契约测试门禁为 WARN 或 BLOCK 时，每次打开提案都会执行测试。
 - 有灰度发布时，固定调用分支绑定的版本或当前生效的版本。
 
 运行时要能访问 OMS。OMS 不读 `ONTO_FUNCTION_CALLBACK_*`，用自己的变量：

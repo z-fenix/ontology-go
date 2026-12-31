@@ -5439,6 +5439,12 @@ export const enUS = {
     backtestColOp: "Operation",
     backtestColOutcome: "Simulated Outcome",
     backtestColParams: "Rendered Params (Redacted)",
+    backtestTriggerBadge: "Trigger: {{kind}}",
+    backtestNextPageBtn: "Load Next Page",
+    backtestResetPageBtn: "Reset to Page 1",
+    backtestPageIndicator: "Page {{page}}",
+    backtestMetricLabel: "Metric={{value}}",
+    backtestZoneLabel: "{{transition}} · Zone {{zone}}",
   },
   recertification: {
     navTitle: "Access Recertification",

@@ -1,10 +1,36 @@
 package spec
 
 import (
+	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// FunctionTestPrincipal declares the simulated caller principal under which a contract test executes
+// so security trimming (Markings, clearance, RestrictedView, PBAC purpose, and maskingPolicy) can be tested deterministically.
+type FunctionTestPrincipal struct {
+	ID         string         `yaml:"id,omitempty" json:"id,omitempty"`
+	Kind       string         `yaml:"kind,omitempty" json:"kind,omitempty"`
+	Groups     []string       `yaml:"groups,omitempty" json:"groups,omitempty"`
+	Roles      []string       `yaml:"roles,omitempty" json:"roles,omitempty"`
+	Markings   []string       `yaml:"markings,omitempty" json:"markings,omitempty"`
+	Clearance  string         `yaml:"clearance,omitempty" json:"clearance,omitempty"`
+	Purpose    string         `yaml:"purpose,omitempty" json:"purpose,omitempty"`
+	Purposes   []string       `yaml:"purposes,omitempty" json:"purposes,omitempty"`
+	Email      string         `yaml:"email,omitempty" json:"email,omitempty"`
+	Department string         `yaml:"department,omitempty" json:"department,omitempty"`
+	Attributes map[string]any `yaml:"attributes,omitempty" json:"attributes,omitempty"`
+}
+
+// FunctionTestMockLink declares one synthetic relationship edge (optionally with edge properties and markings)
+// available to /search-around and ObjectSet graph queries during a contract test.
+type FunctionTestMockLink struct {
+	From       string         `yaml:"from" json:"from"`
+	To         string         `yaml:"to" json:"to"`
+	Properties map[string]any `yaml:"properties,omitempty" json:"properties,omitempty"`
+	Markings   []string       `yaml:"markings,omitempty" json:"markings,omitempty"`
+}
 
 // FunctionTestExpect declares the expected contract assertion for a managed FunctionType test case.
 type FunctionTestExpect struct {
@@ -16,24 +42,31 @@ type FunctionTestExpect struct {
 
 // FunctionTest declares one declarative contract regression test case for a FunctionType (Rule FT010).
 type FunctionTest struct {
-	APIName      string                      `yaml:"apiName" json:"apiName"`
-	DisplayName  string                      `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Description  string                      `yaml:"description,omitempty" json:"description,omitempty"`
-	FunctionType string                      `yaml:"functionType" json:"functionType"`
-	Inputs       map[string]any              `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	MockObjects  map[string][]map[string]any `yaml:"mockObjects,omitempty" json:"mockObjects,omitempty"`
-	Expect       FunctionTestExpect          `yaml:"expect" json:"expect"`
-	Pos          SourcePos                   `yaml:"-" json:"-"`
+	APIName          string                            `yaml:"apiName" json:"apiName"`
+	DisplayName      string                            `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description      string                            `yaml:"description,omitempty" json:"description,omitempty"`
+	FunctionType     string                            `yaml:"functionType" json:"functionType"`
+	AsPrincipal      *FunctionTestPrincipal            `yaml:"asPrincipal,omitempty" json:"asPrincipal,omitempty"`
+	Inputs           map[string]any                    `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	MockObjects      map[string][]map[string]any       `yaml:"mockObjects,omitempty" json:"mockObjects,omitempty"`
+	MockLinks        map[string][]FunctionTestMockLink `yaml:"mockLinks,omitempty" json:"mockLinks,omitempty"`
+	HasMockLLMOutput bool                              `yaml:"-" json:"hasMockLlmOutput,omitempty"`
+	MockLLMOutput    any                               `yaml:"mockLlmOutput,omitempty" json:"mockLlmOutput,omitempty"`
+	Expect           FunctionTestExpect                `yaml:"expect" json:"expect"`
+	Pos              SourcePos                         `yaml:"-" json:"-"`
 }
 
 type rawFunctionTest struct {
-	APIName      string                      `yaml:"apiName"`
-	DisplayName  string                      `yaml:"displayName"`
-	Description  string                      `yaml:"description"`
-	FunctionType string                      `yaml:"functionType"`
-	Inputs       map[string]any              `yaml:"inputs"`
-	MockObjects  map[string][]map[string]any `yaml:"mockObjects"`
-	Expect       *rawFunctionTestExpect      `yaml:"expect"`
+	APIName       string                            `yaml:"apiName"`
+	DisplayName   string                            `yaml:"displayName"`
+	Description   string                            `yaml:"description"`
+	FunctionType  string                            `yaml:"functionType"`
+	AsPrincipal   *FunctionTestPrincipal            `yaml:"asPrincipal"`
+	Inputs        map[string]any                    `yaml:"inputs"`
+	MockObjects   map[string][]map[string]any       `yaml:"mockObjects"`
+	MockLinks     map[string][]FunctionTestMockLink `yaml:"mockLinks"`
+	MockLLMOutput any                               `yaml:"mockLlmOutput"`
+	Expect        *rawFunctionTestExpect            `yaml:"expect"`
 }
 
 type rawFunctionTestExpect struct {
@@ -56,7 +89,9 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 	if r.APIName == "" {
 		p = "functionTests"
 	}
-	c.checkKeys(l.file, l.node, p, "apiName", "displayName", "description", "functionType", "inputs", "mockObjects", "expect")
+	c.checkKeys(l.file, l.node, p,
+		"apiName", "displayName", "description", "functionType",
+		"asPrincipal", "inputs", "mockObjects", "mockLinks", "mockLlmOutput", "expect")
 
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("FT010", fieldPos(l.file, l.node, "apiName"), p+".apiName",
@@ -74,6 +109,51 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 		c.errf("FT010", fieldPos(l.file, l.node, "functionType"), p+".functionType",
 			"functionTest %q references unknown functionType %q", r.APIName, r.FunctionType)
 		return
+	}
+
+	// Validate optional asPrincipal block.
+	var asPrincipal *FunctionTestPrincipal
+	if apNode := mapValueNode(l.node, "asPrincipal"); apNode != nil && r.AsPrincipal != nil {
+		c.checkKeys(l.file, apNode, p+".asPrincipal",
+			"id", "kind", "groups", "roles", "markings", "clearance", "purpose", "purposes", "email", "department", "attributes")
+		ap := *r.AsPrincipal
+		ap.ID = strings.TrimSpace(ap.ID)
+		ap.Kind = strings.ToUpper(strings.TrimSpace(ap.Kind))
+		if ap.Kind != "" && ap.Kind != "USER" && ap.Kind != "AGENT" && ap.Kind != "SERVICE" {
+			c.errf("FT010", fieldPos(l.file, apNode, "kind"), p+".asPrincipal.kind",
+				"functionTest %q asPrincipal.kind %q must be USER, AGENT, or SERVICE", r.APIName, r.AsPrincipal.Kind)
+		}
+		ap.Clearance = strings.ToUpper(strings.TrimSpace(ap.Clearance))
+		if ap.Clearance != "" {
+			switch Sensitivity(ap.Clearance) {
+			case SensPublic, SensInternal, SensConfidential, SensRestricted:
+			default:
+				c.errf("FT010", fieldPos(l.file, apNode, "clearance"), p+".asPrincipal.clearance",
+					"functionTest %q asPrincipal.clearance %q must be PUBLIC, INTERNAL, CONFIDENTIAL, or RESTRICTED", r.APIName, r.AsPrincipal.Clearance)
+			}
+		}
+		normMarkings := make([]string, 0, len(ap.Markings))
+		for _, m := range ap.Markings {
+			nm := strings.ToUpper(strings.TrimSpace(m))
+			if !reMarkingToken.MatchString(nm) {
+				c.errf("FT010", fieldPos(l.file, apNode, "markings"), p+".asPrincipal.markings",
+					"functionTest %q asPrincipal.markings contains invalid marking %q (expected CATEGORY:VALUE)", r.APIName, m)
+				continue
+			}
+			normMarkings = append(normMarkings, nm)
+		}
+		ap.Markings = normMarkings
+		ap.Purpose = strings.TrimSpace(ap.Purpose)
+		ap.Email = strings.TrimSpace(ap.Email)
+		ap.Department = strings.TrimSpace(ap.Department)
+		asPrincipal = &ap
+	}
+
+	// Validate mockLlmOutput: only valid on kind: llm functions.
+	hasMockLLMOutput := mapValueNode(l.node, "mockLlmOutput") != nil
+	if hasMockLLMOutput && !ft.IsLLM() {
+		c.errf("FT010", fieldPos(l.file, l.node, "mockLlmOutput"), p+".mockLlmOutput",
+			"functionTest %q declares mockLlmOutput but functionType %q is not kind: llm", r.APIName, ftName)
 	}
 
 	// Validate inputs against declared function parameters.
@@ -105,6 +185,81 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 				c.errf("FT010", fieldPos(l.file, l.node, "mockObjects"), p+".mockObjects."+otName,
 					"functionTest %q mockObjects.%s[%d] is missing primary key property %q", r.APIName, otName, idx, ot.PrimaryKey)
 			}
+			if rawMarks, ok := row["__markings"]; ok && rawMarks != nil {
+				switch mv := rawMarks.(type) {
+				case []any:
+					for _, item := range mv {
+						nm := strings.ToUpper(strings.TrimSpace(fmt.Sprint(item)))
+						if !reMarkingToken.MatchString(nm) {
+							c.errf("FT010", fieldPos(l.file, l.node, "mockObjects"), p+".mockObjects."+otName,
+								"functionTest %q mockObjects.%s[%d].__markings contains invalid marking %q", r.APIName, otName, idx, item)
+						}
+					}
+				case []string:
+					for _, item := range mv {
+						nm := strings.ToUpper(strings.TrimSpace(item))
+						if !reMarkingToken.MatchString(nm) {
+							c.errf("FT010", fieldPos(l.file, l.node, "mockObjects"), p+".mockObjects."+otName,
+								"functionTest %q mockObjects.%s[%d].__markings contains invalid marking %q", r.APIName, otName, idx, item)
+						}
+					}
+				default:
+					c.errf("FT010", fieldPos(l.file, l.node, "mockObjects"), p+".mockObjects."+otName,
+						"functionTest %q mockObjects.%s[%d].__markings must be a list of marking tokens", r.APIName, otName, idx)
+				}
+			}
+		}
+	}
+
+	// Validate mockLinks reference known LinkTypes, non-empty endpoints, valid markings, and declared link properties.
+	var normLinks map[string][]FunctionTestMockLink
+	if len(r.MockLinks) > 0 {
+		normLinks = make(map[string][]FunctionTestMockLink, len(r.MockLinks))
+		linksNode := mapValueNode(l.node, "mockLinks")
+		for ltName, edges := range r.MockLinks {
+			lt := c.out.LinkTypes[ltName]
+			if lt == nil {
+				c.errf("FT010", fieldPos(l.file, linksNode, ltName), p+".mockLinks."+ltName,
+					"functionTest %q mockLinks references unknown linkType %q", r.APIName, ltName)
+				continue
+			}
+			var edgeProps map[string]*Property
+			if lt.ViaObjectType != nil {
+				if midOT := c.out.ObjectTypes[lt.ViaObjectType.ObjectType]; midOT != nil {
+					edgeProps = midOT.Properties
+				}
+			} else {
+				edgeProps = lt.Properties
+			}
+			cleanEdges := make([]FunctionTestMockLink, 0, len(edges))
+			for idx, edge := range edges {
+				edge.From = strings.TrimSpace(edge.From)
+				edge.To = strings.TrimSpace(edge.To)
+				if edge.From == "" || edge.To == "" {
+					c.errf("FT010", fieldPos(l.file, linksNode, ltName), p+".mockLinks."+ltName,
+						"functionTest %q mockLinks.%s[%d] requires non-empty from and to primary keys", r.APIName, ltName, idx)
+					continue
+				}
+				for propName := range edge.Properties {
+					if edgeProps == nil || edgeProps[propName] == nil {
+						c.errf("FT010", fieldPos(l.file, linksNode, ltName), p+".mockLinks."+ltName,
+							"functionTest %q mockLinks.%s[%d] references unknown link property %q", r.APIName, ltName, idx, propName)
+					}
+				}
+				normEdgeMarkings := make([]string, 0, len(edge.Markings))
+				for _, m := range edge.Markings {
+					nm := strings.ToUpper(strings.TrimSpace(m))
+					if !reMarkingToken.MatchString(nm) {
+						c.errf("FT010", fieldPos(l.file, linksNode, ltName), p+".mockLinks."+ltName,
+							"functionTest %q mockLinks.%s[%d].markings contains invalid marking %q", r.APIName, ltName, idx, m)
+						continue
+					}
+					normEdgeMarkings = append(normEdgeMarkings, nm)
+				}
+				edge.Markings = normEdgeMarkings
+				cleanEdges = append(cleanEdges, edge)
+			}
+			normLinks[ltName] = cleanEdges
 		}
 	}
 
@@ -139,12 +294,16 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 		inputs = map[string]any{}
 	}
 	c.out.FunctionTests[r.APIName] = &FunctionTest{
-		APIName:      r.APIName,
-		DisplayName:  displayName,
-		Description:  strings.TrimSpace(r.Description),
-		FunctionType: ftName,
-		Inputs:       inputs,
-		MockObjects:  r.MockObjects,
+		APIName:          r.APIName,
+		DisplayName:      displayName,
+		Description:      strings.TrimSpace(r.Description),
+		FunctionType:     ftName,
+		AsPrincipal:      asPrincipal,
+		Inputs:           inputs,
+		MockObjects:      r.MockObjects,
+		MockLinks:        normLinks,
+		HasMockLLMOutput: hasMockLLMOutput,
+		MockLLMOutput:    r.MockLLMOutput,
 		Expect: FunctionTestExpect{
 			HasOutput:     hasOutput,
 			Output:        r.Expect.Output,

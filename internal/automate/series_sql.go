@@ -300,3 +300,86 @@ func (r SeriesReader) metricMySQL(ctx context.Context, conn spec.Connector, cfg 
 	}
 	return aggVal.Float64, true, nil
 }
+
+func (r SeriesReader) pointsPostgres(ctx context.Context, conn spec.Connector, cfg *spec.TimeSeriesConfig, seriesID string, from, to time.Time, limit int) ([]TimeSeriesPoint, error) {
+	addresses := connector.Addresses{Secrets: r.Secrets, Egress: r.Egress}
+	dsn, dial, err := addresses.DSN(ctx, cfg.Connector, conn)
+	if err != nil {
+		return nil, err
+	}
+	tbl, err := pgTableIdent(cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := tenant.OrgFrom(ctx) + "|pg|" + cfg.Connector + "|" + dsn
+	pool, ephemeral, err := r.SQLCache.pgPool(ctx, cacheKey, dsn, dial)
+	if err != nil {
+		return nil, err
+	}
+	if ephemeral {
+		defer pool.Close()
+	}
+	query := fmt.Sprintf(`SELECT ts, value::float8 FROM %s WHERE series_id = $1 AND ts >= $2 AND ts <= $3 AND value IS NOT NULL ORDER BY ts ASC LIMIT $4`, tbl)
+	var out []TimeSeriesPoint
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL TIME ZONE 'UTC'`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, query, seriesID, from.UTC(), to.UTC(), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ts time.Time
+			var val float64
+			if err := rows.Scan(&ts, &val); err != nil {
+				return err
+			}
+			out = append(out, TimeSeriesPoint{At: ts.UTC(), Value: val})
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (r SeriesReader) pointsMySQL(ctx context.Context, conn spec.Connector, cfg *spec.TimeSeriesConfig, seriesID string, from, to time.Time, limit int) ([]TimeSeriesPoint, error) {
+	addresses := connector.Addresses{Secrets: r.Secrets, Egress: r.Egress}
+	dsn, dial, err := addresses.DSN(ctx, cfg.Connector, conn)
+	if err != nil {
+		return nil, err
+	}
+	tbl, err := mysqlTableIdent(cfg.Table)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := tenant.OrgFrom(ctx) + "|mysql|" + cfg.Connector + "|" + dsn
+	db, ephemeral, err := r.SQLCache.mysqlDB(ctx, cacheKey, dsn, dial)
+	if err != nil {
+		return nil, err
+	}
+	if ephemeral {
+		defer func() { _ = db.Close() }()
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	query := fmt.Sprintf(`SELECT ts, CAST(value AS DOUBLE) FROM %s WHERE series_id = ? AND ts >= ? AND ts <= ? AND value IS NOT NULL ORDER BY ts ASC LIMIT ?`, tbl)
+	rows, err := tx.QueryContext(ctx, query, seriesID, from.UTC(), to.UTC(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TimeSeriesPoint
+	for rows.Next() {
+		var ts time.Time
+		var val float64
+		if err := rows.Scan(&ts, &val); err != nil {
+			return nil, err
+		}
+		out = append(out, TimeSeriesPoint{At: ts.UTC(), Value: val})
+	}
+	return out, rows.Err()
+}

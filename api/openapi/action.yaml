@@ -1746,6 +1746,261 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/search:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.url.
+      schema:
+        type: string
+    post:
+      operationId: functionReadSearch
+      summary: 'Function read callback: search objects with Where filters, ordering, and cursor pagination'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - type
+              properties:
+                type:
+                  type: string
+                where:
+                  type: object
+                  additionalProperties: true
+                orderBy:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      direction:
+                        type: string
+                        enum: [asc, desc]
+                pageSize:
+                  type: integer
+                  minimum: 1
+                pageToken:
+                  type: string
+      responses:
+        '200':
+          description: One page of visible matching objects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WireObject'
+                  nextPageToken:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: FUNCTION_READ_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/search-around:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.url.
+      schema:
+        type: string
+    post:
+      operationId: functionReadSearchAround
+      summary: 'Function read callback: traverse 1..3 relationship hops with optional edgeWhere'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - type
+              properties:
+                type:
+                  type: string
+                pk:
+                  type: string
+                where:
+                  type: object
+                  additionalProperties: true
+                link:
+                  type: string
+                edgeWhere:
+                  type: object
+                  additionalProperties: true
+                hops:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required:
+                    - link
+                    properties:
+                      link:
+                        type: string
+                      edgeWhere:
+                        type: object
+                        additionalProperties: true
+                      where:
+                        type: object
+                        additionalProperties: true
+                targetWhere:
+                  type: object
+                  additionalProperties: true
+                orderBy:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      direction:
+                        type: string
+                        enum: [asc, desc]
+                pageSize:
+                  type: integer
+                  minimum: 1
+                pageToken:
+                  type: string
+      responses:
+        '200':
+          description: One page of visible related target objects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WireObject'
+                  nextPageToken:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: FUNCTION_READ_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/aggregate:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.url.
+      schema:
+        type: string
+    post:
+      operationId: functionReadAggregate
+      summary: 'Function read callback: server-side aggregation (count, sum, avg, min, max, groupBy)'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                type:
+                  type: string
+                objectSet:
+                  type: object
+                  additionalProperties: true
+                where:
+                  type: object
+                  additionalProperties: true
+                groupBy:
+                  type: array
+                  items:
+                    type: string
+                metrics:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                    - op
+                    properties:
+                      op:
+                        type: string
+                      field:
+                        type: string
+                      name:
+                        type: string
+                limit:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: Server-side aggregation groups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - groups
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        group:
+                          type: object
+                          additionalProperties: true
+                        metrics:
+                          type: object
+                          additionalProperties: true
+                  truncated:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: FUNCTION_READ_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /internal/function-reads/{token}/system/get:
     parameters:
     - name: token
@@ -1858,6 +2113,255 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/SystemReadFailed'
+        '503':
+          $ref: '#/components/responses/SystemReadUnavailable'
+  /internal/function-reads/{token}/system/search:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.systemUrl.
+      schema:
+        type: string
+    post:
+      operationId: functionSystemSearch
+      summary: 'Function read callback: search declared properties as a service account'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - type
+              properties:
+                type:
+                  type: string
+                where:
+                  type: object
+                  additionalProperties: true
+                orderBy:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      direction:
+                        type: string
+                        enum: [asc, desc]
+                pageSize:
+                  type: integer
+                  minimum: 1
+                pageToken:
+                  type: string
+      responses:
+        '200':
+          description: Matching objects with declared properties.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WireObject'
+                  nextPageToken:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/SystemReadForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/SystemReadFailed'
+        '503':
+          $ref: '#/components/responses/SystemReadUnavailable'
+  /internal/function-reads/{token}/system/search-around:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.systemUrl.
+      schema:
+        type: string
+    post:
+      operationId: functionSystemSearchAround
+      summary: 'Function read callback: traverse 1..3 declared graph hops as a service account'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - type
+              properties:
+                type:
+                  type: string
+                pk:
+                  type: string
+                where:
+                  type: object
+                  additionalProperties: true
+                link:
+                  type: string
+                edgeWhere:
+                  type: object
+                  additionalProperties: true
+                hops:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required:
+                    - link
+                    properties:
+                      link:
+                        type: string
+                      edgeWhere:
+                        type: object
+                        additionalProperties: true
+                      where:
+                        type: object
+                        additionalProperties: true
+                targetWhere:
+                  type: object
+                  additionalProperties: true
+                orderBy:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                      direction:
+                        type: string
+                        enum: [asc, desc]
+                pageSize:
+                  type: integer
+                  minimum: 1
+                pageToken:
+                  type: string
+      responses:
+        '200':
+          description: Related target objects with declared properties.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WireObject'
+                  nextPageToken:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/SystemReadForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/SystemReadFailed'
+        '503':
+          $ref: '#/components/responses/SystemReadUnavailable'
+  /internal/function-reads/{token}/system/aggregate:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.systemUrl.
+      schema:
+        type: string
+    post:
+      operationId: functionSystemAggregate
+      summary: 'Function read callback: server-side aggregation over declared properties as a service account'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                type:
+                  type: string
+                objectSet:
+                  type: object
+                  additionalProperties: true
+                where:
+                  type: object
+                  additionalProperties: true
+                groupBy:
+                  type: array
+                  items:
+                    type: string
+                metrics:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                    - op
+                    properties:
+                      op:
+                        type: string
+                      field:
+                        type: string
+                      name:
+                        type: string
+                limit:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: Server-side aggregation groups computed as the service account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - groups
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        group:
+                          type: object
+                          additionalProperties: true
+                        metrics:
+                          type: object
+                          additionalProperties: true
+                  truncated:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/SystemReadForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/SystemReadFailed'
         '503':

@@ -442,6 +442,121 @@ func (r *Reader) find(ctx context.Context, objectType string, eq map[string]any,
 	return out.Objects, out.HasMore, nil
 }
 
+// SearchRequest configures a POST /search callback with full Where filters, ordering, and pagination.
+type SearchRequest struct {
+	Type      string           `json:"type"`
+	Where     map[string]any   `json:"where,omitempty"`
+	OrderBy   []map[string]any `json:"orderBy,omitempty"`
+	PageSize  int              `json:"pageSize,omitempty"`
+	PageToken string           `json:"pageToken,omitempty"`
+}
+
+// SearchPage is one page of objects returned by Search or SearchAround callbacks.
+type SearchPage struct {
+	Data          []*Object `json:"data"`
+	NextPageToken string    `json:"nextPageToken,omitempty"`
+}
+
+// SearchAroundHop represents one hop in a 1..3 hop graph traversal callback.
+type SearchAroundHop struct {
+	Link      string         `json:"link"`
+	EdgeWhere map[string]any `json:"edgeWhere,omitempty"`
+	Where     map[string]any `json:"where,omitempty"`
+}
+
+// SearchAroundRequest configures a POST /search-around callback (1..3 hops with optional edgeWhere).
+type SearchAroundRequest struct {
+	Type        string            `json:"type"`
+	PK          string            `json:"pk,omitempty"`
+	Where       map[string]any    `json:"where,omitempty"`
+	Link        string            `json:"link,omitempty"`
+	EdgeWhere   map[string]any    `json:"edgeWhere,omitempty"`
+	Hops        []SearchAroundHop `json:"hops,omitempty"`
+	TargetWhere map[string]any    `json:"targetWhere,omitempty"`
+	OrderBy     []map[string]any  `json:"orderBy,omitempty"`
+	PageSize    int               `json:"pageSize,omitempty"`
+	PageToken   string            `json:"pageToken,omitempty"`
+}
+
+// AggregateRequest configures a server-side POST /aggregate callback.
+type AggregateRequest struct {
+	Type      string           `json:"type,omitempty"`
+	ObjectSet map[string]any   `json:"objectSet,omitempty"`
+	Where     map[string]any   `json:"where,omitempty"`
+	GroupBy   []string         `json:"groupBy,omitempty"`
+	Metrics   []map[string]any `json:"metrics,omitempty"`
+	Limit     int              `json:"limit,omitempty"`
+}
+
+// AggregateResult is the server-side aggregation response.
+type AggregateResult struct {
+	Groups    []AggGroup `json:"groups"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
+
+// Search runs POST /search under the caller's permissions with full Where filtering, sorting, and pagination.
+func (r *Reader) Search(ctx context.Context, req SearchRequest) (*SearchPage, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/search", req)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("reader search HTTP %d: %s", code, string(raw))
+	}
+	var out SearchPage
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SearchAround runs POST /search-around (1..3 hops with optional edgeWhere) under the caller's permissions.
+func (r *Reader) SearchAround(ctx context.Context, req SearchAroundRequest) (*SearchPage, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/search-around", req)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("reader search-around HTTP %d: %s", code, string(raw))
+	}
+	var out SearchPage
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Aggregate runs server-side POST /aggregate (count/sum/avg/min/max/groupBy) under the caller's permissions.
+func (r *Reader) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/aggregate", req)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("reader aggregate HTTP %d: %s", code, string(raw))
+	}
+	var out AggregateResult
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // SystemReader reads the properties that the action type lists in function.systemReader, as the service account named
 // there and whatever the caller may see. If a read is not complete, or fails for another reason, the whole action fails,
 // whatever the function returns. Take care what of it ends up in edits and rejections: the caller sees those.
@@ -463,6 +578,30 @@ func (r *SystemReader) Find(ctx context.Context, objectType string, eq map[strin
 		return nil, errNoSystemReader
 	}
 	return r.reader.Find(ctx, objectType, eq, 0)
+}
+
+// Search executes POST /system/search as the declared service account.
+func (r *SystemReader) Search(ctx context.Context, req SearchRequest) (*SearchPage, error) {
+	if r == nil {
+		return nil, errNoSystemReader
+	}
+	return r.reader.Search(ctx, req)
+}
+
+// SearchAround executes POST /system/search-around (1..3 hops with edgeWhere) as the declared service account.
+func (r *SystemReader) SearchAround(ctx context.Context, req SearchAroundRequest) (*SearchPage, error) {
+	if r == nil {
+		return nil, errNoSystemReader
+	}
+	return r.reader.SearchAround(ctx, req)
+}
+
+// Aggregate executes server-side POST /system/aggregate as the declared service account.
+func (r *SystemReader) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
+	if r == nil {
+		return nil, errNoSystemReader
+	}
+	return r.reader.Aggregate(ctx, req)
 }
 
 var errNoSystemReader = errors.New("the action type declares no function.systemReader")
@@ -611,6 +750,81 @@ func (c *OSDKClient) Aggregate(ctx context.Context, objectType string, body map[
 		return nil, err
 	}
 	return res.Groups, nil
+}
+
+// SearchAround executes POST /api/v1/ontologies/{ont}/objectSets/search for 1..3 hops with optional edgeWhere.
+func (c *OSDKClient) SearchAround(ctx context.Context, req SearchAroundRequest) ([]*Object, error) {
+	if c == nil {
+		return nil, fmt.Errorf("osdk callback unavailable")
+	}
+	cur := map[string]any{"base": map[string]any{"objectType": req.Type}}
+	if req.PK != "" || len(req.Where) > 0 {
+		var w map[string]any
+		if req.PK != "" {
+			// Callers with a non-"id" PK should prefer Reader.SearchAround; OSDKClient passes where directly.
+			if len(req.Where) > 0 {
+				w = req.Where
+			}
+		} else {
+			w = req.Where
+		}
+		if w != nil {
+			cur = map[string]any{"filter": map[string]any{"from": cur, "where": w}}
+		}
+	}
+	hops := req.Hops
+	if len(hops) == 0 && req.Link != "" {
+		hops = []SearchAroundHop{{Link: req.Link, EdgeWhere: req.EdgeWhere}}
+	}
+	for _, h := range hops {
+		sa := map[string]any{"from": cur, "link": h.Link}
+		if len(h.EdgeWhere) > 0 {
+			sa["edgeWhere"] = h.EdgeWhere
+		}
+		cur = map[string]any{"searchAround": sa}
+		if len(h.Where) > 0 {
+			cur = map[string]any{"filter": map[string]any{"from": cur, "where": h.Where}}
+		}
+	}
+	if len(req.TargetWhere) > 0 {
+		cur = map[string]any{"filter": map[string]any{"from": cur, "where": req.TargetWhere}}
+	}
+	body := map[string]any{"objectSet": cur}
+	if len(req.OrderBy) > 0 {
+		body["orderBy"] = req.OrderBy
+	}
+	if req.PageSize > 0 {
+		body["pageSize"] = req.PageSize
+	}
+	if req.PageToken != "" {
+		body["pageToken"] = req.PageToken
+	}
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/objectSets/search", c.baseURL, url.PathEscape(c.ontology))
+	code, raw, err := postJSON(ctx, c.http, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("osdk searchAround HTTP %d: %s", code, string(raw))
+	}
+	var page struct {
+		Data []struct {
+			Type       string         `json:"type"`
+			PK         string         `json:"pk"`
+			Version    int64          `json:"version"`
+			Properties map[string]any `json:"properties"`
+		} `json:"data"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&page); err != nil {
+		return nil, err
+	}
+	out := make([]*Object, 0, len(page.Data))
+	for _, d := range page.Data {
+		out = append(out, &Object{Type: d.Type, PK: d.PK, Version: d.Version, Props: d.Properties})
+	}
+	return out, nil
 }
 
 func postJSON(ctx context.Context, client *http.Client, targetURL string, body any) (int, []byte, error) {

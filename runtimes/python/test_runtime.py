@@ -39,12 +39,38 @@ class FakeReader(BaseHTTPRequestHandler):
             out, status = {"groups": [{"metrics": {"count": 3}}]}, 200
         elif "/system/" in self.path:
             invoice = {"type": "Invoice", "pk": "I-1", "version": 2, "props": {"number": "100"}}
-            if body.get("type") != "Invoice":
+            if self.path.endswith("/search"):
+                if body.get("type") == "Invoice":
+                    out, status = {"data": [invoice], "nextPageToken": "p2" if body.get("pageSize") == 1 else ""}, 200
+                else:
+                    out, status = {"message": "not listed"}, 422
+            elif self.path.endswith("/search-around"):
+                if body.get("type") == "Invoice" and (body.get("link") == "invoiceLines" or body.get("hops")):
+                    out, status = {"data": [{"type": "InvoiceLine", "pk": "IL-1", "version": 1, "props": {"qty": 2}}]}, 200
+                else:
+                    out, status = {"message": "not listed"}, 422
+            elif self.path.endswith("/aggregate"):
+                if body.get("type") == "Invoice":
+                    out, status = {"groups": [{"metrics": {"count": 1, "sum_amount": 250}}], "truncated": False}, 200
+                else:
+                    out, status = {"message": "not listed"}, 422
+            elif body.get("type") != "Invoice":
                 out, status = {"message": "not listed"}, 422
             elif self.path.endswith("/get"):
                 out, status = invoice, 200
             else:
                 out, status = {"data": [invoice] if body["eq"] == {"number": "100"} else []}, 200
+        elif self.path.endswith("/search") and body.get("type") == "WorkOrder":
+            out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN", "hours": 12}}],
+                   "nextPageToken": "tok2" if body.get("pageSize") == 1 else ""}
+            status = 200
+        elif self.path.endswith("/search-around") and body.get("type") == "Aircraft":
+            edge_ok = ((body.get("edgeWhere") or {}).get("eq") or {}).get("field") == "role" or bool(body.get("hops"))
+            out = {"data": [{"type": "WorkOrder", "pk": "WO-EDGE", "version": 2, "props": {"status": "OPEN"}}] if edge_ok else []}
+            status = 200
+        elif self.path.endswith("/aggregate") and (body.get("type") == "WorkOrder" or body.get("objectSet")):
+            out = {"groups": [{"group": {"status": "OPEN"}, "metrics": {"count": 2, "sum_hours": 18}}], "truncated": False}
+            status = 200
         elif self.path.endswith("/find") and body.get("type") == "WorkOrder":
             out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN"}}],
                    "hasMore": body.get("limit") == 1}
@@ -165,6 +191,36 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 200, body)
         self.assertEqual(body["output"], {"delayMinutes": 58, "scenarioId": "ri.scenario.s1"})
+
+    def test_search_search_around_aggregate_and_system_reader_callbacks(self):
+        seen = {}
+
+        @function("graph_and_agg_callbacks")
+        def graph_and_agg(ctx):
+            page = ctx.search("WorkOrder", where={"eq": {"field": "status", "value": "OPEN"}},
+                              order_by=[{"field": "hours", "direction": "desc"}], page_size=1)
+            around = ctx.search_around("Aircraft", pk="B-1234", link="aircraftWorkOrders",
+                                       edge_where={"eq": {"field": "role", "value": "PRIMARY"}})
+            agg = ctx.aggregate(type_="WorkOrder", group_by=["status"],
+                                metrics=[{"op": "count"}, {"op": "sum", "field": "hours"}])
+            seen["page"] = ([o.pk for o in page], page.next_page_token)
+            seen["around"] = [o.pk for o in around]
+            seen["agg"] = agg["groups"]
+            if ctx.system_reader is not None:
+                sp = ctx.system_reader.search("Invoice", page_size=1)
+                sa = ctx.system_reader.search_around("Invoice", pk="I-1", link="invoiceLines")
+                sagg = ctx.system_reader.aggregate(type_="Invoice", metrics=[{"op": "sum", "field": "amount"}])
+                seen["sys"] = ([o.pk for o in sp], sp.next_page_token, [o.pk for o in sa], sagg["groups"])
+            return []
+
+        req = dict(self.request(), ref="graph_and_agg_callbacks")
+        req["reader"] = {"url": self.reader, "systemUrl": self.reader + "/system"}
+        status, body = invoke(req)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(seen["page"], (["WO-1"], "tok2"))
+        self.assertEqual(seen["around"], ["WO-EDGE"])
+        self.assertEqual(seen["agg"], [{"group": {"status": "OPEN"}, "metrics": {"count": 2, "sum_hours": 18}}])
+        self.assertEqual(seen["sys"], (["I-1"], "p2", ["IL-1"], [{"metrics": {"count": 1, "sum_amount": 250}}]))
 
 
 if __name__ == "__main__":

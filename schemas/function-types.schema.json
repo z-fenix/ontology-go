@@ -331,6 +331,23 @@
         "displayName": { "type": "string" },
         "description": { "type": "string" },
         "functionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "asPrincipal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "kind": { "type": "string", "enum": ["USER", "AGENT", "SERVICE"] },
+            "groups": { "type": "array", "items": { "type": "string" } },
+            "roles": { "type": "array", "items": { "type": "string" } },
+            "markings": { "type": "array", "items": { "type": "string" } },
+            "clearance": { "type": "string", "enum": ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"] },
+            "purpose": { "type": "string" },
+            "purposes": { "type": "array", "items": { "type": "string" } },
+            "email": { "type": "string" },
+            "department": { "type": "string" },
+            "attributes": { "type": "object" }
+          }
+        },
         "inputs": { "type": "object" },
         "mockObjects": {
           "type": "object",
@@ -339,6 +356,24 @@
             "items": { "type": "object" }
           }
         },
+        "mockLinks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from", "to"],
+              "properties": {
+                "from": { "type": "string", "minLength": 1 },
+                "to": { "type": "string", "minLength": 1 },
+                "properties": { "type": "object" },
+                "markings": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "mockLlmOutput": {},
         "expect": {
           "type": "object",
           "additionalProperties": false,

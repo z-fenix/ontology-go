@@ -76,6 +76,78 @@ class Found(list):
         self.has_more = has_more
 
 
+class SearchPage(list):
+    """One page of objects returned by search or search_around, with optional next_page_token."""
+
+    def __init__(self, objects, next_page_token=""):
+        super().__init__(objects)
+        self.next_page_token = next_page_token or ""
+
+
+def _build_search_body(type_, where=None, order_by=None, page_size=None, page_token=None):
+    body = {"type": type_}
+    if where is not None:
+        body["where"] = where
+    if order_by:
+        body["orderBy"] = order_by
+    if page_size is not None:
+        body["pageSize"] = page_size
+    if page_token:
+        body["pageToken"] = page_token
+    return body
+
+
+def _build_search_around_body(type_, pk=None, where=None, link=None, edge_where=None, hops=None,
+                              target_where=None, order_by=None, page_size=None, page_token=None):
+    body = {"type": type_}
+    if pk is not None:
+        body["pk"] = pk
+    if where is not None:
+        body["where"] = where
+    if link is not None:
+        body["link"] = link
+    if edge_where is not None:
+        body["edgeWhere"] = edge_where
+    if hops is not None:
+        norm = []
+        for h in hops:
+            item = {"link": h["link"]}
+            if h.get("edge_where") is not None:
+                item["edgeWhere"] = h["edge_where"]
+            elif h.get("edgeWhere") is not None:
+                item["edgeWhere"] = h["edgeWhere"]
+            if h.get("where") is not None:
+                item["where"] = h["where"]
+            norm.append(item)
+        body["hops"] = norm
+    if target_where is not None:
+        body["targetWhere"] = target_where
+    if order_by:
+        body["orderBy"] = order_by
+    if page_size is not None:
+        body["pageSize"] = page_size
+    if page_token:
+        body["pageToken"] = page_token
+    return body
+
+
+def _build_aggregate_body(type_=None, object_set=None, where=None, group_by=None, metrics=None, limit=None):
+    body = {}
+    if type_:
+        body["type"] = type_
+    if object_set is not None:
+        body["objectSet"] = object_set
+    if where is not None:
+        body["where"] = where
+    if group_by:
+        body["groupBy"] = list(group_by)
+    if metrics:
+        body["metrics"] = list(metrics)
+    if limit is not None:
+        body["limit"] = limit
+    return body
+
+
 class SystemReader:
     """Reads the properties that the action type lists in function.systemReader, as the service account named there and
     whatever the caller may see.
@@ -94,6 +166,22 @@ class SystemReader:
     def find(self, type_, eq=None, in_=None):
         """Finds every object that matches; more than 10000 are an error."""
         return [Obj(o) for o in self._call("find", {"type": type_, "eq": eq or {}, "in": in_ or {}}).get("data") or []]
+
+    def search(self, type_, where=None, order_by=None, page_size=None, page_token=None):
+        """Searches declared properties with full Where filtering, sorting, and pagination."""
+        out = self._call("search", _build_search_body(type_, where, order_by, page_size, page_token))
+        return SearchPage((Obj(o) for o in out.get("data") or []), out.get("nextPageToken", ""))
+
+    def search_around(self, type_, pk=None, where=None, link=None, edge_where=None, hops=None,
+                      target_where=None, order_by=None, page_size=None, page_token=None):
+        """Traverses 1..3 declared graph hops with optional edge_where filtering."""
+        out = self._call("search-around", _build_search_around_body(
+            type_, pk, where, link, edge_where, hops, target_where, order_by, page_size, page_token))
+        return SearchPage((Obj(o) for o in out.get("data") or []), out.get("nextPageToken", ""))
+
+    def aggregate(self, type_=None, object_set=None, where=None, group_by=None, metrics=None, limit=None):
+        """Runs server-side aggregations over declared object types and properties."""
+        return self._call("aggregate", _build_aggregate_body(type_, object_set, where, group_by, metrics, limit))
 
 
 class Context:
@@ -149,6 +237,22 @@ class Context:
             body["in"] = in_
         out = self._call("find", body)
         return Found((Obj(o) for o in out.get("data") or []), out.get("hasMore", False))
+
+    def search(self, type_, where=None, order_by=None, page_size=None, page_token=None):
+        """Searches objects with full Where filtering, sorting, and cursor pagination under the caller's permissions."""
+        out = self._call("search", _build_search_body(type_, where, order_by, page_size, page_token))
+        return SearchPage((Obj(o) for o in out.get("data") or []), out.get("nextPageToken", ""))
+
+    def search_around(self, type_, pk=None, where=None, link=None, edge_where=None, hops=None,
+                      target_where=None, order_by=None, page_size=None, page_token=None):
+        """Traverses 1..3 relationship hops (with optional edge_where) under the caller's permissions."""
+        out = self._call("search-around", _build_search_around_body(
+            type_, pk, where, link, edge_where, hops, target_where, order_by, page_size, page_token))
+        return SearchPage((Obj(o) for o in out.get("data") or []), out.get("nextPageToken", ""))
+
+    def aggregate(self, type_=None, object_set=None, where=None, group_by=None, metrics=None, limit=None):
+        """Runs server-side aggregations (count/sum/avg/min/max/groupBy) under the caller's permissions."""
+        return self._call("aggregate", _build_aggregate_body(type_, object_set, where, group_by, metrics, limit))
 
     def webhook(self, name, path_suffix="", query=None, headers=None, body=None):
         """Calls a declarative webhook declared in this function's `webhooks` allowlist."""

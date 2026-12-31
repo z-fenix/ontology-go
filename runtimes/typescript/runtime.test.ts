@@ -48,10 +48,44 @@ before(async () => {
       }
       const body = raw ? JSON.parse(raw) : {};
       if (req.url?.includes("/system/")) {
-        const known = body.type === "Invoice" && (body.eq?.number === "100" || body.pk === "I-1");
         const invoice = { type: "Invoice", pk: "I-1", version: 2, props: { number: "100" } };
+        if (req.url.endsWith("/search")) {
+          const ok = body.type === "Invoice";
+          res.writeHead(ok ? 200 : 422, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(ok ? { data: [invoice], nextPageToken: body.pageSize === 1 ? "p2" : "" } : { errorCode: "SYSTEM_READ_NOT_DECLARED", message: "not listed" }));
+          return;
+        }
+        if (req.url.endsWith("/search-around")) {
+          const ok = body.type === "Invoice" && (body.link === "invoiceLines" || Array.isArray(body.hops));
+          res.writeHead(ok ? 200 : 422, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(ok ? { data: [{ type: "InvoiceLine", pk: "IL-1", version: 1, props: { qty: 2 } }] } : { errorCode: "SYSTEM_READ_NOT_DECLARED", message: "not listed" }));
+          return;
+        }
+        if (req.url.endsWith("/aggregate")) {
+          const ok = body.type === "Invoice";
+          res.writeHead(ok ? 200 : 422, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(ok ? { groups: [{ metrics: { count: 1, sum_amount: 250 } }] } : { errorCode: "SYSTEM_READ_NOT_DECLARED", message: "not listed" }));
+          return;
+        }
+        const known = body.type === "Invoice" && (body.eq?.number === "100" || body.pk === "I-1");
         res.writeHead(known ? 200 : 422, { "Content-Type": "application/json" });
         res.end(JSON.stringify(!known ? { errorCode: "SYSTEM_READ_NOT_DECLARED", message: "not listed" } : req.url.endsWith("/get") ? invoice : { data: [invoice] }));
+        return;
+      }
+      if (req.url?.endsWith("/search") && body.type === "WorkOrder") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ type: "WorkOrder", pk: "WO-1", version: 4, props: { status: "OPEN", hours: 12 } }], nextPageToken: body.pageSize === 1 ? "tok2" : "" }));
+        return;
+      }
+      if (req.url?.endsWith("/search-around") && body.type === "Aircraft") {
+        const edgeOK = body.edgeWhere?.eq?.field === "role" || body.hops?.[0]?.edgeWhere?.eq?.field === "role";
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: edgeOK ? [{ type: "WorkOrder", pk: "WO-EDGE", version: 2, props: { status: "OPEN" } }] : [] }));
+        return;
+      }
+      if (req.url?.endsWith("/aggregate") && (body.type === "WorkOrder" || body.objectSet)) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ groups: [{ group: { status: "OPEN" }, metrics: { count: 2, sum_hours: 18 } }], truncated: false }));
         return;
       }
       const ok = req.url?.endsWith("/find") && body.type === "WorkOrder";
@@ -219,4 +253,50 @@ test("registerQuery invokes webhook egress and OSDK proxy and returns output", a
   })) as [number, { output: any }];
   assert.equal(status, 200);
   assert.deepEqual(body.output, { delayMinutes: 58, scenarioId: "ri.scenario.s1" });
+});
+
+test("search, searchAround (with edgeWhere), aggregate, and systemReader graph/aggregate callbacks", async () => {
+  const seen: Record<string, unknown> = {};
+  register("graphAndAggCallbacks", async (ctx) => {
+    const page = await ctx.search("WorkOrder", {
+      where: { eq: { field: "status", value: "OPEN" } },
+      orderBy: [{ field: "hours", direction: "desc" }],
+      pageSize: 1,
+    });
+    const around = await ctx.searchAround({
+      type: "Aircraft",
+      pk: "B-1234",
+      link: "aircraftWorkOrders",
+      edgeWhere: { eq: { field: "role", value: "PRIMARY" } },
+    });
+    const agg = await ctx.aggregate({
+      type: "WorkOrder",
+      groupBy: ["status"],
+      metrics: [{ op: "count" }, { op: "sum", field: "hours" }],
+    });
+    seen.page = { pks: page.data.map((o) => o.pk), next: page.nextPageToken };
+    seen.around = around.data.map((o) => o.pk);
+    seen.agg = agg.groups;
+    if (ctx.systemReader) {
+      const sp = await ctx.systemReader.search("Invoice", { pageSize: 1 });
+      const sa = await ctx.systemReader.searchAround({ type: "Invoice", pk: "I-1", link: "invoiceLines" });
+      const sagg = await ctx.systemReader.aggregate({ type: "Invoice", metrics: [{ op: "sum", field: "amount" }] });
+      seen.sys = { sp: sp.data.map((o) => o.pk), next: sp.nextPageToken, sa: sa.data.map((o) => o.pk), sagg: sagg.groups };
+    }
+    return [];
+  });
+  const req = request();
+  req.ref = "graphAndAggCallbacks";
+  req.reader.systemUrl = `${readerURL}/system`;
+  const [status, body] = await invoke(req);
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(seen.page, { pks: ["WO-1"], next: "tok2" });
+  assert.deepEqual(seen.around, ["WO-EDGE"]);
+  assert.deepEqual(seen.agg, [{ group: { status: "OPEN" }, metrics: { count: 2, sum_hours: 18 } }]);
+  assert.deepEqual(seen.sys, {
+    sp: ["I-1"],
+    next: "p2",
+    sa: ["IL-1"],
+    sagg: [{ metrics: { count: 1, sum_amount: 250 } }],
+  });
 });

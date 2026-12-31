@@ -3578,7 +3578,7 @@ paths:
         type: string
     post:
       operationId: backtestAutomation
-      summary: Zero-side-effect historical replay simulation of an AutomationType over 1..30 days (up to 100,000 events)
+      summary: Zero-side-effect historical replay simulation of an AutomationType (EVENT, OBJECT_SET/THRESHOLD, TIME_SERIES, GEOFENCE) with cursor pagination
       tags:
       - automations
       requestBody:
@@ -3591,9 +3591,50 @@ paths:
                 maxEvents: { type: integer, minimum: 1, maximum: 100000, default: 100000 }
                 maxSamples: { type: integer, minimum: 1, maximum: 100, default: 25 }
                 maxCausalDepth: { type: integer, minimum: 1, default: 5 }
+                pageToken: { type: string, description: Opaque cursor token returned by nextPageToken to resume scanning beyond maxEvents }
       responses:
         '200':
-          description: Historical backtest summary with hourly trigger histogram, storm suppression counts, and caller-trimmed sample hits.
+          description: Historical backtest summary with triggerKind/triggerMode, optional nextPageToken cursor, hourly trigger histogram, storm suppression counts, and caller-trimmed sample hits (including metricValue, zoneKey, transition).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ontology: { type: string }
+                  automationName: { type: string }
+                  triggerKind: { type: string, enum: [EVENT, OBJECT_SET, SCHEDULE, TIME_SERIES, GEOFENCE] }
+                  triggerMode: { type: string }
+                  windowDays: { type: integer }
+                  windowStart: { type: string, format: date-time }
+                  windowEnd: { type: string, format: date-time }
+                  scannedEvents: { type: integer }
+                  truncated: { type: boolean }
+                  nextPageToken: { type: string }
+                  matchedCount: { type: integer }
+                  wouldTriggerCount: { type: integer }
+                  suppressedByMuteCount: { type: integer }
+                  coalescedByDigestCount: { type: integer }
+                  suppressedByCausalDepthCount: { type: integer }
+                  hiddenHitsCount: { type: integer }
+                  hourlyHistogram: { type: array, items: { type: object, additionalProperties: true } }
+                  sampleHits:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        outboxId: { type: integer }
+                        occurredAt: { type: string, format: date-time }
+                        objectType: { type: string }
+                        pk: { type: string }
+                        op: { type: string }
+                        source: { type: string }
+                        outcome: { type: string }
+                        metricValue: { type: number }
+                        zoneKey: { type: string }
+                        transition: { type: string }
+                        renderedParams: { type: object, additionalProperties: true }
+                        redactedParams: { type: array, items: { type: string } }
+                  summary: { type: string }
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':

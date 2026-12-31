@@ -66,9 +66,72 @@ type SeriesReader struct {
 	SQLCache *SQLSeriesCache        // optional connection pool cache for postgres/mysql timeseries connectors
 }
 
+// TimeSeriesPoint is one timestamped numeric telemetry observation returned by HistoricalPoints.
+type TimeSeriesPoint struct {
+	At    time.Time
+	Value float64
+}
+
 type seriesPoint struct {
 	at    time.Time
 	value float64
+}
+
+// HistoricalPoints fetches timestamped points for obj's timeseries property across [from, to]
+// in ascending time order (read-only, governed by EgressStore and Secrets).
+func (r SeriesReader) HistoricalPoints(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	obj *objstore.Object,
+	tr *spec.AutomationTimeSeriesTrigger,
+	from, to time.Time,
+	maxPoints int,
+) ([]TimeSeriesPoint, error) {
+	if ont == nil || obj == nil || tr == nil {
+		return nil, nil
+	}
+	ot := ont.ObjectTypes[tr.ObjectType]
+	if ot == nil || ot.Properties[tr.Property] == nil || ot.Properties[tr.Property].TimeSeries == nil {
+		return nil, fmt.Errorf("%s.%s has no time series source", tr.ObjectType, tr.Property)
+	}
+	cfg := ot.Properties[tr.Property].TimeSeries
+	ref, ok := obj.Props[tr.Property].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	seriesID, _ := ref["seriesId"].(string)
+	if seriesID == "" {
+		return nil, nil
+	}
+	conn, ok := ont.Connectors[cfg.Connector]
+	if !ok {
+		return nil, fmt.Errorf("the source of %s.%s is no connector; triggers cannot read it", tr.ObjectType, tr.Property)
+	}
+	if maxPoints <= 0 {
+		maxPoints = MaxBacktestEventsCap
+	}
+	kind := strings.ToLower(strings.TrimSpace(conn.Kind))
+	switch kind {
+	case "postgres":
+		return r.pointsPostgres(ctx, conn, cfg, seriesID, from, to, maxPoints)
+	case "mysql":
+		return r.pointsMySQL(ctx, conn, cfg, seriesID, from, to, maxPoints)
+	case "", "timeseries_http", "rest":
+		pts, err := r.fetchWindow(ctx, conn, cfg, seriesID, tr, from, to)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]TimeSeriesPoint, 0, min(len(pts), maxPoints))
+		for _, p := range pts {
+			if len(out) >= maxPoints {
+				break
+			}
+			out = append(out, TimeSeriesPoint{At: p.at.UTC(), Value: p.value})
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("triggers do not support timeseries connector kind %q on %s.%s", conn.Kind, tr.ObjectType, tr.Property)
+	}
 }
 
 // metric aggregates the series of obj over the trigger's window. It reports false when there is no value: the
@@ -143,6 +206,15 @@ func (r SeriesReader) metric(ctx context.Context, ont *spec.CompiledOntology, ob
 }
 
 func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, cfg *spec.TimeSeriesConfig, seriesID string, tr *spec.AutomationTimeSeriesTrigger) ([]seriesPoint, error) {
+	var from, to time.Time
+	if tr.WindowMinutes > 0 {
+		to = time.Now().UTC()
+		from = to.Add(-time.Duration(tr.WindowMinutes) * time.Minute)
+	}
+	return r.fetchWindow(ctx, conn, cfg, seriesID, tr, from, to)
+}
+
+func (r SeriesReader) fetchWindow(ctx context.Context, conn spec.Connector, cfg *spec.TimeSeriesConfig, seriesID string, tr *spec.AutomationTimeSeriesTrigger, from, to time.Time) ([]seriesPoint, error) {
 	addresses := connector.Addresses{Secrets: r.Secrets, Egress: r.Egress}
 	base, err := addresses.BaseURL(ctx, cfg.Connector, conn)
 	if err != nil {
@@ -160,12 +232,11 @@ func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, cfg *spec.
 	if tr.Agg != "" {
 		q.Set("agg", tr.Agg)
 	}
-	var from time.Time
-	if tr.WindowMinutes > 0 {
-		to := time.Now().UTC()
-		from = to.Add(-time.Duration(tr.WindowMinutes) * time.Minute)
-		q.Set("from", from.Format(time.RFC3339))
-		q.Set("to", to.Format(time.RFC3339))
+	if !from.IsZero() {
+		q.Set("from", from.UTC().Format(time.RFC3339))
+	}
+	if !to.IsZero() {
+		q.Set("to", to.UTC().Format(time.RFC3339))
 	}
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -206,7 +277,7 @@ func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, cfg *spec.
 			Value     float64 `json:"value"`
 		} `json:"points"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("telemetry response: %w", err)
 	}
 	points := make([]seriesPoint, 0, len(body.Points))
@@ -217,8 +288,11 @@ func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, cfg *spec.
 			at, ok = pointTime(p.Timestamp)
 		}
 		dated = dated && ok
-		if ok && at.Before(from) {
+		if ok && !from.IsZero() && at.Before(from) {
 			continue // the source ignored the window
+		}
+		if ok && !to.IsZero() && at.After(to) {
+			continue
 		}
 		points = append(points, seriesPoint{at: at, value: p.Value})
 	}

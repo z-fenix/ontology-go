@@ -52,14 +52,22 @@ func (h *Handler) ConfigureOSDKCallbacks(cbs *action.FunctionCallbacks) {
 	cbs.OSDKHandler = h.Routes()
 	cbs.OSDKPrepare = func(ctx context.Context, actor action.QueryActor, _ string) context.Context {
 		c := Caller{
-			ID:         actor.ID,
-			OrgID:      actor.OrgID,
-			Kind:       actor.Kind,
-			OnBehalfOf: actor.OnBehalfOf,
-			Groups:     actor.Groups,
-			Roles:      actor.Roles,
-			Clearance:  actor.Clearance,
-			Markings:   actor.Markings,
+			ID:                 actor.ID,
+			OrgID:              actor.OrgID,
+			Kind:               actor.Kind,
+			OnBehalfOf:         actor.OnBehalfOf,
+			Groups:             actor.Groups,
+			Roles:              actor.Roles,
+			Clearance:          actor.Clearance,
+			Markings:           actor.Markings,
+			Purpose:            actor.Purpose,
+			AuthorizedPurposes: actor.AuthorizedPurposes,
+			PurposeOntologies:  actor.PurposeOntologies,
+			RequestedPurpose:   actor.RequestedPurpose,
+			EmergencySessionID: actor.EmergencySessionID,
+			Email:              actor.Email,
+			Department:         actor.Department,
+			Attributes:         actor.Attributes,
 		}
 		if c.OrgID != "" {
 			ctx = tenant.WithOrg(ctx, c.OrgID)
@@ -192,14 +200,22 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 
 func (c Caller) queryActor() action.QueryActor {
 	return action.QueryActor{
-		ID:         c.ID,
-		OrgID:      c.OrgID,
-		Kind:       c.Kind,
-		OnBehalfOf: c.OnBehalfOf,
-		Groups:     c.Groups,
-		Roles:      c.Roles,
-		Clearance:  c.Clearance,
-		Markings:   c.Markings,
+		ID:                 c.ID,
+		OrgID:              c.OrgID,
+		Kind:               c.Kind,
+		OnBehalfOf:         c.OnBehalfOf,
+		Groups:             c.Groups,
+		Roles:              c.Roles,
+		Clearance:          c.Clearance,
+		Markings:           c.Markings,
+		Purpose:            c.Purpose,
+		AuthorizedPurposes: c.AuthorizedPurposes,
+		PurposeOntologies:  c.PurposeOntologies,
+		RequestedPurpose:   c.RequestedPurpose,
+		EmergencySessionID: c.EmergencySessionID,
+		Email:              c.Email,
+		Department:         c.Department,
+		Attributes:         c.Attributes,
 	}
 }
 
@@ -273,4 +289,88 @@ func (r *queryCallbackReader) Find(ctx context.Context, typ string, f objstore.F
 		}
 		req.PageToken = page.NextPageToken
 	}
+}
+
+func (r *queryCallbackReader) SearchCallback(ctx context.Context, req action.CallbackSearchRequest) (*action.CallbackSearchResponse, error) {
+	page, err := r.svc.Search(ctx, r.caller, req.Type, SearchRequest{
+		Where:           req.Where,
+		OrderBy:         req.OrderBy,
+		PageSize:        req.PageSize,
+		PageToken:       req.PageToken,
+		OntologyVersion: r.version,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pageToCallbackResponse(page), nil
+}
+
+func (r *queryCallbackReader) SearchAroundCallback(ctx context.Context, req action.CallbackSearchAroundRequest) (*action.CallbackSearchResponse, error) {
+	ont, err := r.svc.ontology(ctx, r.version)
+	if err != nil {
+		return nil, err
+	}
+	setDef, _, err := action.BuildSearchAroundObjectSet(ont, req)
+	if err != nil {
+		return nil, err
+	}
+	page, err := r.svc.ObjectSetSearch(ctx, r.caller, ObjectSetSearchRequest{
+		ObjectSet:       *setDef,
+		OrderBy:         req.OrderBy,
+		PageSize:        req.PageSize,
+		PageToken:       req.PageToken,
+		OntologyVersion: r.version,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pageToCallbackResponse(page), nil
+}
+
+func (r *queryCallbackReader) AggregateCallback(ctx context.Context, req action.CallbackAggregateRequest) (*action.CallbackAggregateResponse, error) {
+	var res *AggregateResult
+	var err error
+	if req.ObjectSet != nil {
+		os := *req.ObjectSet
+		if req.Where != nil {
+			os = objstore.ObjectSetDef{Filter: &objstore.FilterObjectSet{From: os, Where: req.Where}}
+		}
+		res, err = r.svc.ObjectSetAggregate(ctx, r.caller, ObjectSetAggregateRequest{
+			ObjectSet:       os,
+			GroupBy:         req.GroupBy,
+			Metrics:         req.Metrics,
+			Limit:           req.Limit,
+			OntologyVersion: r.version,
+		})
+	} else {
+		res, err = r.svc.Aggregate(ctx, r.caller, req.Type, AggregateRequest{
+			Where:           req.Where,
+			GroupBy:         req.GroupBy,
+			Metrics:         req.Metrics,
+			Limit:           req.Limit,
+			OntologyVersion: r.version,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	groups := res.Groups
+	if groups == nil {
+		groups = []objstore.AggRow{}
+	}
+	return &action.CallbackAggregateResponse{Groups: groups, Truncated: res.Truncated}, nil
+}
+
+func pageToCallbackResponse(page *Page) *action.CallbackSearchResponse {
+	out := make([]*action.WireObject, 0, len(page.Data))
+	for _, v := range page.Data {
+		out = append(out, &action.WireObject{
+			Type:     v.Type,
+			PK:       v.PK,
+			Version:  v.Version,
+			Markings: v.Markings,
+			Props:    v.Properties,
+		})
+	}
+	return &action.CallbackSearchResponse{Data: out, NextPageToken: page.NextPageToken}
 }

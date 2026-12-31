@@ -23,7 +23,6 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
-	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -150,15 +149,23 @@ type functionResponse struct {
 
 // QueryActor identifies the caller bound to a FunctionCallbacks token.
 type QueryActor struct {
-	ID            string
-	OrgID         string
-	Kind          string
-	OnBehalfOf    string
-	Groups        []string
-	Roles         []string
-	Clearance     string
-	Markings      []string
-	RawAuthHeader string
+	ID                 string
+	OrgID              string
+	Kind               string
+	OnBehalfOf         string
+	Groups             []string
+	Roles              []string
+	Clearance          string
+	Markings           []string
+	Purpose            string
+	AuthorizedPurposes []string
+	PurposeOntologies  map[string][]string
+	RequestedPurpose   string
+	EmergencySessionID string
+	Email              string
+	Department         string
+	Attributes         map[string]any
+	RawAuthHeader      string
 }
 
 // QueryInvokeInput is one out-of-process read-only FunctionType invocation.
@@ -243,14 +250,21 @@ func (c *FunctionCallbacks) get(token string) *invocation {
 	return c.live[token]
 }
 
-// Handler serves POST /{token}/get, POST /{token}/find, the same two under /{token}/system for reads as a service
-// account, POST /{token}/webhooks/{webhook}, and GET/POST /{token}/osdk/*; mount it at /internal/function-reads.
+// Handler serves POST /{token}/{get,find,search,search-around,aggregate}, the same operations under
+// /{token}/system for reads as a service account, POST /{token}/webhooks/{webhook}, and GET/POST /{token}/osdk/*;
+// mount it at /internal/function-reads.
 func (c *FunctionCallbacks) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/{token}/get", c.readGet)
 	r.Post("/{token}/find", c.readFind)
+	r.Post("/{token}/search", c.readSearch)
+	r.Post("/{token}/search-around", c.readSearchAround)
+	r.Post("/{token}/aggregate", c.readAggregate)
 	r.Post("/{token}/system/get", c.systemGet)
 	r.Post("/{token}/system/find", c.systemFind)
+	r.Post("/{token}/system/search", c.systemSearch)
+	r.Post("/{token}/system/search-around", c.systemSearchAround)
+	r.Post("/{token}/system/aggregate", c.systemAggregate)
 	r.Post("/{token}/webhooks/{webhook}", c.callWebhook)
 	r.Get("/{token}/osdk/*", c.proxyOSDK)
 	r.Post("/{token}/osdk/*", c.proxyOSDK)
@@ -555,53 +569,6 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	applyBoundHeaders := func(h http.Header) {
-		h.Del("Authorization")
-		h.Del("X-Actor")
-		h.Del("X-Org-Id")
-		h.Del("X-Actor-Kind")
-		h.Del("X-On-Behalf-Of")
-		h.Del("X-Actor-Groups")
-		h.Del("X-Actor-Roles")
-		h.Del("X-Actor-Clearance")
-		h.Del("X-Actor-Markings")
-		h.Del("X-Onto-Scenario")
-		h.Del(tenant.BranchHeader)
-		if inv.actor.RawAuthHeader != "" {
-			h.Set("Authorization", inv.actor.RawAuthHeader)
-		}
-		if inv.actor.ID != "" {
-			h.Set("X-Actor", inv.actor.ID)
-		}
-		if inv.actor.OrgID != "" {
-			h.Set("X-Org-Id", inv.actor.OrgID)
-		}
-		if inv.actor.Kind != "" {
-			h.Set("X-Actor-Kind", inv.actor.Kind)
-		}
-		if inv.actor.OnBehalfOf != "" {
-			h.Set("X-On-Behalf-Of", inv.actor.OnBehalfOf)
-		}
-		if len(inv.actor.Groups) > 0 {
-			h.Set("X-Actor-Groups", strings.Join(inv.actor.Groups, ","))
-		}
-		if len(inv.actor.Roles) > 0 {
-			h.Set("X-Actor-Roles", strings.Join(inv.actor.Roles, ","))
-		}
-		if inv.actor.Clearance != "" {
-			h.Set("X-Actor-Clearance", inv.actor.Clearance)
-		}
-		if len(inv.actor.Markings) > 0 {
-			h.Set("X-Actor-Markings", strings.Join(inv.actor.Markings, ","))
-		}
-		if inv.scenarioID != "" {
-			h.Set(ScenarioHeader, inv.scenarioID)
-		}
-		if b := tenant.BranchFrom(inv.ctx); b != tenant.DefaultBranch {
-			h.Set(tenant.BranchHeader, b)
-		}
-	}
-
 	if c.OSDKHandler != nil {
 		pctx := inv.ctx
 		if c.OSDKPrepare != nil {
@@ -612,7 +579,7 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		subReq.RequestURI = ""
 		subReq.URL.Path = subPath
 		subReq.URL.RawPath = ""
-		applyBoundHeaders(subReq.Header)
+		c.applyBoundActorHeaders(inv, subReq.Header)
 		c.OSDKHandler.ServeHTTP(w, subReq)
 		return
 	}
@@ -636,7 +603,7 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 			upReq.Header.Add(k, v)
 		}
 	}
-	applyBoundHeaders(upReq.Header)
+	c.applyBoundActorHeaders(inv, upReq.Header)
 	client := c.OSDKClient
 	if client == nil {
 		client = obs.Client(0)
@@ -795,15 +762,23 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 		reader: in.Reader,
 		system: in.SystemReader,
 		actor: QueryActor{
-			ID:            in.Actor.ID,
-			OrgID:         in.Actor.OrgID,
-			Kind:          string(in.Actor.Kind),
-			OnBehalfOf:    in.Actor.OnBehalfOf,
-			Groups:        in.Actor.Groups,
-			Roles:         in.Actor.Roles,
-			Clearance:     in.Actor.Clearance,
-			Markings:      in.Actor.Markings,
-			RawAuthHeader: in.Actor.RawAuthHeader,
+			ID:                 in.Actor.ID,
+			OrgID:              in.Actor.OrgID,
+			Kind:               string(in.Actor.Kind),
+			OnBehalfOf:         in.Actor.OnBehalfOf,
+			Groups:             in.Actor.Groups,
+			Roles:              in.Actor.Roles,
+			Clearance:          in.Actor.Clearance,
+			Markings:           in.Actor.Markings,
+			Purpose:            in.Actor.Purpose,
+			AuthorizedPurposes: in.Actor.AuthorizedPurposes,
+			PurposeOntologies:  in.Actor.PurposeOntologies,
+			RequestedPurpose:   in.Actor.RequestedPurpose,
+			EmergencySessionID: in.Actor.EmergencySessionID,
+			Email:              in.Actor.Email,
+			Department:         in.Actor.Department,
+			Attributes:         in.Actor.Attributes,
+			RawAuthHeader:      in.Actor.RawAuthHeader,
 		},
 		scenarioID:      scenarioID,
 		allowedWebhooks: makeWebhookSet(allowedWebhooks),

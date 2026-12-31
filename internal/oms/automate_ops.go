@@ -134,7 +134,14 @@ func (h *Handler) backtestAutomation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := automate.Backtest(r.Context(), pool, ont, at, req, callerObjectsOf(r, ont))
+	series := automate.SeriesReader{HTTP: h.egress.Client(8 * time.Second), Egress: h.egress}
+	if h.secrets != nil {
+		series.Secrets = h.secrets
+	}
+	res, err := automate.BacktestWithDeps(r.Context(), pool, ont, at, req, callerObjectsOf(r, ont), automate.BacktestDeps{
+		Objects: objstore.New(pool),
+		Series:  series,
+	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

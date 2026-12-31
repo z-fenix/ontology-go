@@ -7781,6 +7781,9 @@ export interface AutomationBacktestSampleHit {
   renderedParams?: Record<string, unknown>;
   redactedParams?: string[];
   outcome: "WOULD_TRIGGER" | "SUPPRESSED_MUTE" | "COALESCED_DIGEST" | "SUPPRESSED_CAUSAL_DEPTH" | string;
+  metricValue?: number;
+  zoneKey?: string;
+  transition?: string;
 }
 
 export interface AutomationBacktestRequest {
@@ -7788,17 +7791,20 @@ export interface AutomationBacktestRequest {
   maxEvents?: number;
   maxSamples?: number;
   maxCausalDepth?: number;
+  pageToken?: string;
 }
 
 export interface AutomationBacktestResponse {
   ontology: string;
   automationName: string;
   triggerKind: string;
+  triggerMode?: string;
   windowDays: number;
   windowStart: string;
   windowEnd: string;
   scannedEvents: number;
   truncated: boolean;
+  nextPageToken?: string;
   matchedCount: number;
   wouldTriggerCount: number;
   suppressedByMuteCount: number;

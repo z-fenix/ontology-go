@@ -2,19 +2,23 @@ package oms
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -123,6 +127,44 @@ func (s *Service) RunFunctionContractTests(
 	return out, nil
 }
 
+func principalForFunctionTest(ctx context.Context, tc *spec.FunctionTest) action.QueryActor {
+	caller := action.QueryActor{
+		ID:    functionTestCaller,
+		OrgID: tenant.OrgFrom(ctx),
+		Kind:  "USER",
+	}
+	if tc == nil || tc.AsPrincipal == nil {
+		return caller
+	}
+	ap := tc.AsPrincipal
+	caller.ID = cmp.Or(strings.TrimSpace(ap.ID), functionTestCaller)
+	caller.Kind = cmp.Or(strings.ToUpper(strings.TrimSpace(ap.Kind)), "USER")
+	caller.Groups = append([]string(nil), ap.Groups...)
+	caller.Roles = append([]string(nil), ap.Roles...)
+	caller.Markings = append([]string(nil), ap.Markings...)
+	caller.Clearance = strings.ToUpper(strings.TrimSpace(ap.Clearance))
+	caller.Email = strings.TrimSpace(ap.Email)
+	caller.Department = strings.TrimSpace(ap.Department)
+	if len(ap.Attributes) > 0 {
+		caller.Attributes = make(map[string]any, len(ap.Attributes))
+		for k, v := range ap.Attributes {
+			caller.Attributes[k] = v
+		}
+	}
+	var purposes []string
+	if strings.TrimSpace(ap.Purpose) != "" {
+		purposes = append(purposes, strings.TrimSpace(ap.Purpose))
+	}
+	purposes = append(purposes, ap.Purposes...)
+	purposes = authz.NormalizePurposes(purposes)
+	if len(purposes) > 0 {
+		caller.Purpose = purposes[0]
+		caller.AuthorizedPurposes = purposes
+		caller.RequestedPurpose = strings.Join(purposes, ",")
+	}
+	return caller
+}
+
 func (s *Service) runFunctionTest(ctx context.Context, ont *spec.CompiledOntology, branch string, ft *spec.FunctionType, tc *spec.FunctionTest) FunctionTestCaseResult {
 	res := FunctionTestCaseResult{
 		APIName:       tc.APIName,
@@ -130,7 +172,8 @@ func (s *Service) runFunctionTest(ctx context.Context, ont *spec.CompiledOntolog
 		FunctionType:  tc.FunctionType,
 		MaxDurationMs: tc.Expect.MaxDurationMs,
 	}
-	mocks, err := newMockObjects(ont, tc.MockObjects)
+	caller := principalForFunctionTest(ctx, tc)
+	mocks, err := newMockObjectsWithPrincipal(ont, tc.MockObjects, tc.MockLinks, caller)
 	if err != nil {
 		res.FailureReason = err.Error()
 		return res
@@ -143,7 +186,7 @@ func (s *Service) runFunctionTest(ctx context.Context, ont *spec.CompiledOntolog
 			return res
 		}
 	}
-	got, err := s.invokeFunctionForTest(ctx, ont, branch, ft, tc, mocks)
+	got, err := s.invokeFunctionForTest(ctx, ont, branch, ft, tc, caller, mocks)
 	res.DurationMs, res.ActualOutput, res.ActualError = got.DurationMs, got.Output, got.ErrorCode
 	if err != nil && got.ErrorCode == "" {
 		res.FailureReason = err.Error()
@@ -190,27 +233,43 @@ func canonicalJSONEqual(a, b any) bool {
 	return reflect.DeepEqual(av, bv)
 }
 
-// functionTestCaller is who calls the functions in contract tests. It is the same for everybody who runs them or opens
-// a proposal, or the verdict would depend on them. It has no groups, roles or markings, and nothing is read for it.
+// functionTestCaller is the default principal for contract tests when asPrincipal is omitted.
 const functionTestCaller = "function-contract-test"
 
-// invokeFunctionForTest calls ft as query-service does for a caller, but with the objects of the test. Proposals run the
-// tests each time somebody opens them, so a test changes nothing and costs nothing: it cannot call webhooks or models.
-// An error without an error code in the result says that the function could not be tested.
+// invokeFunctionForTest calls ft as query-service does for a caller, using the test's mockObjects,
+// mockLinks, and asPrincipal (or mockLlmOutput / replayFixtures for kind: llm functions) with zero
+// side effects and zero external API cost.
 func (s *Service) invokeFunctionForTest(
 	ctx context.Context,
 	ont *spec.CompiledOntology,
 	branch string,
 	ft *spec.FunctionType,
 	tc *spec.FunctionTest,
+	caller action.QueryActor,
 	mocks *mockObjects,
 ) (FunctionTestInvokeResult, error) {
 	if s.functionTestInvoker != nil {
 		return s.functionTestInvoker(ctx, ont, branch, ft, tc)
 	}
-	if ft.IsLLM() {
-		return FunctionTestInvokeResult{}, fmt.Errorf("functionType %s calls a language model, which contract tests do not do; test it with an evalSuite", ft.APIName)
+	given := make(map[string]any, len(tc.Inputs))
+	for name, v := range tc.Inputs {
+		if p := ft.Parameters[name]; p != nil && p.Type.Kind == spec.FKindValue {
+			v = yamlDate(p.Type.Value.Base, v)
+		}
+		given[name] = v
 	}
+
+	if ft.IsLLM() {
+		started := time.Now()
+		output, err := callLLMFunctionForTest(ctx, ont, ft, tc, given, mocks)
+		res := FunctionTestInvokeResult{Output: output, DurationMs: time.Since(started).Milliseconds()}
+		var failure *apperr.Error
+		if errors.As(err, &failure) {
+			res.ErrorCode, res.ErrorMsg = failure.Code, failure.Message
+		}
+		return res, err
+	}
+
 	var rt *action.RemoteRuntime
 	if ft.Expression == "" {
 		if s.functionTestRuntimes == nil {
@@ -221,16 +280,9 @@ func (s *Service) invokeFunctionForTest(
 			return FunctionTestInvokeResult{}, err
 		}
 	}
-	given := make(map[string]any, len(tc.Inputs))
-	for name, v := range tc.Inputs {
-		if p := ft.Parameters[name]; p != nil && p.Type.Kind == spec.FKindValue {
-			v = yamlDate(p.Type.Value.Base, v)
-		}
-		given[name] = v
-	}
 
 	started := time.Now()
-	output, err := callFunctionForTest(ctx, ont, ft, rt, given, mocks)
+	output, err := callFunctionForTest(ctx, ont, ft, rt, caller, given, mocks)
 	res := FunctionTestInvokeResult{Output: output, DurationMs: time.Since(started).Milliseconds()}
 	var failure *apperr.Error
 	if errors.As(err, &failure) {
@@ -239,12 +291,101 @@ func (s *Service) invokeFunctionForTest(
 	return res, err
 }
 
-func callFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, rt *action.RemoteRuntime, given map[string]any, mocks *mockObjects) (any, error) {
+var rePromptPlaceholder = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
+
+func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, tc *spec.FunctionTest, given map[string]any, mocks *mockObjects) (any, error) {
 	in, err := action.ResolveFunctionInputs(ctx, ont, ft, given, mocks)
 	if err != nil {
 		return nil, err
 	}
-	caller := action.QueryActor{ID: functionTestCaller, OrgID: tenant.OrgFrom(ctx), Kind: "USER"}
+	var mockOut any
+	hasMock := tc.HasMockLLMOutput || tc.MockLLMOutput != nil
+	if hasMock {
+		mockOut = tc.MockLLMOutput
+	} else if ft.LLM != nil {
+		if fx, ok := matchContractReplayFixture(ft.LLM.ReplayFixtures, in.Params); ok {
+			mockOut = fx.Output
+			hasMock = true
+		}
+	}
+	if !hasMock {
+		return nil, fmt.Errorf("functionType %s calls a language model and requires mockLlmOutput (or a matching llm.replayFixtures entry) for contract tests", ft.APIName)
+	}
+	// Verify prompt template placeholders bind to declared parameters or known built-in vars.
+	if ft.LLM != nil && strings.TrimSpace(ft.LLM.Prompt.Template) != "" {
+		for _, m := range rePromptPlaceholder.FindAllStringSubmatch(ft.LLM.Prompt.Template, -1) {
+			root := strings.SplitN(m[1], ".", 2)[0]
+			if root == "context" || root == "ontology" || root == "caller" {
+				continue
+			}
+			if _, ok := ft.Parameters[root]; !ok {
+				return nil, apperr.New(http.StatusUnprocessableEntity, "PROMPT_TEMPLATE_INVALID",
+					"prompt template references undeclared variable %q", m[1])
+			}
+		}
+	}
+	// Validate explicit JSON Schema output constraint when declared on llm.outputSchema.
+	if ft.LLM != nil && len(ft.LLM.OutputSchema) > 0 {
+		if err := validateContractJSONSchema(ft.LLM.OutputSchema, mockOut); err != nil {
+			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_INVALID_OUTPUT",
+				"mockLlmOutput violates llm.outputSchema of %s: %v", ft.APIName, err)
+		}
+	}
+	return action.CheckFunctionOutput(ctx, ont, ft, yamlDate(ft.Output.Type.Value.Base, mockOut), mocks)
+}
+
+func matchContractReplayFixture(fixtures []spec.LLMReplayFixture, params map[string]any) (spec.LLMReplayFixture, bool) {
+	for _, fx := range fixtures {
+		if len(fx.Match) == 0 {
+			return fx, true
+		}
+		matched := true
+		for k, want := range fx.Match {
+			if !canonicalJSONEqual(params[k], want) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return fx, true
+		}
+	}
+	return spec.LLMReplayFixture{}, false
+}
+
+func validateContractJSONSchema(schemaDoc map[string]any, value any) error {
+	rawSchema, err := json.Marshal(schemaDoc)
+	if err != nil {
+		return err
+	}
+	var schemaInst any
+	if err := json.Unmarshal(rawSchema, &schemaInst); err != nil {
+		return err
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("contract://output.schema.json", schemaInst); err != nil {
+		return err
+	}
+	s, err := c.Compile("contract://output.schema.json")
+	if err != nil {
+		return err
+	}
+	rawVal, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var valInst any
+	if err := json.Unmarshal(rawVal, &valInst); err != nil {
+		return err
+	}
+	return s.Validate(valInst)
+}
+
+func callFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, rt *action.RemoteRuntime, caller action.QueryActor, given map[string]any, mocks *mockObjects) (any, error) {
+	in, err := action.ResolveFunctionInputs(ctx, ont, ft, given, mocks)
+	if err != nil {
+		return nil, err
+	}
 	var raw any
 	if rt == nil {
 		raw, err = action.EvalFunctionExpression(ft, in, caller)

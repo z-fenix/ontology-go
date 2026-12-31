@@ -98,8 +98,11 @@ func testedRuntime(t *testing.T, token string) (url string, calls *atomic.Int64)
 		return 1, nil
 	})
 	rt.RegisterQuery("countPumps", "", func(ctx context.Context, req *functionsdk.Request) (any, error) {
-		_, err := req.OSDK.Aggregate(ctx, "Pump", map[string]any{"metrics": []any{map[string]any{"name": "n", "op": "count"}}})
-		return 0, err
+		groups, err := req.OSDK.Aggregate(ctx, "Pump", map[string]any{"metrics": []any{map[string]any{"name": "n", "op": "count"}}})
+		if err != nil || len(groups) == 0 {
+			return 0, err
+		}
+		return functionsdk.Int64Val(groups[0].Metrics, "n"), nil
 	})
 	rt.RegisterQuery("orderPart", "", func(ctx context.Context, req *functionsdk.Request) (any, error) {
 		_, err := req.Reader.CallWebhook(ctx, "supplier", map[string]any{})
@@ -204,15 +207,16 @@ func TestContractTestsCallFunctionRuntimes(t *testing.T) {
 	t.Run("no side effects", func(t *testing.T) {
 		if d := proposal(t, "feat/effects", `functionTests:
   - { apiName: orderPart, functionType: orderPart, expect: { output: 1 } }
-  - { apiName: countPumps, functionType: countPumps, expect: { output: 0 } }
+  - { apiName: countPumps, functionType: countPumps, mockObjects: { Pump: [{ id: P-1, hours: 1 }, { id: P-2, hours: 2 }] }, expect: { output: 2 } }
 `); d.CanMerge {
 			t.Error("failing tests do not block the proposal")
 		}
 		results := run(t, "feat/effects")
-		for name, reason := range map[string]string{"orderPart": "WEBHOOK_UNAVAILABLE", "countPumps": "FUNCTION_TEST_READ_UNSUPPORTED"} {
-			if r := results[name]; r.Passed || !strings.Contains(r.FailureReason, reason) {
-				t.Errorf("%s: %+v, want a failure with %s", name, r, reason)
-			}
+		if r := results["orderPart"]; r.Passed || !strings.Contains(r.FailureReason, "WEBHOOK_UNAVAILABLE") {
+			t.Errorf("orderPart: %+v, want a failure with WEBHOOK_UNAVAILABLE", r)
+		}
+		if r := results["countPumps"]; !r.Passed {
+			t.Errorf("countPumps should now evaluate /aggregate over mockObjects: %+v", r)
 		}
 		if n := ordered.Load(); n != 0 {
 			t.Errorf("the tests called the webhook %d times", n)

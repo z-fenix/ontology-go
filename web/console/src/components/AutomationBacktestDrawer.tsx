@@ -1,4 +1,4 @@
-import { Activity, Clock, History, ShieldCheck } from "lucide-react";
+import { Activity, ChevronRight, Clock, History, RotateCcw, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { backtestAutomation, type SessionConfig } from "../api";
@@ -39,6 +39,13 @@ function outcomeTone(outcome: string): BadgeTone {
   }
 }
 
+function triggerTone(kind: string, mode?: string): BadgeTone {
+  if (kind === "TIME_SERIES") return "amber";
+  if (kind === "GEOFENCE") return "blue";
+  if (kind === "OBJECT_SET" && mode === "THRESHOLD") return "green";
+  return "neutral";
+}
+
 export function AutomationBacktestDrawer({
   open,
   onClose,
@@ -48,11 +55,12 @@ export function AutomationBacktestDrawer({
   const { t } = useTranslation();
 
   const [windowDays, setWindowDays] = useState("7");
+  const [pageNumber, setPageNumber] = useState(1);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AutomationBacktestResponse | null>(null);
   const [err, setErr] = useState("");
 
-  const runBacktest = async () => {
+  const runBacktest = async (pageToken?: string, nextPageNum = 1) => {
     if (!automationName) return;
     setLoading(true);
     setErr("");
@@ -61,8 +69,10 @@ export function AutomationBacktestDrawer({
       const clamped = Number.isFinite(parsed) ? Math.min(30, Math.max(1, parsed)) : 7;
       const res = await backtestAutomation(session, automationName, {
         windowDays: clamped,
+        ...(pageToken ? { pageToken } : {}),
       });
       setResult(res);
+      setPageNumber(nextPageNum);
     } catch (e) {
       setErr(translateApiError(e, t));
     } finally {
@@ -74,7 +84,8 @@ export function AutomationBacktestDrawer({
     if (open && automationName) {
       setResult(null);
       setErr("");
-      void runBacktest();
+      setPageNumber(1);
+      void runBacktest(undefined, 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, automationName, session.ontology]);
@@ -102,19 +113,36 @@ export function AutomationBacktestDrawer({
     }
   };
 
+  const triggerDisplay = result
+    ? result.triggerMode
+      ? `${result.triggerKind} · ${result.triggerMode}`
+      : result.triggerKind
+    : "";
+
   return (
     <Drawer
       open={open}
       onClose={onClose}
       title={`${t("lakehouseDagDriftBacktest.backtestDrawerTitle")} · ${automationName}`}
-      width={760}
+      width={780}
     >
       <div className="flex flex-col gap-4" data-testid="automation-backtest-drawer">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <Badge tone="green">
-            <ShieldCheck size={11} />
-            {t("lakehouseDagDriftBacktest.backtestZeroSideEffectBadge")}
-          </Badge>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Badge tone="green">
+              <ShieldCheck size={11} />
+              {t("lakehouseDagDriftBacktest.backtestZeroSideEffectBadge")}
+            </Badge>
+            {result?.triggerKind && (
+              <Badge
+                tone={triggerTone(result.triggerKind, result.triggerMode)}
+                mono
+                data-testid="automation-backtest-trigger-badge"
+              >
+                {t("lakehouseDagDriftBacktest.backtestTriggerBadge", { kind: triggerDisplay })}
+              </Badge>
+            )}
+          </div>
           <span className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
             {automationName}
           </span>
@@ -125,30 +153,61 @@ export function AutomationBacktestDrawer({
         </p>
 
         <div
-          className="flex items-end gap-3 rounded-lg border p-3"
+          className="flex items-end justify-between gap-3 flex-wrap rounded-lg border p-3"
           style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
         >
-          <div className="w-[180px]">
-            <FieldLabel>{t("lakehouseDagDriftBacktest.backtestWindowLabel")}</FieldLabel>
-            <Input
-              type="number"
-              min={1}
-              max={30}
-              className="w-full font-mono-num"
-              value={windowDays}
-              onChange={(e) => setWindowDays(e.target.value)}
-              data-testid="automation-backtest-window-input"
-            />
+          <div className="flex items-end gap-3 flex-wrap">
+            <div className="w-[180px]">
+              <FieldLabel>{t("lakehouseDagDriftBacktest.backtestWindowLabel")}</FieldLabel>
+              <Input
+                type="number"
+                min={1}
+                max={30}
+                className="w-full font-mono-num"
+                value={windowDays}
+                onChange={(e) => setWindowDays(e.target.value)}
+                data-testid="automation-backtest-window-input"
+              />
+            </div>
+            <Button
+              variant="primary"
+              icon={<History size={13} />}
+              loading={loading}
+              onClick={() => void runBacktest(undefined, 1)}
+              data-testid="automation-backtest-run-btn"
+            >
+              {t("lakehouseDagDriftBacktest.backtestRunBtn")}
+            </Button>
           </div>
-          <Button
-            variant="primary"
-            icon={<History size={13} />}
-            loading={loading}
-            onClick={() => void runBacktest()}
-            data-testid="automation-backtest-run-btn"
-          >
-            {t("lakehouseDagDriftBacktest.backtestRunBtn")}
-          </Button>
+          <div className="flex items-center gap-2">
+            {pageNumber > 1 && (
+              <Button
+                variant="default"
+                size="sm"
+                icon={<RotateCcw size={12} />}
+                disabled={loading}
+                onClick={() => void runBacktest(undefined, 1)}
+                data-testid="automation-backtest-reset-page-btn"
+              >
+                {t("lakehouseDagDriftBacktest.backtestResetPageBtn")}
+              </Button>
+            )}
+            <Badge mono data-testid="automation-backtest-page-indicator">
+              {t("lakehouseDagDriftBacktest.backtestPageIndicator", { page: pageNumber })}
+            </Badge>
+            {result?.nextPageToken && (
+              <Button
+                variant="default"
+                size="sm"
+                icon={<ChevronRight size={12} />}
+                loading={loading}
+                onClick={() => void runBacktest(result.nextPageToken, pageNumber + 1)}
+                data-testid="automation-backtest-next-page-btn"
+              >
+                {t("lakehouseDagDriftBacktest.backtestNextPageBtn")}
+              </Button>
+            )}
+          </div>
         </div>
 
         {err && <Callout tone="danger" title={err} />}
@@ -185,7 +244,20 @@ export function AutomationBacktestDrawer({
 
             {result.truncated && (
               <Callout tone="warning">
-                {t("lakehouseDagDriftBacktest.backtestTruncatedNotice", { count: result.scannedEvents })}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span>{t("lakehouseDagDriftBacktest.backtestTruncatedNotice", { count: result.scannedEvents })}</span>
+                  {result.nextPageToken && (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      icon={<ChevronRight size={12} />}
+                      loading={loading}
+                      onClick={() => void runBacktest(result.nextPageToken, pageNumber + 1)}
+                    >
+                      {t("lakehouseDagDriftBacktest.backtestNextPageBtn")}
+                    </Button>
+                  )}
+                </div>
               </Callout>
             )}
 
@@ -274,13 +346,30 @@ export function AutomationBacktestDrawer({
                       </tr>
                     </thead>
                     <tbody>
-                      {result.sampleHits.map((hit) => (
-                        <tr key={`${hit.outboxId}-${hit.pk}`}>
+                      {result.sampleHits.map((hit, idx) => (
+                        <tr key={`${hit.outboxId ?? 0}-${hit.pk}-${hit.occurredAt}-${idx}`}>
                           <td className="font-mono-num text-[11px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                             {new Date(hit.occurredAt).toLocaleString()}
                           </td>
                           <td className="font-mono-num text-[12px] font-medium">
-                            {hit.objectType}:{hit.pk}
+                            <div>{hit.objectType}:{hit.pk}</div>
+                            {(hit.metricValue !== undefined || hit.transition) && (
+                              <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                                {hit.metricValue !== undefined && (
+                                  <Badge tone="amber" mono>
+                                    {t("lakehouseDagDriftBacktest.backtestMetricLabel", { value: hit.metricValue })}
+                                  </Badge>
+                                )}
+                                {hit.transition && (
+                                  <Badge tone="blue" mono>
+                                    {t("lakehouseDagDriftBacktest.backtestZoneLabel", {
+                                      transition: hit.transition,
+                                      zone: hit.zoneKey ?? "—",
+                                    })}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <Badge tone="neutral" mono>{hit.op}</Badge>

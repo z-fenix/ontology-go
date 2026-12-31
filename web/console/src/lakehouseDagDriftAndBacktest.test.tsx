@@ -190,6 +190,98 @@ describe("Lakehouse CoW MERGE/SCD2, Event Triggers, HyperAuto Heuristics, Storag
     });
   });
 
+  it("supports trigger kind badges, metric/geofence chips, and nextPageToken pagination in AutomationBacktestDrawer", async () => {
+    const reqBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+      reqBodies.push(body);
+      if (body.pageToken === "tok-page-2") {
+        return jsonResponse({
+          ontology: "ops",
+          automationName: "depotAlert",
+          triggerKind: "GEOFENCE",
+          triggerMode: "BOTH",
+          windowDays: 7,
+          windowStart: "2026-07-01T00:00:00Z",
+          windowEnd: "2026-07-08T00:00:00Z",
+          scannedEvents: 10,
+          truncated: false,
+          matchedCount: 1,
+          wouldTriggerCount: 1,
+          suppressedByMuteCount: 0,
+          coalescedByDigestCount: 0,
+          suppressedByCausalDepthCount: 0,
+          hiddenHitsCount: 0,
+          hourlyHistogram: [],
+          sampleHits: [
+            {
+              occurredAt: "2026-07-02T11:00:00Z",
+              objectType: "Truck",
+              pk: "TR-2",
+              op: "MODIFY",
+              outcome: "WOULD_TRIGGER",
+              zoneKey: "ZONE-A",
+              transition: "EXIT",
+            },
+          ],
+          summary: "Page 2",
+        });
+      }
+      return jsonResponse({
+        ontology: "ops",
+        automationName: "depotAlert",
+        triggerKind: "GEOFENCE",
+        triggerMode: "BOTH",
+        windowDays: 7,
+        windowStart: "2026-07-01T00:00:00Z",
+        windowEnd: "2026-07-08T00:00:00Z",
+        scannedEvents: 100000,
+        truncated: true,
+        nextPageToken: "tok-page-2",
+        matchedCount: 2,
+        wouldTriggerCount: 2,
+        suppressedByMuteCount: 0,
+        coalescedByDigestCount: 0,
+        suppressedByCausalDepthCount: 0,
+        hiddenHitsCount: 0,
+        hourlyHistogram: [],
+        sampleHits: [
+          {
+            occurredAt: "2026-07-01T10:05:00Z",
+            objectType: "Truck",
+            pk: "TR-1",
+            op: "MODIFY",
+            outcome: "WOULD_TRIGGER",
+            metricValue: 95.5,
+            zoneKey: "ZONE-A",
+            transition: "ENTER",
+          },
+        ],
+        summary: "Page 1",
+      });
+    });
+
+    render(
+      <ToastProvider>
+        <AutomationBacktestDrawer open onClose={() => {}} session={baseSession} automationName="depotAlert" />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("automation-backtest-trigger-badge").textContent).toContain("GEOFENCE");
+      expect(screen.getByTestId("automation-backtest-samples").textContent).toContain("ENTER");
+      expect(screen.getByTestId("automation-backtest-samples").textContent).toContain("ZONE-A");
+      expect(screen.getByTestId("automation-backtest-samples").textContent).toContain("95.5");
+    });
+
+    fireEvent.click(screen.getByTestId("automation-backtest-next-page-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("automation-backtest-page-indicator").textContent).toContain("2");
+      expect(screen.getByTestId("automation-backtest-samples").textContent).toContain("Truck:TR-2");
+    });
+    expect(reqBodies[1]?.pageToken).toBe("tok-page-2");
+  });
+
   it("loads and persists functionTestGateMode (OFF/WARN/BLOCK) in BranchProtectionPanel", async () => {
     let savedPayload: Record<string, unknown> | null = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {

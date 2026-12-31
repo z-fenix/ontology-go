@@ -5439,6 +5439,12 @@ export const zhCN = {
     backtestColOp: "变更类型",
     backtestColOutcome: "模拟结果",
     backtestColParams: "渲染参数（脱敏）",
+    backtestTriggerBadge: "触发器：{{kind}}",
+    backtestNextPageBtn: "继续下一页回测",
+    backtestResetPageBtn: "返回第 1 页",
+    backtestPageIndicator: "第 {{page}} 页",
+    backtestMetricLabel: "指标={{value}}",
+    backtestZoneLabel: "{{transition}} · 围栏 {{zone}}",
   },
   recertification: {
     navTitle: "定期权限复核",

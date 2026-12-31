@@ -133,14 +133,23 @@ func evalFunctionExpression(ft *spec.FunctionType, in *FunctionInputs, c QueryAc
 		cel.Variable("caller", cel.MapType(cel.StringType, cel.DynType)),
 		expr.ConvertUnitCELOption(),
 	}
+	attrs := c.Attributes
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
 	vars := map[string]any{
 		"caller": map[string]any{
-			"id":       c.ID,
-			"orgId":    c.OrgID,
-			"kind":     c.Kind,
-			"groups":   c.Groups,
-			"roles":    c.Roles,
-			"markings": c.Markings,
+			"id":         c.ID,
+			"orgId":      c.OrgID,
+			"kind":       c.Kind,
+			"groups":     c.Groups,
+			"roles":      c.Roles,
+			"markings":   c.Markings,
+			"clearance":  c.Clearance,
+			"purpose":    c.Purpose,
+			"email":      c.Email,
+			"department": c.Department,
+			"attributes": attrs,
 		},
 	}
 	for _, pname := range ft.ParamOrder {

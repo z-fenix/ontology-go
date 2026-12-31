@@ -62,6 +62,9 @@ func (f *FunctionTestRuntimes) runtime(ctx context.Context, ontology, branch, na
 		return build(rec.BaseURL, token, rec.TimeoutMs), nil
 	}
 	registered := func(branch string) (*FunctionRuntimeRecord, error) {
+		if f.Store == nil {
+			return nil, nil
+		}
 		list, err := f.Store.ListRuntimes(tenant.WithBranch(ctx, branch), ontology)
 		if err != nil {
 			return nil, err
