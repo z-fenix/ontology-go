@@ -394,3 +394,50 @@ workshopApps:
 		})
 	}
 }
+
+// An app without a cart has nowhere to show or submit a staged action.
+func TestWorkshopStageActionRequiresActionCart(t *testing.T) {
+	const stage = `[{ kind: stageAction, actionType: updateAssetStatus, paramBindings: { status: MAINTENANCE } }]`
+	places := []struct {
+		name, path, widgets string
+	}{
+		{"button", "workshopApps.opsConsole.widgets[0].buttons[0].events[0].kind",
+			`[{ id: bar, kind: button_group, buttons: [{ id: stageBtn, label: Stage, events: ` + stage + ` }] }]`},
+		{"row click", "workshopApps.opsConsole.widgets[0].events.onRowClick[0].kind",
+			`[{ id: tbl, kind: object_table, inputVariable: assets, columns: [assetId], events: { onRowClick: ` + stage + ` } }]`},
+		{"process node", "workshopApps.opsConsole.widgets[0].events.onNodeClick[0].kind",
+			`[{ id: flow, kind: process_flow, inputVariable: assets, processFlow: { stateProperty: status, slaThresholdSeconds: 3600 }, events: { onNodeClick: ` + stage + ` } }]`},
+	}
+	compile := func(t *testing.T, cart, widgets string) Diagnostics {
+		t.Helper()
+		fs := baseViewsAndWorkshopFS()
+		fs["apps.yaml"] = &fstest.MapFile{Data: []byte(`
+workshopApps:
+  - apiName: opsConsole
+    displayName: Ops Console
+` + cart + `
+    variables: [{ name: assets, kind: objectSet, objectType: Asset }]
+    widgets: ` + widgets + "\n")}
+		_, diags := compileViewsFS(t, fs)
+		return diags
+	}
+	for _, place := range places {
+		t.Run(place.name, func(t *testing.T) {
+			for _, cart := range []string{"", "    enableActionCart: false"} {
+				var found []Diagnostic
+				for _, d := range compile(t, cart, place.widgets) {
+					if d.Severity == SevError {
+						found = append(found, d)
+					}
+				}
+				if len(found) != 1 || found[0].Code != "VW007" || found[0].Path != place.path ||
+					!strings.Contains(found[0].Message, "enableActionCart: true") || !strings.Contains(found[0].Message, `"opsConsole"`) {
+					t.Fatalf("with cart setting %q: want one VW007 at %s that names enableActionCart, got: %+v", cart, place.path, found)
+				}
+			}
+			if diags := compile(t, "    enableActionCart: true", place.widgets); diags.HasErrors(false) {
+				t.Fatalf("an app with a cart may stage actions, got: %s", diags)
+			}
+		})
+	}
+}

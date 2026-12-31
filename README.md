@@ -156,7 +156,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/stageAction/generateDossier/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图、报告或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/stageAction/generateDossier/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图、报告或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型；使用 stageAction 的应用必须设置 enableActionCart: true，否则暂存的动作无处查看和提交。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
