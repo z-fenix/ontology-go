@@ -502,6 +502,9 @@ func (s *Server) serveGetStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	h := r.Header.Clone()
 
+	waitCh, releaseWaiter := s.subManager().addWaiter()
+	defer releaseWaiter()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -513,9 +516,6 @@ func (s *Server) serveGetStream(w http.ResponseWriter, r *http.Request) {
 	if err := out.comment(); err != nil {
 		return
 	}
-
-	waitCh, releaseWaiter := s.subManager().addWaiter()
-	defer releaseWaiter()
 
 	poll := time.NewTicker(orDur(s.Listen.PollInterval, 10*time.Second))
 	defer poll.Stop()
