@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Identity, Access & Compliance Service (IAM)
-  version: 1.3.0
+  version: 1.4.0
   description: Unified enterprise identity provider, OIDC/OAuth 2.0 authorization server, SAML 2.0 Service Provider, RFC 7643/7644 SCIM 2.0 directory sync, multi-tenant lifecycle and quota control plane, CBAC markings, cryptographic baseline & KMS envelope status, immutable audit compliance ledgers, real-time SIEM streaming, four-eyes security governance, and OpenFGA tuple management.
   license:
     name: Proprietary

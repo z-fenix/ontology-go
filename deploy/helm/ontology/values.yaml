@@ -237,8 +237,8 @@ recovery:
     - ONTO_SEARCH_PASSWORD
 
 networkPolicy:
-  # When enabled: the function read-callback ports of action-api and query admit only the function
-  # runtimes, and the runtimes admit only action-api and query. API ports stay open within the cluster.
+  # When enabled: the function read-callback ports of action-api, query and oms admit only the function
+  # runtimes, and the runtimes admit only these three. API ports stay open within the cluster.
   enabled: false
 
 # One Deployment (and Service) per Go backend component. port: 0 means no API port (metrics only).
@@ -297,6 +297,8 @@ components:
     command: ["/usr/local/bin/oms"]
     args: []
     port: 8080
+    # Separate listener for what functions read during their contract tests (ONTO_OMS_FUNCTION_CALLBACK_ADDR).
+    callbackPort: 8093
     replicas: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }

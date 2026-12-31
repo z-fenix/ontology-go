@@ -156,7 +156,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
-| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/stageAction/generateDossier/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图、报告或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/navigateApp/setVariable/openDrawer/openActionDrawer/closeDrawer/runAction/stageAction/generateDossier/refreshObjectSet/resetFilters），且引用的目标应用、页面、变量（跨应用仅限 scalar/selectedObject）、视图、报告或动作必须存在；动作的对象参数与跨应用带往的变量必须接受所绑定对象的类型；使用 stageAction 的应用必须设置 enableActionCart: true，否则暂存的动作无处查看和提交。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
 | VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
@@ -305,7 +305,7 @@ curl -s -X POST localhost:8080/api/v1/ontologies/mro/versions \
 
 组成：
 - **`internal/oms/store.go`**：版本、类型注册（RID）、按 checksum 查重、激活等持久化操作。发布时用 `SELECT ... FOR UPDATE` 锁住 ontology 行来串行化。
-- **`internal/oms/service.go`**：发布状态机（Spec §5.3）——编译校验 → checksum 查重（幂等）→ 锁 + diff + 迁移检查（PUB002）→ 分配版本和 RID + 写 PENDING → 提交 → 在独立事务里应用 DDL → 激活并发 NOTIFY。破坏性变更缺迁移返回 409 PUB002；DDL 失败把版本标为 FAILED 并返回 PUB003。回滚（activate 旧版本）前会检查 DDL 是否兼容，不兼容则拒绝。服务端始终重新编译，不信任客户端产物。
+- **`internal/oms/service.go`**：发布状态机（Spec §5.3）——编译校验 → checksum 查重（幂等）→ 锁 + diff + 迁移检查（PUB002）→ 分配版本和 RID + 写 PENDING → 提交 → 在独立事务里应用 DDL → 激活并发 NOTIFY。破坏性变更缺迁移返回 409 PUB002；对象表或关系表已经存在时，补上缺少的列；已有同名但类型不同的列时，版本标为 FAILED 并返回 409 `COLUMN_TYPE_CONFLICT`。其他 DDL 失败把版本标为 FAILED 并返回 PUB003。回滚（activate 旧版本）前会检查 DDL 是否兼容，不兼容则拒绝。服务端始终重新编译，不信任客户端产物。
 - **`internal/oms/handler.go`**：REST API——发布、版本列表/详情、激活、compiled（带 ETag 和 If-None-Match）、对象类型、Action 类型（附参数 JSON Schema），以及分支、版本对比、软件包、密钥、出站白名单、函数运行时、编码规则、血缘、健康、管道、写回和自动化的接口。完整列表见 `api/openapi/oms.yaml`。
 - **`internal/oms/listener.go`**：LISTEN/NOTIFY 监听 `oms_version` 通道，断线重连。
 - **`internal/omsclient`**：读侧客户端，其他服务用它从 OMS 读取编译后的本体。`Active()` 每次读取当前激活的版本，`Get(version)` 使用 LRU 缓存（默认 3 个版本）。
@@ -431,7 +431,7 @@ make publish-example              # 终端 2：发布 examples/ontology
    - 新版本：`published mro version 3 (ACTIVE)`，并列出变更；新声明的索引在后台创建，用 `ontoctl indexes` 查看
    - 内容没变：`unchanged: mro version 2 already has this content`
    - `--dry-run`：只列出会发生的变更
-   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`、`MIGRATION_CHANGED`）：打印错误码和明细，退出码 1
+   - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`COLUMN_TYPE_CONFLICT` 列类型冲突、`MIGRATION_CONFIRMATION_REQUIRED`、`MIGRATION_CHANGED`）：打印错误码和明细，退出码 1
 
 参数与环境变量：
 
@@ -984,7 +984,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。
   - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
-  - `networkPolicy.enabled=true` 时，`action-api`（8091）和 `query`（8092）的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`）只放行函数运行时 Pod，函数运行时也只放行这两个组件。
+  - `networkPolicy.enabled=true` 时，`action-api`（8091）、`query`（8092）的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`）和 `oms`（8093）的契约测试回调端口（`ONTO_OMS_FUNCTION_CALLBACK_ADDR`）只放行函数运行时 Pod，函数运行时也只放行这三个组件。
 - `deploy/helm/dependencies`：单副本的 PostgreSQL、OpenFGA、Temporal 和对象存储，供试用和可以停机的小规模部署。
 - `make helm-lint`：lint 并渲染全部模板。
 
@@ -1305,7 +1305,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **无状态 GraphQL 网关全功能对齐与五语言最小权限 OSDK 2.0（迁移 `000077`）**：`graphql-gateway` 对齐时态查询、高阶聚合、时序公式、图谱与动作变更并支持深度/复杂度守门；TypeScript / React / Python / Java / Go 五语言 OSDK 2.0 严格按 `SDKApplication` 最小权限白名单生成，完整覆盖 `agents` 与 `mediaSets` 且零泄露未授权资产。
 - **Compass 8 级文件夹树、全局 `Cmd+K` 跨资产搜索与双轨签名 `.ontopkg.tar.gz`（迁移 `000078`）**：Compass 项目空间支持最多 8 级嵌套、防成环/超深校验与祖先 CBAC Markings/密级单调并集继承；`GET /api/v1/search/catalog` 驱动顶栏 `Cmd+K` 11 类跨资产安全裁剪检索；`.ontopkg.tar.gz` 支持 `ed25519` 与国密 `sm2-sm3`（GM/T 0009）离线签名验签（`ontoctl package keygen|sign|verify`）、`ONTO_PACKAGE_VERIFY_MODE=required`（`403 PACKAGE_SIGNATURE_INVALID`）与零写入只读推广预检（`POST /api/v1/ontologies/{ont}/packages/preflight`）。
 
-## 全量企业级语义、智能体、湖仓与治理能力（v1.3.0）
+## 全量企业级语义、智能体、湖仓与治理能力（v1.3.0 – v1.4.0）
 
 - **细粒度数据保护与跨本体联邦**：属性单元格级动态脱敏（`maskingPolicy`，规则 `OT046`）、物理量纲与单位（`VT004`）、属性写入来源溯源（`/provenance`）、跨对象类型多态混合检索，以及跨本体双向关系与一跳派生属性（`FD003`）。
 - **动静合一编排与高阶分析**：`PRE_COMMIT` 同步 Webhook、条件与链式规则、持久化异步批量作业与 REST HMAC 写回对账（`WS003`）；Vertex 安全裁剪图拓扑算法与 Motif 路径匹配、Machinery 跨对象流程挖掘与风险抬升比（Lift Ratio）根因归因、Quiver `forecast`（线性 / Holt-Winters）预测、跨序列互相关与事件叠加。

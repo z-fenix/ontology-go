@@ -2,6 +2,9 @@ package automate
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,8 @@ import (
 
 type stubBacktestViewer struct {
 	visible map[string]ObjectView
+	// earlier are the properties that the person may not read in the state before a change.
+	earlier []string
 }
 
 func (v stubBacktestViewer) ViewObjects(_ context.Context, _ string, pks []string) (map[string]ObjectView, error) {
@@ -20,6 +25,95 @@ func (v stubBacktestViewer) ViewObjects(_ context.Context, _ string, pks []strin
 		}
 	}
 	return out, nil
+}
+
+func (v stubBacktestViewer) RedactedInState(string, map[string]any) ([]string, error) {
+	return v.earlier, nil
+}
+
+func TestBacktestLeavesOutWhatTheCallerMayNotRead(t *testing.T) {
+	ont := &spec.CompiledOntology{APIName: "hr", ObjectTypes: map[string]*spec.ObjectType{
+		"Employee": {APIName: "Employee", PrimaryKey: "id", Properties: map[string]*spec.Property{
+			"id": {APIName: "id"}, "grade": {APIName: "grade"}, "salary": {APIName: "salary"}, "bonus": {APIName: "bonus"},
+			"reports": {APIName: "reports", Derived: &spec.DerivedSpec{}},
+			"taxId":   {APIName: "taxId", Cipher: &spec.PropertyCipherConfig{}},
+		}},
+	}}
+	at := &spec.AutomationType{
+		APIName: "raise", Enabled: true,
+		Trigger: spec.AutomationTrigger{Event: &spec.AutomationEvent{ObjectType: "Employee", On: "MODIFY", Condition: `changed("salary")`}},
+		Action: spec.AutomationAction{Type: "notify", Parameters: map[string]string{
+			"pk": "{{pk}}", "grade": "{{previous.grade}} to {{object.grade}}",
+			"salary": "{{ object.salary }}", "oldSalary": "{{ previous.salary }}", "text": "{{pk}} had {{previous.salary}}",
+			"nested": "{{previous.salary.amount}}", "all": "{{object}}", "allBefore": "{{previous}}",
+			"oldBonus": "{{previous.bonus}}", "bonus": "{{object.bonus}}",
+			"reports": "{{object.reports}}", "oldReports": "{{previous.reports}}",
+			"taxId": "{{object.taxId}}", "oldTaxId": "{{previous.taxId}}",
+		}},
+	}
+	at0 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	event := HistoricalEvent{
+		OutboxID: 1, OccurredAt: at0, ObjectType: "Employee", PK: "E-1", Op: "MODIFY",
+		Before:        map[string]any{"id": "E-1", "grade": "B", "salary": 7101, "bonus": 7102, "reports": 7103, "taxId": "7104"},
+		After:         map[string]any{"id": "E-1", "grade": "A", "salary": 7201, "bonus": 7202, "reports": 7203, "taxId": "7204"},
+		ChangedFields: []string{"bonus", "grade", "salary"},
+	}
+	run := func(t *testing.T, v HistoryViewer) BacktestSampleHit {
+		t.Helper()
+		res, err := SimulateBacktestEvents(t.Context(), ont, at, []HistoricalEvent{event}, BacktestRequest{}, at0.Add(-time.Hour), at0.Add(time.Hour), false, v)
+		if err != nil || len(res.SampleHits) != 1 {
+			t.Fatalf("backtest = %+v, %v", res, err)
+		}
+		return res.SampleHits[0]
+	}
+	check := func(t *testing.T, hit BacktestSampleHit, redacted []string) {
+		t.Helper()
+		if !slices.Equal(hit.RedactedParams, redacted) {
+			t.Errorf("redacted parameters = %v, want %v", hit.RedactedParams, redacted)
+		}
+		for _, name := range redacted {
+			if v, has := hit.RenderedParams[name]; !has || v != nil {
+				t.Errorf("%s = %v, want null", name, v)
+			}
+		}
+		if hit.RenderedParams["pk"] != "E-1" {
+			t.Errorf("pk = %v", hit.RenderedParams["pk"])
+		}
+	}
+
+	// salary is redacted, and bonus is not in the view at all. reports counts what the person may see, and taxId is masked.
+	view := map[string]ObjectView{"E-1": {
+		Properties: map[string]any{"id": "E-1", "grade": "A", "salary": nil, "reports": 4, "taxId": "***"}, Redacted: []string{"salary"},
+	}}
+
+	t.Run("redacted properties", func(t *testing.T) {
+		hit := run(t, stubBacktestViewer{visible: view})
+		check(t, hit, []string{"all", "allBefore", "bonus", "nested", "oldBonus", "oldReports", "oldSalary", "oldTaxId", "salary", "text"})
+		if hit.RenderedParams["grade"] != "B to A" || hit.RenderedParams["reports"] != 4 || hit.RenderedParams["taxId"] != "***" {
+			t.Errorf("readable parameters = %v", hit.RenderedParams)
+		}
+		if !slices.Equal(hit.ChangedFields, []string{"grade"}) {
+			t.Errorf("changed fields = %v, want only those that the caller may read", hit.ChangedFields)
+		}
+		if raw, _ := json.Marshal(hit); strings.Contains(string(raw), "71") || strings.Contains(string(raw), "72") {
+			t.Errorf("the sample has a value that the caller may not read: %s", raw)
+		}
+	})
+
+	t.Run("earlier state hidden", func(t *testing.T) {
+		hit := run(t, stubBacktestViewer{visible: view, earlier: []string{"id", "grade", "salary", "bonus", "reports", "taxId"}})
+		check(t, hit, []string{"all", "allBefore", "bonus", "grade", "nested", "oldBonus", "oldReports", "oldSalary", "oldTaxId", "salary", "text"})
+	})
+
+	t.Run("nothing redacted", func(t *testing.T) {
+		delete(at.Action.Parameters, "nested")
+		hit := run(t, stubBacktestViewer{visible: map[string]ObjectView{"E-1": {Properties: map[string]any{
+			"id": "E-1", "grade": "A", "salary": 7201, "bonus": 7202, "reports": 4, "taxId": "***"}}}})
+		check(t, hit, []string{"allBefore", "oldReports", "oldTaxId"})
+		if hit.RenderedParams["oldSalary"] != 7101 || !slices.Equal(hit.ChangedFields, event.ChangedFields) {
+			t.Errorf("sample = %+v", hit)
+		}
+	})
 }
 
 func TestSimulateBacktestEventsStormControlsAndCallerTrimming(t *testing.T) {

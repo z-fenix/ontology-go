@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -35,10 +38,11 @@ type callerObjects struct {
 	ont      *spec.CompiledOntology
 	branch   string
 	identity http.Header
+	actor    authz.ActorContext
 }
 
 func callerObjectsOf(r *http.Request, ont *spec.CompiledOntology) callerObjects {
-	c := callerObjects{ont: ont, branch: requestBranch(r), identity: http.Header{}}
+	c := callerObjects{ont: ont, branch: requestBranch(r), identity: http.Header{}, actor: authz.ActorFromPrincipal(principalFrom(r))}
 	for _, name := range callerIdentity {
 		if v := r.Header.Get(name); v != "" {
 			c.identity.Set(name, v)
@@ -98,6 +102,34 @@ func (c callerObjects) ViewObjects(ctx context.Context, objectType string, pks [
 		}
 		search["pageToken"] = page.NextPageToken
 	}
+}
+
+// RedactedInState implements automate.HistoryViewer. It decides about an earlier state as query-service does for the
+// history of an object: the caller sees nothing of a state that the Restricted View hides from them.
+func (c callerObjects) RedactedInState(objectType string, state map[string]any) ([]string, error) {
+	ot := c.ont.ObjectTypes[objectType]
+	if ot == nil {
+		return nil, apperr.NotFound("object type %q not found", objectType)
+	}
+	visible, _, _, err := authz.MatchRestrictedView(ot, c.actor, state)
+	if err != nil {
+		return nil, objectAccessUnavailable("the restrictedView of %s cannot be evaluated", objectType).Wrap(err)
+	}
+	if !visible {
+		return slices.Sorted(maps.Keys(state)), nil
+	}
+	var redacted []string
+	for name := range state {
+		unmasked, _, _, err := authz.MatchPropertyMasking(ot, ot.Properties[name], c.actor, state)
+		if err != nil {
+			return nil, objectAccessUnavailable("the maskingPolicy of %s.%s cannot be evaluated", objectType, name).Wrap(err)
+		}
+		if !unmasked {
+			redacted = append(redacted, name)
+		}
+	}
+	slices.Sort(redacted)
+	return redacted, nil
 }
 
 // post sends in to query-service as the caller and decodes the answer into out. For an answer that is an error it
