@@ -69,6 +69,20 @@ export function QuiverCorrelateCardView({ result, cardId }: QuiverCorrelateCardV
             interval: result.interval,
           })}
         </Badge>
+        {(result.unitConverted || result.dimension || result.leftUnit || result.rightUnit) && (
+          <Badge tone={result.unitConverted ? "green" : "neutral"} mono data-testid="quiver-correlate-unit-badge">
+            {result.unitConverted
+              ? t("quiverAdvanced.correlateUnitAlignedBadge", {
+                  left: result.leftUnit || "-",
+                  right: result.rightUnit || "-",
+                  dimension: result.dimension || "",
+                })
+              : t("quiverAdvanced.correlateUnitBadge", {
+                  left: result.leftUnit || "-",
+                  right: result.rightUnit || "-",
+                })}
+          </Badge>
+        )}
       </div>
       <div className="h-[220px] w-full">
         <ResponsiveContainer width="100%" height="100%">

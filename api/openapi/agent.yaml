@@ -568,11 +568,12 @@ paths:
 
   /api/v1/agent/nl2query:
     post:
-      summary: Translate natural language into a permission-validated, reviewable ObjectSet query AST
+      summary: Translate natural language into a permission-validated, reviewable single-type, polymorphic @InterfaceType, or 1-3 hop searchAround + edgeWhere ObjectSet query AST with hop chips
       responses:
         "200": { $ref: "#/components/responses/OK" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /api/v1/agent/copilot/generate:
     post:

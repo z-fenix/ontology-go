@@ -224,7 +224,11 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller,
 		if err != nil {
 			return nil, err
 		}
-		out.SearchAround = &objstore.SearchAroundObjectSet{From: *from, Link: def.SearchAround.Link}
+		out.SearchAround = &objstore.SearchAroundObjectSet{
+			From:      *from,
+			Link:      def.SearchAround.Link,
+			EdgeWhere: def.SearchAround.EdgeWhere,
+		}
 	}
 	if def.SpatialSearchAround != nil {
 		src, err := s.expandObjectSet(ctx, ontName, c, def.SpatialSearchAround.EffectiveSource(), depth+1, seen)

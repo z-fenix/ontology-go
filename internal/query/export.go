@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parquet-go/parquet-go"
 	"github.com/xuri/excelize/v2"
 
 	"github.com/acme/ontology/internal/audit"
@@ -66,13 +69,13 @@ func defaultExportPolicy(orgID string) ExportPolicy {
 	}
 }
 
-// ExportJob records one synchronous or approval-gated CSV/Excel export receipt.
+// ExportJob records one synchronous or approval-gated CSV/Excel/Parquet export receipt.
 type ExportJob struct {
 	ID              string         `json:"id"`
 	OrgID           string         `json:"orgId"`
 	Ontology        string         `json:"ontology"`
 	ObjectType      string         `json:"objectType"`
-	Format          string         `json:"format"` // csv | xlsx
+	Format          string         `json:"format"` // csv | xlsx | parquet
 	RowCount        int            `json:"rowCount"`
 	RedactedColumns []string       `json:"redactedColumns"`
 	MarkingsSeen    []string       `json:"markingsSeen"`
@@ -444,12 +447,12 @@ func (m *MemExportStore) CompleteExportJob(ctx context.Context, ontology, id str
 	return &cp, nil
 }
 
-// ExportRequest configures one governed CSV or Excel export over an ObjectType, ObjectSet AST, or SavedObjectSet.
+// ExportRequest configures one governed CSV, Excel, or Apache Parquet export over an ObjectType, ObjectSet AST, or SavedObjectSet.
 type ExportRequest struct {
 	ObjectType       string                 `json:"objectType,omitempty"`
 	ObjectSet        *objstore.ObjectSetDef `json:"objectSet,omitempty"`
 	SavedObjectSetID string                 `json:"savedObjectSetId,omitempty"`
-	Format           string                 `json:"format"` // csv (default) | xlsx
+	Format           string                 `json:"format"` // csv (default) | xlsx | parquet
 	Columns          []string               `json:"columns,omitempty"`
 	Where            *objstore.Where        `json:"where,omitempty"`
 	OrderBy          []objstore.OrderBy     `json:"orderBy,omitempty"`
@@ -484,7 +487,7 @@ func (s *Service) exportStore() ExportStore {
 	return s.memExports
 }
 
-// ExportObjects executes a governed, watermarked CSV/Excel export through the full query authorization pipeline.
+// ExportObjects executes a governed, watermarked CSV/Excel/Parquet export through the full query authorization pipeline.
 func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest) (*ExportOutcome, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
@@ -495,8 +498,8 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 	if format == "" {
 		format = "csv"
 	}
-	if format != "csv" && format != "xlsx" {
-		return nil, apperr.BadRequest("INVALID_EXPORT_FORMAT", "format must be 'csv' or 'xlsx', got %q", req.Format)
+	if format != "csv" && format != "xlsx" && format != "parquet" {
+		return nil, apperr.BadRequest("INVALID_EXPORT_FORMAT", "format must be 'csv', 'xlsx', or 'parquet', got %q", req.Format)
 	}
 
 	orgID := c.OrgID
@@ -580,6 +583,30 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 		pageToken = page.NextPageToken
 	}
 
+	var iface *spec.InterfaceType
+	if req.SavedObjectSetID != "" || req.ObjectSet != nil {
+		var rawDef objstore.ObjectSetDef
+		if req.SavedObjectSetID != "" {
+			rawDef = objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: req.SavedObjectSetID}}
+		} else {
+			rawDef = *req.ObjectSet
+		}
+		if expanded, eerr := s.expandObjectSet(ctx, ont.APIName, c, &rawDef, 0, nil); eerr == nil {
+			if plan, perr := objstore.InspectObjectSet(ont, expanded, nil); perr == nil {
+				if plan.Target.Kind == objstore.SetTargetInterface {
+					iface = ont.InterfaceTypes[plan.Target.Name]
+					if targetOTName == "" && iface != nil {
+						targetOTName = "@" + iface.APIName
+					}
+				} else if targetOTName == "" && plan.Target.Name != "" {
+					targetOTName = plan.Target.Name
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(targetOTName, "@") && iface == nil {
+		iface = ont.InterfaceTypes[strings.TrimPrefix(targetOTName, "@")]
+	}
 	if targetOTName == "" && len(rows) > 0 {
 		targetOTName = rows[0].Type
 	}
@@ -590,15 +617,18 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 	markingSet := map[string]struct{}{}
 	samplePKs := make([]string, 0, audit.MaxSamplePKs)
 	bestSens := ""
-	if ot != nil {
-		bestSens = maxSensitivity(bestSens, objectTypeSensitivity(ot))
-		for _, m := range ot.Markings {
+	inspectOT := func(t *spec.ObjectType) {
+		if t == nil {
+			return
+		}
+		bestSens = maxSensitivity(bestSens, objectTypeSensitivity(t))
+		for _, m := range t.Markings {
 			if m != "" {
 				markingSet[m] = struct{}{}
 			}
 		}
-		for _, pn := range ot.PropertyOrder {
-			if prop := ot.Properties[pn]; prop != nil {
+		for _, pn := range t.PropertyOrder {
+			if prop := t.Properties[pn]; prop != nil {
 				for _, m := range prop.Markings {
 					if m != "" {
 						markingSet[m] = struct{}{}
@@ -607,9 +637,15 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 			}
 		}
 	}
+	inspectOT(ot)
+	seenRowTypes := map[string]bool{}
 	for i, r := range rows {
 		if i < audit.MaxSamplePKs && r.PK != "" {
 			samplePKs = append(samplePKs, r.PK)
+		}
+		if ot == nil && r.Type != "" && !seenRowTypes[r.Type] {
+			seenRowTypes[r.Type] = true
+			inspectOT(ont.ObjectTypes[r.Type])
 		}
 		for _, f := range r.Redacted {
 			if f != "" {
@@ -680,7 +716,7 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 	}
 
 	// Build exportable columns while STRICTLY stripping all __redacted and vector properties!
-	columns := resolveExportColumns(ot, rows, req.Columns, redactedSet)
+	columns := resolveExportColumnsWithInterface(ot, iface, rows, req.Columns, redactedSet)
 
 	exportID := req.ApprovedJobID
 	if exportID == "" {
@@ -695,11 +731,16 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 
 	var payload []byte
 	var contentType, ext string
-	if format == "xlsx" {
+	switch format {
+	case "xlsx":
 		payload, err = renderWatermarkedXLSX(targetOTName, columns, rows, ot, watermark, c.ID, orgID, exportID, digestHex)
 		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 		ext = "xlsx"
-	} else {
+	case "parquet":
+		payload, err = renderWatermarkedParquet(ont.APIName, targetOTName, columns, rows, ot, iface, watermark, c.ID, orgID, exportID, digestHex, exportedAt, redactedCols)
+		contentType = "application/vnd.apache.parquet"
+		ext = "parquet"
+	default:
 		payload, err = renderWatermarkedCSV(columns, rows, ot, watermark)
 		contentType = "text/csv; charset=utf-8"
 		ext = "csv"
@@ -733,7 +774,7 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 		return nil, err
 	}
 
-	safeName := strings.ReplaceAll(strings.ToLower(targetOTName), " ", "_")
+	safeName := strings.NewReplacer(" ", "_", "@", "iface_").Replace(strings.ToLower(targetOTName))
 	if safeName == "" {
 		safeName = "objects"
 	}
@@ -750,9 +791,21 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 }
 
 func resolveExportColumns(ot *spec.ObjectType, rows []ObjectView, requested []string, redactedSet map[string]struct{}) []string {
+	return resolveExportColumnsWithInterface(ot, nil, rows, requested, redactedSet)
+}
+
+func resolveExportColumnsWithInterface(ot *spec.ObjectType, iface *spec.InterfaceType, rows []ObjectView, requested []string, redactedSet map[string]struct{}) []string {
 	candidates := []string{}
 	if len(requested) > 0 {
 		candidates = append(candidates, requested...)
+	} else if iface != nil {
+		candidates = append(candidates, "_objectType", "_pk")
+		ifaceProps := make([]string, 0, len(iface.Properties))
+		for k := range iface.Properties {
+			ifaceProps = append(ifaceProps, k)
+		}
+		sort.Strings(ifaceProps)
+		candidates = append(candidates, ifaceProps...)
 	} else if ot != nil && len(ot.PropertyOrder) > 0 {
 		candidates = append(candidates, ot.PropertyOrder...)
 	} else if len(rows) > 0 {
@@ -776,19 +829,35 @@ func resolveExportColumns(ot *spec.ObjectType, rows []ObjectView, requested []st
 				continue
 			}
 		}
+		if iface != nil {
+			if p := iface.Properties[col]; p != nil && p.Type.Base == spec.TVector {
+				continue
+			}
+		}
 		seen[col] = true
 		out = append(out, col)
 	}
 	return out
 }
 
-func exportCellString(row ObjectView, col string, ot *spec.ObjectType) string {
-	var val any
-	if ot != nil && col == ot.PrimaryKey {
-		val = row.PK
-	} else {
-		val = row.Properties[col]
+func exportCellValue(row ObjectView, col string, ot *spec.ObjectType) any {
+	if col == "_objectType" {
+		return row.Type
 	}
+	if col == "_pk" {
+		return row.PK
+	}
+	if ot != nil && col == ot.PrimaryKey {
+		return row.PK
+	}
+	if slices.Contains(row.Redacted, col) {
+		return nil
+	}
+	return row.Properties[col]
+}
+
+func exportCellString(row ObjectView, col string, ot *spec.ObjectType) string {
+	val := exportCellValue(row, col, ot)
 	if val == nil {
 		return ""
 	}
@@ -803,6 +872,188 @@ func exportCellString(row ObjectView, col string, ot *spec.ObjectType) string {
 			return fmt.Sprintf("%v", v)
 		}
 		return string(b)
+	}
+}
+
+func renderWatermarkedParquet(
+	ontName, objectType string,
+	columns []string,
+	rows []ObjectView,
+	ot *spec.ObjectType,
+	iface *spec.InterfaceType,
+	watermark, actor, orgID, exportID, digest string,
+	exportedAt time.Time,
+	redactedCols []string,
+) ([]byte, error) {
+	cols := columns
+	if len(cols) == 0 {
+		cols = []string{"_pk"}
+	}
+	group := parquet.Group{}
+	colKinds := make(map[string]spec.BaseType, len(cols))
+	for _, col := range cols {
+		var base spec.BaseType = spec.TString
+		if col != "_objectType" && col != "_pk" {
+			if ot != nil && ot.Properties[col] != nil && ot.Properties[col].Type.Base != spec.TArray {
+				base = ot.Properties[col].Type.Base
+			} else if iface != nil && iface.Properties[col] != nil && iface.Properties[col].Type.Base != spec.TArray {
+				base = iface.Properties[col].Type.Base
+			}
+		}
+		switch base {
+		case spec.TBoolean:
+			group[col] = parquet.Optional(parquet.Leaf(parquet.BooleanType))
+			colKinds[col] = spec.TBoolean
+		case spec.TInteger, spec.TLong:
+			group[col] = parquet.Optional(parquet.Leaf(parquet.Int64Type))
+			colKinds[col] = spec.TLong
+		case spec.TDouble, spec.TDecimal:
+			group[col] = parquet.Optional(parquet.Leaf(parquet.DoubleType))
+			colKinds[col] = spec.TDouble
+		default:
+			group[col] = parquet.Optional(parquet.String())
+			colKinds[col] = spec.TString
+		}
+	}
+
+	schema := parquet.NewSchema("onto_export", group)
+	type colPlan struct {
+		name     string
+		baseType spec.BaseType
+		colIndex int
+	}
+	plans := make([]colPlan, len(cols))
+	for _, col := range cols {
+		leaf, ok := schema.Lookup(col)
+		if !ok {
+			return nil, fmt.Errorf("parquet export schema lookup failed for column %q", col)
+		}
+		plans[leaf.ColumnIndex] = colPlan{
+			name:     col,
+			baseType: colKinds[col],
+			colIndex: leaf.ColumnIndex,
+		}
+	}
+
+	cfg, err := parquet.NewWriterConfig(
+		schema,
+		parquet.KeyValueMetadata(HeaderExportWatermark, watermark),
+		parquet.KeyValueMetadata(HeaderExportID, exportID),
+		parquet.KeyValueMetadata("X-Onto-Ontology", ontName),
+		parquet.KeyValueMetadata("X-Onto-Object-Type", objectType),
+		parquet.KeyValueMetadata("X-Onto-Actor", actor),
+		parquet.KeyValueMetadata("X-Onto-Org-Id", orgID),
+		parquet.KeyValueMetadata("X-Onto-Exported-At", exportedAt.UTC().Format(time.RFC3339)),
+		parquet.KeyValueMetadata("X-Onto-Watermark-Digest", digest),
+		parquet.KeyValueMetadata(HeaderExportRowCount, strconv.Itoa(len(rows))),
+		parquet.KeyValueMetadata(HeaderExportRedacted, strings.Join(redactedCols, ",")),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var buf bytes.Buffer
+	w := parquet.NewWriter(&buf, cfg)
+	if len(rows) > 0 {
+		pqRows := make([]parquet.Row, len(rows))
+		for ri, r := range rows {
+			vals := make([]parquet.Value, len(plans))
+			for _, p := range plans {
+				raw := exportCellValue(r, p.name, ot)
+				typed, isNull := coerceParquetCell(raw, p.baseType)
+				if isNull {
+					vals[p.colIndex] = parquet.NullValue().Level(0, 0, p.colIndex)
+				} else {
+					vals[p.colIndex] = parquet.ValueOf(typed).Level(0, 1, p.colIndex)
+				}
+			}
+			pqRows[ri] = parquet.Row(vals)
+		}
+		if _, err := w.WriteRows(pqRows); err != nil {
+			return nil, err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func coerceParquetCell(raw any, base spec.BaseType) (any, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	switch base {
+	case spec.TBoolean:
+		switch v := raw.(type) {
+		case bool:
+			return v, false
+		case string:
+			if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+				return b, false
+			}
+		}
+		return nil, true
+	case spec.TLong:
+		switch v := raw.(type) {
+		case int:
+			return int64(v), false
+		case int32:
+			return int64(v), false
+		case int64:
+			return v, false
+		case float64:
+			return int64(v), false
+		case float32:
+			return int64(v), false
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				return n, false
+			}
+			if f, err := v.Float64(); err == nil {
+				return int64(f), false
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return n, false
+			}
+		}
+		return nil, true
+	case spec.TDouble:
+		switch v := raw.(type) {
+		case float64:
+			return v, false
+		case float32:
+			return float64(v), false
+		case int:
+			return float64(v), false
+		case int32:
+			return float64(v), false
+		case int64:
+			return float64(v), false
+		case json.Number:
+			if f, err := v.Float64(); err == nil {
+				return f, false
+			}
+		case string:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				return f, false
+			}
+		}
+		return nil, true
+	default:
+		switch v := raw.(type) {
+		case string:
+			return v, false
+		case float64, float32, int, int32, int64, bool:
+			return fmt.Sprintf("%v", v), false
+		default:
+			b, err := json.Marshal(v)
+			if err != nil {
+				return fmt.Sprintf("%v", v), false
+			}
+			return string(b), false
+		}
 	}
 }
 

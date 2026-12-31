@@ -109,9 +109,11 @@ type TimeSeriesFormulaSeries struct {
 	Alias            string                   `json:"alias"`
 	Op               string                   `json:"op,omitempty"`
 	Unit             string                   `json:"unit,omitempty"`
+	Dimension        string                   `json:"dimension,omitempty"`
 	AnomalyCount     int                      `json:"anomalyCount,omitempty"`
 	Points           []TimeSeriesFormulaPoint `json:"points"`
 	Windows          []TimeWindow             `json:"windows,omitempty"`
+	DetectedWindows  []TimeWindow             `json:"detectedWindows,omitempty"`
 	WindowsTruncated bool                     `json:"windowsTruncated,omitempty"`
 }
 
@@ -164,7 +166,7 @@ func parseNonNegativeWindowDuration(raw, field string) (time.Duration, error) {
 
 // RunTimeSeriesFormulaPipeline executes a stateless pure-Go formula pipeline over named input series.
 func RunTimeSeriesFormulaPipeline(inputs map[string][]TimeSeriesPoint, units map[string]string, steps []TimeSeriesFormulaStep) ([]TimeSeriesFormulaSeries, error) {
-	return RunTimeSeriesFormulaPipelineWithOrigins(inputs, units, nil, steps)
+	return RunTimeSeriesFormulaPipelineWithUnits(inputs, units, nil, nil, steps)
 }
 
 // RunTimeSeriesFormulaPipelineWithOrigins executes a stateless pure-Go formula pipeline while preserving
@@ -175,6 +177,18 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 	origins map[string][2]string,
 	steps []TimeSeriesFormulaStep,
 ) ([]TimeSeriesFormulaSeries, error) {
+	return RunTimeSeriesFormulaPipelineWithUnits(inputs, units, nil, origins, steps)
+}
+
+// RunTimeSeriesFormulaPipelineWithUnits executes a stateless pure-Go formula pipeline while preserving
+// physical unit/dimension metadata (VT004) and (objectType, pk) lineage across all operators.
+func RunTimeSeriesFormulaPipelineWithUnits(
+	inputs map[string][]TimeSeriesPoint,
+	units map[string]string,
+	dimensions map[string]string,
+	origins map[string][2]string,
+	steps []TimeSeriesFormulaStep,
+) ([]TimeSeriesFormulaSeries, error) {
 	if len(steps) == 0 {
 		return nil, apperr.BadRequest("INVALID_FORMULA", "steps must declare at least one operator")
 	}
@@ -182,6 +196,21 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 		return nil, apperr.BadRequest("INVALID_FORMULA", "steps exceeds maximum %d", MaxFormulaSteps)
 	}
 	state := make(map[string][]TimeSeriesFormulaPoint, len(inputs)+len(steps))
+	stepUnits := make(map[string]string, len(inputs)+len(steps))
+	stepDims := make(map[string]string, len(inputs)+len(steps))
+	for alias, u := range units {
+		stepUnits[alias] = strings.TrimSpace(u)
+	}
+	for alias, d := range dimensions {
+		stepDims[alias] = strings.TrimSpace(d)
+	}
+	for alias := range inputs {
+		if stepDims[alias] == "" && stepUnits[alias] != "" {
+			if d, ok := spec.DimensionOfUnit(stepUnits[alias]); ok {
+				stepDims[alias] = d
+			}
+		}
+	}
 	stepOrigins := make(map[string][2]string, len(inputs)+len(steps))
 	for alias, org := range origins {
 		stepOrigins[alias] = org
@@ -203,11 +232,23 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 		state[alias] = pts
 		order = append(order, alias)
 		results = append(results, TimeSeriesFormulaSeries{
-			Alias:  alias,
-			Op:     "input",
-			Unit:   units[alias],
-			Points: pts,
+			Alias:     alias,
+			Op:        "input",
+			Unit:      stepUnits[alias],
+			Dimension: stepDims[alias],
+			Points:    pts,
 		})
+	}
+
+	resolveSeriesDim := func(alias string) (string, string) {
+		u := strings.TrimSpace(stepUnits[alias])
+		d := strings.TrimSpace(stepDims[alias])
+		if d == "" && u != "" {
+			if inferred, ok := spec.DimensionOfUnit(u); ok {
+				d = inferred
+			}
+		}
+		return u, d
 	}
 
 	for idx, step := range steps {
@@ -219,13 +260,15 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 		var outPts []TimeSeriesFormulaPoint
 		var anomalyCount int
 		var outUnit string
+		var outDim string
 		var outWindows []TimeWindow
 		var outWindowsTruncated bool
 		var outOrigin [2]string
 
 		switch op {
 		case "rollingMean", "rollingStd", "rollingMin", "rollingMax":
-			src, ok := state[strings.TrimSpace(step.Input)]
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
@@ -233,8 +276,8 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			if w < 2 || w > MaxFormulaWindow {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: %s window must be between 2 and %d", idx, op, MaxFormulaWindow)
 			}
-			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
-			outUnit = units[strings.TrimSpace(step.Input)]
+			outOrigin = stepOrigins[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i := range src {
 				start := i - w + 1
@@ -299,12 +342,13 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 
 		case "cumsum":
-			src, ok := state[strings.TrimSpace(step.Input)]
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
-			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
-			outUnit = units[strings.TrimSpace(step.Input)]
+			outOrigin = stepOrigins[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			running := 0.0
 			for i, p := range src {
@@ -313,16 +357,17 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 
 		case "shift":
-			src, ok := state[strings.TrimSpace(step.Input)]
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
-			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
+			outOrigin = stepOrigins[inAlias]
 			delta, derr := parseSignedTimeSeriesDuration(step.Shift)
 			if derr != nil {
 				return nil, derr
 			}
-			outUnit = units[strings.TrimSpace(step.Input)]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i, p := range src {
 				outPts[i] = TimeSeriesFormulaPoint{Timestamp: p.Timestamp.Add(delta).UTC(), Value: p.Value}
@@ -348,6 +393,38 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			default:
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unsupported binaryOp %q (use add, sub, mul, or div)", idx, step.BinaryOp)
 			}
+			leftU, leftDim := resolveSeriesDim(leftAlias)
+			rightU, rightDim := resolveSeriesDim(rightAlias)
+			var targetU string
+			convertOperands := false
+			if bop == "add" || bop == "sub" {
+				if leftDim != "" && rightDim != "" && leftDim != rightDim {
+					return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+						"steps[%d]: cannot %s series %q (%s/%s) and %q (%s/%s) across distinct physical dimensions",
+						idx, bop, leftAlias, leftDim, leftU, rightAlias, rightDim, rightU)
+				}
+				if leftDim != "" && leftDim == rightDim && leftU != "" && rightU != "" {
+					targetU = strings.TrimSpace(step.ToUnit)
+					if targetU == "" {
+						targetU = spec.CanonicalUnit(leftU)
+					} else {
+						targetU = spec.CanonicalUnit(targetU)
+						if !spec.ValidUnitForDimension(leftDim, targetU) {
+							return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+								"steps[%d]: toUnit %q does not belong to physical dimension %q", idx, step.ToUnit, leftDim)
+						}
+					}
+					outUnit = targetU
+					outDim = leftDim
+					convertOperands = spec.CanonicalUnit(leftU) != targetU || spec.CanonicalUnit(rightU) != targetU
+				} else if leftU != "" && rightU == "" {
+					outUnit = leftU
+					outDim = leftDim
+				} else if rightU != "" && leftU == "" {
+					outUnit = rightU
+					outDim = rightDim
+				}
+			}
 			rightByMS := make(map[int64]float64, len(right))
 			for _, rp := range right {
 				rightByMS[rp.Timestamp.UnixMilli()] = rp.Value
@@ -358,19 +435,37 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 				if !matched {
 					continue
 				}
+				lv := lp.Value
+				if convertOperands {
+					var cerr error
+					if spec.CanonicalUnit(leftU) != targetU {
+						lv, cerr = spec.ConvertUnit(lv, leftU, targetU)
+						if cerr != nil {
+							return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+								"steps[%d]: convert left unit %q -> %q: %v", idx, leftU, targetU, cerr)
+						}
+					}
+					if spec.CanonicalUnit(rightU) != targetU {
+						rv, cerr = spec.ConvertUnit(rv, rightU, targetU)
+						if cerr != nil {
+							return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+								"steps[%d]: convert right unit %q -> %q: %v", idx, rightU, targetU, cerr)
+						}
+					}
+				}
 				var val float64
 				switch bop {
 				case "add":
-					val = lp.Value + rv
+					val = lv + rv
 				case "sub":
-					val = lp.Value - rv
+					val = lv - rv
 				case "mul":
-					val = lp.Value * rv
+					val = lv * rv
 				case "div":
 					if rv == 0 {
 						continue
 					}
-					val = lp.Value / rv
+					val = lv / rv
 				}
 				if math.IsNaN(val) || math.IsInf(val, 0) {
 					continue
@@ -379,7 +474,8 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 
 		case "zscoreAnomaly":
-			src, ok := state[strings.TrimSpace(step.Input)]
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
 			if !ok {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
@@ -397,8 +493,8 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			if sigma <= 0 || math.IsNaN(sigma) || math.IsInf(sigma, 0) {
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: zscoreAnomaly sigma must be > 0", idx)
 			}
-			outOrigin = stepOrigins[strings.TrimSpace(step.Input)]
-			outUnit = units[strings.TrimSpace(step.Input)]
+			outOrigin = stepOrigins[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i := range src {
 				start := i - w + 1
@@ -446,7 +542,7 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
 			}
 			outOrigin = stepOrigins[inAlias]
-			outUnit = units[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			top := strings.ToLower(strings.TrimSpace(step.ThresholdOp))
 			var tVal float64
 			if top != "" {
@@ -475,6 +571,46 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 			outPts, outWindows, outWindowsTruncated, anomalyCount = evalDetectWindows(src, top, tVal, minDur, maxGap, outOrigin)
 
+		case "detectAnomalies":
+			inAlias := strings.TrimSpace(step.Input)
+			src, ok := state[inAlias]
+			if !ok {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unknown input series %q", idx, step.Input)
+			}
+			method := strings.ToLower(strings.TrimSpace(step.Method))
+			if method == "" {
+				method = "rolling_zscore"
+			}
+			if method != "rolling_zscore" && method != "rolling_mad" {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: unsupported detectAnomalies method %q (expected rolling_zscore or rolling_mad)", idx, step.Method)
+			}
+			w := step.Window
+			if w == 0 {
+				w = 10
+			}
+			if w < 3 || w > MaxFormulaWindow {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: detectAnomalies window must be between 3 and %d", idx, MaxFormulaWindow)
+			}
+			sigma := step.Sigma
+			if sigma == 0 {
+				sigma = 3.0
+			}
+			if sigma <= 0 || math.IsNaN(sigma) || math.IsInf(sigma, 0) {
+				return nil, apperr.BadRequest("INVALID_FORMULA", "steps[%d]: detectAnomalies sigma must be > 0", idx)
+			}
+			minDur, derr := parseNonNegativeWindowDuration(step.MinDuration, "minDuration")
+			if derr != nil {
+				return nil, derr
+			}
+			maxGap, gerr := parseNonNegativeWindowDuration(step.MaxGap, "maxGap")
+			if gerr != nil {
+				return nil, gerr
+			}
+			outOrigin = stepOrigins[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
+			rawPts := evalDetectAnomaliesPoints(src, method, w, sigma)
+			outPts, outWindows, outWindowsTruncated, anomalyCount = evalDetectWindows(rawPts, "", 0, minDur, maxGap, outOrigin)
+
 		case "convertUnit":
 			inAlias := strings.TrimSpace(step.Input)
 			src, ok := state[inAlias]
@@ -483,7 +619,7 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 			fromU := strings.TrimSpace(step.FromUnit)
 			if fromU == "" {
-				fromU = strings.TrimSpace(units[inAlias])
+				fromU = strings.TrimSpace(stepUnits[inAlias])
 			}
 			toU := strings.TrimSpace(step.ToUnit)
 			if fromU == "" || toU == "" {
@@ -494,6 +630,9 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 			}
 			outOrigin = stepOrigins[inAlias]
 			outUnit = spec.CanonicalUnit(toU)
+			if d, ok := spec.DimensionOfUnit(outUnit); ok {
+				outDim = d
+			}
 			outPts = make([]TimeSeriesFormulaPoint, len(src))
 			for i, pt := range src {
 				cv, cerr := spec.ConvertUnit(pt.Value, fromU, toU)
@@ -531,31 +670,120 @@ func RunTimeSeriesFormulaPipelineWithOrigins(
 				return nil, ferr
 			}
 			outOrigin = stepOrigins[inAlias]
-			outUnit = units[inAlias]
+			outUnit, outDim = resolveSeriesDim(inAlias)
 			outPts = fPts
 
 		default:
 			return nil, apperr.BadRequest("INVALID_FORMULA",
-				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, or forecast)",
+				"steps[%d]: unsupported operator %q (expected rollingMean, rollingStd, rollingMin, rollingMax, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, detectAnomalies, convertUnit, or forecast)",
 				idx, op)
 		}
 
 		state[outAlias] = outPts
-		units[outAlias] = outUnit
+		stepUnits[outAlias] = outUnit
+		stepDims[outAlias] = outDim
 		stepOrigins[outAlias] = outOrigin
 		order = append(order, outAlias)
+		var detectedWins []TimeWindow
+		if len(outWindows) > 0 {
+			detectedWins = outWindows
+		}
 		results = append(results, TimeSeriesFormulaSeries{
 			Alias:            outAlias,
 			Op:               op,
 			Unit:             outUnit,
+			Dimension:        outDim,
 			AnomalyCount:     anomalyCount,
 			Points:           outPts,
 			Windows:          outWindows,
+			DetectedWindows:  detectedWins,
 			WindowsTruncated: outWindowsTruncated,
 		})
 	}
 	_ = order
 	return results, nil
+}
+
+func medianFloat64(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := make([]float64, len(vals))
+	copy(cp, vals)
+	sort.Float64s(cp)
+	mid := len(cp) / 2
+	if len(cp)%2 == 1 {
+		return cp[mid]
+	}
+	return (cp[mid-1] + cp[mid]) / 2.0
+}
+
+func evalDetectAnomaliesPoints(src []TimeSeriesFormulaPoint, method string, w int, sigma float64) []TimeSeriesFormulaPoint {
+	out := make([]TimeSeriesFormulaPoint, len(src))
+	vals := make([]float64, 0, w)
+	devs := make([]float64, 0, w)
+	for i := range src {
+		start := i - w + 1
+		if start < 0 {
+			start = 0
+		}
+		win := src[start : i+1]
+		var center, scale float64
+		if method == "rolling_mad" {
+			vals = vals[:0]
+			for _, p := range win {
+				vals = append(vals, p.Value)
+			}
+			center = medianFloat64(vals)
+			devs = devs[:0]
+			sumAbs := 0.0
+			for _, v := range vals {
+				d := math.Abs(v - center)
+				devs = append(devs, d)
+				sumAbs += d
+			}
+			mad := medianFloat64(devs)
+			if mad > 0 {
+				scale = 1.4826 * mad
+			} else if len(devs) > 0 {
+				// Flat baseline fallback: catch spikes off constant baselines while pure flatlines keep scale=0.
+				meanAbsDev := sumAbs / float64(len(devs))
+				if meanAbsDev > 0 {
+					scale = 1.2533141373155001 * meanAbsDev
+				}
+			}
+		} else {
+			sum := 0.0
+			for _, p := range win {
+				sum += p.Value
+			}
+			center = sum / float64(len(win))
+			varSq := 0.0
+			for _, p := range win {
+				d := p.Value - center
+				varSq += d * d
+			}
+			scale = math.Sqrt(varSq / float64(len(win)))
+		}
+		score := 0.0
+		if scale > 0 {
+			score = (src[i].Value - center) / scale
+		}
+		upper := center + sigma*scale
+		lower := center - sigma*scale
+		anom := scale > 0 && math.Abs(score) >= sigma
+		cCopy, uCopy, lCopy, zCopy := center, upper, lower, score
+		out[i] = TimeSeriesFormulaPoint{
+			Timestamp: src[i].Timestamp,
+			Value:     src[i].Value,
+			Mean:      &cCopy,
+			UpperBand: &uCopy,
+			LowerBand: &lCopy,
+			ZScore:    &zCopy,
+			Anomaly:   anom,
+		}
+	}
+	return out
 }
 
 func evalDetectWindows(
@@ -703,6 +931,7 @@ func (s *Service) EvaluateTimeSeriesFormula(ctx context.Context, c Caller, req T
 
 	inputs := make(map[string][]TimeSeriesPoint, len(req.Series))
 	units := make(map[string]string, len(req.Series))
+	dimensions := make(map[string]string, len(req.Series))
 	origins := make(map[string][2]string, len(req.Series))
 	var ontVer int64
 	for i, ref := range req.Series {
@@ -727,10 +956,11 @@ func (s *Service) EvaluateTimeSeriesFormula(ctx context.Context, c Caller, req T
 		ontVer = ptsRes.OntologyVersion
 		inputs[alias] = ptsRes.Points
 		units[alias] = ptsRes.Unit
+		dimensions[alias] = ptsRes.Dimension
 		origins[alias] = [2]string{ref.ObjectType, ref.PK}
 	}
 
-	outSeries, err := RunTimeSeriesFormulaPipelineWithOrigins(inputs, units, origins, req.Steps)
+	outSeries, err := RunTimeSeriesFormulaPipelineWithUnits(inputs, units, dimensions, origins, req.Steps)
 	if err != nil {
 		return nil, err
 	}

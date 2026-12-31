@@ -50,6 +50,7 @@ var DiagRules = []DiagRule{
 	{Code: "LT005", Severity: SevError, Title: "joinTable 的 connector 未声明", Description: "joinTable.connector 必须在 ontology.connectors 中声明。"},
 	{Code: "LT006", Severity: SevError, Title: "链接边属性非法", Description: "边属性只能声明在 joinTable 多对多链接上，不支持 vector 类型，且列名不得冲突。"},
 	{Code: "LT009", Severity: SevError, Title: "对象化关系（viaObjectType）配置非法", Description: "viaObjectType 必须指向已存在的物化对象类型，fromProperty 与 toProperty 必须为该对象上两个不同的存储标量属性且类型分别与两端主键一致。"},
+	{Code: "LT010", Severity: SevError, Title: "链接边属性单元格级动态脱敏策略（maskingPolicy）非法", Description: "linkType.properties 上的 maskingPolicy 仅允许声明在 joinTable 链接的标量边属性上；combine 仅支持 ALL/ANY，maskMode 仅支持 NULL/LAST4/EMAIL/SHA256_PREFIX（其中 LAST4/EMAIL 仅限 string），rules 不可为空且表达式仅允许引用同一链接已声明的合法受控边属性与主体属性。"},
 	{Code: "HC001", Severity: SevError, Title: "数据新鲜度质检配置非法", Description: "healthChecks.freshness.maxSyncLagMinutes 必须大于 0 且 severity 合法。"},
 	{Code: "HC002", Severity: SevError, Title: "数据完整性质检配置非法", Description: "healthChecks.completeness 引用的属性必须是存储列，maxNullRatio 必须在 [0, 1] 之间。"},
 	{Code: "HC003", Severity: SevError, Title: "引用完整性质检配置非法", Description: "healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。"},

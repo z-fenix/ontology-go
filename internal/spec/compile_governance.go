@@ -484,22 +484,23 @@ func (c *compiler) compileLinkProperties(f string, n *yaml.Node, p string, lt *L
 		if e.val.Kind == yaml.ScalarNode {
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "maskingPolicy", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
 		}
 		prop := &Property{
-			APIName:     name,
-			DisplayName: rp.DisplayName,
-			Description: rp.Description,
-			I18n:        rp.I18n,
-			Required:    rp.Required,
-			ValueType:   rp.ValueType,
-			Constraints: rp.Constraints,
-			Sensitivity: Sensitivity(rp.Sensitivity),
-			Markings:    c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
-			Pos:         posOf(f, e.key),
+			APIName:       name,
+			DisplayName:   rp.DisplayName,
+			Description:   rp.Description,
+			I18n:          rp.I18n,
+			Required:      rp.Required,
+			ValueType:     rp.ValueType,
+			Constraints:   rp.Constraints,
+			Sensitivity:   Sensitivity(rp.Sensitivity),
+			Markings:      c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
+			MaskingPolicy: rp.MaskingPolicy,
+			Pos:           posOf(f, e.key),
 		}
 		hasSharedType := c.resolveSharedProperty(f, e.val, pp, &rp, prop)
 		if prop.Sensitivity == "" {
@@ -555,4 +556,5 @@ func (c *compiler) compileLinkProperties(f string, n *yaml.Node, p string, lt *L
 			}
 		}
 	}
+	c.checkLinkPropertyMaskingPolicies(f, n, p, lt)
 }

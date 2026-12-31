@@ -483,6 +483,8 @@ export function ObjectExplorerView({
   const [nlBarOpen, setNlBarOpen] = useState(false);
   const [nlExtraWhere, setNlExtraWhere] = useState<Record<string, unknown> | null>(null);
   const [nlSummary, setNlSummary] = useState("");
+  const [nlObjectSet, setNlObjectSet] = useState<Record<string, unknown> | null>(null);
+  const [nlInterfaceType, setNlInterfaceType] = useState("");
   const [addingFilter, setAddingFilter] = useState(false);
   const [newField, setNewField] = useState("");
   const [newOp, setNewOp] = useState<FilterPill["op"]>("eq");
@@ -713,6 +715,19 @@ export function ObjectExplorerView({
         setRerankedResult(false);
         return;
       }
+      if (nlObjectSet) {
+        const page = await searchObjectSet(session, {
+          objectSet: nlObjectSet,
+          pageSize: 25,
+          ...(asOfIso ? { asOf: asOfIso } : {}),
+        });
+        setRows(page.data ?? []);
+        setNextPageToken(page.nextPageToken ?? "");
+        setTotalMatched(null);
+        setFacets({});
+        setRerankedResult(false);
+        return;
+      }
       const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {}, nlExtraWhere);
       if (!asOfIso && searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
         const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
@@ -750,7 +765,7 @@ export function ObjectExplorerView({
     } finally {
       setLoading(false);
     }
-  }, [activeSavedSet, asOfIso, currentOT, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, asOfIso, currentOT, pills, spatialQuery, geoField, nlExtraWhere, nlObjectSet, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const loadMoreObjects = useCallback(async () => {
     if (!currentOT || !nextPageToken || loadingMore) return;
@@ -760,6 +775,13 @@ export function ObjectExplorerView({
       let page;
       if (activeSavedSet) {
         page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, {
+          pageSize: 25,
+          pageToken: nextPageToken,
+          ...(asOfIso ? { asOf: asOfIso } : {}),
+        });
+      } else if (nlObjectSet) {
+        page = await searchObjectSet(session, {
+          objectSet: nlObjectSet,
           pageSize: 25,
           pageToken: nextPageToken,
           ...(asOfIso ? { asOf: asOfIso } : {}),
@@ -797,7 +819,7 @@ export function ObjectExplorerView({
     } finally {
       setLoadingMore(false);
     }
-  }, [activeSavedSet, asOfIso, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, asOfIso, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, nlExtraWhere, nlObjectSet, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const toggleFacetValue = useCallback((field: string, value: string) => {
     setPills((prev) => {
@@ -1765,14 +1787,21 @@ export function ObjectExplorerView({
       {nlBarOpen && (
         <NL2QueryBar
           session={session}
-          onApply={(plan, chips, effectiveWhere) => {
+          interfaces={Object.keys(ontology.interfaceTypes ?? {}).sort()}
+          onApply={(plan, chips, effectiveWhere, effectiveObjectSet) => {
             if (plan.objectType && ontology.objectTypes[plan.objectType] && plan.objectType !== selectedOTName) {
               setSelectedOTName(plan.objectType);
             }
-            setNlExtraWhere(effectiveWhere ?? null);
-            setNlSummary(chips.map((c) => c.summary).join(" · ") || plan.explanation);
+            setNlObjectSet(effectiveObjectSet ?? null);
+            setNlInterfaceType(plan.interfaceType ?? "");
+            setNlExtraWhere(effectiveObjectSet ? null : (effectiveWhere ?? null));
+            const hopSummaries = (plan.hops ?? []).map((h) => h.summary);
+            const chipSummaries = chips.map((c) => c.summary);
+            setNlSummary([...chipSummaries, ...hopSummaries].join(" · ") || plan.explanation);
           }}
           onClear={() => {
+            setNlObjectSet(null);
+            setNlInterfaceType("");
             setNlExtraWhere(null);
             setNlSummary("");
           }}
@@ -2865,14 +2894,21 @@ export function ObjectExplorerView({
         open={governedExportOpen}
         onClose={() => setGovernedExportOpen(false)}
         session={session}
-        objectType={activeSavedSet ? undefined : currentOT?.apiName}
+        objectType={activeSavedSet || nlObjectSet ? undefined : currentOT?.apiName}
         where={
-          activeSavedSet
+          activeSavedSet || nlObjectSet
             ? undefined
             : buildWhereClause(pills, spatialQuery, geoField, currentOT?.properties ?? {}, nlExtraWhere)
         }
+        objectSet={activeSavedSet ? undefined : (nlObjectSet ?? undefined)}
         savedObjectSetId={activeSavedSet?.objectSetId}
-        targetLabel={activeSavedSet ? activeSavedSet.name : currentOT?.apiName}
+        targetLabel={
+          activeSavedSet
+            ? activeSavedSet.name
+            : nlInterfaceType
+              ? `@${nlInterfaceType}`
+              : currentOT?.apiName
+        }
       />
 
       {currentOT?.entityResolution?.enabled && (

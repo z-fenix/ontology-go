@@ -30,15 +30,16 @@ const (
 
 // TimeSeriesCorrelateRequest computes Pearson & Spearman lead/lag cross-correlation between two authorized series.
 type TimeSeriesCorrelateRequest struct {
-	Left            TimeSeriesFormulaRef `json:"left"`
-	Right           TimeSeriesFormulaRef `json:"right"`
-	From            string               `json:"from,omitempty"`
-	To              string               `json:"to,omitempty"`
-	Interval        string               `json:"interval,omitempty"`
-	Agg             string               `json:"agg,omitempty"`
-	MaxLagSteps     *int                 `json:"maxLagSteps,omitempty"`
-	Limit           int                  `json:"limit,omitempty"`
-	OntologyVersion *int64               `json:"ontologyVersion,omitempty"`
+	Left                TimeSeriesFormulaRef `json:"left"`
+	Right               TimeSeriesFormulaRef `json:"right"`
+	From                string               `json:"from,omitempty"`
+	To                  string               `json:"to,omitempty"`
+	Interval            string               `json:"interval,omitempty"`
+	Agg                 string               `json:"agg,omitempty"`
+	MaxLagSteps         *int                 `json:"maxLagSteps,omitempty"`
+	Limit               int                  `json:"limit,omitempty"`
+	AllowCrossDimension bool                 `json:"allowCrossDimension,omitempty"`
+	OntologyVersion     *int64               `json:"ontologyVersion,omitempty"`
 }
 
 // TimeSeriesLagCorrelation reports Pearson and Spearman correlation at one integer step lag.
@@ -58,6 +59,10 @@ type TimeSeriesCorrelateResult struct {
 	StepIntervalSeconds float64                    `json:"stepIntervalSeconds"`
 	AlignedPointCount   int                        `json:"alignedPointCount"`
 	MaxLagSteps         int                        `json:"maxLagSteps"`
+	LeftUnit            string                     `json:"leftUnit,omitempty"`
+	RightUnit           string                     `json:"rightUnit,omitempty"`
+	Dimension           string                     `json:"dimension,omitempty"`
+	UnitConverted       bool                       `json:"unitConverted,omitempty"`
 	BestPearsonLag      int                        `json:"bestPearsonLag"`
 	BestPearson         float64                    `json:"bestPearson"`
 	BestSpearmanLag     int                        `json:"bestSpearmanLag"`
@@ -610,13 +615,52 @@ func (s *Service) CorrelateTimeSeries(ctx context.Context, c Caller, req TimeSer
 		return nil, err
 	}
 
-	alignedCnt, bestPLag, bestP, bestSLag, bestS, lags := ComputeCrossCorrelation(leftRes.Points, rightRes.Points, stepDur, maxLag)
+	leftDim := strings.TrimSpace(leftRes.Dimension)
+	if leftDim == "" && leftRes.Unit != "" {
+		leftDim, _ = spec.DimensionOfUnit(leftRes.Unit)
+	}
+	rightDim := strings.TrimSpace(rightRes.Dimension)
+	if rightDim == "" && rightRes.Unit != "" {
+		rightDim, _ = spec.DimensionOfUnit(rightRes.Unit)
+	}
+	if leftDim != "" && rightDim != "" && leftDim != rightDim && !req.AllowCrossDimension {
+		return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+			"cannot correlate %s.%s (%s/%s) with %s.%s (%s/%s) across distinct physical dimensions (set allowCrossDimension=true to explicitly allow)",
+			req.Left.ObjectType, req.Left.Property, leftDim, leftRes.Unit,
+			req.Right.ObjectType, req.Right.Property, rightDim, rightRes.Unit)
+	}
+
+	rightPoints := rightRes.Points
+	unitConverted := false
+	alignedDim := ""
+	if leftDim != "" && leftDim == rightDim {
+		alignedDim = leftDim
+		if leftRes.Unit != "" && rightRes.Unit != "" && spec.CanonicalUnit(leftRes.Unit) != spec.CanonicalUnit(rightRes.Unit) {
+			converted := make([]TimeSeriesPoint, len(rightRes.Points))
+			for i, pt := range rightRes.Points {
+				cv, cerr := spec.ConvertUnit(pt.Value, rightRes.Unit, leftRes.Unit)
+				if cerr != nil {
+					return nil, apperr.New(http.StatusUnprocessableEntity, "INCOMPATIBLE_PHYSICAL_UNITS",
+						"failed to align correlation unit %q -> %q: %v", rightRes.Unit, leftRes.Unit, cerr)
+				}
+				converted[i] = TimeSeriesPoint{Timestamp: pt.Timestamp, Value: cv, Quality: pt.Quality}
+			}
+			rightPoints = converted
+			unitConverted = true
+		}
+	}
+
+	alignedCnt, bestPLag, bestP, bestSLag, bestS, lags := ComputeCrossCorrelation(leftRes.Points, rightPoints, stepDur, maxLag)
 	return &TimeSeriesCorrelateResult{
 		OntologyVersion:     leftRes.OntologyVersion,
 		Interval:            interval,
 		StepIntervalSeconds: roundPoint(stepDur.Seconds()),
 		AlignedPointCount:   alignedCnt,
 		MaxLagSteps:         maxLag,
+		LeftUnit:            spec.CanonicalUnit(leftRes.Unit),
+		RightUnit:           spec.CanonicalUnit(rightRes.Unit),
+		Dimension:           alignedDim,
+		UnitConverted:       unitConverted,
 		BestPearsonLag:      bestPLag,
 		BestPearson:         bestP,
 		BestSpearmanLag:     bestSLag,

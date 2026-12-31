@@ -658,8 +658,44 @@ func columnNames(m *tableMeta) []string {
 	return out
 }
 
+func linkTableMeta(lt *spec.LinkType) (*tableMeta, error) {
+	if lt == nil {
+		return nil, fmt.Errorf("%w: link type is nil", ErrInvalidQuery)
+	}
+	synOT := &spec.ObjectType{
+		APIName:       "link:" + lt.APIName,
+		Properties:    lt.Properties,
+		PropertyOrder: lt.PropertyOrder,
+	}
+	cols := make([]column, 0, len(lt.PropertyOrder))
+	byProp := make(map[string]column, len(lt.PropertyOrder))
+	for _, pn := range lt.PropertyOrder {
+		p := lt.Properties[pn]
+		if p == nil || !Stored(p) {
+			continue
+		}
+		c := column{prop: p, name: ColumnName(p)}
+		cols = append(cols, c)
+		byProp[p.APIName] = c
+	}
+	return &tableMeta{
+		ot:     synOT,
+		ident:  tableIdent(LinkTableName(lt)),
+		cols:   cols,
+		byProp: byProp,
+	}, nil
+}
+
 func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolvedLink, tgtMeta *tableMeta, tgtAlias string) (extraFrom, joinWhere string, err error) {
+	extraFrom, joinWhere, _, _, err = b.linkJoinCondWithEdge(srcMeta, srcAlias, rl, tgtMeta, tgtAlias, nil)
+	return extraFrom, joinWhere, err
+}
+
+func (b *builder) linkJoinCondWithEdge(srcMeta *tableMeta, srcAlias string, rl *resolvedLink, tgtMeta *tableMeta, tgtAlias string, edgeWhere *Where) (extraFrom, joinWhere string, edgeMeta *tableMeta, edgeAlias string, err error) {
 	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
+		if edgeWhere != nil {
+			return "", "", nil, "", fmt.Errorf("%w: edgeWhere is not supported on virtual action-log link %q", ErrInvalidQuery, rl.lt.APIName)
+		}
 		j := b.alias()
 		ontArg := b.raw(b.ont.APIName, "::text")
 		tgtArg := b.raw(rl.lt.Virtual.ObjectType, "::text")
@@ -673,13 +709,13 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 			joinWhere = fmt.Sprintf("%s.ontology = %s AND %s.object_pk = %s AND %s.object_type = %s AND %s = %s.action_rid",
 				ident(j), ontArg, ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
 		}
-		return extraFrom, joinWhere, nil
+		return extraFrom, joinWhere, nil, "", nil
 	}
 	if rl.lt.ViaObjectType != nil {
 		via := rl.lt.ViaObjectType
 		midMeta, err := meta(b.ont, via.ObjectType)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, "", err
 		}
 		selfProp, otherProp := via.FromProperty, via.ToProperty
 		if !rl.fromSide {
@@ -687,27 +723,34 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 		}
 		sc, ok := midMeta.byProp[selfProp]
 		if !ok {
-			return "", "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, selfProp)
+			return "", "", nil, "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, selfProp)
 		}
 		oc, ok := midMeta.byProp[otherProp]
 		if !ok {
-			return "", "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, otherProp)
+			return "", "", nil, "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, otherProp)
 		}
 		midRel, err := b.relationFrom(midMeta)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, "", err
 		}
 		midAlias := b.alias()
 		midAcc, err := b.accessCond(midMeta, midAlias)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, "", err
 		}
 		extraFrom = fmt.Sprintf("%s %s", midRel, ident(midAlias))
 		joinWhere = fmt.Sprintf("NOT %s AND (%s) AND %s::text = %s AND %s = %s::text",
 			ident(midAlias, "_deleted"), midAcc,
 			ident(midAlias, sc.name), ident(srcAlias, "_pk"),
 			ident(tgtAlias, "_pk"), ident(midAlias, oc.name))
-		return extraFrom, joinWhere, nil
+		if edgeWhere != nil {
+			ewSQL, eerr := b.cond(midMeta, midAlias, edgeWhere, 0)
+			if eerr != nil {
+				return "", "", nil, "", eerr
+			}
+			joinWhere += " AND (" + ewSQL + ")"
+		}
+		return extraFrom, joinWhere, midMeta, midAlias, nil
 	}
 	if isManyToMany(rl.lt) {
 		self, other := "from_pk", "to_pk"
@@ -721,37 +764,51 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 		if b.orgID != "" {
 			joinWhere = ident(j, "_org_id") + " = " + b.raw(b.orgID, "::text") + " AND " + joinWhere
 		}
-		return extraFrom, joinWhere, nil
+		lm, lerr := linkTableMeta(rl.lt)
+		if lerr != nil {
+			return "", "", nil, "", lerr
+		}
+		if edgeWhere != nil {
+			ewSQL, eerr := b.cond(lm, j, edgeWhere, 0)
+			if eerr != nil {
+				return "", "", nil, "", eerr
+			}
+			joinWhere += " AND (" + ewSQL + ")"
+		}
+		return extraFrom, joinWhere, lm, j, nil
+	}
+	if edgeWhere != nil {
+		return "", "", nil, "", fmt.Errorf("%w: edgeWhere is only supported on joinTable or viaObjectType links; %q uses foreignKey and has no edge properties", ErrInvalidQuery, rl.lt.APIName)
 	}
 	fk := rl.lt.ForeignKey
 	if rl.fromSide == fkHolderIsFrom(rl.lt) {
 		fc, ok := srcMeta.byProp[fk.Property]
 		if !ok {
-			return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, srcMeta.ot.APIName, fk.Property)
+			return "", "", nil, "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, srcMeta.ot.APIName, fk.Property)
 		}
 		rawCol := ident(srcAlias, fc.name)
 		fkExpr, merr := b.maskedColSQL(srcMeta, srcAlias, fc.prop, rawCol)
 		if merr != nil {
-			return "", "", merr
+			return "", "", nil, "", merr
 		}
 		if fkExpr == rawCol {
-			return "", fmt.Sprintf("%s = %s::text", ident(tgtAlias, "_pk"), rawCol), nil
+			return "", fmt.Sprintf("%s = %s::text", ident(tgtAlias, "_pk"), rawCol), nil, "", nil
 		}
-		return "", fmt.Sprintf("%s = (%s)::text", ident(tgtAlias, "_pk"), fkExpr), nil
+		return "", fmt.Sprintf("%s = (%s)::text", ident(tgtAlias, "_pk"), fkExpr), nil, "", nil
 	}
 	fc, ok := tgtMeta.byProp[fk.Property]
 	if !ok {
-		return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, tgtMeta.ot.APIName, fk.Property)
+		return "", "", nil, "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, tgtMeta.ot.APIName, fk.Property)
 	}
 	rawCol := ident(tgtAlias, fc.name)
 	fkExpr, merr := b.maskedColSQL(tgtMeta, tgtAlias, fc.prop, rawCol)
 	if merr != nil {
-		return "", "", merr
+		return "", "", nil, "", merr
 	}
 	if fkExpr == rawCol {
-		return "", fmt.Sprintf("%s::text = %s", rawCol, ident(srcAlias, "_pk")), nil
+		return "", fmt.Sprintf("%s::text = %s", rawCol, ident(srcAlias, "_pk")), nil, "", nil
 	}
-	return "", fmt.Sprintf("(%s)::text = %s", fkExpr, ident(srcAlias, "_pk")), nil
+	return "", fmt.Sprintf("(%s)::text = %s", fkExpr, ident(srcAlias, "_pk")), nil, "", nil
 }
 
 func (b *builder) linkExistsSQL(m *tableMeta, alias string, rl *resolvedLink, tm *tableMeta, t string, sub string) (string, error) {
@@ -818,7 +875,7 @@ func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, dept
 		return fmt.Sprintf("(SELECT %s FROM %s WHERE %s LIMIT 1)", valSQL, fromClause, whereClause), nil
 
 	case d.Aggregate != nil:
-		fromClause, whereClause, finalMeta, finalAlias, err := b.derivedHopJoin(m, alias, d.Aggregate.Link)
+		fromClause, whereClause, finalMeta, finalAlias, edgeMeta, edgeAlias, err := b.derivedHopJoinWithEdge(m, alias, d.Aggregate.Link)
 		if err != nil {
 			return "", err
 		}
@@ -835,12 +892,22 @@ func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, dept
 			}
 			whereClause += " AND (" + wSQL + ")"
 		}
+		aggColExpr := func() (string, error) {
+			if d.Aggregate.EdgeProperty != "" {
+				if edgeMeta == nil || edgeAlias == "" {
+					return "", fmt.Errorf("%w: link %q has no edge properties for derived.aggregate.edgeProperty", ErrInvalidQuery, d.Aggregate.Link)
+				}
+				colSQL, _, err := b.propExpr(edgeMeta, edgeAlias, d.Aggregate.EdgeProperty)
+				return colSQL, err
+			}
+			return b.propExprAtDepth(finalMeta, finalAlias, d.Aggregate.Property, depth+1)
+		}
 		op := strings.ToLower(d.Aggregate.Op)
 		switch op {
 		case "count":
 			aggArg := "*"
-			if d.Aggregate.Property != "" {
-				colSQL, err := b.propExprAtDepth(finalMeta, finalAlias, d.Aggregate.Property, depth+1)
+			if d.Aggregate.Property != "" || d.Aggregate.EdgeProperty != "" {
+				colSQL, err := aggColExpr()
 				if err != nil {
 					return "", err
 				}
@@ -852,7 +919,7 @@ func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, dept
 			}
 			return fmt.Sprintf("COALESCE((SELECT count(%s) FROM %s WHERE %s), 0)%s", aggArg, fromClause, whereClause, cast), nil
 		case "sum", "avg", "min", "max":
-			colSQL, err := b.propExprAtDepth(finalMeta, finalAlias, d.Aggregate.Property, depth+1)
+			colSQL, err := aggColExpr()
 			if err != nil {
 				return "", err
 			}
@@ -944,13 +1011,18 @@ func (b *builder) derivedLiteral(targetProp *spec.Property, op string, lit any) 
 }
 
 func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string) (fromClause, whereClause string, finalMeta *tableMeta, finalAlias string, err error) {
+	fromClause, whereClause, finalMeta, finalAlias, _, _, err = b.derivedHopJoinWithEdge(rootMeta, rootAlias, linkPath)
+	return fromClause, whereClause, finalMeta, finalAlias, err
+}
+
+func (b *builder) derivedHopJoinWithEdge(rootMeta *tableMeta, rootAlias, linkPath string) (fromClause, whereClause string, finalMeta *tableMeta, finalAlias string, lastEdgeMeta *tableMeta, lastEdgeAlias string, err error) {
 	hops := strings.Split(linkPath, ".")
 	var froms, wheres []string
 	curMeta, curAlias := rootMeta, rootAlias
 	for _, hop := range hops {
 		rl, rerr := resolveLink(b.ont, curMeta.ot.APIName, hop)
 		if rerr != nil {
-			return "", "", nil, "", rerr
+			return "", "", nil, "", nil, "", rerr
 		}
 		var tm *tableMeta
 		var merr error
@@ -960,16 +1032,16 @@ func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string
 			tm, merr = meta(b.ont, rl.target)
 		}
 		if merr != nil {
-			return "", "", nil, "", merr
+			return "", "", nil, "", nil, "", merr
 		}
 		tRel, terr := b.relationFrom(tm)
 		if terr != nil {
-			return "", "", nil, "", terr
+			return "", "", nil, "", nil, "", terr
 		}
 		tAlias := b.alias()
-		extraFrom, joinWhere, jerr := b.linkJoinCond(curMeta, curAlias, rl, tm, tAlias)
+		extraFrom, joinWhere, em, ea, jerr := b.linkJoinCondWithEdge(curMeta, curAlias, rl, tm, tAlias, nil)
 		if jerr != nil {
-			return "", "", nil, "", jerr
+			return "", "", nil, "", nil, "", jerr
 		}
 		if extraFrom != "" {
 			froms = append(froms, extraFrom)
@@ -978,14 +1050,15 @@ func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string
 		wheres = append(wheres, joinWhere, "NOT "+ident(tAlias, "_deleted"))
 		acc, aerr := b.accessCond(tm, tAlias)
 		if aerr != nil {
-			return "", "", nil, "", aerr
+			return "", "", nil, "", nil, "", aerr
 		}
 		if acc != "TRUE" {
 			wheres = append(wheres, "("+acc+")")
 		}
 		curMeta, curAlias = tm, tAlias
+		lastEdgeMeta, lastEdgeAlias = em, ea
 	}
-	return strings.Join(froms, ", "), strings.Join(wheres, " AND "), curMeta, curAlias, nil
+	return strings.Join(froms, ", "), strings.Join(wheres, " AND "), curMeta, curAlias, lastEdgeMeta, lastEdgeAlias, nil
 }
 
 // CompileSearchSQL builds the parameterized SQL statement for SearchQuery (exported for SQL plan unit tests).

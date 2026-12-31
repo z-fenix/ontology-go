@@ -767,7 +767,11 @@ func (te *temporalEvaluator) evalObjectSet(ctx context.Context, def *objstore.Ob
 		if err != nil {
 			return nil, "", err
 		}
-		hops := strings.Split(strings.TrimSpace(def.SearchAround.Link), ".")
+		rawLink := strings.TrimSpace(def.SearchAround.Link)
+		hops := strings.Split(rawLink, ".")
+		if len(hops) > 1 && def.SearchAround.EdgeWhere != nil {
+			return nil, "", apperr.BadRequest("INVALID_QUERY", "edgeWhere cannot be combined with multi-hop dotted link %q; use nested searchAround nodes", rawLink)
+		}
 		cur := src
 		var targetTyp string
 		for _, hop := range hops {
@@ -783,7 +787,35 @@ func (te *temporalEvaluator) evalObjectSet(ctx context.Context, def *objstore.Ob
 				if err != nil {
 					return nil, "", err
 				}
+				var edgeOT *spec.ObjectType
+				if def.SearchAround.EdgeWhere != nil {
+					nav, ok := te.ont.Navigate(o.Ref.Type, hop)
+					if !ok || nav.Link == nil {
+						return nil, "", apperr.BadRequest("INVALID_LINK", "unknown link navigation %q on %s", hop, o.Ref.Type)
+					}
+					switch {
+					case nav.Link.ViaObjectType != nil:
+						edgeOT = te.ont.ObjectTypes[nav.Link.ViaObjectType.ObjectType]
+					case nav.Link.JoinTable != nil:
+						edgeOT = &spec.ObjectType{
+							APIName:       "link:" + nav.Link.APIName,
+							Properties:    nav.Link.Properties,
+							PropertyOrder: nav.Link.PropertyOrder,
+						}
+					default:
+						return nil, "", apperr.BadRequest("INVALID_QUERY", "edgeWhere is only supported on joinTable or viaObjectType links; %q has no edge properties", nav.Link.APIName)
+					}
+				}
 				for _, lo := range linked {
+					if def.SearchAround.EdgeWhere != nil {
+						okEdge, eerr := evalWhereForActor(ctx, edgeOT, lo.EdgeProps, def.SearchAround.EdgeWhere)
+						if eerr != nil {
+							return nil, "", eerr
+						}
+						if !okEdge {
+							continue
+						}
+					}
 					if !seen[lo.Ref] {
 						seen[lo.Ref] = true
 						next = append(next, lo)
@@ -1072,9 +1104,13 @@ func (s *Service) temporalLinks(ctx context.Context, c Caller, ont *spec.Compile
 	}
 	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil && len(n.Link.Properties) > 0 {
 		level := s.Clearances.LevelFor(c.Groups, c.Clearance)
+		actor := c.ActorContext()
 		for i, o := range objs {
 			if len(o.EdgeProps) > 0 {
-				lp, lred := authz.RedactLinkWithMarkings(n.Link, o.EdgeProps, level, c.Markings)
+				lp, lred, merr := authz.RedactLinkWithMasking(n.Link, o.EdgeProps, level, c.Markings, actor)
+				if merr != nil {
+					return nil, apperr.New(http.StatusInternalServerError, "MASKING_POLICY_ERROR", "edge maskingPolicy evaluation failed").Wrap(merr)
+				}
 				vs[i].LinkProperties = lp
 				vs[i].LinkRedacted = lred
 			}

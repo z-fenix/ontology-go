@@ -88,6 +88,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | LT005 | 错误 | joinTable 的 connector 未声明：joinTable.connector 必须在 ontology.connectors 中声明。 |
 | LT006 | 错误 | 链接边属性非法：边属性只能声明在 joinTable 多对多链接上，不支持 vector 类型，且列名不得冲突。 |
 | LT009 | 错误 | 对象化关系（viaObjectType）配置非法：viaObjectType 必须指向已存在的物化对象类型，fromProperty 与 toProperty 必须为该对象上两个不同的存储标量属性且类型分别与两端主键一致。 |
+| LT010 | 错误 | 链接边属性单元格级动态脱敏策略（maskingPolicy）非法：linkType.properties 上的 maskingPolicy 仅允许声明在 joinTable 链接的标量边属性上；combine 仅支持 ALL/ANY，maskMode 仅支持 NULL/LAST4/EMAIL/SHA256_PREFIX（其中 LAST4/EMAIL 仅限 string），rules 不可为空且表达式仅允许引用同一链接已声明的合法受控边属性与主体属性。 |
 | HC001 | 错误 | 数据新鲜度质检配置非法：healthChecks.freshness.maxSyncLagMinutes 必须大于 0 且 severity 合法。 |
 | HC002 | 错误 | 数据完整性质检配置非法：healthChecks.completeness 引用的属性必须是存储列，maxNullRatio 必须在 [0, 1] 之间。 |
 | HC003 | 错误 | 引用完整性质检配置非法：healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。 |

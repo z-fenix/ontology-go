@@ -81,6 +81,7 @@ export function VertexGraphAnalyticsBar({
   const [topoSeedType, setTopoSeedType] = useState(objectTypeNames[0] || "");
   const [topoSeedPk, setTopoSeedPk] = useState("");
   const [topoMaxHops, setTopoMaxHops] = useState(3);
+  const [topoWeightProperty, setTopoWeightProperty] = useState("");
   const [topoDirected, setTopoDirected] = useState(false);
   const [topoCompareBaseline, setTopoCompareBaseline] = useState(true);
   const [topoBusy, setTopoBusy] = useState(false);
@@ -133,6 +134,7 @@ export function VertexGraphAnalyticsBar({
   const [toType, setToType] = useState(objectTypeNames[Math.min(1, objectTypeNames.length - 1)] || objectTypeNames[0] || "");
   const [toPk, setToPk] = useState("");
   const [maxHops, setMaxHops] = useState(4);
+  const [pathWeightProperty, setPathWeightProperty] = useState("");
   const [pathLoading, setPathLoading] = useState(false);
   const [pathResult, setPathResult] = useState<ShortestPathResult | null>(null);
 
@@ -327,6 +329,7 @@ export function VertexGraphAnalyticsBar({
         from: { objectType: fromType, pk: fromPk.trim() },
         to: { objectType: toType, pk: toPk.trim() },
         maxHops,
+        ...(pathWeightProperty.trim() ? { weightProperty: pathWeightProperty.trim() } : {}),
       });
       setPathResult(res);
     } catch (e) {
@@ -355,6 +358,7 @@ export function VertexGraphAnalyticsBar({
         maxHops: topoMaxHops,
         algorithms: ["pagerank", "degree", "betweenness", "components"],
         directed: topoDirected,
+        ...(topoWeightProperty.trim() ? { weightProperty: topoWeightProperty.trim() } : {}),
         compareBaseline: Boolean(session.scenarioId) && topoCompareBaseline,
         ...(session.scenarioId ? { scenarioId: session.scenarioId } : {}),
       });
@@ -517,6 +521,18 @@ export function VertexGraphAnalyticsBar({
                   <option key={n} value={String(n)}>{n}</option>
                 ))}
               </Select>
+            </div>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>
+                {t("vertexTopology.weightPropertyLabel")}
+              </div>
+              <Input
+                value={topoWeightProperty}
+                onChange={(e) => setTopoWeightProperty(e.target.value)}
+                placeholder={t("vertexTopology.weightPropertyPlaceholder")}
+                className="w-full h-8 text-[12px]"
+                data-testid="vertex-topology-weight-property"
+              />
             </div>
             <div className="col-span-2 flex flex-col gap-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -870,6 +886,16 @@ export function VertexGraphAnalyticsBar({
               </Select>
             </div>
             <div className="col-span-2 min-w-0">
+              <div className="text-[11px] mb-1 truncate" style={{ color: "var(--text-muted)" }}>{t("vertexGraph.weightPropertyLabel")}</div>
+              <Input
+                value={pathWeightProperty}
+                onChange={(e) => setPathWeightProperty(e.target.value)}
+                placeholder={t("vertexGraph.weightPropertyPlaceholder")}
+                className="w-full h-8 text-[12px]"
+                data-testid="vertex-path-weight-property"
+              />
+            </div>
+            <div className="col-span-2 min-w-0">
               <Button
                 size="sm"
                 variant="primary"
@@ -895,10 +921,17 @@ export function VertexGraphAnalyticsBar({
                 ) : undefined
               }
             >
-              <div className="text-[12px]">
-                {pathResult.found
-                  ? t("vertexGraph.pathFound", { hops: pathResult.hops, visited: pathResult.visitedCount })
-                  : t("vertexGraph.pathNotFound", { maxHops, visited: pathResult.visitedCount })}
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <span>
+                  {pathResult.found
+                    ? t("vertexGraph.pathFound", { hops: pathResult.hops, visited: pathResult.visitedCount })
+                    : t("vertexGraph.pathNotFound", { maxHops, visited: pathResult.visitedCount })}
+                </span>
+                {pathResult.found && pathResult.totalWeight !== undefined && (
+                  <Badge tone="amber" mono data-testid="vertex-path-total-weight">
+                    {t("vertexGraph.totalWeightBadge", { weight: Number(pathResult.totalWeight.toFixed(4)) })}
+                  </Badge>
+                )}
               </div>
               {pathResult.found && (
                 <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -907,7 +940,8 @@ export function VertexGraphAnalyticsBar({
                       <Badge tone="blue">{n.objectType}/{n.pk}</Badge>
                       {idx < pathResult.edges.length && (
                         <span className="text-[11px] font-mono-num opacity-75">
-                          —{pathResult.edges[idx].navName}→
+                          —{pathResult.edges[idx].navName}
+                          {pathResult.edges[idx].weight !== undefined ? ` (w=${pathResult.edges[idx].weight})` : ""}→
                         </span>
                       )}
                     </span>

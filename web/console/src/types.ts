@@ -4453,6 +4453,7 @@ export interface MediaChunkHit {
 export interface NL2QueryRequest {
   ontology?: string;
   objectType?: string;
+  interfaceType?: string;
   query: string;
   mode?: "live" | "deterministic";
   provider?: string;
@@ -4469,6 +4470,17 @@ export interface NL2QueryFilterChip {
   summary: string;
 }
 
+export interface NL2QueryHopChip {
+  id: string;
+  link: string;
+  linkLabel: string;
+  targetType: string;
+  targetLabel: string;
+  edgeChips?: NL2QueryFilterChip[];
+  targetChips?: NL2QueryFilterChip[];
+  summary: string;
+}
+
 export interface NL2QueryAggregate {
   groupBy?: string[];
   metrics?: Array<{
@@ -4481,11 +4493,14 @@ export interface NL2QueryAggregate {
 
 export interface NL2QueryResult {
   ontology: string;
-  objectType: string;
+  objectType?: string;
+  interfaceType?: string;
   mode: string;
   provider?: string;
   model?: string;
   where?: Record<string, unknown>;
+  objectSet?: Record<string, unknown>;
+  hops?: NL2QueryHopChip[];
   aggregate?: NL2QueryAggregate;
   sort?: string[];
   limit?: number;
@@ -6168,7 +6183,7 @@ export interface GeneratedSDKPreview {
 
 // ---------- Governed Watermarked Export, Four-Eyes Security Governance & Access What-If ----------
 
-export type GovernedExportFormat = "csv" | "xlsx";
+export type GovernedExportFormat = "csv" | "xlsx" | "parquet";
 
 export interface GovernedExportJob {
   id: string;
@@ -6322,6 +6337,7 @@ export interface ShortestPathRequest {
   maxHops?: number;
   maxVisited?: number;
   linkTypes?: string[];
+  weightProperty?: string;
   asOf?: string;
 }
 
@@ -6341,11 +6357,13 @@ export interface GraphPathEdge {
   toPk: string;
   linkType: string;
   navName: string;
+  weight?: number;
 }
 
 export interface ShortestPathResult {
   found: boolean;
   hops: number;
+  totalWeight?: number;
   visitedCount: number;
   path: GraphPathNode[];
   edges: GraphPathEdge[];
@@ -6368,6 +6386,7 @@ export interface GraphAnalyticsRequest {
   algorithms?: Array<"pagerank" | "degree" | "betweenness" | "components" | string>;
   directed?: boolean;
   dampingFactor?: number;
+  weightProperty?: string;
   scenarioId?: string;
   compareBaseline?: boolean;
   includeEdges?: boolean;
@@ -6812,6 +6831,7 @@ export interface TimeSeriesFormulaStep {
     | "binaryOp"
     | "zscoreAnomaly"
     | "detectWindows"
+    | "detectAnomalies"
     | "convertUnit"
     | "forecast";
   input?: string;
@@ -6827,7 +6847,7 @@ export interface TimeSeriesFormulaStep {
   maxGap?: string;
   fromUnit?: string;
   toUnit?: string;
-  method?: "linear" | "holt_winters";
+  method?: "linear" | "holt_winters" | "rolling_zscore" | "rolling_mad";
   forecastMethod?: "linear" | "holt_winters";
   horizonSteps?: number;
   periodSteps?: number;
@@ -6861,6 +6881,7 @@ export interface TimeSeriesCorrelateRequest {
   agg?: string;
   maxLagSteps?: number;
   limit?: number;
+  allowCrossDimension?: boolean;
   ontologyVersion?: number;
 }
 
@@ -6878,6 +6899,10 @@ export interface TimeSeriesCorrelateResult {
   stepIntervalSeconds: number;
   alignedPointCount: number;
   maxLagSteps: number;
+  leftUnit?: string;
+  rightUnit?: string;
+  dimension?: string;
+  unitConverted?: boolean;
   bestPearsonLag: number;
   bestPearson: number;
   bestSpearmanLag: number;
@@ -6935,9 +6960,11 @@ export interface TimeSeriesFormulaSeries {
   alias: string;
   op?: string;
   unit?: string;
+  dimension?: string;
   anomalyCount?: number;
   points: TimeSeriesFormulaPoint[];
   windows?: TimeWindow[];
+  detectedWindows?: TimeWindow[];
   windowsTruncated?: boolean;
 }
 
