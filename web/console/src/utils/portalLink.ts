@@ -14,6 +14,7 @@ export type PortalDestination =
   | { kind: "home" }
   | { kind: "inbox" }
   | { kind: "approvals"; target: ApprovalTarget }
+  | { kind: "report"; ontology: string; reportId?: string; snapshotId?: string }
   | { kind: "app"; ontology: string; appName: string; pageId?: string; savedViewId?: string }
   | { kind: "console"; page: ConsolePage };
 
@@ -27,7 +28,8 @@ export function resolvePortalLink(
   apps: ReadonlyArray<{ ontology: string; appName: string }> = [],
 ): PortalDestination {
   const params = new URLSearchParams(link.slice(link.indexOf("?") + 1));
-  const page = params.get("page") ?? "";
+  // Messages from before 1.4.0 have module=reports.
+  const page = params.get("page") ?? (params.get("module") === "reports" ? "reports" : "");
   const appName = params.get("app");
   if (appName) {
     const homes = apps.filter((a) => a.appName === appName).map((a) => a.ontology);
@@ -47,6 +49,10 @@ export function resolvePortalLink(
       const id = params.get("approval") ?? params.get("run");
       return id ? { kind: "approvals", target: { ...target, kind: "agents", id } } : { kind: "console", page: "other" };
     }
+    case "reports":
+      return {
+        kind: "report", ...target, reportId: params.get("reportId") || undefined, snapshotId: params.get("snapshotId") || undefined,
+      };
     case "explorer":
       return { kind: "console", page: "object-explorer" };
     default:

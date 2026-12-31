@@ -4702,7 +4702,9 @@ paths:
                   description: User names.
                 deliveryKey:
                   type: string
-                  description: Names the occasion. A repeated request with the same key about the same object returns what the first one made.
+                  description: >-
+                    Names the occasion. A repeated request with the same key about the same object returns what the first
+                    one made, or waits for it. With a key, the work goes on when the caller stops waiting.
       responses:
         '200':
           description: An earlier request with this deliveryKey had made the dossiers.
@@ -6770,16 +6772,13 @@ components:
           type: string
         snapshots:
           type: array
+          description: The dossiers without anything about their content, which the automation may not be allowed to see.
           items:
             type: object
             properties:
               snapshotId:
                 type: string
               recipientId:
-                type: string
-              filename:
-                type: string
-              sha256:
                 type: string
               expiresAt:
                 type: string

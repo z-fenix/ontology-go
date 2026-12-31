@@ -18,6 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import {
   createPortalWorkspace,
+  downloadLiveReportSnapshot,
   exportLiveReportPDF,
   getCompiledOntology,
   getWorkshopApp,
@@ -27,6 +28,7 @@ import {
 import { deployment } from "../deployment";
 import { Spinner, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
 import type {
   CompiledOntology,
   EvaluatedLiveReport,
@@ -36,6 +38,7 @@ import type {
   WorkshopAppSpec,
 } from "../types";
 import { resolvePortalLink, type ConsolePage } from "../utils/portalLink";
+import { saveBlob } from "../utils/saveBlob";
 import {
   EmptyStateView,
   ModernButton,
@@ -218,6 +221,37 @@ export function BusinessPortalShell({
     [session, onOpenWorkshopApp],
   );
 
+  const openEmbeddedReport = useCallback(
+    async (ontologyName: string, reportId: string) => {
+      setStageLoading(true);
+      setStageError("");
+      try {
+        const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+        const evaluated = await renderLiveReport(cfg, reportId);
+        setEmbeddedReport({ ontology: ontologyName, reportId, evaluated });
+        setStage("report-detail");
+      } catch (e) {
+        setStageError((e as Error).message || "Failed to load report");
+      } finally {
+        setStageLoading(false);
+      }
+    },
+    [session],
+  );
+
+  const downloadSnapshot = useCallback(
+    async (ontologyName: string, snapshotId: string) => {
+      try {
+        const res = await downloadLiveReportSnapshot({ ...session, ontology: ontologyName }, snapshotId);
+        saveBlob(res.blob, res.filename);
+        pushToast(t("liveReports.snapDownloadedToast", { filename: res.filename }), { tone: "success" });
+      } catch (e) {
+        pushToast(translateApiError(e, t), { tone: "error" });
+      }
+    },
+    [session, pushToast, t],
+  );
+
   const applyPortalLink = useCallback(
     (link: string, fallbackOntology?: string) => {
       if (!link) return;
@@ -245,6 +279,17 @@ export function BusinessPortalShell({
         setStage("approvals");
         return;
       }
+      if (resolved.kind === "report") {
+        setConsoleOnlyNotice(null);
+        setAppAccessDenied("");
+        setStage("reports");
+        if (resolved.snapshotId) {
+          void downloadSnapshot(resolved.ontology, resolved.snapshotId);
+        } else if (resolved.reportId) {
+          void openEmbeddedReport(resolved.ontology, resolved.reportId);
+        }
+        return;
+      }
       if (resolved.kind === "app") {
         setConsoleOnlyNotice(null);
         const accessible = portalMe.accessibleApps.find(
@@ -268,7 +313,7 @@ export function BusinessPortalShell({
       setAppAccessDenied("");
       setConsoleOnlyNotice(resolved.page);
     },
-    [session.ontology, portalMe.accessibleApps, portalMe.canSwitchConsole, onOpenConsoleLink, openEmbeddedApp],
+    [session.ontology, portalMe.accessibleApps, portalMe.canSwitchConsole, onOpenConsoleLink, openEmbeddedApp, openEmbeddedReport, downloadSnapshot],
   );
 
   const appliedInitialLinkRef = useRef<string>("");
@@ -290,36 +335,12 @@ export function BusinessPortalShell({
     [onOpenNotification, applyPortalLink],
   );
 
-  const openEmbeddedReport = async (ontologyName: string, reportId: string) => {
-    setStageLoading(true);
-    setStageError("");
-    try {
-      const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
-      const evaluated = await renderLiveReport(cfg, reportId);
-      setEmbeddedReport({ ontology: ontologyName, reportId, evaluated });
-      setStage("report-detail");
-    } catch (e) {
-      setStageError((e as Error).message || "Failed to load report");
-    } finally {
-      setStageLoading(false);
-    }
-  };
-
   const handleExportReportPdf = async () => {
     if (!embeddedReport) return;
     try {
       const cfg: SessionConfig = { ...session, ontology: embeddedReport.ontology };
       const res = await exportLiveReportPDF(cfg, embeddedReport.reportId);
-      if (res.blob) {
-        const url = URL.createObjectURL(res.blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = res.filename || `${embeddedReport.reportId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      }
+      if (res.blob) saveBlob(res.blob, res.filename || `${embeddedReport.reportId}.pdf`);
       pushToast(isEn ? "Report PDF exported" : "简报 PDF 已导出", { tone: "success" });
     } catch (e) {
       pushToast((e as Error).message || "PDF export failed", { tone: "error" });

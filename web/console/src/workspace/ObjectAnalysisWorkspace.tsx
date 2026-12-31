@@ -10,6 +10,7 @@ import {
   TemporalHistoryBanner,
   ViewSwitch,
 } from "../primitives";
+import type { LinkedReport } from "./navigation";
 
 const ObjectExplorerView = lazy(() =>
   import("../modules/ObjectExplorerView").then((m) => ({ default: m.ObjectExplorerView })),
@@ -36,6 +37,7 @@ export interface ObjectAnalysisWorkspaceProps {
   explorerFocusHint?: { type: string; pk: string; tab?: string } | null;
   vertexSeedHint?: ObjectView | null;
   linkedApprovalId?: string;
+  linkedReport?: LinkedReport | null;
   initialAppName?: string;
   initialPageId?: string;
   initialSavedViewId?: string;
@@ -58,6 +60,7 @@ export function ObjectAnalysisWorkspace({
   explorerFocusHint = null,
   vertexSeedHint = null,
   linkedApprovalId = "",
+  linkedReport = null,
   initialAppName = "",
   initialPageId = "",
   initialSavedViewId = "",
@@ -247,7 +250,9 @@ export function ObjectAnalysisWorkspace({
                   onOpenModelStudio={onOpenModelStudio}
                 />
               )}
-              {mode === "reports" && <LiveReportsView ontology={ontology} session={session} />}
+              {mode === "reports" && (
+                <LiveReportsView ontology={ontology} session={session} linkedReport={linkedReport} onLinkFollowed={onLinkFollowed} />
+              )}
               {mode === "workshop" && (
                 <div className="p-5">
                   <WorkshopAppsView

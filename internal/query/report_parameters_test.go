@@ -228,16 +228,53 @@ func TestReportRefusesInvalidObjectSetParameter(t *testing.T) {
 		"list with null":          []any{"B-1001", nil},
 		"two operators":           map[string]any{"base": aircraft["base"], "union": []any{aircraft}},
 		"unknown operator inside": map[string]any{"filter": map[string]any{"from": map[string]any{"foo": 1}, "where": map[string]any{"isNull": map[string]any{"field": "status"}}}},
+		"base without a type":     map[string]any{"base": map[string]any{}},
+		"union of nothing":        map[string]any{"union": []any{}},
+		"unknown object type":     map[string]any{"base": map[string]any{"objectType": "Submarine"}},
+		"another object type":     map[string]any{"base": map[string]any{"objectType": "WorkOrder"}},
+		"unknown property":        map[string]any{"filter": map[string]any{"from": aircraft, "where": map[string]any{"isNull": map[string]any{"field": "wings"}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ev, err := svc.EvaluateLiveReportWithParams(ctx, reportParamCaller, rpt.ID, map[string]any{"fleet": fleet})
+			given := map[string]any{"fleet": fleet}
+			ev, err := svc.EvaluateLiveReportWithParams(ctx, reportParamCaller, rpt.ID, given)
 			if err == nil {
 				t.Fatalf("no error; sections cover %v", sectionObjects(ev))
 			}
-			if ae := apperr.As(err); ae == nil || ae.HTTPStatus != http.StatusBadRequest || ae.Code != "INVALID_REPORT_PARAMS" {
-				t.Fatalf("error %v, want 400 INVALID_REPORT_PARAMS", err)
+			wantMissingParams(t, err, "fleet")
+			_, err = svc.PreviewLiveReport(ctx, reportParamCaller, rpt.ID, given)
+			wantMissingParams(t, err, "fleet")
+			_, err = svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, CreateLiveReportSubscriptionRequest{
+				Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"alice"}, Parameters: given,
+			})
+			wantMissingParams(t, err, "fleet")
+			params := []LiveReportParameter{{Name: "fleet", Kind: "objectSet", ObjectType: "Aircraft", DefaultValue: fleet}}
+			if _, err = svc.UpdateLiveReport(ctx, reportParamCaller, rpt.ID, UpdateLiveReportRequest{Parameters: &params}); apperr.As(err) == nil || apperr.As(err).Code != "INVALID_REPORT" {
+				t.Errorf("saved as a default: error %v, want 400 INVALID_REPORT", err)
 			}
 		})
+	}
+}
+
+func TestSensitivityOfAReportCountsTheTypesInItsObjectSet(t *testing.T) {
+	svc, _, _ := newFleetReportService(t)
+	ont := svc.Ontologies.(quiverTestOntSource).ont
+	ont.InterfaceTypes = map[string]*spec.InterfaceType{"Asset": {APIName: "Asset"}}
+	ont.ObjectTypes["Aircraft"].Implements = []string{"Asset"} // has restricted properties
+	ont.ObjectTypes["WorkOrder"].Implements = []string{"Asset"}
+	ctx := tenant.WithOrg(context.Background(), "default")
+	rpt, err := svc.CreateLiveReport(ctx, reportParamCaller, CreateLiveReportRequest{
+		Title: "Assets", Visibility: SavedVisibilityOrg,
+		Parameters: []LiveReportParameter{{Name: "assets", Kind: "objectSet", InterfaceType: "Asset"}},
+		Sections:   []LiveReportSection{{ID: "list", Kind: "table", Title: "List", ObjectType: "WorkOrder", ObjectSetParam: "assets"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateLiveReport: %v", err)
+	}
+	for typ, want := range map[string]string{"Aircraft": string(spec.SensRestricted), "WorkOrder": string(spec.SensInternal)} {
+		ev, err := svc.EvaluateLiveReportWithParams(ctx, reportParamCaller, rpt.ID, map[string]any{"assets": map[string]any{"base": map[string]any{"objectType": typ}}})
+		if err != nil || ev.Sensitivity != want {
+			t.Errorf("a set of %s: %+v, error %v; want sensitivity %s", typ, ev, err, want)
+		}
 	}
 }
 
@@ -459,9 +496,38 @@ func TestReportSubscriptionNeedsRequiredParameters(t *testing.T) {
 	if err != nil || !stored.NextRunAt.After(now) {
 		t.Errorf("next run %v is not after %v (error %v)", stored.NextRunAt, now, err)
 	}
-	disabled := false
+	disabled, enabled := false, true
 	if _, err := svc.UpdateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, sub.ID, UpdateLiveReportSubscriptionRequest{Enabled: &disabled}); err != nil {
 		t.Errorf("an incomplete subscription cannot be disabled: %v", err)
+	}
+	_, err = svc.UpdateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, sub.ID, UpdateLiveReportSubscriptionRequest{Enabled: &enabled})
+	wantMissingParams(t, err, "region")
+}
+
+func TestScheduledRunWithAnObjectSetThatBecameInvalidIsRefused(t *testing.T) {
+	svc, _, rpt := newFleetReportService(t)
+	inbox := notify.NewMemStore()
+	svc.Notify = notify.NewService(inbox, nil, nil, nil)
+	svc.ReportBlobs = attachment.NewMemBlobStorage("http://s3.local/reports")
+	ctx := tenant.WithOrg(context.Background(), "default")
+	sub, err := svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, CreateLiveReportSubscriptionRequest{
+		Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"bob"},
+		Parameters: map[string]any{"fleet": map[string]any{"base": map[string]any{"objectType": "Aircraft"}}},
+	})
+	if err != nil {
+		t.Fatalf("CreateLiveReportSubscription: %v", err)
+	}
+	// The report now takes a set of another type.
+	params := []LiveReportParameter{{Name: "fleet", Kind: "objectSet", ObjectType: "WorkOrder"}}
+	if _, err := svc.UpdateLiveReport(ctx, reportParamCaller, rpt.ID, UpdateLiveReportRequest{Parameters: &params}); err != nil {
+		t.Fatalf("UpdateLiveReport: %v", err)
+	}
+	if n, _, err := svc.DispatchDueReportSubscriptions(ctx, sub.NextRunAt.Add(time.Second)); err != nil || n != 0 {
+		t.Errorf("dispatched %d, error %v; want none", n, err)
+	}
+	items, _, err := inbox.ListInbox(ctx, reportParamCaller.ID, notify.InboxFilter{Limit: 10})
+	if err != nil || len(items) != 1 || !strings.Contains(items[0].Body, "fleet") || !strings.HasPrefix(items[0].DeepLink, "?page=reports&") {
+		t.Errorf("inbox of the subscription's creator %+v, error %v; want one message that names the parameter", items, err)
 	}
 }
 

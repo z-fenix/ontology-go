@@ -405,12 +405,8 @@ func invokeActionName(ctx context.Context, applier Applier, at *spec.AutomationT
 	})
 }
 
-// stepKey names a step in the run for o, so that a repeated run does not do its work twice.
-func stepKey(ont *spec.CompiledOntology, o occasion, stepID string) string {
-	run := o.cause
-	if run == "" {
-		run = o.trigger
-	}
+// stepKey names a step in a run, so that a repeated run does not do its work twice.
+func stepKey(ont *spec.CompiledOntology, run, stepID string) string {
 	return fmt.Sprintf("automate:%s:%s:step:%s", ont.APIName, run, stepID)
 }
 
@@ -498,7 +494,7 @@ func (l launcher) executeEffectsPipeline(
 			res.actionType = step.Action.Type
 			res.renderedParams = params
 
-			idemKey := stepKey(ont, o, step.ID)
+			idemKey := stepKey(ont, o.key(), step.ID)
 			ares, aerr := invokeActionName(ctx, l.applier, at, step.Action.Type, params, o.causalDepth+1, idemKey)
 			var ae *apperr.Error
 			if errors.As(aerr, &ae) && ae.Code == "IDEMPOTENCY_KEY_REUSED" {
@@ -623,6 +619,11 @@ func (l launcher) executeEffectsPipeline(
 				}
 				just = fmt.Sprint(rj)
 			}
+			// A failed step may have delivered, and only its answer got lost. A retry therefore names the first run.
+			run := o.firstRun
+			if run == "" {
+				run = o.key()
+			}
 			dres, derr := deliverer.DeliverDossier(ctx, ont.APIName, at.APIName, DossierDeliveryRequest{
 				ReportID:      ds.ReportID,
 				ParameterName: ds.ParameterName,
@@ -631,7 +632,7 @@ func (l launcher) executeEffectsPipeline(
 				Parameters:    paramsMap,
 				Justification: just,
 				Recipients:    ds.Recipients,
-				DeliveryKey:   stepKey(ont, o, step.ID),
+				DeliveryKey:   stepKey(ont, run, step.ID),
 			})
 			if derr != nil {
 				stepErr = derr

@@ -3,11 +3,15 @@ package query
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/audit"
@@ -22,15 +26,32 @@ import (
 // countingBlobs knows which objects are stored.
 type countingBlobs struct {
 	*attachment.MemBlobStorage
-	keys map[string]bool
+	mu        sync.Mutex
+	keys      map[string]bool
+	puts      int
+	beforePut func(context.Context) error
+	deleteErr error
 }
 
 func (b *countingBlobs) PutObject(ctx context.Context, key, contentType string, data []byte) error {
+	if b.beforePut != nil {
+		if err := b.beforePut(ctx); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.keys[key] = true
+	b.puts++
 	return b.MemBlobStorage.PutObject(ctx, key, contentType, data)
 }
 
 func (b *countingBlobs) DeleteObject(ctx context.Context, key string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
 	delete(b.keys, key)
 	return b.MemBlobStorage.DeleteObject(ctx, key)
 }
@@ -101,19 +122,16 @@ func TestDossierDeliveryGivesEachRecipientTheirOwnFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
-	byUser := map[string]LiveReportSnapshot{}
+	byUser := map[string]DeliveredDossier{}
 	for _, sn := range out.Snapshots {
 		byUser[sn.RecipientID] = sn
 	}
-	if len(out.Snapshots) != 2 || byUser["alice"].ID == "" || byUser["bob"].ID == "" {
+	if len(out.Snapshots) != 2 || byUser["alice"].SnapshotID == "" || byUser["bob"].SnapshotID == "" {
 		t.Fatalf("snapshots %+v, want one for alice and one for bob", out.Snapshots)
 	}
 	want := []SkippedDossierRecipient{{"carol", "REPORT_NOT_FOUND"}, {"dave", "RECIPIENT_NOT_ACTIVE"}}
 	if !slices.Equal(out.SkippedRecipients, want) {
 		t.Errorf("skipped %+v, want %+v", out.SkippedRecipients, want)
-	}
-	if byUser["alice"].S3Key != "" {
-		t.Error("the answer tells where the file is in object storage")
 	}
 
 	// Rendered with the rights of the recipient, not of the automation: only bob's copy lacks the budget.
@@ -141,7 +159,7 @@ func TestDossierDeliveryGivesEachRecipientTheirOwnFile(t *testing.T) {
 			t.Errorf("messages to %s: %+v", user, msgs)
 		}
 	}
-	if _, _, err := f.svc.DownloadReportSnapshot(f.ctx, Caller{ID: "bob", OrgID: "default"}, byUser["alice"].ID); err == nil {
+	if _, _, err := f.svc.DownloadReportSnapshot(f.ctx, Caller{ID: "bob", OrgID: "default"}, byUser["alice"].SnapshotID); err == nil {
 		t.Error("bob can download the file of alice")
 	}
 	jobs, err := f.svc.ListLiveReportDossierJobs(f.ctx, reportParamCaller, f.report.ID, 10)
@@ -220,5 +238,161 @@ func TestRecipientsAreReadWithTheirOwnMarkings(t *testing.T) {
 	}
 	if marks, _ := objstore.CallerMarkingsFrom(callerCtx(recCtx, recipient)); len(marks) != 0 {
 		t.Errorf("markings %v come back when a service method takes the context", marks)
+	}
+}
+
+func TestDossierDeliveryTellsTheAutomationNoReportData(t *testing.T) {
+	f := newDossierDelivery(t)
+	title := "Budget {{params.aircraft.secretBudget}}"
+	if _, err := f.svc.UpdateLiveReport(f.ctx, reportParamCaller, f.report.ID, UpdateLiveReportRequest{Title: &title}); err != nil {
+		t.Fatalf("UpdateLiveReport: %v", err)
+	}
+	req := f.request("alice")
+	req.Justification = ""
+	_, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, req)
+	ae := apperr.As(err)
+	if ae == nil || ae.Code != "EXPORT_JUSTIFICATION_REQUIRED" {
+		t.Fatalf("error %v, want EXPORT_JUSTIFICATION_REQUIRED", err)
+	}
+	if strings.Contains(ae.Message, "990000") || !strings.Contains(ae.Message, f.report.ID) {
+		t.Errorf("message %q, want the ID of the report and nothing that only alice may see", ae.Message)
+	}
+	for _, want := range []string{"first answer", "repeated answer"} {
+		out, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice"))
+		if err != nil || len(out.Snapshots) != 1 {
+			t.Fatalf("%s: %+v, error %v", want, out, err)
+		}
+		if raw, _ := json.Marshal(out); strings.Contains(string(raw), "990000") || strings.Contains(string(raw), "reports/") {
+			t.Errorf("the %s shows data of the report or where the file is: %s", want, raw)
+		}
+	}
+	if own := f.messages(t, "alice"); len(own) != 1 || !strings.Contains(own[0].Title, "990000") {
+		t.Errorf("alice is told %+v, want the title with the budget she may see", own)
+	}
+}
+
+func TestDossierDeliverySurvivesALostConnection(t *testing.T) {
+	f := newDossierDelivery(t)
+	ctx, hangUp := context.WithCancel(f.ctx)
+	f.blobs.beforePut = func(ctx context.Context) error {
+		hangUp()
+		return ctx.Err()
+	}
+	if _, err := f.svc.DeliverReportDossiers(ctx, f.nightly, f.report.ID, f.request("alice", "bob")); err != nil {
+		t.Fatalf("the caller hung up, and nothing was delivered: %v", err)
+	}
+	again, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice", "bob"))
+	if err != nil || !again.Repeated || len(again.Snapshots) != 2 || f.blobs.puts != 2 {
+		t.Errorf("repeated request: %+v, error %v, %d files made; want the two of the first request", again, err, f.blobs.puts)
+	}
+}
+
+func TestDossierDeliveryWorksOnRecipientsTogetherAndOnceForAKey(t *testing.T) {
+	f := newDossierDelivery(t)
+	both, second := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	waiting := 0
+	f.blobs.beforePut = func(context.Context) error {
+		mu.Lock()
+		if waiting++; waiting == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(5 * time.Second):
+			return errors.New("the recipients are served one after the other")
+		}
+		<-second
+		return nil
+	}
+	var wg sync.WaitGroup
+	outs, errs := make([]*DossierDelivery, 2), make([]error, 2)
+	deliver := func(i int) {
+		defer wg.Done()
+		outs[i], errs[i] = f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice", "bob"))
+	}
+	wg.Add(2)
+	go deliver(0)
+	select {
+	case <-both:
+	case <-time.After(6 * time.Second):
+	}
+	go deliver(1) // the caller gave up waiting and asks again while the first request still runs
+	time.Sleep(50 * time.Millisecond)
+	close(second)
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	if outs[0].DossierJobID != outs[1].DossierJobID || f.blobs.puts != 2 || len(f.messages(t, "alice")) != 1 {
+		t.Errorf("%d files made and %d messages to alice, want 2 and 1", f.blobs.puts, len(f.messages(t, "alice")))
+	}
+}
+
+func TestDeletingAReportOrSubscriptionDeletesItsFiles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remove    func(f *dossierDeliveryFixture, subID string) error
+		filesLeft int
+	}{
+		"report": {func(f *dossierDeliveryFixture, _ string) error {
+			return f.svc.DeleteLiveReport(f.ctx, reportParamCaller, f.report.ID)
+		}, 0},
+		"subscription": {func(f *dossierDeliveryFixture, subID string) error {
+			return f.svc.DeleteLiveReportSubscription(f.ctx, reportParamCaller, f.report.ID, subID)
+		}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDossierDelivery(t)
+			if _, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice", "bob")); err != nil {
+				t.Fatalf("deliver: %v", err)
+			}
+			sub, err := f.svc.CreateLiveReportSubscription(f.ctx, reportParamCaller, f.report.ID, CreateLiveReportSubscriptionRequest{
+				Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: []string{"alice"}, Parameters: map[string]any{"aircraft": "B-1001"},
+			})
+			if err != nil {
+				t.Fatalf("CreateLiveReportSubscription: %v", err)
+			}
+			if _, err := f.svc.TriggerLiveReportSubscriptionNow(f.ctx, reportParamCaller, f.report.ID, sub.ID); err != nil || len(f.blobs.keys) != 3 {
+				t.Fatalf("%d files, error %v; want 3", len(f.blobs.keys), err)
+			}
+
+			// While object storage does not answer, nothing is removed: the rows are all that knows the files.
+			f.blobs.deleteErr = errors.New("connection refused")
+			if ae := apperr.As(tc.remove(f, sub.ID)); ae == nil || ae.HTTPStatus != http.StatusServiceUnavailable {
+				t.Errorf("without object storage: error %v, want 503", ae)
+			}
+			if _, err := f.svc.GetLiveReport(f.ctx, reportParamCaller, f.report.ID); err != nil {
+				t.Errorf("the report is gone: %v", err)
+			}
+			f.blobs.deleteErr = nil
+			if err := tc.remove(f, sub.ID); err != nil {
+				t.Fatalf("remove: %v", err)
+			}
+			if len(f.blobs.keys) != tc.filesLeft {
+				t.Errorf("%d files left, want %d", len(f.blobs.keys), tc.filesLeft)
+			}
+		})
+	}
+}
+
+func TestBatchDossierNeedsEveryRequiredParameter(t *testing.T) {
+	svc, rpt := newTailReportService(t)
+	ctx := tenant.WithOrg(context.Background(), "default")
+	for name, req := range map[string]GenerateReportDossiersRequest{
+		"one object":  {ObjectPK: "B-1001", Justification: "Quarterly review"},
+		"two objects": {ObjectPKs: []string{"B-1001", "B-1002"}, Justification: "Quarterly review"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.GenerateLiveReportDossiers(ctx, reportParamCaller, rpt.ID, req)
+			wantMissingParams(t, err, "period")
+		})
+	}
+}
+
+func TestSnapshotLinkOpensTheReportsPage(t *testing.T) {
+	link := snapshotLink(LiveReportSnapshot{ID: "rsnp_1", ReportID: "rpt_1", Ontology: "mro"})
+	if link != "?page=reports&ontology=mro&reportId=rpt_1&snapshotId=rsnp_1" {
+		t.Errorf("link %q does not name the page as the console expects it", link)
 	}
 }

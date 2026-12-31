@@ -17,3 +17,7 @@ ALTER TABLE query.live_report_snapshot
 
 CREATE INDEX IF NOT EXISTS ix_query_live_report_snap_dossier
   ON query.live_report_snapshot (dossier_job_id) WHERE dossier_job_id IS NOT NULL;
+
+-- A retry of a failed automation run asks for the dossiers of that run, which may exist although the run failed.
+ALTER TABLE automate.dead_letter
+  ADD COLUMN IF NOT EXISTS run_key TEXT NOT NULL DEFAULT '';

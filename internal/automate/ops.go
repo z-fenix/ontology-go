@@ -56,6 +56,7 @@ type DeadLetterEntry struct {
 	FailedStepIndex int            `json:"failedStepIndex"`
 	StepOutputs     map[string]any `json:"stepOutputs,omitempty"`
 	OccasionVars    map[string]any `json:"occasionVars,omitempty"`
+	RunKey          string         `json:"-"` // names the run that failed, see occasion.key
 	CreatedAt       time.Time      `json:"createdAt"`
 	ReplayedAt      *time.Time     `json:"replayedAt,omitempty"`
 }
@@ -218,7 +219,7 @@ func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
 	if err := row.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
 		&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
 		&d.Attempts, &d.MaxAttempts, &d.Status, &d.NextRetryAt, &d.LastErrorCode, &d.Retryable,
-		&d.FailedStepIndex, &rawSteps, &rawVars,
+		&d.FailedStepIndex, &rawSteps, &rawVars, &d.RunKey,
 		&d.CreatedAt, &d.ReplayedAt); err != nil {
 		return d, err
 	}
@@ -286,13 +287,13 @@ func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) er
 INSERT INTO automate.dead_letter
   (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params,
    error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable,
-   failed_step_index, step_outputs_json, occasion_vars_json)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+   failed_step_index, step_outputs_json, occasion_vars_json, run_key)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 RETURNING created_at`,
 		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
 		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage,
 		entry.Attempts, entry.MaxAttempts, entry.Status, entry.NextRetryAt, entry.LastErrorCode, entry.Retryable,
-		entry.FailedStepIndex, rawSteps, rawVars,
+		entry.FailedStepIndex, rawSteps, rawVars, entry.RunKey,
 	).Scan(&entry.CreatedAt); err != nil {
 		return err
 	}
@@ -318,7 +319,7 @@ func ListDeadLetters(ctx context.Context, pool *pgxpool.Pool, ontology, status s
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
        next_retry_at, last_error_code, retryable,
-       failed_step_index, step_outputs_json, occasion_vars_json,
+       failed_step_index, step_outputs_json, occasion_vars_json, run_key,
        created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND status = $3
@@ -329,7 +330,7 @@ ORDER BY created_at DESC LIMIT $4`
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
        next_retry_at, last_error_code, retryable,
-       failed_step_index, step_outputs_json, occasion_vars_json,
+       failed_step_index, step_outputs_json, occasion_vars_json, run_key,
        created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2
@@ -345,7 +346,7 @@ func GetDeadLetter(ctx context.Context, pool *pgxpool.Pool, ontology, id string)
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, max_attempts, status,
        next_retry_at, last_error_code, retryable,
-       failed_step_index, step_outputs_json, occasion_vars_json,
+       failed_step_index, step_outputs_json, occasion_vars_json, run_key,
        created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, []any{tenant.OrgFrom(ctx), ontology, id}, scanDeadLetter)

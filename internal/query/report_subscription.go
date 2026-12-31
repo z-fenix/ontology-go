@@ -387,7 +387,10 @@ type LiveReportSubscriptionStore interface {
 	ListReportSubscriptions(ctx context.Context, ontology, reportID string) ([]LiveReportSubscription, error)
 	ListDueReportSubscriptions(ctx context.Context, now time.Time) ([]LiveReportSubscription, error)
 	UpdateReportSubscription(ctx context.Context, sub LiveReportSubscription) error
-	DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) error
+	// DeleteReportSubscription returns the object storage keys of the snapshots that were deleted with the subscription.
+	DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) ([]string, error)
+	// ReportSnapshotKeys returns the object storage keys of all snapshots of a report, or of one of its subscriptions.
+	ReportSnapshotKeys(ctx context.Context, ontology, reportID, subscriptionID string) ([]string, error)
 	ClaimReportSubscriptionTick(ctx context.Context, subID string, tickMinute time.Time) (bool, error)
 	CreateReportSnapshot(ctx context.Context, snap LiveReportSnapshot) error
 	ListReportSnapshots(ctx context.Context, ontology, reportID, recipientID string) ([]LiveReportSnapshot, error)
@@ -557,17 +560,40 @@ func (m *MemObjectSetStore) UpdateReportSubscription(ctx context.Context, sub Li
 	return nil
 }
 
-func (m *MemObjectSetStore) DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) error {
+func (m *MemObjectSetStore) DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureReportSubMaps()
 	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
 	sub, ok := m.reportSubs[k]
 	if !ok || (reportID != "" && sub.ReportID != reportID) {
-		return apperr.New(http.StatusNotFound, "SUBSCRIPTION_NOT_FOUND", "report subscription %q not found", id)
+		return nil, apperr.New(http.StatusNotFound, "SUBSCRIPTION_NOT_FOUND", "report subscription %q not found", id)
 	}
 	delete(m.reportSubs, k)
-	return nil
+	return m.snapshotKeys(ctx, ontology, reportID, id, true), nil
+}
+
+func (m *MemObjectSetStore) ReportSnapshotKeys(ctx context.Context, ontology, reportID, subscriptionID string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotKeys(ctx, ontology, reportID, subscriptionID, false), nil
+}
+
+// snapshotKeys returns the keys of the snapshots of a report, or of one of its subscriptions, and forgets the snapshots
+// if remove is set. The caller holds the lock.
+func (m *MemObjectSetStore) snapshotKeys(ctx context.Context, ontology, reportID, subscriptionID string, remove bool) []string {
+	prefix := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00"
+	var keys []string
+	for k, sn := range m.reportSnapshots {
+		if !strings.HasPrefix(k, prefix) || sn.ReportID != reportID || (subscriptionID != "" && sn.SubscriptionID != subscriptionID) {
+			continue
+		}
+		keys = append(keys, sn.S3Key)
+		if remove {
+			delete(m.reportSnapshots, k)
+		}
+	}
+	return keys
 }
 
 func (m *MemObjectSetStore) ClaimReportSubscriptionTick(ctx context.Context, subID string, tickMinute time.Time) (bool, error) {
@@ -816,20 +842,54 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`,
 	})
 }
 
-func (p *PGObjectSetStore) DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) error {
+func (p *PGObjectSetStore) DeleteReportSubscription(ctx context.Context, ontology, reportID, id string) ([]string, error) {
 	orgID := tenant.OrgFrom(ctx)
-	return p.withTx(ctx, false, func(db objstore.DB) error {
+	var keys []string
+	err := p.withTx(ctx, false, func(db objstore.DB) error {
+		// The lock keeps a run from adding a snapshot between the two deletions.
 		tag, err := db.Exec(ctx, `
-DELETE FROM query.live_report_subscription
-WHERE org_id = $1 AND ontology = $2 AND report_id = $3 AND id = $4`, orgID, ontology, reportID, id)
+SELECT 1 FROM query.live_report_subscription
+WHERE org_id = $1 AND ontology = $2 AND report_id = $3 AND id = $4 FOR UPDATE`, orgID, ontology, reportID, id)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return apperr.New(http.StatusNotFound, "SUBSCRIPTION_NOT_FOUND", "report subscription %q not found", id)
 		}
-		return nil
+		if keys, err = snapshotKeys(ctx, db, `
+DELETE FROM query.live_report_snapshot
+WHERE org_id = $1 AND ontology = $2 AND subscription_id = $3
+RETURNING s3_key`, orgID, ontology, id); err != nil {
+			return err
+		}
+		_, err = db.Exec(ctx, `
+DELETE FROM query.live_report_subscription
+WHERE org_id = $1 AND ontology = $2 AND report_id = $3 AND id = $4`, orgID, ontology, reportID, id)
+		return err
 	})
+	return keys, err
+}
+
+func (p *PGObjectSetStore) ReportSnapshotKeys(ctx context.Context, ontology, reportID, subscriptionID string) ([]string, error) {
+	var keys []string
+	err := p.withTx(ctx, true, func(db objstore.DB) error {
+		var err error
+		keys, err = snapshotKeys(ctx, db, `
+SELECT s3_key FROM query.live_report_snapshot
+WHERE org_id = $1 AND ontology = $2 AND report_id = $3 AND ($4 = '' OR subscription_id = $4)`,
+			tenant.OrgFrom(ctx), ontology, reportID, subscriptionID)
+		return err
+	})
+	return keys, err
+}
+
+// snapshotKeys runs a statement that returns object storage keys.
+func snapshotKeys(ctx context.Context, db objstore.DB, sql string, args ...any) ([]string, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func (p *PGObjectSetStore) ClaimReportSubscriptionTick(ctx context.Context, subID string, tickMinute time.Time) (bool, error) {
@@ -1026,7 +1086,7 @@ func (s *Service) CreateLiveReportSubscription(ctx context.Context, c Caller, re
 		enabled = *req.Enabled
 	}
 	if enabled {
-		if err := checkReportParams(rec.Parameters, req.Parameters); err != nil {
+		if err := s.checkReportParams(ctx, c, rec.Parameters, req.Parameters); err != nil {
 			return nil, err
 		}
 	}
@@ -1129,7 +1189,7 @@ func (s *Service) UpdateLiveReportSubscription(ctx context.Context, c Caller, re
 		sub.Enabled = *req.Enabled
 	}
 	if sub.Enabled {
-		if err := checkReportParams(rec.Parameters, sub.Parameters); err != nil {
+		if err := s.checkReportParams(ctx, c, rec.Parameters, sub.Parameters); err != nil {
 			return nil, err
 		}
 	}
@@ -1151,7 +1211,48 @@ func (s *Service) DeleteLiveReportSubscription(ctx context.Context, c Caller, re
 	if err != nil {
 		return err
 	}
-	return s.reportSubStore().DeleteReportSubscription(ctx, rec.Ontology, rec.ID, subID)
+	return s.deleteWithSnapshotFiles(ctx, rec.Ontology, rec.ID, subID, func() ([]string, error) {
+		return s.reportSubStore().DeleteReportSubscription(ctx, rec.Ontology, rec.ID, subID)
+	})
+}
+
+// deleteWithSnapshotFiles runs remove, which deletes a report or one of its subscriptions with the snapshots, and
+// deletes the PDFs of these snapshots. The files go first: only the rows know where they are, so the rows have to stay
+// while object storage does not answer.
+func (s *Service) deleteWithSnapshotFiles(ctx context.Context, ontology, reportID, subscriptionID string, remove func() ([]string, error)) error {
+	keys, err := s.reportSubStore().ReportSnapshotKeys(ctx, ontology, reportID, subscriptionID)
+	if err != nil {
+		return err
+	}
+	if err := s.deleteSnapshotFiles(ctx, keys); err != nil {
+		return err
+	}
+	removed, err := remove()
+	if err != nil {
+		return err
+	}
+	// A run may have added snapshots in the meantime.
+	added := slices.DeleteFunc(removed, func(key string) bool { return slices.Contains(keys, key) })
+	if err := s.deleteSnapshotFiles(ctx, added); err != nil {
+		slog.ErrorContext(ctx, "report snapshots: files without a row stay in object storage", "keys", added, "err", err)
+	}
+	return nil
+}
+
+func (s *Service) deleteSnapshotFiles(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	blobs := s.reportBlobs()
+	if blobs == nil {
+		return apperr.New(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "object storage (ONTO_S3_*) is required to delete the stored PDFs")
+	}
+	for _, key := range keys {
+		if err := blobs.DeleteObject(ctx, key); err != nil {
+			return apperr.New(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "the stored PDFs could not be deleted, try again later").Wrap(err)
+		}
+	}
+	return nil
 }
 
 func (s *Service) TriggerLiveReportSubscriptionNow(ctx context.Context, c Caller, reportID, subID string) (*ReportSubscriptionRunResult, error) {
@@ -1208,13 +1309,17 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 	}
 
+	// Parameters that do not fit the report are not the fault of a recipient, so the whole run is refused.
+	refuse := func(reason error) (*ReportSubscriptionRunResult, error) {
+		if !forceManual {
+			s.refuseScheduledRun(ctx, sub, now, reason)
+		}
+		return nil, reason
+	}
 	sharedTitle := sub.Name
 	if rawReport, _, rerr := s.liveReportStore().GetLiveReport(ctx, sub.Ontology, sub.ReportID); rerr == nil && rawReport != nil {
-		if perr := checkReportParams(rawReport.Parameters, sub.Parameters); perr != nil {
-			if !forceManual {
-				s.refuseScheduledRun(ctx, sub, now, perr)
-			}
-			return nil, perr
+		if _, missing := reportParamValues(rawReport.Parameters, sub.Parameters); len(missing) > 0 {
+			return refuse(missingReportParams(missing))
 		}
 		sharedTitle = titleWithoutData(rawReport.Title, sub.Name)
 	}
@@ -1241,6 +1346,9 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		recCtx, recCaller := recipientContext(ctx, sub.Ontology, rec)
 		evaluated, err := s.EvaluateLiveReportWithParams(recCtx, recCaller, sub.ReportID, sub.Parameters)
 		if err != nil {
+			if apperr.As(err).Code == "INVALID_REPORT_PARAMS" {
+				return refuse(err)
+			}
 			// Recipient lacks report or Compass visibility -> fail closed and skip without leaking data.
 			res.SkippedUnauthorized++
 			continue
@@ -1324,15 +1432,13 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 
 	// Send at most ONE strictly redacted summary notification to Feishu / DingTalk group bots.
 	if s.Notify != nil && res.SnapshotsCreated > 0 {
-		groupLink := fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s",
-			url.QueryEscape(sub.Ontology), url.QueryEscape(sub.ReportID))
 		if gres, err := s.Notify.EmitReportSubscriptionGroupNotice(ctx, notify.ReportSubscriptionGroupInput{
 			Ontology:         sub.Ontology,
 			ReportID:         sub.ReportID,
 			ReportTitle:      sharedTitle,
 			SubscriptionID:   sub.ID,
 			SubscriptionName: sub.Name,
-			DeepLink:         groupLink,
+			DeepLink:         reportLink(sub.Ontology, sub.ReportID),
 			ChannelIDs:       sub.ChannelIDs,
 			GeneratedAt:      now,
 			DedupeKey:        dedupePrefix + ":group",
@@ -1410,10 +1516,14 @@ func storeRecipientPDF(ctx context.Context, blobs attachment.BlobStorage, ev *Ev
 	return pdf, digest, nil
 }
 
-// snapshotLink opens the report in the console and downloads snap.
+// reportLink opens a report in the console or the portal.
+func reportLink(ontology, reportID string) string {
+	return fmt.Sprintf("?page=reports&ontology=%s&reportId=%s", url.QueryEscape(ontology), url.QueryEscape(reportID))
+}
+
+// snapshotLink leads the recipient of snap to its PDF.
 func snapshotLink(snap LiveReportSnapshot) string {
-	return fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s&snapshotId=%s",
-		url.QueryEscape(snap.Ontology), url.QueryEscape(snap.ReportID), url.QueryEscape(snap.ID))
+	return reportLink(snap.Ontology, snap.ReportID) + "&snapshotId=" + url.QueryEscape(snap.ID)
 }
 
 func (s *Service) scheduleNextRun(ctx context.Context, sub LiveReportSubscription, now time.Time) {
@@ -1440,13 +1550,12 @@ func (s *Service) refuseScheduledRun(ctx context.Context, sub LiveReportSubscrip
 	slog.WarnContext(ctx, "report subscription not sent", "subscription", sub.ID, "report", sub.ReportID, "err", reason)
 	if s.Notify != nil {
 		_, err := s.Notify.Emit(ctx, notify.Event{
-			Ontology: sub.Ontology,
-			Category: notify.CategoryReportSubscription,
-			Severity: notify.SeverityWarning,
-			Title:    fmt.Sprintf("[Scheduled Report] %s was not sent", sub.Name),
-			Body:     fmt.Sprintf("%s. Update the parameters of the subscription.", apperr.As(reason).Message),
-			DeepLink: fmt.Sprintf("/?module=reports&ontology=%s&reportId=%s",
-				url.QueryEscape(sub.Ontology), url.QueryEscape(sub.ReportID)),
+			Ontology:       sub.Ontology,
+			Category:       notify.CategoryReportSubscription,
+			Severity:       notify.SeverityWarning,
+			Title:          fmt.Sprintf("[Scheduled Report] %s was not sent", sub.Name),
+			Body:           fmt.Sprintf("%s. Update the parameters of the subscription.", apperr.As(reason).Message),
+			DeepLink:       reportLink(sub.Ontology, sub.ReportID),
 			ResourceKind:   "LIVE_REPORT",
 			ResourceID:     sub.ReportID,
 			RecipientUsers: []string{sub.CreatedBy},

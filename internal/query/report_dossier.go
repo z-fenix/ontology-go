@@ -271,14 +271,15 @@ func dossierParameters(params map[string]any, paramName, objectType, pk string) 
 }
 
 // checkDossierJustification refuses a sensitive dossier without a justification if the export policy asks for one.
+// The error does not show the title of the dossier, which can hold data that only its recipient may see.
 func checkDossierJustification(pol ExportPolicy, ev *EvaluatedLiveReport, justification string) error {
 	sensitive := sensitivityRank(ev.Sensitivity) >= sensitivityRank("CONFIDENTIAL") || len(ev.MarkingsSeen) > 0
 	if !pol.ExportRequire428OnSensitive || !sensitive || len([]rune(justification)) >= MinExportJustificationLen {
 		return nil
 	}
 	return apperr.New(http.StatusPreconditionRequired, "EXPORT_JUSTIFICATION_REQUIRED",
-		"generating sensitive dossier (%s) requires a justification (or X-Onto-Checkpoint-Justification) of at least %d characters",
-		ev.Title, MinExportJustificationLen)
+		"a dossier of report %s holds sensitive data and requires a justification (or X-Onto-Checkpoint-Justification) of at least %d characters",
+		ev.ReportID, MinExportJustificationLen)
 }
 
 // ListLiveReportDossierJobs lists recent parameterized dossier export runs for a report visible to c.

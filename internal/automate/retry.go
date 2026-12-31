@@ -261,7 +261,7 @@ WHERE d.id = due.id
 RETURNING d.id, d.ontology, d.automation_name, d.trigger_kind, d.object_type, d.pk, d.action_type,
           d.rendered_params, d.error_message, d.attempts, d.max_attempts, d.status,
           d.next_retry_at, d.last_error_code, d.retryable,
-          d.failed_step_index, d.step_outputs_json, d.occasion_vars_json,
+          d.failed_step_index, d.step_outputs_json, d.occasion_vars_json, d.run_key,
           d.created_at, d.replayed_at`,
 			orgID, ontology, now, limit, leaseUntil)
 		if err != nil {
@@ -330,6 +330,7 @@ WHERE org_id = $2 AND ontology = $3 AND id = $4`, reason, orgID, ont.APIName, en
 		}
 		pipeRes := l.executeEffectsPipeline(ctx, ont, at, occasion{
 			cause:       "dlq:" + entry.ID,
+			firstRun:    entry.RunKey,
 			trigger:     "retry:" + entry.ID,
 			triggerKind: entry.TriggerKind,
 			objectType:  entry.ObjectType,

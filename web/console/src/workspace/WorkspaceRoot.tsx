@@ -47,7 +47,7 @@ import { ObjectAnalysisWorkspace } from "./ObjectAnalysisWorkspace";
 import { OverviewPage } from "./OverviewPage";
 import { SessionExpiredDialog } from "./SessionExpiredDialog";
 import { UnifiedApprovalsPage } from "./UnifiedApprovalsPage";
-import { parseWorkspaceLink, type WorkspaceModuleKey } from "./navigation";
+import { linkedReportOf, parseWorkspaceLink, type LinkedReport, type WorkspaceModuleKey } from "./navigation";
 
 export interface WorkspaceRootProps {
   initialSession?: StoredOidcSession | null;
@@ -132,6 +132,7 @@ export function WorkspaceRoot({
       ? { type: parsedInitial.objectType, pk: parsedInitial.objectPk, tab: parsedInitial.tab }
       : null,
   );
+  const [linkedReport, setLinkedReport] = useState<LinkedReport | null>(() => linkedReportOf(parsedInitial));
   const [vertexSeedHint, setVertexSeedHint] = useState<ObjectView | null>(null);
 
   const applyStoredSession = useCallback(
@@ -303,6 +304,7 @@ export function WorkspaceRoot({
         }));
       }
       if (parsed.approvalId) setLinkedApprovalId(parsed.approvalId);
+      if (parsed.reportId) setLinkedReport(linkedReportOf(parsed));
       if (parsed.objectType) setExplorerTypeHint(parsed.objectType);
       if (parsed.objectType && parsed.objectPk) {
         setExplorerFocusHint({ type: parsed.objectType, pk: parsed.objectPk, tab: parsed.tab });
@@ -414,6 +416,7 @@ export function WorkspaceRoot({
                     }));
                   }
                   if (parsed.approvalId) setLinkedApprovalId(parsed.approvalId);
+                  if (parsed.reportId) setLinkedReport(linkedReportOf(parsed));
                   if (parsed.objectType) setExplorerTypeHint(parsed.objectType);
                   if (parsed.objectType && parsed.objectPk) {
                     setExplorerFocusHint({ type: parsed.objectType, pk: parsed.objectPk, tab: parsed.tab });
@@ -589,7 +592,13 @@ export function WorkspaceRoot({
                 />
               )}
               {activeCompiled && activeModule === "reports" && (
-                <ObjectAnalysisWorkspace mode="reports" ontology={activeCompiled} session={session} />
+                <ObjectAnalysisWorkspace
+                  mode="reports"
+                  ontology={activeCompiled}
+                  session={session}
+                  linkedReport={linkedReport}
+                  onLinkFollowed={() => setLinkedReport(null)}
+                />
               )}
               {activeCompiled && activeModule === "model-studio" && (
                 <BranchGovernanceWorkspace

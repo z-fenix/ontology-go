@@ -6,7 +6,9 @@ import i18n from "./i18n";
 import { LiveReportsView } from "./modules/LiveReportsView";
 import { ModernToastProvider } from "./primitives";
 import type { CompiledOntology, LiveReportSubscription, PortalMeResponse } from "./types";
+import { resolvePortalLink } from "./utils/portalLink";
 import { BusinessPortalShell } from "./workspace/BusinessPortalShell";
+import { linkedReportOf, parseWorkspaceLink } from "./workspace/navigation";
 
 const session: SessionConfig = { ontology: "mro", actor: "alice", groups: "admins", token: "", scenarioId: "" };
 const ontology: CompiledOntology = {
@@ -21,6 +23,14 @@ const subscription: LiveReportSubscription = {
 const snapshot = {
   snapshotId: "rsnp_1", dossierJobId: "dos_1", reportId: "rpt_1", ontology: "mro", recipientId: "alice", filename: "Dossier_B-1001.pdf",
   watermarkText: "recipient=alice", sha256: "x", sizeBytes: 2048, renderedAt: "2026-12-01T00:00:00Z", expiresAt: "2027-12-01T00:00:00Z",
+};
+
+const report = {
+  reportId: "rpt_1", ontology: "mro", title: "Aircraft dossier", visibility: "ORG", createdBy: "alice", myRole: "OWNER", sections: [],
+  parameters: [
+    { name: "aircraft", label: "Tail", kind: "objectRef", objectType: "Aircraft", required: true },
+    { name: "period", kind: "string", required: true },
+  ],
 };
 
 /** A server with one report that needs an aircraft and a period, and the requests that it got. */
@@ -42,18 +52,12 @@ function stubServer() {
       });
     }
     if (url.includes("/subscriptions")) return json(method === "GET" ? { data: [subscription] } : subscription);
-    if (url.includes("/snapshots")) return json({ data: [snapshot] });
-    if (/\/reports(\?|$)/.test(url)) {
-      return json({
-        data: [{
-          reportId: "rpt_1", ontology: "mro", title: "Aircraft dossier", visibility: "ORG", createdBy: "alice", myRole: "OWNER", sections: [],
-          parameters: [
-            { name: "aircraft", label: "Tail", kind: "objectRef", objectType: "Aircraft", required: true },
-            { name: "period", kind: "string", required: true },
-          ],
-        }],
-      });
+    if (url.includes("/download")) {
+      return new Response("%PDF-", { status: 200, headers: { "Content-Disposition": 'attachment; filename="Dossier_B-1001.pdf"' } });
     }
+    if (url.includes("/snapshots")) return json({ data: [snapshot] });
+    if (/\/reports(\?|$)/.test(url)) return json({ data: [report] });
+    if (url.endsWith("/reports/rpt_1")) return json({ ...report, ...body });
     return json({ data: [] });
   }));
   return requests;
@@ -117,8 +121,31 @@ describe("report with required parameters", () => {
     expect((await screen.findByTestId("report-snap-row-rsnp_1")).textContent).toContain("Automation");
   });
 
-  it("is a preview in the business portal, too", async () => {
+  it("opens from the link of a message with the snapshots of the reader", async () => {
     stubServer();
+    const followed = vi.fn();
+    const link = linkedReportOf(parseWorkspaceLink("?page=reports&ontology=mro&reportId=rpt_1&snapshotId=rsnp_1", true));
+    render(<ToastProvider><LiveReportsView ontology={ontology} session={session} linkedReport={link} onLinkFollowed={followed} /></ToastProvider>);
+    expect((await screen.findByTestId("report-snap-row-rsnp_1")).textContent).toContain("Dossier_B-1001.pdf");
+    expect(followed).toHaveBeenCalled();
+  });
+
+  it("loses the default value when a parameter becomes an object set", async () => {
+    const requests = await openReport();
+    await screen.findByTestId("report-preview-notice");
+    fireEvent.change(screen.getByPlaceholderText("default"), { target: { value: "Q1" } });
+    fireEvent.change(screen.getByDisplayValue("string"), { target: { value: "objectSet" } });
+    fireEvent.click(screen.getByTestId("live-reports-save-btn"));
+    await waitFor(() => {
+      const saved = requests.find((r) => r.method === "PUT" && r.url.endsWith("/reports/rpt_1"))?.body.parameters as { name: string }[];
+      expect(saved?.find((p) => p.name === "period")).toEqual({ name: "period", kind: "objectSet", required: true });
+    });
+  });
+});
+
+describe("a report in the business portal", () => {
+  function openPortal(initialLink = "") {
+    const requests = stubServer();
     const me = {
       orgId: "default", actor: "alice", isAdmin: false, defaultMode: "portal", canSwitchConsole: false, accessibleApps: [], accessibleAgents: [],
       workspaces: [{
@@ -131,13 +158,38 @@ describe("report with required parameters", () => {
       <ThemeProvider><ToastProvider><ModernToastProvider>
         <BusinessPortalShell
           session={session} portalMe={me} ontologies={[]} userDisplayName="Alice" unreadNotifications={0} recentNotifications={[]} notifyLiveConnected
-          initialStage="reports" onInboxChanged={() => {}} onOpenNotification={() => {}} onMarkAllNotificationsRead={() => {}} onSignOut={() => {}}
-          onRefreshPortal={() => {}}
+          initialStage="reports" initialLink={initialLink} onInboxChanged={() => {}} onOpenNotification={() => {}}
+          onMarkAllNotificationsRead={() => {}} onSignOut={() => {}} onRefreshPortal={() => {}}
         />
       </ModernToastProvider></ToastProvider></ThemeProvider>,
     );
+    return requests;
+  }
+
+  it("is a preview while required parameters are missing", async () => {
+    openPortal();
     fireEvent.click(await screen.findByRole("button", { name: i18n.t("workspace.portal.openReport") }));
     expect((await screen.findByTestId("report-preview-notice")).textContent).toContain("aircraft, period");
     expect((screen.getByRole("button", { name: "PDF" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("downloads the snapshot that a message links to", async () => {
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    const requests = openPortal("?page=reports&ontology=fleet&reportId=rpt_1&snapshotId=rsnp_1");
+    expect(await screen.findByText(i18n.t("liveReports.snapDownloadedToast", { filename: "Dossier_B-1001.pdf" }))).toBeTruthy();
+    expect(requests.some((r) => r.url.endsWith("/ontologies/fleet/reports/snapshots/rsnp_1/download"))).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the report that a message links to", async () => {
+    openPortal("?page=reports&ontology=mro&reportId=rpt_1");
+    expect(await screen.findByTestId("portal-embedded-report")).toBeTruthy();
+  });
+});
+
+it("still follows the links of older messages", () => {
+  const link = "/?module=reports&ontology=mro&reportId=rpt_1&snapshotId=rsnp_1";
+  expect(parseWorkspaceLink(link.slice(1), true)).toMatchObject({ module: "reports", ontology: "mro", reportId: "rpt_1", snapshotId: "rsnp_1" });
+  expect(resolvePortalLink(link)).toEqual({ kind: "report", ontology: "mro", reportId: "rpt_1", snapshotId: "rsnp_1" });
 });

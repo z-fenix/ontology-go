@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
@@ -23,8 +24,14 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-// MaxDossierRecipients caps the recipients of one delivery, each of whom gets a PDF of their own.
-const MaxDossierRecipients = 100
+const (
+	// MaxDossierRecipients caps the recipients of one delivery, each of whom gets a PDF of their own.
+	MaxDossierRecipients = 100
+	// dossierWorkers is how many recipients of one delivery are served at the same time.
+	dossierWorkers = 4
+	// dossierDeliveryTimeout ends a delivery with a key, which does not end when its caller stops waiting.
+	dossierDeliveryTimeout = 10 * time.Minute
+)
 
 // DossierDeliveryRequest asks for a dossier about one object for each recipient.
 type DossierDeliveryRequest struct {
@@ -41,9 +48,25 @@ type DossierDeliveryRequest struct {
 // DossierDelivery lists the dossiers that were stored, and the recipients who got none.
 type DossierDelivery struct {
 	DossierJobID      string                    `json:"dossierJobId"`
-	Snapshots         []LiveReportSnapshot      `json:"snapshots"`
+	Snapshots         []DeliveredDossier        `json:"snapshots"`
 	SkippedRecipients []SkippedDossierRecipient `json:"skippedRecipients"`
 	Repeated          bool                      `json:"repeated,omitempty"` // an earlier request had made them
+}
+
+// DeliveredDossier is the dossier of one recipient. It says nothing about the content, not even the file name: the
+// recipient may see data that the automation, and those who read its history, may not.
+type DeliveredDossier struct {
+	SnapshotID  string    `json:"snapshotId"`
+	RecipientID string    `json:"recipientId"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
+func deliveredDossiers(snaps []LiveReportSnapshot) []DeliveredDossier {
+	out := make([]DeliveredDossier, 0, len(snaps))
+	for _, sn := range snaps {
+		out = append(out, DeliveredDossier{SnapshotID: sn.ID, RecipientID: sn.RecipientID, ExpiresAt: sn.ExpiresAt})
+	}
+	return out
 }
 
 // SkippedDossierRecipient is a recipient without a dossier: not an active user, or not permitted to read the report or
@@ -149,10 +172,15 @@ ORDER BY recipient_id`, orgID, ontology, jobID)
 
 // recipientDossier is the dossier of one recipient on its way into the store.
 type recipientDossier struct {
+	name    string // as in the request
 	ctx     context.Context
+	caller  Caller
 	profile RecipientAuthProfile
-	report  *EvaluatedLiveReport
+	report  *EvaluatedLiveReport // nil if the recipient may not read it
+	skipped string               // why report is nil
 	snap    LiveReportSnapshot
+
+	watermark string // digest of the watermark
 }
 
 // DeliverReportDossiers renders the report about one object separately for each recipient, with the rights that the
@@ -167,28 +195,41 @@ func (s *Service) DeliverReportDossiers(ctx context.Context, c Caller, reportID 
 	if err != nil {
 		return nil, err
 	}
-	names := cleanStringSlice(req.Recipients)
-	if len(names) == 0 || len(names) > MaxDossierRecipients {
-		return nil, apperr.BadRequest("INVALID_DOSSIER_REQUEST", "recipients must name 1 to %d users, got %d", MaxDossierRecipients, len(names))
+	req.Recipients = cleanStringSlice(req.Recipients)
+	if n := len(req.Recipients); n == 0 || n > MaxDossierRecipients {
+		return nil, apperr.BadRequest("INVALID_DOSSIER_REQUEST", "recipients must name 1 to %d users, got %d", MaxDossierRecipients, n)
 	}
-	paramName, objectType := dossierSubject(rec, req.ParameterName, req.ObjectType)
-	pk := strings.TrimSpace(req.ObjectPK)
-	if pk == "" {
+	req.ParameterName, req.ObjectType = dossierSubject(rec, req.ParameterName, req.ObjectType)
+	if req.ObjectPK = strings.TrimSpace(req.ObjectPK); req.ObjectPK == "" {
 		return nil, apperr.BadRequest("INVALID_DOSSIER_REQUEST", "objectPk is required")
 	}
-	blobs := s.reportBlobs()
-	if blobs == nil {
+	if s.reportBlobs() == nil {
 		return nil, apperr.New(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "object storage (ONTO_S3_*) is required to store dossiers")
 	}
-	orgID := tenant.OrgFrom(ctx)
-	jobID := newDossierJobID()
-	if req.DeliveryKey != "" {
-		sum := sha256.Sum256([]byte(strings.Join([]string{orgID, rec.Ontology, rec.ID, c.ID, objectType, pk, req.DeliveryKey}, "\x00")))
-		jobID = "dos_" + hex.EncodeToString(sum[:10])
+	if req.DeliveryKey == "" {
+		return s.makeDossiers(ctx, c, rec, newDossierJobID(), req)
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{tenant.OrgFrom(ctx), rec.Ontology, rec.ID, c.ID, req.ObjectType, req.ObjectPK, req.DeliveryKey}, "\x00")))
+	jobID := "dos_" + hex.EncodeToString(sum[:10])
+	// A caller who stops waiting asks again with the same key. The work goes on without the caller, so that the next
+	// request finds it done; a request that comes earlier waits for it.
+	out, err, _ := s.dossierDeliveries.Do(jobID, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dossierDeliveryTimeout)
+		defer cancel()
 		if done, err := s.repeatedDelivery(ctx, rec, jobID); err != nil || done != nil {
 			return done, err
 		}
+		return s.makeDossiers(ctx, c, rec, jobID, req)
+	})
+	if err != nil {
+		return nil, err
 	}
+	return out.(*DossierDelivery), nil
+}
+
+// makeDossiers makes the dossiers of a checked request, whose recipients, parameter, object and type are set.
+func (s *Service) makeDossiers(ctx context.Context, c Caller, rec *LiveReport, jobID string, req DossierDeliveryRequest) (*DossierDelivery, error) {
+	orgID, blobs := tenant.OrgFrom(ctx), s.reportBlobs()
 	policy, err := s.exportStore().GetExportPolicy(ctx, orgID)
 	if err != nil {
 		return nil, err
@@ -196,40 +237,55 @@ func (s *Service) DeliverReportDossiers(ctx context.Context, c Caller, reportID 
 	justification := strings.TrimSpace(req.Justification)
 	now := time.Now().UTC()
 
-	out := &DossierDelivery{DossierJobID: jobID, Snapshots: []LiveReportSnapshot{}, SkippedRecipients: []SkippedDossierRecipient{}}
-	var dossiers []*recipientDossier
-	for _, name := range names {
+	skipped := []SkippedDossierRecipient{}
+	var candidates []*recipientDossier
+	for _, name := range req.Recipients {
 		profiles, err := s.activeRecipients(ctx, []string{name}, nil)
 		if err != nil {
 			return nil, err
 		}
+		d := &recipientDossier{name: name}
 		if len(profiles) == 0 {
-			out.SkippedRecipients = append(out.SkippedRecipients, SkippedDossierRecipient{RecipientID: name, ErrorCode: "RECIPIENT_NOT_ACTIVE"})
-			continue
+			d.skipped = "RECIPIENT_NOT_ACTIVE"
+		} else {
+			d.profile = profiles[0]
+			if slices.ContainsFunc(candidates, func(o *recipientDossier) bool { return o.profile.UserID == d.profile.UserID }) {
+				continue
+			}
+			d.ctx, d.caller = recipientContext(ctx, rec.Ontology, d.profile)
 		}
-		d := &recipientDossier{profile: profiles[0]}
-		if slices.ContainsFunc(dossiers, func(o *recipientDossier) bool { return o.profile.UserID == d.profile.UserID }) {
-			continue
+		candidates = append(candidates, d)
+	}
+	params := dossierParameters(req.Parameters, req.ParameterName, req.ObjectType, req.ObjectPK)
+	if err := eachDossier(ctx, candidates, func(d *recipientDossier) error {
+		if d.skipped != "" {
+			return nil
 		}
-		var recipient Caller
-		d.ctx, recipient = recipientContext(ctx, rec.Ontology, d.profile)
-		d.report, err = s.EvaluateLiveReportWithParams(d.ctx, recipient, rec.ID, dossierParameters(req.Parameters, paramName, objectType, pk))
-		if ae := apperr.As(err); ae != nil && (ae.HTTPStatus == http.StatusForbidden || ae.HTTPStatus == http.StatusNotFound) {
-			out.SkippedRecipients = append(out.SkippedRecipients, SkippedDossierRecipient{RecipientID: name, ErrorCode: ae.Code})
-			continue
-		}
+		report, err := s.EvaluateLiveReportWithParams(d.ctx, d.caller, rec.ID, params)
 		if err != nil {
-			return nil, err
+			if ae := apperr.As(err); ae.HTTPStatus == http.StatusForbidden || ae.HTTPStatus == http.StatusNotFound {
+				d.skipped = ae.Code
+				return nil
+			}
+			return err
 		}
-		if err := checkDossierJustification(policy, d.report, justification); err != nil {
-			return nil, err
+		d.report = report
+		return checkDossierJustification(policy, report, justification)
+	}); err != nil {
+		return nil, err
+	}
+	var dossiers []*recipientDossier
+	for _, d := range candidates {
+		if d.skipped != "" {
+			skipped = append(skipped, SkippedDossierRecipient{RecipientID: d.name, ErrorCode: d.skipped})
+		} else {
+			dossiers = append(dossiers, d)
 		}
-		dossiers = append(dossiers, d)
 	}
 	if len(dossiers) == 0 {
 		return nil, apperr.New(http.StatusUnprocessableEntity, "DOSSIER_NO_RECIPIENTS",
 			"none of the recipients is an active user who may read the report and the object").
-			WithDetails(map[string]any{"skippedRecipients": out.SkippedRecipients})
+			WithDetails(map[string]any{"skippedRecipients": skipped})
 	}
 
 	stored := false
@@ -242,20 +298,26 @@ func (s *Service) DeliverReportDossiers(ctx context.Context, c Caller, reportID 
 	}()
 	job := LiveReportDossierJob{
 		ID: jobID, OrgID: orgID, Ontology: rec.Ontology, ReportID: rec.ID,
-		Mode: "PER_RECIPIENT", TargetType: strings.TrimPrefix(objectType, "@"), ObjectCount: 1,
+		Mode: "PER_RECIPIENT", TargetType: strings.TrimPrefix(req.ObjectType, "@"), ObjectCount: 1,
 		Justification: justification, Status: "COMPLETED", RequestedBy: c.ID, CreatedAt: now,
 	}
-	redacted, markings, digests := map[string]struct{}{}, map[string]struct{}{}, sha256.New()
 	for _, d := range dossiers {
 		d.snap = LiveReportSnapshot{
 			ID: newReportSnapID(), OrgID: orgID, DossierJobID: jobID, ReportID: rec.ID, Ontology: rec.Ontology,
 			RecipientID: d.profile.UserID, RenderedAt: now, ExpiresAt: now.Add(DefaultReportSnapshotTTLHours * time.Hour),
 		}
-		_, digest, err := storeRecipientPDF(ctx, blobs, d.report, &d.snap, fmt.Sprintf("dossier=%s | pk=%s", jobID, pk))
-		if err != nil {
-			return nil, err
-		}
-		digests.Write([]byte(digest))
+	}
+	if err := eachDossier(ctx, dossiers, func(d *recipientDossier) error {
+		var err error
+		_, d.watermark, err = storeRecipientPDF(ctx, blobs, d.report, &d.snap, fmt.Sprintf("dossier=%s | pk=%s", jobID, req.ObjectPK))
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	redacted, markings, digests := map[string]struct{}{}, map[string]struct{}{}, sha256.New()
+	snaps := make([]LiveReportSnapshot, 0, len(dossiers))
+	for _, d := range dossiers {
+		digests.Write([]byte(d.watermark))
 		for _, f := range d.report.RedactedColumns {
 			redacted[f] = struct{}{}
 		}
@@ -265,14 +327,14 @@ func (s *Service) DeliverReportDossiers(ctx context.Context, c Caller, reportID 
 		if err := s.auditDossierDelivery(d, c, job.TargetType, justification); err != nil {
 			return nil, err
 		}
-		out.Snapshots = append(out.Snapshots, d.snap)
+		snaps = append(snaps, d.snap)
 	}
 	job.RedactedColumns, job.MarkingsSeen = sortedKeys(redacted), sortedKeys(markings)
 	job.WatermarkDigest = hex.EncodeToString(digests.Sum(nil))
-	if stored, err = s.dossierStore().CreateDossierDelivery(ctx, job, out.Snapshots); err != nil {
+	if stored, err = s.dossierStore().CreateDossierDelivery(ctx, job, snaps); err != nil {
 		return nil, err
 	}
-	if !stored { // the same request came twice at the same time, and the other one was first
+	if !stored { // another replica got the same request, and was first
 		done, err := s.repeatedDelivery(ctx, rec, jobID)
 		if err == nil && done == nil {
 			err = apperr.Conflict("DOSSIER_DELIVERY_CONFLICT", "dossier job %s is being stored by another request", jobID)
@@ -284,7 +346,22 @@ func (s *Service) DeliverReportDossiers(ctx context.Context, c Caller, reportID 
 			return nil, err
 		}
 	}
-	return out.withoutKeys(), nil
+	return &DossierDelivery{DossierJobID: jobID, Snapshots: deliveredDossiers(snaps), SkippedRecipients: skipped}, nil
+}
+
+// eachDossier runs work for a few dossiers at a time. After an error it starts no more of them.
+func eachDossier(ctx context.Context, dossiers []*recipientDossier, work func(*recipientDossier) error) error {
+	g, failed := errgroup.WithContext(ctx)
+	g.SetLimit(dossierWorkers)
+	for _, d := range dossiers {
+		g.Go(func() error {
+			if err := failed.Err(); err != nil {
+				return err
+			}
+			return work(d)
+		})
+	}
+	return g.Wait()
 }
 
 // repeatedDelivery returns what an earlier request with the same job ID made, or nil if there was none. That request may
@@ -306,18 +383,9 @@ func (s *Service) repeatedDelivery(ctx context.Context, rec *LiveReport, jobID s
 			return nil, err
 		}
 	}
-	return (&DossierDelivery{
-		DossierJobID: jobID, Snapshots: append([]LiveReportSnapshot{}, snaps...),
-		SkippedRecipients: []SkippedDossierRecipient{}, Repeated: true,
-	}).withoutKeys(), nil
-}
-
-// withoutKeys removes where the PDFs are in object storage.
-func (d *DossierDelivery) withoutKeys() *DossierDelivery {
-	for i := range d.Snapshots {
-		d.Snapshots[i].S3Key = ""
-	}
-	return d
+	return &DossierDelivery{
+		DossierJobID: jobID, Snapshots: deliveredDossiers(snaps), SkippedRecipients: []SkippedDossierRecipient{}, Repeated: true,
+	}, nil
 }
 
 func (s *Service) auditDossierDelivery(d *recipientDossier, c Caller, objectType, justification string) error {

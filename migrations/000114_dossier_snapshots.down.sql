@@ -19,3 +19,6 @@ ALTER TABLE query.live_report_dossier_job
   DROP CONSTRAINT IF EXISTS live_report_dossier_job_mode_check;
 ALTER TABLE query.live_report_dossier_job
   ADD CONSTRAINT live_report_dossier_job_mode_check CHECK (mode IN ('SINGLE_PDF', 'BATCH_ZIP'));
+
+ALTER TABLE automate.dead_letter
+  DROP COLUMN IF EXISTS run_key;

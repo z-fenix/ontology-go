@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/audit"
@@ -226,6 +228,8 @@ type Service struct {
 	Webhooks        *webhook.Executor
 
 	derivedFnCache derivedFnCache
+
+	dossierDeliveries singleflight.Group // running deliveries by job ID
 }
 
 // ObjectView is an object as returned to a caller.

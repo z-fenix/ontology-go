@@ -86,15 +86,20 @@ import type {
 import { ReportDossiersModal } from "../components/ReportDossiersModal";
 import { reportParameterText, reportParameterValue } from "../reportParameters";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { saveBlob } from "../utils/saveBlob";
+import type { LinkedReport } from "../workspace/navigation";
 
 const REPORT_CHART_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
 
 interface LiveReportsViewProps {
   ontology: CompiledOntology;
   session: SessionConfig;
+  /** The report of a link, which opens as soon as the reports are loaded. */
+  linkedReport?: LinkedReport | null;
+  onLinkFollowed?: () => void;
 }
 
-export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
+export function LiveReportsView({ ontology, session, linkedReport = null, onLinkFollowed }: LiveReportsViewProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
@@ -322,14 +327,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     setSubBusyId(`dl:${snap.snapshotId}`);
     try {
       const res = await downloadLiveReportSnapshot(session, snap.snapshotId);
-      const url = URL.createObjectURL(res.blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = res.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(res.blob, res.filename);
       toast(t("liveReports.snapDownloadedToast", { filename: res.filename }), { tone: "success" });
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
@@ -369,25 +367,17 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     [session, t, toast],
   );
 
-  // Handle authenticated inbox deep-link (?reportId=...&snapshotId=...)
   useEffect(() => {
-    if (reports.length === 0) return;
-    const params = new URLSearchParams(window.location.search);
-    const targetReportId = params.get("reportId");
-    const targetSnapId = params.get("snapshotId");
-    if (targetReportId && !selectedId) {
-      const match = reports.find((r) => r.reportId === targetReportId);
-      if (match) {
-        void handleSelectReport(match).then(() => {
-          if (targetSnapId) {
-            setSubModalTab("snapshots");
-            setSubModalOpen(true);
-            void loadSubscriptionsAndSnapshots(match.reportId);
-          }
-        });
-      }
+    const match = linkedReport && reports.find((r) => r.reportId === linkedReport.reportId);
+    if (!match) return;
+    onLinkFollowed?.();
+    void handleSelectReport(match);
+    if (linkedReport.snapshotId) {
+      setSubModalTab("snapshots");
+      setSubModalOpen(true);
+      void loadSubscriptionsAndSnapshots(match.reportId);
     }
-  }, [reports, selectedId, handleSelectReport, loadSubscriptionsAndSnapshots]);
+  }, [linkedReport, onLinkFollowed, reports, handleSelectReport, loadSubscriptionsAndSnapshots]);
 
   const startNewReport = () => {
     const defaultOT = objectTypeNames[0] || "";
@@ -863,7 +853,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                         className="col-span-3 h-7 text-[11.5px]"
                         value={p.kind}
                         disabled={!canEdit}
-                        onChange={(e) => updateParameter(pi, { kind: e.target.value })}
+                        onChange={(e) => updateParameter(pi, { kind: e.target.value, defaultValue: undefined })}
                       >
                         <option value="objectRef">objectRef</option>
                         <option value="objectSet">objectSet</option>

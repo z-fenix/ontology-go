@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func TestIntegrationDossierDeliveryIsStoredOnceAndExpires(t *testing.T) {
 	if err := store.CreateLiveReport(ctx, report, nil); err != nil {
 		t.Fatalf("CreateLiveReport: %v", err)
 	}
-	defer func() { _ = store.DeleteLiveReport(ctx, "mro", report.ID) }()
+	defer func() { _, _ = store.DeleteLiveReport(ctx, "mro", report.ID) }()
 
 	job := LiveReportDossierJob{
 		ID: newDossierJobID(), OrgID: report.OrgID, Ontology: "mro", ReportID: report.ID, Mode: "PER_RECIPIENT", TargetType: "Aircraft",
@@ -103,8 +104,49 @@ func TestIntegrationDossierDeliveryIsStoredOnceAndExpires(t *testing.T) {
 		t.Errorf("job %+v of a failed delivery, error %v", got, err)
 	}
 
+	sub := LiveReportSubscription{
+		ID: newReportSubID(), OrgID: report.OrgID, ReportID: report.ID, Ontology: "mro", Name: "Weekly", CronExpr: "0 8 * * 1", Timezone: "UTC",
+		RecipientUsers: []string{"alice"}, SnapshotTTLHours: 1, CreatedBy: "alice", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.CreateReportSubscription(ctx, sub); err != nil {
+		t.Fatalf("CreateReportSubscription: %v", err)
+	}
+	sent := snapshots()[:1]
+	sent[0].DossierJobID, sent[0].SubscriptionID = "", sub.ID
+	if err := store.CreateReportSnapshot(ctx, sent[0]); err != nil {
+		t.Fatalf("CreateReportSnapshot: %v", err)
+	}
+	if all, err := store.ReportSnapshotKeys(ctx, "mro", report.ID, ""); err != nil || len(all) != 3 {
+		t.Errorf("files of the report %q, error %v; want 3", all, err)
+	}
+	if keys, err := store.ReportSnapshotKeys(other, "mro", report.ID, ""); err != nil || len(keys) != 0 {
+		t.Errorf("another organization sees the files %q, error %v", keys, err)
+	}
+	if keys, err := store.DeleteReportSubscription(ctx, "mro", report.ID, sub.ID); err != nil || !slices.Equal(keys, []string{sent[0].S3Key}) {
+		t.Errorf("files of the deleted subscription %q, error %v; want %q", keys, err, sent[0].S3Key)
+	}
+
 	expired, err := store.DeleteExpiredReportSnapshots(ctx, now.Add(2*time.Hour), 100)
 	if err != nil || len(expired) != 2 || expired[0].S3Key == "" || expired[0].DossierJobID != job.ID {
 		t.Errorf("expired snapshots %+v, error %v; want both with their keys", expired, err)
+	}
+
+	next, files := job, snapshots()
+	next.ID = newDossierJobID()
+	for i := range files {
+		files[i].DossierJobID = next.ID
+	}
+	if ok, err := store.CreateDossierDelivery(ctx, next, files); err != nil || !ok {
+		t.Fatalf("CreateDossierDelivery: %v, error %v", ok, err)
+	}
+	if keys, err := store.DeleteLiveReport(other, "mro", report.ID); err == nil || len(keys) != 0 {
+		t.Errorf("another organization deletes the report: files %q, error %v", keys, err)
+	}
+	keys, err := store.DeleteLiveReport(ctx, "mro", report.ID)
+	slices.Sort(keys)
+	want := []string{files[0].S3Key, files[1].S3Key}
+	slices.Sort(want)
+	if err != nil || !slices.Equal(keys, want) {
+		t.Errorf("files of the deleted report %q, error %v; want %q", keys, err, want)
 	}
 }
