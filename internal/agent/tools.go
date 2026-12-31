@@ -368,6 +368,27 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 				"prompt":    propStr("Self-contained task instructions for the specialist AgentType."),
 			}, "agentType", "prompt"),
 		})
+		tools = append(tools, ToolDef{
+			Name:        ToolDelegateParallelReadOnly,
+			Description: fmt.Sprintf("Fan out 1 to %d concurrent read-only (ModePlan hard-locked) specialist sub-agents (%s) with strict capability/Marking/Purpose intersection and shared parent token/CNY quota.", maxParallelReadOnlyBranches, strings.Join(effCaps.SubAgents, ", ")),
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"tasks": map[string]any{
+					"type":     "array",
+					"minItems": 1,
+					"maxItems": maxParallelReadOnlyBranches,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"label":     propStr("Optional short label for this parallel read-only branch."),
+							"agentType": map[string]any{"type": "string", "enum": effCaps.SubAgents},
+							"prompt":    propStr("Self-contained read-only research or analysis prompt."),
+						},
+						"required": []string{"agentType", "prompt"},
+					},
+				},
+			}, "tasks"),
+		})
 	}
 
 	// 5. Dev-mode Workspace Jail Tools (CLI / explicit Dev domain ONLY)
@@ -819,6 +840,9 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 
 	case "delegate_agent":
 		return rt.runDelegatedAgentTool(ctx, ont, sess, caller, strArg(args, "agentType"), strArg(args, "prompt"))
+
+	case ToolDelegateParallelReadOnly:
+		return rt.runParallelReadOnlyDelegationTool(ctx, ont, sess, caller, args)
 
 	case "fs_read":
 		if rt.Workspace == nil {

@@ -4063,6 +4063,65 @@ export interface EgressCheckResult {
   reason: string;
 }
 
+export interface MediaCustomRedactor {
+  name: string;
+  pattern: string;
+  replacement?: string;
+}
+
+export interface MediaRedactionPolicy {
+  builtInDetectors?: string[];
+  customRegexes?: MediaCustomRedactor[];
+}
+
+export interface MediaS3WatchConfig {
+  enabled: boolean;
+  connector?: string;
+  endpoint?: string;
+  bucket: string;
+  prefix?: string;
+  region?: string;
+  pathStyle?: boolean;
+  accessKeySecretRef?: string;
+  secretKeySecretRef?: string;
+  pollIntervalSeconds?: number;
+  embeddingMode?: string;
+}
+
+export interface MediaS3WatchCursor {
+  id: string;
+  orgId: string;
+  ontology: string;
+  mediaSetId: string;
+  objectKey: string;
+  etag: string;
+  byteSize: number;
+  documentId?: string;
+  lastSeenAt: string;
+}
+
+export interface MediaS3WatchSyncResult {
+  mediaSetId: string;
+  ontology: string;
+  bucket: string;
+  prefix: string;
+  scannedObjects: number;
+  ingestedCount: number;
+  skippedCount: number;
+  errorCount: number;
+  ingestedDocuments?: string[];
+  errors?: string[];
+  pipelineResults?: MediaPipelineRunResult[];
+}
+
+export interface TraceExportEvalResult {
+  suite: EvalSuite;
+  case: { id: string; description?: string; prompt?: string; parameters?: Record<string, unknown> };
+  redactedPiiCount: number;
+  strippedSpanCount: number;
+  extractedCitedPks?: string[];
+}
+
 export interface MediaSet {
   id: string;
   orgId: string;
@@ -4074,6 +4133,9 @@ export interface MediaSet {
   embeddingDim: number;
   documentCount: number;
   chunkCount: number;
+  s3Watch?: MediaS3WatchConfig;
+  redactionPolicy?: MediaRedactionPolicy;
+  s3WatchCursorCount?: number;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;

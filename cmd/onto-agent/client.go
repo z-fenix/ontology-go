@@ -142,6 +142,19 @@ func (c *ServerClient) DecideApproval(ctx context.Context, approvalID string, ap
 	return out, err
 }
 
+func (c *ServerClient) AnswerClarification(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (map[string]any, error) {
+	var out map[string]any
+	body := map[string]any{
+		"answers": answers,
+		"sync":    sync,
+	}
+	if strings.TrimSpace(clarificationID) != "" {
+		body["clarificationId"] = strings.TrimSpace(clarificationID)
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agent/sessions/"+sessionID+"/clarify", body, &out)
+	return out, err
+}
+
 func (c *ServerClient) Compact(ctx context.Context, sessionID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/agent/sessions/"+sessionID+"/compact", map[string]any{}, nil)
 }

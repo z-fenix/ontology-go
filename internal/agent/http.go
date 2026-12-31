@@ -120,14 +120,18 @@ func (h *Handler) Routes() http.Handler {
 		r.Put("/quotas", h.requireAdmin(h.upsertQuota))
 		r.Delete("/quotas/{id}", h.requireAdmin(h.deleteQuota))
 		r.Get("/usage", h.requireAuth(h.usageSummary))
+
+		// Production Trace-to-Eval export endpoint
+		r.Post("/traces/{traceId}/export-eval-case", h.requireAuth(h.exportTraceToEvalCase))
 	})
 	// Ontology-scoped governance aliases for DomainMemory verification and HTTP 428 physical erasure
 	r.Post("/api/v1/ontologies/{ont}/memories/{id}/verify", h.requireAuth(h.verifyDomainMemory))
 	r.Delete("/api/v1/ontologies/{ont}/memories/{id}/erase", h.requireAuth(h.eraseDomainMemory))
-	// AIP Execution Trace Waterfall Debugger & Read-Only Candidate Replay
+	// AIP Execution Trace Waterfall Debugger, Read-Only Candidate Replay & Trace-to-Eval
 	r.Get("/api/v1/ontologies/{ont}/traces", h.requireAuth(h.listOntologyTraces))
 	r.Get("/api/v1/ontologies/{ont}/traces/{traceId}", h.requireAuth(h.getOntologyTrace))
 	r.Post("/api/v1/ontologies/{ont}/traces/{traceId}/replay", h.requireAuth(h.replayOntologyTrace))
+	r.Post("/api/v1/ontologies/{ont}/traces/{traceId}/export-eval-case", h.requireAuth(h.exportTraceToEvalCase))
 	return r
 }
 

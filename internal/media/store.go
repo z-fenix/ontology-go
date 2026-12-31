@@ -20,6 +20,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -28,27 +29,32 @@ var validMediaSetNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,63}$`)
 
 // MediaSet is a governed collection of unstructured documents bound to an ontology.
 type MediaSet struct {
-	ID            string    `json:"id"`
-	OrgID         string    `json:"orgId"`
-	Ontology      string    `json:"ontology"`
-	APIName       string    `json:"apiName"`
-	DisplayName   string    `json:"displayName"`
-	Description   string    `json:"description,omitempty"`
-	Markings      []string  `json:"markings,omitempty"`
-	EmbeddingDim  int       `json:"embeddingDim"`
-	DocumentCount int       `json:"documentCount"`
-	ChunkCount    int       `json:"chunkCount"`
-	CreatedBy     string    `json:"createdBy,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID                 string                `json:"id"`
+	OrgID              string                `json:"orgId"`
+	Ontology           string                `json:"ontology"`
+	APIName            string                `json:"apiName"`
+	DisplayName        string                `json:"displayName"`
+	Description        string                `json:"description,omitempty"`
+	Markings           []string              `json:"markings,omitempty"`
+	EmbeddingDim       int                   `json:"embeddingDim"`
+	DocumentCount      int                   `json:"documentCount"`
+	ChunkCount         int                   `json:"chunkCount"`
+	S3Watch            *MediaS3WatchConfig   `json:"s3Watch,omitempty"`
+	RedactionPolicy    *MediaRedactionPolicy `json:"redactionPolicy,omitempty"`
+	S3WatchCursorCount int                   `json:"s3WatchCursorCount,omitempty"`
+	CreatedBy          string                `json:"createdBy,omitempty"`
+	CreatedAt          time.Time             `json:"createdAt"`
+	UpdatedAt          time.Time             `json:"updatedAt"`
 }
 
 // CreateMediaSetRequest creates a MediaSet in the active tenant & ontology.
 type CreateMediaSetRequest struct {
-	APIName     string   `json:"apiName"`
-	DisplayName string   `json:"displayName,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Markings    []string `json:"markings,omitempty"`
+	APIName         string                `json:"apiName"`
+	DisplayName     string                `json:"displayName,omitempty"`
+	Description     string                `json:"description,omitempty"`
+	Markings        []string              `json:"markings,omitempty"`
+	S3Watch         *MediaS3WatchConfig   `json:"s3Watch,omitempty"`
+	RedactionPolicy *MediaRedactionPolicy `json:"redactionPolicy,omitempty"`
 }
 
 // Document represents one ingested file inside a MediaSet (always pointing at the latest version).
@@ -168,6 +174,9 @@ type Store struct {
 	Pool             *pgxpool.Pool
 	Embedder         *EmbedderRouter
 	Transcriber      Transcriber
+	Secrets          *secrets.Provider
+	Egress           *secrets.EgressStore
+	S3Fetcher        S3WatchFetcher
 	OntologyProvider func(ctx context.Context, ontology string) (*spec.CompiledOntology, error)
 }
 
@@ -192,6 +201,21 @@ func (s *Store) CreateMediaSet(ctx context.Context, ontology, actor string, call
 	if marks == nil {
 		marks = []string{}
 	}
+	if err := ValidateS3WatchConfig(req.S3Watch); err != nil {
+		return nil, err
+	}
+	if err := ValidateRedactionPolicy(req.RedactionPolicy); err != nil {
+		return nil, err
+	}
+	var s3JSON, redJSON any
+	if req.S3Watch != nil {
+		b, _ := json.Marshal(req.S3Watch)
+		s3JSON = string(b)
+	}
+	if req.RedactionPolicy != nil {
+		b, _ := json.Marshal(req.RedactionPolicy)
+		redJSON = string(b)
+	}
 	display := strings.TrimSpace(req.DisplayName)
 	if display == "" {
 		display = req.APIName
@@ -201,13 +225,18 @@ func (s *Store) CreateMediaSet(ctx context.Context, ontology, actor string, call
 	dim := s.Embedder.Dimensions()
 	var out MediaSet
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-INSERT INTO media.media_set (id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, created_by, created_at, updated_at`,
-			id, orgID, ontology, req.APIName, display, strings.TrimSpace(req.Description), marks, dim, actor,
+		var outS3Raw, outRedRaw []byte
+		if err := tx.QueryRow(ctx, `
+INSERT INTO media.media_set (id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, s3_watch, redaction_policy, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11)
+RETURNING id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, s3_watch, redaction_policy, created_by, created_at, updated_at`,
+			id, orgID, ontology, req.APIName, display, strings.TrimSpace(req.Description), marks, dim, s3JSON, redJSON, actor,
 		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.APIName, &out.DisplayName, &out.Description,
-			&out.Markings, &out.EmbeddingDim, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
+			&out.Markings, &out.EmbeddingDim, &outS3Raw, &outRedRaw, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt); err != nil {
+			return err
+		}
+		unmarshalMediaSetPolicies(&out, outS3Raw, outRedRaw)
+		return nil
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
@@ -229,9 +258,10 @@ func (s *Store) ListMediaSets(ctx context.Context, ontology string, callerMarks 
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT ms.id, ms.org_id, ms.ontology, ms.api_name, ms.display_name, ms.description, ms.markings, ms.embedding_dim,
-       ms.created_by, ms.created_at, ms.updated_at,
+       ms.s3_watch, ms.redaction_policy, ms.created_by, ms.created_at, ms.updated_at,
        COALESCE((SELECT count(*) FROM media.document d WHERE d.media_set_id = ms.id AND d.org_id = ms.org_id), 0) AS doc_count,
-       COALESCE((SELECT count(*) FROM media.chunk c WHERE c.media_set_id = ms.id AND c.org_id = ms.org_id), 0) AS chunk_count
+       COALESCE((SELECT count(*) FROM media.chunk c WHERE c.media_set_id = ms.id AND c.org_id = ms.org_id), 0) AS chunk_count,
+       COALESCE((SELECT count(*) FROM media.s3_watch_cursor w WHERE w.media_set_id = ms.id AND w.org_id = ms.org_id), 0) AS cursor_count
 FROM media.media_set ms
 WHERE ms.org_id = $1 AND ms.ontology = $2 AND ms.markings <@ $3::text[]
 ORDER BY ms.created_at DESC`, orgID, ontology, normMarks)
@@ -241,10 +271,13 @@ ORDER BY ms.created_at DESC`, orgID, ontology, normMarks)
 		defer rows.Close()
 		for rows.Next() {
 			var ms MediaSet
+			var s3Raw, redRaw []byte
 			if err := rows.Scan(&ms.ID, &ms.OrgID, &ms.Ontology, &ms.APIName, &ms.DisplayName, &ms.Description,
-				&ms.Markings, &ms.EmbeddingDim, &ms.CreatedBy, &ms.CreatedAt, &ms.UpdatedAt, &ms.DocumentCount, &ms.ChunkCount); err != nil {
+				&ms.Markings, &ms.EmbeddingDim, &s3Raw, &redRaw, &ms.CreatedBy, &ms.CreatedAt, &ms.UpdatedAt,
+				&ms.DocumentCount, &ms.ChunkCount, &ms.S3WatchCursorCount); err != nil {
 				return err
 			}
+			unmarshalMediaSetPolicies(&ms, s3Raw, redRaw)
 			out = append(out, ms)
 		}
 		return rows.Err()
@@ -257,17 +290,24 @@ func (s *Store) GetMediaSet(ctx context.Context, ontology, mediaSetID string) (*
 	orgID := tenant.OrgFrom(ctx)
 	var ms MediaSet
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var s3Raw, redRaw []byte
 		err := tx.QueryRow(ctx, `
-SELECT id, org_id, ontology, api_name, display_name, description, markings, embedding_dim, created_by, created_at, updated_at
+SELECT id, org_id, ontology, api_name, display_name, description, markings, embedding_dim,
+       s3_watch, redaction_policy, created_by, created_at, updated_at,
+       COALESCE((SELECT count(*) FROM media.s3_watch_cursor w WHERE w.media_set_id = media.media_set.id AND w.org_id = media.media_set.org_id), 0) AS cursor_count
 FROM media.media_set
 WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)`,
 			orgID, ontology, mediaSetID).Scan(
 			&ms.ID, &ms.OrgID, &ms.Ontology, &ms.APIName, &ms.DisplayName, &ms.Description,
-			&ms.Markings, &ms.EmbeddingDim, &ms.CreatedBy, &ms.CreatedAt, &ms.UpdatedAt)
+			&ms.Markings, &ms.EmbeddingDim, &s3Raw, &redRaw, &ms.CreatedBy, &ms.CreatedAt, &ms.UpdatedAt, &ms.S3WatchCursorCount)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.New(http.StatusNotFound, "MEDIA_SET_NOT_FOUND", "media set %q not found", mediaSetID)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		unmarshalMediaSetPolicies(&ms, s3Raw, redRaw)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -362,6 +402,17 @@ func (s *Store) IngestDocument(ctx context.Context, req IngestDocumentRequest) (
 		}
 	}
 
+	// Load MediaSet redactionPolicy before embedding so PII is deterministically scrubbed
+	// prior to vector/full-text indexing and chunk persistence (raw file stays Markings/428-governed).
+	var msRedactionPolicy *MediaRedactionPolicy
+	if msInfo, msErr := s.GetMediaSet(ctx, req.Ontology, req.MediaSetID); msErr == nil && msInfo != nil {
+		msRedactionPolicy = msInfo.RedactionPolicy
+	}
+	piiRedactedCount := 0
+	if !msRedactionPolicy.IsEmpty() {
+		extracted.Chunks, piiRedactedCount = RedactChunks(extracted.Chunks, msRedactionPolicy)
+	}
+
 	// Embed chunks in batches of 32.
 	texts := make([]string, len(extracted.Chunks))
 	for i, c := range extracted.Chunks {
@@ -415,6 +466,9 @@ func (s *Store) IngestDocument(ctx context.Context, req IngestDocumentRequest) (
 		if extracted.AudioModel != "" {
 			metaMap["asrModel"] = extracted.AudioModel
 		}
+	}
+	if piiRedactedCount > 0 {
+		metaMap["piiRedactedCount"] = piiRedactedCount
 	}
 	metaJSON := []byte("{}")
 	if len(metaMap) > 0 {
@@ -992,8 +1046,10 @@ LIMIT $9`, req.Query, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.O
 		return candidates[i].ChunkID < candidates[j].ChunkID
 	})
 
-	// Enforce bound ontology object visibility (OpenFGA + Restricted View + Markings) on every candidate.
+	// Enforce bound ontology object visibility (OpenFGA + Restricted View + Markings) and
+	// defensive MediaSet PII redaction on every returned RAG snippet.
 	visCache := map[string]bool{}
+	polCache := map[string]*MediaRedactionPolicy{}
 	hits := make([]ChunkHit, 0, topK)
 	for _, cand := range candidates {
 		if cand.ObjectType != "" && cand.ObjectPK != "" && checkVisible != nil {
@@ -1009,6 +1065,18 @@ LIMIT $9`, req.Query, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.O
 			}
 			if !allowed {
 				continue
+			}
+		}
+		if cand.MediaSetID != "" {
+			pol, cached := polCache[cand.MediaSetID]
+			if !cached {
+				if msInfo, merr := s.GetMediaSet(ctx, req.Ontology, cand.MediaSetID); merr == nil && msInfo != nil {
+					pol = msInfo.RedactionPolicy
+				}
+				polCache[cand.MediaSetID] = pol
+			}
+			if !pol.IsEmpty() {
+				cand.Content, _ = RedactText(cand.Content, pol)
 			}
 		}
 		hits = append(hits, cand)

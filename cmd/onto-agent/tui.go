@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -18,6 +19,7 @@ import (
 type streamEventMsg agent.StreamEvent
 type streamClosedMsg struct{}
 type errMsg struct{ err error }
+type clarifyErrMsg struct{ err error }
 type systemNoticeMsg string
 type sessionUpdatedMsg struct{ sess *agent.Session }
 
@@ -30,20 +32,24 @@ type pendingApprovalView struct {
 }
 
 type tuiModel struct {
-	ctx        context.Context
-	backend    cliBackend
-	session    *agent.Session
-	mode       agent.PermissionMode
-	provider   string
-	modelName  string
-	showThink  bool
-	busy       bool
-	pending    *pendingApprovalView
-	eventsCh   <-chan agent.StreamEvent
-	lastEvtID  int64
-	transcript strings.Builder
-	thinking   strings.Builder
-	streaming  strings.Builder
+	ctx            context.Context
+	backend        cliBackend
+	session        *agent.Session
+	mode           agent.PermissionMode
+	provider       string
+	modelName      string
+	showThink      bool
+	busy           bool
+	pending        *pendingApprovalView
+	pendingClarify *agent.PendingClarification
+	clarifyValues  []string
+	clarifyIndex   int
+	clarifyError   string
+	eventsCh       <-chan agent.StreamEvent
+	lastEvtID      int64
+	transcript     *strings.Builder
+	thinking       *strings.Builder
+	streaming      *strings.Builder
 
 	vp    viewport.Model
 	input textinput.Model
@@ -73,15 +79,18 @@ func newTUIModel(ctx context.Context, b cliBackend, sess *agent.Session, ch <-ch
 	sp.Spinner = spinner.Dot
 
 	m := tuiModel{
-		ctx:       ctx,
-		backend:   b,
-		session:   sess,
-		mode:      sess.PermissionMode,
-		provider:  sess.ProviderName,
-		modelName: sess.ModelName,
-		eventsCh:  ch,
-		input:     ti,
-		spin:      sp,
+		ctx:        ctx,
+		backend:    b,
+		session:    sess,
+		mode:       sess.PermissionMode,
+		provider:   sess.ProviderName,
+		modelName:  sess.ModelName,
+		eventsCh:   ch,
+		transcript: &strings.Builder{},
+		thinking:   &strings.Builder{},
+		streaming:  &strings.Builder{},
+		input:      ti,
+		spin:       sp,
 	}
 	m.transcript.WriteString(fmt.Sprintf("已启动 Ontology AI Agent 会话 %s | 本体=%s | 模式=%s | 模型=%s\n",
 		sess.SessionID, sess.Ontology, sess.PermissionMode, sess.ModelName))
@@ -154,6 +163,11 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.transcript.WriteString(errStyle.Render("ERROR: "+msg.err.Error()) + "\n\n")
 		m.refreshViewport()
 
+	case clarifyErrMsg:
+		m.busy = false
+		m.clarifyError = msg.err.Error()
+		m.refreshViewport()
+
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyCtrlC {
 			return m, tea.Quit
@@ -163,6 +177,84 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		}
+		// Interactive structured clarification form card key handling.
+		if m.pendingClarify != nil {
+			pc := m.pendingClarify
+			n := len(pc.Fields)
+			switch msg.Type {
+			case tea.KeyTab, tea.KeyDown:
+				if n > 0 {
+					m.clarifyIndex = (m.clarifyIndex + 1) % n
+				}
+				return m, nil
+			case tea.KeyShiftTab, tea.KeyUp:
+				if n > 0 {
+					m.clarifyIndex = (m.clarifyIndex - 1 + n) % n
+				}
+				return m, nil
+			case tea.KeyLeft, tea.KeyRight:
+				if n > 0 {
+					f := pc.Fields[m.clarifyIndex]
+					choices := clarificationFieldChoices(f)
+					if len(choices) > 0 {
+						cur := m.clarifyValues[m.clarifyIndex]
+						idx := 0
+						for i, c := range choices {
+							if c == cur {
+								idx = i
+								break
+							}
+						}
+						if msg.Type == tea.KeyRight {
+							idx = (idx + 1) % len(choices)
+						} else {
+							idx = (idx - 1 + len(choices)) % len(choices)
+						}
+						m.clarifyValues[m.clarifyIndex] = choices[idx]
+					}
+				}
+				return m, nil
+			case tea.KeyBackspace:
+				if n > 0 && len(m.clarifyValues[m.clarifyIndex]) > 0 {
+					runes := []rune(m.clarifyValues[m.clarifyIndex])
+					m.clarifyValues[m.clarifyIndex] = string(runes[:len(runes)-1])
+				}
+				return m, nil
+			case tea.KeyEnter, tea.KeyCtrlS:
+				if msg.Type == tea.KeyEnter && n > 1 && m.clarifyIndex < n-1 {
+					m.clarifyIndex++
+					return m, nil
+				}
+				answers, convErr := buildClarifyAnswersFromTUI(pc.Fields, m.clarifyValues)
+				if convErr != nil {
+					m.clarifyError = convErr.Error()
+					return m, nil
+				}
+				m.clarifyError = ""
+				m.busy = true
+				clarID := pc.ClarificationID
+				m.transcript.WriteString(toolStyle.Render(fmt.Sprintf("✔ 已提交结构化补充参数 (%s)，正在恢复执行…\n", clarID)))
+				m.refreshViewport()
+				return m, func() tea.Msg {
+					if _, err := m.backend.AnswerClarification(m.ctx, m.session.SessionID, clarID, answers, false); err != nil {
+						return clarifyErrMsg{err: err}
+					}
+					return nil
+				}
+			case tea.KeyRunes:
+				if n > 0 {
+					m.clarifyValues[m.clarifyIndex] += string(msg.Runes)
+				}
+				return m, nil
+			case tea.KeySpace:
+				if n > 0 {
+					m.clarifyValues[m.clarifyIndex] += " "
+				}
+				return m, nil
+			}
+			return m, nil
+		}
+
 		// Interactive approval modal key handling.
 		if m.pending != nil {
 			switch strings.ToLower(msg.String()) {
@@ -247,6 +339,36 @@ func (m *tuiModel) applyEvent(ev agent.StreamEvent) {
 		m.transcript.WriteString(toolStyle.Render(fmt.Sprintf("  ↳ 派发子代理 [%v] (%v)", ev.Payload["role"], ev.Payload["childSessionId"])) + "\n")
 	case "subagent.finished":
 		m.transcript.WriteString(toolStyle.Render(fmt.Sprintf("  ↵ 子代理 [%v] 已回报", ev.Payload["role"])) + "\n")
+	case "clarification.requested":
+		m.busy = false
+		m.clarifyError = ""
+		if raw, err := json.Marshal(ev.Payload); err == nil {
+			var wrap struct {
+				Clarification *agent.PendingClarification `json:"clarification"`
+			}
+			var pc agent.PendingClarification
+			if json.Unmarshal(raw, &wrap) == nil && wrap.Clarification != nil {
+				pc = *wrap.Clarification
+			} else {
+				_ = json.Unmarshal(raw, &pc)
+			}
+			if pc.ClarificationID != "" || len(pc.Fields) > 0 {
+				m.pendingClarify = &pc
+				m.clarifyIndex = 0
+				m.clarifyValues = make([]string, len(pc.Fields))
+				for i, f := range pc.Fields {
+					if f.Default != nil {
+						m.clarifyValues[i] = fmt.Sprint(f.Default)
+					} else if choices := clarificationFieldChoices(f); len(choices) > 0 {
+						m.clarifyValues[i] = choices[0]
+					}
+				}
+			}
+		}
+	case "clarification.answered", "clarification.skipped":
+		m.pendingClarify = nil
+		m.clarifyValues = nil
+		m.clarifyError = ""
 	case "approval.requested":
 		m.busy = false
 		diffRaw, _ := json.MarshalIndent(ev.Payload["diff"], "", "  ")
@@ -393,7 +515,35 @@ func (m tuiModel) View() string {
 	if m.ready {
 		body = m.vp.View()
 	}
-	if m.pending != nil {
+	if m.pendingClarify != nil {
+		pc := m.pendingClarify
+		var fb strings.Builder
+		fb.WriteString(fmt.Sprintf("? 需要补充结构化参数 (%s)\n%s\n", emptyDash(pc.TargetActionType), pc.Question))
+		for i, f := range pc.Fields {
+			cursor := "  "
+			if i == m.clarifyIndex {
+				cursor = "▸ "
+			}
+			reqMark := ""
+			if f.Required {
+				reqMark = "*"
+			}
+			val := ""
+			if i < len(m.clarifyValues) {
+				val = m.clarifyValues[i]
+			}
+			hint := ""
+			if choices := clarificationFieldChoices(f); len(choices) > 0 {
+				hint = fmt.Sprintf("  [←/→ 可选: %s]", strings.Join(choices, " | "))
+			}
+			fb.WriteString(fmt.Sprintf("%s%s%s (%s): [%s]%s\n", cursor, f.Label, reqMark, f.Type, val, hint))
+		}
+		if m.clarifyError != "" {
+			fb.WriteString(errStyle.Render("校验错误: "+m.clarifyError) + "\n")
+		}
+		fb.WriteString("\nTab/↑↓ 切换字段 | ←/→ 切换选项 | Enter 下一项/提交 | Ctrl+S 立即提交")
+		body = body + "\n" + modalStyle.Render(fb.String())
+	} else if m.pending != nil {
 		modal := modalStyle.Render(fmt.Sprintf(
 			"⚠ 待人工审批 [%s] %s\n%s\n\n%s\n\n按 [y] 批准执行  |  按 [n] 拒绝",
 			m.pending.Kind, m.pending.Title, m.pending.Summary, m.pending.DiffText))
@@ -431,4 +581,60 @@ func emptyDash(s string) string {
 		return "none"
 	}
 	return s
+}
+
+func clarificationFieldChoices(f agent.ClarificationField) []string {
+	if len(f.Options) > 0 {
+		out := make([]string, 0, len(f.Options))
+		for _, o := range f.Options {
+			out = append(out, o.Value)
+		}
+		return out
+	}
+	if len(f.Enum) > 0 {
+		return f.Enum
+	}
+	if f.Type == "boolean" {
+		return []string{"true", "false"}
+	}
+	return nil
+}
+
+func buildClarifyAnswersFromTUI(fields []agent.ClarificationField, values []string) (map[string]any, error) {
+	answers := make(map[string]any, len(fields))
+	for i, f := range fields {
+		raw := ""
+		if i < len(values) {
+			raw = strings.TrimSpace(values[i])
+		}
+		if raw == "" {
+			if f.Required {
+				return nil, fmt.Errorf("字段 %s 为必填项", f.Label)
+			}
+			continue
+		}
+		switch f.Type {
+		case "integer":
+			iv, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("字段 %s 需要整数", f.Label)
+			}
+			answers[f.Name] = iv
+		case "number":
+			fv, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return nil, fmt.Errorf("字段 %s 需要数字", f.Label)
+			}
+			answers[f.Name] = fv
+		case "boolean":
+			bv, err := strconv.ParseBool(strings.ToLower(raw))
+			if err != nil {
+				return nil, fmt.Errorf("字段 %s 需要 true 或 false", f.Label)
+			}
+			answers[f.Name] = bv
+		default:
+			answers[f.Name] = raw
+		}
+	}
+	return answers, nil
 }

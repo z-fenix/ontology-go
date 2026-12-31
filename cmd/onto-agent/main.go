@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,12 +26,20 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
+// ExitWaitingClarification is the dedicated headless exit code returned when an agent turn
+// suspends for structured user input via ask_clarification (resume with --session <id> --clarify '<json>').
+const ExitWaitingClarification = 22
+
+var errWaitingClarification = errors.New("session is waiting for structured clarification")
+
 type cliBackend interface {
 	CreateSession(ctx context.Context, in agent.CreateSessionInput) (*agent.Session, error)
+	GetSession(ctx context.Context, sessionID string) (map[string]any, error)
 	SendSync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) (map[string]any, error)
 	SendAsync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) error
 	Subscribe(ctx context.Context, sessionID string) (<-chan agent.StreamEvent, error)
 	DecideApproval(ctx context.Context, approvalID string, approve bool, note string) error
+	AnswerClarification(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (map[string]any, error)
 	Compact(ctx context.Context, sessionID string) error
 	Fork(ctx context.Context, sessionID string) (*agent.Session, error)
 	ListSkills(ctx context.Context, ontology string) ([]agent.Skill, error)
@@ -39,6 +49,9 @@ type remoteBackend struct{ client *ServerClient }
 
 func (r *remoteBackend) CreateSession(ctx context.Context, in agent.CreateSessionInput) (*agent.Session, error) {
 	return r.client.CreateSession(ctx, in)
+}
+func (r *remoteBackend) GetSession(ctx context.Context, sessionID string) (map[string]any, error) {
+	return r.client.GetSession(ctx, sessionID)
 }
 func (r *remoteBackend) SendSync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) (map[string]any, error) {
 	return r.client.SendMessage(ctx, sessionID, text, mode, provider, model, true)
@@ -53,6 +66,9 @@ func (r *remoteBackend) Subscribe(ctx context.Context, sessionID string) (<-chan
 func (r *remoteBackend) DecideApproval(ctx context.Context, approvalID string, approve bool, note string) error {
 	_, err := r.client.DecideApproval(ctx, approvalID, approve, note, false)
 	return err
+}
+func (r *remoteBackend) AnswerClarification(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (map[string]any, error) {
+	return r.client.AnswerClarification(ctx, sessionID, clarificationID, answers, sync)
 }
 func (r *remoteBackend) Compact(ctx context.Context, sessionID string) error {
 	return r.client.Compact(ctx, sessionID)
@@ -72,14 +88,17 @@ type localBackend struct {
 func (l *localBackend) CreateSession(ctx context.Context, in agent.CreateSessionInput) (*agent.Session, error) {
 	return l.rt.CreateSession(ctx, l.caller, in)
 }
-func (l *localBackend) SendSync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) (map[string]any, error) {
-	sess, err := l.rt.SendMessage(ctx, l.caller, sessionID, text, mode, provider, model, false)
+func (l *localBackend) GetSession(ctx context.Context, sessionID string) (map[string]any, error) {
+	sess, err := l.rt.Store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	msgs, _ := l.rt.Store.ListMessages(ctx, sessionID)
-	calls, _ := l.rt.Store.ListToolCalls(ctx, sessionID)
-	approvals, _ := l.rt.Store.ListApprovals(ctx, agent.ApprovalFilter{SessionID: sessionID, Status: agent.ApprovalPending})
+	return map[string]any{"session": sess, "pendingClarification": sess.PendingClarification}, nil
+}
+func (l *localBackend) buildSyncPayload(ctx context.Context, sess *agent.Session) map[string]any {
+	msgs, _ := l.rt.Store.ListMessages(ctx, sess.SessionID)
+	calls, _ := l.rt.Store.ListToolCalls(ctx, sess.SessionID)
+	approvals, _ := l.rt.Store.ListApprovals(ctx, agent.ApprovalFilter{SessionID: sess.SessionID, Status: agent.ApprovalPending})
 	ans := ""
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role == "assistant" {
@@ -94,12 +113,23 @@ func (l *localBackend) SendSync(ctx context.Context, sessionID, text string, mod
 			}
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"session":   sess,
 		"answer":    ans,
 		"toolCalls": calls,
 		"approvals": approvals,
-	}, nil
+	}
+	if sess.PendingClarification != nil {
+		out["pendingClarification"] = sess.PendingClarification
+	}
+	return out
+}
+func (l *localBackend) SendSync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) (map[string]any, error) {
+	sess, err := l.rt.SendMessage(ctx, l.caller, sessionID, text, mode, provider, model, false)
+	if err != nil {
+		return nil, err
+	}
+	return l.buildSyncPayload(ctx, sess), nil
 }
 func (l *localBackend) SendAsync(ctx context.Context, sessionID, text string, mode agent.PermissionMode, provider, model string) error {
 	_, err := l.rt.SendMessage(ctx, l.caller, sessionID, text, mode, provider, model, true)
@@ -111,6 +141,13 @@ func (l *localBackend) Subscribe(ctx context.Context, sessionID string) (<-chan 
 func (l *localBackend) DecideApproval(ctx context.Context, approvalID string, approve bool, note string) error {
 	_, _, err := l.rt.DecideApproval(ctx, l.caller, approvalID, approve, note, true)
 	return err
+}
+func (l *localBackend) AnswerClarification(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (map[string]any, error) {
+	sess, _, err := l.rt.AnswerClarification(ctx, l.caller, sessionID, clarificationID, answers, !sync)
+	if err != nil {
+		return nil, err
+	}
+	return l.buildSyncPayload(ctx, sess), nil
 }
 func (l *localBackend) Compact(ctx context.Context, sessionID string) error {
 	_, err := l.rt.CompactSession(ctx, sessionID, "CLI /compact")
@@ -214,6 +251,8 @@ func main() {
 		workspace    = flag.String("workspace", "", "Workspace root for dev tools (default cwd)")
 		forceLocal   = flag.Bool("local", false, "Run embedded local Runtime without agent-service")
 		resumeID     = flag.String("resume", "", "Resume an existing session ID")
+		sessionID    = flag.String("session", "", "Existing session ID (for --clarify or resuming)")
+		clarifyJSON  = flag.String("clarify", "", "Structured clarification answers JSON (with --session <id>)")
 	)
 	flag.Parse()
 
@@ -263,11 +302,16 @@ func main() {
 		b = &localBackend{rt: rt, caller: caller}
 	}
 
+	effectiveResume := strings.TrimSpace(*sessionID)
+	if effectiveResume == "" {
+		effectiveResume = strings.TrimSpace(*resumeID)
+	}
+
 	var sess *agent.Session
 	var err error
-	if *resumeID != "" {
+	if effectiveResume != "" {
 		sess = &agent.Session{
-			SessionID:      *resumeID,
+			SessionID:      effectiveResume,
 			Ontology:       *ontology,
 			TaskID:         *taskID,
 			PermissionMode: agent.PermissionMode(*mode),
@@ -275,6 +319,10 @@ func main() {
 			ModelName:      *model,
 		}
 	} else {
+		if strings.TrimSpace(*clarifyJSON) != "" {
+			fmt.Fprintln(os.Stderr, "error: --clarify requires --session <id> (or --resume <id>)")
+			os.Exit(1)
+		}
 		sess, err = b.CreateSession(ctx, agent.CreateSessionInput{
 			Ontology:       *ontology,
 			TaskID:         *taskID,
@@ -290,11 +338,26 @@ func main() {
 		}
 	}
 
+	// Headless Clarification Resume Mode (--session <id> --clarify '<json>')
+	if strings.TrimSpace(*clarifyJSON) != "" {
+		exitCode, err := runHeadlessClarify(ctx, b, sess, *clarifyJSON, *outputFormat, os.Stdout)
+		if err != nil && !errors.Is(err, errWaitingClarification) {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		}
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+		return
+	}
+
 	// Headless / Scripting Mode (-p)
 	if strings.TrimSpace(*prompt) != "" {
-		if err := runHeadless(ctx, b, sess, *prompt, agent.PermissionMode(*mode), *provider, *model, *outputFormat); err != nil {
+		exitCode, err := runHeadlessWithOutput(ctx, b, sess, *prompt, agent.PermissionMode(*mode), *provider, *model, *outputFormat, os.Stdout)
+		if err != nil && !errors.Is(err, errWaitingClarification) {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
+		}
+		if exitCode != 0 {
+			os.Exit(exitCode)
 		}
 		return
 	}
@@ -313,46 +376,144 @@ func main() {
 }
 
 func runHeadless(ctx context.Context, b cliBackend, sess *agent.Session, prompt string, mode agent.PermissionMode, provider, model, format string) error {
+	_, err := runHeadlessWithOutput(ctx, b, sess, prompt, mode, provider, model, format, os.Stdout)
+	return err
+}
+
+func extractPendingClarification(res map[string]any) (any, bool) {
+	if res == nil {
+		return nil, false
+	}
+	if pc, ok := res["pendingClarification"]; ok && pc != nil {
+		if raw, err := json.Marshal(pc); err == nil && string(raw) != "null" && string(raw) != "{}" {
+			return pc, true
+		}
+	}
+	if sessRaw, ok := res["session"]; ok && sessRaw != nil {
+		if b, err := json.Marshal(sessRaw); err == nil {
+			var s struct {
+				Status               string `json:"status"`
+				PendingClarification any    `json:"pendingClarification"`
+			}
+			if json.Unmarshal(b, &s) == nil && (s.Status == string(agent.SessionWaitingClarification) || s.PendingClarification != nil) {
+				return s.PendingClarification, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func parseClarifyPayload(rawJSON string) (clarificationID string, answers map[string]any, err error) {
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(rawJSON)), &parsed); err != nil {
+		return "", nil, fmt.Errorf("invalid --clarify JSON: %w", err)
+	}
+	if len(parsed) == 0 {
+		return "", nil, errors.New("--clarify JSON object must not be empty")
+	}
+	if inner, ok := parsed["answers"].(map[string]any); ok {
+		cid, _ := parsed["clarificationId"].(string)
+		return strings.TrimSpace(cid), inner, nil
+	}
+	cid, _ := parsed["clarificationId"].(string)
+	delete(parsed, "clarificationId")
+	return strings.TrimSpace(cid), parsed, nil
+}
+
+func emitHeadlessSyncResult(out io.Writer, sessionID string, res map[string]any, format string) (int, error) {
+	if pc, waiting := extractPendingClarification(res); waiting {
+		event := map[string]any{
+			"type":          "clarification.requested",
+			"sessionId":     sessionID,
+			"status":        string(agent.SessionWaitingClarification),
+			"clarification": pc,
+		}
+		enc := json.NewEncoder(out)
+		if format != "stream-json" {
+			enc.SetIndent("", "  ")
+		}
+		_ = enc.Encode(event)
+		return ExitWaitingClarification, errWaitingClarification
+	}
+	if format == "json" {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return 0, enc.Encode(res)
+	}
+	if ans, _ := res["answer"].(string); strings.TrimSpace(ans) != "" {
+		fmt.Fprintln(out, ans)
+		return 0, nil
+	}
+	if apps, ok := res["approvals"].([]any); ok && len(apps) > 0 {
+		b, _ := json.MarshalIndent(map[string]any{"status": "WAITING_APPROVAL", "approvals": apps}, "", "  ")
+		fmt.Fprintln(out, string(b))
+		return 0, nil
+	}
+	bOut, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Fprintln(out, string(bOut))
+	return 0, nil
+}
+
+func runHeadlessWithOutput(ctx context.Context, b cliBackend, sess *agent.Session, prompt string, mode agent.PermissionMode, provider, model, format string, out io.Writer) (int, error) {
 	if format == "stream-json" {
 		evCh, err := b.Subscribe(ctx, sess.SessionID)
 		if err != nil {
-			return err
+			return 1, err
 		}
 		if err := b.SendAsync(ctx, sess.SessionID, prompt, mode, provider, model); err != nil {
-			return err
+			return 1, err
 		}
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		for ev := range evCh {
 			_ = enc.Encode(ev)
 			switch ev.Type {
+			case "clarification.requested":
+				return ExitWaitingClarification, errWaitingClarification
 			case "session.completed", "session.aborted", "session.error", "approval.requested", "budget.reached", "doom_loop.stopped":
-				return nil
+				return 0, nil
 			}
 		}
-		return nil
+		return 0, nil
 	}
 
 	res, err := b.SendSync(ctx, sess.SessionID, prompt, mode, provider, model)
 	if err != nil {
-		return err
+		return 1, err
 	}
-	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+	return emitHeadlessSyncResult(out, sess.SessionID, res, format)
+}
+
+func runHeadlessClarify(ctx context.Context, b cliBackend, sess *agent.Session, rawClarify, format string, out io.Writer) (int, error) {
+	cid, answers, err := parseClarifyPayload(rawClarify)
+	if err != nil {
+		return 1, err
 	}
-	if ans, _ := res["answer"].(string); strings.TrimSpace(ans) != "" {
-		fmt.Println(ans)
-		return nil
+	if format == "stream-json" {
+		evCh, err := b.Subscribe(ctx, sess.SessionID)
+		if err != nil {
+			return 1, err
+		}
+		if _, err := b.AnswerClarification(ctx, sess.SessionID, cid, answers, false); err != nil {
+			return 1, err
+		}
+		enc := json.NewEncoder(out)
+		for ev := range evCh {
+			_ = enc.Encode(ev)
+			switch ev.Type {
+			case "clarification.requested":
+				return ExitWaitingClarification, errWaitingClarification
+			case "session.completed", "session.aborted", "session.error", "approval.requested", "budget.reached", "doom_loop.stopped":
+				return 0, nil
+			}
+		}
+		return 0, nil
 	}
-	if apps, ok := res["approvals"].([]any); ok && len(apps) > 0 {
-		b, _ := json.MarshalIndent(map[string]any{"status": "WAITING_APPROVAL", "approvals": apps}, "", "  ")
-		fmt.Println(string(b))
-		return nil
+
+	res, err := b.AnswerClarification(ctx, sess.SessionID, cid, answers, true)
+	if err != nil {
+		return 1, err
 	}
-	bOut, _ := json.MarshalIndent(res, "", "  ")
-	fmt.Println(string(bOut))
-	return nil
+	return emitHeadlessSyncResult(out, sess.SessionID, res, format)
 }
 
 func envOr(k, d string) string {

@@ -276,6 +276,110 @@ func (s *Server) objectFingerprint(ctx context.Context, ont *spec.CompiledOntolo
 	return hex.EncodeToString(sum[:]), http.StatusOK
 }
 
+// NotifySubscriptionChange wakes local SSE streams when another replica modifies
+// mcp.resource_subscription or revokes a session.
+func (s *Server) NotifySubscriptionChange(evt SubscriptionChangeEvent) {
+	kind := strings.TrimSpace(evt.Kind)
+	if kind == "" {
+		kind = "subscriptions"
+	}
+	s.subManager().broadcast(subChangeSignal{
+		kind:     kind,
+		ontology: strings.TrimSpace(evt.Ontology),
+	})
+}
+
+func (s *Server) verifySessionTokenWithContext(ctx context.Context, token string, p auth.Principal, now time.Time) (*sessionState, error) {
+	st, err := s.verifySessionToken(token, p, now)
+	if err != nil {
+		return nil, err
+	}
+	if s.isSessionRevokedCrossReplica(ctx, p, st.Nonce, now) {
+		return nil, errSessionInvalid
+	}
+	return st, nil
+}
+
+func (s *Server) isSessionRevokedCrossReplica(ctx context.Context, p auth.Principal, nonce string, now time.Time) bool {
+	if s.isSessionRevoked(nonce, now) {
+		return true
+	}
+	if s.Subscriptions != nil && nonce != "" {
+		revoked, err := s.Subscriptions.IsSessionRevoked(ctxWithPrincipalOrg(ctx, p), hashSessionKey("sess:"+nonce), now)
+		if err == nil && revoked {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) revokeSessionCrossReplica(ctx context.Context, p auth.Principal, nonce string, expires int64, now time.Time) {
+	s.revokeSession(nonce, expires, now)
+	sessKey := "sess:" + nonce
+	s.subManager().clearSession(sessKey)
+	if s.Subscriptions != nil && nonce != "" {
+		expTime := time.Unix(expires, 0).UTC()
+		if expires <= 0 {
+			expTime = now.UTC().Add(s.sessionTTL())
+		}
+		if err := s.Subscriptions.RevokeSession(ctxWithPrincipalOrg(ctx, p), hashSessionKey(sessKey), p.ID, expTime); err != nil {
+			slog.WarnContext(ctx, "mcp: failed to persist session revocation", "err", err)
+		}
+	}
+	s.subManager().broadcast(subChangeSignal{kind: "revoked"})
+}
+
+func (s *Server) listSessionSubscriptions(ctx context.Context, p auth.Principal, sessionKey string, now time.Time) []sessionSubscription {
+	if s.Subscriptions != nil {
+		rows, err := s.Subscriptions.ListSession(ctxWithPrincipalOrg(ctx, p), hashSessionKey(sessionKey), now)
+		if err == nil {
+			out := make([]sessionSubscription, 0, len(rows))
+			for _, row := range rows {
+				out = append(out, sessionSubscription{
+					URI: row.URI,
+					Ref: resourceRef{
+						kind: parseResourceKindString(row.ResourceKind),
+						typ:  row.ObjectType,
+						pk:   row.PK,
+					},
+					Fingerprint:  row.Fingerprint,
+					SubscribedAt: row.CreatedAt,
+				})
+			}
+			return out
+		}
+		slog.WarnContext(ctx, "mcp: failed to list persisted subscriptions, falling back to local cache", "err", err)
+	}
+	return s.subManager().listSession(sessionKey, now)
+}
+
+func (s *Server) unsubscribeSession(ctx context.Context, p auth.Principal, sessionKey, uri string) {
+	s.subManager().unsubscribe(sessionKey, uri)
+	if s.Subscriptions != nil {
+		if _, err := s.Subscriptions.Unsubscribe(ctxWithPrincipalOrg(ctx, p), hashSessionKey(sessionKey), uri); err != nil {
+			slog.WarnContext(ctx, "mcp: failed to remove persisted subscription", "uri", uri, "err", err)
+		}
+	}
+}
+
+func (s *Server) clearSessionSubscriptions(ctx context.Context, p auth.Principal, sessionKey string) {
+	s.subManager().clearSession(sessionKey)
+	if s.Subscriptions != nil {
+		if err := s.Subscriptions.ClearSession(ctxWithPrincipalOrg(ctx, p), hashSessionKey(sessionKey)); err != nil {
+			slog.WarnContext(ctx, "mcp: failed to clear persisted session subscriptions", "err", err)
+		}
+	}
+}
+
+func (s *Server) updateSessionFingerprint(ctx context.Context, p auth.Principal, sessionKey, uri, fp string) {
+	s.subManager().updateFingerprint(sessionKey, uri, fp)
+	if s.Subscriptions != nil {
+		if err := s.Subscriptions.UpdateFingerprint(ctxWithPrincipalOrg(ctx, p), hashSessionKey(sessionKey), uri, fp); err != nil {
+			slog.WarnContext(ctx, "mcp: failed to update persisted subscription fingerprint", "uri", uri, "err", err)
+		}
+	}
+}
+
 func (s *Server) handleResourcesSubscribe(w http.ResponseWriter, r *http.Request, req *rpcRequest, bp *baseParams, ont *spec.CompiledOntology, p auth.Principal, negotiatedVer, sessionNonce string, sessionExpires int64) {
 	uri := strings.TrimSpace(bp.URI)
 	if uri == "" {
@@ -315,22 +419,39 @@ func (s *Server) handleResourcesSubscribe(w http.ResponseWriter, r *http.Request
 	if maxRes <= 0 {
 		maxRes = 100
 	}
-	if err := s.subManager().subscribe(key, exp, uri, ref, initialFP, maxRes, s.now()); err != nil {
-		rpcErr(w, http.StatusOK, req.ID, CodeInvalidParams, err.Error(), map[string]any{"uri": uri, "maxSubscriptions": maxRes})
-		return
+	if s.Subscriptions != nil {
+		err := s.Subscriptions.Subscribe(ctxWithPrincipalOrg(r.Context(), p), hashSessionKey(key), StoredSubscription{
+			URI:          uri,
+			ResourceKind: resourceKindString(ref.kind),
+			Ontology:     s.ontologyNameFor(ont),
+			ObjectType:   ref.typ,
+			PK:           ref.pk,
+			Fingerprint:  initialFP,
+			PrincipalID:  p.ID,
+			ExpiresAt:    time.Unix(exp, 0).UTC(),
+		}, maxRes)
+		if err != nil {
+			rpcErr(w, http.StatusOK, req.ID, CodeInvalidParams, err.Error(), map[string]any{"uri": uri, "maxSubscriptions": maxRes})
+			return
+		}
+	} else {
+		if err := s.subManager().subscribe(key, exp, uri, ref, initialFP, maxRes, s.now()); err != nil {
+			rpcErr(w, http.StatusOK, req.ID, CodeInvalidParams, err.Error(), map[string]any{"uri": uri, "maxSubscriptions": maxRes})
+			return
+		}
 	}
 	s.subManager().broadcast(subChangeSignal{kind: "subscriptions", ontology: s.ontologyNameFor(ont)})
 	s.replyForVersion(w, req.ID, negotiatedVer, map[string]any{})
 }
 
-func (s *Server) handleResourcesUnsubscribe(w http.ResponseWriter, req *rpcRequest, bp *baseParams, ont *spec.CompiledOntology, p auth.Principal, negotiatedVer, sessionNonce string) {
+func (s *Server) handleResourcesUnsubscribe(w http.ResponseWriter, r *http.Request, req *rpcRequest, bp *baseParams, ont *spec.CompiledOntology, p auth.Principal, negotiatedVer, sessionNonce string) {
 	uri := strings.TrimSpace(bp.URI)
 	if uri == "" {
 		rpcErr(w, http.StatusBadRequest, req.ID, CodeInvalidParams, "resources/unsubscribe requires params.uri", nil)
 		return
 	}
 	key, _ := s.sessionSubscriptionKey(ont, p, sessionNonce)
-	s.subManager().unsubscribe(key, uri)
+	s.unsubscribeSession(r.Context(), p, key, uri)
 	s.replyForVersion(w, req.ID, negotiatedVer, map[string]any{})
 }
 
@@ -353,7 +474,7 @@ func (s *Server) serveGetStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sess, err := s.verifySessionToken(rawSessionID, p, s.now())
+	sess, err := s.verifySessionTokenWithContext(r.Context(), rawSessionID, p, s.now())
 	if errors.Is(err, errSessionCallerInvalid) {
 		rpcErr(w, http.StatusForbidden, nil, CodeInvalidRequest, err.Error(), nil)
 		return
@@ -408,25 +529,25 @@ func (s *Server) serveGetStream(w http.ResponseWriter, r *http.Request) {
 
 	checkAndEmit := func(sig *subChangeSignal) bool {
 		now := s.now()
-		if now.Unix() > sess.Expires || s.isSessionRevoked(sess.Nonce, now) {
-			s.subManager().clearSession(sessionKey)
+		if now.Unix() > sess.Expires || s.isSessionRevokedCrossReplica(ctx, p, sess.Nonce, now) {
+			s.clearSessionSubscriptions(ctx, p, sessionKey)
 			return false
 		}
 		curPrincipal, authErr := s.Auth.Authenticate(r)
 		if authErr != nil {
-			s.subManager().clearSession(sessionKey)
+			s.clearSessionSubscriptions(ctx, p, sessionKey)
 			return false
 		}
 		if cur, oErr := s.Ontologies.Active(ctx); oErr == nil && cur != nil {
 			activeOnt = cur
 		}
 		if !curPrincipal.MayUseOntology(activeOnt.APIName) {
-			s.subManager().clearSession(sessionKey)
+			s.clearSessionSubscriptions(ctx, p, sessionKey)
 			return false
 		}
 
 		var msgs []map[string]any
-		subs := s.subManager().listSession(sessionKey, now)
+		subs := s.listSessionSubscriptions(ctx, curPrincipal, sessionKey, now)
 
 		if activeOnt.Checksum != checksum {
 			checksum = activeOnt.Checksum
@@ -463,16 +584,16 @@ func (s *Server) serveGetStream(w http.ResponseWriter, r *http.Request) {
 			fp, status := s.objectFingerprint(ctx, activeOnt, h, sub.Ref)
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
 				// Permission revoked or token expired: evict subscription silently and close stream.
-				s.subManager().unsubscribe(sessionKey, sub.URI)
+				s.unsubscribeSession(ctx, curPrincipal, sessionKey, sub.URI)
 				return false
 			}
 			if status == http.StatusNotFound {
 				// Object deleted or hidden by Restricted View / OpenFGA / CBAC: auto-unsubscribe silently.
-				s.subManager().unsubscribe(sessionKey, sub.URI)
+				s.unsubscribeSession(ctx, curPrincipal, sessionKey, sub.URI)
 				continue
 			}
 			if status == http.StatusOK && fp != "" && fp != sub.Fingerprint {
-				s.subManager().updateFingerprint(sessionKey, sub.URI, fp)
+				s.updateSessionFingerprint(ctx, curPrincipal, sessionKey, sub.URI, fp)
 				msgs = append(msgs, map[string]any{
 					"jsonrpc": "2.0",
 					"method":  "notifications/resources/updated",

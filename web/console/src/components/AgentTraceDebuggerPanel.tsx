@@ -1,7 +1,8 @@
-import { Activity, Clock, Coins, Cpu, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, Clock, Coins, Cpu, FlaskConical, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  exportTraceToEvalCase,
   getOntologyTrace,
   listOntologyTraces,
   listPromptVersions,
@@ -18,6 +19,7 @@ import {
   EmptyState,
   FieldLabel,
   Input,
+  Modal,
   Select,
   Spinner,
   useToast,
@@ -30,6 +32,7 @@ import type {
   ExecutionTrace,
   PromptVersion,
   TraceDetail,
+  TraceExportEvalResult,
   TraceReplayResult,
 } from "../types";
 
@@ -118,6 +121,15 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
   const [replaying, setReplaying] = useState(false);
   const [replayErr, setReplayErr] = useState<string>("");
   const [replayResult, setReplayResult] = useState<TraceReplayResult | null>(null);
+
+  // Trace-to-Eval export modal state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSuiteName, setExportSuiteName] = useState("");
+  const [exportCaseId, setExportCaseId] = useState("");
+  const [exportDescription, setExportDescription] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportErr, setExportErr] = useState("");
+  const [exportResult, setExportResult] = useState<TraceExportEvalResult | null>(null);
 
   const loadList = useCallback(async () => {
     setLoadingList(true);
@@ -211,6 +223,42 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
       setReplayErr(translateApiError(err, t));
     } finally {
       setReplaying(false);
+    }
+  };
+
+  const openExportModal = () => {
+    if (!detail) return;
+    const target = detail.trace.functionName || detail.trace.agentType || "agent";
+    setExportSuiteName(`trace_regression_${target}`);
+    setExportCaseId(`trace_${detail.trace.id}`);
+    setExportDescription(`Exported from production trace ${detail.trace.id}`);
+    setExportErr("");
+    setExportResult(null);
+    setExportOpen(true);
+  };
+
+  const handleExportToEval = async () => {
+    if (!detail) return;
+    setExporting(true);
+    setExportErr("");
+    try {
+      const res = await exportTraceToEvalCase(session, detail.trace.id, {
+        suiteName: exportSuiteName.trim() || undefined,
+        caseId: exportCaseId.trim() || undefined,
+        description: exportDescription.trim() || undefined,
+      });
+      setExportResult(res);
+      toast(
+        t("traceEvalExport.exportedTitle", {
+          suite: res.suite?.name || exportSuiteName,
+          caseId: res.case?.id || exportCaseId,
+        }),
+        { tone: "success" },
+      );
+    } catch (err) {
+      setExportErr(translateApiError(err, t));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -344,10 +392,19 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
                     </span>
                   }
                   action={
-                    <div className="flex items-center gap-3 text-[11.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+                    <div className="flex items-center gap-3 text-[11.5px] font-mono-num flex-wrap" style={{ color: "var(--text-muted)" }}>
                       <span className="flex items-center gap-1"><Clock size={12} /> {detail.trace.totalDurationMs} ms</span>
                       <span className="flex items-center gap-1"><Cpu size={12} /> {detail.trace.inputTokens + detail.trace.outputTokens} tok</span>
                       <span className="flex items-center gap-1"><Coins size={12} /> ¥{Number(detail.trace.costCny || 0).toFixed(4)}</span>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        icon={<FlaskConical size={12} />}
+                        onClick={openExportModal}
+                        data-testid="trace-export-eval-btn"
+                      >
+                        {t("traceEvalExport.btnOpen")}
+                      </Button>
                     </div>
                   }
                 />
@@ -612,6 +669,87 @@ export function AgentTraceDebuggerPanel({ ontology, session }: Props) {
           )}
         </div>
       </div>
+
+      {/* Trace-to-Eval Sanitized Regression Case Modal */}
+      <Modal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title={t("traceEvalExport.modalTitle")}
+        width={560}
+      >
+        <div className="flex flex-col gap-3" data-testid="trace-export-eval-modal">
+          <p className="m-0 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {t("traceEvalExport.modalSubtitle")}
+          </p>
+          <div>
+            <FieldLabel>{t("traceEvalExport.suiteNameLabel")}</FieldLabel>
+            <Input
+              value={exportSuiteName}
+              onChange={(e) => setExportSuiteName(e.target.value)}
+              data-testid="trace-export-suite-input"
+            />
+          </div>
+          <div>
+            <FieldLabel>{t("traceEvalExport.caseIdLabel")}</FieldLabel>
+            <Input
+              value={exportCaseId}
+              onChange={(e) => setExportCaseId(e.target.value)}
+              className="font-mono-num"
+              data-testid="trace-export-case-input"
+            />
+          </div>
+          <div>
+            <FieldLabel>{t("traceEvalExport.descriptionLabel")}</FieldLabel>
+            <Input
+              value={exportDescription}
+              onChange={(e) => setExportDescription(e.target.value)}
+              data-testid="trace-export-desc-input"
+            />
+          </div>
+          {exportErr && <Callout tone="danger">{exportErr}</Callout>}
+          {exportResult && (
+            <div data-testid="trace-export-eval-result">
+              <Callout
+                tone="success"
+                title={t("traceEvalExport.exportedTitle", {
+                  suite: exportResult.suite?.name || exportSuiteName,
+                  caseId: exportResult.case?.id || exportCaseId,
+                })}
+              >
+                <div className="text-[12px]">
+                  {t("traceEvalExport.exportedSummary", {
+                    pii: exportResult.redactedPiiCount ?? 0,
+                    stripped: exportResult.strippedSpanCount ?? 0,
+                    cites: exportResult.extractedCitedPks?.length ?? 0,
+                  })}
+                </div>
+                {exportResult.extractedCitedPks && exportResult.extractedCitedPks.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {exportResult.extractedCitedPks.map((pk) => (
+                      <Badge key={pk} tone="blue" mono>{pk}</Badge>
+                    ))}
+                  </div>
+                )}
+              </Callout>
+            </div>
+          )}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button size="sm" variant="default" onClick={() => setExportOpen(false)}>
+              {t("common.close")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<FlaskConical size={12} />}
+              loading={exporting}
+              onClick={() => void handleExportToEval()}
+              data-testid="trace-export-eval-submit-btn"
+            >
+              {t("traceEvalExport.confirmBtn")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

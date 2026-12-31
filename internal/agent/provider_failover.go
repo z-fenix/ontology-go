@@ -375,11 +375,7 @@ func (r *ProviderRouter) StreamWithFailover(
 	if len(candidates) == 0 {
 		return nil, errors.New("no LLM provider available")
 	}
-	breaker := r.Breaker
-	if breaker == nil {
-		breaker = NewModelCircuitBreaker(defaultBreakerThreshold, defaultBreakerCooldown)
-		r.Breaker = breaker
-	}
+	breaker := r.ensureBreaker()
 
 	var lastErr error
 	var primaryLabel string

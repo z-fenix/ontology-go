@@ -9,8 +9,11 @@ import {
   listAgentSessions,
   sendAgentMessage,
   streamAgentEvents,
+  submitAgentClarification,
   type AgentApproval,
+  type AgentClarificationField,
   type AgentMessage,
+  type AgentPendingClarification,
   type AgentSession,
 } from "../api";
 import type { Persona } from "../types";
@@ -46,8 +49,27 @@ export function TaskAgentPanel({
   const [showThinking, setShowThinking] = useState(false);
   const [liveTools, setLiveTools] = useState<Array<{ callId: string; toolName: string; done?: boolean; isError?: boolean; ms?: number }>>([]);
   const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({});
+  const [pendingClarification, setPendingClarification] = useState<AgentPendingClarification | null>(null);
+  const [clarifyValues, setClarifyValues] = useState<Record<string, unknown>>({});
+  const [clarifyError, setClarifyError] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const streamCtrlRef = useRef<AbortController | null>(null);
+
+  const seedClarifyValues = (pc: AgentPendingClarification | null) => {
+    setPendingClarification(pc);
+    setClarifyError("");
+    if (!pc) {
+      setClarifyValues({});
+      return;
+    }
+    const init: Record<string, unknown> = {};
+    for (const f of pc.fields ?? []) {
+      if (f.default !== undefined && f.default !== null) init[f.name] = f.default;
+      else if (f.type === "boolean") init[f.name] = false;
+      else init[f.name] = "";
+    }
+    setClarifyValues(init);
+  };
 
   const loadSessionDetail = useCallback(
     async (sid: string) => {
@@ -58,6 +80,7 @@ export function TaskAgentPanel({
         setMessages(d.messages ?? []);
         setApprovals(d.approvals ?? []);
         setSubagents(d.subagents ?? []);
+        seedClarifyValues(d.session.pendingClarification ?? null);
         if (d.session.status !== "RUNNING") setBusy(false);
       } catch {
         // ignore if unreachable
@@ -116,6 +139,8 @@ export function TaskAgentPanel({
           ev.type === "session.completed" ||
           ev.type === "approval.requested" ||
           ev.type === "approval.resolved" ||
+          ev.type === "clarification.requested" ||
+          ev.type === "clarification.answered" ||
           ev.type === "session.aborted" ||
           ev.type === "session.error" ||
           ev.type === "turn.completed"
@@ -183,6 +208,45 @@ export function TaskAgentPanel({
     } catch (e) {
       setBusy(false);
       onNotice(e instanceof Error ? e.message : String(e), Intent.DANGER);
+    }
+  }
+
+  function coerceClarifyAnswer(field: AgentClarificationField, raw: unknown): unknown {
+    if (field.type === "boolean") return Boolean(raw);
+    const s = raw == null ? "" : String(raw).trim();
+    if (s === "") return "";
+    if (field.type === "integer") {
+      const n = Number(s);
+      return Number.isFinite(n) ? Math.trunc(n) : s;
+    }
+    if (field.type === "number") {
+      const n = Number(s);
+      return Number.isFinite(n) ? n : s;
+    }
+    return s;
+  }
+
+  async function handleSubmitClarification() {
+    if (!session || !pendingClarification) return;
+    const answers: Record<string, unknown> = {};
+    for (const f of pendingClarification.fields ?? []) {
+      const val = coerceClarifyAnswer(f, clarifyValues[f.name]);
+      if (f.required && (val === "" || val === null || val === undefined)) {
+        setClarifyError(`请填写必填字段：${f.label}`);
+        return;
+      }
+      if (val !== "") answers[f.name] = val;
+    }
+    setClarifyError("");
+    setBusy(true);
+    try {
+      await submitAgentClarification(persona, session.sessionId, pendingClarification.clarificationId, answers, false);
+      onNotice("已提交补充参数，正在恢复智能体推理", Intent.PRIMARY);
+      attachStream(session.sessionId);
+      await loadSessionDetail(session.sessionId);
+    } catch (e) {
+      setBusy(false);
+      setClarifyError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -361,6 +425,96 @@ export function TaskAgentPanel({
           </div>
         )}
       </div>
+
+      {/* Inline Pending Structured Clarification Form (ask_clarification) */}
+      {pendingClarification && (
+        <div data-testid="workbench-agent-clarification-card">
+          <Callout
+            intent={Intent.PRIMARY}
+            icon="help"
+            style={{ marginBottom: 8, fontSize: 12 }}
+          >
+          <div style={{ fontWeight: 700, marginBottom: 3 }}>
+            需要补充业务参数{pendingClarification.targetActionType ? ` · ${pendingClarification.targetActionType}` : ""}
+          </div>
+          <div style={{ marginBottom: 6 }}>{pendingClarification.question}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
+            {(pendingClarification.fields ?? []).map((f) => {
+              const cur = clarifyValues[f.name];
+              return (
+                <label key={f.name} style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 11.5 }}>
+                  <span>
+                    {f.label}
+                    {f.required ? " *" : ""}
+                  </span>
+                  {f.type === "enum" && f.enum && f.enum.length > 0 ? (
+                    <HTMLSelect
+                      minimal
+                      value={String(cur ?? "")}
+                      data-testid={`workbench-clarify-field-${f.name}`}
+                      onChange={(e) => setClarifyValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
+                    >
+                      <option value="">请选择...</option>
+                      {f.enum.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </HTMLSelect>
+                  ) : f.type === "objectRef" && f.options && f.options.length > 0 ? (
+                    <HTMLSelect
+                      minimal
+                      value={String(cur ?? "")}
+                      data-testid={`workbench-clarify-field-${f.name}`}
+                      onChange={(e) => setClarifyValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
+                    >
+                      <option value="">请选择...</option>
+                      {f.options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </HTMLSelect>
+                  ) : f.type === "boolean" ? (
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cur)}
+                      data-testid={`workbench-clarify-field-${f.name}`}
+                      onChange={(e) => setClarifyValues((prev) => ({ ...prev, [f.name]: e.target.checked }))}
+                    />
+                  ) : (
+                    <InputGroup
+                      small
+                      fill
+                      type={f.type === "integer" || f.type === "number" ? "number" : f.type === "date" ? "date" : "text"}
+                      value={String(cur ?? "")}
+                      placeholder={f.description || f.label}
+                      data-testid={`workbench-clarify-field-${f.name}`}
+                      onChange={(e) => setClarifyValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
+                    />
+                  )}
+                </label>
+              );
+            })}
+          </div>
+          {clarifyError && (
+            <div style={{ color: "#c23030", fontSize: 11.5, marginBottom: 6 }} data-testid="workbench-clarify-error">
+              {clarifyError}
+            </div>
+          )}
+          <Button
+            small
+            intent={Intent.PRIMARY}
+            icon="send-message"
+            loading={busy}
+            data-testid="workbench-clarify-submit-btn"
+            onClick={() => void handleSubmitClarification()}
+          >
+            提交参数并继续
+          </Button>
+          </Callout>
+        </div>
+      )}
 
       {/* Inline Pending Approvals (CoW Scenario Diff / Action Gate) */}
       {pendingApprovals.map((app) => {

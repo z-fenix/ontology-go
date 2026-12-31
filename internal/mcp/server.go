@@ -47,6 +47,10 @@ type Server struct {
 	OAuth *OAuthConfig
 	// Listen tunes subscriptions/listen streams.
 	Listen ListenConfig
+	// Subscriptions persists resource subscriptions and session revocations in PostgreSQL
+	// when configured, allowing horizontal scaling without sticky sessions. When nil, the
+	// server falls back to in-process subscription storage (for unit tests without a DB).
+	Subscriptions SubscriptionStore
 
 	sessionMu       sync.Mutex
 	ephemeralKey    []byte
@@ -154,7 +158,7 @@ func (s *Server) serveDeleteSession(w http.ResponseWriter, r *http.Request) {
 		rpcErr(w, http.StatusBadRequest, nil, CodeInvalidRequest, SessionHeader+" header is required to close a session", nil)
 		return
 	}
-	st, err := s.verifySessionToken(token, p, s.now())
+	st, err := s.verifySessionTokenWithContext(r.Context(), token, p, s.now())
 	if errors.Is(err, errSessionCallerInvalid) {
 		rpcErr(w, http.StatusForbidden, nil, CodeInvalidRequest, err.Error(), nil)
 		return
@@ -163,8 +167,7 @@ func (s *Server) serveDeleteSession(w http.ResponseWriter, r *http.Request) {
 		rpcErr(w, http.StatusNotFound, nil, CodeInvalidRequest, err.Error(), nil)
 		return
 	}
-	s.revokeSession(st.Nonce, st.Expires, s.now())
-	s.subManager().clearSession("sess:" + st.Nonce)
+	s.revokeSessionCrossReplica(r.Context(), p, st.Nonce, st.Expires, s.now())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -274,7 +277,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		sess, err := s.verifySessionToken(rawSessionID, p, s.now())
+		sess, err := s.verifySessionTokenWithContext(r.Context(), rawSessionID, p, s.now())
 		if errors.Is(err, errSessionCallerInvalid) {
 			rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, err.Error(), nil)
 			return
@@ -349,7 +352,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.handleResourcesSubscribe(w, r, &req, &bp, ont, p, negotiatedVer, sessionNonce, sessionExpires)
 		return
 	case "resources/unsubscribe":
-		s.handleResourcesUnsubscribe(w, &req, &bp, ont, p, negotiatedVer, sessionNonce)
+		s.handleResourcesUnsubscribe(w, r, &req, &bp, ont, p, negotiatedVer, sessionNonce)
 		return
 	case "prompts/list":
 		s.replyForVersion(w, req.ID, negotiatedVer, s.listPrompts(ont))
@@ -380,7 +383,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case "subscriptions/listen":
 		sessKey, _ := s.sessionSubscriptionKey(ont, p, sessionNonce)
-		s.listenWithSession(w, r, req.ID, req.Params, ont, sessKey)
+		s.listenWithSession(w, r, req.ID, req.Params, ont, p, sessKey)
 		return
 	}
 	switch req.Method {

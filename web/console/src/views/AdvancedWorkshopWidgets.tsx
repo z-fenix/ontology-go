@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   aggregateObjects,
+  answerAgentClarification,
   createAgentSession,
   fetchMediaDocumentContent,
   getAgentSession,
@@ -35,6 +36,7 @@ import {
   type ScenarioProposal,
   type SessionConfig,
 } from "../api";
+import { AgentClarificationCard } from "../components/AgentClarificationCard";
 import { AgentMessageFeedbackBar } from "../components/AgentMessageFeedbackBar";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { PdfCitationViewer } from "../components/PdfCitationViewer";
@@ -60,6 +62,7 @@ import type {
   MediaChunk,
   MediaDocument,
   ObjectView,
+  PendingClarification,
   Property,
   WorkshopWidgetSpec,
 } from "../types";
@@ -1950,6 +1953,7 @@ export function WorkshopAipAgentWidget({
 
   const [sessionId, setSessionId] = useState<string>("");
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [pendingClarification, setPendingClarification] = useState<PendingClarification | null>(null);
   const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, AgentMessageFeedback>>({});
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -2070,12 +2074,16 @@ export function WorkshopAipAgentWidget({
         const detail = await getAgentSession(session, sid);
         const visibleMsgs = (detail.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
         setMessages(visibleMsgs);
+        setPendingClarification(detail.session?.pendingClarification ?? null);
         if (detail.feedback) {
           const nextFb: Record<string, AgentMessageFeedback> = {};
           for (const fb of detail.feedback) nextFb[fb.messageId] = fb;
           setFeedbackByMsg(nextFb);
         }
         const st = detail.session?.status;
+        if (st === "WAITING_CLARIFICATION" || detail.session?.pendingClarification) {
+          break;
+        }
         if (st !== "RUNNING" && (countRenderable(visibleMsgs) > prevRenderable || st === "FAILED" || st === "ABORTED")) {
           break;
         }
@@ -2083,6 +2091,33 @@ export function WorkshopAipAgentWidget({
       }
     } catch (e) {
       setErrorMsg((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSubmitClarification = async (clarificationId: string, answers: Record<string, unknown>) => {
+    if (!sessionId) return;
+    setSending(true);
+    setErrorMsg("");
+    try {
+      await answerAgentClarification(session, sessionId, { clarificationId, answers, sync: true });
+      for (let i = 0; i < 40; i++) {
+        const detail = await getAgentSession(session, sessionId);
+        const visibleMsgs = (detail.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
+        setMessages(visibleMsgs);
+        setPendingClarification(detail.session?.pendingClarification ?? null);
+        if (detail.feedback) {
+          const nextFb: Record<string, AgentMessageFeedback> = {};
+          for (const fb of detail.feedback) nextFb[fb.messageId] = fb;
+          setFeedbackByMsg(nextFb);
+        }
+        const st = detail.session?.status;
+        if (st !== "RUNNING") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
     } finally {
       setSending(false);
     }
@@ -2352,6 +2387,16 @@ export function WorkshopAipAgentWidget({
             })
           )}
         </div>
+
+        {pendingClarification && (
+          <div data-testid={`workshop-agent-clarification-${widget.id}`}>
+            <AgentClarificationCard
+              clarification={pendingClarification}
+              busy={sending}
+              onSubmit={handleSubmitClarification}
+            />
+          </div>
+        )}
 
         {errorMsg && <Callout tone="danger">{errorMsg}</Callout>}
 

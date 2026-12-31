@@ -286,6 +286,34 @@ export function mutatePermission(
 
 // ---------- Unified AI Agent Runtime (:8086 — Multi-Turn SSE, CoW Scenario, Cross-Role Approvals) ----------
 
+export interface AgentClarificationOption {
+  value: string;
+  label: string;
+}
+
+export interface AgentClarificationField {
+  name: string;
+  label: string;
+  description?: string;
+  type: "string" | "integer" | "number" | "boolean" | "date" | "timestamp" | "enum" | "objectRef";
+  required: boolean;
+  default?: unknown;
+  enum?: string[];
+  options?: AgentClarificationOption[];
+}
+
+export interface AgentPendingClarification {
+  clarificationId: string;
+  sessionId: string;
+  turnId: string;
+  callId: string;
+  targetActionType?: string;
+  targetToolName?: string;
+  question: string;
+  fields: AgentClarificationField[];
+  createdAt: string;
+}
+
 export interface AgentSession {
   sessionId: string;
   parentSessionId?: string;
@@ -299,6 +327,7 @@ export interface AgentSession {
   activeScenarioId?: string;
   status: string;
   title: string;
+  pendingClarification?: AgentPendingClarification | null;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCacheReadTokens: number;
@@ -427,6 +456,21 @@ export function decideAgentApproval(persona: Persona, approvalId: string, approv
     `/api/v1/agent/approvals/${encodeURIComponent(approvalId)}/decide`,
     persona,
     { method: "POST", body: { approve, note, sync: false } },
+  );
+}
+
+export function submitAgentClarification(
+  persona: Persona,
+  sessionId: string,
+  clarificationId: string,
+  answers: Record<string, unknown>,
+  sync = false,
+) {
+  return reqJson<{ session: AgentSession; clarification: Record<string, unknown> }>(
+    AGENT_URL,
+    `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/clarify`,
+    persona,
+    { method: "POST", body: { clarificationId, answers, sync } },
   );
 }
 

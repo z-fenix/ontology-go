@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/mcp"
@@ -99,12 +100,19 @@ func main() {
 		},
 	}
 	if dsn := os.Getenv("ONTO_DB_DSN"); dsn != "" {
+		if pool, perr := pgxpool.New(ctx, dsn); perr != nil {
+			slog.Warn("mcp-server: failed to initialize subscription pool; using in-memory fallback", "err", perr)
+		} else {
+			defer pool.Close()
+			s.Subscriptions = mcp.NewPGSubscriptionStore(pool)
+		}
 		connectPG := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 		go oms.ListenAllVersions(ctx, connectPG, func(ontName string, ver int64) {
 			reg.OnVersionChange(ontName, ver)
 			s.NotifyVersionChange(ontName, ver)
 		})
 		go mcp.ListenOutbox(ctx, connectPG, s.NotifyObjectChange)
+		go mcp.ListenSubscriptions(ctx, connectPG, s.NotifySubscriptionChange)
 	}
 	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(s.Routes())), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

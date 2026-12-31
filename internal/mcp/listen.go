@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -84,10 +85,10 @@ func (s *Server) objectState(ctx context.Context, ont *spec.CompiledOntology, h 
 // (oms_version and onto_outbox) plus periodic polling through query-service with the caller's
 // credentials, so a subscriber only learns about objects it may read.
 func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessage, params json.RawMessage, ont *spec.CompiledOntology) {
-	s.listenWithSession(w, r, id, params, ont, "")
+	s.listenWithSession(w, r, id, params, ont, auth.Principal{}, "")
 }
 
-func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id json.RawMessage, params json.RawMessage, ont *spec.CompiledOntology, sessionKey string) {
+func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id json.RawMessage, params json.RawMessage, ont *spec.CompiledOntology, principal auth.Principal, sessionKey string) {
 	var p struct {
 		Notifications listenFilter `json:"notifications"`
 	}
@@ -120,7 +121,7 @@ func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id js
 		addURI(uri)
 	}
 	if sessionKey != "" {
-		for _, sub := range s.subManager().listSession(sessionKey, s.now()) {
+		for _, sub := range s.listSessionSubscriptions(r.Context(), principal, sessionKey, s.now()) {
 			addURI(sub.URI)
 		}
 	}
@@ -186,7 +187,7 @@ func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id js
 				// reconnects with a fresh token.
 				delete(watched, uri)
 				if sessionKey != "" {
-					s.subManager().unsubscribe(sessionKey, uri)
+					s.unsubscribeSession(ctx, principal, sessionKey, uri)
 				}
 				closeGracefully()
 				return false
@@ -195,7 +196,7 @@ func (s *Server) listenWithSession(w http.ResponseWriter, r *http.Request, id js
 				// Object deleted or hidden by permission change: auto-unsubscribe silently.
 				delete(watched, uri)
 				if sessionKey != "" {
-					s.subManager().unsubscribe(sessionKey, uri)
+					s.unsubscribeSession(ctx, principal, sessionKey, uri)
 				}
 				continue
 			}

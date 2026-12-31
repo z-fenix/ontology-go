@@ -46,7 +46,9 @@ var organizationSeed = []string{
 	`INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, decision) VALUES ($1, $1 || '-apr', 0, 'bob', 'APPROVE')`,
 	`INSERT INTO edits.approval_delegation (org_id, id, delegator_id, delegate_id, starts_at, ends_at) VALUES ($1, $1 || '-dlg', 'bob', 'carol', now(), now() + interval '1 day')`,
 	`INSERT INTO media.media_set (org_id, id, ontology, api_name) VALUES ($1, $1 || '-set', 'probe', 'passports')`,
+	`INSERT INTO media.s3_watch_cursor (id, org_id, ontology, media_set_id, object_key, etag, byte_size, document_id) VALUES ($1 || '-s3c', $1, 'probe', $1 || '-set', 'incoming/passport.pdf', 'etag-1', 1024, $1 || '-doc')`,
 	`INSERT INTO media.document (org_id, id, media_set_id, ontology, filename) VALUES ($1, $1 || '-doc', $1 || '-set', 'probe', 'passport.pdf')`,
+	`INSERT INTO mcp.resource_subscription (id, org_id, session_digest, principal_id, uri, resource_kind, ontology, object_type, pk, last_fingerprint, expires_at) VALUES ($1 || '-mcpsub', $1, 'digest-1', 'alice', 'ontology://probe/objects/Person/P-1', 'OBJECT', 'probe', 'Person', 'P-1', 'fp-1', now() + interval '1 hour')`,
 	`INSERT INTO oms.tenant_secret (org_id, id, name, ciphertext, nonce) VALUES ($1, $1 || '-sec', 'erp', 'x', 'x')`,
 	`INSERT INTO oms.ontology (org_id, api_name, display_name) VALUES ($1, 'probe', 'Probe')`,
 	`INSERT INTO oms.ontology_version (org_id, ontology, version, git_commit, checksum, compiled, changeset, status, published_by) VALUES ($1, 'probe', 1, '', '', '{}', '{}', 'ACTIVE', 'alice')`,
@@ -166,7 +168,7 @@ func (e erasureEnv) organization(name string) string {
 	e.t.Cleanup(func() { // the append-only ledgers stay, nobody can delete them
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
-			"edits.object_merge_ledger", "edits.attachment", "edits.workshop_action_cart", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.media_set", "oms.tenant_secret",
+			"edits.object_merge_ledger", "edits.attachment", "edits.workshop_action_cart", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.s3_watch_cursor", "media.media_set", "mcp.resource_subscription", "oms.tenant_secret",
 			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",

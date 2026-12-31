@@ -620,6 +620,27 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/ontologies/{ont}/traces/{traceId}/export-eval-case:
+    post:
+      summary: Export a production execution trace into a PII-redacted, marking-trimmed deterministic regression EvalCase in a target EvalSuite
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: traceId, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/traces/{traceId}/export-eval-case:
+    post:
+      summary: Export a production execution trace into a PII-redacted, marking-trimmed deterministic regression EvalCase (resolving ontology from trace)
+      parameters:
+        - { name: traceId, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /api/v1/agent/quotas:
     get:

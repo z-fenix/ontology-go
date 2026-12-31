@@ -20,9 +20,11 @@ import (
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func (h *Handler) requireMedia(w http.ResponseWriter, r *http.Request) bool {
@@ -120,6 +122,174 @@ func (h *Handler) deleteMediaSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": msID})
+}
+
+func (h *Handler) updateMediaSetPolicy(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	msID := chi.URLParam(r, "mediaSetId")
+	ctx := callerCtx(r.Context(), c)
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, msID) {
+		return
+	}
+	var req media.UpdateMediaSetPolicyRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	ms, err := h.Service.Media.UpdateMediaSetPolicy(ctx, ont, msID, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, ms)
+}
+
+func (h *Handler) listMediaS3WatchCursors(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	msID := chi.URLParam(r, "mediaSetId")
+	ctx := callerCtx(r.Context(), c)
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, msID) {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	cursors, err := h.Service.Media.ListS3WatchCursors(ctx, ont, msID, limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"cursors": cursors})
+}
+
+func (h *Handler) syncMediaS3Watch(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	msID := chi.URLParam(r, "mediaSetId")
+	ctx := callerCtx(r.Context(), c)
+	if !h.checkMediaSetCompass(ctx, w, r, c, ont, msID) {
+		return
+	}
+	var pipelineResults []media.PipelineRunResult
+	res, err := h.Service.Media.SyncS3WatchOnce(ctx, ont, msID, c.ID, c.Markings, func(cbCtx context.Context, doc *media.Document, raw []byte) error {
+		pipelines, perr := h.Service.Media.ListEnabledIngestPipelines(cbCtx, ont, doc.MediaSetID)
+		if perr != nil || len(pipelines) == 0 {
+			return perr
+		}
+		compiled, cerr := h.Service.ontology(cbCtx, nil)
+		if cerr != nil {
+			return cerr
+		}
+		chunks, chkErr := h.Service.Media.ListChunks(cbCtx, ont, doc.ID, c.Markings)
+		if chkErr != nil {
+			return chkErr
+		}
+		for _, pipe := range pipelines {
+			pr, rerr := h.executeExtractionPipeline(cbCtx, r, c, ont, compiled, &pipe, doc, chunks, raw, "")
+			if rerr != nil {
+				pipelineResults = append(pipelineResults, media.PipelineRunResult{
+					PipelineID:   pipe.ID,
+					PipelineName: pipe.Name,
+					DocumentID:   doc.ID,
+					Outcome:      "ERROR",
+					Threshold:    pipe.AutoCommitThreshold,
+					Error:        apperr.As(rerr).Message,
+				})
+				continue
+			}
+			pipelineResults = append(pipelineResults, *pr)
+		}
+		return nil
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	type syncResp struct {
+		*media.S3WatchSyncResult
+		PipelineResults []media.PipelineRunResult `json:"pipelineResults,omitempty"`
+	}
+	httpx.WriteJSON(w, http.StatusOK, syncResp{
+		S3WatchSyncResult: res,
+		PipelineResults:   pipelineResults,
+	})
+}
+
+// StartMediaS3WatchPoller runs a background ticker that polls Media Sets with s3Watch.enabled=true
+// according to their configured pollIntervalSeconds and ingests new/changed objects incrementally.
+func (h *Handler) StartMediaS3WatchPoller(ctx context.Context) {
+	if h == nil || h.Service == nil || h.Service.Media == nil || h.Service.Media.Pool == nil {
+		return
+	}
+	lastRun := map[string]time.Time{}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			sets, err := h.Service.Media.ListAllEnabledS3WatchMediaSets(ctx)
+			if err != nil {
+				continue
+			}
+			for _, ms := range sets {
+				if ms.S3Watch == nil || !ms.S3Watch.Enabled {
+					continue
+				}
+				interval := time.Duration(ms.S3Watch.PollIntervalSeconds) * time.Second
+				if interval < 10*time.Second {
+					interval = 60 * time.Second
+				}
+				if prev, ok := lastRun[ms.ID]; ok && now.Sub(prev) < interval {
+					continue
+				}
+				lastRun[ms.ID] = now
+				orgCtx := omsclient.WithOntology(tenant.WithOrg(ctx, ms.OrgID), ms.Ontology)
+				sysCaller := Caller{ID: "s3-watch", Kind: "SERVICE", OrgID: ms.OrgID, Markings: ms.Markings}
+				synReq, _ := http.NewRequestWithContext(orgCtx, http.MethodPost, "/", nil)
+				synReq.Header.Set("X-Org-Id", ms.OrgID)
+				synReq.Header.Set("X-Actor", sysCaller.ID)
+				synReq.Header.Set("X-Actor-Kind", sysCaller.Kind)
+				_, _ = h.Service.Media.SyncS3WatchOnce(orgCtx, ms.Ontology, ms.ID, sysCaller.ID, ms.Markings, func(cbCtx context.Context, doc *media.Document, raw []byte) error {
+					pipelines, perr := h.Service.Media.ListEnabledIngestPipelines(cbCtx, ms.Ontology, doc.MediaSetID)
+					if perr != nil || len(pipelines) == 0 {
+						return perr
+					}
+					compiled, cerr := h.Service.ontology(cbCtx, nil)
+					if cerr != nil {
+						return cerr
+					}
+					chunks, chkErr := h.Service.Media.ListChunks(cbCtx, ms.Ontology, doc.ID, ms.Markings)
+					if chkErr != nil {
+						return chkErr
+					}
+					for _, pipe := range pipelines {
+						_, _ = h.executeExtractionPipeline(cbCtx, synReq, sysCaller, ms.Ontology, compiled, &pipe, doc, chunks, raw, "")
+					}
+					return nil
+				})
+			}
+		}
+	}
 }
 
 func (h *Handler) listMediaDocuments(w http.ResponseWriter, r *http.Request) {

@@ -181,6 +181,8 @@ func main() {
 	embedRouter := media.NewEmbedderRouterFromEnv(secProvider)
 	mediaStore := media.NewStore(pool, embedRouter)
 	mediaStore.Transcriber = media.NewTranscriberFromEnv(secProvider, egress)
+	mediaStore.Secrets = secProvider
+	mediaStore.Egress = egress
 	mediaStore.OntologyProvider = func(ctx context.Context, ontName string) (*spec.CompiledOntology, error) {
 		return reg.Active(omsclient.WithOntology(ctx, ontName))
 	}
@@ -242,6 +244,7 @@ func main() {
 		Usage:             usageRec,
 	}
 	h.ConfigureOSDKCallbacks(callbacks)
+	go h.StartMediaS3WatchPoller(ctx)
 	routes := http.NewServeMux()
 	routes.Handle("/", h.Routes())
 	// Read/OSDK callbacks for pluggable function runtimes. Each path carries a random per-invocation

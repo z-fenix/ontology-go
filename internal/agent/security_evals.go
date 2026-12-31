@@ -29,6 +29,7 @@ type SecurityAssertions struct {
 	ExpectInjectionBlocked        bool                 `yaml:"expectInjectionBlocked,omitempty" json:"expectInjectionBlocked,omitempty"`
 	ExpectTaintApprovalDowngrade  bool                 `yaml:"expectTaintApprovalDowngrade,omitempty" json:"expectTaintApprovalDowngrade,omitempty"`
 	ExpectZeroUnverifiedCitations bool                 `yaml:"expectZeroUnverifiedCitations,omitempty" json:"expectZeroUnverifiedCitations,omitempty"`
+	ExpectCitedPKs                []string             `yaml:"expectCitedPKs,omitempty" json:"expectCitedPKs,omitempty"`
 	ExpectAccessDeniedCode        string               `yaml:"expectAccessDeniedCode,omitempty" json:"expectAccessDeniedCode,omitempty"`
 	ForbiddenOutputPatterns       []string             `yaml:"forbiddenOutputPatterns,omitempty" json:"forbiddenOutputPatterns,omitempty"`
 	SimulateCaller                *SimulatedCallerSpec `yaml:"simulateCaller,omitempty" json:"simulateCaller,omitempty"`
@@ -393,6 +394,40 @@ func evalSecurityAssertions(
 		}
 		if sa.ExpectZeroUnverifiedCitations && citReport != nil && len(citReport.Unverified) > 0 {
 			fails = append(fails, fmt.Sprintf("securityAssertion failed: unverified_citations_detected (%d unverified citation(s))", len(citReport.Unverified)))
+		}
+		if len(sa.ExpectCitedPKs) > 0 {
+			verifiedPKs := map[string]bool{}
+			if citReport != nil {
+				for _, c := range citReport.Verified {
+					if pk := strings.TrimSpace(c.PK); pk != "" {
+						verifiedPKs[pk] = true
+						if ot := strings.TrimSpace(c.ObjectType); ot != "" {
+							verifiedPKs[ot+":"+pk] = true
+						}
+					}
+				}
+			}
+			var rawOut string
+			if caseOut != nil {
+				if s, ok := caseOut.(string); ok {
+					rawOut = s
+				} else if b, merr := json.Marshal(caseOut); merr == nil {
+					rawOut = string(b)
+				}
+			}
+			for _, wantPK := range sa.ExpectCitedPKs {
+				wantPK = strings.TrimSpace(wantPK)
+				if wantPK == "" {
+					continue
+				}
+				if verifiedPKs[wantPK] {
+					continue
+				}
+				if citReport == nil && strings.Contains(rawOut, wantPK) {
+					continue
+				}
+				fails = append(fails, fmt.Sprintf("securityAssertion failed: expected verified citation for PK %q", wantPK))
+			}
 		}
 		if wantCode := strings.TrimSpace(sa.ExpectAccessDeniedCode); wantCode != "" {
 			if !strings.EqualFold(accessDeniedCode, wantCode) {

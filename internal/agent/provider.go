@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	aopt "github.com/anthropics/anthropic-sdk-go/option"
@@ -1297,6 +1298,17 @@ type ProviderRouter struct {
 	FallbackChain  []spec.AgentModelFallback
 	Breaker        *ModelCircuitBreaker
 	Default        string
+
+	breakerMu sync.Mutex
+}
+
+func (r *ProviderRouter) ensureBreaker() *ModelCircuitBreaker {
+	r.breakerMu.Lock()
+	defer r.breakerMu.Unlock()
+	if r.Breaker == nil {
+		r.Breaker = NewModelCircuitBreaker(defaultBreakerThreshold, defaultBreakerCooldown)
+	}
+	return r.Breaker
 }
 
 func NewProviderRouterFromEnv() *ProviderRouter {

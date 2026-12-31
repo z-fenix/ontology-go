@@ -16,6 +16,8 @@ import {
   Presentation,
   RefreshCw,
   Search,
+  Settings2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -35,9 +37,12 @@ import {
   listMediaDocuments,
   listMediaDrafts,
   listMediaPipelines,
+  listMediaS3WatchCursors,
   listMediaSets,
   runMediaPipeline,
   searchMediaSets,
+  syncMediaS3Watch,
+  updateMediaSetPolicy,
   uploadMediaFile,
   type SessionConfig,
 } from "../api";
@@ -66,9 +71,11 @@ import type {
   CompiledOntology,
   MediaChunk,
   MediaChunkHit,
+  MediaCustomRedactor,
   MediaDocument,
   MediaExtractionDraft,
   MediaExtractionPipeline,
+  MediaS3WatchCursor,
   MediaSet,
 } from "../types";
 
@@ -110,6 +117,25 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [newSetForm, setNewSetForm] = useState({ apiName: "", displayName: "", description: "", markings: "" });
   const [creating, setCreating] = useState(false);
+
+  // S3 Watch & Deterministic PII Redaction Policy modal
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyErr, setPolicyErr] = useState("");
+  const [s3Syncing, setS3Syncing] = useState(false);
+  const [s3Cursors, setS3Cursors] = useState<MediaS3WatchCursor[]>([]);
+  const [policyForm, setPolicyForm] = useState({
+    s3Enabled: false,
+    s3Connector: "",
+    s3Endpoint: "",
+    s3Bucket: "",
+    s3Prefix: "",
+    s3AccessKeySecretRef: "",
+    s3SecretKeySecretRef: "",
+    s3PollIntervalSeconds: 60,
+    detectors: [] as string[],
+    customRegexText: "",
+  });
 
   // Ingest Document modal (file upload or quick text/Markdown paste)
   const [ingestOpen, setIngestOpen] = useState(false);
@@ -572,6 +598,29 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                     <div className="flex items-center gap-1.5 mt-2 flex-wrap">
                       <Badge tone="neutral">{ms.documentCount} {isEn ? "docs" : "文档"}</Badge>
                       <Badge tone="blue">{ms.chunkCount} {isEn ? "chunks" : "分块"}</Badge>
+                      {ms.s3Watch?.enabled && (
+                        <Badge tone="green" mono data-testid={`media-s3-watch-badge-${ms.apiName}`}>
+                          {t("mediaWatchRedaction.s3WatchBadge", {
+                            bucket: ms.s3Watch.bucket,
+                            prefix: ms.s3Watch.prefix || "",
+                          })}
+                        </Badge>
+                      )}
+                      {ms.s3Watch?.enabled && (ms.s3WatchCursorCount ?? 0) > 0 && (
+                        <Badge tone="neutral" mono>
+                          {t("mediaWatchRedaction.s3WatchCursorsBadge", { count: ms.s3WatchCursorCount })}
+                        </Badge>
+                      )}
+                      {((ms.redactionPolicy?.builtInDetectors?.length ?? 0) + (ms.redactionPolicy?.customRegexes?.length ?? 0)) > 0 && (
+                        <Badge tone="ai" data-testid={`media-pii-policy-badge-${ms.apiName}`}>
+                          <ShieldCheck size={10} />
+                          {t("mediaWatchRedaction.piiBadge", {
+                            count:
+                              (ms.redactionPolicy?.builtInDetectors?.length ?? 0) +
+                              (ms.redactionPolicy?.customRegexes?.length ?? 0),
+                          })}
+                        </Badge>
+                      )}
                       {(ms.markings || []).map((m) => (
                         <Badge key={m} tone="amber">{m}</Badge>
                       ))}
@@ -596,20 +645,82 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             }
             action={
               selectedSet && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  icon={<Upload size={13} />}
-                  onClick={() => {
-                    setIngestErr("");
-                    setLogicalDocKey("");
-                    setChangeSummary("");
-                    setIngestOpen(true);
-                  }}
-                  data-testid="media-open-ingest-btn"
-                >
-                  {isEn ? "Upload / Ingest Document" : "上传 / 导入文档"}
-                </Button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    icon={<Settings2 size={13} />}
+                    onClick={() => {
+                      const sw = selectedSet.s3Watch;
+                      const rp = selectedSet.redactionPolicy;
+                      setPolicyForm({
+                        s3Enabled: Boolean(sw?.enabled),
+                        s3Connector: sw?.connector || "",
+                        s3Endpoint: sw?.endpoint || "",
+                        s3Bucket: sw?.bucket || "",
+                        s3Prefix: sw?.prefix || "",
+                        s3AccessKeySecretRef: sw?.accessKeySecretRef || "",
+                        s3SecretKeySecretRef: sw?.secretKeySecretRef || "",
+                        s3PollIntervalSeconds: sw?.pollIntervalSeconds || 60,
+                        detectors: [...(rp?.builtInDetectors || [])],
+                        customRegexText: (rp?.customRegexes || []).map((r) => `${r.name}=${r.pattern}`).join("\n"),
+                      });
+                      setPolicyErr("");
+                      setPolicyOpen(true);
+                      void listMediaS3WatchCursors(session, selectedSet.id)
+                        .then(setS3Cursors)
+                        .catch(() => setS3Cursors([]));
+                    }}
+                    data-testid="media-open-policy-btn"
+                  >
+                    {t("mediaWatchRedaction.policyBtn")}
+                  </Button>
+                  {selectedSet.s3Watch?.enabled && (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      icon={<RefreshCw size={13} />}
+                      loading={s3Syncing}
+                      onClick={async () => {
+                        setS3Syncing(true);
+                        try {
+                          const syncRes = await syncMediaS3Watch(session, selectedSet.id);
+                          toast(
+                            t("mediaWatchRedaction.syncDoneToast", {
+                              scanned: syncRes.scannedObjects,
+                              ingested: syncRes.ingestedCount,
+                              skipped: syncRes.skippedCount,
+                            }),
+                            { tone: "success" },
+                          );
+                          await loadSets();
+                          await loadDocs();
+                        } catch (err) {
+                          toast(translateApiError(err, t), { tone: "danger" });
+                        } finally {
+                          setS3Syncing(false);
+                        }
+                      }}
+                      data-testid="media-s3-watch-sync-btn"
+                    >
+                      {t("mediaWatchRedaction.syncNowBtn")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Upload size={13} />}
+                    onClick={() => {
+                      setIngestErr("");
+                      setLogicalDocKey("");
+                      setChangeSummary("");
+                      setIngestOpen(true);
+                    }}
+                    data-testid="media-open-ingest-btn"
+                  >
+                    {isEn ? "Upload / Ingest Document" : "上传 / 导入文档"}
+                  </Button>
+                </div>
               )
             }
           />
@@ -1509,6 +1620,219 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
         document={visionDoc}
         onDraftChanged={() => void loadDocs()}
       />
+
+      {/* S3 Prefix Watch & Deterministic PII Redaction Policy Modal */}
+      <Modal
+        open={policyOpen && Boolean(selectedSet)}
+        onClose={() => setPolicyOpen(false)}
+        title={t("mediaWatchRedaction.modalTitle")}
+        width={680}
+      >
+        {selectedSet && (
+          <div className="flex flex-col gap-4" data-testid="media-policy-modal">
+            <div
+              className="rounded-lg border p-3.5 flex flex-col gap-3"
+              style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                {t("mediaWatchRedaction.s3SectionTitle")}
+              </div>
+              <Switch
+                checked={policyForm.s3Enabled}
+                onChange={(checked) => setPolicyForm((f) => ({ ...f, s3Enabled: checked }))}
+                label={t("mediaWatchRedaction.s3EnabledLabel")}
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3BucketLabel")}</FieldLabel>
+                  <Input
+                    value={policyForm.s3Bucket}
+                    onChange={(e) => setPolicyForm((f) => ({ ...f, s3Bucket: e.target.value }))}
+                    placeholder="media-incoming"
+                    data-testid="media-policy-s3-bucket"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3PrefixLabel")}</FieldLabel>
+                  <Input
+                    value={policyForm.s3Prefix}
+                    onChange={(e) => setPolicyForm((f) => ({ ...f, s3Prefix: e.target.value }))}
+                    placeholder="invoices/"
+                    data-testid="media-policy-s3-prefix"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3EndpointLabel")}</FieldLabel>
+                  <Input
+                    value={policyForm.s3Endpoint}
+                    onChange={(e) => setPolicyForm((f) => ({ ...f, s3Endpoint: e.target.value }))}
+                    placeholder="http://rustfs:9000"
+                    data-testid="media-policy-s3-endpoint"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3IntervalLabel")}</FieldLabel>
+                  <Input
+                    type="number"
+                    min={10}
+                    max={86400}
+                    value={String(policyForm.s3PollIntervalSeconds)}
+                    onChange={(e) =>
+                      setPolicyForm((f) => ({ ...f, s3PollIntervalSeconds: Number(e.target.value) || 60 }))
+                    }
+                    className="font-mono-num"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3AccessKeyRefLabel")}</FieldLabel>
+                  <Input
+                    value={policyForm.s3AccessKeySecretRef}
+                    onChange={(e) => setPolicyForm((f) => ({ ...f, s3AccessKeySecretRef: e.target.value }))}
+                    placeholder="vault://s3_access_key"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>{t("mediaWatchRedaction.s3SecretKeyRefLabel")}</FieldLabel>
+                  <Input
+                    value={policyForm.s3SecretKeySecretRef}
+                    onChange={(e) => setPolicyForm((f) => ({ ...f, s3SecretKeySecretRef: e.target.value }))}
+                    placeholder="vault://s3_secret_key"
+                  />
+                </div>
+              </div>
+              {s3Cursors.length > 0 ? (
+                <div className="flex flex-col gap-1 pt-1">
+                  <div className="text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                    {t("mediaWatchRedaction.cursorsTitle")} ({s3Cursors.length})
+                  </div>
+                  <div className="max-h-[120px] overflow-y-auto flex flex-col gap-1">
+                    {s3Cursors.map((c) => (
+                      <div
+                        key={c.id}
+                        className="rounded border px-2 py-1 flex items-center justify-between gap-2 text-[11px] font-mono-num"
+                        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <span className="truncate">{c.objectKey}</span>
+                        <span style={{ color: "var(--text-muted)" }}>{c.etag.slice(0, 12)} · {c.byteSize} B</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {t("mediaWatchRedaction.cursorsEmpty")}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="rounded-lg border p-3.5 flex flex-col gap-3"
+              style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
+                <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {t("mediaWatchRedaction.piiSectionTitle")}
+                </span>
+              </div>
+              <p className="m-0 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                {t("mediaWatchRedaction.piiSectionHint")}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(["CN_ID_CARD", "PHONE", "EMAIL", "BANK_CARD"] as const).map((det) => {
+                  const active = policyForm.detectors.includes(det);
+                  return (
+                    <Switch
+                      key={det}
+                      checked={active}
+                      onChange={(checked) =>
+                        setPolicyForm((f) => ({
+                          ...f,
+                          detectors: checked
+                            ? Array.from(new Set([...f.detectors, det]))
+                            : f.detectors.filter((d) => d !== det),
+                        }))
+                      }
+                      label={t(`mediaWatchRedaction.detector_${det}`)}
+                    />
+                  );
+                })}
+              </div>
+              <div>
+                <FieldLabel>{t("mediaWatchRedaction.customRegexLabel")}</FieldLabel>
+                <Textarea
+                  rows={2}
+                  value={policyForm.customRegexText}
+                  onChange={(e) => setPolicyForm((f) => ({ ...f, customRegexText: e.target.value }))}
+                  placeholder="EMP_TOKEN=EMP-[0-9]{6}"
+                  className="font-mono-num text-[12px]"
+                  data-testid="media-policy-custom-regex"
+                />
+              </div>
+            </div>
+
+            {policyErr && <Callout tone="danger">{policyErr}</Callout>}
+
+            <div className="flex items-center justify-end gap-2">
+              <Button size="sm" variant="default" onClick={() => setPolicyOpen(false)}>
+                {t("common.close")}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={policySaving}
+                data-testid="media-policy-save-btn"
+                onClick={async () => {
+                  setPolicySaving(true);
+                  setPolicyErr("");
+                  try {
+                    const customRegexes: MediaCustomRedactor[] = policyForm.customRegexText
+                      .split("\n")
+                      .map((ln) => ln.trim())
+                      .filter(Boolean)
+                      .map((ln, idx) => {
+                        const eq = ln.indexOf("=");
+                        if (eq > 0) {
+                          return { name: ln.slice(0, eq).trim(), pattern: ln.slice(eq + 1).trim() };
+                        }
+                        return { name: `CUSTOM_${idx + 1}`, pattern: ln };
+                      });
+                    await updateMediaSetPolicy(session, selectedSet.id, {
+                      s3Watch: policyForm.s3Enabled || policyForm.s3Bucket.trim()
+                        ? {
+                            enabled: policyForm.s3Enabled,
+                            connector: policyForm.s3Connector.trim() || undefined,
+                            endpoint: policyForm.s3Endpoint.trim() || undefined,
+                            bucket: policyForm.s3Bucket.trim(),
+                            prefix: policyForm.s3Prefix.trim() || undefined,
+                            accessKeySecretRef: policyForm.s3AccessKeySecretRef.trim() || undefined,
+                            secretKeySecretRef: policyForm.s3SecretKeySecretRef.trim() || undefined,
+                            pollIntervalSeconds: policyForm.s3PollIntervalSeconds,
+                          }
+                        : undefined,
+                      clearS3Watch: !policyForm.s3Enabled && !policyForm.s3Bucket.trim(),
+                      redactionPolicy:
+                        policyForm.detectors.length > 0 || customRegexes.length > 0
+                          ? { builtInDetectors: policyForm.detectors, customRegexes }
+                          : undefined,
+                      clearRedactionPolicy: policyForm.detectors.length === 0 && customRegexes.length === 0,
+                    });
+                    toast(t("mediaWatchRedaction.policySavedToast"), { tone: "success" });
+                    setPolicyOpen(false);
+                    await loadSets();
+                  } catch (err) {
+                    setPolicyErr(translateApiError(err, t));
+                  } finally {
+                    setPolicySaving(false);
+                  }
+                }}
+              >
+                {t("mediaWatchRedaction.savePolicyBtn")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Document Version Timeline & Line/Section Diff Modal */}
       <MediaDocumentDiffPanel

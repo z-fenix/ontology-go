@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,7 +15,11 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-const maxDelegationDepth = 4
+const (
+	maxDelegationDepth           = 4
+	maxParallelReadOnlyBranches  = 4
+	ToolDelegateParallelReadOnly = "delegate_parallel_readonly"
+)
 
 // StricterPermissionMode returns the more restrictive of two permission modes (plan < default < auto_safe).
 func StricterPermissionMode(a, b PermissionMode) PermissionMode {
@@ -317,4 +323,386 @@ func (rt *Runtime) runDelegatedAgentTool(ctx context.Context, ont *spec.Compiled
 		"answer":                  answer,
 	}
 	return string(mustJSON(out)), false
+}
+
+// ParallelDelegationTask describes one read-only specialist sub-agent branch in delegate_parallel_readonly.
+type ParallelDelegationTask struct {
+	Label     string `json:"label,omitempty"`
+	AgentType string `json:"agentType"`
+	Prompt    string `json:"prompt"`
+}
+
+// ParallelDelegationBranchResult reports the outcome of one read-only parallel sub-agent branch.
+type ParallelDelegationBranchResult struct {
+	Index                   int                    `json:"index"`
+	Label                   string                 `json:"label,omitempty"`
+	ChildSessionID          string                 `json:"childSessionId,omitempty"`
+	DelegatedAgentType      string                 `json:"delegatedAgentType"`
+	DelegationChain         []string               `json:"delegationChain,omitempty"`
+	PermissionMode          PermissionMode         `json:"permissionMode"`
+	Purpose                 string                 `json:"purpose,omitempty"`
+	Status                  string                 `json:"status"`
+	DurationMs              int64                  `json:"durationMs"`
+	InputTokens             int64                  `json:"inputTokens"`
+	OutputTokens            int64                  `json:"outputTokens"`
+	CostCNY                 float64                `json:"costCny"`
+	Tainted                 bool                   `json:"tainted"`
+	Markings                []string               `json:"markings,omitempty"`
+	IntersectedCapabilities spec.AgentCapabilities `json:"intersectedCapabilities"`
+	Answer                  string                 `json:"answer,omitempty"`
+	Error                   string                 `json:"error,omitempty"`
+}
+
+// intersectCallerPurpose narrows caller's PBAC purpose context when delegating to a sub-agent.
+func intersectCallerPurpose(caller Caller, ont *spec.CompiledOntology, caps spec.AgentCapabilities) Caller {
+	out := caller
+	if out.Markings != nil {
+		out.Markings = append([]string(nil), caller.Markings...)
+	}
+	if out.Groups != nil {
+		out.Groups = append([]string(nil), caller.Groups...)
+	}
+	if out.Roles != nil {
+		out.Roles = append([]string(nil), caller.Roles...)
+	}
+	if out.RawHeaders != nil {
+		out.RawHeaders = caller.RawHeaders.Clone()
+	}
+	// If the caller holds a purpose and the child's narrowed object types require specific purposes,
+	// ensure the active purpose is allowed by at least one allowed object type; otherwise keep caller's purpose strictly scoped.
+	if ont != nil && strings.TrimSpace(out.Purpose) != "" && len(caps.ObjectTypes) > 0 {
+		anyPurposeConstrained := false
+		purposeAllowed := false
+		for _, otName := range caps.ObjectTypes {
+			ot := ont.ObjectTypes[otName]
+			if ot == nil || len(ot.AllowedPurposes) == 0 {
+				continue
+			}
+			anyPurposeConstrained = true
+			for _, ap := range ot.AllowedPurposes {
+				if strings.EqualFold(strings.TrimSpace(ap), strings.TrimSpace(out.Purpose)) {
+					purposeAllowed = true
+					break
+				}
+			}
+		}
+		if anyPurposeConstrained && !purposeAllowed {
+			out.Purpose = ""
+			if out.RawHeaders != nil {
+				out.RawHeaders.Del("X-Onto-Purpose")
+			}
+		}
+	}
+	return out
+}
+
+// runParallelReadOnlyDelegationTool fans out up to 4 concurrent specialist sub-agents strictly
+// locked to ModePlan (read-only), enforcing per-branch capability + Markings + Purpose intersection
+// and deducting all concurrent token/CNY spend from the parent session's shared quota ceiling.
+func (rt *Runtime) runParallelReadOnlyDelegationTool(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	parent *Session,
+	caller Caller,
+	args map[string]any,
+) (string, bool) {
+	if ont == nil || parent.AgentType == "" {
+		return "DELEGATION_DENIED: delegate_parallel_readonly requires a session bound to an ontology AgentType", true
+	}
+	parentSpec := ont.AgentTypes[parent.AgentType]
+	if parentSpec == nil {
+		return fmt.Sprintf("DELEGATION_DENIED: parent agentType %q not found", parent.AgentType), true
+	}
+	rawTasks, ok := args["tasks"]
+	if !ok || rawTasks == nil {
+		return "INVALID_DELEGATION: tasks array (1..4 items) is required", true
+	}
+	var tasks []ParallelDelegationTask
+	if b, err := json.Marshal(rawTasks); err != nil || json.Unmarshal(b, &tasks) != nil {
+		return "INVALID_DELEGATION: tasks must be a JSON array of {agentType, prompt, label?}", true
+	}
+	if len(tasks) == 0 {
+		return "INVALID_DELEGATION: at least 1 task is required", true
+	}
+	if len(tasks) > maxParallelReadOnlyBranches {
+		return fmt.Sprintf("DELEGATION_MAX_PARALLEL_EXCEEDED: at most %d parallel read-only branches are allowed per turn (got %d)", maxParallelReadOnlyBranches, len(tasks)), true
+	}
+
+	chain := append([]string(nil), parent.DelegationChain...)
+	if len(chain) == 0 {
+		chain = []string{parent.AgentType}
+	}
+	if len(chain) >= maxDelegationDepth {
+		return fmt.Sprintf("DELEGATION_MAX_DEPTH: maximum delegation depth (%d) exceeded (%s)", maxDelegationDepth, strings.Join(chain, " -> ")), true
+	}
+
+	parentCaps := EffectiveSessionCapabilities(ont, parent)
+	if parentCaps == nil {
+		cp := parentSpec.Capabilities
+		parentCaps = &cp
+	}
+
+	// Pre-validate every branch authorization and compute strict read-only capability intersections.
+	type preparedBranch struct {
+		index        int
+		task         ParallelDelegationTask
+		childSpec    *spec.AgentType
+		intersected  spec.AgentCapabilities
+		branchCaller Caller
+		nextChain    []string
+	}
+	branches := make([]preparedBranch, 0, len(tasks))
+	for i, task := range tasks {
+		task.AgentType = strings.TrimSpace(task.AgentType)
+		task.Prompt = strings.TrimSpace(task.Prompt)
+		task.Label = strings.TrimSpace(task.Label)
+		if task.AgentType == "" || task.Prompt == "" {
+			return fmt.Sprintf("INVALID_DELEGATION: tasks[%d] requires non-empty agentType and prompt", i), true
+		}
+		if !slices.Contains(parentSpec.Capabilities.SubAgents, task.AgentType) {
+			return fmt.Sprintf("DELEGATION_DENIED: agentType %q is not authorized to delegate to %q", parent.AgentType, task.AgentType), true
+		}
+		childSpec := ont.AgentTypes[task.AgentType]
+		if childSpec == nil {
+			return fmt.Sprintf("DELEGATION_DENIED: target subAgent %q is not declared in ontology %q", task.AgentType, ont.APIName), true
+		}
+		if slices.Contains(chain, task.AgentType) {
+			return fmt.Sprintf("DELEGATION_CYCLE_DENIED: runtime cycle detected (%s -> %s)", strings.Join(chain, " -> "), task.AgentType), true
+		}
+		intersected := IntersectCapabilities(*parentCaps, childSpec.Capabilities)
+		// Hard-lock read-only: clear ActionTypes so no mutating tool can ever be offered.
+		intersected.ActionTypes = []string{}
+		branchCaller := intersectCallerPurpose(caller, ont, intersected)
+		nextChain := append(append([]string(nil), chain...), task.AgentType)
+		branches = append(branches, preparedBranch{
+			index:        i,
+			task:         task,
+			childSpec:    childSpec,
+			intersected:  intersected,
+			branchCaller: branchCaller,
+			nextChain:    nextChain,
+		})
+	}
+
+	// Compute shared remaining turn and CNY cost budgets from the parent session.
+	parentMaxTurns := rt.Config.MaxTurns
+	if parentMaxTurns <= 0 {
+		parentMaxTurns = 8
+	}
+	if parent.MaxTurnsOverride > 0 && parent.MaxTurnsOverride < parentMaxTurns {
+		parentMaxTurns = parent.MaxTurnsOverride
+	}
+	if parentSpec.Budgets.MaxTurns > 0 && parentSpec.Budgets.MaxTurns < parentMaxTurns {
+		parentMaxTurns = parentSpec.Budgets.MaxTurns
+	}
+	parentTurns, _ := rt.Store.ListTurns(ctx, parent.SessionID)
+	remTurns := parentMaxTurns - len(parentTurns)
+	if remTurns < 1 {
+		remTurns = 1
+	}
+
+	parentMaxCost := rt.Config.MaxCostCNY
+	if parent.MaxCostCNYOverride > 0 && (parentMaxCost <= 0 || parent.MaxCostCNYOverride < parentMaxCost) {
+		parentMaxCost = parent.MaxCostCNYOverride
+	}
+	if parentSpec.Budgets.MaxCostCNY > 0 && (parentMaxCost <= 0 || parentSpec.Budgets.MaxCostCNY < parentMaxCost) {
+		parentMaxCost = parentSpec.Budgets.MaxCostCNY
+	}
+	remCost := parentMaxCost - parent.TotalCostCNY
+	if parentMaxCost > 0 && remCost <= 0 {
+		return "DELEGATION_BUDGET_EXHAUSTED: parent session cost budget exhausted", true
+	}
+
+	branchCtx, cancelBranches := context.WithCancel(ctx)
+	defer cancelBranches()
+
+	var (
+		wg            sync.WaitGroup
+		budgetMu      sync.Mutex
+		spentCost     float64
+		budgetTripped bool
+		results       = make([]ParallelDelegationBranchResult, len(branches))
+	)
+
+	perBranchMaxCost := remCost
+	if parentMaxCost > 0 && len(branches) > 1 {
+		// Fair initial slice per concurrent branch while keeping global ceiling strictly enforced.
+		perBranchMaxCost = remCost / float64(len(branches))
+		if perBranchMaxCost <= 0 {
+			perBranchMaxCost = remCost
+		}
+	}
+
+	for _, br := range branches {
+		wg.Add(1)
+		go func(br preparedBranch) {
+			defer wg.Done()
+			bStart := time.Now()
+			out := ParallelDelegationBranchResult{
+				Index:                   br.index,
+				Label:                   br.task.Label,
+				DelegatedAgentType:      br.childSpec.APIName,
+				DelegationChain:         br.nextChain,
+				PermissionMode:          ModePlan, // Unconditionally hard-locked read-only!
+				Purpose:                 br.branchCaller.Purpose,
+				IntersectedCapabilities: br.intersected,
+			}
+
+			budgetMu.Lock()
+			if parentMaxCost > 0 && (spentCost >= remCost || budgetTripped) {
+				budgetMu.Unlock()
+				out.Status = "BUDGET_EXCEEDED"
+				out.Error = "shared parent session cost budget exhausted"
+				out.DurationMs = time.Since(bStart).Milliseconds()
+				results[br.index] = out
+				return
+			}
+			bCostCap := perBranchMaxCost
+			if br.childSpec.Budgets.MaxCostCNY > 0 && (bCostCap <= 0 || br.childSpec.Budgets.MaxCostCNY < bCostCap) {
+				bCostCap = br.childSpec.Budgets.MaxCostCNY
+			}
+			bTurnsCap := remTurns
+			if br.childSpec.Budgets.MaxTurns > 0 && br.childSpec.Budgets.MaxTurns < bTurnsCap {
+				bTurnsCap = br.childSpec.Budgets.MaxTurns
+			}
+			budgetMu.Unlock()
+
+			provName, modName := parent.ProviderName, parent.ModelName
+			if br.childSpec.Model != nil && (br.childSpec.Model.Provider != "" || br.childSpec.Model.Name != "") {
+				if p, m, ok := rt.Providers.resolveNamedProvider(br.childSpec.Model.Provider, br.childSpec.Model.Name); ok && p != nil {
+					provName, modName = p.Name(), m
+				}
+			}
+			canary := ""
+			if br.childSpec.Guardrails.CanaryProtection {
+				canary = NewCanaryToken()
+			}
+			capsCopy := br.intersected
+			child := &Session{
+				OrgID:              parent.OrgID,
+				SessionID:          "psub-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+				ParentSessionID:    parent.SessionID,
+				Ontology:           parent.Ontology,
+				AgentType:          br.childSpec.APIName,
+				AgentVersion:       parent.AgentVersion,
+				CanaryToken:        canary,
+				Tainted:            parent.Tainted,
+				TaintReason:        parent.TaintReason,
+				TaskID:             parent.TaskID,
+				ActorID:            br.branchCaller.ID,
+				ActorGroups:        br.branchCaller.Groups,
+				Markings:           append([]string(nil), parent.Markings...),
+				Surface:            SurfaceSubagent,
+				ToolDomain:         DomainBusiness,
+				PermissionMode:     ModePlan, // Hard-locked read-only!
+				SubagentRole:       "parallel_readonly:" + br.childSpec.APIName,
+				DelegationChain:    br.nextChain,
+				EffectiveCaps:      &capsCopy,
+				MaxTurnsOverride:   bTurnsCap,
+				MaxCostCNYOverride: bCostCap,
+				ProviderName:       provName,
+				ModelName:          modName,
+				ActiveScenarioID:   parent.ActiveScenarioID,
+				Status:             SessionRunning,
+				Title:              fmt.Sprintf("ParallelRO [%s]: %s", br.childSpec.APIName, truncateStr(br.task.Prompt, 40)),
+			}
+			out.ChildSessionID = child.SessionID
+			if err := rt.Store.CreateSession(branchCtx, child); err != nil {
+				out.Status = "ERROR"
+				out.Error = err.Error()
+				out.DurationMs = time.Since(bStart).Milliseconds()
+				results[br.index] = out
+				return
+			}
+
+			rt.emit(branchCtx, parent.SessionID, "subagent.started", map[string]any{
+				"childSessionId":     child.SessionID,
+				"delegatedAgentType": br.childSpec.APIName,
+				"delegationChain":    br.nextChain,
+				"permissionMode":     ModePlan,
+				"parallel":           true,
+				"branchIndex":        br.index,
+				"label":              br.task.Label,
+				"prompt":             truncateStr(br.task.Prompt, 120),
+			})
+
+			_ = rt.Store.AppendMessage(branchCtx, &Message{
+				SessionID: child.SessionID,
+				Role:      "user",
+				Content:   []ContentBlock{{Type: "text", Text: br.task.Prompt}},
+			})
+			runErr := rt.runLoop(branchCtx, child, br.branchCaller)
+
+			finalChild, _ := rt.Store.GetSession(ctx, child.SessionID)
+			childMsgs, _ := rt.Store.ListMessages(ctx, child.SessionID)
+			out.Answer = lastAssistantText(childMsgs)
+			out.DurationMs = time.Since(bStart).Milliseconds()
+			if finalChild != nil {
+				out.Status = string(finalChild.Status)
+				out.InputTokens = finalChild.TotalInputTokens
+				out.OutputTokens = finalChild.TotalOutputTokens
+				out.CostCNY = finalChild.TotalCostCNY
+				out.Tainted = finalChild.Tainted
+				out.Markings = append([]string(nil), finalChild.Markings...)
+			} else {
+				out.Status = string(child.Status)
+			}
+			if runErr != nil {
+				out.Error = runErr.Error()
+			}
+
+			budgetMu.Lock()
+			spentCost += out.CostCNY
+			if parentMaxCost > 0 && spentCost >= remCost {
+				budgetTripped = true
+				cancelBranches()
+			}
+			budgetMu.Unlock()
+
+			rt.emit(ctx, parent.SessionID, "subagent.finished", map[string]any{
+				"childSessionId":     child.SessionID,
+				"delegatedAgentType": br.childSpec.APIName,
+				"permissionMode":     ModePlan,
+				"parallel":           true,
+				"branchIndex":        br.index,
+				"status":             out.Status,
+				"durationMs":         out.DurationMs,
+				"tainted":            out.Tainted,
+				"costCny":            out.CostCNY,
+			})
+			results[br.index] = out
+		}(br)
+	}
+	wg.Wait()
+
+	// Atomically reconcile all concurrent branches' tokens, CNY spend, Markings, and taint into parent.
+	var totalIn, totalOut int64
+	var totalCost float64
+	for _, r := range results {
+		totalIn += r.InputTokens
+		totalOut += r.OutputTokens
+		totalCost += r.CostCNY
+		if len(r.Markings) > 0 {
+			parent.Markings = authz.UnionMarkings(parent.Markings, r.Markings)
+		}
+		if r.Tainted && !parent.Tainted {
+			parent.Tainted = true
+			parent.TaintReason = fmt.Sprintf("inherited from parallel subAgent %s", r.DelegatedAgentType)
+		}
+	}
+	parent.TotalInputTokens += totalIn
+	parent.TotalOutputTokens += totalOut
+	parent.TotalCostCNY += totalCost
+	_ = rt.Store.UpdateSession(ctx, parent)
+
+	payload := map[string]any{
+		"mode":              string(ModePlan),
+		"parallelBranches":  len(results),
+		"totalInputTokens":  totalIn,
+		"totalOutputTokens": totalOut,
+		"totalCostCny":      totalCost,
+		"budgetExhausted":   budgetTripped,
+		"results":           results,
+	}
+	return string(mustJSON(payload)), false
 }

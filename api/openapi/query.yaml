@@ -3431,6 +3431,101 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateMediaSetPolicy
+      summary: Update Media Set metadata, s3Watch incremental prefix ingestion config, and PII redactionPolicy
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated Media Set with s3Watch and redactionPolicy configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/s3-watch/cursors:
+    get:
+      operationId: listMediaS3WatchCursors
+      summary: List tracked S3 prefix ingestion cursors for a Media Set
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Tracked S3 object keys, ETags, sizes, and bound document IDs.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/s3-watch/sync:
+    post:
+      operationId: syncMediaS3Watch
+      summary: Trigger an incremental S3 prefix watch ingestion pass and run triggerOnIngest extraction pipelines
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Incremental S3 watch sync summary and triggered extraction pipeline results.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents:
     get:
       operationId: listMediaDocuments

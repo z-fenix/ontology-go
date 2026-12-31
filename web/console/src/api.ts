@@ -3117,12 +3117,64 @@ export async function listMediaSets(cfg: SessionConfig): Promise<MediaSet[]> {
 
 export function createMediaSet(
   cfg: SessionConfig,
-  payload: { apiName: string; displayName?: string; description?: string; markings?: string[] },
+  payload: {
+    apiName: string;
+    displayName?: string;
+    description?: string;
+    markings?: string[];
+    s3Watch?: import("./types").MediaS3WatchConfig;
+    redactionPolicy?: import("./types").MediaRedactionPolicy;
+  },
 ): Promise<MediaSet> {
   return requestJson<MediaSet>(QUERY_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets`, cfg, {
     method: "POST",
     body: payload,
   });
+}
+
+export function updateMediaSetPolicy(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  payload: {
+    displayName?: string;
+    description?: string;
+    s3Watch?: import("./types").MediaS3WatchConfig;
+    clearS3Watch?: boolean;
+    redactionPolicy?: import("./types").MediaRedactionPolicy;
+    clearRedactionPolicy?: boolean;
+  },
+): Promise<MediaSet> {
+  return requestJson<MediaSet>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}`,
+    cfg,
+    { method: "PUT", body: payload },
+  );
+}
+
+export async function listMediaS3WatchCursors(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  limit = 100,
+): Promise<import("./types").MediaS3WatchCursor[]> {
+  const res = await requestJson<{ cursors?: import("./types").MediaS3WatchCursor[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/s3-watch/cursors?limit=${limit}`,
+    cfg,
+  );
+  return res.cursors ?? [];
+}
+
+export function syncMediaS3Watch(
+  cfg: SessionConfig,
+  mediaSetId: string,
+): Promise<import("./types").MediaS3WatchSyncResult> {
+  return requestJson<import("./types").MediaS3WatchSyncResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/s3-watch/sync`,
+    cfg,
+    { method: "POST", body: {} },
+  );
 }
 
 export function deleteMediaSet(cfg: SessionConfig, mediaSetId: string): Promise<{ deleted: string }> {
@@ -7435,6 +7487,19 @@ export function replayOntologyTrace(
   return requestJson<import("./types").TraceReplayResult>(
     AGENT_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}/replay`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function exportTraceToEvalCase(
+  cfg: SessionConfig,
+  traceId: string,
+  body: { suiteId?: string; suiteName?: string; caseId?: string; description?: string },
+): Promise<import("./types").TraceExportEvalResult> {
+  return requestJson<import("./types").TraceExportEvalResult>(
+    AGENT_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/traces/${enc(traceId)}/export-eval-case`,
     cfg,
     { method: "POST", body },
   );
