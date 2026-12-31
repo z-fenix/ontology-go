@@ -1305,7 +1305,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **无状态 GraphQL 网关全功能对齐与五语言最小权限 OSDK 2.0（迁移 `000077`）**：`graphql-gateway` 对齐时态查询、高阶聚合、时序公式、图谱与动作变更并支持深度/复杂度守门；TypeScript / React / Python / Java / Go 五语言 OSDK 2.0 严格按 `SDKApplication` 最小权限白名单生成，完整覆盖 `agents` 与 `mediaSets` 且零泄露未授权资产。
 - **Compass 8 级文件夹树、全局 `Cmd+K` 跨资产搜索与双轨签名 `.ontopkg.tar.gz`（迁移 `000078`）**：Compass 项目空间支持最多 8 级嵌套、防成环/超深校验与祖先 CBAC Markings/密级单调并集继承；`GET /api/v1/search/catalog` 驱动顶栏 `Cmd+K` 11 类跨资产安全裁剪检索；`.ontopkg.tar.gz` 支持 `ed25519` 与国密 `sm2-sm3`（GM/T 0009）离线签名验签（`ontoctl package keygen|sign|verify`）、`ONTO_PACKAGE_VERIFY_MODE=required`（`403 PACKAGE_SIGNATURE_INVALID`）与零写入只读推广预检（`POST /api/v1/ontologies/{ont}/packages/preflight`）。
 
-## 全量企业级语义、智能体、湖仓与治理能力（v1.3.0）
+## 全量企业级语义、智能体、湖仓与治理能力（v1.3.0 – v1.4.0）
 
 - **细粒度数据保护与跨本体联邦**：属性单元格级动态脱敏（`maskingPolicy`，规则 `OT046`）、物理量纲与单位（`VT004`）、属性写入来源溯源（`/provenance`）、跨对象类型多态混合检索，以及跨本体双向关系与一跳派生属性（`FD003`）。
 - **动静合一编排与高阶分析**：`PRE_COMMIT` 同步 Webhook、条件与链式规则、持久化异步批量作业与 REST HMAC 写回对账（`WS003`）；Vertex 安全裁剪图拓扑算法与 Motif 路径匹配、Machinery 跨对象流程挖掘与风险抬升比（Lift Ratio）根因归因、Quiver `forecast`（线性 / Holt-Winters）预测、跨序列互相关与事件叠加。
