@@ -1115,7 +1115,7 @@ migrations:
 - **对象较多时分批执行**：本组织里该类型的对象超过 10,000 个时，`backfill` 和 `transformProperty` 不在发布时执行，而是在新版本生效后由 `oms` 每批处理 5,000 个对象。用 `ontoctl migrations backfill-status --ontology <本体>` 查看进度。`oms` 停止或重启后，会从停下的位置继续；任务失败（`FAILED`）时，本体所有者可以加上 `--resume <任务编号>` 继续。
 - **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 和 `transformProperty` 按 key 只执行一次，要再执行一次就换一个 `id`。执行过的 `transformProperty` 改了表达式时，发布返回 409 `MIGRATION_CHANGED`；分批执行失败的除外：改好表达式后重新发布，会从停下的位置继续，已经转换的对象不会再转换。
 - **显式确认**：`dropAllEdits` 不可逆，必须在发布时确认：`ontoctl publish --confirm-drop-all-edits WorkOrder`，否则返回 409 `MIGRATION_CONFIRMATION_REQUIRED`。设置 `ONTO_OMS_DROP_EDITS_GROUPS` 后，只有这些组的成员能确认。对象类型是本次新增的（还没有数据）时不需要确认，记为 SKIPPED。
-- **回滚限制**：跨过 `renameProperty` 或 `castProperty` 回滚到旧版本会被拒绝（ROLLBACK_INCOMPATIBLE），因为列名或类型已经变了。
+- **回滚限制**：跨过 `renameProperty` 或 `castProperty` 回滚到旧版本会被拒绝（ROLLBACK_INCOMPATIBLE），因为列名或类型已经变了。旧版本用到的列已被 `ontoctl storage reclaim` 删除时同样会被拒绝，错误信息会列出缺少的列；要重新使用这些属性，请发布包含它们的新版本（内容不能与旧版本完全相同，否则只会返回已有的旧版本），原来的数据不会恢复。
 - `ontoctl diff --against-server` 和 `publish --dry-run` 会列出这次会执行哪些迁移。
 - 重命名后源表列名默认按新属性名推导；源表没改列名时要补 `datasource.columnMapping`，否则编译给出 MG003 警告。
 - 已知限制：发布时还在途中的写回执行（WRITEBACK_PENDING）按旧版本的属性名保存了计划，跨重命名提交会失败并走补偿。
