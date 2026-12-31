@@ -110,6 +110,8 @@ type Handler struct {
 	// JobStore and JobWorker back persistent asynchronous bulk action jobs (edits.action_job).
 	JobStore  ActionJobStore
 	JobWorker *ActionJobWorker
+	// CartStore backs persistent collaborative Workshop action carts (edits.workshop_action_cart).
+	CartStore WorkshopCartStore
 	// Usage records lock-free daily asset usage telemetry.
 	Usage *usage.Recorder
 }
@@ -136,6 +138,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
 		r.Post("/actions/{action}/applyBatch", wrap(h.applyBatch))
 		r.Post("/actions/{action}/jobs", wrap(h.createActionJob))
+		r.Post("/actions/{action}/import/jobs", wrap(h.createImportActionJob))
+		r.Get("/actions/jobs/{jobId}", wrap(h.getActionJob))
+		r.Get("/actions/jobs/{jobId}/errors.csv", wrap(h.getActionJobErrorsCSV))
+		r.Post("/actions/jobs/{jobId}/cancel", wrap(h.cancelActionJob))
 		r.Get("/actionJobs", wrap(h.listActionJobs))
 		r.Get("/actionJobs/{jobId}", wrap(h.getActionJob))
 		r.Get("/actionJobs/{jobId}/errors.csv", wrap(h.getActionJobErrorsCSV))
@@ -167,9 +173,16 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/scenarios/{scenarioId}/rebase", wrap(h.rebaseScenario))
 		r.Delete("/scenarios/{scenarioId}/steps/{actionRid}", wrap(h.removeScenarioStep))
 		r.Post("/scenarios/{scenarioId}/propose", wrap(h.proposeScenario))
+		r.Post("/scenarios/{scenarioId}/validate-invariants", wrap(h.validateScenarioInvariants))
 		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))
 		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
 		r.Post("/scenarios/{scenarioId}/upgrade", wrap(h.upgradeScenario))
+		r.Route("/workshop-apps/{app}/cart", func(r chi.Router) {
+			r.Get("/", wrap(h.getWorkshopCart))
+			r.Put("/", wrap(h.putWorkshopCart))
+			r.Delete("/", wrap(h.deleteWorkshopCart))
+			r.Post("/submit", wrap(h.submitWorkshopCart))
+		})
 		r.Post("/objects/{type}/{pk}/erase", wrap(h.eraseObject))
 		r.Post("/objects/{type}/merge", wrap(h.mergeObjects))
 		r.Get("/merges", wrap(h.listMerges))

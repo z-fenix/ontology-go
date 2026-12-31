@@ -152,6 +152,8 @@ type WorkshopVariable struct {
 	DefaultValue   any                          `yaml:"defaultValue,omitempty" json:"defaultValue,omitempty"`
 	Live           bool                         `yaml:"live,omitempty" json:"live,omitempty"`
 	DebounceMs     int                          `yaml:"debounceMs,omitempty" json:"debounceMs,omitempty"`
+	SyncToURL      bool                         `yaml:"syncToUrl,omitempty" json:"syncToUrl,omitempty"`
+	URLParam       string                       `yaml:"urlParam,omitempty" json:"urlParam,omitempty"`
 	Function       string                       `yaml:"function,omitempty" json:"function,omitempty"`
 	Params         map[string]any               `yaml:"params,omitempty" json:"params,omitempty"`
 	SourceVariable string                       `yaml:"sourceVariable,omitempty" json:"sourceVariable,omitempty"`

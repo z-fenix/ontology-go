@@ -2,14 +2,20 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/objstore"
@@ -375,29 +381,38 @@ func clonePropMap(in map[string]any) map[string]any {
 }
 
 // ApplyBatchAtomic validates and executes a batch of action invocations (homogeneous or heterogeneous
-// ActionTypes with optional symbolic {{$batch.<stepId>}} primary key references) inside a single
-// atomic PostgreSQL transaction. If any item fails validation, authorization, criteria, or commit
-// constraints, the entire batch fails and zero mutations are persisted.
+// ActionTypes with optional symbolic {{$batch.<stepId>}} primary key references) atomically:
+//   - When targeting baseline (ScenarioID == ""), executes in a single PostgreSQL ACID transaction
+//     (including PRE_COMMIT validation and ordered post-commit WRITEBACK outbox saga with reverse compensation).
+//   - When targeting a Copy-on-Write Scenario (ScenarioID != ""), executes inside a PostgreSQL SAVEPOINT
+//     via AppendScenarioBatchSerial so any failing step rolls back the entire batch with zero partial steps.
 func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*ApplyResult, error) {
 	if len(reqs) == 0 {
 		return nil, apperr.BadRequest("INVALID_BATCH", "batch requests must not be empty")
 	}
 	first := reqs[0]
+	scenarioID := strings.TrimSpace(first.ScenarioID)
+	for idx, req := range reqs {
+		if sid := strings.TrimSpace(req.ScenarioID); sid != "" && sid != scenarioID {
+			return nil, apperr.BadRequest("INVALID_BATCH", "batch[%d]: mixed scenarioId %q in atomic batch targeting %q", idx, sid, scenarioID).
+				WithDetails(map[string]any{"batchIndex": idx})
+		}
+	}
 	ctx = e.withBranchMain(actorCtx(ctx, first.Actor))
-	if branch := tenant.BranchFrom(ctx); branch != tenant.DefaultBranch && first.ScenarioID == "" {
+	if branch := tenant.BranchFrom(ctx); branch != tenant.DefaultBranch && scenarioID == "" {
 		return nil, apperr.New(http.StatusConflict, "BRANCH_WRITE_REQUIRES_SCENARIO",
 			"direct writes on non-main branch %q are forbidden; create a Scenario sandbox on branch %q and pass %s",
 			branch, branch, ScenarioHeader).
 			WithDetails(map[string]any{"branch": branch, "header": ScenarioHeader})
 	}
-	if first.ScenarioID != "" {
-		return nil, apperr.BadRequest("ATOMIC_BATCH_SCENARIO_UNSUPPORTED",
-			"atomic batch mode targets baseline production commits; omit atomic for scenario simulation")
-	}
-	bc, ok := e.Committer.(BatchCommitter)
-	if !ok {
-		return nil, apperr.New(http.StatusNotImplemented, "ATOMIC_BATCH_UNSUPPORTED",
-			"configured committer does not support single-transaction atomic batches")
+	var bc BatchCommitter
+	if scenarioID == "" {
+		var ok bool
+		bc, ok = e.Committer.(BatchCommitter)
+		if !ok {
+			return nil, apperr.New(http.StatusNotImplemented, "ATOMIC_BATCH_UNSUPPORTED",
+				"configured committer does not support single-transaction atomic batches")
+		}
 	}
 	if first.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
@@ -407,6 +422,22 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		return nil, err
 	}
 
+	var scenarioRec *objstore.ScenarioRecord
+	baseCtx := ctx
+	workCtx := ctx
+	if scenarioID != "" {
+		rec, serr := e.loadScenarioForApply(baseCtx, ont, ApplyRequest{
+			ScenarioID: scenarioID,
+			Actor:      first.Actor,
+			Mode:       ModeApply,
+		})
+		if serr != nil {
+			return nil, serr
+		}
+		scenarioRec = rec
+		workCtx = objstore.WithScenarioOverlay(baseCtx, rec.Overlay)
+	}
+
 	type compiledEntry struct {
 		at       *spec.ActionType
 		env      *expr.Env
@@ -414,6 +445,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	}
 	compiledByAction := map[string]compiledEntry{}
 	seenStepIDs := map[string]int{}
+	anyWriteback := false
 	for idx, req := range reqs {
 		actName := strings.TrimSpace(req.ActionType)
 		if actName == "" {
@@ -440,9 +472,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 					WithDetails(map[string]any{"batchIndex": idx})
 			}
 			if hasWriteback(at) {
-				return nil, apperr.BadRequest("ATOMIC_BATCH_WRITEBACK_UNSUPPORTED",
-					"action %q declares a WRITEBACK webhook and cannot run in atomic batch mode", at.APIName).
-					WithDetails(map[string]any{"batchIndex": idx})
+				anyWriteback = true
 			}
 			env, criteria, err := e.compiledAction(ont, at)
 			if err != nil {
@@ -452,15 +482,34 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 	}
 
-	if prior, err := e.batchAnsweredBefore(ctx, reqs); prior != nil || err != nil {
-		return prior, err
+	if scenarioID == "" && anyWriteback && e.Dispatcher == nil && e.Webhooks == nil {
+		return nil, apperr.New(http.StatusNotImplemented, "WRITEBACK_NOT_SUPPORTED",
+			"atomic batch contains WRITEBACK webhook action(s) but neither a workflow dispatcher nor webhook executor is configured")
 	}
 
-	overlay := newBatchOverlayLoader(e.loader(ctx))
+	if scenarioID == "" {
+		if prior, err := e.batchAnsweredBefore(baseCtx, reqs); prior != nil || err != nil {
+			return prior, err
+		}
+	}
+
+	baseLoader := e.loader(workCtx)
+	if scenarioRec != nil {
+		baseLoader = e.loaderForOverlay(scenarioRec.Overlay)
+	}
+	overlay := newBatchOverlayLoader(baseLoader)
 	staged := e.withObjects(overlay)
 	stepPKs := newBatchStepPKRegistry()
 
+	var batchID string
+	if scenarioID == "" && anyWriteback {
+		batchID = "batch_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+
 	inputs := make([]*CommitInput, 0, len(reqs))
+	scenarioEntries := make([]objstore.ScenarioActionEntry, 0, len(reqs))
+	scenarioResults := make([]*ApplyResult, 0, len(reqs))
+	scenarioBaselineRefs := map[objstore.ObjectRef]bool{}
 	totalTouched := map[objstore.ObjectRef]bool{}
 
 	for idx, req := range reqs {
@@ -488,23 +537,32 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err != nil {
 			return nil, failAt(err)
 		}
-		expandedOS, err := staged.expandObjectSetParams(ctx, ont, at, rp, req.Actor)
+		expandedOS, err := staged.expandObjectSetParams(workCtx, ont, at, rp, req.Actor)
 		if err != nil {
 			return nil, failAt(err)
 		}
 		refs := rp.allRefs()
-		objs, err := overlay.GetMany(ctx, ont, refs)
+		objs, err := overlay.GetMany(workCtx, ont, refs)
 		if err != nil {
 			return nil, failAt(err)
 		}
+		phase1Versions := map[objstore.ObjectRef]int64{}
 		for _, ref := range refs {
 			obj, ok := objs[ref]
 			if !ok {
 				return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
 			}
+			if _, fromBatch := overlay.live[ref]; !fromBatch && obj.Version > 0 {
+				phase1Versions[ref] = obj.Version
+			}
 			if ot := ont.ObjectTypes[ref.Type]; ot != nil {
 				if !authz.ObjectTypePermittedByMarkings(ot, req.Actor.Markings) || !authz.SatisfiesMarkings(req.Actor.Markings, obj.Markings) {
 					return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
+				}
+				if okPurpose, _ := authz.ObjectTypePermittedByPurpose(ot, req.Actor.AuthorizedPurposesForOntology(ont.APIName)); !okPurpose {
+					return nil, failAt(apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+						"object type %q requires an authorized compliance purpose header (%s)", ot.APIName, auth.HeaderPurpose).
+						WithDetails(map[string]any{"objectType": ot.APIName, "allowedPurposes": ot.AllowedPurposes}))
 				}
 				if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
 					if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, req.Actor.ActorContext(), obj.Props); rerr != nil || !rvOK {
@@ -512,7 +570,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 					}
 				}
 				if ot.Authz != nil {
-					allowed, aerr := staged.allowed(ctx, req.Actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
+					allowed, aerr := staged.allowed(workCtx, req.Actor, "viewer", authz.ObjectName(workCtx, ot.Authz.FGAType, ref.PK))
 					if aerr != nil {
 						return nil, failAt(aerr)
 					}
@@ -528,7 +586,7 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			if ot == nil || ot.Authz == nil {
 				return nil, failAt(apperr.New(http.StatusInternalServerError, "INTERNAL", "permission target %s has no authz binding", ref.Type))
 			}
-			allowed, aerr := staged.allowed(ctx, req.Actor, at.Permission.Relation, authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
+			allowed, aerr := staged.allowed(workCtx, req.Actor, at.Permission.Relation, authz.ObjectName(workCtx, ot.Authz.FGAType, ref.PK))
 			if aerr != nil {
 				return nil, failAt(aerr)
 			}
@@ -538,10 +596,10 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 
 		vars := celVars(ont, at, rp, objs, req.Actor)
-		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
+		if err := staged.attachLinks(workCtx, ont, at, req.Actor, rp, objs, vars); err != nil {
 			return nil, failAt(err)
 		}
-		val, cerr := staged.evalSubmissionCriteria(ctx, ont, at, criteria, vars, rp, objs, req.Actor)
+		val, cerr := staged.evalSubmissionCriteria(workCtx, ont, at, criteria, vars, rp, objs, req.Actor)
 		if cerr != nil {
 			return nil, failAt(cerr)
 		}
@@ -554,40 +612,73 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 				WithDetails(details))
 		}
 
+		needsApproval := false
 		if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
 			need, aerr := staged.shouldRequireApproval(ont, at, vars)
 			if aerr != nil {
 				return nil, failAt(aerr)
 			}
-			if need {
+			needsApproval = need
+			if need && scenarioRec == nil {
 				return nil, failAt(apperr.Conflict("ATOMIC_BATCH_APPROVAL_REQUIRED",
 					"action %q requires multi-stage approval and cannot commit directly in atomic batch mode", at.APIName))
 			}
 		}
 
-		edits, skippedRules, err := staged.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
+		actionRID := newActionRID()
+		var preCommitEffect *PlannedEffect
+		simulatedWebhook := false
+		if pe := at.PreCommitEffect(); pe != nil {
+			if scenarioRec != nil {
+				mockVals, merr := buildPreCommitMockValues(pe, req.SimulatedWebhookResponse, true)
+				if merr != nil {
+					return nil, failAt(merr)
+				}
+				vars["webhookResponse"] = mockVals
+				simulatedWebhook = true
+				preCommitEffect = &PlannedEffect{Kind: EffectWebhook, Name: pe.Webhook, Mode: "SIMULATED_WEBHOOK"}
+			} else {
+				idemKey := req.IdempotencyKey
+				if idemKey == "" {
+					idemKey = "precommit:" + actionRID
+				}
+				respVals, perr := e.executePreCommitWebhook(workCtx, ont, pe, env, vars, idemKey)
+				if perr != nil {
+					return nil, failAt(perr)
+				}
+				vars["webhookResponse"] = respVals
+				preCommitEffect = &PlannedEffect{Kind: EffectWebhook, Name: pe.Webhook, Mode: string(spec.WebhookPreCommit)}
+			}
+		}
+
+		edits, skippedRules, err := staged.buildEdits(workCtx, ont, at, env, vars, rp, objs, req.Actor)
 		if err != nil {
 			return nil, failAt(err)
 		}
-		if err := staged.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
+		if err := staged.resolveUpsertEdits(workCtx, ont, at, edits, objs, req.Actor); err != nil {
 			return nil, failAt(mapCommitErr(err))
 		}
-		if err := staged.resolveObjectifiedLinkEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
+		if err := staged.resolveObjectifiedLinkEdits(workCtx, ont, at, edits, objs, req.Actor); err != nil {
 			return nil, failAt(err)
 		}
-		if err := staged.resolveAutoIDs(ctx, ont, edits, false); err != nil {
+		if err := staged.resolveAutoIDs(workCtx, ont, edits, scenarioRec != nil); err != nil {
 			return nil, failAt(err)
 		}
-		before, beforeVers, beforeMarks, err := staged.checkEditsDetailed(ctx, ont, at, edits, objs, req.Actor)
+		before, beforeVers, beforeMarks, err := staged.checkEditsDetailed(workCtx, ont, at, edits, objs, req.Actor)
 		if err != nil {
 			return nil, failAt(err)
 		}
 		if e.Attachments != nil {
-			if err := e.Attachments.ValidateEdits(ctx, ont, req.Actor.ID, edits); err != nil {
+			if err := e.Attachments.ValidateEdits(workCtx, ont, req.Actor.ID, edits); err != nil {
 				return nil, failAt(err)
 			}
 		}
-		sealedMasks, err := staged.sealCipherEdits(ctx, ont, edits, objs, req.Actor)
+		if e.MediaRefs != nil {
+			if err := e.MediaRefs.ValidateMediaReferenceEdits(workCtx, ont, req.Actor, edits); err != nil {
+				return nil, failAt(err)
+			}
+		}
+		sealedMasks, err := staged.sealCipherEdits(workCtx, ont, edits, objs, req.Actor)
 		if err != nil {
 			return nil, failAt(err)
 		}
@@ -599,8 +690,10 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		var unknown []objstore.ObjectRef // objects that a function edits without being parameters
 		for i := range edits {
 			totalTouched[edits[i].Ref] = true
+			scenarioBaselineRefs[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
 				totalTouched[edits[i].Target] = true
+				scenarioBaselineRefs[edits[i].Target] = true
 			}
 			ref := objstore.EditedObject(ont, edits[i])
 			if _, ok := objs[ref]; !ok && edits[i].Op != objstore.OpCreate {
@@ -624,28 +717,83 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			return nil, failAt(err)
 		}
 
-		hash := requestHash(at.APIName, req.Parameters, nil)
 		summary := summarize(edits)
 		summary.SkippedRules = skippedRules
-		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summary}
-		inputs = append(inputs, &CommitInput{
-			Ontology:       ont,
-			ActionRID:      newActionRID(),
-			ActionType:     at.APIName,
-			Actor:          req.Actor,
-			IdempotencyKey: req.IdempotencyKey,
-			RequestHash:    hash,
-			Parameters:     auditParams,
-			Edits:          edits,
-			Before:         before,
-			BeforeVersions: beforeVers,
-			BeforeMarkings: beforeMarks,
-			Effects:        effects,
-			Result:         res,
-			CausalDepth:    req.CausalDepth,
-		})
+
+		if scenarioRec != nil {
+			stepEffects := effects
+			if simulatedWebhook && preCommitEffect != nil {
+				stepEffects = append([]PlannedEffect{*preCommitEffect}, stepEffects...)
+			}
+			var effectsRaw json.RawMessage
+			if len(stepEffects) > 0 {
+				b, merr := json.Marshal(stepEffects)
+				if merr != nil {
+					return nil, failAt(merr)
+				}
+				effectsRaw = b
+			}
+			keptParams, kerr := e.keepParams(baseCtx, ont, at, resolvedInputParams, sealedMasks)
+			if kerr != nil {
+				return nil, failAt(kerr)
+			}
+			needCopy := needsApproval
+			scenarioEntries = append(scenarioEntries, objstore.ScenarioActionEntry{
+				ScenarioID:       scenarioID,
+				ActionRID:        actionRID,
+				ActionType:       at.APIName,
+				ActorID:          req.Actor.ID,
+				OnBehalfOf:       req.Actor.OnBehalfOf,
+				Parameters:       keptParams,
+				Edits:            edits,
+				PlannedEffects:   effectsRaw,
+				RequiresApproval: &needCopy,
+			})
+			scenarioResults = append(scenarioResults, &ApplyResult{
+				ActionRID:        actionRID,
+				ScenarioID:       scenarioID,
+				Status:           StatusScenarioApplied,
+				OntologyVersion:  ont.Version,
+				Validation:       val,
+				Edits:            summary,
+				SimulatedWebhook: simulatedWebhook,
+			})
+		} else {
+			hash := requestHash(at.APIName, req.Parameters, nil)
+			res := &ApplyResult{
+				Status:          StatusCommitted,
+				BatchID:         batchID,
+				OntologyVersion: ont.Version,
+				Validation:      val,
+				Edits:           summary,
+			}
+			var phase1Check map[objstore.ObjectRef]int64
+			if preCommitEffect != nil && preCommitEffect.Mode == string(spec.WebhookPreCommit) {
+				phase1Check = phase1Versions
+			}
+			inputs = append(inputs, &CommitInput{
+				Ontology:           ont,
+				ActionRID:          actionRID,
+				ActionType:         at.APIName,
+				Actor:              req.Actor,
+				IdempotencyKey:     req.IdempotencyKey,
+				RequestHash:        hash,
+				Parameters:         auditParams,
+				Edits:              edits,
+				Before:             before,
+				BeforeVersions:     beforeVers,
+				BeforeMarkings:     beforeMarks,
+				Phase1ReadVersions: phase1Check,
+				PreCommitEffect:    preCommitEffect,
+				Effects:            effects,
+				Result:             res,
+				CausalDepth:        req.CausalDepth,
+				BatchID:            batchID,
+				BatchStepIndex:     idx,
+			})
+		}
 		if len(unknown) > 0 {
-			found, err := overlay.GetMany(ctx, ont, unknown)
+			found, err := overlay.GetMany(workCtx, ont, unknown)
 			if err != nil {
 				return nil, failAt(err)
 			}
@@ -655,19 +803,71 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		stepPKs.recordEdits(req.StepID, edits)
 	}
 
-	results, err := bc.CommitBatch(ctx, inputs)
+	if scenarioRec != nil {
+		baselineRefList := make([]objstore.ObjectRef, 0, len(scenarioBaselineRefs))
+		for ref := range scenarioBaselineRefs {
+			if ref.Type != "" && ref.PK != "" {
+				baselineRefList = append(baselineRefList, ref)
+			}
+		}
+		var baseline map[objstore.ObjectRef]*objstore.Object
+		if len(baselineRefList) > 0 {
+			loaded, lerr := e.Objects.GetMany(baseCtx, ont, baselineRefList)
+			if lerr != nil {
+				return nil, lerr
+			}
+			baseline = loaded
+		}
+		if _, err := e.Scenarios.AppendScenarioBatchSerial(baseCtx, ont, scenarioID, scenarioEntries, baseline); err != nil {
+			return nil, mapScenarioErr(err)
+		}
+		if slices.ContainsFunc(reqs, func(r ApplyRequest) bool { return r.ReturnEdits }) {
+			if recAfter, lerr := e.Scenarios.GetScenario(baseCtx, ont.APIName, scenarioID); lerr == nil && recAfter != nil {
+				scCtx := objstore.WithScenarioOverlay(baseCtx, recAfter.Overlay)
+				for i, res := range scenarioResults {
+					if reqs[i].ReturnEdits {
+						_ = e.populateReturnedEdits(scCtx, ont, reqs[i].Actor, res)
+					}
+				}
+			}
+		}
+		return scenarioResults, nil
+	}
+
+	results, err := bc.CommitBatch(baseCtx, inputs)
 	if errors.Is(err, ErrIdempotencyRace) {
-		if prior, perr := e.batchAnsweredBefore(ctx, reqs); prior != nil || perr != nil {
+		if prior, perr := e.batchAnsweredBefore(baseCtx, reqs); prior != nil || perr != nil {
 			return prior, perr
 		}
 	}
 	if err != nil {
 		return nil, mapCommitErr(err)
 	}
+	if batchID != "" {
+		if bd, ok := e.Dispatcher.(BatchWritebackDispatcher); ok && bd != nil {
+			wait := e.SyncWait
+			if wait <= 0 {
+				wait = 10 * time.Second
+			}
+			if derr := bd.StartBatchWriteback(baseCtx, batchID, wait); derr != nil {
+				slog.WarnContext(baseCtx, "atomic batch writeback saga dispatch failed (sweeper will retry)", "batchId", batchID, "err", derr)
+			}
+		} else if e.Webhooks != nil {
+			if serr := e.ExecuteBatchWritebackSaga(baseCtx, batchID); serr != nil {
+				slog.WarnContext(baseCtx, "atomic batch writeback saga inline execution failed", "batchId", batchID, "err", serr)
+			}
+		}
+	}
 	for i, res := range results {
-		e.dispatchSideEffects(ctx, res.ActionRID, len(inputs[i].Effects))
+		nonWB := 0
+		for _, ef := range inputs[i].Effects {
+			if ef.Mode != ModeWriteback {
+				nonWB++
+			}
+		}
+		e.dispatchSideEffects(baseCtx, res.ActionRID, nonWB)
 		if reqs[i].ReturnEdits {
-			if perr := e.populateReturnedEdits(ctx, ont, reqs[i].Actor, res); perr != nil {
+			if perr := e.populateReturnedEdits(baseCtx, ont, reqs[i].Actor, res); perr != nil {
 				return nil, perr
 			}
 		}

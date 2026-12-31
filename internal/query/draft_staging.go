@@ -96,15 +96,15 @@ func (h *Handler) stageDraftActions(
 	return &stagedDraft{scenarioID: scenarioID, scenario: scenario, batch: batch, failed: failed}, nil
 }
 
-// runInScenario returns the answer of action-service and the actions that failed. It fails when all of them did.
-// action-service decides whether the caller may write to the scenario.
+// runInScenario stages all actions of a draft atomically inside the Scenario via applyBatch(atomic: true).
+// Any step failure rolls back the entire batch via PostgreSQL SAVEPOINT so zero partial actions are persisted.
 func (h *Handler) runInScenario(
 	ctx context.Context,
 	r *http.Request,
 	actionBase, ont, draftID, scenarioID string,
 	requests []map[string]any,
 ) (map[string]any, []failedStep, error) {
-	status, raw, batch, _, err := h.invokeActionServiceBatch(ctx, r, actionBase, ont, false, scenarioID, requests)
+	status, raw, batch, _, err := h.invokeActionServiceBatch(ctx, r, actionBase, ont, true, scenarioID, requests)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -115,10 +115,10 @@ func (h *Handler) runInScenario(
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(failed) == len(requests) {
+	if len(failed) > 0 {
 		return nil, nil, nothingStagedError(draftID, failed)
 	}
-	return batch, failed, nil
+	return batch, nil, nil
 }
 
 // nothingStagedError explains why a scenario took no action of a draft. When the scenario itself is the reason, every

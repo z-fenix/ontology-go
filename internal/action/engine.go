@@ -1735,6 +1735,9 @@ func mapCommitErr(err error) error {
 	if errors.As(err, &ae) {
 		return ae
 	}
+	if ie, ok := isScenarioInvariantErr(err); ok {
+		return scenarioInvariantError(ie.Violations)
+	}
 	var ee *objstore.EditError
 	details := map[string]any{}
 	if errors.As(err, &ee) {

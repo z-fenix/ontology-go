@@ -768,11 +768,12 @@ type EntityMatchField struct {
 
 // EntityResolutionPolicy enables governed duplicate detection and entity merge/unmerge on a materialized ObjectType (OT039, OT045).
 type EntityResolutionPolicy struct {
-	Enabled      bool                      `yaml:"enabled" json:"enabled"`
-	Threshold    float64                   `yaml:"threshold,omitempty" json:"threshold,omitempty"`
-	BlockingKeys []EntityBlockingKey       `yaml:"blockingKeys,omitempty" json:"blockingKeys,omitempty"`
-	MatchFields  []EntityMatchField        `yaml:"matchFields,omitempty" json:"matchFields,omitempty"`
-	Survivorship *EntitySurvivorshipPolicy `yaml:"survivorship,omitempty" json:"survivorship,omitempty"`
+	Enabled              bool                      `yaml:"enabled" json:"enabled"`
+	Threshold            float64                   `yaml:"threshold,omitempty" json:"threshold,omitempty"`
+	AutoProposeThreshold float64                   `yaml:"autoProposeThreshold,omitempty" json:"autoProposeThreshold,omitempty"`
+	BlockingKeys         []EntityBlockingKey       `yaml:"blockingKeys,omitempty" json:"blockingKeys,omitempty"`
+	MatchFields          []EntityMatchField        `yaml:"matchFields,omitempty" json:"matchFields,omitempty"`
+	Survivorship         *EntitySurvivorshipPolicy `yaml:"survivorship,omitempty" json:"survivorship,omitempty"`
 }
 
 // EffectiveThreshold returns the normalized similarity cutoff in (0, 1], defaulting to 0.7.

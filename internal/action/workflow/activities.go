@@ -200,3 +200,17 @@ func (a *Activities) ExecuteEffect(ctx context.Context, in EffectInput) error {
 func (a *Activities) MarkRun(ctx context.Context, rid, status, code, msg string) error {
 	return a.Store.MarkRun(ctx, rid, status, code, msg)
 }
+
+// RunBatchWritebackSaga executes ordered post-commit WRITEBACK delivery and reverse compensation
+// for an atomic batch stored in edits.side_effect_run.
+func (a *Activities) RunBatchWritebackSaga(ctx context.Context, batchID string) error {
+	bStore, ok := a.Store.(action.BatchWritebackStore)
+	if !ok || bStore == nil {
+		return nil
+	}
+	exec, ok := a.Webhooks.(*webhook.Executor)
+	if !ok || exec == nil {
+		return nil
+	}
+	return action.ExecuteBatchWritebackSagaWith(ctx, bStore, exec, batchID)
+}

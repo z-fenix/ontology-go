@@ -55,6 +55,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Get("/duplicates/candidates", wrap(h.listDuplicateCandidates))
 				r.Post("/duplicates/candidates/dismiss", wrap(h.dismissDuplicateCandidate))
 				r.Post("/duplicates/preview-merge", wrap(h.previewEntityMerge))
+				r.Post("/duplicates/propose-merges", wrap(h.proposeEntityMerges))
 				r.Post("/export", wrap(h.exportObjects))
 				r.Post("/search/text", wrap(h.textSearch))
 				r.Post("/search/semantic", wrap(h.semanticSearch))

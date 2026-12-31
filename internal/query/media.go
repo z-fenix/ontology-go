@@ -1333,6 +1333,7 @@ func (h *Handler) invokeActionService(
 		"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of",
 		"X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings",
 		"X-Onto-Scenario", "X-Onto-Branch", "X-Onto-Function-Version",
+		"X-Onto-Purpose", "X-Actor-Purposes", "X-Emergency-Session-Id",
 	} {
 		if v := r.Header.Get(hdr); v != "" {
 			outReq.Header.Set(hdr, v)
@@ -1415,6 +1416,7 @@ func (h *Handler) invokeActionServiceBatch(
 		"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of",
 		"X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings",
 		"X-Onto-Scenario", "X-Onto-Branch", "X-Onto-Function-Version",
+		"X-Onto-Purpose", "X-Actor-Purposes", "X-Emergency-Session-Id",
 	} {
 		if v := r.Header.Get(hdr); v != "" {
 			outReq.Header.Set(hdr, v)

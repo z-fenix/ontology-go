@@ -446,7 +446,7 @@ describe("staged actions never disappear", () => {
     expect(mockApplyHeterogeneousActionBatch).toHaveBeenLastCalledWith(
       expect.anything(),
       [requestFor("A-2")],
-      expect.objectContaining({ atomic: false, scenarioId: "ri.scenario.cart1" }),
+      expect.objectContaining({ atomic: true, scenarioId: "ri.scenario.cart1" }),
     );
     expect(screen.getByText(t("actionCartStageSuccess", { count: 2, scenario: "Plan 1" }))).toBeTruthy();
     expect(cartText()).toHaveLength(0);
@@ -669,7 +669,7 @@ describe("staged actions never disappear", () => {
         expect(mockApplyHeterogeneousActionBatch).toHaveBeenCalledWith(
           expect.anything(),
           [requestFor("A-1")],
-          expect.objectContaining({ atomic: false, scenarioId: "ri.scenario.mine" }),
+          expect.objectContaining({ atomic: true, scenarioId: "ri.scenario.mine" }),
         ),
       );
     });

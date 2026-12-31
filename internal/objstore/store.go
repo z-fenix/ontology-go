@@ -136,6 +136,15 @@ type Store struct {
 // New returns a Store using db for reads.
 func New(db DB) *Store { return &Store{db: db} }
 
+// Pool returns the underlying *pgxpool.Pool when backed by PostgreSQL, or nil otherwise.
+func (s *Store) Pool() *pgxpool.Pool {
+	if s == nil {
+		return nil
+	}
+	pool, _ := s.db.(*pgxpool.Pool)
+	return pool
+}
+
 // withReadDB executes fn against a tenant-RLS-scoped read-only transaction when backed by a *pgxpool.Pool,
 // ensuring PostgreSQL `app.current_org_id` (and `SET LOCAL ROLE onto_tenant_rls` under strict RLS) is active
 // on every object read. When backed by an existing pgx.Tx or test DB, it runs directly.

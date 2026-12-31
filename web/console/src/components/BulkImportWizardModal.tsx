@@ -1,10 +1,19 @@
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Play, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Play, RefreshCw, Upload, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, commitBulkImport, previewBulkImport, type SessionConfig } from "../api";
+import {
+  ApiError,
+  cancelActionJob,
+  commitBulkImport,
+  createBulkImportJob,
+  getActionJob,
+  getActionJobErrorsCsv,
+  previewBulkImport,
+  type SessionConfig,
+} from "../api";
 import { Badge, Button, Callout, FieldLabel, Modal, Select, Switch, useToast } from "../design-system";
 import { resolveLabel, translateApiError } from "../i18n/ontology";
-import type { BulkImportCommitResponse, BulkImportPreviewResponse, CompiledOntology } from "../types";
+import type { ActionJob, BulkImportCommitResponse, BulkImportPreviewResponse, CompiledOntology } from "../types";
 
 export interface BulkImportWizardModalProps {
   open: boolean;
@@ -14,6 +23,8 @@ export interface BulkImportWizardModalProps {
   preferredObjectType?: string;
   onImported?: () => void;
 }
+
+const SYNC_IMPORT_ROW_LIMIT = 10000;
 
 function downloadTextCsv(filename: string, csvText: string) {
   const blob = new Blob(["\uFEFF" + csvText], { type: "text/csv;charset=utf-8;" });
@@ -25,6 +36,15 @@ function downloadTextCsv(filename: string, csvText: string) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+function isTerminalJobStatus(status?: string): boolean {
+  return (
+    status === "SUCCEEDED" ||
+    status === "PARTIAL_FAILED" ||
+    status === "FAILED" ||
+    status === "CANCELLED"
+  );
 }
 
 export function BulkImportWizardModal({
@@ -61,8 +81,11 @@ export function BulkImportWizardModal({
   const [selectedSheet, setSelectedSheet] = useState<string>("");
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [atomic, setAtomic] = useState<boolean>(false);
+  const [asyncMode, setAsyncMode] = useState<boolean>(false);
   const [preview, setPreview] = useState<BulkImportPreviewResponse | null>(null);
   const [commitRes, setCommitRes] = useState<BulkImportCommitResponse | null>(null);
+  const [activeJob, setActiveJob] = useState<ActionJob | null>(null);
+  const [jobErrCsv, setJobErrCsv] = useState<string>("");
   const [busyPreview, setBusyPreview] = useState(false);
   const [busyCommit, setBusyCommit] = useState(false);
   const [err, setErr] = useState<string>("");
@@ -75,6 +98,37 @@ export function BulkImportWizardModal({
     }
   }, [open, actionType, actions]);
 
+  // Poll active asynchronous import job until it reaches a terminal state.
+  useEffect(() => {
+    if (!open || !activeJob || isTerminalJobStatus(activeJob.status)) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void getActionJob(session, activeJob.id)
+        .then(async (latest) => {
+          if (cancelled) return;
+          setActiveJob(latest);
+          if (isTerminalJobStatus(latest.status)) {
+            onImported?.();
+            if (latest.failedItems > 0) {
+              try {
+                const csv = await getActionJobErrorsCsv(session, latest.id);
+                if (!cancelled) setJobErrCsv(csv);
+              } catch {
+                // Keep UI responsive even if errors.csv fetch fails.
+              }
+            }
+          }
+        })
+        .catch(() => {
+          // Transient poll errors are retried on the next tick.
+        });
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, activeJob, session, onImported]);
+
   const activeAction = actionType ? ontology.actionTypes?.[actionType] : undefined;
   const paramNames = useMemo(() => {
     if (!activeAction) return [] as string[];
@@ -84,6 +138,8 @@ export function BulkImportWizardModal({
   const resetResults = () => {
     setPreview(null);
     setCommitRes(null);
+    setActiveJob(null);
+    setJobErrCsv("");
     setErr("");
     setAtomicErrCsv("");
   };
@@ -97,16 +153,22 @@ export function BulkImportWizardModal({
     setBusyPreview(true);
     setErr("");
     setCommitRes(null);
+    setActiveJob(null);
+    setJobErrCsv("");
     setAtomicErrCsv("");
     try {
       const res = await previewBulkImport(session, file, {
         actionType,
         sheet: overrideSheet ?? (selectedSheet || undefined),
         columnMapping: overrideMapping,
+        async: true,
       });
       setPreview(res);
       setSelectedSheet(res.selectedSheet || "");
       setMapping(res.appliedMapping || res.suggestedMapping || {});
+      if (res.totalRows > SYNC_IMPORT_ROW_LIMIT) {
+        setAsyncMode(true);
+      }
     } catch (e) {
       setErr(translateApiError(e, t));
     } finally {
@@ -114,12 +176,33 @@ export function BulkImportWizardModal({
     }
   };
 
+  const effectiveAsync = asyncMode || Boolean(preview && preview.totalRows > SYNC_IMPORT_ROW_LIMIT);
+
   const handleCommit = async () => {
     if (!file || !actionType) return;
     setBusyCommit(true);
     setErr("");
     setAtomicErrCsv("");
+    setJobErrCsv("");
     try {
+      if (effectiveAsync) {
+        const job = await createBulkImportJob(session, actionType, file, {
+          sheet: selectedSheet || undefined,
+          columnMapping: mapping,
+          atomic: false,
+          chunkSize: 500,
+        });
+        setActiveJob(job);
+        toast(t("bulkImport.asyncJobSubmittedToast", { jobId: job.id, total: job.totalItems }), { tone: "info" });
+        if (isTerminalJobStatus(job.status)) {
+          onImported?.();
+          if (job.failedItems > 0) {
+            const csv = await getActionJobErrorsCsv(session, job.id);
+            setJobErrCsv(csv);
+          }
+        }
+        return;
+      }
       const res = await commitBulkImport(session, file, {
         actionType,
         sheet: selectedSheet || undefined,
@@ -139,26 +222,69 @@ export function BulkImportWizardModal({
     }
   };
 
-  const errorCsvToDownload = commitRes?.errorCsv || atomicErrCsv || preview?.errorCsv || "";
+  const handleCancelJob = async () => {
+    if (!activeJob) return;
+    try {
+      const updated = await cancelActionJob(session, activeJob.id);
+      setActiveJob(updated);
+      toast(t("bulkImport.asyncJobCancelled"), { tone: "info" });
+    } catch (e) {
+      setErr(translateApiError(e, t));
+    }
+  };
+
+  const handleDownloadJobErrors = async () => {
+    if (!activeJob) return;
+    try {
+      const csv = jobErrCsv || (await getActionJobErrorsCsv(session, activeJob.id));
+      setJobErrCsv(csv);
+      downloadTextCsv(`import-errors-${activeJob.id}.csv`, csv);
+    } catch (e) {
+      setErr(translateApiError(e, t));
+    }
+  };
+
+  const errorCsvToDownload = jobErrCsv || commitRes?.errorCsv || atomicErrCsv || preview?.errorCsv || "";
+  const jobPct =
+    activeJob && activeJob.totalItems > 0
+      ? Math.min(100, Math.round((activeJob.processedItems / activeJob.totalItems) * 100))
+      : 0;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={t("bulkImport.title")}
-      width={780}
+      width={800}
       footer={
-        <div className="flex items-center justify-between gap-2 w-full">
-          <div>
-            {errorCsvToDownload && (
-              <Button
-                size="sm"
-                icon={<Download size={13} />}
-                onClick={() => downloadTextCsv(`import-errors-${actionType || "batch"}.csv`, errorCsvToDownload)}
-                data-testid="bulk-import-download-errors-btn"
-              >
-                {t("bulkImport.downloadErrorCsv")}
-              </Button>
+        <div className="flex items-center justify-between gap-2 w-full flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            {(errorCsvToDownload || (activeJob && activeJob.failedItems > 0)) && (
+              <>
+                <Button
+                  size="sm"
+                  icon={<Download size={13} />}
+                  onClick={() => {
+                    if (activeJob && !jobErrCsv) {
+                      void handleDownloadJobErrors();
+                    } else {
+                      downloadTextCsv(`import-errors-${activeJob?.id || actionType || "batch"}.csv`, errorCsvToDownload);
+                    }
+                  }}
+                  data-testid="bulk-import-download-errors-btn"
+                >
+                  {t("bulkImport.downloadErrorCsv")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="default"
+                  icon={<RefreshCw size={13} />}
+                  onClick={() => fileRef.current?.click()}
+                  data-testid="bulk-import-reupload-fixed-btn"
+                >
+                  {t("bulkImport.reuploadFixedBtn")}
+                </Button>
+              </>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -175,11 +301,17 @@ export function BulkImportWizardModal({
             <Button
               variant="primary"
               icon={<Upload size={13} />}
-              disabled={!file || !actionType || !preview || busyPreview || busyCommit}
+              disabled={!file || !actionType || (!preview && !effectiveAsync) || busyPreview || busyCommit}
               onClick={() => void handleCommit()}
               data-testid="bulk-import-commit-btn"
             >
-              {busyCommit ? t("bulkImport.committingBtn") : t("bulkImport.commitBtn")}
+              {busyCommit
+                ? effectiveAsync
+                  ? t("bulkImport.submittingAsyncBtn")
+                  : t("bulkImport.committingBtn")
+                : effectiveAsync
+                  ? t("bulkImport.submitAsyncBtn")
+                  : t("bulkImport.commitBtn")}
             </Button>
           </div>
         </div>
@@ -250,40 +382,125 @@ export function BulkImportWizardModal({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Switch
-              checked={!session.scenarioId && atomic}
-              onChange={(next) => {
-                if (!session.scenarioId) setAtomic(next);
-              }}
-            />
-            <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-              {t("bulkImport.atomicLabel")}
-            </span>
-          </div>
-          {preview && preview.sheets && preview.sheets.length > 1 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                {t("bulkImport.sheetLabel")}
-              </span>
-              <Select
-                value={selectedSheet}
-                onChange={(e) => {
-                  const nextSheet = e.target.value;
-                  setSelectedSheet(nextSheet);
-                  void handleRunPreview(undefined, nextSheet);
+              <Switch
+                checked={effectiveAsync}
+                onChange={(next) => {
+                  if (!preview || preview.totalRows <= SYNC_IMPORT_ROW_LIMIT) {
+                    setAsyncMode(next);
+                  }
                 }}
-              >
-                {preview.sheets.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </Select>
+              />
+              <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }} data-testid="bulk-import-async-toggle">
+                {t("bulkImport.asyncModeLabel")}
+              </span>
             </div>
-          )}
+
+            {!effectiveAsync && (
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={atomic}
+                  onChange={(next) => setAtomic(next)}
+                />
+                <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                  {t("bulkImport.atomicLabel")}
+                </span>
+              </div>
+            )}
+
+            {preview && preview.sheets && preview.sheets.length > 1 && (
+              <div className="flex items-center gap-2">
+                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {t("bulkImport.sheetLabel")}
+                </span>
+                <Select
+                  value={selectedSheet}
+                  onChange={(e) => {
+                    const nextSheet = e.target.value;
+                    setSelectedSheet(nextSheet);
+                    void handleRunPreview(undefined, nextSheet);
+                  }}
+                >
+                  {preview.sheets.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+          <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+            {t("bulkImport.asyncAutoHint")}
+          </div>
         </div>
+
+        {activeJob && (
+          <div
+            className="rounded-xl border p-3.5 flex flex-col gap-2.5"
+            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            data-testid="bulk-import-async-job-card"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {t("bulkImport.asyncJobTitle")}
+                </span>
+                <Badge tone="neutral" mono>
+                  {activeJob.id}
+                </Badge>
+                <Badge
+                  tone={
+                    activeJob.status === "SUCCEEDED"
+                      ? "green"
+                      : activeJob.status === "FAILED" || activeJob.status === "CANCELLED"
+                        ? "red"
+                        : activeJob.status === "PARTIAL_FAILED"
+                          ? "amber"
+                          : "blue"
+                  }
+                >
+                  {activeJob.status}
+                </Badge>
+              </div>
+              {!isTerminalJobStatus(activeJob.status) && (
+                <Button size="xs" variant="default" icon={<XCircle size={12} />} onClick={() => void handleCancelJob()}>
+                  {t("bulkImport.asyncJobCancel")}
+                </Button>
+              )}
+            </div>
+
+            <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: "var(--bg-surface)" }}>
+              <div
+                className="h-full transition-all"
+                style={{
+                  width: `${jobPct}%`,
+                  background: activeJob.failedItems > 0 ? "var(--warning)" : "var(--accent-primary)",
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[12px] flex-wrap" style={{ color: "var(--text-secondary)" }}>
+              <span>
+                {t("bulkImport.asyncJobProgress", {
+                  processed: activeJob.processedItems,
+                  total: activeJob.totalItems,
+                  succeeded: activeJob.succeededItems,
+                  failed: activeJob.failedItems,
+                })}
+              </span>
+              <span className="font-mono-num">{jobPct}%</span>
+            </div>
+
+            {activeJob.failedItems > 0 && (
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {t("bulkImport.reuploadHint")}
+              </div>
+            )}
+          </div>
+        )}
 
         {commitRes && (
           <Callout tone={commitRes.failed > 0 ? "warning" : "success"} title={t("bulkImport.commitDoneTitle")}>
@@ -304,15 +521,15 @@ export function BulkImportWizardModal({
             <div className="grid grid-cols-3 gap-2.5">
               <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("bulkImport.totalRows")}</div>
-                <div className="font-mono-num text-[18px] font-bold">{preview.totalRows}</div>
+                <div className="font-mono-num text-[18px] font-bold" style={{ color: "var(--text-primary)" }}>{preview.totalRows}</div>
               </div>
               <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("bulkImport.validRows")}</div>
-                <div className="font-mono-num text-[18px] font-bold text-emerald-600 dark:text-emerald-400">{preview.validRows}</div>
+                <div className="font-mono-num text-[18px] font-bold" style={{ color: "var(--success)" }}>{preview.validRows}</div>
               </div>
               <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("bulkImport.invalidRows")}</div>
-                <div className="font-mono-num text-[18px] font-bold text-rose-600 dark:text-rose-400">{preview.invalidRows}</div>
+                <div className="font-mono-num text-[18px] font-bold" style={{ color: "var(--danger)" }}>{preview.invalidRows}</div>
               </div>
             </div>
 
@@ -401,7 +618,7 @@ export function BulkImportWizardModal({
                               {JSON.stringify(row.parameters)}
                             </span>
                           ) : (
-                            <span className="text-rose-600 dark:text-rose-400">
+                            <span style={{ color: "var(--danger)" }}>
                               {row.errorCode ? `${row.errorCode}: ` : ""}
                               {row.errorMessage}
                             </span>

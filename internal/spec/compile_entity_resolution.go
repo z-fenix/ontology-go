@@ -17,7 +17,7 @@ func (c *compiler) checkEntityResolution(f string, n *yaml.Node, p string, ot *O
 	erNode := fieldNode(n, "entityResolution")
 	erPos := fieldPos(f, n, "entityResolution")
 	if erNode != nil {
-		c.checkKeys(f, erNode, erPath, "enabled", "threshold", "blockingKeys", "matchFields", "survivorship")
+		c.checkKeys(f, erNode, erPath, "enabled", "threshold", "autoProposeThreshold", "blockingKeys", "matchFields", "survivorship")
 		if bkNode := fieldNode(erNode, "blockingKeys"); bkNode != nil && bkNode.Kind == yaml.SequenceNode {
 			for i, item := range bkNode.Content {
 				c.checkKeys(f, item, fmt.Sprintf("%s.blockingKeys[%d]", erPath, i), "kind", "property", "prefixLength", "minSimilarity")
@@ -44,6 +44,13 @@ func (c *compiler) checkEntityResolution(f string, n *yaml.Node, p string, ot *O
 		c.errf("OT039", erPos, erPath+".threshold", "entityResolution.threshold must be in (0, 1]; got %v", er.Threshold)
 	} else if er.Threshold == 0 {
 		er.Threshold = 0.7
+	}
+	if er.AutoProposeThreshold != 0 {
+		if er.AutoProposeThreshold < 0 || er.AutoProposeThreshold > 1 {
+			c.errf("OT045", erPos, erPath+".autoProposeThreshold", "entityResolution.autoProposeThreshold must be in (0, 1]; got %v", er.AutoProposeThreshold)
+		} else if er.AutoProposeThreshold < er.EffectiveThreshold() {
+			c.errf("OT045", erPos, erPath+".autoProposeThreshold", "entityResolution.autoProposeThreshold (%v) must be >= threshold (%v)", er.AutoProposeThreshold, er.EffectiveThreshold())
+		}
 	}
 	if er.Enabled && len(er.MatchFields) == 0 {
 		c.errf("OT039", erPos, erPath+".matchFields", "entityResolution.matchFields must be non-empty when enabled")

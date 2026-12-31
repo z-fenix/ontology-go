@@ -265,6 +265,133 @@ func (s *PGScenarioStore) AppendScenarioActionSerial(ctx context.Context, ont *s
 	return &entry, nil
 }
 
+// AppendScenarioBatchSerial locks edits.scenario FOR UPDATE, establishes a PostgreSQL SAVEPOINT,
+// folds every entry's edits sequentially against the latest scenario overlay, inserts all action
+// rows, and upserts all dirty overlays atomically. Any error rolls back to the savepoint and aborts
+// the transaction so zero steps or overlay changes are persisted.
+func (s *PGScenarioStore) AppendScenarioBatchSerial(ctx context.Context, ont *spec.CompiledOntology, scenarioID string, entries []ScenarioActionEntry, baseline map[ObjectRef]*Object) ([]ScenarioActionEntry, error) {
+	if len(entries) == 0 {
+		return []ScenarioActionEntry{}, nil
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var status string
+	var baseVer int64
+	err = tx.QueryRow(ctx, `SELECT status, base_ontology_ver FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 FOR UPDATE`,
+		orgID, ont.APIName, scenarioID).Scan(&status, &baseVer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != ScenarioOpen {
+		return nil, fmt.Errorf("%w: scenario is %s, want OPEN", ErrScenarioState, status)
+	}
+	if baseVer != ont.Version {
+		return nil, fmt.Errorf("%w: scenario base version %d != active version %d", ErrScenarioState, baseVer, ont.Version)
+	}
+
+	if _, err := tx.Exec(ctx, `SAVEPOINT scenario_atomic_batch`); err != nil {
+		return nil, err
+	}
+	rollbackSavepoint := func(cause error) ([]ScenarioActionEntry, error) {
+		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT scenario_atomic_batch`)
+		return nil, cause
+	}
+
+	curOverlay, err := loadScenarioOverlayTx(ctx, tx, orgID, scenarioID)
+	if err != nil {
+		return rollbackSavepoint(err)
+	}
+
+	dirtyObjMap := map[ObjectRef]ScenarioObjectOverlay{}
+	dirtyLinkMap := map[string]ScenarioLinkOverlay{}
+	out := make([]ScenarioActionEntry, 0, len(entries))
+
+	for _, entry := range entries {
+		dirtyObjs, dirtyLinks, nextOv, ferr := FoldScenarioEdits(ont, curOverlay, entry.Edits, baseline)
+		if ferr != nil {
+			return rollbackSavepoint(ferr)
+		}
+		curOverlay = nextOv
+		for _, item := range dirtyObjs {
+			dirtyObjMap[ObjectRef{Type: item.ObjectType, PK: item.ObjectPK}] = item
+		}
+		for _, lov := range dirtyLinks {
+			dirtyLinkMap[lov.LinkType+"|"+lov.FromPK+"|"+lov.ToPK] = lov
+		}
+
+		paramsJSON, merr := json.Marshal(nonNilMap(entry.Parameters))
+		if merr != nil {
+			return rollbackSavepoint(merr)
+		}
+		editsJSON, merr := json.Marshal(entry.Edits)
+		if merr != nil {
+			return rollbackSavepoint(merr)
+		}
+		effectsJSON := []byte("[]")
+		if len(entry.PlannedEffects) > 0 {
+			effectsJSON = entry.PlannedEffects
+		}
+		entry.ScenarioID = scenarioID
+		if qerr := tx.QueryRow(ctx, `
+			INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects, on_behalf_of, requires_approval)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10)
+			RETURNING seq, created_at`,
+			orgID, scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON), entry.OnBehalfOf, entry.RequiresApproval,
+		).Scan(&entry.Seq, &entry.CreatedAt); qerr != nil {
+			return rollbackSavepoint(qerr)
+		}
+		out = append(out, entry)
+	}
+
+	dirtyObjs := make([]ScenarioObjectOverlay, 0, len(dirtyObjMap))
+	for _, item := range dirtyObjMap {
+		dirtyObjs = append(dirtyObjs, item)
+	}
+	sort.Slice(dirtyObjs, func(i, j int) bool {
+		if dirtyObjs[i].ObjectType != dirtyObjs[j].ObjectType {
+			return dirtyObjs[i].ObjectType < dirtyObjs[j].ObjectType
+		}
+		return dirtyObjs[i].ObjectPK < dirtyObjs[j].ObjectPK
+	})
+	dirtyLinks := make([]ScenarioLinkOverlay, 0, len(dirtyLinkMap))
+	for _, lov := range dirtyLinkMap {
+		dirtyLinks = append(dirtyLinks, lov)
+	}
+	sort.Slice(dirtyLinks, func(i, j int) bool {
+		if dirtyLinks[i].LinkType != dirtyLinks[j].LinkType {
+			return dirtyLinks[i].LinkType < dirtyLinks[j].LinkType
+		}
+		if dirtyLinks[i].FromPK != dirtyLinks[j].FromPK {
+			return dirtyLinks[i].FromPK < dirtyLinks[j].FromPK
+		}
+		return dirtyLinks[i].ToPK < dirtyLinks[j].ToPK
+	})
+
+	if err := upsertScenarioOverlaysTx(ctx, tx, orgID, scenarioID, dirtyObjs, dirtyLinks); err != nil {
+		return rollbackSavepoint(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE edits.scenario SET updated_at = now() WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return rollbackSavepoint(err)
+	}
+	if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT scenario_atomic_batch`); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ForkScenario deep-copies an existing scenario's overlays and action history into a new OPEN child scenario.
 func (s *PGScenarioStore) ForkScenario(ctx context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error) {
 	tx, err := s.DB.Begin(ctx)
@@ -741,6 +868,53 @@ func (m *MemScenarioStore) AppendScenarioActionSerial(_ context.Context, ont *sp
 	r.Overlay = nextOv
 	r.Meta.UpdatedAt = entry.CreatedAt
 	return &entry, nil
+}
+
+func (m *MemScenarioStore) AppendScenarioBatchSerial(_ context.Context, ont *spec.CompiledOntology, scenarioID string, entries []ScenarioActionEntry, baseline map[ObjectRef]*Object) ([]ScenarioActionEntry, error) {
+	if len(entries) == 0 {
+		return []ScenarioActionEntry{}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ont.APIName {
+		return nil, ErrScenarioNotFound
+	}
+	if r.Meta.Status != ScenarioOpen {
+		return nil, fmt.Errorf("%w: scenario is %s, want OPEN", ErrScenarioState, r.Meta.Status)
+	}
+	if r.Meta.BaseOntologyVer != ont.Version {
+		return nil, fmt.Errorf("%w: scenario base version %d != active version %d", ErrScenarioState, r.Meta.BaseOntologyVer, ont.Version)
+	}
+	curOv := r.Overlay.Clone()
+	staged := make([]ScenarioActionEntry, 0, len(entries))
+	for _, entry := range entries {
+		_, _, nextOv, err := FoldScenarioEdits(ont, curOv, entry.Edits, baseline)
+		if err != nil {
+			return nil, err
+		}
+		curOv = nextOv
+		entryCp := entry
+		entryCp.ScenarioID = scenarioID
+		entryCp.Parameters = cloneProps(entry.Parameters)
+		entryCp.Edits = append([]Edit(nil), entry.Edits...)
+		if len(entry.PlannedEffects) > 0 {
+			entryCp.PlannedEffects = append(json.RawMessage(nil), entry.PlannedEffects...)
+		}
+		staged = append(staged, entryCp)
+	}
+	now := time.Now().UTC()
+	out := make([]ScenarioActionEntry, 0, len(staged))
+	for i := range staged {
+		m.nextSeq++
+		staged[i].Seq = m.nextSeq
+		staged[i].CreatedAt = now
+		r.Actions = append(r.Actions, staged[i])
+		out = append(out, staged[i])
+	}
+	r.Overlay = curOv
+	r.Meta.UpdatedAt = now
+	return out, nil
 }
 
 func (m *MemScenarioStore) ForkScenario(_ context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error) {

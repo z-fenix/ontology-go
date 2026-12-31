@@ -58,3 +58,27 @@ func (d *Dispatcher) StartSideEffects(ctx context.Context, actionRID string) err
 	}
 	return err
 }
+
+// StartBatchWriteback starts BatchWritebackSagaWorkflow and waits up to wait (when > 0) for completion.
+func (d *Dispatcher) StartBatchWriteback(ctx context.Context, batchID string, wait time.Duration) error {
+	run, err := d.Client.ExecuteWorkflow(ctx, startOptions(BatchWritebackWorkflowID(batchID)), BatchWritebackSagaWorkflow, BatchWritebackInput{BatchID: batchID})
+	if err != nil {
+		var started *serviceerror.WorkflowExecutionAlreadyStarted
+		if !errors.As(err, &started) {
+			return err
+		}
+		run = d.Client.GetWorkflow(ctx, BatchWritebackWorkflowID(batchID), "")
+	}
+	if wait <= 0 {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := run.Get(wctx, nil); err != nil {
+		if errors.Is(wctx.Err(), context.DeadlineExceeded) {
+			return nil // continues durably in Temporal
+		}
+		return err
+	}
+	return nil
+}

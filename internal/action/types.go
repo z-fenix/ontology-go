@@ -166,6 +166,7 @@ type EditSummary struct {
 // ApplyResult is returned to clients and stored in action_run.result.
 type ApplyResult struct {
 	ActionRID         string            `json:"actionRid,omitempty"`
+	BatchID           string            `json:"batchId,omitempty"`
 	ApprovalID        string            `json:"approvalId,omitempty"`
 	ApprovalRID       string            `json:"approvalRid,omitempty"`
 	CurrentStage      int               `json:"currentStage,omitempty"`
@@ -206,6 +207,16 @@ type ObjectLoader interface {
 	Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f objstore.Filter, page objstore.Page) ([]*objstore.Object, string, error)
 }
 
+// ScenarioMergeLedgerStep carries metadata for one MDM merge pair staged inside a CoW Scenario
+// so CommitScenario can atomically record edits.object_merge_ledger and mark candidates MERGED.
+type ScenarioMergeLedgerStep struct {
+	ObjectType       string
+	TargetPK         string
+	SourcePKs        []string
+	Reason           string
+	FieldResolutions map[string]any
+}
+
 // CommitInput is everything the committer writes in one transaction.
 type CommitInput struct {
 	Ontology           *spec.CompiledOntology
@@ -224,8 +235,11 @@ type CommitInput struct {
 	Effects            []PlannedEffect              // rendered side effects; recorded as PENDING side_effect_run rows
 	Result             *ApplyResult                 // committer fills ConsistencyToken and stores it
 	CausalDepth        int
+	BatchID            string // non-empty for atomic batches with post-commit WRITEBACK outbox sagas
+	BatchStepIndex     int
 	ScenarioID         string // when set, atomically marks edits.scenario COMMITTED in the same tx
 	ScenarioActor      string // actor credited on edits.scenario.approved_by
+	ScenarioMerges     []ScenarioMergeLedgerStep
 	RevertsActionRID   string // when set, atomically marks the original action_run UNDONE in the same tx
 	UndoReason         string
 }
@@ -240,11 +254,14 @@ type PriorRun struct {
 
 // SideEffectRecord is a side_effect_run row.
 type SideEffectRecord struct {
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Mode    string `json:"mode"`
-	Status  string `json:"status"`
-	Attempt int    `json:"attempt"`
+	Kind               string `json:"kind"`
+	Name               string `json:"name"`
+	Mode               string `json:"mode"`
+	Status             string `json:"status"`
+	Attempt            int    `json:"attempt"`
+	BatchID            string `json:"batchId,omitempty"`
+	BatchStepIndex     *int   `json:"batchStepIndex,omitempty"`
+	CompensationStatus string `json:"compensationStatus,omitempty"`
 }
 
 // RunRecord is an action_run row for GET /actionRuns/{rid}.

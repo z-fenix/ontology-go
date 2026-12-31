@@ -33,7 +33,12 @@ UNION ALL
   JOIN edits.action_run r ON r.action_rid = s.action_rid
   WHERE r.org_id = $3 AND r.status = 'COMMITTED' AND s.mode = 'SIDE_EFFECT' AND s.status = 'PENDING'
     AND s.updated_at < now() - make_interval(secs => $1)
-  GROUP BY s.action_rid ORDER BY min(s.updated_at) LIMIT $2)`, olderThan.Seconds(), limit, org)
+  GROUP BY s.action_rid ORDER BY min(s.updated_at) LIMIT $2)
+UNION ALL
+(SELECT s.batch_id, 'batch_writeback', $3 FROM edits.side_effect_run s
+  WHERE s.org_id = $3 AND s.batch_id IS NOT NULL AND s.mode = 'WRITEBACK' AND s.status = 'PENDING'
+    AND s.updated_at < now() - make_interval(secs => $1)
+  GROUP BY s.batch_id ORDER BY min(s.updated_at) LIMIT $2)`, olderThan.Seconds(), limit, org)
 			if err != nil {
 				return err
 			}
@@ -57,6 +62,9 @@ WHERE action_rid = $1 AND status IN ('WRITEBACK_PENDING', 'COMPENSATING')`
 	case SweepSideEffects:
 		q = `UPDATE edits.side_effect_run SET updated_at = now()
 WHERE action_rid = $1 AND mode = 'SIDE_EFFECT' AND status = 'PENDING'`
+	case SweepBatchWriteback:
+		q = `UPDATE edits.side_effect_run SET updated_at = now()
+WHERE batch_id = $1 AND mode = 'WRITEBACK' AND status = 'PENDING'`
 	default:
 		return fmt.Errorf("unknown sweep kind %q", r.Kind)
 	}

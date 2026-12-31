@@ -64,8 +64,16 @@ type PlanSummary struct {
 	SideEffectNames []string        `json:"sideEffectNames"`
 }
 
+// BatchWritebackInput identifies a post-commit atomic batch WRITEBACK saga.
+type BatchWritebackInput struct {
+	BatchID string `json:"batchId"`
+}
+
 // WorkflowID returns the workflow ID for a write-back run.
 func WorkflowID(actionRID string) string { return "action-run:" + actionRID }
+
+// BatchWritebackWorkflowID returns the workflow ID for a post-commit atomic batch WRITEBACK saga.
+func BatchWritebackWorkflowID(batchID string) string { return "batch-writeback:" + batchID }
 
 // SideEffectsWorkflowID returns the workflow ID for a run's side effects.
 func SideEffectsWorkflowID(actionRID string) string { return "side-effects:" + actionRID }
@@ -191,6 +199,22 @@ func startSideEffects(ctx workflow.Context, rid string) {
 	})
 	f := workflow.ExecuteChildWorkflow(cctx, SideEffectsWorkflow, Input{ActionRID: rid})
 	_ = f.GetChildWorkflowExecution().Get(ctx, nil) // wait until started, not until finished
+}
+
+// BatchWritebackSagaWorkflow delivers ordered post-commit WRITEBACK webhooks for an atomic batch
+// and triggers reverse compensation on terminal unrecoverable failure.
+func BatchWritebackSagaWorkflow(ctx workflow.Context, in BatchWritebackInput) error {
+	var a *Activities
+	opt := workflow.ActivityOptions{
+		StartToCloseTimeout: 5 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    time.Second,
+			BackoffCoefficient: 2,
+			MaximumInterval:    30 * time.Second,
+			MaximumAttempts:    5,
+		},
+	}
+	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opt), a.RunBatchWritebackSaga, in.BatchID).Get(ctx, nil)
 }
 
 // SideEffectsWorkflow runs every SIDE_EFFECT of a committed run; failures are recorded only.

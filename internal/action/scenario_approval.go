@@ -44,6 +44,27 @@ func (e *Engine) scenarioStages(ctx context.Context, ont *spec.CompiledOntology,
 		if step.RequiresApproval != nil && !*step.RequiresApproval {
 			continue
 		}
+		if step.ActionType == notAnAction {
+			groups := append([]string(nil), e.ApproverGroups...)
+			if len(groups) == 0 {
+				groups = []string{"platform_admin", "sys_admin"}
+			}
+			st := RequestStage{
+				ApprovalStage: spec.ApprovalStage{
+					Name:              "mdm-merge-review",
+					ApproverGroups:    groups,
+					RequiredApprovals: 1,
+				},
+			}
+			known := false
+			for _, o := range out {
+				known = known || reflect.DeepEqual(o, st)
+			}
+			if !known {
+				out = append(out, st)
+			}
+			continue
+		}
 		at := ont.ActionTypes[step.ActionType]
 		if at == nil || at.Approval == nil || len(at.Approval.Stages) == 0 {
 			if step.RequiresApproval == nil && at != nil {

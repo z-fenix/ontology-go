@@ -46,7 +46,7 @@ type actionJobRun struct {
 }
 
 func newActionJobRun(engine *Engine, store ActionJobStore, st *actionJobStored) (*actionJobRun, error) {
-	errRows, err := parseActionJobErrorsCSV(st.ErrorsCSV)
+	errRows, err := parseAnyActionJobErrorsCSV(st.ErrorsCSV, st.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("read the recorded errors: %w", err)
 	}
@@ -63,6 +63,7 @@ func (r *actionJobRun) request(idx int) ApplyRequest {
 		Parameters:      r.st.Payload.Items[idx],
 		OntologyVersion: r.st.Payload.OntologyVersion,
 		IdempotencyKey:  fmt.Sprintf("job:%s:%d", r.st.Job.ID, idx),
+		ScenarioID:      r.st.Job.ScenarioID,
 		Actor:           r.st.Actor,
 		Mode:            ModeApply,
 	}
@@ -98,9 +99,16 @@ func (r *actionJobRun) recordBatch(results []*ApplyResult) {
 	}
 }
 
+func (r *actionJobRun) formatErrorsCSV() string {
+	if len(r.st.Payload.SourceHeaders) > 0 {
+		return formatImportJobErrorsCSV(r.st.Payload.SourceHeaders, r.st.Payload.RowNumbers, r.st.Payload.RawRows, r.errRows)
+	}
+	return formatActionJobErrorsCSV(r.errRows)
+}
+
 // saveProgress lets a later worker start where this one is.
 func (r *actionJobRun) saveProgress(ctx context.Context) (cancelRequested bool, err error) {
-	return r.store.UpdateProgress(ctx, r.st.Claim, r.processed, r.succeeded, r.failed, r.actionRIDs, formatActionJobErrorsCSV(r.errRows))
+	return r.store.UpdateProgress(ctx, r.st.Claim, r.processed, r.succeeded, r.failed, r.actionRIDs, r.formatErrorsCSV())
 }
 
 // chunkEnd returns the end of the chunk that starts after the recorded progress.
@@ -167,6 +175,10 @@ func (r *actionJobRun) executeChunks(ctx, runCtx context.Context, lost *atomic.B
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if preErr, hasPre := r.st.Payload.PreParseErrors[idx]; hasPre {
+				r.record(idx, nil, apperr.BadRequest(preErr.Code, "%s", preErr.Message))
+				continue
 			}
 			res, err := r.engine.Apply(runCtx, r.request(idx))
 			if errors.Is(err, errJobTaken) || ontologyOutOfReach(err) {
@@ -293,7 +305,7 @@ func (w *ActionJobWorker) runClaimed(ctx, runCtx context.Context, st *actionJobS
 		status, summary = r.outcome(reason)
 	}
 	return w.Store.FinishJob(runCtx, st.Claim, status, r.processed, r.succeeded, r.failed, r.actionRIDs,
-		formatActionJobErrorsCSV(r.errRows), summary, w.notifyEnd(runCtx, r, status))
+		r.formatErrorsCSV(), summary, w.notifyEnd(runCtx, r, status))
 }
 
 // notifyEnd tells the submitter how the job ended, and returns the ID of the notification if they get one.

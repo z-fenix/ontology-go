@@ -11,6 +11,27 @@ import (
 var reWorkshopVarTemplate = regexp.MustCompile(`\{\{\s*vars?\.([a-zA-Z_][a-zA-Z0-9_]*)`)
 var reWorkshopMustacheToken = regexp.MustCompile(`\{\{([^}]*)\}\}`)
 var reWorkshopSafeExpr = regexp.MustCompile(`^(?:vars?\.)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
+var reWorkshopURLParam = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
+
+var reservedWorkshopURLParams = map[string]bool{
+	"ontology":   true,
+	"page":       true,
+	"module":     true,
+	"branch":     true,
+	"scenario":   true,
+	"scenarioid": true,
+	"purpose":    true,
+	"lang":       true,
+	"locale":     true,
+	"ui":         true,
+	"tab":        true,
+	"pk":         true,
+	"type":       true,
+	"objecttype": true,
+	"app":        true,
+	"view":       true,
+	"cartid":     true,
+}
 
 var forbiddenMarkdownPatterns = []string{
 	"<script", "</script", "<iframe", "<object", "<embed", "javascript:", "onerror=", "onload=",
@@ -486,7 +507,9 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 	c.validateWorkshopAccess(f, n, "access", p+".access", app.Access)
 
 	vars := map[string]WorkshopVariable{}
-	for i, v := range app.Variables {
+	seenURLParams := map[string]string{}
+	for i := range app.Variables {
+		v := &app.Variables[i]
 		vp := fmt.Sprintf("%s.variables[%d]", p, i)
 		if !reMemberName.MatchString(v.Name) {
 			c.errf("VW004", fieldPos(f, n, "variables"), vp+".name", "variable name %q must match %s", v.Name, reMemberName)
@@ -529,7 +552,32 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 					"variable %q debounceMs must be between 100 and 60000; got %d", v.Name, v.DebounceMs)
 			}
 		}
-		vars[v.Name] = v
+		if v.SyncToURL || strings.TrimSpace(v.URLParam) != "" {
+			if v.Kind != "scalar" && v.Kind != "selectedObject" {
+				c.errf("VW019", fieldPos(f, n, "variables"), vp+".syncToUrl",
+					"variable %q of kind %q cannot declare syncToUrl or urlParam; only scalar and selectedObject variables support URL synchronization", v.Name, v.Kind)
+			} else {
+				effParam := strings.TrimSpace(v.URLParam)
+				if effParam == "" {
+					effParam = v.Name
+				}
+				v.SyncToURL = true
+				v.URLParam = effParam
+				if !reWorkshopURLParam.MatchString(effParam) {
+					c.errf("VW019", fieldPos(f, n, "variables"), vp+".urlParam",
+						"variable %q urlParam %q must match %s", v.Name, effParam, reWorkshopURLParam.String())
+				} else if reservedWorkshopURLParams[strings.ToLower(effParam)] {
+					c.errf("VW019", fieldPos(f, n, "variables"), vp+".urlParam",
+						"variable %q urlParam %q collides with reserved console query parameter", v.Name, effParam)
+				} else if prevVar, dup := seenURLParams[strings.ToLower(effParam)]; dup {
+					c.errf("VW019", fieldPos(f, n, "variables"), vp+".urlParam",
+						"variable %q urlParam %q duplicates urlParam already bound to variable %q in workshopApp %q", v.Name, effParam, prevVar, app.APIName)
+				} else {
+					seenURLParams[strings.ToLower(effParam)] = v.Name
+				}
+			}
+		}
+		vars[v.Name] = *v
 	}
 
 	// VW009: second-pass validation for read-only derived variables (function & aggregation).

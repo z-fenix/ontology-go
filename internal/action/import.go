@@ -596,16 +596,27 @@ func resolveEffectiveMapping(headers []string, requested map[string]string, sugg
 }
 
 // importPreview serves POST /api/v1/ontologies/{ont}/import/preview.
+// Streams files up to 64 MiB / 100,000 rows so large CSV/XLSX imports can be previewed and mapped
+// before submitting an asynchronous import job (while /import/commit remains capped at 10,000 sync rows).
 func (h *Handler) importPreview(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.prepare(w, r)
 	if !ok {
 		return
 	}
-	in, err := parseImportMultipart(w, r)
+	allowAsyncPreview := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("async")), "true")
+	previewMaxBytes := int64(MaxImportFileBytes)
+	previewMaxRows := MaxImportRows
+	if allowAsyncPreview {
+		previewMaxBytes = MaxAsyncImportFileBytes
+		previewMaxRows = MaxAsyncImportRows
+	}
+	in, err := parseStreamingImportMultipart(w, r, previewMaxBytes, true)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	defer in.Cleanup()
+
 	ctx := r.Context()
 	ont, err := h.Engine.resolveOntology(actorCtx(ctx, actor), nil)
 	if err != nil {
@@ -618,81 +629,109 @@ func (h *Handler) importPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsed, err := parseImportTabular(in.Filename, in.FileBytes, in.Sheet, in.HeaderRow)
+	scenarioID := strings.TrimSpace(r.Header.Get(ScenarioHeader))
+	var (
+		suggested      map[string]string
+		applied        map[string]string
+		previewRows    = make([]ImportPreviewRow, 0, MaxImportPreviewRows)
+		rowErrors      = make([]ImportRowError, 0)
+		failedDataRows = make([]parsedDataRow, 0)
+		validCount     = 0
+		streamMeta     *streamedTabularMeta
+	)
+
+	// For files over MaxImportRows (10,000) in async preview mode, validate only the preview window
+	// synchronously to keep preview latency sub-second while streaming all rows up to 100,000.
+	meta, totalRows, err := streamTabularFile(
+		in.TempPath, in.Filename, in.Sheet, in.HeaderRow, previewMaxRows,
+		func(m *streamedTabularMeta) error {
+			streamMeta = m
+			suggested = suggestColumnMapping(m.Headers, at)
+			applied = resolveEffectiveMapping(m.Headers, in.ColumnMapping, suggested)
+			return nil
+		},
+		func(rowNum int, cells []string) error {
+			if len(previewRows) >= MaxImportPreviewRows && validCount+len(rowErrors) >= MaxImportRows {
+				// Beyond the sync validation threshold, count remaining rows via coercion only.
+				if _, _, berr := buildRowParameters(streamMeta.Headers, cells, applied, in.Defaults, at); berr != nil {
+					ae := apperr.As(berr)
+					rowErrors = append(rowErrors, ImportRowError{RowNumber: rowNum, Code: ae.Code, Message: ae.Message})
+					if len(failedDataRows) < 2000 {
+						failedDataRows = append(failedDataRows, parsedDataRow{RowNumber: rowNum, Cells: cells})
+					}
+				} else {
+					validCount++
+				}
+				return nil
+			}
+			rawMap, params, berr := buildRowParameters(streamMeta.Headers, cells, applied, in.Defaults, at)
+			var rowErr *apperr.Error
+			if berr != nil {
+				rowErr = apperr.As(berr)
+			} else {
+				_, verr := h.Engine.Apply(ctx, ApplyRequest{
+					ActionType:  in.ActionType,
+					Parameters:  params,
+					ScenarioID:  scenarioID,
+					Actor:       actor,
+					Mode:        ModeValidate,
+					CausalDepth: causalDepthHeader(r, actor),
+				})
+				if verr != nil {
+					rowErr = apperr.As(verr)
+				}
+			}
+
+			if rowErr != nil {
+				rowErrors = append(rowErrors, ImportRowError{
+					RowNumber: rowNum,
+					Code:      rowErr.Code,
+					Message:   rowErr.Message,
+				})
+				if len(failedDataRows) < 2000 {
+					failedDataRows = append(failedDataRows, parsedDataRow{RowNumber: rowNum, Cells: cells})
+				}
+			} else {
+				validCount++
+			}
+
+			if len(previewRows) < MaxImportPreviewRows {
+				pr := ImportPreviewRow{
+					RowNumber:  rowNum,
+					Raw:        rawMap,
+					Parameters: params,
+					Valid:      rowErr == nil,
+				}
+				if rowErr != nil {
+					pr.ErrorCode = rowErr.Code
+					pr.ErrorMessage = rowErr.Message
+				}
+				previewRows = append(previewRows, pr)
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	suggested := suggestColumnMapping(parsed.Headers, at)
-	applied := resolveEffectiveMapping(parsed.Headers, in.ColumnMapping, suggested)
-	scenarioID := strings.TrimSpace(r.Header.Get(ScenarioHeader))
-
-	previewRows := make([]ImportPreviewRow, 0, min(len(parsed.DataRows), MaxImportPreviewRows))
-	rowErrors := make([]ImportRowError, 0)
-	failedDataRows := make([]parsedDataRow, 0)
-	validCount := 0
-
-	for _, row := range parsed.DataRows {
-		rawMap, params, berr := buildRowParameters(parsed.Headers, row.Cells, applied, in.Defaults, at)
-		var rowErr *apperr.Error
-		if berr != nil {
-			rowErr = apperr.As(berr)
-		} else {
-			_, verr := h.Engine.Apply(ctx, ApplyRequest{
-				ActionType:  in.ActionType,
-				Parameters:  params,
-				ScenarioID:  scenarioID,
-				Actor:       actor,
-				Mode:        ModeValidate,
-				CausalDepth: causalDepthHeader(r, actor),
-			})
-			if verr != nil {
-				rowErr = apperr.As(verr)
-			}
-		}
-
-		if rowErr != nil {
-			rowErrors = append(rowErrors, ImportRowError{
-				RowNumber: row.RowNumber,
-				Code:      rowErr.Code,
-				Message:   rowErr.Message,
-			})
-			failedDataRows = append(failedDataRows, row)
-		} else {
-			validCount++
-		}
-
-		if len(previewRows) < MaxImportPreviewRows {
-			pr := ImportPreviewRow{
-				RowNumber:  row.RowNumber,
-				Raw:        rawMap,
-				Parameters: params,
-				Valid:      rowErr == nil,
-			}
-			if rowErr != nil {
-				pr.ErrorCode = rowErr.Code
-				pr.ErrorMessage = rowErr.Message
-			}
-			previewRows = append(previewRows, pr)
-		}
-	}
 
 	httpx.WriteJSON(w, http.StatusOK, ImportPreviewResponse{
 		ActionType:       in.ActionType,
-		Filename:         parsed.Filename,
-		Format:           parsed.Format,
-		Sheets:           parsed.Sheets,
-		SelectedSheet:    parsed.SelectedSheet,
-		HeaderRow:        parsed.HeaderRow,
-		Headers:          parsed.Headers,
+		Filename:         meta.Filename,
+		Format:           meta.Format,
+		Sheets:           meta.Sheets,
+		SelectedSheet:    meta.SelectedSheet,
+		HeaderRow:        meta.HeaderRow,
+		Headers:          meta.Headers,
 		SuggestedMapping: suggested,
 		AppliedMapping:   applied,
-		TotalRows:        len(parsed.DataRows),
+		TotalRows:        totalRows,
 		ValidRows:        validCount,
 		InvalidRows:      len(rowErrors),
 		PreviewRows:      previewRows,
 		RowErrors:        rowErrors,
-		ErrorCSV:         buildImportErrorCSV(parsed.Headers, failedDataRows, rowErrors),
+		ErrorCSV:         buildImportErrorCSV(meta.Headers, failedDataRows, rowErrors),
 	})
 }
 

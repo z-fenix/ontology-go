@@ -441,6 +441,148 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actions/{action}/import/jobs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: action
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: createImportActionJob
+      summary: Stream a CSV or XLSX file (up to 64 MiB / 100,000 rows) into an asynchronous chunked action job
+      tags:
+      - actions
+      parameters:
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        schema:
+          type: string
+      - name: X-Onto-Purpose
+        in: header
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                sheet:
+                  type: string
+                headerRow:
+                  type: integer
+                columnMapping:
+                  type: string
+                defaults:
+                  type: string
+                chunkSize:
+                  type: integer
+                notifyOnComplete:
+                  type: boolean
+      responses:
+        '202':
+          description: Asynchronous streaming import job accepted and queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actions/jobs/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionJobAlias
+      summary: Get status and progress of an asynchronous action or streaming import job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: Action job metadata and progress counters.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actions/jobs/{jobId}/errors.csv:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionJobErrorsCsvAlias
+      summary: Download RFC 4180 re-uploadable error rows CSV for an action or streaming import job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: CSV document containing failed rows with original headers, row number, error code, and message.
+          content:
+            text/csv:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/actions/jobs/{jobId}/cancel:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: cancelActionJobAlias
+      summary: Request cancellation of an asynchronous action or streaming import job
+      tags:
+      - actions
+      responses:
+        '200':
+          description: Updated action job status.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/actionRuns:
     parameters:
     - name: ont
@@ -1224,6 +1366,179 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/validate-invariants:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: validateScenarioInvariants
+      summary: Evaluate all declarative HC006 cross-object conservation invariants against a CoW Scenario overlay
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Cross-object invariant evaluation summary and per-check violation details.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/workshop-apps/{app}/cart:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: app
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getWorkshopActionCart
+      summary: Load persistent collaborative Workshop action cart and shared cart summaries
+      tags:
+      - actions
+      parameters:
+      - name: scenarioId
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: cartId
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Active collaborative action cart and visible shared carts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putWorkshopActionCart
+      summary: Save collaborative Workshop action cart items or collaborators with optimistic locking
+      tags:
+      - actions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cartId:
+                  type: string
+                scenarioId:
+                  type: string
+                expectedVersion:
+                  type: integer
+                  format: int64
+                collaborators:
+                  type: array
+                  items:
+                    type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+      responses:
+        '200':
+          description: Persisted cart with incremented version.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      operationId: deleteWorkshopActionCart
+      summary: Clear a persistent collaborative Workshop action cart
+      tags:
+      - actions
+      parameters:
+      - name: scenarioId
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: cartId
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Cart cleared.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/workshop-apps/{app}/cart/submit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: app
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: submitWorkshopActionCart
+      summary: Preflight-validate all staged cart items under submitter live permissions and execute atomically
+      tags:
+      - actions
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cartId:
+                  type: string
+                scenarioId:
+                  type: string
+                expectedVersion:
+                  type: integer
+                  format: int64
+                targetScenarioId:
+                  type: string
+                createScenarioName:
+                  type: string
+                returnEdits:
+                  type: boolean
+      responses:
+        '200':
+          description: Atomic batch commit or Scenario staging outcome.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Submitter live permission or ModeValidate preflight failed.
   /api/v1/ontologies/{ont}/scenarios/{scenarioId}/commit:
     parameters:
     - name: ont

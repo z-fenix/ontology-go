@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"sort"
-	"strings"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/idgen"
@@ -135,6 +137,24 @@ func (c *PGCommitter) Commit(ctx context.Context, in *CommitInput) (*ApplyResult
 	if err != nil {
 		return nil, err
 	}
+	if in.ScenarioID != "" {
+		// Enforce all CRITICAL cross-object conservation invariants inside the commit transaction
+		// against the merged live rows (blocking commit atomically if concurrent baseline edits
+		// or scenario edits violate any CRITICAL invariant).
+		checks, ierr := evaluateCrossObjectInvariantsTx(objstore.WithoutScenarioOverlay(ctx), tx, in.Ontology, true)
+		if ierr != nil {
+			return nil, ierr
+		}
+		var failed []ScenarioInvariantCheckResult
+		for _, chk := range checks {
+			if !chk.Passed {
+				failed = append(failed, chk)
+			}
+		}
+		if len(failed) > 0 {
+			return nil, &ErrScenarioInvariantViolated{Violations: failed}
+		}
+	}
 	return res, tx.Commit(ctx)
 }
 
@@ -151,6 +171,13 @@ func (c *PGCommitter) CommitBatch(ctx context.Context, inputs []*CommitInput) ([
 	}
 	if err := guardJobClaim(ctx, tx); err != nil {
 		return nil, err
+	}
+	for _, in := range inputs {
+		if len(in.Phase1ReadVersions) > 0 {
+			if err := verifyPhase1VersionsTx(ctx, tx, in.Ontology, in.Phase1ReadVersions); err != nil {
+				return nil, err
+			}
+		}
 	}
 	results := make([]*ApplyResult, 0, len(inputs))
 	for _, in := range inputs {
@@ -462,6 +489,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 
 	res := *in.Result
 	res.ActionRID = in.ActionRID
+	res.BatchID = in.BatchID
 	res.Status = StatusCommitted
 	if maxEdit > 0 {
 		res.ConsistencyToken = fmt.Sprintf("edit:%d", maxEdit)
@@ -482,8 +510,33 @@ VALUES ($1,$2,$3,$4,$5,1,'SUCCEEDED') ON CONFLICT (action_rid, name, mode) DO NO
 			return nil, err
 		}
 	}
+	touchedRefs := touchedObjectRefsForEdits(in.Edits)
+	var touchedJSON []byte
+	if len(touchedRefs) > 0 {
+		touchedJSON, _ = json.Marshal(touchedRefs)
+	}
 	for _, ef := range in.Effects {
 		if ef.Mode == ModeWriteback {
+			if in.BatchID == "" {
+				continue
+			}
+			req, err := marshal(effectRequest(ef))
+			if err != nil {
+				return nil, err
+			}
+			compReq, err := marshal(ef.Compensate)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO edits.side_effect_run
+  (org_id, action_rid, kind, name, mode, status, request, batch_id, batch_step_index, compensate_request, touched_objects)
+VALUES ($1,$2,$3,$4,$5,'PENDING',$6,$7,$8,$9,$10) ON CONFLICT (action_rid, name, mode) DO NOTHING`,
+				orgID, in.ActionRID, ef.Kind, ef.Name, ef.Mode, req, in.BatchID, in.BatchStepIndex, compReq, touchedJSON); err != nil {
+				return nil, err
+			}
+			if err := upsertWebhookWritebackStatusTx(ctx, tx, orgID, in.Ontology.APIName, webhookSinkName(ef.Name), touchedRefs, "PENDING", ""); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		req, err := marshal(effectRequest(ef))
@@ -528,8 +581,80 @@ WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status IN ('OPEN', 
 		if tag.RowsAffected() == 0 {
 			return nil, objstore.ErrScenarioState
 		}
+		if len(in.ScenarioMerges) > 0 {
+			if err := recordScenarioMergeLedgerTx(ctx, tx, orgID, in, newVersions); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return &res, nil
+}
+
+func recordScenarioMergeLedgerTx(ctx context.Context, tx pgx.Tx, orgID string, in *CommitInput, newVersions map[objstore.ObjectRef]int64) error {
+	now := time.Now().UTC()
+	for _, m := range in.ScenarioMerges {
+		if m.ObjectType == "" || m.TargetPK == "" || len(m.SourcePKs) == 0 {
+			continue
+		}
+		mergeID := "mrg_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+		tRef := objstore.ObjectRef{Type: m.ObjectType, PK: m.TargetPK}
+		resJSON, _ := json.Marshal(nonNilPropMap(m.FieldResolutions))
+		beforeJSON, _ := json.Marshal(nonNilPropMap(in.Before[tRef]))
+		beforeMarks := in.BeforeMarkings[tRef]
+		if beforeMarks == nil {
+			beforeMarks = []string{}
+		}
+		afterVer := newVersions[tRef]
+		if afterVer == 0 {
+			afterVer = in.BeforeVersions[tRef] + 1
+		}
+		srcSnaps := make([]map[string]any, 0, len(m.SourcePKs))
+		for _, spk := range m.SourcePKs {
+			sRef := objstore.ObjectRef{Type: m.ObjectType, PK: spk}
+			srcSnaps = append(srcSnaps, map[string]any{
+				"pk":       spk,
+				"props":    nonNilPropMap(in.Before[sRef]),
+				"markings": in.BeforeMarkings[sRef],
+			})
+		}
+		srcJSON, _ := json.Marshal(srcSnaps)
+		if _, err := tx.Exec(ctx, `
+INSERT INTO edits.object_merge_ledger
+  (id, org_id, ontology, object_type, target_pk, source_pks, status,
+   field_resolutions, target_before_props, target_before_markings, target_after_version,
+   source_snapshots, migrated_links, actor, reason, merged_at)
+VALUES ($1,$2,$3,$4,$5,$6,'ACTIVE',$7::jsonb,$8::jsonb,$9,$10,$11::jsonb,'[]'::jsonb,$12,$13,$14)`,
+			mergeID, orgID, in.Ontology.APIName, m.ObjectType, m.TargetPK, m.SourcePKs,
+			string(resJSON), string(beforeJSON), beforeMarks, afterVer, string(srcJSON),
+			in.Actor.ID, strings.TrimSpace(m.Reason), now); err != nil {
+			return err
+		}
+		for _, spk := range m.SourcePKs {
+			if _, err := tx.Exec(ctx, `
+INSERT INTO edits.object_merge_source (org_id, ontology, object_type, source_pk, merge_id, target_pk, active, merged_at)
+VALUES ($1, $2, $3, $4, $5, $6, true, $7)
+ON CONFLICT DO NOTHING`,
+				orgID, in.Ontology.APIName, m.ObjectType, spk, mergeID, m.TargetPK, now); err != nil {
+				return err
+			}
+			lpk, rpk := objstore.CanonicalPair(m.TargetPK, spk)
+			if lpk != rpk {
+				_, _ = tx.Exec(ctx, `
+UPDATE edits.entity_resolution_candidate
+SET status = 'MERGED', merge_id = $6, decided_by = $7, decided_at = $8, decision_reason = $9, updated_at = $8
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND left_pk = $4 AND right_pk = $5`,
+					orgID, in.Ontology.APIName, m.ObjectType, lpk, rpk, mergeID, in.Actor.ID, now, strings.TrimSpace(m.Reason))
+			}
+		}
+	}
+	return nil
+}
+
+func nonNilPropMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
 }
 
 func bindAttachmentsTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, edits []objstore.Edit) error {
@@ -716,7 +841,7 @@ FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, orgID, actionRID).
 	if len(errJSON) > 0 {
 		_ = json.Unmarshal(errJSON, &rr.Error)
 	}
-	rows, err := c.Pool.Query(ctx, `SELECT kind, name, mode, status, attempt FROM edits.side_effect_run
+	rows, err := c.Pool.Query(ctx, `SELECT kind, name, mode, status, attempt, COALESCE(batch_id, ''), batch_step_index, COALESCE(compensation_status, '') FROM edits.side_effect_run
 WHERE org_id = $1 AND action_rid = $2 ORDER BY id`, orgID, actionRID)
 	if err != nil {
 		return nil, err
@@ -725,7 +850,7 @@ WHERE org_id = $1 AND action_rid = $2 ORDER BY id`, orgID, actionRID)
 	rr.SideEffects = []SideEffectRecord{}
 	for rows.Next() {
 		var s SideEffectRecord
-		if err := rows.Scan(&s.Kind, &s.Name, &s.Mode, &s.Status, &s.Attempt); err != nil {
+		if err := rows.Scan(&s.Kind, &s.Name, &s.Mode, &s.Status, &s.Attempt, &s.BatchID, &s.BatchStepIndex, &s.CompensationStatus); err != nil {
 			return nil, err
 		}
 		rr.SideEffects = append(rr.SideEffects, s)

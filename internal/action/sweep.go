@@ -11,8 +11,9 @@ import (
 
 // Kinds of stuck work found by the sweeper.
 const (
-	SweepWriteback   = "writeback"
-	SweepSideEffects = "side_effects"
+	SweepWriteback      = "writeback"
+	SweepSideEffects    = "side_effects"
+	SweepBatchWriteback = "batch_writeback"
 )
 
 // StuckRun is a run whose workflow may have been lost: a write-back run still WRITEBACK_PENDING or
@@ -107,6 +108,18 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepStats, error) {
 				st.Errors++
 				slog.WarnContext(ctx, "sweeper: cannot restart side effects", "actionRid", r.ActionRID, "err", err)
 				continue
+			}
+			if err := s.Store.TouchRun(ctx, r); err != nil {
+				st.Errors++
+			}
+		case SweepBatchWriteback:
+			st.Writebacks++
+			if bd, ok := s.Dispatcher.(BatchWritebackDispatcher); ok && bd != nil {
+				if err := bd.StartBatchWriteback(ctx, r.ActionRID, durationOr(s.Wait, 2*time.Second)); err != nil {
+					st.Errors++
+					slog.WarnContext(ctx, "sweeper: cannot restart batch writeback saga", "batchId", r.ActionRID, "err", err)
+					continue
+				}
 			}
 			if err := s.Store.TouchRun(ctx, r); err != nil {
 				st.Errors++

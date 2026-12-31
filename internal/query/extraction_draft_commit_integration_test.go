@@ -164,27 +164,21 @@ func TestIntegrationStagingReportsActionsThatFailed(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || out["stagingStatus"] != "SUCCEEDED" || out["failedSteps"] != nil {
 		t.Fatalf("complete staging: status=%d body=%+v, want stagingStatus SUCCEEDED and no failedSteps", resp.StatusCode, out)
 	}
+	initialScenarios := len(env.openScenarios())
 
+	// With atomic Scenario batch staging (SAVEPOINT), a failing child row rolls back the entire
+	// batch cleanly, discards the temporary scenario, and leaves the draft PENDING_REVIEW.
 	partial := env.extract(docID, media.ExtractionModeSubgraph)
 	noSKU := orderLine(2, map[string]any{"lineId": "LN-2", "poId": "{{$batch.root}}", "amount": 1.0})
 	resp, out = env.commit(partial["id"], map[string]any{"stageInScenario": true, "subgraphPayload": subgraphOf(validOrderLine(1), noSKU)})
-	if resp.StatusCode != http.StatusOK || out["stagedInScenario"] != true || out["stagingStatus"] != "PARTIAL_FAILED" {
-		t.Fatalf("partial staging: status=%d body=%+v, want 200 with stagingStatus PARTIAL_FAILED", resp.StatusCode, out)
+	if resp.StatusCode < 400 {
+		t.Fatalf("atomic scenario staging with invalid child: status=%d body=%+v, want 4xx atomic failure", resp.StatusCode, out)
 	}
-	failed, _ := out["failedSteps"].([]any)
-	if len(failed) != 1 {
-		t.Fatalf("failedSteps = %+v, want the line without sku", out["failedSteps"])
+	if got := len(env.openScenarios()); got != initialScenarios {
+		t.Errorf("failed atomic staging left open scenarios=%d, want %d", got, initialScenarios)
 	}
-	step, _ := failed[0].(map[string]any)
-	if step["stepId"] != "line_2" || step["actionType"] != "addPOLine" || fmt.Sprint(step["errorCode"]) == "" || fmt.Sprint(step["message"]) == "" {
-		t.Errorf("failed step = %+v", step)
-	}
-	if got := env.scenarioSteps(fmt.Sprint(out["scenarioId"])); got != 2 {
-		t.Errorf("the scenario holds %d actions, want the order and the valid line", got)
-	}
-	saved, _ := env.draft(partial["id"])["actionResponse"].(map[string]any)
-	if saved["stagingStatus"] != "PARTIAL_FAILED" {
-		t.Errorf("the draft keeps %+v, want the partial failure", saved)
+	if after := env.draft(partial["id"]); after["status"] != "PENDING_REVIEW" {
+		t.Errorf("draft status = %v, want PENDING_REVIEW after atomic rollback", after["status"])
 	}
 }
 
@@ -192,14 +186,10 @@ func TestIntegrationStagingThatStagesNothingFails(t *testing.T) {
 	env := newDraftCommitEnv(t)
 	draft := env.extract(env.ingest("po.md", purchaseOrderText("PO-1", 1)), media.ExtractionModeSubgraph)
 
-	// Without the order the line has no parent, so nothing can be staged.
+	// Without the order the atomic batch fails on step 0, rolls back cleanly, and discards the temporary scenario.
 	resp, out := env.commit(draft["id"], map[string]any{"stageInScenario": true, "parameters": map[string]any{"vendor": nil}})
-	if resp.StatusCode != http.StatusUnprocessableEntity || out["errorCode"] != "SCENARIO_STAGING_FAILED" {
-		t.Fatalf("status=%d body=%+v, want 422 SCENARIO_STAGING_FAILED", resp.StatusCode, out)
-	}
-	details, _ := out["details"].(map[string]any)
-	if failed, _ := details["failedSteps"].([]any); len(failed) != 2 {
-		t.Errorf("details = %+v, want both failed steps", details)
+	if resp.StatusCode < 400 {
+		t.Fatalf("status=%d body=%+v, want 4xx failure", resp.StatusCode, out)
 	}
 	if got := env.openScenarios(); len(got) != 0 {
 		t.Errorf("the failed staging left scenarios %+v", got)

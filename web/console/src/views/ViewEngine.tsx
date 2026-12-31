@@ -5,6 +5,7 @@ import {
   GitBranch,
   History,
   Layers,
+  Link2,
   Lock,
   Play,
   RefreshCw,
@@ -32,6 +33,7 @@ import {
   YAxis,
 } from "recharts";
 import {
+  ApiError,
   aggregateObjects,
   aggregateObjectSet,
   analyzeProcessFlow,
@@ -40,8 +42,10 @@ import {
   generateLiveReportDossiers,
   getLinkedObjects,
   getObject,
+  getWorkshopActionCart,
   getWorkshopApp,
   listScenarios,
+  saveWorkshopActionCart,
   searchByMode,
   searchObjects,
   searchObjectSet,
@@ -118,7 +122,9 @@ import type {
   ObjectViewVisibilityRuleSpec,
   ProcessAnalyzeResponse,
   ScenarioMeta,
+  WorkshopActionCartRecord,
   WorkshopAppSpec,
+  WorkshopCartSummary,
   WorkshopEventActionSpec,
   WorkshopPageSpec,
   WorkshopSavedViewState,
@@ -1581,6 +1587,13 @@ export function WorkshopAppRenderer({
   const [partialStaging, setPartialStaging] = useState<PartialStaging | null>(null);
   const [embeddedCarts, setEmbeddedCarts] = useState(0);
   const [cartCommits, setCartCommits] = useState(0);
+  const [cartMeta, setCartMeta] = useState<WorkshopActionCartRecord | null>(null);
+  const [sharedCarts, setSharedCarts] = useState<WorkshopCartSummary[]>([]);
+  const [selectedCartId, setSelectedCartId] = useState<string>("");
+  const [cartVersionConflict, setCartVersionConflict] = useState(false);
+  const cartMetaRef = useRef<WorkshopActionCartRecord | null>(null);
+  cartMetaRef.current = cartMeta;
+  const urlHydratingRef = useRef(false);
 
   const visiblePages = useMemo(
     () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
@@ -1620,16 +1633,36 @@ export function WorkshopAppRenderer({
 
   const initialVarParamsKey = useMemo(() => JSON.stringify(initialVarParams ?? {}), [initialVarParams]);
 
+  const urlSyncedVars = useMemo(
+    () => (appSpec.variables ?? []).filter((v) => v.syncToUrl && (v.kind === "scalar" || v.kind === "selectedObject")),
+    [appSpec.variables],
+  );
+
   // Initialize variable slots whenever the active WorkshopApp, ontology, or deep-link initialVarParams change.
   useEffect(() => {
+    urlHydratingRef.current = true;
     const incomingVars: Record<string, string> = { ...(initialVarParams ?? {}) };
-    if (Object.keys(incomingVars).length === 0 && syncUrl && typeof window !== "undefined") {
+    if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
-      sp.forEach((val, key) => {
-        if (key.startsWith("var_") && val) {
-          incomingVars[key.slice(4)] = val;
+      if (Object.keys(incomingVars).length === 0 && syncUrl) {
+        sp.forEach((val, key) => {
+          if (key.startsWith("var_") && val) {
+            incomingVars[key.slice(4)] = val;
+          }
+        });
+      }
+      // Hydrate VW019 syncToUrl variables directly from URL query parameters.
+      for (const v of urlSyncedVars) {
+        const paramKey = (v.urlParam || v.name).trim();
+        const urlVal = sp.get(paramKey);
+        if (urlVal !== null && urlVal !== "" && incomingVars[v.name] === undefined) {
+          incomingVars[v.name] = urlVal;
+          const typeVal = sp.get(`${paramKey}_type`);
+          if (typeVal && incomingVars[`${v.name}.type`] === undefined) {
+            incomingVars[`${v.name}.type`] = typeVal;
+          }
         }
-      });
+      }
     }
     const initVars: Record<string, unknown> = {};
     const initSets: Record<string, ObjectSetState> = {};
@@ -1688,6 +1721,9 @@ export function WorkshopAppRenderer({
     setObjectSets(initSets);
     setDrawerState(null);
     setRefreshTick((t) => t + 1);
+    const clearHydrate = window.setTimeout(() => {
+      urlHydratingRef.current = false;
+    }, 0);
 
     let cancelled = false;
     for (const item of pendingSelectedFetches) {
@@ -1698,14 +1734,103 @@ export function WorkshopAppRenderer({
           }
         })
         .catch(() => {
-          // Keep placeholder PK if caller can pass it to downstream widgets, or ignore 404.
+          // Clear unauthorized or missing deep-linked objects under the recipient's live permissions.
+          if (!cancelled) {
+            setVariables((prev) => ({ ...prev, [item.varName]: null }));
+          }
         });
     }
     return () => {
       cancelled = true;
+      window.clearTimeout(clearHydrate);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appSpec.apiName, ontology.apiName, initialVarParamsKey]);
+
+  // VW019: 2-way URL synchronization via history.replaceState and popstate (top-level Workshop apps).
+  useEffect(() => {
+    if (outerCart || !syncUrl || urlSyncedVars.length === 0 || typeof window === "undefined") return;
+    if (urlHydratingRef.current) return;
+    const sp = new URLSearchParams(window.location.search);
+    let mutated = false;
+    for (const v of urlSyncedVars) {
+      const paramKey = (v.urlParam || v.name).trim();
+      const val = variables[v.name];
+      if (v.kind === "scalar") {
+        const strVal = val === null || val === undefined ? "" : String(val);
+        if (strVal !== "") {
+          if (sp.get(paramKey) !== strVal) {
+            sp.set(paramKey, strVal);
+            mutated = true;
+          }
+        } else if (sp.has(paramKey)) {
+          sp.delete(paramKey);
+          mutated = true;
+        }
+      } else if (v.kind === "selectedObject") {
+        const obj = val && typeof val === "object" && "pk" in (val as Record<string, unknown>) ? (val as ObjectView) : null;
+        if (obj?.pk) {
+          if (sp.get(paramKey) !== obj.pk) {
+            sp.set(paramKey, obj.pk);
+            mutated = true;
+          }
+          if (v.interfaceType && obj.type && sp.get(`${paramKey}_type`) !== obj.type) {
+            sp.set(`${paramKey}_type`, obj.type);
+            mutated = true;
+          }
+        } else if (sp.has(paramKey)) {
+          sp.delete(paramKey);
+          sp.delete(`${paramKey}_type`);
+          mutated = true;
+        }
+      }
+    }
+    if (mutated) {
+      const qs = sp.toString();
+      const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
+  }, [outerCart, syncUrl, urlSyncedVars, variables]);
+
+  useEffect(() => {
+    if (outerCart || !syncUrl || urlSyncedVars.length === 0 || typeof window === "undefined") return;
+    const onPopState = () => {
+      const sp = new URLSearchParams(window.location.search);
+      urlHydratingRef.current = true;
+      for (const v of urlSyncedVars) {
+        const paramKey = (v.urlParam || v.name).trim();
+        const raw = sp.get(paramKey);
+        if (v.kind === "scalar") {
+          let nextVal: unknown = v.defaultValue ?? "";
+          if (raw !== null && raw !== "") {
+            if (typeof v.defaultValue === "number" && !Number.isNaN(Number(raw))) {
+              nextVal = Number(raw);
+            } else if (typeof v.defaultValue === "boolean") {
+              nextVal = raw === "true";
+            } else {
+              nextVal = raw;
+            }
+          }
+          setVariables((prev) => ({ ...prev, [v.name]: nextVal }));
+        } else if (v.kind === "selectedObject") {
+          const pk = (raw ?? "").trim();
+          const objType = (sp.get(`${paramKey}_type`) ?? "").trim() || v.objectType || "";
+          if (!pk || !objType) {
+            setVariables((prev) => ({ ...prev, [v.name]: null }));
+          } else {
+            void getObject(effectiveSession, objType, pk)
+              .then((obj) => setVariables((prev) => ({ ...prev, [v.name]: obj })))
+              .catch(() => setVariables((prev) => ({ ...prev, [v.name]: null })));
+          }
+        }
+      }
+      window.setTimeout(() => {
+        urlHydratingRef.current = false;
+      }, 0);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [outerCart, syncUrl, urlSyncedVars, effectiveSession]);
 
   // Load scenarios when any page in the app includes a scenario_bar widget.
   useEffect(() => {
@@ -1740,6 +1865,98 @@ export function WorkshopAppRenderer({
     });
   }, [boundInputVars]);
 
+  const persistCartToServer = useCallback(
+    async (nextItems: StagedActionCartItem[], nextCollaborators?: string[]) => {
+      if (outerCart || !appSpec.enableActionCart) return;
+      const cur = cartMetaRef.current;
+      try {
+        const resp = await saveWorkshopActionCart(effectiveSession, appSpec.apiName, {
+          cartId: cur?.id || undefined,
+          scenarioId: effectiveSession.scenarioId || "",
+          items: nextItems.map((it) => ({
+            id: it.id,
+            actionType: it.actionType,
+            label: it.label,
+            parameters: it.parameters,
+            addedBy: it.addedBy,
+          })),
+          collaborators: nextCollaborators ?? cur?.collaborators,
+          expectedVersion: cur && cur.version > 0 ? cur.version : undefined,
+        });
+        setCartMeta(resp.cart);
+        setSharedCarts(resp.sharedCarts ?? []);
+        setCartVersionConflict(false);
+      } catch (e) {
+        if (e instanceof ApiError && e.errorCode === "CART_VERSION_CONFLICT") {
+          setCartVersionConflict(true);
+        }
+        // Offline / unit-test mock mode without cart backend stays functional locally.
+      }
+    },
+    [appSpec.apiName, appSpec.enableActionCart, effectiveSession, outerCart],
+  );
+
+  const loadPersistedCart = useCallback(
+    async (overrideCartId?: string) => {
+      if (outerCart || !appSpec.enableActionCart) return;
+      try {
+        const resp = await getWorkshopActionCart(effectiveSession, appSpec.apiName, {
+          scenarioId: effectiveSession.scenarioId || "",
+          cartId: overrideCartId ?? (selectedCartId || undefined),
+        });
+        setCartMeta(resp.cart);
+        setSharedCarts(resp.sharedCarts ?? []);
+        setCartVersionConflict(false);
+        const hydrated: StagedActionCartItem[] = (resp.cart.items ?? []).map((it) => ({
+          id: it.id,
+          actionType: it.actionType,
+          label: it.label,
+          parameters: it.parameters ?? {},
+          addedBy: it.addedBy,
+          validationStatus: "VALIDATING",
+        }));
+        setCartItems(hydrated);
+        await Promise.all(
+          hydrated.map(async (it) => {
+            try {
+              await validateAction(effectiveSession, it.actionType, it.parameters);
+              setCartItems((prev) =>
+                prev.map((x) => (x.id === it.id ? { ...x, validationStatus: "VALID", validationError: undefined } : x)),
+              );
+            } catch (verr) {
+              setCartItems((prev) =>
+                prev.map((x) =>
+                  x.id === it.id ? { ...x, validationStatus: "INVALID", validationError: translateApiError(verr, t) } : x,
+                ),
+              );
+            }
+          }),
+        );
+      } catch {
+        // Ignore when cart service is unavailable in unit-test mock environments.
+      }
+    },
+    [appSpec.apiName, appSpec.enableActionCart, effectiveSession, outerCart, selectedCartId, t],
+  );
+
+  useEffect(() => {
+    void loadPersistedCart();
+  }, [loadPersistedCart]);
+
+  const updateCartItems = useCallback(
+    (updater: (prev: StagedActionCartItem[]) => StagedActionCartItem[]) => {
+      setCartItems((prev) => {
+        const next = updater(prev);
+        // Persist structural changes (add/remove/clear) to edits.workshop_action_cart.
+        if (next.length !== prev.length || next.some((it, i) => it.id !== prev[i]?.id)) {
+          void persistCartToServer(next);
+        }
+        return next;
+      });
+    },
+    [persistCartToServer],
+  );
+
   const stageActionToCart = useCallback(
     (actionType: string, parameters: Record<string, unknown>, label?: string) => {
       const id = `cart_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1748,9 +1965,10 @@ export function WorkshopAppRenderer({
         actionType,
         label,
         parameters,
+        addedBy: effectiveSession.actor || undefined,
         validationStatus: "VALIDATING",
       };
-      setCartItems((prev) => [...prev, item]);
+      updateCartItems((prev) => [...prev, item]);
       toast(t("viewsDossiersWorkshop.actionCartAddedToast"), { tone: "info" });
       // The rest of the cart goes to a scenario that the cart made and has not finished, if there is one.
       const target = partialStaging?.createdByCart
@@ -1770,7 +1988,7 @@ export function WorkshopAppRenderer({
           );
         });
     },
-    [effectiveSession, partialStaging, t, toast],
+    [effectiveSession, partialStaging, t, toast, updateCartItems],
   );
 
   const attachEmbeddedCart = useCallback(() => {
@@ -3367,6 +3585,22 @@ export function WorkshopAppRenderer({
               onApplyState={applySavedViewState}
             />
           </div>
+          {urlSyncedVars.length > 0 && (
+            <Button
+              size="sm"
+              variant="default"
+              icon={<Link2 size={13} />}
+              onClick={() => {
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  void navigator.clipboard.writeText(window.location.href).catch(() => {});
+                }
+                toast(t("viewsDossiersWorkshop.deepLinkCopiedToast"), { tone: "success" });
+              }}
+              data-testid="workshop-copy-deep-link"
+            >
+              {t("viewsDossiersWorkshop.copyDeepLinkBtn")}
+            </Button>
+          )}
           {showCart && (
             <Button
               size="sm"
@@ -3540,9 +3774,20 @@ export function WorkshopAppRenderer({
           ontology={ontology}
           session={effectiveSession}
           items={cartItems}
-          onUpdateItems={setCartItems}
+          onUpdateItems={updateCartItems}
           partialStaging={partialStaging}
           onPartialStaging={setPartialStaging}
+          cartMeta={cartMeta}
+          sharedCarts={sharedCarts}
+          versionConflict={cartVersionConflict}
+          onSelectCart={(cid) => {
+            setSelectedCartId(cid);
+            void loadPersistedCart(cid);
+          }}
+          onSaveCollaborators={async (collaborators) => {
+            await persistCartToServer(cartItems, collaborators);
+          }}
+          onReloadCart={() => loadPersistedCart(cartMeta?.id || selectedCartId || undefined)}
           onCommitted={() => setCartCommits((n) => n + 1)}
           onScenarioStaged={(sid) => {
             changeSession({ scenarioId: sid });

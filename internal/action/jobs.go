@@ -61,6 +61,9 @@ type ActionJob struct {
 	ErrorSummary    string     `json:"errorSummary,omitempty"`
 	NotificationID  string     `json:"notificationId,omitempty"`
 	CancelRequested bool       `json:"cancelRequested,omitempty"`
+	ImportFilename  string     `json:"importFilename,omitempty"`
+	SourceFormat    string     `json:"sourceFormat,omitempty"`
+	ScenarioID      string     `json:"scenarioId,omitempty"`
 	StartedAt       *time.Time `json:"startedAt,omitempty"`
 	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
@@ -80,9 +83,13 @@ type CreateActionJobRequest struct {
 }
 
 type actionJobPayload struct {
-	Items            []map[string]any `json:"items"`
-	OntologyVersion  *int64           `json:"ontologyVersion,omitempty"`
-	NotifyOnComplete bool             `json:"notifyOnComplete"`
+	Items            []map[string]any       `json:"items"`
+	OntologyVersion  *int64                 `json:"ontologyVersion,omitempty"`
+	NotifyOnComplete bool                   `json:"notifyOnComplete"`
+	SourceHeaders    []string               `json:"sourceHeaders,omitempty"`
+	RowNumbers       []int                  `json:"rowNumbers,omitempty"`
+	RawRows          [][]string             `json:"rawRows,omitempty"`
+	PreParseErrors   map[int]ImportRowError `json:"preParseErrors,omitempty"`
 }
 
 type actionJobStored struct {
@@ -166,11 +173,12 @@ func (s *PGActionJobStore) CreateJob(ctx context.Context, rec actionJobStored) (
 	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO edits.action_job
-  (id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status, total_items, payload)
-VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb)
+  (id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status, total_items, payload, import_filename, source_format, scenario_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
 RETURNING created_at, updated_at`,
 			rec.Job.ID, orgID, rec.Job.Ontology, rec.Job.Branch, rec.Job.ActionType, rec.Job.ActorID,
-			string(actorRaw), rec.Job.Mode, rec.Job.ChunkSize, rec.Job.Status, rec.Job.TotalItems, string(payloadRaw)).
+			string(actorRaw), rec.Job.Mode, rec.Job.ChunkSize, rec.Job.Status, rec.Job.TotalItems, string(payloadRaw),
+			rec.Job.ImportFilename, rec.Job.SourceFormat, rec.Job.ScenarioID).
 			Scan(&created, &updated)
 	})
 	if err != nil {
@@ -192,6 +200,7 @@ func scanActionJobRow(row pgx.Row, more ...any) (*actionJobStored, error) {
 		&st.Job.TotalItems, &st.Job.ProcessedItems, &st.Job.SucceededItems, &st.Job.FailedItems,
 		&payloadRaw, &ridsRaw, &st.ErrorsCSV, &st.Job.ErrorSummary, &st.Job.NotificationID, &st.Job.CancelRequested,
 		&st.Job.StartedAt, &st.Job.FinishedAt, &st.Job.CreatedAt, &st.Job.UpdatedAt, &st.Claim.token, &st.Attempts, &st.BlockedSince,
+		&st.Job.ImportFilename, &st.Job.SourceFormat, &st.Job.ScenarioID,
 	}, more...)...)
 	if err != nil {
 		return nil, err
@@ -207,7 +216,7 @@ const (
 	actionJobCols = `id, org_id, ontology, branch, action_type, actor_id, actor_snapshot, mode, chunk_size, status,
        total_items, processed_items, succeeded_items, failed_items, payload, action_rids, errors_csv,
        error_summary, notification_id, cancel_requested, started_at, finished_at, created_at, updated_at,
-       claim_token, claim_attempts, blocked_since`
+       claim_token, claim_attempts, blocked_since, import_filename, source_format, scenario_id`
 	selectActionJobCols = `
 SELECT ` + actionJobCols + `
 FROM edits.action_job`
@@ -789,7 +798,11 @@ func (h *Handler) getActionJobErrorsCSV(w http.ResponseWriter, r *http.Request) 
 	}
 	csvBody := st.ErrorsCSV
 	if csvBody == "" {
-		csvBody = "item_index,object_ref,error_code,message\n"
+		if len(st.Payload.SourceHeaders) > 0 {
+			csvBody = strings.Join(append(append([]string(nil), st.Payload.SourceHeaders...), "_row_number", "_error_code", "_error_message"), ",") + "\n"
+		} else {
+			csvBody = "item_index,object_ref,error_code,message\n"
+		}
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-errors.csv"`, st.Job.ID))

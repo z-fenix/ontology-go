@@ -134,6 +134,7 @@ func main() {
 		w := worker.New(tc, workflow.TaskQueue, worker.Options{})
 		w.RegisterWorkflow(workflow.ActionWorkflow)
 		w.RegisterWorkflow(workflow.SideEffectsWorkflow)
+		w.RegisterWorkflow(workflow.BatchWritebackSagaWorkflow)
 		workerWebhooks := webhook.NewExecutor(secretProvider, nil)
 		workerWebhooks.Egress = egressStore
 		w.RegisterActivity(&workflow.Activities{
@@ -237,6 +238,7 @@ func main() {
 			Audit:             committer,
 			Limiter:           mustLimiter(pool),
 			JobStore:          jobStore,
+			CartStore:         &action.PGWorkshopCartStore{Pool: pool},
 			Eraser: &action.PGObjectEraser{
 				Pool:        pool,
 				Ontologies:  reg,

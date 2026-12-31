@@ -453,9 +453,39 @@ export interface EntityMatchField {
 export interface EntityResolutionPolicy {
   enabled: boolean;
   threshold?: number;
+  autoProposeThreshold?: number;
   blockingKeys?: EntityBlockingKey[];
   matchFields?: EntityMatchField[];
   survivorship?: EntitySurvivorshipPolicy;
+}
+
+export interface ProposedMergePair {
+  targetPk: string;
+  sourcePk: string;
+  score: number;
+  fieldResolutions?: Record<string, unknown>;
+  mergedMarkings?: string[];
+}
+
+export interface SkippedMergeProposal {
+  leftPk: string;
+  rightPk: string;
+  score: number;
+  reason: string;
+}
+
+export interface ProposeEntityMergesResult {
+  objectType: string;
+  ontologyVersion: number;
+  threshold: number;
+  scenarioId?: string;
+  scenarioName?: string;
+  scenarioStatus?: string;
+  approvalId?: string;
+  approvalRid?: string;
+  stagedPairs: number;
+  pairs: ProposedMergePair[];
+  skipped?: SkippedMergeProposal[];
 }
 
 export interface DuplicateFieldScore {
@@ -1429,6 +1459,9 @@ export interface ActionJob {
   errorSummary?: string;
   notificationId?: string;
   cancelRequested?: boolean;
+  importFilename?: string;
+  sourceFormat?: string;
+  scenarioId?: string;
   startedAt?: string;
   finishedAt?: string;
   createdAt: string;
@@ -2475,10 +2508,74 @@ export interface WorkshopVariableSpec {
   defaultValue?: unknown;
   live?: boolean;
   debounceMs?: number;
+  syncToUrl?: boolean;
+  urlParam?: string;
   function?: string;
   params?: Record<string, string>;
   sourceVariable?: string;
   aggregation?: WorkshopVariableAggregation;
+}
+
+export interface ScenarioInvariantCheckResult {
+  checkName: string;
+  objectType: string;
+  kind: string;
+  link: string;
+  severity: string;
+  totalEvaluated: number;
+  violationCount: number;
+  samplePks?: string[];
+  passed: boolean;
+}
+
+export interface ValidateScenarioInvariantsResult {
+  scenarioId: string;
+  ontology: string;
+  ontologyVersion: number;
+  valid: boolean;
+  totalChecks: number;
+  criticalViolations: number;
+  warningViolations: number;
+  checks: ScenarioInvariantCheckResult[];
+}
+
+export interface WorkshopCartItemRecord {
+  id: string;
+  actionType: string;
+  stepId?: string;
+  label?: string;
+  parameters: Record<string, unknown>;
+  addedBy?: string;
+  addedAt?: string;
+}
+
+export interface WorkshopActionCartRecord {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  branch: string;
+  appApiName: string;
+  scenarioId: string;
+  ownerId: string;
+  collaborators: string[];
+  items: WorkshopCartItemRecord[];
+  version: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface WorkshopCartSummary {
+  id: string;
+  ownerId: string;
+  collaborators: string[];
+  itemCount: number;
+  version: number;
+  updatedAt?: string;
+}
+
+export interface WorkshopCartResponse {
+  cart: WorkshopActionCartRecord;
+  sharedCarts: WorkshopCartSummary[];
 }
 
 export interface WorkshopBulkActionSpec {

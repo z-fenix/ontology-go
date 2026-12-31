@@ -221,6 +221,7 @@ type ScenarioStore interface {
 	GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error)
 	AppendScenarioAction(ctx context.Context, ontology, scenarioID string, entry ScenarioActionEntry, objOverlays []ScenarioObjectOverlay, linkOverlays []ScenarioLinkOverlay) (*ScenarioActionEntry, error)
 	AppendScenarioActionSerial(ctx context.Context, ont *spec.CompiledOntology, scenarioID string, entry ScenarioActionEntry, baseline map[ObjectRef]*Object) (*ScenarioActionEntry, error)
+	AppendScenarioBatchSerial(ctx context.Context, ont *spec.CompiledOntology, scenarioID string, entries []ScenarioActionEntry, baseline map[ObjectRef]*Object) ([]ScenarioActionEntry, error)
 	UpdateScenarioStatus(ctx context.Context, ontology, scenarioID string, expectStatuses []string, newStatus, approvedBy, commitActionRID string) (*ScenarioMeta, error)
 	UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error)
 	ListScenarioShares(ctx context.Context, ontology, scenarioID string) ([]ScenarioShare, error)

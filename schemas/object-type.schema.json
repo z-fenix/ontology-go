@@ -1239,6 +1239,12 @@
      "exclusiveMinimum": 0,
      "maximum": 1
     },
+    "autoProposeThreshold": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 1,
+     "description": "High-confidence similarity cutoff (>= threshold) for staging automatic merge proposals into a CoW Scenario pending human approval (OT045)."
+    },
     "blockingKeys": {
      "type": "array",
      "description": "SQL-pushed candidate blocking keys for scalable duplicate discovery (OT045).",

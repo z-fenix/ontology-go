@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock, FlaskConical, RefreshCw, Slash } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, FlaskConical, RefreshCw, RotateCcw, Slash } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getObjectWritebackStatus, type SessionConfig } from "../api";
@@ -11,7 +11,9 @@ export function writebackBadgeTone(status?: string): BadgeTone {
       return "green";
     case "PENDING":
     case "RETRYING":
+    case "COMPENSATED":
       return "amber";
+    case "FAILED":
     case "FAILED_DLQ":
       return "red";
     case "STAGED_IN_SCENARIO":
@@ -30,8 +32,12 @@ export function writebackBadgeLabel(status: string, t: (k: string) => string): s
       return t("writebackStatus.statusSynced");
     case "RETRYING":
       return t("writebackStatus.statusRetrying");
+    case "FAILED":
+      return t("writebackStatus.statusFailed");
     case "FAILED_DLQ":
       return t("writebackStatus.statusFailedDlq");
+    case "COMPENSATED":
+      return t("writebackStatus.statusCompensated");
     case "DISCARDED":
       return t("writebackStatus.statusDiscarded");
     case "STAGED_IN_SCENARIO":
@@ -49,8 +55,11 @@ function writebackIcon(status?: string) {
       return <Clock size={10} />;
     case "RETRYING":
       return <RefreshCw size={10} />;
+    case "FAILED":
     case "FAILED_DLQ":
       return <AlertTriangle size={10} />;
+    case "COMPENSATED":
+      return <RotateCcw size={10} />;
     case "STAGED_IN_SCENARIO":
       return <FlaskConical size={10} />;
     case "DISCARDED":

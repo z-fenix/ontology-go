@@ -196,7 +196,7 @@ func CountCrossObjectInvariantViolations(
 
 	case lt.JoinTable != nil:
 		jtAlias := b.alias()
-		jtIdent := tableIdent(lt.TableName)
+		jtIdent := b.linkRelationFrom(lt)
 		srcSideCol, tgtSideCol := "from_pk", "to_pk"
 		if !nav.FromSide {
 			srcSideCol, tgtSideCol = "to_pk", "from_pk"

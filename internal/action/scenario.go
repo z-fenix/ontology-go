@@ -624,9 +624,51 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 		}
 	}
 
-	// Collect ordered writebacks and post-commit side effects across all scenario steps, ensuring unique names.
+	// Enforce all CRITICAL cross-object conservation invariants (HC006) against the Scenario overlay
+	// before opening approvals, executing external WRITEBACK webhooks, or writing to baseline.
+	invChecks, err := e.evaluateScenarioInvariants(ctx, activeOnt, rec.Overlay, actor, true)
+	if err != nil {
+		return nil, err
+	}
+	var failedInvariants []ScenarioInvariantCheckResult
+	for _, chk := range invChecks {
+		if !chk.Passed {
+			failedInvariants = append(failedInvariants, chk)
+		}
+	}
+	if len(failedInvariants) > 0 {
+		return nil, scenarioInvariantError(failedInvariants)
+	}
+
+	// Collect ordered writebacks, post-commit side effects, and staged MDM merge audit entries.
 	var writebacks, postEffects []PlannedEffect
+	var scenarioMerges []ScenarioMergeLedgerStep
 	for _, step := range rec.Actions {
+		if step.ActionType == notAnAction {
+			otName, _ := step.Parameters["objectType"].(string)
+			targetPK, _ := step.Parameters["targetPk"].(string)
+			reason, _ := step.Parameters["reason"].(string)
+			var sourcePKs []string
+			if rawSrc, ok := step.Parameters["sourcePks"].([]any); ok {
+				for _, x := range rawSrc {
+					if s := strings.TrimSpace(fmt.Sprint(x)); s != "" {
+						sourcePKs = append(sourcePKs, s)
+					}
+				}
+			} else if rawStrs, ok := step.Parameters["sourcePks"].([]string); ok {
+				sourcePKs = append(sourcePKs, rawStrs...)
+			}
+			fieldRes, _ := step.Parameters["fieldResolutions"].(map[string]any)
+			if otName != "" && targetPK != "" && len(sourcePKs) > 0 {
+				scenarioMerges = append(scenarioMerges, ScenarioMergeLedgerStep{
+					ObjectType:       otName,
+					TargetPK:         targetPK,
+					SourcePKs:        sourcePKs,
+					Reason:           reason,
+					FieldResolutions: fieldRes,
+				})
+			}
+		}
 		if len(step.PlannedEffects) == 0 {
 			continue
 		}
@@ -683,6 +725,7 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 		Result:         res,
 		ScenarioID:     scenarioID,
 		ScenarioActor:  approver,
+		ScenarioMerges: scenarioMerges,
 	}
 
 	var committed *ApplyResult

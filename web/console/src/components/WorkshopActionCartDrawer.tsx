@@ -1,5 +1,5 @@
-import { CheckCircle2, Layers, Play, RefreshCw, ShoppingCart, Trash2, XCircle } from "lucide-react";
-import { useState } from "react";
+import { CheckCircle2, Layers, Play, RefreshCw, ShoppingCart, Trash2, Users, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ApiError,
@@ -9,10 +9,10 @@ import {
   validateAction,
   type SessionConfig,
 } from "../api";
-import { Badge, Button, Callout, Drawer, FieldLabel, Input, useToast } from "../design-system";
+import { Badge, Button, Callout, Drawer, FieldLabel, Input, Select, useToast } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveLabel, translateApiError } from "../i18n/ontology";
-import type { CompiledOntology } from "../types";
+import type { CompiledOntology, WorkshopActionCartRecord, WorkshopCartSummary } from "../types";
 
 export interface StagedActionCartItem {
   id: string;
@@ -21,6 +21,7 @@ export interface StagedActionCartItem {
   parameters: Record<string, unknown>;
   validationStatus: "VALIDATING" | "VALID" | "INVALID";
   validationError?: string;
+  addedBy?: string;
 }
 
 /** A scenario that took some of the staged actions, but not all of them. */
@@ -60,6 +61,12 @@ interface WorkshopActionCartDrawerProps {
   onUpdateItems: (updater: (prev: StagedActionCartItem[]) => StagedActionCartItem[]) => void;
   partialStaging: PartialStaging | null;
   onPartialStaging: (partial: PartialStaging | null) => void;
+  cartMeta?: WorkshopActionCartRecord | null;
+  sharedCarts?: WorkshopCartSummary[];
+  versionConflict?: boolean;
+  onSelectCart?: (cartId: string) => void;
+  onSaveCollaborators?: (collaborators: string[]) => Promise<void>;
+  onReloadCart?: () => Promise<void>;
   onCommitted?: () => void;
   onScenarioStaged?: (scenarioId: string) => void;
 }
@@ -73,6 +80,12 @@ export function WorkshopActionCartDrawer({
   onUpdateItems,
   partialStaging,
   onPartialStaging,
+  cartMeta,
+  sharedCarts = [],
+  versionConflict = false,
+  onSelectCart,
+  onSaveCollaborators,
+  onReloadCart,
   onCommitted,
   onScenarioStaged,
 }: WorkshopActionCartDrawerProps) {
@@ -81,14 +94,19 @@ export function WorkshopActionCartDrawer({
   const { toast } = useToast();
 
   const [scenarioName, setScenarioName] = useState("");
-  const [busy, setBusy] = useState<"" | "revalidate" | "commit" | "scenario" | "discard">("");
+  const [collabInput, setCollabInput] = useState("");
+  const [busy, setBusy] = useState<"" | "revalidate" | "commit" | "scenario" | "discard" | "collab">("");
   const [lastError, setLastError] = useState("");
+
+  useEffect(() => {
+    setCollabInput((cartMeta?.collaborators ?? []).join(", "));
+  }, [cartMeta?.id, cartMeta?.collaborators]);
 
   const invalidCount = items.filter((i) => i.validationStatus === "INVALID").length;
   const validatingCount = items.filter((i) => i.validationStatus === "VALIDATING").length;
-  const blocked = busy !== "" || invalidCount > 0 || validatingCount > 0;
-  // Until the user continues or discards it, the rest of the cart belongs to this scenario.
+  const blocked = busy !== "" || invalidCount > 0 || validatingCount > 0 || versionConflict;
   const unfinished = partialStaging?.createdByCart ? partialStaging : null;
+  const isOwner = !cartMeta || !session.actor || cartMeta.ownerId === session.actor;
 
   const run = async (kind: Exclude<typeof busy, "">, task: () => Promise<void>) => {
     setBusy(kind);
@@ -145,8 +163,8 @@ export function WorkshopActionCartDrawer({
   };
 
   /**
-   * Writes the cart to a scenario. A scenario has no atomic batch: each action is written by itself, so what was
-   * written leaves the cart and only the rest can be submitted again. Returns how many actions the scenario has taken.
+   * Writes the cart to a CoW Scenario atomically via applyBatch(atomic: true) using PostgreSQL
+   * SAVEPOINT rollback so any failing step leaves zero partial edits in the scenario.
    */
   const writeToScenario = async (target: StagingTarget): Promise<number> => {
     const batch = items;
@@ -154,13 +172,12 @@ export function WorkshopActionCartDrawer({
     const errors = new Map<string, string>();
     if (batch.length > 0) {
       const res = await applyHeterogeneousActionBatch(session, toBatchRequests(batch), {
-        atomic: false,
+        atomic: true,
         scenarioId: target.scenarioId,
       });
       batch.forEach((it, idx) => {
         const result = res.results.find((r) => r.index === idx);
         if (result?.errorCode || result?.message) {
-          // The message names what is wrong with this action; the translation of the code is general.
           errors.set(it.id, result.message || translateApiError({ errorCode: result.errorCode }, t));
         } else if (!result?.status && !result?.actionRid) {
           errors.set(it.id, t("viewsDossiersWorkshop.actionCartNoResult"));
@@ -223,7 +240,7 @@ export function WorkshopActionCartDrawer({
   const stageIntoNewScenario = () =>
     run("scenario", async () => {
       const name = scenarioName.trim() || `Workshop Plan ${new Date().toISOString().slice(11, 19)}`;
-      const sc = await createScenario(session, name, "Staged from Workshop Action Cart");
+      const sc = await createScenario(session, name, "Staged atomically from Workshop Action Cart");
       const target = { scenarioId: sc.scenarioId, scenarioName: sc.name || sc.scenarioId, createdByCart: true };
       let failure: unknown;
       let written = 0;
@@ -233,7 +250,6 @@ export function WorkshopActionCartDrawer({
         failure = e;
       }
       if (written > 0) return;
-      // The cart still holds every action, so the scenario is of no use.
       try {
         await transitionScenario(session, target.scenarioId, "discard");
       } catch (e) {
@@ -262,7 +278,6 @@ export function WorkshopActionCartDrawer({
       try {
         await transitionScenario(session, partial.scenarioId, "discard");
       } catch (e) {
-        // Closed or removed elsewhere. It may have been committed, so its actions must not run a second time.
         if (e instanceof ApiError && (e.status === 404 || e.status === 409)) onPartialStaging(null);
         setLastError(
           t("viewsDossiersWorkshop.actionCartDiscardFailed", {
@@ -277,20 +292,41 @@ export function WorkshopActionCartDrawer({
       await validateItems(restoreWritten(items, partial), session.scenarioId);
     });
 
+  const handleSaveCollaborators = () =>
+    run("collab", async () => {
+      if (!onSaveCollaborators) return;
+      const list = collabInput
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await onSaveCollaborators(list);
+      toast(t("viewsDossiersWorkshop.actionCartCollaboratorsSaved"), { tone: "success" });
+    });
+
   return (
     <Drawer
       open={open}
       onClose={onClose}
       title={t("viewsDossiersWorkshop.actionCartDrawerTitle")}
       subtitle={t("viewsDossiersWorkshop.actionCartDrawerSubtitle")}
-      width={600}
+      width={620}
     >
       <div className="flex flex-col gap-3.5" data-testid="workshop-action-cart-drawer">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <Badge tone="blue" mono>
               <ShoppingCart size={11} /> {items.length}
             </Badge>
+            {cartMeta && cartMeta.version > 0 && (
+              <Badge tone="neutral" mono data-testid="action-cart-version-badge">
+                {t("viewsDossiersWorkshop.actionCartVersionBadge", { version: cartMeta.version })}
+              </Badge>
+            )}
+            {cartMeta && cartMeta.collaborators.length > 0 && (
+              <Badge tone="ai">
+                <Users size={11} /> {t("viewsDossiersWorkshop.actionCartSharedBadge")} ({cartMeta.collaborators.length})
+              </Badge>
+            )}
             {invalidCount > 0 && (
               <Badge tone="red">
                 <XCircle size={11} /> {invalidCount}
@@ -298,6 +334,18 @@ export function WorkshopActionCartDrawer({
             )}
           </div>
           <div className="flex items-center gap-1.5">
+            {onReloadCart && (
+              <Button
+                size="xs"
+                variant="default"
+                icon={<RefreshCw size={11} />}
+                disabled={busy !== ""}
+                onClick={() => void onReloadCart()}
+                data-testid="action-cart-sync-btn"
+              >
+                {t("viewsDossiersWorkshop.actionCartReloadLatest")}
+              </Button>
+            )}
             <Button
               size="xs"
               variant="default"
@@ -319,7 +367,70 @@ export function WorkshopActionCartDrawer({
           </div>
         </div>
 
+        {sharedCarts.length > 1 && onSelectCart && (
+          <div className="flex items-center gap-2">
+            <FieldLabel>{t("viewsDossiersWorkshop.actionCartSwitchLabel")}</FieldLabel>
+            <Select
+              className="flex-1"
+              value={cartMeta?.id || ""}
+              onChange={(e) => onSelectCart(e.target.value)}
+              data-testid="action-cart-switcher"
+            >
+              {sharedCarts.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.ownerId === session.actor
+                    ? t("viewsDossiersWorkshop.actionCartOwnLabel")
+                    : t("viewsDossiersWorkshop.actionCartSharedByLabel", { owner: sc.ownerId })}{" "}
+                  (v{sc.version} · {sc.itemCount})
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
+
+        {versionConflict && (
+          <Callout tone="warning" title={t("viewsDossiersWorkshop.actionCartConflictTitle")}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span>{t("errors.CART_VERSION_CONFLICT")}</span>
+              {onReloadCart && (
+                <Button size="xs" variant="primary" onClick={() => void onReloadCart()} data-testid="action-cart-reload-conflict">
+                  {t("viewsDossiersWorkshop.actionCartReloadLatest")}
+                </Button>
+              )}
+            </div>
+          </Callout>
+        )}
+
         {lastError && <Callout tone="danger">{lastError}</Callout>}
+
+        {onSaveCollaborators && isOwner && (
+          <div
+            className="rounded-lg border p-2.5 flex flex-col gap-1.5"
+            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            data-testid="action-cart-collaborators-panel"
+          >
+            <FieldLabel>{t("viewsDossiersWorkshop.actionCartCollaboratorsLabel")}</FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                className="flex-1"
+                value={collabInput}
+                onChange={(e) => setCollabInput(e.target.value)}
+                placeholder={t("viewsDossiersWorkshop.actionCartCollaboratorsPlaceholder")}
+                data-testid="action-cart-collaborators-input"
+              />
+              <Button
+                size="xs"
+                variant="default"
+                icon={<Users size={11} />}
+                disabled={busy !== ""}
+                onClick={() => void handleSaveCollaborators()}
+                data-testid="action-cart-collaborators-save"
+              >
+                {t("viewsDossiersWorkshop.actionCartSaveCollaborators")}
+              </Button>
+            </div>
+          </div>
+        )}
 
         {partialStaging && (
           <div data-testid="action-cart-partial-staging">
@@ -412,6 +523,11 @@ export function WorkshopActionCartDrawer({
                       <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {item.actionType}
                       </span>
+                      {item.addedBy && (
+                        <span className="text-[10.5px]" style={{ color: "var(--text-faint)" }}>
+                          · {item.addedBy}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {item.validationStatus === "VALID" ? (
@@ -462,6 +578,9 @@ export function WorkshopActionCartDrawer({
                 onChange={(e) => setScenarioName(e.target.value)}
                 placeholder="what-if-plan-01"
               />
+            </div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("viewsDossiersWorkshop.actionCartAtomicScenarioHint")}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button

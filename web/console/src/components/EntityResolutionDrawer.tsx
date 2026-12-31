@@ -9,6 +9,7 @@ import {
   listEntityMerges,
   mergeObjects,
   previewEntityMerge,
+  proposeEntityMerges,
   scanDuplicateCandidates,
   unmergeObjects,
   type SessionConfig,
@@ -39,6 +40,7 @@ import type {
   DuplicateSearchResult,
   MergeLedgerRecord,
   ObjectType,
+  ProposeEntityMergesResult,
 } from "../types";
 
 interface EntityResolutionDrawerProps {
@@ -97,6 +99,8 @@ export function EntityResolutionDrawer({
   const [preview, setPreview] = useState<DuplicateMergePreviewResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [triageMergeReason, setTriageMergeReason] = useState("");
+  const [proposingMerges, setProposingMerges] = useState(false);
+  const [proposeResult, setProposeResult] = useState<ProposeEntityMergesResult | null>(null);
 
   const [merges, setMerges] = useState<MergeLedgerRecord[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(false);
@@ -122,6 +126,7 @@ export function EntityResolutionDrawer({
     setPreview(null);
     setDismissReason("");
     setTriageMergeReason("");
+    setProposeResult(null);
     setErr("");
   }, [objectType.apiName, objectType.entityResolution?.threshold]);
 
@@ -179,6 +184,29 @@ export function EntityResolutionDrawer({
       setTriageScanning(false);
     }
   }, [loadTriageQueue, minScore, objectType.apiName, session, t]);
+
+  const triggerAutoProposeMerges = useCallback(async () => {
+    setProposingMerges(true);
+    setErr("");
+    setProposeResult(null);
+    try {
+      const autoThreshold = objectType.entityResolution?.autoProposeThreshold;
+      const res = await proposeEntityMerges(session, objectType.apiName, {
+        minScore: autoThreshold && autoThreshold > 0 ? autoThreshold : undefined,
+      });
+      setProposeResult(res);
+      if (res.stagedPairs > 0) {
+        toast(t("entityResolution.autoProposeSuccessTitle", { count: res.stagedPairs }), { tone: "success" });
+        onChanged();
+      } else {
+        toast(t("entityResolution.autoProposeEmpty"), { tone: "info" });
+      }
+    } catch (e) {
+      setErr(translateApiError(e, t));
+    } finally {
+      setProposingMerges(false);
+    }
+  }, [objectType.apiName, objectType.entityResolution?.autoProposeThreshold, onChanged, session, t, toast]);
 
   const loadLedger = useCallback(async () => {
     setLoadingLedger(true);
@@ -685,7 +713,60 @@ export function EntityResolutionDrawer({
                     { value: "ALL", label: t("entityResolution.triageStatusAll"), testId: "mdm-status-all" },
                   ]}
                 />
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Badge tone="ai" mono>
+                    {t("entityResolution.autoProposeCutoffLabel", {
+                      pct: Math.round(
+                        (objectType.entityResolution?.autoProposeThreshold ||
+                          Math.max(0.9, objectType.entityResolution?.threshold ?? 0.7)) * 100,
+                      ),
+                    })}
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Layers size={13} />}
+                    disabled={proposingMerges}
+                    onClick={() => void triggerAutoProposeMerges()}
+                    data-testid="mdm-auto-propose-merges-btn"
+                  >
+                    {proposingMerges ? t("entityResolution.autoProposeRunning") : t("entityResolution.autoProposeBtn")}
+                  </Button>
+                </div>
               </div>
+
+              {proposeResult && (
+                <div data-testid="mdm-auto-propose-result">
+                  <Callout
+                    tone={proposeResult.stagedPairs > 0 ? "success" : "info"}
+                    title={
+                      proposeResult.stagedPairs > 0
+                        ? t("entityResolution.autoProposeSuccessTitle", { count: proposeResult.stagedPairs })
+                        : t("entityResolution.autoProposeEmpty")
+                    }
+                  >
+                    <div className="flex flex-col gap-1 text-[12px]">
+                      {proposeResult.stagedPairs > 0 && (
+                        <div>
+                          {proposeResult.approvalId
+                            ? t("entityResolution.autoProposeSuccessDesc", {
+                                scenarioId: proposeResult.scenarioId,
+                                approvalId: proposeResult.approvalId,
+                              })
+                            : t("entityResolution.autoProposeSuccessNoApproval", {
+                                scenarioId: proposeResult.scenarioId,
+                              })}
+                        </div>
+                      )}
+                      {proposeResult.skipped && proposeResult.skipped.length > 0 && (
+                        <div style={{ color: "var(--text-muted)" }}>
+                          {t("entityResolution.autoProposeSkippedCount", { count: proposeResult.skipped.length })}
+                        </div>
+                      )}
+                    </div>
+                  </Callout>
+                </div>
+              )}
 
               {triageScanSummary && (
                 <div

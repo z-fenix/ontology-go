@@ -641,6 +641,24 @@ export function previewEntityMerge(
   );
 }
 
+export function proposeEntityMerges(
+  cfg: SessionConfig,
+  objectType: string,
+  body: {
+    minScore?: number;
+    maxPairs?: number;
+    scenarioName?: string;
+    reason?: string;
+  } = {},
+): Promise<import("./types").ProposeEntityMergesResult> {
+  return requestJson<import("./types").ProposeEntityMergesResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates/propose-merges`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
 export async function listEntityMerges(
   cfg: SessionConfig,
   opts: { objectType?: string; status?: string; limit?: number } = {},
@@ -3424,6 +3442,7 @@ async function postBulkImportMultipart<T>(
     columnMapping?: Record<string, string>;
     defaults?: Record<string, unknown>;
     atomic?: boolean;
+    chunkSize?: number;
   },
 ): Promise<T> {
   const fd = new FormData();
@@ -3439,6 +3458,9 @@ async function postBulkImportMultipart<T>(
   }
   if (opts.atomic !== undefined) {
     fd.append("atomic", String(opts.atomic));
+  }
+  if (opts.chunkSize && opts.chunkSize > 0) {
+    fd.append("chunkSize", String(opts.chunkSize));
   }
   const headers = buildHeaders(cfg, true);
   delete headers["Content-Type"];
@@ -3470,13 +3492,128 @@ export function previewBulkImport(
     headerRow?: number;
     columnMapping?: Record<string, string>;
     defaults?: Record<string, unknown>;
+    async?: boolean;
   },
 ): Promise<BulkImportPreviewResponse> {
+  const qs = opts.async ? "?async=true" : "";
   return postBulkImportMultipart<BulkImportPreviewResponse>(
     cfg,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/import/preview`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/import/preview${qs}`,
     file,
     opts,
+  );
+}
+
+export function createBulkImportJob(
+  cfg: SessionConfig,
+  actionType: string,
+  file: File,
+  opts: {
+    sheet?: string;
+    headerRow?: number;
+    columnMapping?: Record<string, string>;
+    defaults?: Record<string, unknown>;
+    atomic?: boolean;
+    chunkSize?: number;
+  } = {},
+): Promise<import("./types").ActionJob> {
+  return postBulkImportMultipart<import("./types").ActionJob>(
+    cfg,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionType)}/import/jobs`,
+    file,
+    { ...opts, actionType },
+  );
+}
+
+export function validateScenarioInvariants(
+  cfg: SessionConfig,
+  scenarioId: string,
+): Promise<import("./types").ValidateScenarioInvariantsResult> {
+  return requestJson<import("./types").ValidateScenarioInvariantsResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/validate-invariants`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export function getWorkshopActionCart(
+  cfg: SessionConfig,
+  appApiName: string,
+  opts: { scenarioId?: string; cartId?: string } = {},
+): Promise<import("./types").WorkshopCartResponse> {
+  const qs = new URLSearchParams();
+  if (opts.scenarioId !== undefined) qs.set("scenarioId", opts.scenarioId);
+  if (opts.cartId) qs.set("cartId", opts.cartId);
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<import("./types").WorkshopCartResponse>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshop-apps/${enc(appApiName)}/cart${q}`,
+    cfg,
+  );
+}
+
+export function saveWorkshopActionCart(
+  cfg: SessionConfig,
+  appApiName: string,
+  payload: {
+    cartId?: string;
+    scenarioId?: string;
+    items: import("./types").WorkshopCartItemRecord[];
+    collaborators?: string[];
+    expectedVersion?: number;
+  },
+): Promise<import("./types").WorkshopCartResponse> {
+  return requestJson<import("./types").WorkshopCartResponse>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshop-apps/${enc(appApiName)}/cart`,
+    cfg,
+    { method: "PUT", body: payload },
+  );
+}
+
+export function deleteWorkshopActionCart(
+  cfg: SessionConfig,
+  appApiName: string,
+  opts: { scenarioId?: string; cartId?: string } = {},
+): Promise<{ cleared: boolean }> {
+  const qs = new URLSearchParams();
+  if (opts.scenarioId !== undefined) qs.set("scenarioId", opts.scenarioId);
+  if (opts.cartId) qs.set("cartId", opts.cartId);
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ cleared: boolean }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshop-apps/${enc(appApiName)}/cart${q}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function submitWorkshopActionCart(
+  cfg: SessionConfig,
+  appApiName: string,
+  payload: {
+    cartId?: string;
+    scenarioId?: string;
+    expectedVersion?: number;
+    targetScenarioId?: string;
+    createScenarioName?: string;
+    returnEdits?: boolean;
+  } = {},
+): Promise<{
+  cartId: string;
+  atomic: boolean;
+  scenarioId?: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{ index: number; stepId?: string; actionType?: string; createdPrimaryKey?: string; result?: unknown; error?: unknown }>;
+}> {
+  return requestJson(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshop-apps/${enc(appApiName)}/cart/submit`,
+    cfg,
+    { method: "POST", body: payload },
   );
 }
 

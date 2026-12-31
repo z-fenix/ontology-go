@@ -430,6 +430,104 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates/propose-merges:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: proposeEntityMerges
+      summary: Auto-stage high-confidence MDM duplicate pairs into a Copy-on-Write Scenario for approval
+      tags:
+      - objects
+      description: Finds caller-visible duplicate candidates at or above autoProposeThreshold (or minScore), computes survivorship field resolutions, atomically stages merge operations into a Copy-on-Write Scenario, and submits it for human approval without mutating baseline objects.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                minScore:
+                  type: number
+                  format: double
+                  minimum: 0
+                  maximum: 1
+                maxPairs:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                scenarioName:
+                  type: string
+                reason:
+                  type: string
+                ontologyVersion:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Zero qualifying duplicate pairs met the threshold (no Scenario created).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '201':
+          description: High-confidence duplicate pairs staged into a new Copy-on-Write Scenario submitted for approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  objectType:
+                    type: string
+                  ontologyVersion:
+                    type: integer
+                    format: int64
+                  threshold:
+                    type: number
+                    format: double
+                  scenarioId:
+                    type: string
+                  scenarioName:
+                    type: string
+                  scenarioStatus:
+                    type: string
+                  approvalId:
+                    type: string
+                  approvalRid:
+                    type: string
+                  stagedPairs:
+                    type: integer
+                  pairs:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  skipped:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/objects/{type}/aggregate:
     parameters:
     - name: ont
