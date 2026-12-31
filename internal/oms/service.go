@@ -37,6 +37,7 @@ type Service struct {
 	copilotGen           CopilotGenerator
 	evalGate             EvalGateRunner
 	functionTestInvoker  FunctionTestInvoker
+	functionTestRuntimes *FunctionTestRuntimes
 	discoverFn           ConnectorDiscoverer
 	servicePrincipals    ServicePrincipalChecker
 	ungrantedPrincipals  func(ctx context.Context, ontology string, principalIDs []string) ([]string, error)

@@ -5196,6 +5196,7 @@ export const zhCN = {
     driftProposeBusy: "正在生成草稿分支提案…",
     driftProposeSuccess: "已在草稿分支 {{branch}} 自动创建漂移变更提案 #{{number}}（未改动主干）",
     driftProposeError: "生成漂移变更提案失败",
+    driftUnproposedColumns: "以下来源列的类型变化没有对应的迁移，未加入提案，请手动处理",
     storageReclaimBtn: "回收软删物理列",
     storageReclaimTitle: "对象存储软删物理列治理与安全回收",
     storageReclaimSubtitle: "扫描历史 dropProperty 迁移遗留的只读物理列，在满足版本保留窗口、无活跃分支/提案与无进行中回填前提下受控执行物理列回收。",

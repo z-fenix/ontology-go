@@ -1,12 +1,15 @@
 package oms
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -74,5 +77,37 @@ func TestCallerObjectsAreReadAsTheCaller(t *testing.T) {
 	srv.Close()
 	if _, err := request("/").ViewObjects(t.Context(), "Bay", []string{"1"}); err == nil || strings.Contains(apperr.As(err).Message, "127.0.0.1") || apperr.As(err).HTTPStatus != http.StatusServiceUnavailable {
 		t.Errorf("no query-service: %v", err)
+	}
+}
+
+func TestRedactedInStateDecidesByTheValuesOfThatState(t *testing.T) {
+	ont := &spec.CompiledOntology{APIName: "hr", ObjectTypes: map[string]*spec.ObjectType{
+		"Employee": {APIName: "Employee", PrimaryKey: "id",
+			RestrictedView: &spec.RestrictedViewPolicy{Rules: []spec.RestrictedViewRule{{Expr: "region == actor.department"}}},
+			Properties: map[string]*spec.Property{"id": {APIName: "id"}, "region": {APIName: "region"}, "desk": {APIName: "desk"},
+				"phone": {APIName: "phone", MaskingPolicy: &spec.PropertyMaskingPolicy{Rules: []spec.RestrictedViewRule{{Expr: "desk == 'front'"}}}}},
+		},
+	}}
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, auth.Principal{ID: "ann", Department: "north"}))
+	caller := callerObjectsOf(r, ont)
+	for _, c := range []struct {
+		name, region, desk string
+		want               []string
+	}{
+		{"readable", "north", "front", nil},
+		{"masked then", "north", "back", []string{"phone"}},
+		{"outside the Restricted View then", "south", "front", []string{"desk", "id", "phone", "region"}},
+	} {
+		got, err := caller.RedactedInState("Employee", map[string]any{"id": "E-1", "region": c.region, "desk": c.desk, "phone": "555"})
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+	if got, err := caller.RedactedInState("Employee", nil); err != nil || len(got) != 0 {
+		t.Errorf("no earlier state: %v, %v", got, err)
+	}
+	if _, err := caller.RedactedInState("Visitor", nil); err == nil {
+		t.Error("an unknown object type must not count as readable")
 	}
 }

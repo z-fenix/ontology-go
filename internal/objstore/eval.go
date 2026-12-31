@@ -410,3 +410,6 @@ func parseTS(v any) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+// CompareValues compares two values of a property of type base, neither of them null, the way EvalWhere does.
+func CompareValues(base spec.BaseType, a, b any) int { return cmpValues(base, a, b) }

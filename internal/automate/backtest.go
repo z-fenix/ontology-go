@@ -44,18 +44,21 @@ type BacktestHourBucket struct {
 }
 
 // BacktestSampleHit represents one historical event that would have triggered the automation,
-// strictly trimmed to the caller's live permissions via ObjectViewer.
+// strictly trimmed to the caller's live permissions via HistoryViewer.
 type BacktestSampleHit struct {
-	OutboxID       int64          `json:"outboxId,omitempty"`
-	OccurredAt     time.Time      `json:"occurredAt"`
-	ObjectType     string         `json:"objectType"`
-	PK             string         `json:"pk"`
-	Op             string         `json:"op"`
-	Source         string         `json:"source,omitempty"`
+	OutboxID   int64     `json:"outboxId,omitempty"`
+	OccurredAt time.Time `json:"occurredAt"`
+	ObjectType string    `json:"objectType"`
+	PK         string    `json:"pk"`
+	Op         string    `json:"op"`
+	Source     string    `json:"source,omitempty"`
+	// ChangedFields leaves out the properties that the caller may not read.
 	ChangedFields  []string       `json:"changedFields,omitempty"`
 	RenderedParams map[string]any `json:"renderedParams,omitempty"`
-	RedactedParams []string       `json:"redactedParams,omitempty"`
-	Outcome        string         `json:"outcome"` // WOULD_TRIGGER | SUPPRESSED_MUTE | COALESCED_DIGEST | SUPPRESSED_CAUSAL_DEPTH
+	// RedactedParams names the parameters that are null because they use a value that the caller may not read, or one
+	// that the event does not have.
+	RedactedParams []string `json:"redactedParams,omitempty"`
+	Outcome        string   `json:"outcome"` // WOULD_TRIGGER | SUPPRESSED_MUTE | COALESCED_DIGEST | SUPPRESSED_CAUSAL_DEPTH
 }
 
 // BacktestResult summarizes an in-memory historical backtest with zero side effects.
@@ -103,7 +106,7 @@ func Backtest(
 	ont *spec.CompiledOntology,
 	at *spec.AutomationType,
 	req BacktestRequest,
-	viewer ObjectViewer,
+	viewer HistoryViewer,
 ) (*BacktestResult, error) {
 	if ont == nil || at == nil {
 		return nil, apperr.BadRequest("INVALID_BACKTEST", "ontology and automation are required")
@@ -265,7 +268,7 @@ func SimulateBacktestEvents(
 	req BacktestRequest,
 	windowStart, windowEnd time.Time,
 	truncated bool,
-	viewer ObjectViewer,
+	viewer HistoryViewer,
 ) (*BacktestResult, error) {
 	if req.WindowDays <= 0 {
 		req.WindowDays = DefaultBacktestWindowDays
@@ -427,7 +430,7 @@ func SimulateBacktestEvents(
 		res.HourlyHistogram = append(res.HourlyHistogram, *hourlyMap[h])
 	}
 
-	// Trim sample hits strictly by caller permissions using ObjectViewer.
+	// Trim sample hits strictly by caller permissions using HistoryViewer.
 	if len(candidateHits) > 0 {
 		pksByOT := map[string][]string{}
 		seenPK := map[string]bool{}
@@ -439,80 +442,27 @@ func SimulateBacktestEvents(
 			}
 		}
 		visibleByOT := map[string]map[string]ObjectView{}
-		if viewer != nil {
-			for otName, pks := range pksByOT {
-				if views, verr := viewer.ViewObjects(ctx, otName, pks); verr == nil {
-					visibleByOT[otName] = views
-				}
+		for otName, pks := range pksByOT {
+			if views, verr := viewer.ViewObjects(ctx, otName, pks); verr == nil {
+				visibleByOT[otName] = views
 			}
 		}
 
 		for _, ch := range candidateHits {
-			var view ObjectView
-			if viewer != nil {
-				v, ok := visibleByOT[ch.ev.ObjectType][ch.ev.PK]
-				if !ok {
-					res.HiddenHitsCount++
-					continue
-				}
-				view = v
-			} else {
-				view = ObjectView{Properties: ch.ev.After}
+			view, ok := visibleByOT[ch.ev.ObjectType][ch.ev.PK]
+			if !ok {
+				res.HiddenHitsCount++
+				continue
 			}
 			if len(res.SampleHits) >= req.MaxSamples {
 				continue
 			}
-			hit := BacktestSampleHit{
-				OutboxID:      ch.ev.OutboxID,
-				OccurredAt:    ch.ev.OccurredAt,
-				ObjectType:    ch.ev.ObjectType,
-				PK:            ch.ev.PK,
-				Op:            ch.ev.Op,
-				Source:        ch.ev.Source,
-				ChangedFields: ch.ev.ChangedFields,
-				Outcome:       ch.outcome,
+			earlier, err := viewer.RedactedInState(ch.ev.ObjectType, ch.ev.Before)
+			if err != nil {
+				return nil, err
 			}
-			if len(at.Action.Parameters) > 0 {
-				redactedSet := map[string]bool{}
-				for _, rp := range view.Redacted {
-					redactedSet[rp] = true
-				}
-				safeProps := map[string]any{}
-				for k, v := range ch.ev.After {
-					if !redactedSet[k] {
-						safeProps[k] = v
-					}
-				}
-				if len(view.Properties) > 0 {
-					for k, v := range view.Properties {
-						safeProps[k] = v
-					}
-				}
-				vars := eventVars(Event{
-					ObjectType: ch.ev.ObjectType,
-					PK:         ch.ev.PK,
-					Op:         ch.ev.Op,
-					Source:     ch.ev.Source,
-					Object:     safeProps,
-					Previous:   ch.ev.Before,
-				})
-				rendered := map[string]any{}
-				var redactedParams []string
-				for pname, tmpl := range at.Action.Parameters {
-					val, rerr := renderOne(tmpl, vars)
-					if rerr != nil {
-						rendered[pname] = nil
-						redactedParams = append(redactedParams, pname)
-					} else {
-						rendered[pname] = val
-					}
-				}
-				hit.RenderedParams = rendered
-				if len(redactedParams) > 0 {
-					sort.Strings(redactedParams)
-					hit.RedactedParams = redactedParams
-				}
-			}
+			hit := describeHit(ont.ObjectTypes[ch.ev.ObjectType], at, ch.ev, view, earlier)
+			hit.Outcome = ch.outcome
 			res.SampleHits = append(res.SampleHits, hit)
 		}
 	}
@@ -523,6 +473,73 @@ func SimulateBacktestEvents(
 		res.SuppressedByMuteCount, res.CoalescedByDigestCount, res.SuppressedByCausalDepthCount,
 	)
 	return res, nil
+}
+
+// describeHit shows what the automation would have done for ev, as far as the caller may know. view is what they may see
+// of the object now, and earlier the properties that the values of the object before ev keep from them.
+func describeHit(ot *spec.ObjectType, at *spec.AutomationType, ev HistoricalEvent, view ObjectView, earlier []string) BacktestSampleHit {
+	kept := unreadable{object: map[string]bool{}, previous: map[string]bool{}}
+	for _, name := range view.Redacted {
+		kept.object[name] = true
+	}
+	hide := func(name string) {
+		if _, seen := view.Properties[name]; !seen {
+			kept.object[name] = true
+		}
+	}
+	for name := range ev.Before {
+		hide(name)
+	}
+	for name := range ev.After {
+		hide(name)
+	}
+	if ot != nil {
+		for name, p := range ot.Properties {
+			// The caller gets such a value made for them, and there is none for the state before ev: a derived property may
+			// sum up objects that are hidden from them, and an encrypted one is masked.
+			if _, had := ev.Before[name]; had && (p.IsDerived() || p.Cipher != nil) {
+				kept.previous[name] = true
+			}
+		}
+	}
+	for name := range kept.object {
+		kept.previous[name] = true
+	}
+	for _, name := range earlier {
+		kept.previous[name] = true
+	}
+	readable := func(props map[string]any, hidden map[string]bool) map[string]any {
+		out := make(map[string]any, len(props))
+		for name, v := range props {
+			if !hidden[name] {
+				out[name] = v
+			}
+		}
+		return out
+	}
+
+	hit := BacktestSampleHit{OutboxID: ev.OutboxID, OccurredAt: ev.OccurredAt, ObjectType: ev.ObjectType, PK: ev.PK, Op: ev.Op, Source: ev.Source}
+	for _, name := range ev.ChangedFields {
+		if !kept.object[name] {
+			hit.ChangedFields = append(hit.ChangedFields, name)
+		}
+	}
+	if len(at.Action.Parameters) == 0 {
+		return hit
+	}
+	vars := eventVars(Event{ObjectType: ev.ObjectType, PK: ev.PK, Op: ev.Op, Source: ev.Source,
+		Object: readable(view.Properties, kept.object), Previous: readable(ev.Before, kept.previous)})
+	hit.RenderedParams = make(map[string]any, len(at.Action.Parameters))
+	for name, tmpl := range at.Action.Parameters {
+		hit.RenderedParams[name] = nil
+		if value, err := renderOne(tmpl, vars); err == nil && !kept.usedBy(tmpl) {
+			hit.RenderedParams[name] = value
+		} else {
+			hit.RedactedParams = append(hit.RedactedParams, name)
+		}
+	}
+	sort.Strings(hit.RedactedParams)
+	return hit
 }
 
 func diffPropNames(before, after map[string]any) []string {

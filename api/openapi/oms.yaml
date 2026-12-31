@@ -2410,7 +2410,7 @@ paths:
                   additionalProperties: { type: string }
       responses:
         '201':
-          description: Draft branch and Change Proposal created for detected schema drift.
+          description: Draft branch and Change Proposal created for detected schema drift. A widened property comes with its castProperty migration (migrationFile). unproposedColumns lists the columns whose new type has no migration, such as date to timestamp; the proposal leaves them out.
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -2472,6 +2472,10 @@ paths:
     post:
       operationId: runFunctionContractTests
       summary: Execute declarative functionTests contract regression suite against branch or main runtimes
+      description: >-
+        Calls each function as query-service does for a caller, with a fixed caller (USER function-contract-test,
+        without groups, roles or markings) and the mockObjects of the test instead of stored objects. Webhooks are not
+        called, and functions of kind llm are not run: their tests fail.
       tags:
       - functions
       requestBody:
