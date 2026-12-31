@@ -996,8 +996,10 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 			conds = append(conds, fmt.Sprintf(
 				"(requester_id = ANY($%d) OR required_approver_role <> '' AND ($%d OR required_approver_role = ANY($%d)))", n-2, n-1, n))
 		}
-		add(`NOT EXISTS (SELECT 1 FROM agent.session s WHERE s.org_id = approval.org_id AND s.session_id = approval.session_id
-			AND NOT `+authz.DualModeMarkingsSQL("COALESCE(s.markings, '{}'::text[])", "$%d::text[]")+`)`, append([]string{}, v.Markings...))
+		args = append(args, append([]string{}, v.Markings...))
+		markParam := fmt.Sprintf("$%d::text[]", len(args))
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM agent.session s WHERE s.org_id = approval.org_id AND s.session_id = approval.session_id
+			AND NOT `+authz.DualModeMarkingsSQL("COALESCE(s.markings, '{}'::text[])", markParam)+`)`)
 	}
 	q := `SELECT ` + approvalCols + ` FROM agent.approval WHERE ` + strings.Join(conds, " AND ")
 	limit := f.Limit
