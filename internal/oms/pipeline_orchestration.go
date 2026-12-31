@@ -78,6 +78,9 @@ func (h *Handler) dispatchOrchestrationEvents(w http.ResponseWriter, r *http.Req
 	}
 	enqueued := 0
 	if strings.TrimSpace(body.DatasetName) != "" && int64(body.SnapshotID) > 0 {
+		if h.orchestrator.Datasets != nil {
+			pipeline.NoteBranchSnapshot(r.Context(), h.orchestrator.Datasets, ontName, body.DatasetName, "main", int64(body.SnapshotID))
+		}
 		enqueued, err = h.orchestrator.OnDatasetSnapshotCommitted(r.Context(), ontName, body.DatasetName, int64(body.SnapshotID), 0)
 		if err != nil {
 			httpx.WriteError(w, r, err)

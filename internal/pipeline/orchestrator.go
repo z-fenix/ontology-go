@@ -384,34 +384,33 @@ func NewPGOrchestrationStore(pool *pgxpool.Pool) *PGOrchestrationStore {
 	return &PGOrchestrationStore{Pool: pool}
 }
 
-func (s *PGOrchestrationStore) EnqueueEvent(ctx context.Context, ev OrchestrationEvent) (bool, error) {
+func (s *PGOrchestrationStore) EnqueueEvent(ctx context.Context, ev OrchestrationEvent) (inserted bool, err error) {
+	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		inserted, err = enqueueEvent(ctx, tx, ev)
+		return err
+	})
+	return inserted, err
+}
+
+func enqueueEvent(ctx context.Context, tx pgx.Tx, ev OrchestrationEvent) (inserted bool, err error) {
 	if ev.ID == "" {
 		ev.ID = "oev_" + uuid.NewString()[:16]
 	}
-	orgID := tenant.OrgFrom(ctx)
 	if ev.Status == "" {
 		ev.Status = OrchestrationEventPending
 	}
-	var inserted bool
-	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 INSERT INTO pipeline.orchestration_event (
   id, org_id, ontology, upstream_dataset, upstream_snapshot_id,
   target_kind, target_id, target_name, cascade_depth, status,
   triggered_run_id, reason, created_at
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
 ON CONFLICT (org_id, upstream_dataset, upstream_snapshot_id, target_kind, target_id) DO NOTHING`,
-			ev.ID, orgID, ev.Ontology, ev.UpstreamDataset, int64(ev.UpstreamSnapshotID),
-			ev.TargetKind, ev.TargetID, ev.TargetName, ev.CascadeDepth, ev.Status,
-			ev.TriggeredRunID, ev.Reason,
-		)
-		if err != nil {
-			return err
-		}
-		inserted = tag.RowsAffected() > 0
-		return nil
-	})
-	return inserted, err
+		ev.ID, tenant.OrgFrom(ctx), ev.Ontology, ev.UpstreamDataset, int64(ev.UpstreamSnapshotID),
+		ev.TargetKind, ev.TargetID, ev.TargetName, ev.CascadeDepth, ev.Status,
+		ev.TriggeredRunID, ev.Reason,
+	)
+	return tag.RowsAffected() > 0, err
 }
 
 func (s *PGOrchestrationStore) ListEvents(ctx context.Context, ontology, status string, limit int) ([]OrchestrationEvent, error) {
@@ -931,7 +930,8 @@ func (o *Orchestrator) Graph(ctx context.Context, ontology string) (*Orchestrati
 }
 
 // OnDatasetSnapshotCommitted enqueues idempotent cascade orchestration events for every active
-// downstream pipeline and materialization job subscribed to datasetName.
+// downstream pipeline and materialization job that depends on datasetName. A pipeline with a trigger on the dataset
+// is left to ReconcileTriggerSubscriptions, which knows the branch and the debounce of the trigger.
 func (o *Orchestrator) OnDatasetSnapshotCommitted(ctx context.Context, ontology, datasetName string, snapshotID int64, cascadeDepth int) (int, error) {
 	if o == nil || o.Store == nil || strings.TrimSpace(datasetName) == "" || snapshotID <= 0 {
 		return 0, nil
@@ -942,7 +942,7 @@ func (o *Orchestrator) OnDatasetSnapshotCommitted(ctx context.Context, ontology,
 	}
 	enqueued := 0
 	for _, p := range pipes {
-		if p.Status != "ACTIVE" || !p.EffectiveCascadeEnabled() {
+		if p.Status != "ACTIVE" || !p.EffectiveCascadeEnabled() || p.triggeredByDataset(datasetName) {
 			continue
 		}
 		matched := false
@@ -1023,8 +1023,9 @@ func (o *Orchestrator) ProcessPendingEvents(ctx context.Context, ont *spec.Compi
 			}
 		}
 	}
-	dispatchedFromSubs, _ := o.ReconcileTriggerSubscriptions(ctx, ont)
-	_ = dispatchedFromSubs
+	if _, err := o.ReconcileTriggerSubscriptions(ctx, ont); err != nil {
+		slog.WarnContext(ctx, "pipeline triggers were not evaluated, the next poll tries again", "ontology", ont.APIName, "err", err)
+	}
 
 	pending, err := o.Store.ListEvents(ctx, ont.APIName, OrchestrationEventPending, 100)
 	if err != nil {

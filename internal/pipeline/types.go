@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -251,22 +252,47 @@ type PipelineEdge struct {
 const (
 	// TriggerUpstreamIcebergDataset triggers a downstream pipeline when an upstream Iceberg dataset commits a new snapshot.
 	TriggerUpstreamIcebergDataset = "ICEBERG_DATASET"
-	// TriggerUpstreamObjectType triggers a downstream pipeline when an upstream ObjectType completes an indexer sync.
+	// TriggerUpstreamObjectType triggers a downstream pipeline when an upstream ObjectType completes an indexer sync,
+	// also one that found the source schema drifted.
 	TriggerUpstreamObjectType = "OBJECT_TYPE"
 )
 
 // PipelineUpstreamTrigger subscribes a downstream pipeline to an upstream dataset snapshot or ObjectType sync completion.
 type PipelineUpstreamTrigger struct {
-	Kind            string `json:"kind"`                      // ICEBERG_DATASET | OBJECT_TYPE
-	Name            string `json:"name"`                      // dataset name or objectType apiName
-	Branch          string `json:"branch,omitempty"`          // default "main"
-	DebounceSeconds int    `json:"debounceSeconds,omitempty"` // default 15
-	Enabled         *bool  `json:"enabled,omitempty"`         // default true
+	Kind   string `json:"kind"`             // ICEBERG_DATASET | OBJECT_TYPE
+	Name   string `json:"name"`             // dataset name or objectType apiName
+	Branch string `json:"branch,omitempty"` // dataset branch whose snapshots count, default "main"; syncs of an ObjectType are always on main
+	// DebounceSeconds is the time between two runs for this upstream, by default 15. The first event runs the pipeline at
+	// once; those that follow within that time are combined into one run at its end, for the newest of them.
+	DebounceSeconds int   `json:"debounceSeconds,omitempty"`
+	Enabled         *bool `json:"enabled,omitempty"` // default true
 }
 
 // EffectiveEnabled reports whether this upstream trigger subscription is active.
 func (t PipelineUpstreamTrigger) EffectiveEnabled() bool {
 	return t.Enabled == nil || *t.Enabled
+}
+
+// effectiveBranch returns the branch that this trigger follows.
+func (t PipelineUpstreamTrigger) effectiveBranch() string {
+	if br := strings.TrimSpace(t.Branch); br != "" {
+		return br
+	}
+	return "main"
+}
+
+// Validate refuses triggers on a branch that never has an event.
+func (t PipelineTriggers) Validate() error {
+	for _, up := range t.Upstreams {
+		br := up.effectiveBranch()
+		if !reBranchName.MatchString(br) {
+			return fmt.Errorf("trigger on %q has invalid branch %q", up.Name, br)
+		}
+		if br != "main" && strings.EqualFold(strings.TrimSpace(up.Kind), TriggerUpstreamObjectType) {
+			return fmt.Errorf("trigger on object type %q names branch %q, but object types are synced on main only", up.Name, br)
+		}
+	}
+	return nil
 }
 
 // PipelineTriggers declares event-driven upstream triggers for a pipeline.
@@ -310,7 +336,15 @@ func (d PipelineDefinition) EffectiveCascadeEnabled() bool {
 	return d.CascadeEnabled == nil || *d.CascadeEnabled
 }
 
-// EffectiveDependsOnDatasets returns the deduplicated union of explicit dependsOnDatasets
+// triggeredByDataset reports whether an enabled trigger decides when the snapshots of a dataset run this pipeline.
+func (d PipelineDefinition) triggeredByDataset(name string) bool {
+	return slices.ContainsFunc(d.Triggers.Upstreams, func(up PipelineUpstreamTrigger) bool {
+		return up.EffectiveEnabled() && strings.EqualFold(strings.TrimSpace(up.Kind), TriggerUpstreamIcebergDataset) &&
+			strings.TrimSpace(up.Name) == name
+	})
+}
+
+// EffectiveDependsOnDatasets returns the deduplicated union of explicit dependsOnDatasets, dataset triggers
 // and implicit SOURCE(ICEBERG_DATASET) node dataset dependencies.
 func (d PipelineDefinition) EffectiveDependsOnDatasets() []string {
 	seen := map[string]bool{}
@@ -361,22 +395,29 @@ func (d PipelineDefinition) OutputDatasets() []string {
 
 // ContentHash computes a deterministic SHA-256 digest of the branch-governed definition fields
 // (excluding runtime watermarks and timestamps) for three-way conflict detection on global branch merge.
+//
+// Open branches hold hashes that earlier releases computed: a field added here must be absent from the JSON while a
+// definition does not use it. omitempty does not leave out a struct, hence the pointer for the triggers.
 func (d PipelineDefinition) ContentHash() string {
+	var triggers *PipelineTriggers
+	if len(d.Triggers.Upstreams) > 0 {
+		triggers = &d.Triggers
+	}
 	payload := struct {
-		APIName           string           `json:"apiName"`
-		DisplayName       string           `json:"displayName"`
-		Description       string           `json:"description"`
-		TargetObjectType  string           `json:"targetObjectType"`
-		Nodes             []PipelineNode   `json:"nodes"`
-		Edges             []PipelineEdge   `json:"edges"`
-		ScheduleCron      string           `json:"scheduleCron"`
-		WatermarkColumn   string           `json:"watermarkColumn"`
-		WatermarkLookback string           `json:"watermarkLookback"`
-		DependsOnDatasets []string         `json:"dependsOnDatasets,omitempty"`
-		Triggers          PipelineTriggers `json:"triggers,omitempty"`
-		CascadeEnabled    bool             `json:"cascadeEnabled"`
-		CooldownSeconds   int              `json:"cooldownSeconds,omitempty"`
-		Status            string           `json:"status"`
+		APIName           string            `json:"apiName"`
+		DisplayName       string            `json:"displayName"`
+		Description       string            `json:"description"`
+		TargetObjectType  string            `json:"targetObjectType"`
+		Nodes             []PipelineNode    `json:"nodes"`
+		Edges             []PipelineEdge    `json:"edges"`
+		ScheduleCron      string            `json:"scheduleCron"`
+		WatermarkColumn   string            `json:"watermarkColumn"`
+		WatermarkLookback string            `json:"watermarkLookback"`
+		DependsOnDatasets []string          `json:"dependsOnDatasets,omitempty"`
+		Triggers          *PipelineTriggers `json:"triggers,omitempty"`
+		CascadeEnabled    bool              `json:"cascadeEnabled"`
+		CooldownSeconds   int               `json:"cooldownSeconds,omitempty"`
+		Status            string            `json:"status"`
 	}{
 		APIName:           d.APIName,
 		DisplayName:       d.DisplayName,
@@ -388,7 +429,7 @@ func (d PipelineDefinition) ContentHash() string {
 		WatermarkColumn:   d.WatermarkColumn,
 		WatermarkLookback: strings.TrimSpace(d.WatermarkLookback),
 		DependsOnDatasets: d.DependsOnDatasets,
-		Triggers:          d.Triggers,
+		Triggers:          triggers,
 		CascadeEnabled:    d.EffectiveCascadeEnabled(),
 		CooldownSeconds:   d.CooldownSeconds,
 		Status:            d.Status,

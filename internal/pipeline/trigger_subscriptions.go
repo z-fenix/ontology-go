@@ -2,11 +2,14 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/spec"
@@ -28,6 +31,50 @@ type TriggerSubscription struct {
 	LastTriggeredAt      *time.Time `json:"lastTriggeredAt,omitempty"`
 	CreatedAt            time.Time  `json:"createdAt"`
 	UpdatedAt            time.Time  `json:"updatedAt"`
+}
+
+// SyncTriggerSubscriptions makes the subscriptions of a pipeline of main match its triggers. Whatever writes the triggers
+// of such a pipeline calls it in the same transaction. A subscription that stays keeps what it last ran for, so that
+// saving a pipeline does not run it.
+func SyncTriggerSubscriptions(ctx context.Context, tx pgx.Tx, def PipelineDefinition) error {
+	kept := []string{}
+	seen := map[string]bool{}
+	for _, up := range def.Triggers.Upstreams {
+		kind := strings.ToUpper(strings.TrimSpace(up.Kind))
+		name := strings.TrimSpace(up.Name)
+		if name == "" || (kind != TriggerUpstreamIcebergDataset && kind != TriggerUpstreamObjectType) {
+			continue
+		}
+		br := up.effectiveBranch()
+		k := kind + "|" + name + "|" + br
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		debounce := min(up.DebounceSeconds, 86400)
+		if debounce <= 0 {
+			debounce = 15
+		}
+		var id string
+		if err := tx.QueryRow(ctx, `
+INSERT INTO pipeline.trigger_subscription
+  (id, org_id, ontology, downstream_pipeline_id, upstream_kind, upstream_name, upstream_branch, debounce_seconds, enabled, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+ON CONFLICT (org_id, ontology, downstream_pipeline_id, upstream_kind, upstream_name, upstream_branch) DO UPDATE SET
+  debounce_seconds = EXCLUDED.debounce_seconds,
+  enabled = EXCLUDED.enabled,
+  updated_at = now()
+RETURNING id`,
+			"ptsub_"+strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
+			def.OrgID, def.Ontology, def.ID, kind, name, br, debounce, up.EffectiveEnabled()).Scan(&id); err != nil {
+			return fmt.Errorf("subscribe pipeline %q to %s %q: %w", def.APIName, kind, name, err)
+		}
+		kept = append(kept, id)
+	}
+	_, err := tx.Exec(ctx, `
+DELETE FROM pipeline.trigger_subscription WHERE org_id = $1 AND downstream_pipeline_id = $2 AND NOT id = ANY($3)`,
+		def.OrgID, def.ID, kept)
+	return err
 }
 
 // ListTriggerSubscriptions returns active and disabled trigger subscriptions for an ontology under tenant RLS.
@@ -66,151 +113,98 @@ ORDER BY created_at ASC`, orgID, ontology)
 	return out, err
 }
 
+// NoteBranchSnapshot records a snapshot for the pipelines with a trigger on its branch. The snapshot itself is written
+// already, so a failure is only logged; those pipelines then wait for the next one.
+func NoteBranchSnapshot(ctx context.Context, datasets DatasetStore, ontology, name, branch string, snapshotID int64) {
+	if snapshotID <= 0 {
+		return
+	}
+	if err := datasets.RecordBranchSnapshot(ctx, ontology, name, branch, snapshotID); err != nil {
+		slog.WarnContext(ctx, "dataset snapshot does not trigger pipelines", "ontology", ontology, "dataset", name, "branch", branch, "snapshotId", snapshotID, "err", err)
+	}
+}
+
 // ReconcileTriggerSubscriptions claims due rows in pipeline.trigger_subscription via PostgreSQL
-// FOR UPDATE SKIP LOCKED (multi-replica mutual exclusion) with debounce protection and enqueues
-// downstream runs when upstream ICEBERG_DATASET snapshots or OBJECT_TYPE sync runs advance.
+// FOR UPDATE SKIP LOCKED (multi-replica mutual exclusion) and enqueues downstream runs when upstream ICEBERG_DATASET
+// snapshots or OBJECT_TYPE sync runs advance. A subscription is due debounce_seconds after it last triggered, and then
+// for the newest upstream event only. What it triggered for is saved together with the run, so that none is lost.
 func (o *Orchestrator) ReconcileTriggerSubscriptions(ctx context.Context, ont *spec.CompiledOntology) (int, error) {
 	if o == nil || o.Pool == nil || ont == nil {
 		return 0, nil
 	}
 	now := o.nowUTC()
-	var toDispatch []struct {
-		subID        string
-		pipelineID   string
-		upstreamKind string
-		upstreamName string
-		eventToken   string
-		snapshotID   int64
-	}
-
 	orgID := tenant.OrgFrom(ctx)
+	enqueued := 0
 	err := tenant.WithTx(ctx, o.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT s.id, s.downstream_pipeline_id, s.upstream_kind, s.upstream_name, s.upstream_branch,
-       s.debounce_seconds, s.last_event_token, s.last_triggered_at, d.status
+SELECT s.id, s.downstream_pipeline_id, d.api_name, s.upstream_kind, s.upstream_name, s.upstream_branch, s.last_event_token
 FROM pipeline.trigger_subscription s
 JOIN pipeline.definition d ON d.id = s.downstream_pipeline_id AND d.org_id = s.org_id
-WHERE s.org_id = $1 AND s.ontology = $2 AND s.enabled = true AND d.deleted_in_branch = false
-FOR UPDATE OF s SKIP LOCKED`, orgID, ont.APIName)
+WHERE s.org_id = $1 AND s.ontology = $2 AND s.enabled AND d.status = 'ACTIVE' AND NOT d.deleted_in_branch
+  AND (s.last_triggered_at IS NULL OR s.last_triggered_at + s.debounce_seconds * interval '1 second' <= $3)
+FOR UPDATE OF s SKIP LOCKED`, orgID, ont.APIName, now)
 		if err != nil {
 			return err
 		}
-		type lockedSub struct {
-			id, pipeID, kind, name, branch, lastToken, pipeStatus string
-			debounce                                              int
-			lastTriggered                                         *time.Time
-		}
-		var subs []lockedSub
-		for rows.Next() {
-			var ls lockedSub
-			if err := rows.Scan(&ls.id, &ls.pipeID, &ls.kind, &ls.name, &ls.branch,
-				&ls.debounce, &ls.lastToken, &ls.lastTriggered, &ls.pipeStatus); err != nil {
-				rows.Close()
-				return err
-			}
-			subs = append(subs, ls)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+		type subscription struct{ ID, PipelineID, PipelineName, Kind, Name, Branch, LastToken string }
+		due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[subscription])
+		if err != nil {
 			return err
 		}
-		rows.Close()
-
-		for _, ls := range subs {
-			if ls.pipeStatus != "ACTIVE" {
-				continue
-			}
-			if ls.lastTriggered != nil && ls.debounce > 0 {
-				if now.Sub(*ls.lastTriggered) < time.Duration(ls.debounce)*time.Second {
-					continue
-				}
+		for _, s := range due {
+			ev := OrchestrationEvent{
+				Ontology: ont.APIName, UpstreamDataset: s.Name, TargetKind: OrchestrationTargetPipeline,
+				TargetID: s.PipelineID, TargetName: s.PipelineName, Status: OrchestrationEventPending,
 			}
 			var token string
-			var snapID int64
-			switch ls.kind {
+			switch s.Kind {
 			case TriggerUpstreamIcebergDataset:
-				var lastSnap int64
-				qerr := tx.QueryRow(ctx, `
-SELECT COALESCE(last_snapshot_id, 0) FROM pipeline.dataset
-WHERE org_id = $1 AND ontology = $2 AND name = $3 LIMIT 1`, orgID, ont.APIName, ls.name).Scan(&lastSnap)
-				if qerr != nil || lastSnap <= 0 {
-					continue
-				}
-				snapID = lastSnap
-				token = "snap:" + strconv.FormatInt(lastSnap, 10)
+				var snapshot int64
+				err = tx.QueryRow(ctx, `
+SELECT (branch_snapshots->>$4)::bigint FROM pipeline.dataset
+WHERE org_id = $1 AND ontology = $2 AND name = $3 AND branch_snapshots ? $4`, orgID, ont.APIName, s.Name, s.Branch).Scan(&snapshot)
+				token = "snap:" + strconv.FormatInt(snapshot, 10)
+				ev.UpstreamSnapshotID = SnapshotID(snapshot)
 			case TriggerUpstreamObjectType:
+				// A sync that the drift policy stopped has an error. Others than the indexer only inspect the source.
 				var syncID string
-				qerr := tx.QueryRow(ctx, `
+				err = tx.QueryRow(ctx, `
 SELECT id FROM oms.sync_run
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND status = 'SUCCEEDED'
-ORDER BY started_at DESC LIMIT 1`, orgID, ont.APIName, ls.name).Scan(&syncID)
-				if qerr != nil || strings.TrimSpace(syncID) == "" {
-					continue
-				}
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND triggered_by = 'indexer'
+  AND status IN ('SUCCEEDED', 'DRIFT_DETECTED') AND error_message = ''
+ORDER BY started_at DESC LIMIT 1`, orgID, ont.APIName, s.Name).Scan(&syncID)
 				token = "sync:" + syncID
-				snapID = now.UnixNano()
-			default:
+				ev.UpstreamDataset = "objectType:" + s.Name
+				ev.UpstreamSnapshotID = SnapshotID(now.UnixNano())
+			}
+			if errors.Is(err, pgx.ErrNoRows) { // no event so far
 				continue
 			}
-			if token == "" || token == ls.lastToken {
+			if err != nil {
+				return fmt.Errorf("newest event of %s %q: %w", s.Kind, s.Name, err)
+			}
+			if token == s.LastToken {
 				continue
+			}
+			ev.Reason = fmt.Sprintf("trigger_subscription:%s(%s)", s.Kind, token)
+			inserted, err := enqueueEvent(ctx, tx, ev)
+			if err != nil {
+				return fmt.Errorf("trigger pipeline %q: %w", s.PipelineName, err)
+			}
+			if inserted {
+				enqueued++
 			}
 			if _, err := tx.Exec(ctx, `
 UPDATE pipeline.trigger_subscription
 SET last_event_token = $3, last_triggered_at = $4, updated_at = now()
-WHERE org_id = $1 AND id = $2`, orgID, ls.id, token, now); err != nil {
+WHERE org_id = $1 AND id = $2`, orgID, s.ID, token, now); err != nil {
 				return err
 			}
-			toDispatch = append(toDispatch, struct {
-				subID        string
-				pipelineID   string
-				upstreamKind string
-				upstreamName string
-				eventToken   string
-				snapshotID   int64
-			}{
-				subID:        ls.id,
-				pipelineID:   ls.pipeID,
-				upstreamKind: ls.kind,
-				upstreamName: ls.name,
-				eventToken:   token,
-				snapshotID:   snapID,
-			})
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-
-	dispatched := 0
-	for _, item := range toDispatch {
-		if o.Store != nil {
-			upstreamLabel := item.upstreamName
-			if item.upstreamKind == TriggerUpstreamObjectType {
-				upstreamLabel = "objectType:" + item.upstreamName
-			}
-			targetName := item.pipelineID
-			if o.Pipelines != nil && o.Pipelines.Store != nil {
-				if def, derr := o.Pipelines.Store.GetDefinition(ctx, ont.APIName, item.pipelineID); derr == nil && def != nil {
-					targetName = def.APIName
-				}
-			}
-			inserted, eerr := o.Store.EnqueueEvent(ctx, OrchestrationEvent{
-				Ontology:           ont.APIName,
-				UpstreamDataset:    upstreamLabel,
-				UpstreamSnapshotID: SnapshotID(item.snapshotID),
-				TargetKind:         OrchestrationTargetPipeline,
-				TargetID:           item.pipelineID,
-				TargetName:         targetName,
-				CascadeDepth:       0,
-				Status:             OrchestrationEventPending,
-				Reason:             fmt.Sprintf("trigger_subscription:%s(%s)", item.upstreamKind, item.eventToken),
-			})
-			if eerr == nil && inserted {
-				dispatched++
-			}
-		}
-	}
-	return dispatched, nil
+	return enqueued, nil
 }

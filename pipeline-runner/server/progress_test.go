@@ -22,6 +22,7 @@ const pipelineID = "pipe_progress_check"
 type deployment struct {
 	t       *testing.T
 	db      *sql.DB
+	engine  *engine.Engine
 	runner  *httptest.Server
 	oms     *httptest.Server
 	written []engine.MaterializeRequest
@@ -46,7 +47,7 @@ func newDeployment(t *testing.T) *deployment {
 		t.Fatal(err)
 	}
 	if !migrated {
-		for _, name := range []string{"000027_pipeline_dag_and_quality", "000039_pipeline_watermark_rows", "000045_pipeline_late_rows", "000052_pipeline_datasets_and_runner_jobs"} {
+		for _, name := range []string{"000027_pipeline_dag_and_quality", "000039_pipeline_watermark_rows", "000045_pipeline_late_rows", "000052_pipeline_datasets_and_runner_jobs", "000115_dataset_branch_snapshots"} {
 			migration, err := os.ReadFile("../../migrations/" + name + ".up.sql")
 			if err != nil {
 				t.Fatal(err)
@@ -80,6 +81,7 @@ func newDeployment(t *testing.T) *deployment {
 	}))
 	t.Cleanup(d.oms.Close)
 	eng := &engine.Engine{Cfg: engine.Config{MemoryLimit: "512MB", Threads: 2, ExtensionDir: extensions, LocalPGDSN: dsn}}
+	d.engine = eng
 	d.runner = httptest.NewServer(server.New(eng, nil, dsn, "", "", 1).Handler())
 	t.Cleanup(d.runner.Close)
 	return d

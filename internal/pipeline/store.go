@@ -307,7 +307,7 @@ RETURNING id, org_id, ontology, api_name, display_name, description, target_obje
 			return err
 		}
 		if branch == tenant.DefaultBranch && !saved.DeletedInBranch {
-			if err := syncPipelineTriggerSubscriptions(ctx, tx, saved); err != nil {
+			if err := SyncTriggerSubscriptions(ctx, tx, saved); err != nil {
 				return err
 			}
 		}
@@ -710,48 +710,6 @@ func nullableBytes(b []byte) any {
 
 type rowScanner interface {
 	Scan(dest ...any) error
-}
-
-func syncPipelineTriggerSubscriptions(ctx context.Context, tx pgx.Tx, def PipelineDefinition) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM pipeline.trigger_subscription WHERE org_id = $1 AND downstream_pipeline_id = $2`, def.OrgID, def.ID); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, up := range def.Triggers.Upstreams {
-		kind := strings.ToUpper(strings.TrimSpace(up.Kind))
-		name := strings.TrimSpace(up.Name)
-		if name == "" || (kind != TriggerUpstreamIcebergDataset && kind != TriggerUpstreamObjectType) {
-			continue
-		}
-		br := strings.TrimSpace(up.Branch)
-		if br == "" {
-			br = "main"
-		}
-		k := kind + "|" + name + "|" + br
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		debounce := up.DebounceSeconds
-		if debounce < 0 {
-			debounce = 0
-		}
-		if debounce == 0 {
-			debounce = 15
-		}
-		if debounce > 86400 {
-			debounce = 86400
-		}
-		subID := "ptsub_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-		if _, err := tx.Exec(ctx, `
-INSERT INTO pipeline.trigger_subscription
-  (id, org_id, ontology, downstream_pipeline_id, upstream_kind, upstream_name, upstream_branch, debounce_seconds, enabled, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now())`,
-			subID, def.OrgID, def.Ontology, def.ID, kind, name, br, debounce, up.EffectiveEnabled()); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func scanDef(r rowScanner) (PipelineDefinition, error) {

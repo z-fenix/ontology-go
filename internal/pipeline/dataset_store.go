@@ -107,6 +107,8 @@ type DatasetStore interface {
 	UpsertDataset(ctx context.Context, rec DatasetRecord) (*DatasetRecord, error)
 	DeleteDataset(ctx context.Context, ontology, name string) error
 	UpdateDatasetSnapshot(ctx context.Context, ontology, name string, snapshotID int64, runID string) error
+	// RecordBranchSnapshot notes the newest snapshot of a dataset branch, for the pipelines with a trigger on it.
+	RecordBranchSnapshot(ctx context.Context, ontology, name, branch string, snapshotID int64) error
 }
 
 // PGDatasetStore implements DatasetStore backed by pipeline.dataset.
@@ -255,6 +257,16 @@ WHERE ontology = $1 AND name = $2`, ontology, name, snapshotID, runID)
 	})
 }
 
+func (s *PGDatasetStore) RecordBranchSnapshot(ctx context.Context, ontology, name, branch string, snapshotID int64) error {
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE pipeline.dataset
+SET branch_snapshots = branch_snapshots || jsonb_build_object($4::text, $5::bigint::text)
+WHERE org_id = $1 AND ontology = $2 AND name = $3`, tenant.OrgFrom(ctx), ontology, name, branch, snapshotID)
+		return err
+	})
+}
+
 func scanDataset(r rowScanner) (DatasetRecord, error) {
 	var rec DatasetRecord
 	var lastSnap int64
@@ -394,5 +406,10 @@ func (m *MemoryDatasetStore) UpdateDatasetSnapshot(ctx context.Context, ontology
 	}
 	r.UpdatedAt = time.Now().UTC()
 	m.rows[k] = r
+	return nil
+}
+
+// RecordBranchSnapshot has nothing to note: trigger subscriptions exist in PostgreSQL only.
+func (m *MemoryDatasetStore) RecordBranchSnapshot(context.Context, string, string, string, int64) error {
 	return nil
 }
