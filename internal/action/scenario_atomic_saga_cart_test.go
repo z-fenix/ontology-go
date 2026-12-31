@@ -495,8 +495,8 @@ func TestStreamingImportCSVAndXLSXOver10kRowsAndDiagnosticStripping(t *testing.T
 		t.Fatalf("unexpected import job metadata: %+v", job)
 	}
 
-	// Wait for background worker to finish processing 10,050 rows in 500-row chunks.
-	deadline := time.Now().Add(10 * time.Second)
+	// Wait for background worker to finish processing 10,050 rows in 500-row chunks (allow headroom under -race).
+	deadline := time.Now().Add(60 * time.Second)
 	var finalJob *actionJobStored
 	for time.Now().Before(deadline) {
 		js, _ := jobStore.GetJob(context.Background(), ont.APIName, job.ID)
