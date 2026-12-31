@@ -149,6 +149,33 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 				"query": "EGT", "mode": "hybrid",
 				"hits": []map[string]any{{"chunkId": "c1", "filename": "amm.pdf", "citation": "amm.pdf#p12", "score": 0.92}},
 			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/actions/applyBatch":
+			if r.Header.Get("X-Onto-Purpose") != "MAINTENANCE_OPS" {
+				t.Errorf("expected X-Onto-Purpose=MAINTENANCE_OPS, got %q", r.Header.Get("X-Onto-Purpose"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"atomic": true,
+				"results": []map[string]any{
+					{"index": 0, "id": "step1", "result": map[string]any{"actionRid": "ri.run.h1", "status": "COMMITTED"}},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/reports/rpt-fleet/render":
+			if r.Header.Get("X-Onto-Purpose") != "MAINTENANCE_OPS" {
+				t.Errorf("expected X-Onto-Purpose=MAINTENANCE_OPS on reports.render, got %q", r.Header.Get("X-Onto-Purpose"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"reportId": "rpt-fleet", "title": "Fleet Summary"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/reports/rpt-fleet/generate-dossiers":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobId": "dos-1", "status": "COMPLETED"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/sessions/sess-1/clarify":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session": map[string]any{"sessionId": "sess-1", "status": "IDLE"},
+				"status":  "IDLE",
+				"answer":  "Clarified",
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -299,5 +326,31 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 		),
 	}); err != nil {
 		t.Fatalf("GeoShape spatial search with per-request branch/scenario failed: %v", err)
+	}
+
+	// PBAC Purpose client, heterogeneous ApplyBatch with BatchRef, Reports Render/GenerateDossiers, SearchAround edgeWhere & Agent Clarify.
+	purposeClient := client.WithPurpose("MAINTENANCE_OPS")
+	edgeExpr := purposeClient.Objects.Aircraft.SearchAround("workOrders", mro.Eq("role", "PRIMARY"))
+	if edgeExpr.AST["searchAround"] == nil {
+		t.Fatalf("expected searchAround AST with edgeWhere")
+	}
+	hetRes, err := purposeClient.ApplyBatch(ctx, []mro.HeterogeneousBatchStep{
+		{ID: "step1", ActionType: "assignWorkOrder", Parameters: map[string]any{"workOrder": "WO-1", "technician": "T-1"}},
+		{ID: "step2", ActionType: "assignWorkOrder", Parameters: map[string]any{"workOrder": mro.BatchRef("step1"), "technician": "T-2"}},
+	}, mro.BatchOptions{Atomic: true})
+	if err != nil || !hetRes.Atomic || len(hetRes.Results) != 1 {
+		t.Fatalf("heterogeneous ApplyBatch failed: %+v err=%v", hetRes, err)
+	}
+	repRes, err := purposeClient.Reports.Render(ctx, "rpt-fleet", map[string]any{"region": "SIN"})
+	if err != nil || repRes["reportId"] != "rpt-fleet" {
+		t.Fatalf("Reports.Render failed: %+v err=%v", repRes, err)
+	}
+	dosRes, err := purposeClient.Reports.GenerateDossiers(ctx, "rpt-fleet", map[string]any{"mode": "SINGLE_PDF"})
+	if err != nil || dosRes["jobId"] != "dos-1" {
+		t.Fatalf("Reports.GenerateDossiers failed: %+v err=%v", dosRes, err)
+	}
+	clrRes, err := purposeClient.Agents.MroCopilot.Clarify(ctx, "sess-1", "clr-1", map[string]any{"priority": "HIGH"}, true)
+	if err != nil || clrRes.Status != "IDLE" {
+		t.Fatalf("Agents.MroCopilot.Clarify failed: %+v err=%v", clrRes, err)
 	}
 }

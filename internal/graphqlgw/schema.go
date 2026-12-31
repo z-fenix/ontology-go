@@ -73,6 +73,10 @@ type Backend interface {
 	Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error)
 	ApplyWithOptions(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string, returnEdits bool) (map[string]any, error)
 	ApplyBatch(ctx context.Context, h http.Header, action string, requests []map[string]any, atomic bool) (map[string]any, error)
+	ApplyHeterogeneousBatch(ctx context.Context, h http.Header, requests []map[string]any, atomic bool) (map[string]any, error)
+	RenderReport(ctx context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error)
+	GenerateReportDossiers(ctx context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error)
+	ClarifyAgentSession(ctx context.Context, h http.Header, sessionID string, body map[string]any) (map[string]any, error)
 	UndoAction(ctx context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error)
 	WatchObjectSet(ctx context.Context, h http.Header, body map[string]any, lastEventID string) (*http.Response, error)
 }
@@ -573,19 +577,21 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 						Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(target))),
 						Description: n.Target + " objects linked through " + nav + " (visible to you).",
 						Args: gql.FieldConfigArgument{
-							"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
-							"asOf":     &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+							"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							"edgeWhere": &gql.ArgumentConfig{Type: jsonScalar, Description: "Optional edge-property filter DSL evaluated on link edges during searchAround traversal."},
 						},
-						Resolve: linkResolver(be, name, nav, true),
+						Resolve: linkResolver(be, name, ot.PrimaryKey, nav, true),
 					}
 				} else {
 					fields[fname] = &gql.Field{
 						Type:        target,
 						Description: "The " + n.Target + " linked through " + nav + " (null when none is visible).",
 						Args: gql.FieldConfigArgument{
-							"asOf": &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							"asOf":      &gql.ArgumentConfig{Type: gql.String, Description: "RFC 3339 point-in-time timestamp."},
+							"edgeWhere": &gql.ArgumentConfig{Type: jsonScalar, Description: "Optional edge-property filter DSL evaluated on link edges during searchAround traversal."},
 						},
-						Resolve: linkResolver(be, name, nav, false),
+						Resolve: linkResolver(be, name, ot.PrimaryKey, nav, false),
 					}
 				}
 			}
@@ -2758,6 +2764,129 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			},
 		}
 	}
+	if _, dup := query["renderReport"]; !dup {
+		query["renderReport"] = &gql.Field{
+			Type:        gql.NewNonNull(jsonScalar),
+			Description: "Evaluate a parameterized Live Report with caller-scoped security filtering and optional scenario overlay.",
+			Args: gql.FieldConfigArgument{
+				"reportId":   &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"parameters": &gql.ArgumentConfig{Type: jsonScalar},
+				"scenarioId": &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				reportID, _ := p.Args["reportId"].(string)
+				body := map[string]any{}
+				if params, ok := p.Args["parameters"].(map[string]any); ok && len(params) > 0 {
+					body["parameters"] = params
+				}
+				h := headersFrom(p.Context).Clone()
+				if sid, _ := p.Args["scenarioId"].(string); strings.TrimSpace(sid) != "" {
+					h.Set("X-Onto-Scenario", strings.TrimSpace(sid))
+				}
+				out, err := be.RenderReport(p.Context, h, reportID, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	batchStepInput := gql.NewInputObject(gql.InputObjectConfig{
+		Name:        "BatchActionStepInput",
+		Description: "One heterogeneous action step inside applyBatch; parameters may reference earlier steps via {{$batch.<stepId>}}.",
+		Fields: gql.InputObjectConfigFieldMap{
+			"stepId":      &gql.InputObjectFieldConfig{Type: gql.String, Description: "Optional step ID referenced by later steps via {{$batch.<stepId>}}."},
+			"id":          &gql.InputObjectFieldConfig{Type: gql.String, Description: "Optional alias for stepId."},
+			"actionType":  &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String), Description: "Target ActionType apiName."},
+			"parameters":  &gql.InputObjectFieldConfig{Type: gql.NewNonNull(jsonScalar), Description: "Action parameters map (supports {{$batch.<stepId>}} symbolic refs)."},
+			"returnEdits": &gql.InputObjectFieldConfig{Type: gql.Boolean},
+		},
+	})
+	if _, dup := mutation["applyBatch"]; !dup {
+		mutation["applyBatch"] = &gql.Field{
+			Type:        gql.NewNonNull(jsonScalar),
+			Description: "Execute a heterogeneous cross-action batch (POST /actions/applyBatch) with {{$batch.<stepId>}} step references and optional single-transaction atomicity.",
+			Args: gql.FieldConfigArgument{
+				"requests": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(batchStepInput)))},
+				"atomic":   &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: true},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				rawList, _ := p.Args["requests"].([]any)
+				reqs := make([]map[string]any, 0, len(rawList))
+				for _, item := range rawList {
+					m, _ := item.(map[string]any)
+					if m == nil {
+						continue
+					}
+					step := map[string]any{
+						"actionType": m["actionType"],
+						"parameters": m["parameters"],
+					}
+					sid, _ := m["stepId"].(string)
+					if strings.TrimSpace(sid) == "" {
+						sid, _ = m["id"].(string)
+					}
+					if strings.TrimSpace(sid) != "" {
+						step["stepId"] = strings.TrimSpace(sid)
+					}
+					if re, ok := m["returnEdits"].(bool); ok && re {
+						step["returnEdits"] = true
+					}
+					reqs = append(reqs, step)
+				}
+				atomic, _ := p.Args["atomic"].(bool)
+				out, err := be.ApplyHeterogeneousBatch(p.Context, headersFrom(p.Context), reqs, atomic)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["generateDossiers"]; !dup {
+		mutation["generateDossiers"] = &gql.Field{
+			Type:        gql.NewNonNull(jsonScalar),
+			Description: "Generate single or batch watermarked PDF/ZIP dossiers for a parameterized Live Report.",
+			Args: gql.FieldConfigArgument{
+				"reportId": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"input":    &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				reportID, _ := p.Args["reportId"].(string)
+				body, _ := p.Args["input"].(map[string]any)
+				out, err := be.GenerateReportDossiers(p.Context, headersFrom(p.Context), reportID, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := mutation["clarifyAgentSession"]; !dup {
+		mutation["clarifyAgentSession"] = &gql.Field{
+			Type:        gql.NewNonNull(jsonScalar),
+			Description: "Submit structured clarification answers to resume a WAITING_CLARIFICATION agent session.",
+			Args: gql.FieldConfigArgument{
+				"sessionId":       &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"clarificationId": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"answers":         &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"sync":            &gql.ArgumentConfig{Type: gql.Boolean, DefaultValue: true},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				sessionID, _ := p.Args["sessionId"].(string)
+				body := map[string]any{
+					"clarificationId": p.Args["clarificationId"],
+					"answers":         p.Args["answers"],
+					"sync":            p.Args["sync"],
+				}
+				out, err := be.ClarifyAgentSession(p.Context, headersFrom(p.Context), sessionID, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
 	if len(mutation) > 0 {
 		cfg.Mutation = gql.NewObject(gql.ObjectConfig{Name: "Mutation", Fields: mutation})
 	}
@@ -3184,7 +3313,7 @@ func interfaceLinkResolver(be Backend, nav string, many bool) gql.FieldResolveFn
 	}
 }
 
-func linkResolver(be Backend, typ, nav string, many bool) gql.FieldResolveFn {
+func linkResolver(be Backend, typ, pkField, nav string, many bool) gql.FieldResolveFn {
 	return func(p gql.ResolveParams) (any, error) {
 		src, _ := p.Source.(map[string]any)
 		pk, _ := src["pk"].(string)
@@ -3193,6 +3322,44 @@ func linkResolver(be Backend, typ, nav string, many bool) gql.FieldResolveFn {
 			size, _ = p.Args["pageSize"].(int)
 		}
 		asOf, _ := p.Args["asOf"].(string)
+		if edgeWhere := p.Args["edgeWhere"]; edgeWhere != nil {
+			h := headersFrom(p.Context).Clone()
+			if strings.TrimSpace(asOf) != "" {
+				h.Set("X-Onto-As-Of", strings.TrimSpace(asOf))
+			}
+			body := map[string]any{
+				"objectSet": map[string]any{
+					"searchAround": map[string]any{
+						"from": map[string]any{
+							"filter": map[string]any{
+								"from":  map[string]any{"base": map[string]any{"objectType": typ}},
+								"where": map[string]any{"eq": map[string]any{"field": pkField, "value": pk}},
+							},
+						},
+						"link":      nav,
+						"edgeWhere": edgeWhere,
+					},
+				},
+			}
+			if size > 0 {
+				body["pageSize"] = size
+			}
+			out, err := be.ObjectSetSearch(p.Context, h, body)
+			if err != nil {
+				return nil, toGraphQLError(err)
+			}
+			data, _ := out["data"].([]any)
+			if !many {
+				if len(data) == 0 {
+					return nil, nil
+				}
+				return data[0], nil
+			}
+			if data == nil {
+				data = []any{}
+			}
+			return data, nil
+		}
 		out, err := be.LinksAt(p.Context, headersFrom(p.Context), typ, pk, nav, size, asOf)
 		if err != nil {
 			return nil, toGraphQLError(err)

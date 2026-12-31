@@ -708,6 +708,108 @@ ORDER BY api_name ASC`, orgID, ont.APIName)
 		}
 		appRows.Close()
 
+		// Cross-Ontology Federation 2.0 downstream consumers (oms.ontology_import_ref):
+		// wires reverse links, cross-ontology derived properties, and federated interface implementers
+		// so provider lineage & POST /diff/impact capture cross-ontology blast radius.
+		var hasImportRef bool
+		if err := q.QueryRow(ctx, `SELECT to_regclass('oms.ontology_import_ref') IS NOT NULL`).Scan(&hasImportRef); err == nil && hasImportRef {
+			fedRows, err := q.Query(ctx, `
+SELECT consumer_ontology, consumer_version, alias, referenced_assets
+FROM oms.ontology_import_ref
+WHERE org_id = $1 AND provider_ontology = $2
+ORDER BY consumer_ontology ASC`, orgID, ont.APIName)
+			if err != nil {
+				return err
+			}
+			for fedRows.Next() {
+				var consumerOnt, alias string
+				var consumerVer int64
+				var refRaw []byte
+				if err := fedRows.Scan(&consumerOnt, &consumerVer, &alias, &refRaw); err != nil {
+					fedRows.Close()
+					return err
+				}
+				var ref ReferencedExportAssets
+				if len(refRaw) > 0 {
+					_ = json.Unmarshal(refRaw, &ref)
+				}
+				ensureFedOT := func(otName string) string {
+					key := consumerOnt + "." + otName
+					id := "ot:" + key
+					addNode(spec.LineageNode{
+						ID:         id,
+						Kind:       spec.LineageNodeObjectType,
+						Layer:      4,
+						Label:      key,
+						ObjectType: key,
+						Metadata: map[string]string{
+							"federatedOntology": consumerOnt,
+							"consumerVersion":   strconv.FormatInt(consumerVer, 10),
+							"alias":             alias,
+						},
+					})
+					return id
+				}
+				for _, rl := range ref.ReverseLinks {
+					if ont.ObjectTypes[rl.ProviderObjectType] == nil {
+						continue
+					}
+					cOTID := ensureFedOT(rl.ConsumerObjectType)
+					rlID := "link:" + consumerOnt + "." + rl.LinkType
+					addNode(spec.LineageNode{
+						ID:    rlID,
+						Kind:  spec.LineageNodeLinkType,
+						Layer: 4,
+						Label: consumerOnt + "." + rl.LinkType,
+						Metadata: map[string]string{
+							"federatedOntology": consumerOnt,
+							"reverseNavName":    rl.ReverseNavName,
+							"consumerNavName":   rl.ConsumerNavName,
+							"cardinality":       string(rl.Cardinality),
+						},
+					})
+					addEdge("ot:"+rl.ProviderObjectType, rlID, "FEDERATED_REVERSE_LINK")
+					addEdge(rlID, cOTID, "CONSUMED_BY_FEDERATED_OBJECT")
+				}
+				for _, dd := range ref.DerivedDependencies {
+					if ot := ont.ObjectTypes[dd.TargetType]; ot == nil || ot.Properties[dd.TargetField] == nil {
+						continue
+					}
+					cOTID := ensureFedOT(dd.LocalType)
+					cPropID := "prop:" + consumerOnt + "." + dd.LocalType + "." + dd.LocalProperty
+					addNode(spec.LineageNode{
+						ID:         cPropID,
+						Kind:       spec.LineageNodeProperty,
+						Layer:      4,
+						Label:      consumerOnt + "." + dd.LocalType + "." + dd.LocalProperty,
+						ObjectType: consumerOnt + "." + dd.LocalType,
+						Property:   dd.LocalProperty,
+						Metadata: map[string]string{
+							"federatedOntology": consumerOnt,
+							"linkName":          dd.LinkName,
+							"derived":           "true",
+						},
+					})
+					addEdge(cOTID, cPropID, "OWNS_PROPERTY")
+					addEdge("prop:"+dd.TargetType+"."+dd.TargetField, cPropID, "FEDERATED_DERIVED_CONSUMER")
+				}
+				for ifaceName, consumerOTs := range ref.InterfaceImplementations {
+					if ont.InterfaceTypes[ifaceName] == nil {
+						continue
+					}
+					for _, cot := range consumerOTs {
+						cOTID := ensureFedOT(cot)
+						addEdge("iface:"+ifaceName, cOTID, "FEDERATED_INTERFACE_CONSUMER")
+					}
+				}
+			}
+			if err := fedRows.Err(); err != nil {
+				fedRows.Close()
+				return err
+			}
+			fedRows.Close()
+		}
+
 		return nil
 	})
 	if err != nil {

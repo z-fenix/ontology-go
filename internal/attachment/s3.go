@@ -400,6 +400,13 @@ func (c *S3Client) EachObject(ctx context.Context, prefix string, fn func(key st
 	return c.eachObject(ctx, prefix, func(obj types.Object) { fn(*obj.Key, aws.ToInt64(obj.Size)) })
 }
 
+// EachObjectWithMeta calls fn with the key, size, and last-modified timestamp of every object under prefix.
+func (c *S3Client) EachObjectWithMeta(ctx context.Context, prefix string, fn func(key string, size int64, lastModified time.Time)) error {
+	return c.eachObject(ctx, prefix, func(obj types.Object) {
+		fn(*obj.Key, aws.ToInt64(obj.Size), aws.ToTime(obj.LastModified))
+	})
+}
+
 func (c *S3Client) eachObject(ctx context.Context, prefix string, fn func(types.Object)) error {
 	cli, err := c.client()
 	if err != nil {

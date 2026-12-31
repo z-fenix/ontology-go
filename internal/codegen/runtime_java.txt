@@ -987,13 +987,24 @@
         }
 
         public ObjectSetExpr searchAround(Name link) {
-            return searchAround(link.apiName());
+            return searchAround(link.apiName(), null);
+        }
+
+        public ObjectSetExpr searchAround(Name link, Where<?> edgeWhere) {
+            return searchAround(link.apiName(), edgeWhere);
         }
 
         public ObjectSetExpr searchAround(String link) {
+            return searchAround(link, null);
+        }
+
+        public ObjectSetExpr searchAround(String link, Where<?> edgeWhere) {
             Map<String, Object> sa = new LinkedHashMap<>();
             sa.put("from", raw);
             sa.put("link", java.util.Objects.requireNonNull(link, "link is required"));
+            if (edgeWhere != null) {
+                sa.put("edgeWhere", edgeWhere.toJson());
+            }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("searchAround", sa);
             return new ObjectSetExpr(m);
@@ -1983,6 +1994,7 @@
         Supplier<String> token;
         String scenarioId;
         String branch;
+        String purpose;
         String clientId;
         final Map<String, String> headers = new LinkedHashMap<>();
         Duration timeout = Duration.ofSeconds(30);
@@ -1993,13 +2005,14 @@
             this.queryUrl = queryUrl;
         }
 
-        ClientOptions(ClientOptions src, String scenarioId, String branch) {
+        ClientOptions(ClientOptions src, String scenarioId, String branch, String purpose) {
             this.queryUrl = src.queryUrl;
             this.actionUrl = src.actionUrl;
             this.agentUrl = src.agentUrl;
             this.token = src.token;
             this.scenarioId = scenarioId;
             this.branch = branch;
+            this.purpose = purpose;
             this.clientId = src.clientId;
             this.headers.putAll(src.headers);
             this.timeout = src.timeout;
@@ -2027,6 +2040,12 @@
         /** Optional Ontology global branch name forwarded as X-Onto-Branch. */
         public ClientOptions branch(String name) {
             this.branch = name;
+            return this;
+        }
+
+        /** Optional PBAC purpose code forwarded as X-Onto-Purpose. */
+        public ClientOptions purpose(String code) {
+            this.purpose = code;
             return this;
         }
 
@@ -2082,11 +2101,15 @@
         }
 
         Transport withScenario(String scenarioId) {
-            return new Transport(ontology, new ClientOptions(options, scenarioId, options.branch), http, defaultClientId);
+            return new Transport(ontology, new ClientOptions(options, scenarioId, options.branch, options.purpose), http, defaultClientId);
         }
 
         Transport withBranch(String branch) {
-            return new Transport(ontology, new ClientOptions(options, options.scenarioId, branch), http, defaultClientId);
+            return new Transport(ontology, new ClientOptions(options, options.scenarioId, branch, options.purpose), http, defaultClientId);
+        }
+
+        Transport withPurpose(String purpose) {
+            return new Transport(ontology, new ClientOptions(options, options.scenarioId, options.branch, purpose), http, defaultClientId);
         }
 
         Transport withContext(String scenarioId, String branch) {
@@ -2095,7 +2118,8 @@
                     new ClientOptions(
                             options,
                             scenarioId != null ? scenarioId : options.scenarioId,
-                            branch != null ? branch : options.branch),
+                            branch != null ? branch : options.branch,
+                            options.purpose),
                     http,
                     defaultClientId);
         }
@@ -2157,6 +2181,9 @@
             if (options.branch != null && !options.branch.isEmpty()) {
                 merged.put("X-Onto-Branch", options.branch);
             }
+            if (options.purpose != null && !options.purpose.isEmpty()) {
+                merged.put("X-Onto-Purpose", options.purpose);
+            }
             if (extra != null) {
                 merged.putAll(extra);
             }
@@ -2205,6 +2232,9 @@
             }
             if (options.branch != null && !options.branch.isEmpty()) {
                 merged.put("X-Onto-Branch", options.branch);
+            }
+            if (options.purpose != null && !options.purpose.isEmpty()) {
+                merged.put("X-Onto-Purpose", options.purpose);
             }
             if (extra != null) {
                 merged.putAll(extra);
@@ -2305,6 +2335,9 @@
             }
             if (options.branch != null && !options.branch.isEmpty()) {
                 merged.put("X-Onto-Branch", options.branch);
+            }
+            if (options.purpose != null && !options.purpose.isEmpty()) {
+                merged.put("X-Onto-Purpose", options.purpose);
             }
             if (extra != null) {
                 merged.putAll(extra);
@@ -2989,6 +3022,15 @@
         public ObjectSetExpr asExpr() {
             return ObjectSetExpr.baseObject(type);
         }
+
+        /** Traverses a link from this object type with optional edgeWhere filter. */
+        public ObjectSetExpr searchAround(L link) {
+            return asExpr().searchAround(link);
+        }
+
+        public ObjectSetExpr searchAround(L link, Where<?> edgeWhere) {
+            return asExpr().searchAround(link, edgeWhere);
+        }
     }
 
     /** Typed access to an interface type across all implementing object types. */
@@ -3199,6 +3241,10 @@
 
         public ObjectSetExpr searchAround(String link) {
             return asExpr().searchAround(link);
+        }
+
+        public ObjectSetExpr searchAround(String link, Where<?> edgeWhere) {
+            return asExpr().searchAround(link, edgeWhere);
         }
 
         public ObjectSetExpr narrowTo(String objectType) {
@@ -4755,5 +4801,57 @@
                     pNodes, pEdges,
                     Json.str(d.get("asOf")),
                     ver == null ? 0L : ver.longValue());
+        }
+    }
+
+    /** Formats a symbolic cross-step reference token ({{$batch.<stepId>}}) for atomic heterogeneous applyBatch. */
+    public static String batchRef(String stepId) {
+        return "{{$batch." + java.util.Objects.requireNonNull(stepId, "stepId is required") + "}}";
+    }
+
+    /** Formats a symbolic cross-step field reference token ({{$batch.<stepId>.<field>}}). */
+    public static String batchRef(String stepId, String field) {
+        if (field == null || field.isEmpty()) {
+            return batchRef(stepId);
+        }
+        return "{{$batch." + java.util.Objects.requireNonNull(stepId, "stepId is required") + "." + field + "}}";
+    }
+
+    /** One heterogeneous step inside Client.applyBatch (POST /actions/applyBatch). */
+    public record HeterogeneousBatchStep(String id, String actionType, Map<String, Object> parameters,
+            String idempotencyKey, Boolean returnEdits) {
+        Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            if (id != null && !id.isEmpty()) {
+                m.put("stepId", id);
+            }
+            m.put("actionType", java.util.Objects.requireNonNull(actionType, "actionType is required"));
+            m.put("parameters", parameters == null ? new LinkedHashMap<>() : parameters);
+            if (Boolean.TRUE.equals(returnEdits)) {
+                m.put("returnEdits", Boolean.TRUE);
+            }
+            return m;
+        }
+    }
+
+    /** Client operations for parameterized Live Reports and watermarked dossier generation (/reports/*). */
+    public static final class ReportsApi {
+        private final Transport transport;
+
+        ReportsApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public Map<String, Object> render(String reportId, Map<String, Object> parameters) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (parameters != null && !parameters.isEmpty()) {
+                body.put("parameters", parameters);
+            }
+            return transport.request("query", "POST", "/reports/" + Transport.enc(reportId) + "/render", body, null);
+        }
+
+        public Map<String, Object> generateDossiers(String reportId, Map<String, Object> req) {
+            return transport.request("query", "POST", "/reports/" + Transport.enc(reportId) + "/generate-dossiers",
+                    req == null ? new LinkedHashMap<>() : req, null);
         }
     }

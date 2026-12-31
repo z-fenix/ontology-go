@@ -224,3 +224,20 @@ class TypedAgentClient:
             body,
         )
         return _agent_feedback(d)
+
+    def clarify(self, session_id: str, clarification_id: str, answers: Mapping[str, Any], *,
+                sync: bool = True) -> AgentSendResult:
+        """Submits structured clarification answers to resume a WAITING_CLARIFICATION session."""
+        body: JSONObject = {
+            "clarificationId": clarification_id,
+            "answers": dict(answers),
+            "sync": sync,
+        }
+        d = self._t.request("agent", "POST", "/sessions/" + _q(session_id) + "/clarify", body)
+        return AgentSendResult(
+            session=_agent_session(_dict(d.get("session"))),
+            answer=_str(d.get("answer")),
+            status=_str(d.get("status")),
+            messages=[_agent_message(_dict(m)) for m in _list(d.get("messages"))],
+            approvals=[_dict(a) for a in _list(d.get("approvals"))],
+        )

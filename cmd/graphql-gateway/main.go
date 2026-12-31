@@ -56,6 +56,7 @@ func main() {
 	omsActor := envOr("ONTO_OMS_ACTOR", service)
 	queryURL := envOr("ONTO_QUERY_URL", "http://localhost:8082")
 	actionURL := envOr("ONTO_ACTION_URL", "http://localhost:8081")
+	agentURL := envOr("ONTO_AGENT_URL", "")
 	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 2, func(ont string) omsclient.Loader {
 		loader := omsclient.NewHTTPLoader(omsURL, ont)
 		loader.Token = omsToken
@@ -68,12 +69,14 @@ func main() {
 		Backend: &mcp.Backend{
 			QueryURL:  queryURL,
 			ActionURL: actionURL,
+			AgentURL:  agentURL,
 			Ontology:  ontology,
 		},
 		BackendFor: func(ont string) graphqlgw.Backend {
 			return &mcp.Backend{
 				QueryURL:  queryURL,
 				ActionURL: actionURL,
+				AgentURL:  agentURL,
 				Ontology:  ont,
 			}
 		},

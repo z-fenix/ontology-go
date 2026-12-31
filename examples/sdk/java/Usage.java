@@ -26,6 +26,7 @@ import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicParams;
 import com.acme.ontology.mro.MroOntology.FunctionResult;
 import com.acme.ontology.mro.MroOntology.GeoShape;
 import com.acme.ontology.mro.MroOntology.GroupBucket;
+import com.acme.ontology.mro.MroOntology.HeterogeneousBatchStep;
 import com.acme.ontology.mro.MroOntology.MediaDocument;
 import com.acme.ontology.mro.MroOntology.MediaSearchResponse;
 import com.acme.ontology.mro.MroOntology.Metric;
@@ -178,10 +179,10 @@ public final class Usage {
                 null, List.of(StatusTrackedField.status), List.of(Metric.count()));
         System.out.println(trackedAgg.groups().size());
 
-        // Composable ObjectSet algebra: multi-hop searchAround + 24h-TTL handle.
+        // Composable ObjectSet algebra: multi-hop searchAround with edgeWhere + 24h-TTL handle.
         ObjectSetExpr sinWorkOrders = client.objects.Aircraft.asExpr()
                 .filter(Where.eq(AircraftField.baseAirport, "SIN"))
-                .searchAround(AircraftLink.workOrders)
+                .searchAround(AircraftLink.workOrders, Where.eq(WorkOrderField.status, "OPEN"))
                 .filter(Where.eq(WorkOrderField.status, "OPEN"));
         ObjectSetHandle handle = client.objectSets.create(sinWorkOrders);
         Page<OntologyObject<Map<String, Object>>> osPage = client.objectSets.search(
@@ -191,7 +192,15 @@ public final class Usage {
         // Copy-on-Write Scenario sandbox + global branch context + spatial GeoShape filters + S3 attachment staging.
         GeoShape geofence = GeoShape.polygon(List.of(List.of(
                 List.of(103.5, 1.1), List.of(104.2, 1.1), List.of(104.2, 1.6), List.of(103.5, 1.6), List.of(103.5, 1.1))));
-        Client branchClient = client.withBranch("feat/spatial-check");
+        Client branchClient = client.withBranch("feat/spatial-check").withPurpose("MAINTENANCE_OPS");
+        Map<String, Object> repOut = branchClient.reports().render("rpt-fleet", Map.of("region", "SIN"));
+        Map<String, Object> dosOut = branchClient.reports().generateDossiers("rpt-fleet", Map.of("mode", "SINGLE_PDF"));
+        Map<String, Object> hetOut = branchClient.applyBatch(List.of(
+                new HeterogeneousBatchStep("step1", "assignWorkOrder", Map.of("workOrder", "WO-1", "technician", "T-1"), null, Boolean.TRUE),
+                new HeterogeneousBatchStep("step2", "assignWorkOrder", Map.of("workOrder", MroOntology.batchRef("step1"), "technician", "T-2"), null, null)
+        ), true);
+        AgentSendResult clrOut = branchClient.agents.mroCopilot.clarify("sess-1", "clr-1", Map.of("priority", "HIGH"), true);
+        System.out.println(repOut.size() + " " + dosOut.size() + " " + hetOut.size() + " " + clrOut.status());
         branchClient.objects.Aircraft.search(Where.and(
                 Where.withinPolygon(AircraftField.baseAirport, geofence),
                 Where.intersects(AircraftField.baseAirport, geofence),

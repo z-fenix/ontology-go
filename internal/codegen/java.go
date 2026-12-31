@@ -934,6 +934,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final ProcessApi process;
         public final EntityResolutionApi entityResolution;
         public final GraphApi graph;
+        public final ReportsApi reports;
 `)
 	if withMedia {
 		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
@@ -962,6 +963,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.process = new ProcessApi(t);
             this.entityResolution = new EntityResolutionApi(t);
             this.graph = new GraphApi(t);
+            this.reports = new ReportsApi(t);
 `)
 	if withMedia {
 		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")
@@ -1013,6 +1015,25 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             return this.graph;
         }
 
+        /** Accessor for parameterized Live Reports and watermarked dossier generation. */
+        public ReportsApi reports() {
+            return this.reports;
+        }
+
+        /** Executes a heterogeneous cross-action batch (POST /actions/applyBatch) supporting {{$batch.<stepId>}} and atomic mode. */
+        public Map<String, Object> applyBatch(List<HeterogeneousBatchStep> requests, boolean atomic) {
+            List<Object> wire = new ArrayList<>();
+            if (requests != null) {
+                for (HeterogeneousBatchStep step : requests) {
+                    wire.add(step.toJson());
+                }
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("atomic", Boolean.valueOf(atomic));
+            body.put("requests", wire);
+            return transport.request("action", "POST", "/actions/applyBatch", body, null);
+        }
+
         /** Cross-type or interface-scoped hybrid search with global RRF ranking and redaction-safe highlights. */
         public SearchResultPage<Map<String, Object>> multiObjectHybridSearch(String query, List<String> objectTypes,
                 String interfaceType, String mode, Integer pageSize, Boolean highlight) {
@@ -1057,6 +1078,11 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */
         public Client withBranch(String branch) {
             return new Client(transport.withBranch(branch));
+        }
+
+        /** Returns a client whose reads, reports, and action applies carry PBAC purpose header (X-Onto-Purpose). */
+        public Client withPurpose(String purpose) {
+            return new Client(transport.withPurpose(purpose));
         }
 
         /** Returns a client scoped to the specified scenarioId and/or branch headers. */

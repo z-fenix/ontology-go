@@ -104,17 +104,20 @@ func TestResolveInstallPlanTopologyConflictsCyclesAndOwnership(t *testing.T) {
 		t.Fatalf("expected MISSING_DEPENDENCY, got %v", err)
 	}
 
-	// 4. Version conflict -> VERSION_CONFLICT (note 2.0.0 is yanked!).
+	// 4. Version conflict -> PACKAGE_DEPENDENCY_CONFLICT (note 2.0.0 is yanked!).
 	_, err = ResolveInstallPlan(PackageManifest{
 		Name:         "future-app",
 		Version:      "1.0.0",
 		Dependencies: []PackageDependency{{Name: "core-base", VersionRange: ">=2.0.0"}},
 	}, nil, registry)
-	if !errors.As(err, &depErr) || depErr.Code != "VERSION_CONFLICT" {
-		t.Fatalf("expected VERSION_CONFLICT, got %v", err)
+	if !errors.As(err, &depErr) || depErr.Code != CodePackageDependencyConflict {
+		t.Fatalf("expected PACKAGE_DEPENDENCY_CONFLICT, got %v", err)
+	}
+	if paths, _ := depErr.Details["conflictPaths"].([]string); len(paths) == 0 {
+		t.Fatalf("expected non-empty conflictPaths in details, got %+v", depErr.Details)
 	}
 
-	// 5. Circular dependency -> DEPENDENCY_CYCLE.
+	// 5. Circular dependency -> PACKAGE_DEPENDENCY_CYCLE.
 	cyclicReg := []ReleaseSummary{
 		{Name: "pkg-b", Version: "1.0.0", Dependencies: []PackageDependency{{Name: "pkg-a", VersionRange: "^1.0.0"}}},
 	}
@@ -123,8 +126,8 @@ func TestResolveInstallPlanTopologyConflictsCyclesAndOwnership(t *testing.T) {
 		Version:      "1.0.0",
 		Dependencies: []PackageDependency{{Name: "pkg-b", VersionRange: "^1.0.0"}},
 	}, nil, cyclicReg)
-	if !errors.As(err, &depErr) || depErr.Code != "DEPENDENCY_CYCLE" {
-		t.Fatalf("expected DEPENDENCY_CYCLE, got %v", err)
+	if !errors.As(err, &depErr) || depErr.Code != CodePackageDependencyCycle {
+		t.Fatalf("expected PACKAGE_DEPENDENCY_CYCLE, got %v", err)
 	}
 
 	// 6. Cross-package asset ownership conflict detection.
@@ -146,19 +149,71 @@ func TestResolveInstallPlanTopologyConflictsCyclesAndOwnership(t *testing.T) {
 		t.Fatalf("self-upgrade must not conflict: %+v", selfConflicts)
 	}
 
-	// 7. PACKAGE_IN_USE guard when uninstalling or rolling back a depended-on package.
+	// 7. PACKAGE_STILL_REQUIRED guard when uninstalling or rolling back a depended-on package.
 	active := []InstalledSummary{
 		{PackageName: "core-base", PackageVersion: "1.2.0"},
 		{PackageName: "ops-app", PackageVersion: "1.0.0", Dependencies: []PackageDependency{{Name: "core-base", VersionRange: "^1.2.0"}}},
 	}
-	if inUse := CheckDependentsBeforeChange("core-base", "", active); inUse == nil || inUse.Code != "PACKAGE_IN_USE" {
-		t.Fatalf("expected PACKAGE_IN_USE on uninstall, got %v", inUse)
+	if inUse := CheckDependentsBeforeChange("core-base", "", active); inUse == nil || inUse.Code != CodePackageStillRequired {
+		t.Fatalf("expected PACKAGE_STILL_REQUIRED on uninstall, got %v", inUse)
 	}
-	if inUse := CheckDependentsBeforeChange("core-base", "1.0.0", active); inUse == nil || inUse.Code != "PACKAGE_IN_USE" {
-		t.Fatalf("expected PACKAGE_IN_USE on incompatible rollback to 1.0.0, got %v", inUse)
+	if inUse := CheckDependentsBeforeChange("core-base", "1.0.0", active); inUse == nil || inUse.Code != CodePackageStillRequired {
+		t.Fatalf("expected PACKAGE_STILL_REQUIRED on incompatible rollback to 1.0.0, got %v", inUse)
 	}
 	if okRollback := CheckDependentsBeforeChange("core-base", "1.2.1", active); okRollback != nil {
 		t.Fatalf("compatible version 1.2.1 should pass: %v", okRollback)
+	}
+
+	// 8. Diamond Max-Satisfying SemVer backtracking + disjoint conflict path tree.
+	diamondReg := []ReleaseSummary{
+		{Name: "core", Version: "1.0.0"},
+		{Name: "core", Version: "1.4.0"},
+		{Name: "core", Version: "2.0.0"},
+		// lib-a 1.2.0 requires core ^2.0.0, whereas lib-a 1.1.0 requires core ^1.0.0.
+		{Name: "lib-a", Version: "1.2.0", Dependencies: []PackageDependency{{Name: "core", VersionRange: "^2.0.0"}}},
+		{Name: "lib-a", Version: "1.1.0", Dependencies: []PackageDependency{{Name: "core", VersionRange: "^1.0.0"}}},
+		// lib-b 1.0.0 requires core ^1.0.0 -> forces backtracking lib-a from 1.2.0 -> 1.1.0 and picking core@1.4.0!
+		{Name: "lib-b", Version: "1.0.0", Dependencies: []PackageDependency{{Name: "core", VersionRange: "^1.0.0"}}},
+		// lib-c 1.0.0 strictly requires core >=3.0.0 (unsatisfiable) -> must report conflictPaths!
+		{Name: "lib-c", Version: "1.0.0", Dependencies: []PackageDependency{{Name: "core", VersionRange: ">=3.0.0"}}},
+	}
+	diamondSteps, err := ResolveInstallPlan(PackageManifest{
+		Name:    "diamond-app",
+		Version: "1.0.0",
+		Dependencies: []PackageDependency{
+			{Name: "lib-a", VersionRange: "^1.0.0"},
+			{Name: "lib-b", VersionRange: "^1.0.0"},
+		},
+	}, nil, diamondReg)
+	if err != nil {
+		t.Fatalf("diamond backtracking ResolveInstallPlan: %v", err)
+	}
+	byPkg := map[string]string{}
+	for _, st := range diamondSteps {
+		byPkg[st.PackageName] = st.Version
+	}
+	if byPkg["lib-a"] != "1.1.0" || byPkg["lib-b"] != "1.0.0" || byPkg["core"] != "1.4.0" {
+		t.Fatalf("expected backtracked max-satisfying versions lib-a=1.1.0 lib-b=1.0.0 core=1.4.0, got %+v", diamondSteps)
+	}
+	if diamondSteps[0].PackageName != "core" || diamondSteps[len(diamondSteps)-1].PackageName != "diamond-app" {
+		t.Fatalf("expected core first and root last in topological order, got %+v", diamondSteps)
+	}
+
+	// Disjoint diamond conflict reports PACKAGE_DEPENDENCY_CONFLICT with both conflicting chains in conflictPaths.
+	_, err = ResolveInstallPlan(PackageManifest{
+		Name:    "disjoint-app",
+		Version: "1.0.0",
+		Dependencies: []PackageDependency{
+			{Name: "lib-b", VersionRange: "^1.0.0"},
+			{Name: "lib-c", VersionRange: "^1.0.0"},
+		},
+	}, nil, diamondReg)
+	if !errors.As(err, &depErr) || depErr.Code != CodePackageDependencyConflict {
+		t.Fatalf("expected PACKAGE_DEPENDENCY_CONFLICT for disjoint diamond, got %v", err)
+	}
+	cPaths, _ := depErr.Details["conflictPaths"].([]string)
+	if len(cPaths) < 2 {
+		t.Fatalf("expected >=2 conflictPaths for disjoint diamond, got %+v", depErr.Details)
 	}
 
 	// 8. FormatVersion 2 archive round-trip preserves dependencies and ownedAssets.

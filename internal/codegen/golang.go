@@ -34,6 +34,7 @@ var goRuntimeNames = func() map[string]bool {
 			"TimeSeriesRollupRequest TimeSeriesRollupBucket TimeSeriesRollupGroup TimeSeriesRollupResult TimeSeriesCorrelateRequest TimeSeriesLagCorrelation TimeSeriesCorrelateResult TimeSeriesEventsOverlayRequest TimeSeriesOverlayEvent TimeSeriesEventsOverlayResult TimeSeriesClient " +
 			"ObjectSetDef ObjectSetHandle SavedObjectSet SavedObjectSetListOptions SavedObjectSetsClient WatchEvent WatchOptions " +
 			"CriterionResult LinkEdit EditSummary ActionValidation ActionResult ApplyOptions ScheduleOptions BatchOptions BatchItem " +
+			"BatchRef HeterogeneousBatchStep HeterogeneousBatchItem HeterogeneousBatchResult ReportsClient " +
 			"UndoActionOptions UndoActionResult ActionRunsClient " +
 			"CipherDecryptResult CipherClient ScheduledAction ScheduledActionsClient " +
 			"ObjectWritebackSinkStatus ObjectWritebackStatus BatchWritebackStatusResult " +
@@ -692,6 +693,7 @@ type Client struct {
 	Process          *ProcessClient
 	EntityResolution *EntityResolutionClient
 	Graph            *GraphClient
+	Reports          *ReportsClient
 `)
 	if withMedia {
 		b.WriteString("\tMediaSets       *MediaSetsClient\n\tMedia           *MediaSetsClient\n")
@@ -721,7 +723,7 @@ func buildClient(t *Transport) *Client {
 		fmt.Fprintf(&b, "\t\t\t%s: &InterfaceSet[%sProperties]{t: t, APIName: %s},\n",
 			ifaceField[iname], ifaceTypeOf[iname], quote(iname))
 	}
-	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tSavedObjectSets: &SavedObjectSetsClient{t: t},\n\t\tTimeSeries: &TimeSeriesClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tActionRuns: &ActionRunsClient{t: t},\n\t\tActionJobs: &ActionJobsClient{t: t},\n\t\tCipher: &CipherClient{t: t},\n\t\tScheduledActions: &ScheduledActionsClient{t: t},\n\t\tSecurity: &SecurityClient{t: t},\n\t\tProcess: &ProcessClient{t: t},\n\t\tEntityResolution: &EntityResolutionClient{t: t},\n\t\tGraph: &GraphClient{t: t},\n")
+	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tSavedObjectSets: &SavedObjectSetsClient{t: t},\n\t\tTimeSeries: &TimeSeriesClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tActionRuns: &ActionRunsClient{t: t},\n\t\tActionJobs: &ActionJobsClient{t: t},\n\t\tCipher: &CipherClient{t: t},\n\t\tScheduledActions: &ScheduledActionsClient{t: t},\n\t\tSecurity: &SecurityClient{t: t},\n\t\tProcess: &ProcessClient{t: t},\n\t\tEntityResolution: &EntityResolutionClient{t: t},\n\t\tGraph: &GraphClient{t: t},\n\t\tReports: &ReportsClient{t: t},\n")
 	if withMedia {
 		b.WriteString("\t\tMediaSets: mediaSets,\n\t\tMedia: mediaSets,\n")
 	}
@@ -745,6 +747,22 @@ func buildClient(t *Transport) *Client {
 	}
 	b.WriteString(`		},
 	}
+}
+
+// ApplyBatch executes a heterogeneous cross-action batch (POST /actions/applyBatch) supporting {{$batch.<stepID>}}.
+func (c *Client) ApplyBatch(ctx context.Context, requests []HeterogeneousBatchStep, opts ...BatchOptions) (*HeterogeneousBatchResult, error) {
+	atomic := true
+	if len(opts) > 0 {
+		atomic = opts[0].Atomic
+	}
+	var out HeterogeneousBatchResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/actions/applyBatch", map[string]any{
+		"atomic":   atomic,
+		"requests": requests,
+	}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // UndoAction reverts a previously committed action run by RID with optimistic concurrency checks.
@@ -778,6 +796,11 @@ func (c *Client) WithScenario(scenarioID string) *Client {
 // WithBranch returns a client whose reads and action applies target global branch (X-Onto-Branch).
 func (c *Client) WithBranch(branch string) *Client {
 	return buildClient(c.t.withBranch(branch))
+}
+
+// WithPurpose returns a client whose reads, reports, and action applies carry PBAC purpose header (X-Onto-Purpose).
+func (c *Client) WithPurpose(purpose string) *Client {
+	return buildClient(c.t.withPurpose(purpose))
 }
 
 // WithContext returns a client scoped to the specified scenarioID and/or branch headers.

@@ -79,6 +79,7 @@ type UpgradePackageInput struct {
 	TargetVersion       string            `json:"targetVersion,omitempty"`
 	Bindings            map[string]string `json:"bindings,omitempty"`
 	InstallDependencies bool              `json:"installDependencies,omitempty"`
+	ResolveDependencies bool              `json:"resolveDependencies,omitempty"`
 	AllowTighten        bool              `json:"allowConstraintTightening,omitempty"`
 }
 
@@ -408,11 +409,42 @@ func (s *Store) UpdatePackageInstallStatus(ctx context.Context, id, status strin
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `
+	var targetOnt, pkgName, pkgVer string
+	var rawOwned []byte
+	err = tx.QueryRow(ctx, `
 UPDATE oms.package_install SET status = $3
-WHERE org_id = $1 AND id = $2`, orgID, id, status)
+WHERE org_id = $1 AND id = $2
+RETURNING target_ontology, package_name, package_version, owned_assets`, orgID, id, status).
+		Scan(&targetOnt, &pkgName, &pkgVer, &rawOwned)
 	if err != nil {
 		return err
+	}
+	if status != PackageStatusActive {
+		if _, err := tx.Exec(ctx, `
+DELETE FROM oms.package_asset_lock
+WHERE org_id = $1 AND install_id = $2`, orgID, id); err != nil {
+			return err
+		}
+	} else if len(rawOwned) > 0 {
+		var owned pkgbundle.AssetOwnership
+		if json.Unmarshal(rawOwned, &owned) == nil {
+			if _, err := tx.Exec(ctx, `
+DELETE FROM oms.package_asset_lock
+WHERE org_id = $1 AND target_ontology = $2 AND package_name = $3`, orgID, targetOnt, pkgName); err != nil {
+				return err
+			}
+			for _, entry := range owned.Entries() {
+				if _, err := tx.Exec(ctx, `
+INSERT INTO oms.package_asset_lock
+  (org_id, target_ontology, asset_kind, asset_name, package_name, package_version, install_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (org_id, target_ontology, asset_kind, asset_name) DO UPDATE
+  SET package_name = EXCLUDED.package_name, package_version = EXCLUDED.package_version, install_id = EXCLUDED.install_id, locked_at = now()`,
+					orgID, targetOnt, entry.AssetKind, entry.AssetName, pkgName, pkgVer, id); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -709,7 +741,7 @@ func (s *Service) applySingleParsedPackage(
 		for _, c := range conflicts {
 			parts = append(parts, fmt.Sprintf("%s %q already owned by %s", c.AssetKind, c.AssetName, c.OwnerPackage))
 		}
-		return nil, nil, nil, apperr.Conflict("ASSET_OWNERSHIP_CONFLICT",
+		return nil, nil, nil, apperr.Conflict(pkgbundle.CodePackageAssetConflict,
 			"package %s@%s conflicts with installed assets in %q: %s",
 			parsed.Manifest.Name, parsed.Manifest.Version, target, strings.Join(parts, "; ")).
 			WithDetails(map[string]any{"conflicts": conflicts})
@@ -922,7 +954,8 @@ func (s *Service) UpgradePackage(ctx context.Context, in UpgradePackageInput, ac
 		PackageVersion:      targetVer,
 		TargetOntology:      target,
 		Bindings:            in.Bindings,
-		InstallDependencies: in.InstallDependencies,
+		InstallDependencies: in.InstallDependencies || in.ResolveDependencies,
+		ResolveDependencies: in.ResolveDependencies,
 		AllowTighten:        in.AllowTighten,
 	}, actor)
 	if err != nil {

@@ -574,6 +574,32 @@ func (f *fakeBackend) ApplyBatch(_ context.Context, h http.Header, action string
 	}, nil
 }
 
+func (f *fakeBackend) ApplyHeterogeneousBatch(_ context.Context, h http.Header, requests []map[string]any, atomic bool) (map[string]any, error) {
+	f.record(call{op: "applyHeterogeneousBatch", auth: h.Get("Authorization"), body: map[string]any{"atomic": atomic, "requests": requests, "purpose": h.Get("X-Onto-Purpose")}})
+	return map[string]any{
+		"atomic": atomic,
+		"results": []any{
+			map[string]any{"index": float64(0), "id": "createStep", "result": map[string]any{"actionRid": "ri.run.hb.0", "status": "COMMITTED"}},
+			map[string]any{"index": float64(1), "id": "assignStep", "result": map[string]any{"actionRid": "ri.run.hb.1", "status": "COMMITTED"}},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) RenderReport(_ context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "renderReport:" + reportID, auth: h.Get("Authorization"), body: map[string]any{"payload": body, "purpose": h.Get("X-Onto-Purpose")}})
+	return map[string]any{"reportId": reportID, "title": "Fleet Summary", "sections": []any{}}, nil
+}
+
+func (f *fakeBackend) GenerateReportDossiers(_ context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "generateDossiers:" + reportID, auth: h.Get("Authorization"), body: body})
+	return map[string]any{"jobId": "dos_1", "reportId": reportID, "status": "COMPLETED", "itemCount": 2}, nil
+}
+
+func (f *fakeBackend) ClarifyAgentSession(_ context.Context, h http.Header, sessionID string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "clarifyAgentSession:" + sessionID, auth: h.Get("Authorization"), body: body})
+	return map[string]any{"sessionId": sessionID, "status": "IDLE", "clarificationAccepted": true}, nil
+}
+
 func (f *fakeBackend) UndoAction(_ context.Context, h http.Header, actionRID string, body map[string]any) (map[string]any, error) {
 	f.record(call{op: "undo:" + actionRID, auth: h.Get("Authorization"), body: body})
 	return map[string]any{

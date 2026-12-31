@@ -173,4 +173,24 @@
                     body, null);
             return parseFeedback(d);
         }
+
+        /** Submits structured clarification answers to resume a WAITING_CLARIFICATION session. */
+        public AgentSendResult clarify(String sessionId, String clarificationId, Map<String, Object> answers, boolean sync) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("clarificationId", java.util.Objects.requireNonNull(clarificationId, "clarificationId is required"));
+            body.put("answers", answers == null ? new LinkedHashMap<>() : answers);
+            body.put("sync", Boolean.valueOf(sync));
+            Map<String, Object> d = transport.request("agent", "POST",
+                    "/sessions/" + Transport.enc(sessionId) + "/clarify", body, null);
+            List<AgentMessage> msgs = new ArrayList<>();
+            for (Object x : Json.list(d.get("messages"))) {
+                msgs.add(parseMessage(Json.obj(x)));
+            }
+            List<Map<String, Object>> approvals = new ArrayList<>();
+            for (Object x : Json.list(d.get("approvals"))) {
+                approvals.add(Json.obj(x));
+            }
+            return new AgentSendResult(parseSession(Json.obj(d.get("session"))),
+                    Json.str(d.get("answer")), Json.str(d.get("status")), msgs, approvals);
+        }
     }

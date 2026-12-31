@@ -729,6 +729,46 @@ export function PackageMarketplaceView({
               </table>
             </div>
           )}
+          {installed.some((r) => (r.status || "ACTIVE") === "ACTIVE") && (
+            <div
+              className="border-t px-4 py-3 flex flex-col gap-2"
+              style={{ borderColor: "var(--border-subtle)" }}
+              data-testid="pkg-dependency-topology-panel"
+            >
+              <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                <GitBranch size={13} style={{ color: "var(--accent)" }} />
+                {t("packages.topologyTreeHeading")}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {installed
+                  .filter((r) => (r.status || "ACTIVE") === "ACTIVE")
+                  .map((r) => {
+                    const deps = r.manifest?.dependencies || [];
+                    return (
+                      <div
+                        key={`topo-${r.id}`}
+                        className="rounded-md border px-2.5 py-1.5 text-[11.5px] font-mono-num flex flex-wrap items-center gap-1.5"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      >
+                        <strong style={{ color: "var(--text-primary)" }}>
+                          {r.packageName}@{r.packageVersion}
+                        </strong>
+                        <Badge tone="neutral" mono>{r.targetOntology}</Badge>
+                        {deps.length === 0 ? (
+                          <span style={{ color: "var(--text-muted)" }}>· {t("packages.rootPackageTag")}</span>
+                        ) : (
+                          deps.map((d) => (
+                            <Badge key={d.name} tone="blue" mono>
+                              → {d.name} {d.versionRange}
+                            </Badge>
+                          ))
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -1012,7 +1052,11 @@ export function PackageMarketplaceView({
 
                   {/* Topological Execution Plan */}
                   {activeSteps.length > 0 && (
-                    <div className="rounded-lg border p-3 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                      data-testid="pkg-plan-topology-tree"
+                    >
                       <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
                         <GitBranch size={13} style={{ color: "var(--accent)" }} />
                         {t("packages.planHeading")}
@@ -1029,6 +1073,11 @@ export function PackageMarketplaceView({
                             <span className="font-mono-num font-medium">
                               {st.packageName}@{st.version}
                             </span>
+                            {st.requiredBy && (
+                              <span className="text-[11px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+                                ← {t("packages.requiredByLabel", { pkg: st.requiredBy })}
+                              </span>
+                            )}
                             <Badge tone="neutral" mono>
                               {t(`packages.planSource_${st.source}`, st.source)}
                             </Badge>
@@ -1142,6 +1191,7 @@ export function PackageMarketplaceView({
                     <th>{t("packages.colPkgVer")}</th>
                     <th>{t("packages.colSignature")}</th>
                     <th>{t("packages.colTarget")}</th>
+                    <th>{t("packages.colDepsAndLocks")}</th>
                     <th>{t("packages.colActiveVer")}</th>
                     <th>{t("packages.colStatus")}</th>
                     <th>{t("packages.colInstalledBy")}</th>
@@ -1167,6 +1217,52 @@ export function PackageMarketplaceView({
                         </td>
                         <td className="font-mono-num text-[12px]">
                           {rec.sourceOntology} → <strong>{rec.targetOntology}</strong>
+                        </td>
+                        <td className="text-[11.5px]" data-testid={`pkg-deps-locks-${rec.packageName}`}>
+                          {(() => {
+                            const own = rec.ownedAssets || {};
+                            const lockCount =
+                              (own.objectTypes?.length || 0) +
+                              (own.interfaces?.length || 0) +
+                              (own.sharedProperties?.length || 0) +
+                              (own.linkTypes?.length || 0) +
+                              (own.actionTypes?.length || 0) +
+                              (own.functionTypes?.length || 0) +
+                              (own.objectViews?.length || 0) +
+                              (own.workshopApps?.length || 0) +
+                              (own.skillTypes?.length || 0) +
+                              (own.agentTypes?.length || 0) +
+                              (own.codeRules?.length || 0);
+                            const deps = rec.manifest?.dependencies || [];
+                            const resolved = rec.resolvedDependencies || [];
+                            return (
+                              <div className="flex flex-col gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge tone="blue" mono>
+                                    {t("packages.assetLockCount", { count: lockCount })}
+                                  </Badge>
+                                  {deps.length > 0 && (
+                                    <Badge tone="ai" mono>
+                                      {t("packages.depEdgeCount", { count: deps.length })}
+                                    </Badge>
+                                  )}
+                                </div>
+                                {deps.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 font-mono-num text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                    {deps.map((d) => {
+                                      const matched = resolved.find((s) => s.packageName === d.name);
+                                      return (
+                                        <span key={d.name}>
+                                          ↳ {d.name} {d.versionRange}
+                                          {matched ? ` (${matched.version})` : ""}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td>
                           <Badge tone="green" mono>v{rec.installedVersion}</Badge>
@@ -1229,6 +1325,46 @@ export function PackageMarketplaceView({
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {installed.some((r) => (r.status || "ACTIVE") === "ACTIVE") && (
+            <div
+              className="border-t px-4 py-3 flex flex-col gap-2"
+              style={{ borderColor: "var(--border-subtle)" }}
+              data-testid="pkg-dependency-topology-panel"
+            >
+              <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                <GitBranch size={13} style={{ color: "var(--accent)" }} />
+                {t("packages.topologyTreeHeading")}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {installed
+                  .filter((r) => (r.status || "ACTIVE") === "ACTIVE")
+                  .map((r) => {
+                    const deps = r.manifest?.dependencies || [];
+                    return (
+                      <div
+                        key={`topo-${r.id}`}
+                        className="rounded-md border px-2.5 py-1.5 text-[11.5px] font-mono-num flex flex-wrap items-center gap-1.5"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      >
+                        <strong style={{ color: "var(--text-primary)" }}>
+                          {r.packageName}@{r.packageVersion}
+                        </strong>
+                        <Badge tone="neutral" mono>{r.targetOntology}</Badge>
+                        {deps.length === 0 ? (
+                          <span style={{ color: "var(--text-muted)" }}>· {t("packages.rootPackageTag")}</span>
+                        ) : (
+                          deps.map((d) => (
+                            <Badge key={d.name} tone="blue" mono>
+                              → {d.name} {d.versionRange}
+                            </Badge>
+                          ))
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           )}
         </Card>

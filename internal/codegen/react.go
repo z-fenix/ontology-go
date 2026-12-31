@@ -57,6 +57,8 @@ export interface OntologyHookOptions {
   scenarioId?: string;
   /** Override the active Ontology global branch (X-Onto-Branch) for this single hook call. */
   branch?: string;
+  /** Override the active PBAC purpose code (X-Onto-Purpose) for this single hook call. */
+  purpose?: string;
 }
 
 export interface OntologyQueryState<T> {
@@ -159,6 +161,7 @@ interface OntologyContextValue {
   client: OntologyClient;
   scenarioId?: string;
   branch?: string;
+  purpose?: string;
   bus: OntologyCacheBus;
 }
 
@@ -170,23 +173,26 @@ export interface OntologyProviderProps {
   scenarioId?: string;
   /** Optional Ontology global branch applied to all hooks rendered inside this provider. */
   branch?: string;
+  /** Optional PBAC purpose code (X-Onto-Purpose) applied to all hooks rendered inside this provider. */
+  purpose?: string;
   children: ReactNode;
 }
 
-/** Provides a typed OntologyClient, optional Copy-on-Write scenario/branch scope, and cache invalidation bus to React hooks. */
-export function OntologyProvider({ client, scenarioId, branch, children }: OntologyProviderProps) {
+/** Provides a typed OntologyClient, optional Copy-on-Write scenario/branch/purpose scope, and cache invalidation bus to React hooks. */
+export function OntologyProvider({ client, scenarioId, branch, purpose, children }: OntologyProviderProps) {
   const busRef = useRef<OntologyCacheBus | null>(null);
   if (!busRef.current) {
     busRef.current = new OntologyCacheBus();
   }
   const value = useMemo<OntologyContextValue>(
     () => ({
-      client: scenarioId || branch ? client.withContext({ scenarioId, branch }) : client,
+      client: scenarioId || branch || purpose ? client.withContext({ scenarioId, branch, purpose }) : client,
       scenarioId,
       branch,
+      purpose,
       bus: busRef.current!,
     }),
-    [client, scenarioId, branch],
+    [client, scenarioId, branch, purpose],
   );
   return createElement(OntologyContext.Provider, { value }, children);
 }
@@ -199,20 +205,22 @@ function useOntologyContext(): OntologyContextValue {
   return ctx;
 }
 
-/** Returns the active OntologyClient (already scoped to the provider's scenarioId/branch when set). */
-export function useOntologyClient(overrideScenarioId?: string, overrideBranch?: string): OntologyClient {
-  const { client, scenarioId, branch } = useOntologyContext();
+/** Returns the active OntologyClient (already scoped to the provider's scenarioId/branch/purpose when set). */
+export function useOntologyClient(overrideScenarioId?: string, overrideBranch?: string, overridePurpose?: string): OntologyClient {
+  const { client, scenarioId, branch, purpose } = useOntologyContext();
   return useMemo(() => {
     const needScen = overrideScenarioId !== undefined && overrideScenarioId !== scenarioId;
     const needBranch = overrideBranch !== undefined && overrideBranch !== branch;
-    if (needScen || needBranch) {
+    const needPurpose = overridePurpose !== undefined && overridePurpose !== purpose;
+    if (needScen || needBranch || needPurpose) {
       return client.withContext({
         ...(needScen ? { scenarioId: overrideScenarioId } : {}),
         ...(needBranch ? { branch: overrideBranch } : {}),
+        ...(needPurpose ? { purpose: overridePurpose } : {}),
       });
     }
     return client;
-  }, [client, scenarioId, branch, overrideScenarioId, overrideBranch]);
+  }, [client, scenarioId, branch, purpose, overrideScenarioId, overrideBranch, overridePurpose]);
 }
 
 /** Returns a function to manually invalidate cached query hooks for one or more object types. */
@@ -1252,6 +1260,131 @@ export function useDuplicateCandidates(
   return { data, loading, error, refetch: load };
 }
 
+/** Executes heterogeneous cross-action batches (POST /actions/applyBatch) with {{$batch.<stepId>}} support and automatic cache invalidation. */
+export function useBatchActions(opts: { scenarioId?: string; branch?: string; purpose?: string } = {}): {
+  applyBatch: (steps: HeterogeneousBatchStep[], batchOpts?: BatchApplyOptions) => Promise<HeterogeneousBatchResult>;
+  data: HeterogeneousBatchResult | null;
+  loading: boolean;
+  error: Error | null;
+  reset: () => void;
+} {
+  const client = useOntologyClient(opts.scenarioId, opts.branch, opts.purpose);
+  const invalidate = useOntologyInvalidation();
+  const [data, setData] = useState<HeterogeneousBatchResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const applyBatch = useCallback(
+    async (steps: HeterogeneousBatchStep[], batchOpts?: BatchApplyOptions) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await client.applyBatch(steps, batchOpts);
+        setData(res);
+        invalidate();
+        return res;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        setError(err);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client, invalidate],
+  );
+
+  const reset = useCallback(() => {
+    setData(null);
+    setError(null);
+  }, []);
+
+  return { applyBatch, data, loading, error, reset };
+}
+
+/** Runs global cross-object-type hybrid search with redaction-safe highlights. */
+export function useMultiObjectHybridSearch(
+  req: MultiObjectHybridSearchRequest | null | undefined,
+  opts?: OntologyHookOptions,
+): OntologyQueryState<SearchResultPage<string, Record<string, unknown>>> {
+  const client = useOntologyClient(opts?.scenarioId, opts?.branch, opts?.purpose);
+  const enabled = (opts?.enabled ?? true) && Boolean(req && req.query);
+  const reqKey = stableKey(req);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+  const [data, setData] = useState<SearchResultPage<string, Record<string, unknown>> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await client.multiObjectHybridSearch(reqRef.current);
+      setData(res);
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled, reqKey]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void load();
+  }, [enabled, load]);
+
+  return { data, loading, error, refetch: load };
+}
+
+/** Evaluates a parameterized Live Report and exposes dossier archive generation. */
+export function useReportRender(
+  reportId: string | null | undefined,
+  req?: ReportRenderRequest,
+  opts?: OntologyHookOptions,
+): OntologyQueryState<ReportRenderResult> & {
+  generateDossiers: (input: GenerateDossiersRequest) => Promise<GenerateDossiersResult>;
+} {
+  const client = useOntologyClient(opts?.scenarioId, opts?.branch, opts?.purpose);
+  const enabled = (opts?.enabled ?? true) && Boolean(reportId);
+  const reqKey = stableKey(req);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+  const [data, setData] = useState<ReportRenderResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const load = useCallback(async () => {
+    if (!enabled || !reportId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await client.reports.render(reportId, reqRef.current);
+      setData(res);
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled, reportId, reqKey]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void load();
+  }, [enabled, load]);
+
+  const generateDossiers = useCallback(
+    async (input: GenerateDossiersRequest) => {
+      if (!reportId) throw new Error("reportId is required");
+      return client.reports.generateDossiers(reportId, input);
+    },
+    [client, reportId],
+  );
+
+  return { data, loading, error, refetch: load, generateDossiers };
+}
+
 `)
 
 	for _, agName := range agents {
@@ -1262,8 +1395,8 @@ export function useDuplicateCandidates(
 			agDisp = ag.DisplayName
 		}
 		doc(&b, "", fmt.Sprintf("Returns the strongly-typed %s (%s) AI Agent client bound to the active OntologyClient.", agName, agDisp))
-		fmt.Fprintf(&b, `export function use%sAgent(opts?: { scenarioId?: string; branch?: string }): TypedAgentClient {
-  const client = useOntologyClient(opts?.scenarioId, opts?.branch);
+		fmt.Fprintf(&b, `export function use%sAgent(opts?: { scenarioId?: string; branch?: string; purpose?: string }): TypedAgentClient {
+  const client = useOntologyClient(opts?.scenarioId, opts?.branch, opts?.purpose);
   return client.agents.%s;
 }
 
@@ -1287,18 +1420,26 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"ComposeScenariosResult",
 		"DuplicateCandidateListOptions",
 		"DuplicateCandidateListResult",
+		"GenerateDossiersRequest",
+		"GenerateDossiersResult",
+		"HeterogeneousBatchResult",
+		"HeterogeneousBatchStep",
 		"MaterializeScenarioSweepRequest",
+		"MultiObjectHybridSearchRequest",
 		"OntologyClient",
 		"OntologyObject",
 		"PK",
 		"Page",
 		"QueryFunction",
+		"ReportRenderRequest",
+		"ReportRenderResult",
 		"SavedObjectSetAggregateRequest",
 		"SavedObjectSetSearchRequest",
 		"ScenarioSweepRequest",
 		"ScenarioSweepResult",
 		"ScheduleOptions",
 		"SearchRequest",
+		"SearchResultPage",
 		"TimeSeriesFormulaRequest",
 		"TimeSeriesFormulaResult",
 		"TimeSeriesRollupBucket",

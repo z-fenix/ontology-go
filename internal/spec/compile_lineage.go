@@ -11,34 +11,36 @@ import (
 type LineageNodeKind string
 
 const (
-	LineageNodeConnector        LineageNodeKind = "CONNECTOR"
-	LineageNodeDatasourceColumn LineageNodeKind = "DATASOURCE_COLUMN"
-	LineageNodePipeline         LineageNodeKind = "PIPELINE"
-	LineageNodePipelineColumn   LineageNodeKind = "PIPELINE_COLUMN"
-	LineageNodeMaterialization  LineageNodeKind = "MATERIALIZATION"
-	LineageNodeIcebergDataset   LineageNodeKind = "ICEBERG_DATASET"
-	LineageNodeDatasetColumn    LineageNodeKind = "DATASET_COLUMN"
-	LineageNodeObjectType       LineageNodeKind = "OBJECT_TYPE"
-	LineageNodeSharedProperty   LineageNodeKind = "SHARED_PROPERTY"
-	LineageNodeProperty         LineageNodeKind = "PROPERTY"
-	LineageNodeCodeRule         LineageNodeKind = "CODE_RULE"
-	LineageNodeLinkType         LineageNodeKind = "LINK_TYPE"
-	LineageNodeLinkProperty     LineageNodeKind = "LINK_PROPERTY"
-	LineageNodeInterfaceType    LineageNodeKind = "INTERFACE_TYPE"
-	LineageNodeActionType       LineageNodeKind = "ACTION_TYPE"
-	LineageNodeActionParam      LineageNodeKind = "ACTION_PARAMETER"
-	LineageNodeActionWrite      LineageNodeKind = "ACTION_WRITE"
-	LineageNodeFunctionType     LineageNodeKind = "FUNCTION_TYPE"
-	LineageNodeAutomationType   LineageNodeKind = "AUTOMATION_TYPE"
-	LineageNodeWebhook          LineageNodeKind = "WEBHOOK"
-	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
-	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
-	LineageNodeWorkshopWidget   LineageNodeKind = "WORKSHOP_WIDGET"
-	LineageNodeQuiverBoard      LineageNodeKind = "QUIVER_BOARD"
-	LineageNodeLiveReport       LineageNodeKind = "LIVE_REPORT"
-	LineageNodeWritebackSink    LineageNodeKind = "WRITEBACK_SINK"
-	LineageNodeAgentType        LineageNodeKind = "AGENT_TYPE"
-	LineageNodeSDKApplication   LineageNodeKind = "SDK_APPLICATION"
+	LineageNodeConnector         LineageNodeKind = "CONNECTOR"
+	LineageNodeDatasourceColumn  LineageNodeKind = "DATASOURCE_COLUMN"
+	LineageNodePipeline          LineageNodeKind = "PIPELINE"
+	LineageNodePipelineColumn    LineageNodeKind = "PIPELINE_COLUMN"
+	LineageNodeMaterialization   LineageNodeKind = "MATERIALIZATION"
+	LineageNodeIcebergDataset    LineageNodeKind = "ICEBERG_DATASET"
+	LineageNodeDatasetColumn     LineageNodeKind = "DATASET_COLUMN"
+	LineageNodeObjectType        LineageNodeKind = "OBJECT_TYPE"
+	LineageNodeSharedProperty    LineageNodeKind = "SHARED_PROPERTY"
+	LineageNodeProperty          LineageNodeKind = "PROPERTY"
+	LineageNodeCodeRule          LineageNodeKind = "CODE_RULE"
+	LineageNodeLinkType          LineageNodeKind = "LINK_TYPE"
+	LineageNodeLinkProperty      LineageNodeKind = "LINK_PROPERTY"
+	LineageNodeInterfaceType     LineageNodeKind = "INTERFACE_TYPE"
+	LineageNodeActionType        LineageNodeKind = "ACTION_TYPE"
+	LineageNodeActionParam       LineageNodeKind = "ACTION_PARAMETER"
+	LineageNodeActionWrite       LineageNodeKind = "ACTION_WRITE"
+	LineageNodeFunctionType      LineageNodeKind = "FUNCTION_TYPE"
+	LineageNodeAutomationType    LineageNodeKind = "AUTOMATION_TYPE"
+	LineageNodeEventSubscription LineageNodeKind = "EVENT_SUBSCRIPTION"
+	LineageNodeWebhook           LineageNodeKind = "WEBHOOK"
+	LineageNodeObjectView        LineageNodeKind = "OBJECT_VIEW"
+	LineageNodeWorkshopApp       LineageNodeKind = "WORKSHOP_APP"
+	LineageNodeWorkshopWidget    LineageNodeKind = "WORKSHOP_WIDGET"
+	LineageNodeQuiverBoard       LineageNodeKind = "QUIVER_BOARD"
+	LineageNodeLiveReport        LineageNodeKind = "LIVE_REPORT"
+	LineageNodeWritebackSink     LineageNodeKind = "WRITEBACK_SINK"
+	LineageNodeSkillType         LineageNodeKind = "SKILL_TYPE"
+	LineageNodeAgentType         LineageNodeKind = "AGENT_TYPE"
+	LineageNodeSDKApplication    LineageNodeKind = "SDK_APPLICATION"
 )
 
 // LineageLayerForKind maps every LineageNodeKind to its architectural tier (Layers 1..7):
@@ -58,13 +60,13 @@ func LineageLayerForKind(kind LineageNodeKind) int {
 		LineageNodeSharedProperty, LineageNodeProperty, LineageNodeLinkProperty, LineageNodeCodeRule:
 		return 4
 	case LineageNodeActionType, LineageNodeActionParam, LineageNodeActionWrite,
-		LineageNodeFunctionType, LineageNodeAutomationType,
+		LineageNodeFunctionType, LineageNodeAutomationType, LineageNodeEventSubscription,
 		LineageNodeWritebackSink, LineageNodeWebhook:
 		return 5
 	case LineageNodeObjectView, LineageNodeWorkshopApp, LineageNodeWorkshopWidget,
 		LineageNodeQuiverBoard, LineageNodeLiveReport:
 		return 6
-	case LineageNodeAgentType, LineageNodeSDKApplication:
+	case LineageNodeSkillType, LineageNodeAgentType, LineageNodeSDKApplication:
 		return 7
 	default:
 		return 4
@@ -301,6 +303,24 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if ont.InterfaceTypes[iface] != nil {
 				addEdge(otID, "iface:"+iface, "IMPLEMENTS")
 			}
+			if alias, bare, ok := strings.Cut(iface, "."); ok {
+				for _, imp := range ont.Imports {
+					if imp.Alias == alias && imp.Ontology != "" {
+						fedIfID := "iface:" + imp.Ontology + "." + bare
+						addNode(LineageNode{
+							ID:    fedIfID,
+							Kind:  LineageNodeInterfaceType,
+							Label: imp.Ontology + "." + bare,
+							Metadata: map[string]string{
+								"federatedOntology": imp.Ontology,
+								"alias":             alias,
+							},
+						})
+						addEdge(fedIfID, otID, "FEDERATED_INTERFACE_CONTRACT")
+						break
+					}
+				}
+			}
 		}
 
 		for _, propName := range ot.PropertyOrder {
@@ -420,6 +440,12 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			"from": lt.From.ObjectType,
 			"to":   lt.To.ObjectType,
 		}
+		if lt.IsCrossOntology() {
+			ltMeta["targetOntology"] = lt.TargetOntology
+			if lt.To.APIName != "" {
+				ltMeta["reverseNavName"] = lt.To.APIName
+			}
+		}
 		if lt.JoinTable != nil {
 			ltMeta["storage"] = "joinTable"
 		} else if lt.ViaObjectType != nil {
@@ -439,7 +465,16 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		addEdge("ot:"+lt.From.ObjectType, ltID, "LINKS_FROM")
 		if lt.IsCrossOntology() {
-			addEdge("ot:"+lt.TargetOntology+"."+lt.To.ObjectType, ltID, "LINKS_TO")
+			fedOTKey := lt.TargetOntology + "." + lt.To.ObjectType
+			fedOTID := "ot:" + fedOTKey
+			addNode(LineageNode{
+				ID:         fedOTID,
+				Kind:       LineageNodeObjectType,
+				Label:      fedOTKey,
+				ObjectType: fedOTKey,
+				Metadata:   map[string]string{"federatedOntology": lt.TargetOntology},
+			})
+			addEdge(fedOTID, ltID, "LINKS_TO")
 		} else {
 			addEdge("ot:"+lt.To.ObjectType, ltID, "LINKS_TO")
 		}
@@ -539,6 +574,32 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					if arg.Property != "" {
 						addEdge("prop:"+otName+"."+arg.Property, propID, "DERIVES_EXPR")
 					}
+				}
+			}
+			// Cross-ontology derived property sources (FD003): anchor federated upstream property nodes and link edges.
+			for _, cr := range ont.CrossOntologyDerivedSources(otName, propName) {
+				fedOTKey := cr.TargetOntology + "." + cr.TargetType
+				fedOTID := "ot:" + fedOTKey
+				fedPropID := "prop:" + fedOTKey + "." + cr.TargetField
+				addNode(LineageNode{
+					ID:         fedOTID,
+					Kind:       LineageNodeObjectType,
+					Label:      fedOTKey,
+					ObjectType: fedOTKey,
+					Metadata:   map[string]string{"federatedOntology": cr.TargetOntology},
+				})
+				addNode(LineageNode{
+					ID:         fedPropID,
+					Kind:       LineageNodeProperty,
+					Label:      fedOTKey + "." + cr.TargetField,
+					ObjectType: fedOTKey,
+					Property:   cr.TargetField,
+					Metadata:   map[string]string{"federatedOntology": cr.TargetOntology},
+				})
+				addEdge(fedOTID, fedPropID, "HAS_PROPERTY")
+				addEdge(fedPropID, propID, "CROSS_ONTOLOGY_DERIVES")
+				if cr.LinkName != "" && ont.LinkTypes[cr.LinkName] != nil {
+					addEdge("link:"+cr.LinkName, propID, "DERIVES_VIA_LINK")
 				}
 			}
 		}
@@ -871,6 +932,93 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 	}
 
+	// 9.1 EventSubscriptions (Layer 5: ObjectType/Properties -> EventSubscription -> Webhook/Kafka Connector)
+	for _, subName := range sortedMapKeys(ont.EventSubscriptions) {
+		es := ont.EventSubscriptions[subName]
+		if es == nil {
+			continue
+		}
+		subID := "eventsub:" + subName
+		esMeta := map[string]string{
+			"objectType":  es.ObjectType,
+			"principalId": es.PrincipalID,
+			"envelope":    firstNonEmpty(es.Envelope, EventEnvelopeNative),
+		}
+		if es.Target.Webhook != "" {
+			esMeta["webhook"] = es.Target.Webhook
+		}
+		if es.Target.Kafka != nil {
+			esMeta["kafkaConnector"] = es.Target.Kafka.Connector
+			esMeta["kafkaTopic"] = es.Target.Kafka.Topic
+		}
+		addNode(LineageNode{
+			ID:         subID,
+			Kind:       LineageNodeEventSubscription,
+			Label:      firstNonEmpty(es.DisplayName, subName),
+			ObjectType: es.ObjectType,
+			Metadata:   esMeta,
+		})
+		if ot := ont.ObjectTypes[es.ObjectType]; ot != nil {
+			addEdge("ot:"+es.ObjectType, subID, "FEEDS_EVENT_SUBSCRIPTION")
+			for _, wf := range collectSpecFilterFields(es.Filter) {
+				if ot.Properties[wf] != nil {
+					addEdge("prop:"+es.ObjectType+"."+wf, subID, "FILTERS_EVENT_SUBSCRIPTION")
+				}
+			}
+			if es.Target.Kafka != nil && es.Target.Kafka.KeyField != "" && ot.Properties[es.Target.Kafka.KeyField] != nil {
+				addEdge("prop:"+es.ObjectType+"."+es.Target.Kafka.KeyField, subID, "EVENT_PARTITION_KEY")
+			}
+		}
+		if es.Target.Webhook != "" && ont.Webhooks[es.Target.Webhook] != nil {
+			addEdge(subID, "webhook:"+es.Target.Webhook, "DELIVERS_EVENT_WEBHOOK")
+		}
+		if es.Target.Kafka != nil && es.Target.Kafka.Connector != "" {
+			connID := "conn:" + es.Target.Kafka.Connector
+			addNode(LineageNode{
+				ID:       connID,
+				Kind:     LineageNodeConnector,
+				Label:    es.Target.Kafka.Connector,
+				Metadata: map[string]string{"connector": es.Target.Kafka.Connector},
+			})
+			addEdge(subID, connID, "STREAMS_EVENT_TO_KAFKA")
+		}
+	}
+
+	// 9.2 Declarative SkillTypes (Layer 7: ActionType/FunctionType -> SkillType)
+	for _, skName := range sortedMapKeys(ont.SkillTypes) {
+		sk := ont.SkillTypes[skName]
+		if sk == nil {
+			continue
+		}
+		skID := "skill:" + skName
+		addNode(LineageNode{
+			ID:    skID,
+			Kind:  LineageNodeSkillType,
+			Label: firstNonEmpty(sk.DisplayName, skName),
+			Metadata: map[string]string{
+				"steps": fmt.Sprintf("%d", len(sk.Steps)),
+			},
+		})
+		for _, actName := range sk.ActionTypes {
+			if ont.ActionTypes[actName] != nil {
+				addEdge("action:"+actName, skID, "SKILL_USES_ACTION")
+			}
+		}
+		for _, fnName := range sk.FunctionTypes {
+			if ont.FunctionTypes[fnName] != nil {
+				addEdge("fn:"+fnName, skID, "SKILL_USES_FUNCTION")
+			}
+		}
+		for _, st := range sk.Steps {
+			if st.ActionType != "" && ont.ActionTypes[st.ActionType] != nil {
+				addEdge("action:"+st.ActionType, skID, "SKILL_USES_ACTION")
+			}
+			if st.FunctionType != "" && ont.FunctionTypes[st.FunctionType] != nil {
+				addEdge("fn:"+st.FunctionType, skID, "SKILL_USES_FUNCTION")
+			}
+		}
+	}
+
 	// 9a. Versioned AgentTypes
 	for _, agName := range sortedMapKeys(ont.AgentTypes) {
 		ag := ont.AgentTypes[agName]
@@ -928,6 +1076,17 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		for _, fnName := range ag.Capabilities.FunctionTypes {
 			addEdge("fn:"+fnName, agID, "AGENT_USES_FUNCTION")
+		}
+		if len(ag.Capabilities.Skills) > 0 {
+			for _, skName := range ag.Capabilities.Skills {
+				if ont.SkillTypes[skName] != nil {
+					addEdge("skill:"+skName, agID, "AGENT_USES_SKILL")
+				}
+			}
+		} else {
+			for _, skName := range sortedMapKeys(ont.SkillTypes) {
+				addEdge("skill:"+skName, agID, "AGENT_INHERITS_SKILL")
+			}
 		}
 	}
 
@@ -1852,6 +2011,14 @@ func changePathToLineageNode(path string) string {
 		return "code_rule:" + parts[1]
 	case "automations":
 		return "automation:" + parts[1]
+	case "eventSubscriptions":
+		return "eventsub:" + parts[1]
+	case "skillTypes":
+		return "skill:" + parts[1]
+	case "agentTypes":
+		return "agent:" + parts[1]
+	case "sharedProperties":
+		return "shared_prop:" + parts[1]
 	case "objectViews":
 		return "view:" + parts[1]
 	case "workshopApps":
@@ -1860,6 +2027,37 @@ func changePathToLineageNode(path string) string {
 		return "sink:" + parts[1]
 	}
 	return ""
+}
+
+func collectSpecFilterFields(filter map[string]any) []string {
+	if len(filter) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if f, ok := x["field"].(string); ok && strings.TrimSpace(f) != "" {
+				root := strings.Split(strings.TrimSpace(f), ".")[0]
+				if !seen[root] {
+					seen[root] = true
+					out = append(out, root)
+				}
+			}
+			for _, sub := range x {
+				walk(sub)
+			}
+		case []any:
+			for _, it := range x {
+				walk(it)
+			}
+		}
+	}
+	walk(filter)
+	sort.Strings(out)
+	return out
 }
 
 func resolveLinkPathLineage(ont *CompiledOntology, startOT, linkPath string) (string, []string) {

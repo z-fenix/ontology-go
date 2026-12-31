@@ -1691,7 +1691,7 @@ class Transport:
                  token: Optional[Callable[[], str]] = None, headers: Optional[Mapping[str, str]] = None,
                  timeout: float = 30.0, scenario_id: Optional[str] = None,
                  branch: Optional[str] = None, agent_url: Optional[str] = None,
-                 client_id: Optional[str] = None) -> None:
+                 client_id: Optional[str] = None, purpose: Optional[str] = None) -> None:
         self.ontology = ontology
         self.query_url = query_url.rstrip("/")
         self.action_url = (action_url or query_url).rstrip("/")
@@ -1701,6 +1701,7 @@ class Transport:
         self.timeout = timeout
         self.scenario_id = scenario_id
         self.branch = branch
+        self.purpose = purpose
         self.client_id = client_id or ("osdk/python/" + ontology)
 
     def with_scenario(self, scenario_id: str) -> Transport:
@@ -1715,6 +1716,7 @@ class Transport:
             self.branch,
             self.agent_url,
             self.client_id,
+            self.purpose,
         )
 
     def with_branch(self, branch: str) -> Transport:
@@ -1729,9 +1731,26 @@ class Transport:
             branch,
             self.agent_url,
             self.client_id,
+            self.purpose,
         )
 
-    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> Transport:
+    def with_purpose(self, purpose: str) -> Transport:
+        return Transport(
+            self.ontology,
+            self.query_url,
+            self.action_url,
+            self.token,
+            self.headers,
+            self.timeout,
+            self.scenario_id,
+            self.branch,
+            self.agent_url,
+            self.client_id,
+            purpose,
+        )
+
+    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None,
+                     purpose: Optional[str] = None) -> Transport:
         return Transport(
             self.ontology,
             self.query_url,
@@ -1743,6 +1762,7 @@ class Transport:
             self.branch if branch is None else branch,
             self.agent_url,
             self.client_id,
+            self.purpose if purpose is None else purpose,
         )
 
     def _url_for(self, service: str, path: str) -> str:
@@ -1760,6 +1780,8 @@ class Transport:
             h["X-Onto-Scenario"] = self.scenario_id
         if self.branch:
             h["X-Onto-Branch"] = self.branch
+        if self.purpose:
+            h["X-Onto-Purpose"] = self.purpose
         h.update(headers or {})
         if self.token is not None:
             h["Authorization"] = "Bearer " + self.token()
@@ -1800,6 +1822,8 @@ class Transport:
             h["X-Onto-Scenario"] = self.scenario_id
         if self.branch:
             h["X-Onto-Branch"] = self.branch
+        if self.purpose:
+            h["X-Onto-Purpose"] = self.purpose
         h.update(headers or {})
         if self.token is not None:
             h["Authorization"] = "Bearer " + self.token()
@@ -1825,6 +1849,8 @@ class Transport:
             h["X-Onto-Scenario"] = self.scenario_id
         if self.branch:
             h["X-Onto-Branch"] = self.branch
+        if self.purpose:
+            h["X-Onto-Purpose"] = self.purpose
         h.update(headers or {})
         if self.token is not None:
             h["Authorization"] = "Bearer " + self.token()
@@ -2161,6 +2187,10 @@ class ObjectSet(Generic[P, F, L, OF]):
         """Starts a composable ObjectSet expression rooted at this object type."""
         return ObjectSetExpr(self._t, {"base": {"objectType": self.type}})
 
+    def search_around(self, link: L, *, edge_where: Optional[Where[Any]] = None) -> ObjectSetExpr:
+        """Traverses a link from this object type with optional edge_where filter."""
+        return self.as_expr().search_around(link, edge_where=edge_where)
+
     def _links(self, pk: str, link: str, parse: Callable[[Mapping[str, Any]], O],
                page_size: Optional[int], *, as_of: Optional[str] = None) -> Page[OntologyObject[O]]:
         params: Dict[str, str] = {}
@@ -2442,9 +2472,9 @@ class InterfaceSet(Generic[P, F]):
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search/hybrid"), body), self._parse)
 
-    def search_around(self, link: str) -> ObjectSetExpr:
-        """Traverses a declared interface link across all implementing object types."""
-        return self.as_expr().search_around(link)
+    def search_around(self, link: str, *, edge_where: Optional[Where[Any]] = None) -> ObjectSetExpr:
+        """Traverses a declared interface link across all implementing object types with optional edge_where."""
+        return self.as_expr().search_around(link, edge_where=edge_where)
 
     def narrow_to(self, object_type: Optional[str] = None, *, interface_type: Optional[str] = None) -> ObjectSetExpr:
         """Narrows this interface ObjectSet to an implementing ObjectType or sub-InterfaceType."""
@@ -2576,8 +2606,11 @@ class ObjectSetExpr:
     def filter(self, where: Where[Any]) -> ObjectSetExpr:
         return ObjectSetExpr(self._t, {"filter": {"from": self._ast, "where": where.to_json()}})
 
-    def search_around(self, link: str) -> ObjectSetExpr:
-        return ObjectSetExpr(self._t, {"searchAround": {"from": self._ast, "link": link}})
+    def search_around(self, link: str, *, edge_where: Optional[Where[Any]] = None) -> ObjectSetExpr:
+        node: JSONObject = {"from": self._ast, "link": link}
+        if edge_where is not None:
+            node["edgeWhere"] = edge_where.to_json()
+        return ObjectSetExpr(self._t, {"searchAround": node})
 
     def spatial_search_around(
         self,
@@ -4362,3 +4395,28 @@ class GraphAPI:
             as_of=_str(d.get("asOf")),
             ontology_version=_int(d.get("ontologyVersion")),
         )
+
+
+def batch_ref(step_id: str, field: Optional[str] = None) -> str:
+    """Formats a symbolic cross-step reference token ({{$batch.<step_id>}} or {{$batch.<step_id>.<field>}})."""
+    if field:
+        return "{{$batch." + step_id + "." + field + "}}"
+    return "{{$batch." + step_id + "}}"
+
+
+class ReportsAPI:
+    """Client operations for parameterized Live Reports and watermarked dossier generation (/reports/*)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def render(self, report_id: str, *, parameters: Optional[Mapping[str, Any]] = None,
+               scenario_id: Optional[str] = None) -> JSONObject:
+        body: JSONObject = {}
+        if parameters:
+            body["parameters"] = dict(parameters)
+        hdrs = {"X-Onto-Scenario": scenario_id} if scenario_id else None
+        return self._t.request("query", "POST", "/reports/" + _q(report_id) + "/render", body, hdrs)
+
+    def generate_dossiers(self, report_id: str, req: Mapping[str, Any]) -> JSONObject:
+        return self._t.request("query", "POST", "/reports/" + _q(report_id) + "/generate-dossiers", dict(req))

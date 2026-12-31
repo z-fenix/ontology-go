@@ -150,6 +150,13 @@ func main() {
 					return
 				case <-t.C:
 					_, _ = attMgr.SweepOrphans(ctx, 200)
+					if s3c, ok := attMgr.Blobs.(*attachment.S3Client); ok && s3c != nil {
+						if n, serr := query.SweepOrphanReportObjects(ctx, s3c, pool, time.Time{}, query.DefaultOrphanReportGracePeriod, 200); serr != nil {
+							slog.Warn("orphan report pdf gc failed", "err", serr)
+						} else if n > 0 {
+							slog.Info("swept orphan report pdf objects", "deleted", n)
+						}
+					}
 				}
 			}
 		}()

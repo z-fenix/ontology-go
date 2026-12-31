@@ -316,7 +316,7 @@ export type ObjectSetDef =
   | { base: { objectType?: string; interfaceType?: string } }
   | { ref: { objectSetId: string } }
   | { filter: { from: ObjectSetDef; where?: Where<string> } }
-  | { searchAround: { from: ObjectSetDef; link: string } }
+  | { searchAround: { from: ObjectSetDef; link: string; edgeWhere?: Where<string> } }
   | {
       spatialSearchAround: {
         source: ObjectSetDef;
@@ -1607,6 +1607,8 @@ export interface ClientOptions {
   scenarioId?: string;
   /** Optional Ontology global branch name forwarded as X-Onto-Branch on reads and action applies. */
   branch?: string;
+  /** Optional PBAC purpose code forwarded as X-Onto-Purpose on reads, reports, and action applies. */
+  purpose?: string;
   /** Optional consumer identifier sent as X-Onto-Client (defaults to osdk/ts/<ontology>). */
   clientId?: string;
   /** Extra headers on every request (e.g. X-Actor for a dev backend). */
@@ -1615,10 +1617,11 @@ export interface ClientOptions {
   fetch?: typeof fetch;
 }
 
-/** Per-request or scoped execution context headers (X-Onto-Scenario and X-Onto-Branch). */
+/** Per-request or scoped execution context headers (X-Onto-Scenario, X-Onto-Branch, and X-Onto-Purpose). */
 export interface RequestContext {
   scenarioId?: string;
   branch?: string;
+  purpose?: string;
 }
 
 export class Transport {
@@ -1639,12 +1642,17 @@ export class Transport {
     return new Transport({ ...this.opts, branch }, this.ontology, this.defaultClientId);
   }
 
+  withPurpose(purpose: string): Transport {
+    return new Transport({ ...this.opts, purpose }, this.ontology, this.defaultClientId);
+  }
+
   withContext(ctx: RequestContext): Transport {
     return new Transport(
       {
         ...this.opts,
         ...(ctx.scenarioId !== undefined ? { scenarioId: ctx.scenarioId } : {}),
         ...(ctx.branch !== undefined ? { branch: ctx.branch } : {}),
+        ...(ctx.purpose !== undefined ? { purpose: ctx.purpose } : {}),
       },
       this.ontology,
       this.defaultClientId,
@@ -1660,6 +1668,7 @@ export class Transport {
     if (this.opts.clientId) h["X-Onto-Client"] = this.opts.clientId;
     if (this.opts.scenarioId) h["X-Onto-Scenario"] = this.opts.scenarioId;
     if (this.opts.branch) h["X-Onto-Branch"] = this.opts.branch;
+    if (this.opts.purpose) h["X-Onto-Purpose"] = this.opts.purpose;
     if (jsonBody) h["Content-Type"] = "application/json";
     if (extra) Object.assign(h, extra);
     return h;
@@ -1924,6 +1933,14 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
   asExpr(): ObjectSetExpr<T, P> {
     return new ObjectSetExpr<T, P>(this.t, { base: { objectType: this.type } });
   }
+
+  /** Traverses a link from this object type with optional edge-property filter (edgeWhere). */
+  searchAround<NT extends string = string, NP = Record<string, unknown>>(
+    link: L,
+    edgeWhere?: Where<string>,
+  ): ObjectSetExpr<NT, NP> {
+    return this.asExpr().searchAround<NT, NP>(link, edgeWhere);
+  }
 }
 
 /** Typed access to an interface type across all implementing object types. */
@@ -1972,9 +1989,12 @@ export class InterfaceSet<P, W = Where<keyof P & string>, Impl extends string = 
     return new ObjectSetExpr<Impl, P>(this.t, { base: { interfaceType: this.apiName } });
   }
 
-  /** Traverses a declared interface link across all implementing object types. */
-  searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
-    return this.asExpr().searchAround<NT, NP>(link);
+  /** Traverses a declared interface link across all implementing object types with optional edgeWhere. */
+  searchAround<NT extends string = string, NP = Record<string, unknown>>(
+    link: string,
+    edgeWhere?: Where<string>,
+  ): ObjectSetExpr<NT, NP> {
+    return this.asExpr().searchAround<NT, NP>(link, edgeWhere);
   }
 
   /** Narrows this interface ObjectSet to one concrete implementing object type. */
@@ -2000,8 +2020,13 @@ export class ObjectSetExpr<T extends string = string, P = Record<string, unknown
     return new ObjectSetExpr<T, P>(this.t, { filter: { from: this.ast, where: where as Where<string> } });
   }
 
-  searchAround<NT extends string = string, NP = Record<string, unknown>>(link: string): ObjectSetExpr<NT, NP> {
-    return new ObjectSetExpr<NT, NP>(this.t, { searchAround: { from: this.ast, link } });
+  searchAround<NT extends string = string, NP = Record<string, unknown>>(
+    link: string,
+    edgeWhere?: Where<string>,
+  ): ObjectSetExpr<NT, NP> {
+    return new ObjectSetExpr<NT, NP>(this.t, {
+      searchAround: { from: this.ast, link, ...(edgeWhere ? { edgeWhere } : {}) },
+    });
   }
 
   /** Narrows an interface ObjectSet to an implementing ObjectType or sub-InterfaceType ("@SubIface" or { interfaceType }). */
@@ -2605,5 +2630,84 @@ export class GraphClient {
 
   shortestPath(req: ShortestPathRequest): Promise<ShortestPathResult> {
     return this.t.request("query", "POST", "/graph/shortestPath", req);
+  }
+}
+
+/** Formats a symbolic cross-step reference token ({{$batch.<stepId>}} or {{$batch.<stepId>.<field>}}) for atomic applyBatch. */
+export function batchRef(stepId: string, field?: string): string {
+  return field ? `{{$batch.${stepId}.${field}}}` : `{{$batch.${stepId}}}`;
+}
+
+/** One step inside a heterogeneous cross-action applyBatch call (POST /actions/applyBatch). */
+export interface HeterogeneousBatchStep {
+  /** Optional step identifier referenced by later steps via batchRef(stepId). */
+  stepId?: string;
+  /** Optional alias for stepId. */
+  id?: string;
+  /** Target ActionType apiName. */
+  actionType: string;
+  /** Action parameters map (may include {{$batch.<stepId>}} references when atomic is true). */
+  parameters: Record<string, unknown>;
+  returnEdits?: boolean;
+}
+
+export interface HeterogeneousBatchResult {
+  atomic?: boolean;
+  results: Array<{
+    index: number;
+    stepId?: string;
+    actionType?: string;
+    createdPrimaryKey?: string;
+    result?: ActionResult;
+    error?: { errorCode: string; message: string; details?: Record<string, unknown> };
+  }>;
+}
+
+export interface ReportRenderRequest {
+  parameters?: Record<string, unknown>;
+  scenarioId?: string;
+}
+
+export interface ReportRenderResult {
+  reportId: string;
+  ontology?: string;
+  title?: string;
+  parameters?: Record<string, unknown>;
+  sections?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface GenerateDossiersRequest {
+  mode: "SINGLE_PDF" | "BATCH_ZIP" | "PER_RECIPIENT";
+  parameters?: Record<string, unknown>;
+  items?: Array<{ parameters: Record<string, unknown>; filename?: string }>;
+  recipients?: Array<{ recipientId: string; parameters?: Record<string, unknown> }>;
+  watermarkText?: string;
+  [key: string]: unknown;
+}
+
+export interface GenerateDossiersResult {
+  jobId?: string;
+  id?: string;
+  reportId?: string;
+  mode?: string;
+  status?: string;
+  itemCount?: number;
+  downloadUrl?: string;
+  [key: string]: unknown;
+}
+
+/** Client operations for parameterized Live Reports and watermarked dossier archive generation (/reports/*). */
+export class ReportsClient {
+  constructor(private readonly t: Transport) {}
+
+  render(reportId: string, req: ReportRenderRequest = {}): Promise<ReportRenderResult> {
+    const hdrs = req.scenarioId ? { "X-Onto-Scenario": req.scenarioId } : undefined;
+    const body = req.parameters ? { parameters: req.parameters } : {};
+    return this.t.request("query", "POST", `/reports/${encodeURIComponent(reportId)}/render`, body, hdrs);
+  }
+
+  generateDossiers(reportId: string, req: GenerateDossiersRequest): Promise<GenerateDossiersResult> {
+    return this.t.request("query", "POST", `/reports/${encodeURIComponent(reportId)}/generate-dossiers`, req);
   }
 }

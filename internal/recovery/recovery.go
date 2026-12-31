@@ -61,11 +61,26 @@ type Report struct {
 
 	// LastChange is when the last transaction that was restored was committed. It is missing if PostgreSQL has been
 	// restarted since the restore.
-	LastChange      *time.Time         `json:"lastChange,omitempty"`
-	SchemaVersion   int64              `json:"schemaVersion,omitempty"`
-	Attachments     *AttachmentReport  `json:"attachments,omitempty"`
-	Permissions     *PermissionsReport `json:"permissions,omitempty"`
-	LegacyEncrypted *LegacyKeyReport   `json:"legacyEncrypted,omitempty"`
+	LastChange      *time.Time           `json:"lastChange,omitempty"`
+	SchemaVersion   int64                `json:"schemaVersion,omitempty"`
+	Attachments     *AttachmentReport    `json:"attachments,omitempty"`
+	MediaDocuments  *AttachmentReport    `json:"mediaDocuments,omitempty"`
+	ReportArchives  *AttachmentReport    `json:"reportArchives,omitempty"`
+	Permissions     *PermissionsReport   `json:"permissions,omitempty"`
+	ExpiredGrants   *ExpiredGrantsReport `json:"expiredGrants,omitempty"`
+	LegacyEncrypted *LegacyKeyReport     `json:"legacyEncrypted,omitempty"`
+}
+
+// ExpiredGrantsReport counts time-bounded grants and Break-Glass sessions whose expires_at has elapsed
+// in the restored database and will be revoked + reconciled in OpenFGA by `recovery rebuild`.
+type ExpiredGrantsReport struct {
+	GroupMembers      int `json:"groupMembers"`
+	RoleAssignments   int `json:"roleAssignments"`
+	PrincipalMarkings int `json:"principalMarkings"`
+	CipherLicenses    int `json:"cipherLicenses"`
+	PurposeGrants     int `json:"purposeGrants"`
+	EmergencySessions int `json:"emergencySessions"`
+	Total             int `json:"total"`
 }
 
 // LegacyKeyReport counts encrypted rows that still require *_PREVIOUS keys for decryption.
@@ -125,6 +140,9 @@ func (p *Platform) Check(ctx context.Context) (*Report, error) {
 	}
 	if err := p.checkPermissions(ctx, r, orgs); err != nil {
 		return nil, fmt.Errorf("permissions: %w", err)
+	}
+	if err := p.checkExpiredGrants(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("expired grants: %w", err)
 	}
 	return r, nil
 }
@@ -338,6 +356,139 @@ FROM edits.attachment WHERE org_id = $1 AND status = 'BOUND' ORDER BY bound_at D
 	if rep.Missing > 0 {
 		r.problem("%d of %d attachments are missing or incomplete in the object store", rep.Missing, rep.Bound)
 	}
+
+	// Verify MediaSet documents stored in S3 (media.document.storage_key <> '').
+	var hasMediaDoc bool
+	if err := p.DB.QueryRow(ctx, `SELECT to_regclass('media.document') IS NOT NULL`).Scan(&hasMediaDoc); err == nil && hasMediaDoc {
+		mediaRep := &AttachmentReport{}
+		r.MediaDocuments = mediaRep
+		for _, org := range orgs {
+			if err := p.read(ctx, org, func(tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, `
+SELECT id, storage_key, byte_size, ontology, filename
+FROM media.document WHERE org_id = $1 AND storage_key <> '' ORDER BY created_at DESC`, org)
+				if err != nil {
+					return err
+				}
+				var id, key, ontology, filename string
+				var want int64
+				_, err = pgx.ForEachRow(rows, []any{&id, &key, &want, &ontology, &filename}, func() error {
+					mediaRep.Bound++
+					size, ok := sizes[strings.TrimLeft(key, "/")]
+					if ok && (want <= 0 || size == want) {
+						return nil
+					}
+					mediaRep.Missing++
+					state := "missing"
+					if ok {
+						state = fmt.Sprintf("%d bytes instead of %d", size, want)
+					}
+					example(&mediaRep.Examples, "%s (%s) of %s in organization %s: %s", id, filename, ontology, org, state)
+					return nil
+				})
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if mediaRep.Missing > 0 {
+			r.problem("%d of %d MediaSet documents are missing or incomplete in the object store", mediaRep.Missing, mediaRep.Bound)
+		}
+	}
+
+	// Verify persisted Live Report & Dossier PDF archives (query.live_report_snapshot.s3_key <> '').
+	var hasReportSnap bool
+	if err := p.DB.QueryRow(ctx, `SELECT to_regclass('query.live_report_snapshot') IS NOT NULL`).Scan(&hasReportSnap); err == nil && hasReportSnap {
+		archRep := &AttachmentReport{}
+		r.ReportArchives = archRep
+		for _, org := range orgs {
+			if err := p.read(ctx, org, func(tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, `
+SELECT id, s3_key, size_bytes, ontology, report_id
+FROM query.live_report_snapshot WHERE org_id = $1 AND s3_key <> '' ORDER BY rendered_at DESC`, org)
+				if err != nil {
+					return err
+				}
+				var id, key, ontology, reportID string
+				var want int64
+				_, err = pgx.ForEachRow(rows, []any{&id, &key, &want, &ontology, &reportID}, func() error {
+					archRep.Bound++
+					size, ok := sizes[strings.TrimLeft(key, "/")]
+					if ok && (want <= 0 || size == want) {
+						return nil
+					}
+					archRep.Missing++
+					state := "missing"
+					if ok {
+						state = fmt.Sprintf("%d bytes instead of %d", size, want)
+					}
+					example(&archRep.Examples, "%s of %s report %s in organization %s: %s", id, ontology, reportID, org, state)
+					return nil
+				})
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if archRep.Missing > 0 {
+			r.problem("%d of %d report archives are missing or incomplete in the object store", archRep.Missing, archRep.Bound)
+		}
+	}
+
+	return nil
+}
+
+func (p *Platform) checkExpiredGrants(ctx context.Context, r *Report, orgs []string) error {
+	now := time.Now().UTC()
+	eg := &ExpiredGrantsReport{}
+
+	countGlobal := func(table, query string, dst *int) error {
+		var exists bool
+		if err := p.DB.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+			return err
+		}
+		return p.DB.QueryRow(ctx, query, now).Scan(dst)
+	}
+	if err := countGlobal("iam.user_group", `SELECT count(*) FROM iam.user_group WHERE expires_at IS NOT NULL AND expires_at <= $1`, &eg.GroupMembers); err != nil {
+		return err
+	}
+	if err := countGlobal("iam.role_assignment", `SELECT count(*) FROM iam.role_assignment WHERE expires_at IS NOT NULL AND expires_at <= $1`, &eg.RoleAssignments); err != nil {
+		return err
+	}
+	if err := countGlobal("iam.principal_marking", `SELECT count(*) FROM iam.principal_marking WHERE expires_at IS NOT NULL AND expires_at <= $1`, &eg.PrincipalMarkings); err != nil {
+		return err
+	}
+
+	countPerOrg := func(table, query string, dst *int) error {
+		var exists bool
+		if err := p.DB.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+			return err
+		}
+		for _, org := range orgs {
+			var n int
+			if err := p.read(ctx, org, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, query, org, now).Scan(&n)
+			}); err != nil {
+				return err
+			}
+			*dst += n
+		}
+		return nil
+	}
+	if err := countPerOrg("iam.cipher_license", `SELECT count(*) FROM iam.cipher_license WHERE org_id = $1 AND expires_at IS NOT NULL AND expires_at <= $2`, &eg.CipherLicenses); err != nil {
+		return err
+	}
+	if err := countPerOrg("iam.purpose_grant", `SELECT count(*) FROM iam.purpose_grant WHERE org_id = $1 AND expires_at IS NOT NULL AND expires_at <= $2`, &eg.PurposeGrants); err != nil {
+		return err
+	}
+	if err := countPerOrg("iam.emergency_access_session", `SELECT count(*) FROM iam.emergency_access_session WHERE org_id = $1 AND status = 'ACTIVE' AND expires_at <= $2`, &eg.EmergencySessions); err != nil {
+		return err
+	}
+
+	eg.Total = eg.GroupMembers + eg.RoleAssignments + eg.PrincipalMarkings + eg.CipherLicenses + eg.PurposeGrants + eg.EmergencySessions
+	if eg.Total > 0 {
+		r.ExpiredGrants = eg
+	}
 	return nil
 }
 
@@ -478,6 +629,8 @@ func (p *Platform) checkPermissions(ctx context.Context, r *Report, orgs []strin
 type Rebuilt struct {
 	// Permissions is how many fga-sync and iam-service will write again.
 	Permissions int `json:"permissions"`
+	// ExpiredGrantsPruned is how many expired time-bounded grants and Break-Glass sessions were revoked and reconciled.
+	ExpiredGrantsPruned int `json:"expiredGrantsPruned,omitempty"`
 	// SearchIndexes are those that were deleted. The indexer fills new ones.
 	SearchIndexes []string `json:"searchIndexes"`
 	// NextChange is the number after which the changes of objects are counted from now on.
@@ -501,6 +654,25 @@ func (p *Platform) Rebuild(ctx context.Context) (*Rebuilt, error) {
 	orgs, err := p.organizations(ctx)
 	if err != nil {
 		return nil, err
+	}
+	var hasGrantTables bool
+	if err := p.DB.QueryRow(ctx, `SELECT to_regclass('iam.user_group') IS NOT NULL AND to_regclass('iam.emergency_access_session') IS NOT NULL AND to_regclass('iam.purpose_grant') IS NOT NULL`).Scan(&hasGrantTables); err == nil && hasGrantTables {
+		iamSvc := &iam.Service{
+			Store:           iam.NewPGStore(p.DB),
+			CipherLicenses:  iam.NewPGCipherLicenseStore(p.DB),
+			Purposes:        iam.NewPGPurposeStore(p.DB),
+			EmergencyAccess: iam.NewPGEmergencyAccessStore(p.DB),
+		}
+		if p.FGA != nil {
+			iamSvc.FGA = &iam.FGABridge{Client: p.FGA}
+		}
+		swept, serr := iamSvc.SweepExpiredGrants(ctx, "")
+		if serr != nil {
+			return out, fmt.Errorf("prune expired grants: %w", serr)
+		}
+		if swept != nil {
+			out.ExpiredGrantsPruned = swept.TotalRevoked
+		}
 	}
 	if p.FGA != nil {
 		known, err := p.compare(ctx, orgs, func(authz.Tuple) {})

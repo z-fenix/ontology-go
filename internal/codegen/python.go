@@ -918,6 +918,7 @@ class OntologyClient:
         self.process = ProcessAPI(t)
         self.entity_resolution = EntityResolutionAPI(t)
         self.graph = GraphAPI(t)
+        self.reports = ReportsAPI(t)
 `)
 	if withMedia {
 		b.WriteString("        self.media_sets = MediaSetsAPI(t)\n        self.media = self.media_sets\n")
@@ -927,6 +928,25 @@ class OntologyClient:
 	}
 	b.WriteString(`        self.functions = Functions(t)
         self.actions = Actions(t)
+
+    def apply_batch(self, requests: Sequence[Mapping[str, Any]], *, atomic: bool = True) -> JSONObject:
+        """Executes a heterogeneous cross-action batch (POST /actions/applyBatch) supporting {{$batch.<stepId>}}."""
+        wire_reqs: List[JSONObject] = []
+        for raw_step in requests:
+            item: JSONObject = {
+                "actionType": raw_step["actionType"],
+                "parameters": raw_step.get("parameters", {}),
+            }
+            sid = raw_step.get("stepId") or raw_step.get("id")
+            if sid:
+                item["stepId"] = sid
+            if raw_step.get("returnEdits"):
+                item["returnEdits"] = True
+            wire_reqs.append(item)
+        return self.transport.request("action", "POST", "/actions/applyBatch", {
+            "atomic": atomic,
+            "requests": wire_reqs,
+        })
 
     def undo_action(self, action_rid: str, *, reason: Optional[str] = None, force: bool = False,
                     skip_writeback: bool = False) -> UndoActionResult:
@@ -1005,18 +1025,24 @@ class OntologyClient:
         """Returns a client whose reads and action applies target global branch (X-Onto-Branch)."""
         return OntologyClient(self.transport.with_branch(branch))
 
-    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> OntologyClient:
-        """Returns a client scoped to the given scenario_id and/or branch headers."""
-        return OntologyClient(self.transport.with_context(scenario_id=scenario_id, branch=branch))
+    def with_purpose(self, purpose: str) -> OntologyClient:
+        """Returns a client whose reads, reports, and action applies carry PBAC purpose header (X-Onto-Purpose)."""
+        return OntologyClient(self.transport.with_purpose(purpose))
+
+    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None,
+                     purpose: Optional[str] = None) -> OntologyClient:
+        """Returns a client scoped to the given scenario_id, branch, and/or purpose headers."""
+        return OntologyClient(self.transport.with_context(scenario_id=scenario_id, branch=branch, purpose=purpose))
 
 
 def create_client(query_url: str, action_url: Optional[str] = None, token: Optional[Callable[[], str]] = None,
                   headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
                   scenario_id: Optional[str] = None, branch: Optional[str] = None,
-                  agent_url: Optional[str] = None, client_id: Optional[str] = None) -> OntologyClient:
+                  agent_url: Optional[str] = None, client_id: Optional[str] = None,
+                  purpose: Optional[str] = None) -> OntologyClient:
     """Creates a client. token returns a bearer token per request; headers are added to every request
     (e.g. {"X-Actor": "alice"} for a development backend); client_id overrides X-Onto-Client."""
-    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url, client_id or DEFAULT_CLIENT_ID))
+    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url, client_id or DEFAULT_CLIENT_ID, purpose))
 `)
 	return b.Bytes(), nil
 }

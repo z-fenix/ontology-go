@@ -273,18 +273,18 @@ func TestDeveloperEcosystemSDKAppsAndMultiPackageLifecycle(t *testing.T) {
 		t.Fatalf("composed ontology missing expected assets: objs=%v links=%v", compiledPlant.ObjectTypes, compiledPlant.LinkTypes)
 	}
 
-	// Cross-package ownership conflict must fail with 409 ASSET_OWNERSHIP_CONFLICT.
+	// Cross-package ownership conflict must fail with 409 PACKAGE_ASSET_CONFLICT.
 	if _, err := svc.InstallPackage(ctx, rogueConflict, InstallPackageInput{
 		TargetOntology: "plant_ops",
-	}, "alice"); apperr.As(err).Code != "ASSET_OWNERSHIP_CONFLICT" {
-		t.Fatalf("expected ASSET_OWNERSHIP_CONFLICT, got %v", err)
+	}, "alice"); apperr.As(err).Code != "PACKAGE_ASSET_CONFLICT" {
+		t.Fatalf("expected PACKAGE_ASSET_CONFLICT, got %v", err)
 	}
 
-	// Uninstalling core-assets while ops-extension depends on it must fail with 409 PACKAGE_IN_USE.
+	// Uninstalling core-assets while ops-extension depends on it must fail with 409 PACKAGE_STILL_REQUIRED.
 	if _, err := svc.UninstallPackage(ctx, UninstallPackageInput{
 		PackageName: "core-assets", TargetOntology: "plant_ops",
-	}, "alice"); apperr.As(err).Code != "PACKAGE_IN_USE" {
-		t.Fatalf("expected PACKAGE_IN_USE on uninstalling core-assets, got %v", err)
+	}, "alice"); apperr.As(err).Code != "PACKAGE_STILL_REQUIRED" {
+		t.Fatalf("expected PACKAGE_STILL_REQUIRED on uninstalling core-assets, got %v", err)
 	}
 
 	// Publish core-assets@1.1.0 and upgrade core-assets in plant_ops cleanly (keeping Inspection intact!).

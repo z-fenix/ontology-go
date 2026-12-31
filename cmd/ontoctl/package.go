@@ -481,15 +481,17 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 		actor               string
 		orgID               string
 		installDependencies bool
+		resolveDeps         bool
 		dryRun              bool
 		allowTighten        bool
 		asJSON              bool
 		timeout             time.Duration
 	)
 	cmd := &cobra.Command{
-		Use:   "import [file.ontopkg.tar.gz]",
-		Short: "Install an .ontopkg.tar.gz archive or tenant registry release into OMS with dependency resolution",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "import [file.ontopkg.tar.gz]",
+		Aliases: []string{"install"},
+		Short:   "Install an .ontopkg.tar.gz archive or tenant registry release into OMS with SemVer dependency resolution",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(omsURL) == "" {
 				return fmt.Errorf("--oms is required (or set $ONTO_OMS_URL)")
@@ -505,7 +507,8 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 			payload := map[string]any{
 				"targetOntology":            targetOntology,
 				"bindings":                  bindings,
-				"installDependencies":       installDependencies,
+				"installDependencies":       installDependencies || resolveDeps,
+				"resolveDependencies":       installDependencies || resolveDeps,
 				"dryRun":                    dryRun,
 				"allowConstraintTightening": allowTighten,
 			}
@@ -614,6 +617,7 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&pkgVersion, "version", "", "optional registry packageVersion (defaults to latest)")
 	cmd.Flags().StringArrayVar(&bindPairs, "bind", nil, "parameter binding override in key=value format (repeatable)")
 	cmd.Flags().BoolVar(&installDependencies, "install-dependencies", false, "automatically install/upgrade required dependencies in topological order")
+	cmd.Flags().BoolVar(&resolveDeps, "resolve-deps", false, "resolve and atomically install required SemVer dependencies in topological order")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate and preview changes without installing")
@@ -1050,7 +1054,7 @@ func newPackageUninstallCmd(stdout, stderr io.Writer) *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "uninstall <packageName>",
-		Short: "Uninstall an installed package (blocked with PACKAGE_IN_USE if depended upon)",
+		Short: "Uninstall an installed package (blocked with PACKAGE_STILL_REQUIRED if depended upon)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPackageLifecycleCmd(cmd, stdout, stderr, omsURL, "/api/v1/packages/uninstall", actor, orgID, asJSON, timeout, map[string]any{

@@ -1,4 +1,19 @@
-import { ArrowRight, Compass, Database, FileText, Layers, Search, Sparkles, X } from "lucide-react";
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  Bot,
+  Compass,
+  Database,
+  FileText,
+  Layers,
+  Radio,
+  Search,
+  Sparkles,
+  Workflow,
+  X,
+  Zap,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { multiObjectHybridSearch, searchGlobalCatalog, type SessionConfig } from "../api";
@@ -25,14 +40,20 @@ const ASSET_KIND_OPTIONS: Array<{ kind: string; zh: string; en: string }> = [
   { kind: "INTERFACE_TYPE", zh: "语义接口", en: "Interface" },
   { kind: "ACTION_TYPE", zh: "动作", en: "Action" },
   { kind: "FUNCTION_TYPE", zh: "函数", en: "Function" },
+  { kind: "SKILL_TYPE", zh: "智能体技能", en: "Skill" },
+  { kind: "AGENT_TYPE", zh: "智能体", en: "Agent" },
+  { kind: "AUTOMATION", zh: "自动化规则", en: "Automation" },
+  { kind: "EVENT_SUBSCRIPTION", zh: "事件订阅", en: "Event Stream" },
   { kind: "WORKSHOP_APP", zh: "应用", en: "Workshop App" },
   { kind: "PIPELINE", zh: "管道", en: "Pipeline" },
   { kind: "ICEBERG_DATASET", zh: "数据集", en: "Dataset" },
-  { kind: "AGENT_TYPE", zh: "智能体", en: "Agent" },
   { kind: "LIVE_REPORT", zh: "活文档", en: "Live Report" },
   { kind: "MEDIA_SET", zh: "文档集", en: "Media Set" },
+  { kind: "SAVED_OBJECT_SET", zh: "保存对象集", en: "Saved ObjectSet" },
   { kind: "COMPASS_FOLDER", zh: "项目文件夹", en: "Project Folder" },
 ];
+
+const ASSET_KIND_LABEL_MAP = new Map(ASSET_KIND_OPTIONS.map((o) => [o.kind, o]));
 
 const UNFILTERED_ASSET_LIMIT = 36;
 const FILTERED_ASSET_LIMIT = 100;
@@ -40,19 +61,25 @@ const FILTERED_ASSET_LIMIT = 100;
 function targetModuleForAsset(item: CatalogSearchItem): WorkspaceModuleKey {
   switch (item.kind) {
     case "OBJECT_TYPE":
+    case "SAVED_OBJECT_SET":
       return "object-explorer";
     case "INTERFACE_TYPE":
     case "ACTION_TYPE":
       return "ontology-manager";
     case "FUNCTION_TYPE":
       return "function-hosting";
+    case "SKILL_TYPE":
+    case "AGENT_TYPE":
+      return "agent-studio";
+    case "AUTOMATION":
+      return "platform-monitor";
+    case "EVENT_SUBSCRIPTION":
+      return "developer-console";
     case "WORKSHOP_APP":
       return "workshop";
     case "PIPELINE":
     case "ICEBERG_DATASET":
       return "pipeline-builder";
-    case "AGENT_TYPE":
-      return "agent-studio";
     case "LIVE_REPORT":
       return "reports";
     case "MEDIA_SET":
@@ -61,6 +88,28 @@ function targetModuleForAsset(item: CatalogSearchItem): WorkspaceModuleKey {
       return "compliance-governance";
     default:
       return "ontology-manager";
+  }
+}
+
+function renderAssetKindIcon(kind: string) {
+  switch (kind) {
+    case "OBJECT_TYPE":
+      return <Database size={14} style={{ color: "var(--er-accent)" }} className="shrink-0" aria-hidden="true" />;
+    case "SKILL_TYPE":
+      return <BookOpen size={14} style={{ color: "var(--er-accent)" }} className="shrink-0" aria-hidden="true" />;
+    case "AGENT_TYPE":
+      return <Bot size={14} style={{ color: "var(--er-accent)" }} className="shrink-0" aria-hidden="true" />;
+    case "AUTOMATION":
+      return <Zap size={14} style={{ color: "var(--er-warn)" }} className="shrink-0" aria-hidden="true" />;
+    case "EVENT_SUBSCRIPTION":
+      return <Radio size={14} style={{ color: "var(--er-ok)" }} className="shrink-0" aria-hidden="true" />;
+    case "SAVED_OBJECT_SET":
+      return <Bookmark size={14} style={{ color: "var(--er-accent)" }} className="shrink-0" aria-hidden="true" />;
+    case "PIPELINE":
+    case "ICEBERG_DATASET":
+      return <Workflow size={14} style={{ color: "var(--er-text-3)" }} className="shrink-0" aria-hidden="true" />;
+    default:
+      return <FileText size={14} style={{ color: "var(--er-text-3)" }} className="shrink-0" aria-hidden="true" />;
   }
 }
 
@@ -541,9 +590,15 @@ export function GlobalSearchDialog({
                       type="button"
                       data-testid={`search-asset-${item.id}`}
                       onClick={() => {
+                        const navObjectType =
+                          item.kind === "OBJECT_TYPE"
+                            ? item.apiName || item.id
+                            : item.kind === "SAVED_OBJECT_SET" && item.metadata?.resultKind === "OBJECT_TYPE"
+                              ? item.metadata?.resultType
+                              : undefined;
                         onNavigateModule(targetModuleForAsset(item), {
                           ontology: item.ontology || session.ontology,
-                          objectType: item.kind === "OBJECT_TYPE" ? (item.apiName || item.id) : undefined,
+                          objectType: navObjectType,
                           branchMain: true,
                         });
                         onClose();
@@ -552,15 +607,23 @@ export function GlobalSearchDialog({
                       style={{ color: "var(--er-text)" }}
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        {item.kind === "OBJECT_TYPE" ? (
-                          <Database size={14} style={{ color: "var(--er-accent)" }} className="shrink-0" aria-hidden="true" />
-                        ) : (
-                          <FileText size={14} style={{ color: "var(--er-text-3)" }} className="shrink-0" aria-hidden="true" />
-                        )}
+                        {renderAssetKindIcon(item.kind)}
+                        <span
+                          data-testid={`search-asset-kind-${item.kind}`}
+                          className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium shrink-0"
+                          style={{ background: "var(--er-subtle)", color: "var(--er-text-2)" }}
+                        >
+                          {(() => {
+                            const lbl = ASSET_KIND_LABEL_MAP.get(item.kind);
+                            return lbl ? (isEn ? lbl.en : lbl.zh) : item.kind;
+                          })()}
+                        </span>
                         <span className="er-mono text-[12px] shrink-0" style={{ color: "var(--er-accent)" }}>
                           {item.apiName || item.id}
                         </span>
-                        <span className="text-[13px] truncate">{item.displayName || item.apiName}</span>
+                        <span className="text-[13px] truncate">
+                          {resolveOntologyName(item.apiName || item.id, item.displayName, item.i18n, locale)}
+                        </span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 text-[11px]">
                         <span className="er-mono" style={{ color: "var(--er-text-3)" }}>

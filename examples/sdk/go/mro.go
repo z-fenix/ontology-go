@@ -1720,6 +1720,7 @@ type ClientOptions struct {
 	Token      func() (string, error)
 	ScenarioID string
 	Branch     string
+	Purpose    string
 	ClientID   string
 	Headers    map[string]string
 	HTTPClient *http.Client
@@ -1727,6 +1728,7 @@ type ClientOptions struct {
 
 type scenarioCtxKey struct{}
 type branchCtxKey struct{}
+type purposeCtxKey struct{}
 
 // WithScenarioContext attaches a per-request Copy-on-Write scenario ID (X-Onto-Scenario) to ctx.
 func WithScenarioContext(ctx context.Context, scenarioID string) context.Context {
@@ -1736,6 +1738,11 @@ func WithScenarioContext(ctx context.Context, scenarioID string) context.Context
 // WithBranchContext attaches a per-request Ontology global branch name (X-Onto-Branch) to ctx.
 func WithBranchContext(ctx context.Context, branch string) context.Context {
 	return context.WithValue(ctx, branchCtxKey{}, branch)
+}
+
+// WithPurposeContext attaches a per-request PBAC purpose code (X-Onto-Purpose) to ctx.
+func WithPurposeContext(ctx context.Context, purpose string) context.Context {
+	return context.WithValue(ctx, purposeCtxKey{}, purpose)
 }
 
 // Transport executes authenticated JSON and SSE requests against query-service and action-service.
@@ -1773,6 +1780,12 @@ func (t *Transport) withBranch(branch string) *Transport {
 	return newTransport(t.ontology, cp)
 }
 
+func (t *Transport) withPurpose(purpose string) *Transport {
+	cp := t.opts
+	cp.Purpose = purpose
+	return newTransport(t.ontology, cp)
+}
+
 func (t *Transport) withContext(scenarioID, branch string) *Transport {
 	cp := t.opts
 	if scenarioID != "" {
@@ -1798,6 +1811,13 @@ func (t *Transport) applyContextHeaders(ctx context.Context, req *http.Request) 
 	}
 	if branch != "" {
 		req.Header.Set("X-Onto-Branch", branch)
+	}
+	purpose := t.opts.Purpose
+	if v, ok := ctx.Value(purposeCtxKey{}).(string); ok && v != "" {
+		purpose = v
+	}
+	if purpose != "" {
+		req.Header.Set("X-Onto-Purpose", purpose)
 	}
 }
 
@@ -2286,6 +2306,10 @@ func (s *ObjectSet[P]) AsExpr() *ObjectSetExpr {
 	return &ObjectSetExpr{t: s.t, AST: ObjectSetDef{"base": map[string]any{"objectType": s.Type}}}
 }
 
+func (s *ObjectSet[P]) SearchAround(link string, edgeWhere ...Where) *ObjectSetExpr {
+	return s.AsExpr().SearchAround(link, edgeWhere...)
+}
+
 // InterfaceSet provides polymorphic reads and aggregations across an InterfaceType.
 type InterfaceSet[P any] struct {
 	t       *Transport
@@ -2336,8 +2360,8 @@ func (s *InterfaceSet[P]) AsExpr() *ObjectSetExpr {
 	return &ObjectSetExpr{t: s.t, AST: ObjectSetDef{"base": map[string]any{"interfaceType": s.APIName}}}
 }
 
-func (s *InterfaceSet[P]) SearchAround(link string) *ObjectSetExpr {
-	return s.AsExpr().SearchAround(link)
+func (s *InterfaceSet[P]) SearchAround(link string, edgeWhere ...Where) *ObjectSetExpr {
+	return s.AsExpr().SearchAround(link, edgeWhere...)
 }
 
 func (s *InterfaceSet[P]) NarrowTo(objectType string) *ObjectSetExpr {
@@ -2358,8 +2382,12 @@ func (e *ObjectSetExpr) Filter(where Where) *ObjectSetExpr {
 	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"filter": map[string]any{"from": e.AST, "where": where}}}
 }
 
-func (e *ObjectSetExpr) SearchAround(link string) *ObjectSetExpr {
-	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"searchAround": map[string]any{"from": e.AST, "link": link}}}
+func (e *ObjectSetExpr) SearchAround(link string, edgeWhere ...Where) *ObjectSetExpr {
+	node := map[string]any{"from": e.AST, "link": link}
+	if len(edgeWhere) > 0 && edgeWhere[0] != nil {
+		node["edgeWhere"] = edgeWhere[0]
+	}
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"searchAround": node}}
 }
 
 func (e *ObjectSetExpr) SpatialSearchAround(opts SpatialSearchAroundOptions) *ObjectSetExpr {
@@ -3206,6 +3234,65 @@ func (c *EntityResolutionClient) PreviewMerge(ctx context.Context, objectType st
 	return &out, nil
 }
 
+// BatchRef formats a symbolic cross-step reference ({{$batch.<stepID>}} or {{$batch.<stepID>.<field>}})
+// for heterogeneous atomic ApplyBatch calls.
+func BatchRef(stepID string, field ...string) string {
+	if len(field) > 0 && field[0] != "" {
+		return "{{$batch." + stepID + "." + field[0] + "}}"
+	}
+	return "{{$batch." + stepID + "}}"
+}
+
+// HeterogeneousBatchStep describes one action step inside Client.ApplyBatch (POST /actions/applyBatch).
+type HeterogeneousBatchStep struct {
+	ID          string         `json:"stepId,omitempty"`
+	ActionType  string         `json:"actionType"`
+	Parameters  map[string]any `json:"parameters"`
+	ReturnEdits bool           `json:"returnEdits,omitempty"`
+}
+
+// HeterogeneousBatchItem is one step result returned by Client.ApplyBatch.
+type HeterogeneousBatchItem struct {
+	Index             int            `json:"index"`
+	StepID            string         `json:"stepId,omitempty"`
+	ActionType        string         `json:"actionType,omitempty"`
+	CreatedPrimaryKey string         `json:"createdPrimaryKey,omitempty"`
+	Result            *ActionResult  `json:"result,omitempty"`
+	Error             *OntologyError `json:"error,omitempty"`
+}
+
+// HeterogeneousBatchResult is returned by Client.ApplyBatch.
+type HeterogeneousBatchResult struct {
+	Atomic  bool                     `json:"atomic"`
+	Results []HeterogeneousBatchItem `json:"results"`
+}
+
+// ReportsClient executes parameterized Live Report renders and watermarked dossier generation.
+type ReportsClient struct{ t *Transport }
+
+func (c *ReportsClient) Render(ctx context.Context, reportID string, parameters map[string]any) (map[string]any, error) {
+	body := map[string]any{}
+	if len(parameters) > 0 {
+		body["parameters"] = parameters
+	}
+	var out map[string]any
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/reports/"+url.PathEscape(reportID)+"/render", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *ReportsClient) GenerateDossiers(ctx context.Context, reportID string, req map[string]any) (map[string]any, error) {
+	if req == nil {
+		req = map[string]any{}
+	}
+	var out map[string]any
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/reports/"+url.PathEscape(reportID)+"/generate-dossiers", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ---------------------------------------------------------------------------
 // Multimodal Media Sets Runtime (emitted only when Media Sets are in SDK scope)
 // ---------------------------------------------------------------------------
@@ -3548,6 +3635,20 @@ func (a *TypedAgentClient) SubmitFeedback(ctx context.Context, sessionID, messag
 	return &out, nil
 }
 
+// Clarify submits structured clarification answers to resume a WAITING_CLARIFICATION session.
+func (a *TypedAgentClient) Clarify(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (*AgentSendResult, error) {
+	body := map[string]any{
+		"clarificationId": clarificationID,
+		"answers":         answers,
+		"sync":            sync,
+	}
+	var out AgentSendResult
+	if err := a.t.doJSON(ctx, "agent", http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/clarify", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ---------------------------------------------------------------------------
 // Ontology types
 // ---------------------------------------------------------------------------
@@ -3857,6 +3958,7 @@ type Client struct {
 	Process          *ProcessClient
 	EntityResolution *EntityResolutionClient
 	Graph            *GraphClient
+	Reports          *ReportsClient
 	MediaSets        *MediaSetsClient
 	Media            *MediaSetsClient
 	Agents           AgentsClient
@@ -3891,6 +3993,7 @@ func buildClient(t *Transport) *Client {
 		Process:          &ProcessClient{t: t},
 		EntityResolution: &EntityResolutionClient{t: t},
 		Graph:            &GraphClient{t: t},
+		Reports:          &ReportsClient{t: t},
 		MediaSets:        mediaSets,
 		Media:            mediaSets,
 		Agents: AgentsClient{
@@ -3906,6 +4009,22 @@ func buildClient(t *Transport) *Client {
 			UpdateWorkOrderStatus: &Action[UpdateWorkOrderStatusParams]{t: t, APIName: "updateWorkOrderStatus"},
 		},
 	}
+}
+
+// ApplyBatch executes a heterogeneous cross-action batch (POST /actions/applyBatch) supporting {{$batch.<stepID>}}.
+func (c *Client) ApplyBatch(ctx context.Context, requests []HeterogeneousBatchStep, opts ...BatchOptions) (*HeterogeneousBatchResult, error) {
+	atomic := true
+	if len(opts) > 0 {
+		atomic = opts[0].Atomic
+	}
+	var out HeterogeneousBatchResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/actions/applyBatch", map[string]any{
+		"atomic":   atomic,
+		"requests": requests,
+	}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // UndoAction reverts a previously committed action run by RID with optimistic concurrency checks.
@@ -3939,6 +4058,11 @@ func (c *Client) WithScenario(scenarioID string) *Client {
 // WithBranch returns a client whose reads and action applies target global branch (X-Onto-Branch).
 func (c *Client) WithBranch(branch string) *Client {
 	return buildClient(c.t.withBranch(branch))
+}
+
+// WithPurpose returns a client whose reads, reports, and action applies carry PBAC purpose header (X-Onto-Purpose).
+func (c *Client) WithPurpose(purpose string) *Client {
+	return buildClient(c.t.withPurpose(purpose))
 }
 
 // WithContext returns a client scoped to the specified scenarioID and/or branch headers.

@@ -12,6 +12,7 @@ from mro import (
     TimeSeriesFormulaRef,
     TimeSeriesFormulaStep,
     WorkOrder,
+    batch_ref,
     create_client,
 )
 
@@ -141,7 +142,18 @@ def main() -> None:
         "type": "Polygon",
         "coordinates": [[[103.5, 1.1], [104.2, 1.1], [104.2, 1.6], [103.5, 1.6], [103.5, 1.1]]],
     }
-    branch_client = client.with_branch("feat/spatial-check")
+    branch_client = client.with_branch("feat/spatial-check").with_purpose("MAINTENANCE_OPS")
+    _ = branch_client.objects.Aircraft.search_around("workOrders", edge_where=branch_client.objects.WorkOrder.eq("status", "OPEN"))
+    _ = branch_client.reports.render("rpt-fleet", parameters={"region": "SIN"})
+    _ = branch_client.reports.generate_dossiers("rpt-fleet", {"mode": "BATCH_ZIP", "items": [{"parameters": {"region": "SIN"}}]})
+    _ = branch_client.apply_batch(
+        [
+            {"id": "step1", "actionType": "assignWorkOrder", "parameters": {"workOrder": "WO-1", "technician": "T-1"}},
+            {"id": "step2", "actionType": "assignWorkOrder", "parameters": {"workOrder": batch_ref("step1"), "technician": "T-2"}},
+        ],
+        atomic=True,
+    )
+    _ = branch_client.agents.mroCopilot.clarify("sess-1", "clr-1", {"priority": "HIGH"})
     branch_ac = branch_client.objects.Aircraft
     branch_ac.search(
         where=branch_ac.and_(

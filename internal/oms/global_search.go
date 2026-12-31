@@ -12,6 +12,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -20,7 +21,7 @@ import (
 // CatalogSearchItem is one security-trimmed cross-asset entry returned by GET /api/v1/search/catalog.
 type CatalogSearchItem struct {
 	ID             string            `json:"id"`
-	Kind           string            `json:"kind"` // OBJECT_TYPE | INTERFACE_TYPE | ACTION_TYPE | FUNCTION_TYPE | WORKSHOP_APP | PIPELINE | ICEBERG_DATASET | AGENT_TYPE | LIVE_REPORT | MEDIA_SET | COMPASS_FOLDER
+	Kind           string            `json:"kind"` // OBJECT_TYPE | INTERFACE_TYPE | ACTION_TYPE | FUNCTION_TYPE | SKILL_TYPE | AGENT_TYPE | AUTOMATION | EVENT_SUBSCRIPTION | WORKSHOP_APP | PIPELINE | ICEBERG_DATASET | LIVE_REPORT | MEDIA_SET | SAVED_OBJECT_SET | COMPASS_FOLDER
 	Ontology       string            `json:"ontology,omitempty"`
 	APIName        string            `json:"apiName"`
 	DisplayName    string            `json:"displayName"`
@@ -68,8 +69,34 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 		callerMarks = []string{}
 	}
 	includeRestrictedWorkshop := h.isOwner(r) || strings.EqualFold(p.Kind, "SERVICE")
+	isService := strings.EqualFold(p.Kind, "SERVICE")
 	// Global catalog search always queries the active main branch.
 	branch := MainBranch
+
+	// Load Compass folder snapshot once so mounted assets/ontologies strictly respect Compass CBAC & trash isolation.
+	var compassSnap *compassguard.Snapshot
+	var compassSubj compassguard.Subject
+	var visibleProjectIDs map[string]bool
+	if !isService && h.compass != nil && h.compass.Pool != nil {
+		compassSubj = h.compassSubject(r)
+		if g := h.compassGuard(); g != nil {
+			if snap, err := g.LoadSnapshot(ctx, ""); err == nil {
+				compassSnap = snap
+			}
+		}
+		if projects, err := h.compass.ListProjects(ctx, callerMarks); err == nil {
+			visibleProjectIDs = make(map[string]bool, len(projects))
+			for _, cp := range projects {
+				visibleProjectIDs[cp.ID] = true
+			}
+		}
+	}
+	compassAllows := func(kind, ont, primaryID, altID string) bool {
+		if compassSnap == nil || isService {
+			return true
+		}
+		return compassSnap.Evaluate(compassSubj, kind, ont, primaryID, altID).Allowed
+	}
 
 	var items []CatalogSearchItem
 	var failedKinds []string
@@ -101,6 +128,9 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, ont := range onts {
 			if !p.MayUseOntology(ont.APIName) {
+				continue
+			}
+			if !compassAllows(compassguard.KindOntology, ont.APIName, ont.APIName, "") {
 				continue
 			}
 			var compiled *spec.CompiledOntology
@@ -209,6 +239,9 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 					if ag == nil {
 						continue
 					}
+					if !compassAllows(compassguard.KindAgentWorkflow, ont.APIName, ag.APIName, "") {
+						continue
+					}
 					addIfMatch(CatalogSearchItem{
 						ID:          "AGENT_TYPE:" + ont.APIName + ":" + ag.APIName,
 						Kind:        "AGENT_TYPE",
@@ -221,9 +254,48 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+			if wantKind("AUTOMATION") {
+				for _, au := range compiled.Automations {
+					if au == nil {
+						continue
+					}
+					addIfMatch(CatalogSearchItem{
+						ID:          "AUTOMATION:" + ont.APIName + ":" + au.APIName,
+						Kind:        "AUTOMATION",
+						Ontology:    ont.APIName,
+						APIName:     au.APIName,
+						DisplayName: firstNonEmpty(au.DisplayName, au.APIName),
+						Description: au.Description,
+						I18n:        au.I18n,
+						TargetPage:  "platform-monitor",
+						Metadata:    map[string]string{"actionType": au.Action.Type},
+					})
+				}
+			}
+			if wantKind("EVENT_SUBSCRIPTION") {
+				for _, es := range compiled.EventSubscriptions {
+					if es == nil {
+						continue
+					}
+					addIfMatch(CatalogSearchItem{
+						ID:          "EVENT_SUBSCRIPTION:" + ont.APIName + ":" + es.APIName,
+						Kind:        "EVENT_SUBSCRIPTION",
+						Ontology:    ont.APIName,
+						APIName:     es.APIName,
+						DisplayName: firstNonEmpty(es.DisplayName, es.APIName),
+						Description: es.Description,
+						I18n:        es.I18n,
+						TargetPage:  "developer-console",
+						Metadata:    map[string]string{"objectType": es.ObjectType, "envelope": es.Envelope},
+					})
+				}
+			}
 			if wantKind("WORKSHOP_APP") {
 				for _, app := range compiled.WorkshopApps {
 					if app == nil {
+						continue
+					}
+					if !compassAllows(compassguard.KindWorkshopApp, ont.APIName, app.APIName, "") {
 						continue
 					}
 					if !includeRestrictedWorkshop {
@@ -245,10 +317,31 @@ func (h *Handler) searchCatalog(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 2. Tenant-scoped PostgreSQL catalog assets (pipelines, Iceberg datasets, live reports, Media Sets).
+		// 2. Tenant-scoped PostgreSQL catalog assets (pipelines, Iceberg datasets, live reports, Media Sets, Saved ObjectSets).
 		if h.store.db != nil {
 			dbItems, dbFailed := queryTenantCatalogDB(ctx, h.store, p, callerMarks, qLower, wantKind)
 			for _, it := range dbItems {
+				if it.Ontology != "" && !compassAllows(compassguard.KindOntology, it.Ontology, it.Ontology, "") {
+					continue
+				}
+				switch it.Kind {
+				case "PIPELINE":
+					if !compassAllows(compassguard.KindPipeline, it.Ontology, it.Metadata["pipelineId"], it.APIName) {
+						continue
+					}
+				case "LIVE_REPORT":
+					if !compassAllows(compassguard.KindLiveReport, it.Ontology, it.Metadata["reportId"], "") {
+						continue
+					}
+				case "MEDIA_SET":
+					if !compassAllows(compassguard.KindMediaSet, it.Ontology, it.Metadata["mediaSetId"], it.APIName) {
+						continue
+					}
+				case "SAVED_OBJECT_SET":
+					if projID := strings.TrimSpace(it.Metadata["projectId"]); projID != "" && visibleProjectIDs != nil && !visibleProjectIDs[projID] {
+						continue
+					}
+				}
 				addIfMatch(it)
 			}
 			recordFailure(dbFailed...)
@@ -490,6 +583,59 @@ ORDER BY updated_at DESC`, orgID, callerMarks, pattern)
 				Markings:    marks,
 				TargetPage:  "media-sets",
 				Metadata:    map[string]string{"mediaSetId": id},
+			})
+		}
+		return rows.Err()
+	})
+
+	runQuery("SAVED_OBJECT_SET", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT s.id, s.ontology, s.name, s.description, s.kind, s.result_kind, s.result_type, s.visibility, s.project_id
+FROM query.saved_object_set s
+WHERE s.org_id = $1
+  AND (
+    s.visibility = 'ORG'
+    OR s.created_by = $2
+    OR EXISTS (
+      SELECT 1 FROM query.saved_object_set_acl a
+      WHERE a.object_set_id = s.id AND a.org_id = s.org_id
+        AND ((a.principal_kind = 'USER' AND a.principal_id = $2)
+          OR (a.principal_kind = 'GROUP' AND a.principal_id = ANY($3::text[])))
+    )
+  )
+  AND ($4 = '' OR LOWER(s.id) LIKE $4 ESCAPE '\' OR LOWER(s.name) LIKE $4 ESCAPE '\' OR LOWER(s.description) LIKE $4 ESCAPE '\' OR LOWER(s.ontology) LIKE $4 ESCAPE '\' OR LOWER(s.result_type) LIKE $4 ESCAPE '\')
+ORDER BY s.updated_at DESC`, orgID, p.ID, groups, pattern)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ont, name, desc, setKind, resultKind, resultType, vis, projectID string
+			if err := rows.Scan(&id, &ont, &name, &desc, &setKind, &resultKind, &resultType, &vis, &projectID); err != nil {
+				return err
+			}
+			if !p.MayUseOntology(ont) {
+				continue
+			}
+			meta := map[string]string{
+				"objectSetId": id,
+				"kind":        setKind,
+				"resultKind":  resultKind,
+				"resultType":  resultType,
+				"visibility":  vis,
+			}
+			if projectID != "" {
+				meta["projectId"] = projectID
+			}
+			out = append(out, CatalogSearchItem{
+				ID:          "SAVED_OBJECT_SET:" + id,
+				Kind:        "SAVED_OBJECT_SET",
+				Ontology:    ont,
+				APIName:     id,
+				DisplayName: firstNonEmpty(name, id),
+				Description: desc,
+				TargetPage:  "object-explorer",
+				Metadata:    meta,
 			})
 		}
 		return rows.Err()

@@ -148,4 +148,18 @@ export class TypedAgentClient {
       feedback,
     );
   }
+
+  /** Submits structured clarification answers to resume a WAITING_CLARIFICATION session. */
+  clarify(
+    sessionId: string,
+    clarificationId: string,
+    answers: Record<string, unknown>,
+    opts: { sync?: boolean } = {},
+  ): Promise<AgentSendResult> {
+    return this.t.request("agent", "POST", `/sessions/${encodeURIComponent(sessionId)}/clarify`, {
+      clarificationId,
+      answers,
+      sync: opts.sync ?? true,
+    });
+  }
 }

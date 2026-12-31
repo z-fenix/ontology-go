@@ -1,6 +1,6 @@
 // Type-checked in CI against the SDK generated from examples/ontology (see ci.yml).
 // It is also a usage example.
-import { createClient, geo, OntologyError, type GeoShape, type WorkOrder, type WorkOrderProperties } from "./mro";
+import { batchRef, createClient, geo, OntologyError, type GeoShape, type WorkOrder, type WorkOrderProperties } from "./mro";
 
 async function main(): Promise<void> {
   const client = createClient({
@@ -140,10 +140,10 @@ async function main(): Promise<void> {
   });
   console.log(trackedAgg.groups.length);
 
-  // Composable ObjectSet algebra: multi-hop searchAround + set operations + 24h-TTL handle.
+  // Composable ObjectSet algebra: multi-hop searchAround with edgeWhere + set operations + 24h-TTL handle.
   const sinWorkOrders = client.objects.Aircraft.asExpr()
     .filter({ eq: { field: "baseAirport", value: "SIN" } })
-    .searchAround<"WorkOrder", WorkOrderProperties>("workOrders")
+    .searchAround<"WorkOrder", WorkOrderProperties>("workOrders", { eq: { field: "role", value: "PRIMARY" } })
     .filter({ eq: { field: "status", value: "OPEN" } });
   const handle = await sinWorkOrders.register();
   const osPage = await client.objectSets
@@ -156,7 +156,21 @@ async function main(): Promise<void> {
     type: "Polygon",
     coordinates: [[[103.5, 1.1], [104.2, 1.1], [104.2, 1.6], [103.5, 1.6], [103.5, 1.1]]],
   };
-  const branchClient = client.withBranch("feat/spatial-check");
+  const branchClient = client.withBranch("feat/spatial-check").withPurpose("MAINTENANCE_OPS");
+  const renderedRep = await branchClient.reports.render("rpt-fleet", { parameters: { region: "SIN" } });
+  const dossierJob = await branchClient.reports.generateDossiers("rpt-fleet", {
+    mode: "BATCH_ZIP",
+    items: [{ parameters: { region: "SIN" } }],
+  });
+  const hetBatch = await branchClient.applyBatch(
+    [
+      { id: "step1", actionType: "assignWorkOrder", parameters: { workOrder: "WO-1", technician: "T-1" } },
+      { id: "step2", actionType: "assignWorkOrder", parameters: { workOrder: batchRef("step1"), technician: "T-2" } },
+    ],
+    { atomic: true },
+  );
+  const clarifyRes = await branchClient.agents.mroCopilot.clarify("sess-1", "clr-1", { priority: "HIGH" });
+  console.log(renderedRep.reportId, dossierJob.jobId, hetBatch.results.length, clarifyRes.status);
   await branchClient.objects.Aircraft.search({
     where: {
       and: [

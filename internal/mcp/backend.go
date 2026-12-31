@@ -30,6 +30,8 @@ var forwardedHeaders = []string{
 	"X-Actor-Markings",
 	"X-Onto-Scenario",
 	"X-Onto-Branch",
+	"X-Onto-Purpose",
+	"X-Emergency-Session-Id",
 	"X-Onto-Consistency",
 	"X-Onto-As-Of",
 	"X-Onto-Client",
@@ -39,6 +41,7 @@ var forwardedHeaders = []string{
 type Backend struct {
 	QueryURL  string
 	ActionURL string
+	AgentURL  string
 	Ontology  string
 	HTTP      *http.Client
 	// Exchange, when set, replaces the caller's bearer token with one issued for the backends
@@ -621,6 +624,43 @@ func (b *Backend) UndoAction(ctx context.Context, h http.Header, actionRID strin
 		body = map[string]any{}
 	}
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionRunsPath(actionRID, "undo"), body, nil)
+}
+
+// ApplyHeterogeneousBatch executes a heterogeneous cross-action batch (POST /actions/applyBatch)
+// supporting symbolic step references ({{$batch.<stepId>}}) and atomic single-transaction commits.
+func (b *Backend) ApplyHeterogeneousBatch(ctx context.Context, h http.Header, requests []map[string]any, atomic bool) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/actions/applyBatch"
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, p, map[string]any{"atomic": atomic, "requests": requests}, nil)
+}
+
+// RenderReport evaluates a parameterized Live Report on query-service (POST /reports/{reportId}/render).
+func (b *Backend) RenderReport(ctx context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/reports/" + url.PathEscape(reportID) + "/render"
+	if body == nil {
+		body = map[string]any{}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
+// GenerateReportDossiers runs single or batch watermarked dossier generation on query-service.
+func (b *Backend) GenerateReportDossiers(ctx context.Context, h http.Header, reportID string, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/reports/" + url.PathEscape(reportID) + "/generate-dossiers"
+	if body == nil {
+		body = map[string]any{}
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
+// ClarifyAgentSession submits structured clarification answers to a suspended WAITING_CLARIFICATION agent session.
+func (b *Backend) ClarifyAgentSession(ctx context.Context, h http.Header, sessionID string, body map[string]any) (map[string]any, error) {
+	if strings.TrimSpace(b.AgentURL) == "" {
+		return nil, &BackendError{Status: http.StatusNotImplemented, Code: "AGENT_UNAVAILABLE", Message: "agent-service URL is not configured on this gateway"}
+	}
+	p := "/api/v1/agent/sessions/" + url.PathEscape(sessionID) + "/clarify"
+	if body == nil {
+		body = map[string]any{}
+	}
+	return b.call(ctx, h, http.MethodPost, b.AgentURL, p, body, nil)
 }
 
 // ApplyInScenario simulates an action inside a Copy-on-Write Scenario sandbox (intercepting external writebacks).

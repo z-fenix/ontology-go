@@ -54,7 +54,7 @@ func TestFiveLanguageOSDKPolymorphicNarrowToAndSearchAround(t *testing.T) {
 	pyOut := string(pyBytes)
 	for _, want := range []string{
 		`def narrow_to(self, object_type: Optional[str] = None, *, interface_type: Optional[str] = None) -> ObjectSetExpr:`,
-		`def search_around(self, link: str) -> ObjectSetExpr:`,
+		`def search_around(self, link: str, *, edge_where: Optional[Where[Any]] = None) -> ObjectSetExpr:`,
 		`return ObjectSetExpr(self._t, {"narrowTo": node})`,
 	} {
 		if !strings.Contains(pyOut, want) {
@@ -85,7 +85,7 @@ func TestFiveLanguageOSDKPolymorphicNarrowToAndSearchAround(t *testing.T) {
 	}
 	goOut := string(goBytes)
 	for _, want := range []string{
-		`func (s *InterfaceSet[P]) SearchAround(link string) *ObjectSetExpr`,
+		`func (s *InterfaceSet[P]) SearchAround(link string, edgeWhere ...Where) *ObjectSetExpr`,
 		`func (s *InterfaceSet[P]) NarrowTo(objectType string) *ObjectSetExpr`,
 		`func (s *InterfaceSet[P]) NarrowToInterface(interfaceType string) *ObjectSetExpr`,
 		`func (e *ObjectSetExpr) NarrowTo(objectType string) *ObjectSetExpr`,

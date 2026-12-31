@@ -190,3 +190,17 @@ func (a *TypedAgentClient) SubmitFeedback(ctx context.Context, sessionID, messag
 	}
 	return &out, nil
 }
+
+// Clarify submits structured clarification answers to resume a WAITING_CLARIFICATION session.
+func (a *TypedAgentClient) Clarify(ctx context.Context, sessionID, clarificationID string, answers map[string]any, sync bool) (*AgentSendResult, error) {
+	body := map[string]any{
+		"clarificationId": clarificationID,
+		"answers":         answers,
+		"sync":            sync,
+	}
+	var out AgentSendResult
+	if err := a.t.doJSON(ctx, "agent", http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/clarify", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

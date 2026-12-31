@@ -3340,6 +3340,10 @@ export interface PackageAssetOwnership {
   objectViews?: string[];
   workshopApps?: string[];
   agentTypes?: string[];
+  skillTypes?: string[];
+  automations?: string[];
+  eventSubscriptions?: string[];
+  writebackSinks?: string[];
   codeRules?: string[];
   files?: string[];
 }
@@ -5499,12 +5503,16 @@ export type CatalogAssetKind =
   | "INTERFACE_TYPE"
   | "ACTION_TYPE"
   | "FUNCTION_TYPE"
+  | "SKILL_TYPE"
+  | "AGENT_TYPE"
+  | "AUTOMATION"
+  | "EVENT_SUBSCRIPTION"
   | "WORKSHOP_APP"
   | "PIPELINE"
   | "ICEBERG_DATASET"
-  | "AGENT_TYPE"
   | "LIVE_REPORT"
   | "MEDIA_SET"
+  | "SAVED_OBJECT_SET"
   | "COMPASS_FOLDER"
   | string;
 

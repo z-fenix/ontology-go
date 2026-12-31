@@ -78,6 +78,7 @@ type InstallPackageInput struct {
 	TargetOntology      string            `json:"targetOntology,omitempty"`
 	Bindings            map[string]string `json:"bindings,omitempty"`
 	InstallDependencies bool              `json:"installDependencies,omitempty"`
+	ResolveDependencies bool              `json:"resolveDependencies,omitempty"`
 	DryRun              bool              `json:"dryRun,omitempty"`
 	AllowTighten        bool              `json:"allowConstraintTightening,omitempty"`
 }
@@ -149,6 +150,31 @@ RETURNING installed_at`,
 		rec.SignatureAlg, rec.SignerKeyID, rec.SignatureStatus,
 	).Scan(&rec.InstalledAt); err != nil {
 		return nil, err
+	}
+	if rec.Status == PackageStatusActive {
+		// Atomically replace this package's asset ownership locks; PG unique PK blocks concurrent cross-package overwrites.
+		if _, err := tx.Exec(ctx, `
+DELETE FROM oms.package_asset_lock
+WHERE org_id = $1 AND target_ontology = $2 AND package_name = $3`,
+			orgID, rec.TargetOntology, rec.PackageName); err != nil {
+			return nil, err
+		}
+		for _, entry := range rec.OwnedAssets.Entries() {
+			if _, err := tx.Exec(ctx, `
+INSERT INTO oms.package_asset_lock
+  (org_id, target_ontology, asset_kind, asset_name, package_name, package_version, install_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				orgID, rec.TargetOntology, entry.AssetKind, entry.AssetName,
+				rec.PackageName, rec.PackageVersion, rec.ID); err != nil {
+				if isUniqueViolation(err) {
+					return nil, apperr.Conflict(pkgbundle.CodePackageAssetConflict,
+						"asset %s %q in ontology %q is already locked by another active package",
+						entry.AssetKind, entry.AssetName, rec.TargetOntology).
+						WithDetails(map[string]any{"assetKind": entry.AssetKind, "assetName": entry.AssetName, "targetOntology": rec.TargetOntology})
+				}
+				return nil, err
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -334,11 +360,12 @@ func (s *Service) InstallPackage(ctx context.Context, archiveBytes []byte, in In
 		for _, c := range plan.OwnershipConflicts {
 			parts = append(parts, fmt.Sprintf("%s %q already owned by %s", c.AssetKind, c.AssetName, c.OwnerPackage))
 		}
-		return nil, apperr.Conflict("ASSET_OWNERSHIP_CONFLICT",
+		return nil, apperr.Conflict(pkgbundle.CodePackageAssetConflict,
 			"cannot install %s@%s into %q: %s", plan.PackageName, plan.PackageVersion, plan.TargetOntology, strings.Join(parts, "; ")).
 			WithDetails(map[string]any{"conflicts": plan.OwnershipConflicts})
 	}
 
+	resolveDeps := in.InstallDependencies || in.ResolveDependencies
 	// Verify whether cascading dependency installation is needed and permitted.
 	var pendingDeps []string
 	for _, st := range plan.Steps {
@@ -349,16 +376,37 @@ func (s *Service) InstallPackage(ctx context.Context, archiveBytes []byte, in In
 			pendingDeps = append(pendingDeps, fmt.Sprintf("%s@%s", st.PackageName, st.Version))
 		}
 	}
-	if len(pendingDeps) > 0 && !in.InstallDependencies {
-		return nil, apperr.Conflict("MISSING_DEPENDENCY",
-			"package %s@%s requires installing dependencies first (%s); pass installDependencies=true to install them in topological order",
+	if len(pendingDeps) > 0 && !resolveDeps {
+		return nil, apperr.Conflict(pkgbundle.CodeMissingDependency,
+			"package %s@%s requires installing dependencies first (%s); pass resolveDependencies=true (or installDependencies=true) to install them in topological order",
 			plan.PackageName, plan.PackageVersion, strings.Join(pendingDeps, ", ")).
 			WithDetails(map[string]any{"pendingDependencies": pendingDeps, "steps": plan.Steps})
+	}
+
+	// Snapshot active state before multi-step install so any midway failure rolls back atomically.
+	var prevOntologyVer int64
+	if !in.DryRun {
+		if curOnt, cerr := s.store.GetActiveCompiled(ctx, plan.TargetOntology); cerr == nil && curOnt != nil {
+			prevOntologyVer = curOnt.Version
+		}
 	}
 
 	out := &InstallPackageResult{
 		Plan:     plan.Steps,
 		Manifest: rootParsed.Manifest,
+	}
+
+	rollbackSteps := func(applied []PackageInstallRecord) {
+		for i := len(applied) - 1; i >= 0; i-- {
+			rec := applied[i]
+			_ = s.store.UpdatePackageInstallStatus(ctx, rec.ID, PackageStatusRolledBack)
+			if rec.PreviousInstallID != "" {
+				_ = s.store.UpdatePackageInstallStatus(ctx, rec.PreviousInstallID, PackageStatusActive)
+			}
+		}
+		if prevOntologyVer > 0 {
+			_ = s.ActivateVersion(ctx, plan.TargetOntology, prevOntologyVer)
+		}
 	}
 
 	for _, st := range plan.Steps {
@@ -371,10 +419,16 @@ func (s *Service) InstallPackage(ctx context.Context, archiveBytes []byte, in In
 		} else {
 			rel, rerr := s.store.GetPackageRelease(ctx, st.PackageName, st.Version, true)
 			if rerr != nil {
+				if !in.DryRun && len(out.InstalledSteps) > 0 {
+					rollbackSteps(out.InstalledSteps)
+				}
 				return nil, rerr
 			}
 			stepParsed, err = pkgbundle.ReadAndVerifyArchive(rel.ArchiveBytes)
 			if err != nil {
+				if !in.DryRun && len(out.InstalledSteps) > 0 {
+					rollbackSteps(out.InstalledSteps)
+				}
 				return nil, apperr.BadRequest("INVALID_PACKAGE", "%v", err)
 			}
 		}
@@ -387,6 +441,9 @@ func (s *Service) InstallPackage(ctx context.Context, archiveBytes []byte, in In
 			ctx, stepParsed, plan.TargetOntology, in.Bindings, in.DryRun, in.AllowTighten, PackageStatusSuperseded, stepPlan, actor,
 		)
 		if aerr != nil {
+			if !in.DryRun && len(out.InstalledSteps) > 0 {
+				rollbackSteps(out.InstalledSteps)
+			}
 			return nil, aerr
 		}
 		out.Publish = pubRes

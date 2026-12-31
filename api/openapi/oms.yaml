@@ -5627,12 +5627,12 @@ paths:
   /api/v1/search/catalog:
     get:
       operationId: searchGlobalCatalog
-      summary: Security-trimmed cross-asset global catalog search powering the Cmd+K Command Palette
+      summary: Security-trimmed 15-kind cross-asset global catalog search powering the Cmd+K Command Palette
       tags: [compass]
       parameters:
         - { name: q, in: query, required: false, schema: { type: string } }
-        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 50 } }
-        - { name: kinds, in: query, required: false, description: Comma-separated asset kinds filter, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: kinds, in: query, required: false, description: "Comma-separated asset kinds filter (OBJECT_TYPE, INTERFACE_TYPE, ACTION_TYPE, FUNCTION_TYPE, SKILL_TYPE, AGENT_TYPE, AUTOMATION, EVENT_SUBSCRIPTION, WORKSHOP_APP, PIPELINE, ICEBERG_DATASET, LIVE_REPORT, MEDIA_SET, SAVED_OBJECT_SET, COMPASS_FOLDER)", schema: { type: string } }
       responses:
         '200':
           description: Ranked, tenant- and CBAC-trimmed cross-asset search items.

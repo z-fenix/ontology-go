@@ -79,7 +79,7 @@ func TestFiveLanguageSDKParityGeoShapeBranchAndDeprecation(t *testing.T) {
 	reactStr := string(reactOut)
 	for _, want := range []string{
 		"branch?: string;",
-		"useOntologyClient(overrideScenarioId?: string, overrideBranch?: string)",
+		"useOntologyClient(overrideScenarioId?: string, overrideBranch?: string, overridePurpose?: string)",
 		"useLegacyDepot",
 		"@deprecated Consolidated into Warehouse (replaced by Warehouse)",
 		"useWarehouseWatch",
@@ -103,7 +103,7 @@ func TestFiveLanguageSDKParityGeoShapeBranchAndDeprecation(t *testing.T) {
 		"serviceZone: Optional[GeoShape] = None",
 		`"X-Onto-Branch"`,
 		"def with_branch(self, branch: str) -> OntologyClient:",
-		"def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None)",
+		"def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None,",
 		"DeprecationWarning",
 		"Deprecated: Consolidated into Warehouse (replaced by Warehouse)",
 	} {

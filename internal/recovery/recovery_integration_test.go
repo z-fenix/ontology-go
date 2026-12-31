@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -67,7 +68,7 @@ func database(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	clean := func() {
-		for _, sql := range []string{`TRUNCATE edits.attachment, edits.outbox, authz.derived_tuple, authz.iam_tuple, oms.tenant_secret, iam.signing_key, indexer.search_state`,
+		for _, sql := range []string{`TRUNCATE edits.attachment, edits.outbox, authz.derived_tuple, authz.iam_tuple, oms.tenant_secret, iam.signing_key, indexer.search_state, media.document, media.media_set, query.live_report_snapshot, query.live_report_subscription, query.live_report, iam.purpose_grant, iam.access_purpose, iam.emergency_access_session CASCADE`,
 			`DELETE FROM iam.organization WHERE id = 'recovered'`} {
 			if _, err := pool.Exec(context.Background(), sql); err != nil {
 				t.Fatal(err)
@@ -428,5 +429,66 @@ func TestIntegrationRotateKeysDualModeStandardToGMAndRollback(t *testing.T) {
 	ptSec, err := secrets.Decrypt(secKeyRaw, gotCT, gotNonce)
 	if err != nil || string(ptSec) != "vault-secret-value" {
 		t.Fatalf("decrypted secret mismatch after rollback: %q err=%v", ptSec, err)
+	}
+}
+
+func TestIntegrationCheckMediaDocumentsReportArchivesAndExpiredGrantRebuild(t *testing.T) {
+	db := database(t)
+	ctx := t.Context()
+
+	// Seed one S3-backed MediaSet document (complete) and one missing, plus one report snapshot (present) and one missing.
+	exec(t, db, `INSERT INTO media.media_set (id, org_id, ontology, api_name, display_name) VALUES ('ms-rec-1', 'default', 'mro', 'manuals', 'Manuals')`)
+	exec(t, db, `INSERT INTO media.document (id, org_id, media_set_id, ontology, filename, storage_key, byte_size) VALUES
+('doc-ok', 'default', 'ms-rec-1', 'mro', 'ok.pdf', 'media/default/mro/ok.pdf', 120),
+('doc-missing', 'default', 'ms-rec-1', 'mro', 'lost.pdf', 'media/default/mro/lost.pdf', 400)`)
+
+	exec(t, db, `INSERT INTO query.live_report (id, org_id, ontology, title, created_by) VALUES ('rep-rec-1', 'default', 'mro', 'Shift Brief', 'alice')`)
+	exec(t, db, `INSERT INTO query.live_report_subscription (id, org_id, ontology, report_id, name, cron_expr, created_by) VALUES ('sub-rec-1', 'default', 'mro', 'rep-rec-1', 'Daily', '0 8 * * *', 'alice')`)
+	exec(t, db, `INSERT INTO query.live_report_snapshot (id, org_id, subscription_id, report_id, ontology, recipient_id, filename, s3_key, watermark_text, sha256, size_bytes, expires_at) VALUES
+('snap-ok', 'default', 'sub-rec-1', 'rep-rec-1', 'mro', 'alice', 'ok.pdf', 'reports/default/mro/rep-rec-1/snap-ok.pdf', 'wm', 'sha1', 250, now() + interval '1 day'),
+('snap-missing', 'default', 'sub-rec-1', 'rep-rec-1', 'mro', 'alice', 'lost.pdf', 'reports/default/mro/rep-rec-1/snap-missing.pdf', 'wm', 'sha2', 300, now() + interval '1 day')`)
+
+	// Seed an expired PBAC purpose grant and an expired Break-Glass emergency session.
+	past := time.Now().UTC().Add(-10 * time.Minute)
+	exec(t, db, `INSERT INTO iam.organization (id, name, display_name, status) VALUES ('default', 'default', 'Default', 'ACTIVE') ON CONFLICT (id) DO NOTHING`)
+	exec(t, db, `INSERT INTO iam.access_purpose (org_id, code, display_name, description, status, created_by)
+VALUES ('default', 'SAFETY_AUDIT', 'Safety Audit', 'Audit purpose', 'ACTIVE', 'admin') ON CONFLICT DO NOTHING`)
+	exec(t, db, `INSERT INTO iam.purpose_grant (id, org_id, purpose_code, subject_type, subject_id, granted_by, expires_at)
+VALUES ('pg-exp-1', 'default', 'SAFETY_AUDIT', 'user', 'alice', 'admin', $1)`, past)
+	exec(t, db, `INSERT INTO iam.emergency_access_session (id, org_id, responder_id, responder_username, incident_ticket, justification, duration_minutes, status, expires_at)
+VALUES ('emg-exp-1', 'default', 'usr-emg-1', 'alice', 'INC-999', 'Emergency turbine diagnostic access', 15, 'ACTIVE', $1)`, past)
+
+	stored := map[string]int64{
+		"media/default/mro/ok.pdf":                  120,
+		"reports/default/mro/rep-rec-1/snap-ok.pdf": 250,
+	}
+	plat := &Platform{DB: db, Attachments: bucket(t, stored)}
+	rep := check(t, plat)
+
+	if rep.MediaDocuments == nil || rep.MediaDocuments.Bound != 2 || rep.MediaDocuments.Missing != 1 {
+		t.Fatalf("unexpected MediaDocuments report: %+v", rep.MediaDocuments)
+	}
+	if rep.ReportArchives == nil || rep.ReportArchives.Bound != 2 || rep.ReportArchives.Missing != 1 {
+		t.Fatalf("unexpected ReportArchives report: %+v", rep.ReportArchives)
+	}
+	if rep.ExpiredGrants == nil || rep.ExpiredGrants.PurposeGrants != 1 || rep.ExpiredGrants.EmergencySessions != 1 || rep.ExpiredGrants.Total != 2 {
+		t.Fatalf("unexpected ExpiredGrants report: %+v", rep.ExpiredGrants)
+	}
+	if len(rep.Problems) != 2 {
+		t.Fatalf("expected 2 problems (media + report archive missing), got %q", rep.Problems)
+	}
+
+	rebuilt, err := plat.Rebuild(ctx)
+	if err != nil {
+		t.Fatalf("Rebuild failed: %v", err)
+	}
+	if rebuilt.ExpiredGrantsPruned != 2 {
+		t.Fatalf("expected ExpiredGrantsPruned=2, got %+v", rebuilt)
+	}
+
+	// Re-check after rebuild must show zero expired grants.
+	repAfter := check(t, plat)
+	if repAfter.ExpiredGrants != nil {
+		t.Fatalf("expected zero expired grants after Rebuild, got %+v", repAfter.ExpiredGrants)
 	}
 }
