@@ -68,6 +68,8 @@ export interface BusinessPortalShellProps {
   initialStage?: PortalStageKey;
   initialApprovalId?: string;
   initialLink?: string;
+  /** Called once initialLink has been followed, so that the portal does not follow it again when it is mounted anew. */
+  onInitialLinkFollowed?: () => void;
   onInboxChanged: (items: NotificationInboxItem[], unread: number) => void;
   onOpenNotification: (item: NotificationInboxItem) => void;
   onMarkAllNotificationsRead: () => void;
@@ -91,6 +93,7 @@ export function BusinessPortalShell({
   initialStage = "home",
   initialApprovalId = "",
   initialLink = "",
+  onInitialLinkFollowed,
   onInboxChanged,
   onOpenNotification,
   onMarkAllNotificationsRead,
@@ -321,7 +324,8 @@ export function BusinessPortalShell({
     if (!initialLink || appliedInitialLinkRef.current === initialLink) return;
     appliedInitialLinkRef.current = initialLink;
     applyPortalLink(initialLink);
-  }, [initialLink, applyPortalLink]);
+    onInitialLinkFollowed?.();
+  }, [initialLink, applyPortalLink, onInitialLinkFollowed]);
 
   const handlePortalNotificationOpen = useCallback(
     (item: NotificationInboxItem) => {

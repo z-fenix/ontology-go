@@ -4724,6 +4724,8 @@ paths:
           description: The caller is not an automation.
         '404':
           description: The report does not exist or is not shared with the automation.
+        '410':
+          description: DOSSIER_EXPIRED if an earlier request with this deliveryKey had made the dossiers and all of them have expired.
         '422':
           description: DOSSIER_NO_RECIPIENTS if none of the recipients is an active user who may read the report and the object.
         '428':

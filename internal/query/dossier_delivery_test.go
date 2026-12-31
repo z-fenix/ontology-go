@@ -396,3 +396,25 @@ func TestSnapshotLinkOpensTheReportsPage(t *testing.T) {
 		t.Errorf("link %q does not name the page as the console expects it", link)
 	}
 }
+
+func TestRepeatedDossierDeliveryAfterExpiryFails(t *testing.T) {
+	f := newDossierDelivery(t)
+	if _, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice")); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if n, err := f.svc.SweepExpiredReportSnapshots(f.ctx, time.Now().Add(8*24*time.Hour), 100); err != nil || n != 1 {
+		t.Fatalf("swept %d, error %v; want 1", n, err)
+	}
+	out, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice"))
+	if ae := apperr.As(err); out != nil || ae.HTTPStatus != http.StatusGone || ae.Code != "DOSSIER_EXPIRED" {
+		t.Errorf("answer %+v, error %v; want 410 DOSSIER_EXPIRED, because alice has nothing to open", out, err)
+	}
+}
+
+func TestDossierDeliverySurvivesAPanic(t *testing.T) {
+	f := newDossierDelivery(t)
+	f.blobs.beforePut = func(context.Context) error { panic("broken report") }
+	if _, err := f.svc.DeliverReportDossiers(f.ctx, f.nightly, f.report.ID, f.request("alice", "bob")); err == nil {
+		t.Error("no error")
+	}
+}

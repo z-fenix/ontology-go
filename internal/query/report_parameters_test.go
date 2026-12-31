@@ -610,3 +610,93 @@ func TestGroupMessageHoldsNoReportData(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredObjectSetsInReportParameters(t *testing.T) {
+	svc, _, rpt := newFleetReportService(t)
+	inbox := notify.NewMemStore()
+	svc.Notify = notify.NewService(inbox, nil, nil, nil)
+	svc.ReportBlobs = attachment.NewMemBlobStorage("http://s3.local/reports")
+	ctx := tenant.WithOrg(context.Background(), "default")
+	aircraft := objstore.ObjectSetDef{Base: &objstore.BaseObjectSet{ObjectType: "Aircraft"}}
+	temporary, err := svc.CreateObjectSet(ctx, reportParamCaller, CreateObjectSetRequest{ObjectSet: aircraft})
+	if err != nil {
+		t.Fatalf("CreateObjectSet: %v", err)
+	}
+	private, err := svc.CreateSavedObjectSet(ctx, reportParamCaller, CreateSavedObjectSetRequest{Name: "My fleet", ObjectSet: &aircraft})
+	if err != nil {
+		t.Fatalf("CreateSavedObjectSet: %v", err)
+	}
+	ref := func(id string) map[string]any { return map[string]any{"ref": map[string]any{"objectSetId": id}} }
+	subscribe := func(fleet any, users ...string) (*LiveReportSubscription, error) {
+		return svc.CreateLiveReportSubscription(ctx, reportParamCaller, rpt.ID, CreateLiveReportSubscriptionRequest{
+			Name: "Weekly", CronExpr: "0 8 * * 1", RecipientUsers: users, Parameters: map[string]any{"fleet": fleet},
+		})
+	}
+	withDefault := func(fleet any) *[]LiveReportParameter {
+		return &[]LiveReportParameter{{Name: "fleet", Kind: "objectSet", ObjectType: "Aircraft", DefaultValue: fleet}}
+	}
+
+	// A set that is gone after a day does not fit something that lasts.
+	nested := map[string]any{"filter": map[string]any{"from": ref(temporary.ObjectSetID), "where": map[string]any{"isNull": map[string]any{"field": "status"}}}}
+	for name, fleet := range map[string]any{"handle": ref(temporary.ObjectSetID), "handle inside": nested} {
+		_, err := subscribe(fleet, "alice")
+		wantMissingParams(t, err, "fleet", "temporary")
+		if _, err := svc.UpdateLiveReport(ctx, reportParamCaller, rpt.ID, UpdateLiveReportRequest{Parameters: withDefault(fleet)}); apperr.As(err) == nil || apperr.As(err).Code != "INVALID_REPORT" {
+			t.Errorf("%s as a default: error %v, want 400 INVALID_REPORT", name, err)
+		}
+	}
+
+	// bob may not read the set of alice. If nobody gets the report, its creator has to know why.
+	forBoth, err := subscribe(ref(private.ID), "alice", "bob")
+	if err != nil {
+		t.Fatalf("subscribe with a saved set: %v", err)
+	}
+	if res, err := svc.TriggerLiveReportSubscriptionNow(ctx, reportParamCaller, rpt.ID, forBoth.ID); err != nil || res.SnapshotsCreated != 1 || res.SkippedUnauthorized != 1 {
+		t.Errorf("run for alice and bob: %+v, error %v; want one snapshot and one skipped", res, err)
+	}
+	if err := svc.DeleteLiveReportSubscription(ctx, reportParamCaller, rpt.ID, forBoth.ID); err != nil {
+		t.Fatal(err)
+	}
+	forBob, err := subscribe(ref(private.ID), "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TriggerLiveReportSubscriptionNow(ctx, reportParamCaller, rpt.ID, forBob.ID); err == nil || !strings.Contains(err.Error(), private.ID) {
+		t.Errorf("run for bob alone: error %v, want one that names the set", err)
+	}
+	if n, _, err := svc.DispatchDueReportSubscriptions(ctx, forBob.NextRunAt.Add(time.Second)); err != nil || n != 0 {
+		t.Errorf("dispatched %d, error %v; want none", n, err)
+	}
+	items, _, err := inbox.ListInbox(ctx, reportParamCaller.ID, notify.InboxFilter{Limit: 10})
+	if err != nil || !slices.ContainsFunc(items, func(it notify.InboxItem) bool {
+		return strings.Contains(it.Title, "was not sent") && strings.Contains(it.Body, private.ID)
+	}) {
+		t.Errorf("inbox of the subscription's creator %+v, error %v; want a message that names the set", items, err)
+	}
+
+	// Another editor, who cannot read the set either, can still rename the subscription.
+	editor, name := Caller{ID: "erin", OrgID: "default", Kind: "USER", Groups: []string{"ops"}}, "Monday"
+	if _, err := svc.ReplaceLiveReportShares(ctx, reportParamCaller, rpt.ID, []LiveReportShare{{PrincipalKind: SharePrincipalUser, PrincipalID: "erin", Role: ShareRoleEditor}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateLiveReportSubscription(ctx, editor, rpt.ID, forBob.ID, UpdateLiveReportSubscriptionRequest{Name: &name}); err != nil {
+		t.Errorf("rename by another editor: %v", err)
+	}
+
+	// With the set as the default, others still open the report; only what needs the set shows an error.
+	if _, err := svc.UpdateLiveReport(ctx, reportParamCaller, rpt.ID, UpdateLiveReportRequest{Parameters: withDefault(ref(private.ID))}); err != nil {
+		t.Fatalf("a saved set as the default: %v", err)
+	}
+	ev, err := svc.PreviewLiveReport(ctx, Caller{ID: "bob", OrgID: "default", Kind: "USER", Groups: []string{"ops"}}, rpt.ID, nil)
+	if err != nil {
+		t.Fatalf("bob cannot open the report: %v", err)
+	}
+	for id, got := range sectionObjects(ev) {
+		if msg, ok := got.(string); !ok || !strings.Contains(msg, private.ID) {
+			t.Errorf("section %s covers %v for bob, want an error that names the set", id, got)
+		}
+	}
+	if _, err := svc.ExportLiveReportPDF(ctx, Caller{ID: "bob", OrgID: "default", Kind: "USER", Groups: []string{"ops"}}, rpt.ID, "Quarterly review"); err == nil {
+		t.Error("bob gets a PDF without the data of any section")
+	}
+}

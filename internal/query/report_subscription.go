@@ -1185,11 +1185,18 @@ func (s *Service) UpdateLiveReportSubscription(ctx context.Context, c Caller, re
 		}
 		sub.SnapshotTTLHours = *req.SnapshotTTLHours
 	}
+	enabledNow := req.Enabled != nil && *req.Enabled && !sub.Enabled
 	if req.Enabled != nil {
 		sub.Enabled = *req.Enabled
 	}
 	if sub.Enabled {
-		if err := s.checkReportParams(ctx, c, rec.Parameters, sub.Parameters); err != nil {
+		if req.Parameters != nil || enabledNow {
+			err = s.checkReportParams(ctx, c, rec.Parameters, sub.Parameters)
+		} else { // the editor need not be able to read the object sets that somebody else chose
+			_, missing := reportParamValues(rec.Parameters, sub.Parameters)
+			err = missingReportParams(missing)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1309,7 +1316,6 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		}
 	}
 
-	// Parameters that do not fit the report are not the fault of a recipient, so the whole run is refused.
 	refuse := func(reason error) (*ReportSubscriptionRunResult, error) {
 		if !forceManual {
 			s.refuseScheduledRun(ctx, sub, now, reason)
@@ -1342,12 +1348,13 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 		ttlHours = DefaultReportSnapshotTTLHours
 	}
 
+	var paramErr error
 	for _, rec := range recipients {
 		recCtx, recCaller := recipientContext(ctx, sub.Ontology, rec)
 		evaluated, err := s.EvaluateLiveReportWithParams(recCtx, recCaller, sub.ReportID, sub.Parameters)
 		if err != nil {
-			if apperr.As(err).Code == "INVALID_REPORT_PARAMS" {
-				return refuse(err)
+			if code := apperr.As(err).Code; code == "INVALID_REPORT_PARAMS" || code == "OBJECT_SET_NOT_FOUND" {
+				paramErr = err
 			}
 			// Recipient lacks report or Compass visibility -> fail closed and skip without leaking data.
 			res.SkippedUnauthorized++
@@ -1428,6 +1435,10 @@ func (s *Service) RunLiveReportSubscription(ctx context.Context, sub LiveReportS
 
 		res.SnapshotsCreated++
 		res.Snapshots = append(res.Snapshots, snap)
+	}
+
+	if res.SnapshotsCreated == 0 && paramErr != nil { // the parameters are the reason why nobody gets the report
+		return refuse(paramErr)
 	}
 
 	// Send at most ONE strictly redacted summary notification to Feishu / DingTalk group bots.

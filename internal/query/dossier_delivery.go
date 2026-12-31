@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -354,7 +356,14 @@ func eachDossier(ctx context.Context, dossiers []*recipientDossier, work func(*r
 	g, failed := errgroup.WithContext(ctx)
 	g.SetLimit(dossierWorkers)
 	for _, d := range dossiers {
-		g.Go(func() error {
+		g.Go(func() (err error) {
+			// net/http recovers a panic of its own goroutine only; here it would end the process.
+			defer func() {
+				if p := recover(); p != nil {
+					slog.ErrorContext(ctx, "report dossier: panic", "panic", p, "stack", string(debug.Stack()))
+					err = errors.New("rendering a dossier panicked")
+				}
+			}()
 			if err := failed.Err(); err != nil {
 				return err
 			}
@@ -370,6 +379,11 @@ func (s *Service) repeatedDelivery(ctx context.Context, rec *LiveReport, jobID s
 	job, snaps, err := s.dossierStore().GetDossierDelivery(ctx, rec.Ontology, jobID)
 	if err != nil || job == nil {
 		return nil, err
+	}
+	snaps = slices.DeleteFunc(snaps, func(sn LiveReportSnapshot) bool { return !sn.ExpiresAt.After(time.Now()) })
+	if len(snaps) == 0 {
+		return nil, apperr.New(http.StatusGone, "DOSSIER_EXPIRED", "the dossiers of this delivery were made at %s and have expired",
+			job.CreatedAt.UTC().Format(time.RFC3339))
 	}
 	for _, sn := range snaps {
 		profiles, err := s.activeRecipients(ctx, []string{sn.RecipientID}, nil)

@@ -144,7 +144,7 @@ describe("report with required parameters", () => {
 });
 
 describe("a report in the business portal", () => {
-  function openPortal(initialLink = "") {
+  function openPortal(initialLink = "", onInitialLinkFollowed?: () => void) {
     const requests = stubServer();
     const me = {
       orgId: "default", actor: "alice", isAdmin: false, defaultMode: "portal", canSwitchConsole: false, accessibleApps: [], accessibleAgents: [],
@@ -158,7 +158,7 @@ describe("a report in the business portal", () => {
       <ThemeProvider><ToastProvider><ModernToastProvider>
         <BusinessPortalShell
           session={session} portalMe={me} ontologies={[]} userDisplayName="Alice" unreadNotifications={0} recentNotifications={[]} notifyLiveConnected
-          initialStage="reports" initialLink={initialLink} onInboxChanged={() => {}} onOpenNotification={() => {}}
+          initialStage="reports" initialLink={initialLink} onInitialLinkFollowed={onInitialLinkFollowed} onInboxChanged={() => {}} onOpenNotification={() => {}}
           onMarkAllNotificationsRead={() => {}} onSignOut={() => {}} onRefreshPortal={() => {}}
         />
       </ModernToastProvider></ToastProvider></ThemeProvider>,
@@ -176,10 +176,12 @@ describe("a report in the business portal", () => {
   it("downloads the snapshot that a message links to", async () => {
     const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
-    const requests = openPortal("?page=reports&ontology=fleet&reportId=rpt_1&snapshotId=rsnp_1");
+    const followed = vi.fn();
+    const requests = openPortal("?page=reports&ontology=fleet&reportId=rpt_1&snapshotId=rsnp_1", followed);
     expect(await screen.findByText(i18n.t("liveReports.snapDownloadedToast", { filename: "Dossier_B-1001.pdf" }))).toBeTruthy();
     expect(requests.some((r) => r.url.endsWith("/ontologies/fleet/reports/snapshots/rsnp_1/download"))).toBe(true);
     expect(save).toHaveBeenCalledTimes(1);
+    expect(followed).toHaveBeenCalledTimes(1); // the link is not followed again when the portal is opened anew
   });
 
   it("opens the report that a message links to", async () => {

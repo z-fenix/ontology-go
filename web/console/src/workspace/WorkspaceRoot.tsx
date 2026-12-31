@@ -112,6 +112,8 @@ export function WorkspaceRoot({
           : "home",
   );
 
+  const [portalLink, setPortalLink] = useState<string>(capturedInitialSearch);
+
   const [portalMe, setPortalMe] = useState<PortalMeResponse | null>(null);
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
@@ -387,7 +389,8 @@ export function WorkspaceRoot({
           notifyLiveConnected={notifyLiveConnected}
           initialStage={portalInitialStage}
           initialApprovalId={linkedApprovalId}
-          initialLink={capturedInitialSearch}
+          initialLink={portalLink}
+          onInitialLinkFollowed={() => setPortalLink("")}
           onRefreshPortal={() => void loadPortalAndInbox()}
           onInboxChanged={(items, unread) => {
             setRecentNotifications(items.slice(0, 20));

@@ -1025,7 +1025,8 @@ func reportParamValues(defs []LiveReportParameter, given map[string]any) (values
 
 func emptyReportParam(val any) bool { return val == nil || fmt.Sprint(val) == "" }
 
-// checkReportParams fails if c could not render a report with these parameters, or only a preview of it.
+// checkReportParams fails if parameters that are to be stored do not fit the report: c could not render it with them, or
+// only a preview of it, or not for long.
 func (s *Service) checkReportParams(ctx context.Context, c Caller, defs []LiveReportParameter, given map[string]any) error {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, nil)
@@ -1035,12 +1036,33 @@ func (s *Service) checkReportParams(ctx context.Context, c Caller, defs []LiveRe
 	values, missing := reportParamValues(defs, given)
 	for _, def := range defs {
 		if val, ok := values[def.Name]; ok && def.Kind == "objectSet" {
-			if _, err := s.reportObjectSet(ctx, c, ont, def, val); err != nil {
+			if err := s.checkLastingObjectSet(ctx, c, ont, def, val); err != nil {
 				return err
 			}
 		}
 	}
 	return missingReportParams(missing)
+}
+
+// checkLastingObjectSet checks the value of an objectSet parameter that is to be stored.
+func (s *Service) checkLastingObjectSet(ctx context.Context, c Caller, ont *spec.CompiledOntology, param LiveReportParameter, val any) error {
+	if _, err := s.reportObjectSet(ctx, c, ont, param, val); err != nil {
+		return err
+	}
+	def, _, err := parseObjectSetParamValue(val)
+	if err != nil || def == nil {
+		return err
+	}
+	ids, err := def.Refs()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !strings.HasPrefix(id, "sos_") {
+			return apperr.BadRequest("INVALID_REPORT_PARAMS", "objectSet parameter %q refers to the temporary object set %q; save the set and refer to the saved one", param.Name, id)
+		}
+	}
+	return nil
 }
 
 // checkReportDefaults fails if the default of an objectSet parameter is not valid: nobody could open the report.
@@ -1049,7 +1071,7 @@ func (s *Service) checkReportDefaults(ctx context.Context, c Caller, ont *spec.C
 		if def.Kind != "objectSet" || emptyReportParam(def.DefaultValue) {
 			continue
 		}
-		if _, err := s.reportObjectSet(ctx, c, ont, def, def.DefaultValue); err != nil {
+		if err := s.checkLastingObjectSet(ctx, c, ont, def, def.DefaultValue); err != nil {
 			if ae := apperr.As(err); ae.HTTPStatus < http.StatusInternalServerError {
 				return apperr.BadRequest("INVALID_REPORT", "default value: %s", ae.Message)
 			}
@@ -1078,6 +1100,7 @@ type resolvedReportParam struct {
 	Raw      any
 	Object   *ObjectView
 	Set      reportObjectSet
+	Denied   error // in a preview, why the caller cannot use the object set
 	Redacted map[string]bool
 }
 
@@ -1193,6 +1216,9 @@ func restrictSection(ont *spec.CompiledOntology, sec LiveReportSection, where *o
 	rp, ok := resolved[sec.ObjectSetParam]
 	if !ok || rp.NotGiven {
 		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs the object set parameter %q, which was not given", sec.ObjectSetParam)
+	}
+	if rp.Denied != nil {
+		return nil, nil, rp.Denied
 	}
 	if rp.Set.Def != nil {
 		return rp.Set.Def, where, nil
@@ -1451,7 +1477,11 @@ func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, p
 				paramsUsed[pdef.Name] = map[string]any{"objectType": loaded.Type, "pk": loaded.PK}
 			}
 		case "objectSet":
-			if rp.Set, err = s.reportObjectSet(ctx, c, ont, pdef, val); err != nil {
+			rp.Set, err = s.reportObjectSet(ctx, c, ont, pdef, val)
+			if preview && err != nil && apperr.As(err).Code == "OBJECT_SET_NOT_FOUND" {
+				rp.Denied, err = err, nil // only the sections that need the set show nothing
+			}
+			if err != nil {
 				return nil, err
 			}
 			for _, name := range rp.Set.Types {
