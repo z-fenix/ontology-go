@@ -333,6 +333,10 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	// oms.applied_migration, so a retried or repeated publish never runs a migration twice)
 	applied, err := s.applySchema(ctx, oldOnt, ont, plan, in.Actor)
 	if err != nil {
+		if msg, ok := objstore.ColumnTypeConflict(err); ok {
+			_ = s.store.MarkStatus(ctx, ont.APIName, version, StatusFailed, map[string]any{"ddl": msg})
+			return &PublishResult{Version: version, Status: StatusFailed}, apperr.Conflict("COLUMN_TYPE_CONFLICT", "%s", msg)
+		}
 		_ = s.store.MarkStatus(ctx, ont.APIName, version, StatusFailed, map[string]any{"ddl": err.Error()})
 		return &PublishResult{Version: version, Status: StatusFailed},
 			apperr.New(http.StatusInternalServerError, "PUB003", "failed to apply DDL").Wrap(err)
