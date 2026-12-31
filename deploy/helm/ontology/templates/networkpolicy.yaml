@@ -1,11 +1,13 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $fullname := include "ontology.fullname" . -}}
-{{- range $cbComp := list "action-api" "query" "oms" }}
+{{- /* The components that call functions, and answer what these read. */}}
+{{- $callers := list "action-api" "query" "oms" "automate" }}
+{{- range $cbComp := $callers }}
 {{- $comp := index $.Values.components $cbComp }}
 {{- if and $comp $comp.enabled $comp.callbackPort }}
 ---
 # {{ $cbComp }}: the API and metrics ports are open; the function read-callback port admits only
-# the function runtime pods (the callbacks expose object reads under the invoking user's permissions,
+# the pods of functions, those of the chart and those that oms hosts (the callbacks expose object reads under the invoking user's permissions,
 # those of oms the mock objects of contract tests).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -21,13 +23,25 @@ spec:
   policyTypes: ["Ingress"]
   ingress:
     - ports:
+        {{- if $comp.port }}
         - port: http
+        {{- end }}
         - port: metrics
     - from:
         - podSelector:
             matchLabels:
               {{- include "ontology.selectorLabels" $ | nindent 14 }}
               app.kubernetes.io/part-of: ontology-function-runtime
+        {{- with $.Values.functionHosting }}
+        {{- if and .kubernetes .kubernetes.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ default $.Release.Namespace .kubernetes.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: ontology-fnhost
+        {{- end }}
+        {{- end }}
       ports:
         - port: callbacks
 {{- end }}
@@ -38,8 +52,8 @@ spec:
 {{- end }}
 {{- if $anyRuntime }}
 ---
-# Function runtimes: accept calls only from action-api, query and oms (contract tests), and may themselves reach
-# nothing but the read-callback ports of these three and DNS.
+# Function runtimes: accept calls only from action-api, query, automate and oms (contract tests), and may themselves
+# reach nothing but the read-callback ports of these four and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -54,34 +68,22 @@ spec:
   policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
+        {{- range $callers }}
         - podSelector:
             matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: action-api
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: query
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: oms
+              {{- include "ontology.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
       ports:
         - port: http
   egress:
     - to:
+        {{- range $callers }}
         - podSelector:
             matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: action-api
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: query
-        - podSelector:
-            matchLabels:
-              {{- include "ontology.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: oms
+              {{- include "ontology.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
       ports:
         - port: callbacks
     - ports:

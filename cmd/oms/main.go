@@ -319,5 +319,5 @@ func functionCallbackURL(given, listener, api string) string {
 			given = "http://" + net.JoinHostPort(host, port)
 		}
 	}
-	return strings.TrimRight(given, "/")
+	return runtimeclient.CallbackURL(given)
 }

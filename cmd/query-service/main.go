@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"log/slog"
@@ -165,7 +166,8 @@ func main() {
 	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec
-	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(addr), callbacks))
+	cbAddr := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_CALLBACK_ADDR"))
+	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(cmp.Or(cbAddr, addr)), callbacks))
 	go rtReg.Watch(ctx, pgConnect)
 
 	outboxWatcher := query.NewPGOutboxWatcher(pool, pgConnect)
@@ -242,7 +244,22 @@ func main() {
 	h.ConfigureOSDKCallbacks(callbacks)
 	routes := http.NewServeMux()
 	routes.Handle("/", h.Routes())
-	routes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+	// Read/OSDK callbacks for pluggable function runtimes. Each path carries a random per-invocation
+	// token. With ONTO_FUNCTION_CALLBACK_ADDR they get a listener of their own; otherwise they share the API port.
+	cbRoutes := http.NewServeMux()
+	cbRoutes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+	cbSrv := &http.Server{Addr: cbAddr, Handler: obs.Middleware(cbRoutes), ReadHeaderTimeout: 10 * time.Second}
+	if cbAddr != "" {
+		go func() {
+			slog.Info("function read callbacks listening", "addr", cbAddr)
+			if err := cbSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("callback server error", "err", err)
+				stop()
+			}
+		}()
+	} else {
+		routes.Handle("/internal/function-reads/", cbRoutes)
+	}
 	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(routes)), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		slog.Info("query-service listening", "addr", addr, "ontology", ontology)
@@ -255,6 +272,7 @@ func main() {
 	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shut)
+	_ = cbSrv.Shutdown(shut) // after the API: requests that are still running may call functions
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer flushCancel()
 	if err := usageRec.Flush(flushCtx); err != nil {

@@ -984,7 +984,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。
   - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
-  - `networkPolicy.enabled=true` 时，`action-api`（8091）、`query`（8092）的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`）和 `oms`（8093）的契约测试回调端口（`ONTO_OMS_FUNCTION_CALLBACK_ADDR`）只放行函数运行时 Pod，函数运行时也只放行这三个组件。
+  - `networkPolicy.enabled=true` 时，`action-api`（8091）、`query`（8092）、`automate`（8094）的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`）和 `oms`（8093）的契约测试回调端口（`ONTO_OMS_FUNCTION_CALLBACK_ADDR`）只放行函数运行时和平台托管的函数，函数运行时也只放行这四个组件。
 - `deploy/helm/dependencies`：单副本的 PostgreSQL、OpenFGA、Temporal 和对象存储，供试用和可以停机的小规模部署。
 - `make helm-lint`：lint 并渲染全部模板。
 

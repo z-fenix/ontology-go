@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/acme/ontology/internal/fnhost"
 )
 
 var vaultKeys = []string{"VAULT_ADDR", "VAULT_KV_MOUNT", "VAULT_NAMESPACE", "VAULT_ROLE_ID", "VAULT_SECRET_ID", "VAULT_TOKEN"}
@@ -412,5 +414,146 @@ func TestConsoleStreamsSubscriptionsLikeTheDevelopmentProxy(t *testing.T) {
 		if got := directives("ontology/templates/frontends.yaml", location); !slices.Equal(got, want) {
 			t.Errorf("location %s has\n  %v\nin the chart, but\n  %v\nin the development proxy", location, got, want)
 		}
+	}
+}
+
+// componentsCallingFunctions maps every component whose service answers what functions read during a call to its callback
+// port. The worker role of action-service calls none.
+func componentsCallingFunctions(t *testing.T) map[string]int {
+	t.Helper()
+	raw, err := os.ReadFile("ontology/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Components map[string]struct {
+			Command      []string `yaml:"command"`
+			Args         []string `yaml:"args"`
+			CallbackPort int      `yaml:"callbackPort"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	ports := map[string]int{}
+	for name, c := range values.Components {
+		code := source(t, "cmd/"+filepath.Base(c.Command[0]))
+		calls := strings.Contains(code, "action.NewFunctionCallbacks(") || strings.Contains(code, "oms.FunctionTestRuntimes{")
+		if calls && !slices.Contains(c.Args, "--role=worker") {
+			ports[name] = c.CallbackPort
+		} else if c.CallbackPort != 0 {
+			t.Errorf("%s has a callback port but calls no functions", name)
+		}
+	}
+	if len(ports) == 0 {
+		t.Fatal("no component calls functions")
+	}
+	return ports
+}
+
+// The token of a call is known only to the replica that made it, so functions must reach that replica and not the Service.
+func TestFunctionsReadFromTheReplicaThatCalledThem(t *testing.T) {
+	deployment, err := os.ReadFile("ontology/templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	podIP := regexp.MustCompile(`- name: POD_IP\n\s+valueFrom:\n\s+fieldRef:\n\s+fieldPath: status\.podIP\n`).FindIndex(deployment)
+	urls := regexp.MustCompile(`- name: (ONTO_\w*FUNCTION_CALLBACK_URL)\n\s+value: (.*)\n`).FindAllSubmatchIndex(deployment, -1)
+	if podIP == nil || len(urls) == 0 {
+		t.Fatalf("the chart sets POD_IP: %v, and %d callback URLs", podIP != nil, len(urls))
+	}
+	for _, m := range urls {
+		name, value := deployment[m[2]:m[3]], deployment[m[4]:m[5]]
+		if want := `{{ printf "http://$(POD_IP):%v" $c.callbackPort | quote }}`; string(value) != want {
+			t.Errorf("%s is %s, not the address of the pod", name, value)
+		}
+		if m[0] < podIP[0] {
+			t.Errorf("%s comes before POD_IP, so Kubernetes does not fill in the address", name)
+		}
+	}
+	config, err := os.ReadFile("ontology/templates/configmap.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"callbackUrl"`, `"callbackAddr"`} {
+		if strings.Contains(string(config), key) {
+			t.Errorf("the config file that all services share sets %s, which differs between them", key)
+		}
+	}
+}
+
+// A callback port is of use only if the service listens on it, and each pod may have one of its own.
+func TestServicesListenOnTheirCallbackPorts(t *testing.T) {
+	raw, err := os.ReadFile("ontology/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Components map[string]struct {
+			Command []string `yaml:"command"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	for name, port := range componentsCallingFunctions(t) {
+		if port == 0 {
+			t.Errorf("%s calls functions but has no callback port", name)
+		}
+		variable := "ONTO_FUNCTION_CALLBACK_ADDR"
+		if name == "oms" {
+			variable = "ONTO_OMS_FUNCTION_CALLBACK_ADDR"
+		}
+		service := filepath.Base(values.Components[name].Command[0])
+		if !strings.Contains(source(t, "cmd/"+service), `"`+variable+`"`) {
+			t.Errorf("%s does not read %s, so nothing listens on port %d", service, variable, port)
+		}
+	}
+}
+
+// The network policies let the runtimes and the services that call functions reach each other, and nobody else.
+func TestNetworkPoliciesAdmitTheComponentsThatCallFunctions(t *testing.T) {
+	policies, err := os.ReadFile("ontology/templates/networkpolicy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for name := range componentsCallingFunctions(t) {
+		want = append(want, name)
+	}
+	m := regexp.MustCompile(`\$callers := list ([^}]*?) -?\}\}`).FindSubmatch(policies)
+	if m == nil {
+		t.Fatal("the network policies have no list of the components that call functions")
+	}
+	if got := strings.Fields(strings.ReplaceAll(string(m[1]), `"`, "")); !slices.Equal(sorted(got), sorted(want)) {
+		t.Errorf("%v call functions, but the network policies admit %v", want, got)
+	}
+	if n := strings.Count(string(policies), "$callers }}"); n != 3 {
+		t.Errorf("%d rules use the list, want 3: into the callback ports, into the runtimes and out of them", n)
+	}
+}
+
+// Functions that oms hosts call back the same components as the runtimes of the chart, on both sides of the connection.
+func TestHostedFunctionsMayCallBackTheComponentsThatCallThem(t *testing.T) {
+	var want []string
+	for name := range componentsCallingFunctions(t) {
+		want = append(want, name)
+	}
+	if got := slices.Clone(fnhost.CallbackComponents); !slices.Equal(sorted(got), sorted(want)) {
+		t.Errorf("%v call functions, but hosted functions may reach %v", want, got)
+	}
+	policies, err := os.ReadFile("ontology/templates/networkpolicy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := regexp.MustCompile(`(?s)    - from:\n(.*?)      ports:\n\s+- port: callbacks\n`).FindSubmatch(policies)
+	if rule == nil {
+		t.Fatal("no rule for the callback ports")
+	}
+	if label := fnhost.ManagedByLabel + ": " + fnhost.ManagedByValue + "\n"; !strings.Contains(string(rule[1]), label) {
+		t.Errorf("the callback ports do not admit pods with the label %s", strings.TrimSpace(label))
+	}
+	if namespace := "kubernetes.io/metadata.name: {{ default $.Release.Namespace .kubernetes.namespace }}\n"; !strings.Contains(string(rule[1]), namespace) {
+		t.Error("the callback ports admit hosted functions only from the namespace of the release, not from functionHosting.kubernetes.namespace")
 	}
 }

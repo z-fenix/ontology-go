@@ -30,12 +30,18 @@ const (
 	k8sResourceLabel        = "ontology.io/release-resource"
 )
 
+// CallbackComponents are the platform components that call functions (app.kubernetes.io/component in the Helm chart). A
+// function reads objects and calls webhooks through the callback port of the component that called it.
+var CallbackComponents = []string{"action-api", "query", "oms", "automate"}
+
 // KubernetesConfig configures the optional Kubernetes function hosting driver (powered by official k8s.io/client-go).
 type KubernetesConfig struct {
 	// Enabled activates the Kubernetes driver when true.
 	Enabled bool
 	// Namespace is the target Kubernetes namespace for function Deployments/Services/Secrets/NetworkPolicies.
 	Namespace string
+	// PlatformNamespace is the namespace of the pods that call the functions and that these call back. Blank: Namespace.
+	PlatformNamespace string
 	// Kubeconfig is an optional kubeconfig file path. Blank uses in-cluster ServiceAccount config.
 	Kubeconfig string
 	// ServiceAccount is an optional Pod serviceAccountName for hosted function Pods.
@@ -43,7 +49,8 @@ type KubernetesConfig struct {
 	ServiceAccount string
 	// ImagePullSecrets optionally lists Kubernetes imagePullSecret names for private registries.
 	ImagePullSecrets []string
-	// NetworkPolicy creates a per-release ingress-restricted, egress-denied NetworkPolicy when true (default true).
+	// NetworkPolicy creates a per-release NetworkPolicy when true (default true): only the platform may call the function,
+	// and the function reaches nothing but the callback ports of CallbackComponents.
 	NetworkPolicy bool
 	// ClusterDomain is the cluster DNS suffix (default "cluster.local").
 	ClusterDomain string
@@ -55,14 +62,21 @@ type KubernetesConfig struct {
 	PullPolicy string
 }
 
+const defaultPodNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// podNamespaceFile holds the namespace of the pod that this process runs in.
+var podNamespaceFile = defaultPodNamespaceFile
+
 // KubernetesConfigFromEnv reads ONTO_FNHOST_K8S_* and shared ONTO_FNHOST_* environment variables.
 func KubernetesConfigFromEnv() KubernetesConfig {
 	enabled := strings.EqualFold(strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_ENABLED")), "true")
+	platformNS := ""
+	if raw, err := os.ReadFile(podNamespaceFile); err == nil {
+		platformNS = strings.TrimSpace(string(raw))
+	}
 	ns := strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_NAMESPACE"))
 	if ns == "" {
-		if raw, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
-			ns = strings.TrimSpace(string(raw))
-		}
+		ns = platformNS
 	}
 	if ns == "" {
 		ns = "default"
@@ -86,6 +100,7 @@ func KubernetesConfigFromEnv() KubernetesConfig {
 	return KubernetesConfig{
 		Enabled:              enabled,
 		Namespace:            ns,
+		PlatformNamespace:    platformNS,
 		Kubeconfig:           strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_KUBECONFIG")),
 		ServiceAccount:       strings.TrimSpace(os.Getenv("ONTO_FNHOST_K8S_SERVICE_ACCOUNT")),
 		ImagePullSecrets:     splitCSV(os.Getenv("ONTO_FNHOST_K8S_IMAGE_PULL_SECRETS")),
@@ -98,7 +113,7 @@ func KubernetesConfigFromEnv() KubernetesConfig {
 }
 
 // KubernetesDriver orchestrates immutable versioned function releases as hardened Kubernetes
-// Deployments, ClusterIP Services, immutable Secrets, and zero-egress NetworkPolicies via k8s.io/client-go.
+// Deployments, ClusterIP Services, immutable Secrets, and callback-only NetworkPolicies via k8s.io/client-go.
 type KubernetesDriver struct {
 	cfg    KubernetesConfig
 	client kubernetes.Interface
@@ -135,6 +150,9 @@ func NewKubernetesDriverWithClient(cfg KubernetesConfig, cli kubernetes.Interfac
 	if cfg.Namespace == "" {
 		cfg.Namespace = "default"
 	}
+	if cfg.PlatformNamespace == "" {
+		cfg.PlatformNamespace = cfg.Namespace
+	}
 	if cfg.ClusterDomain == "" {
 		cfg.ClusterDomain = DefaultK8sClusterDomain
 	}
@@ -154,7 +172,7 @@ func NewKubernetesDriverWithClient(cfg KubernetesConfig, cli kubernetes.Interfac
 // Kind returns DriverKubernetes.
 func (d *KubernetesDriver) Kind() string { return DriverKubernetes }
 
-// Deploy creates an immutable Secret, optional zero-egress NetworkPolicy, hardened Deployment,
+// Deploy creates an immutable Secret, optional callback-only NetworkPolicy, hardened Deployment,
 // and ClusterIP Service for one immutable function release version.
 func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployOutcome, error) {
 	if err := CheckImageAllowed(spec.ImageRef, d.cfg.AllowedImagePrefixes); err != nil {
@@ -225,10 +243,13 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 		return DeployOutcome{}, fmt.Errorf("create function secret %s/%s: %w", ns, resName, err)
 	}
 
-	// 2. Optional zero-egress NetworkPolicy (mirrors DockerDriver --internal isolated network).
+	// 2. Optional NetworkPolicy: like the --internal network of DockerDriver, it leaves only the platform reachable.
 	if d.cfg.NetworkPolicy {
 		tcp := corev1.ProtocolTCP
 		targetPort := intstr.FromInt(port)
+		callbackPort := intstr.FromString("callbacks")
+		// Without a namespace, a peer means pods in the namespace of the policy, which is that of the functions.
+		platform := &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: d.cfg.PlatformNamespace}}
 		netPol := &networkingv1.NetworkPolicy{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      resName,
@@ -245,6 +266,7 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 					{
 						From: []networkingv1.NetworkPolicyPeer{
 							{
+								NamespaceSelector: platform,
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
 								},
@@ -255,8 +277,25 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 						},
 					},
 				},
-				// Empty Egress list with PolicyTypeEgress blocks all outbound internet/cluster connections.
-				Egress: []networkingv1.NetworkPolicyEgressRule{},
+				// Everything else is denied, DNS too: the callback address is the IP of the calling pod.
+				Egress: []networkingv1.NetworkPolicyEgressRule{
+					{
+						To: []networkingv1.NetworkPolicyPeer{
+							{
+								NamespaceSelector: platform,
+								PodSelector: &metav1.LabelSelector{
+									MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
+									MatchExpressions: []metav1.LabelSelectorRequirement{
+										{Key: "app.kubernetes.io/component", Operator: metav1.LabelSelectorOpIn, Values: CallbackComponents},
+									},
+								},
+							},
+						},
+						Ports: []networkingv1.NetworkPolicyPort{
+							{Protocol: &tcp, Port: &callbackPort},
+						},
+					},
+				},
 			},
 		}
 		if _, err := d.client.NetworkingV1().NetworkPolicies(ns).Create(ctx, netPol, metav1.CreateOptions{}); err != nil {
