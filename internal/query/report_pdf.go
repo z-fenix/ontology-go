@@ -115,6 +115,9 @@ func sanitizeFilename(s string) string {
 }
 
 func renderLiveReportPDF(ev *EvaluatedLiveReport, watermark, digestHex string) ([]byte, error) {
+	if ev.Preview {
+		return nil, missingReportParams(ev.MissingParameters) // a preview is for the screen only
+	}
 	fontBytes, err := fonts.CJKRegularTTF()
 	if err != nil {
 		return nil, fmt.Errorf("load embedded CJK font: %w", err)
@@ -668,10 +671,11 @@ func (h *Handler) renderLiveReport(w http.ResponseWriter, r *http.Request) {
 	}
 	reportID := chi.URLParam(r, "reportId")
 	var req RenderLiveReportRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decode(w, r, &req)
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
-	ev, err := h.Service.EvaluateLiveReportWithParams(r.Context(), c, reportID, req.Parameters)
+	ev, err := h.Service.PreviewLiveReport(r.Context(), c, reportID, req.Parameters)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -698,8 +702,9 @@ func (h *Handler) exportLiveReportPDF(w http.ResponseWriter, r *http.Request) {
 	}
 	reportID := chi.URLParam(r, "reportId")
 	var req ExportLiveReportPDFRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decode(w, r, &req)
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
 	just := strings.TrimSpace(req.Justification)
 	if just == "" {

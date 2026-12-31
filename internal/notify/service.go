@@ -224,6 +224,10 @@ func (s *Service) Emit(ctx context.Context, ev Event) (EmitResult, error) {
 		}
 	}
 
+	if ev.PersonalOnly {
+		return res, nil
+	}
+
 	// 5. Queue deduplicated group-bot & webhook deliveries (Feishu / DingTalk / WeCom / Webhook) once per channel per event.
 	for _, ch := range matchedChannels {
 		switch ch.Kind {
@@ -282,7 +286,7 @@ type ReportSnapshotRecipientInput struct {
 	Ontology         string
 	ReportID         string
 	ReportTitle      string
-	SubscriptionID   string
+	SubscriptionID   string // empty for a dossier, which has no schedule
 	SubscriptionName string
 	SnapshotID       string
 	RecipientID      string
@@ -329,22 +333,28 @@ func (s *Service) EmitReportSnapshotRecipient(ctx context.Context, in ReportSnap
 	}
 	subject := fmt.Sprintf("[Scheduled Report] %s", title)
 	body := fmt.Sprintf("Your personalized watermarked snapshot for %q (%s) is ready. Open the authenticated link to download.", title, in.SubscriptionName)
+	summary := map[string]string{
+		"Report":      title,
+		"GeneratedAt": now.Format(time.RFC3339),
+		"Snapshot":    in.SnapshotID,
+	}
+	if in.SubscriptionID == "" {
+		subject = fmt.Sprintf("[Dossier] %s", title)
+		body = fmt.Sprintf("Your dossier %q is ready. Open the authenticated link to download it.", title)
+	} else {
+		summary["Schedule"] = in.SubscriptionName
+	}
 	ev := Event{
-		Ontology:     in.Ontology,
-		Category:     CategoryReportSubscription,
-		Severity:     SeverityInfo,
-		Title:        subject,
-		Body:         body,
-		DeepLink:     in.DeepLink,
-		ResourceKind: "LIVE_REPORT_SNAPSHOT",
-		ResourceID:   in.SnapshotID,
-		SummaryFields: map[string]string{
-			"Report":      title,
-			"Schedule":    in.SubscriptionName,
-			"GeneratedAt": now.Format(time.RFC3339),
-			"Snapshot":    in.SnapshotID,
-		},
-		DedupeKey: in.DedupeKey,
+		Ontology:      in.Ontology,
+		Category:      CategoryReportSubscription,
+		Severity:      SeverityInfo,
+		Title:         subject,
+		Body:          body,
+		DeepLink:      in.DeepLink,
+		ResourceKind:  "LIVE_REPORT_SNAPSHOT",
+		ResourceID:    in.SnapshotID,
+		SummaryFields: summary,
+		DedupeKey:     in.DedupeKey,
 	}
 	basePayload := s.buildSanitizedPayload(ev)
 
@@ -450,6 +460,7 @@ func (s *Service) EmitReportSnapshotRecipient(ctx context.Context, in ReportSnap
 
 // EmitReportSubscriptionGroupNotice enqueues a strictly redacted summary card (report title,
 // generation timestamp, and authenticated Console URL only) to Feishu and DingTalk group webhooks.
+// Everybody in the group reads the title, so it must not hold data of the report.
 func (s *Service) EmitReportSubscriptionGroupNotice(ctx context.Context, in ReportSubscriptionGroupInput) (EmitResult, error) {
 	var res EmitResult
 	if s == nil || s.Store == nil {

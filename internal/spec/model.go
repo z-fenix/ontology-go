@@ -1725,7 +1725,8 @@ type AutomationNotifyStep struct {
 	Body       string   `yaml:"body,omitempty" json:"body,omitempty"`
 }
 
-// AutomationDossierStep generates a watermarked PDF dossier from a parameterized LiveReport inside effects[].
+// AutomationDossierStep generates a watermarked PDF dossier from a parameterized LiveReport inside effects[], one for each
+// recipient with the rights of that recipient. Justification is needed if the dossier holds sensitive data.
 type AutomationDossierStep struct {
 	ReportID      string            `yaml:"reportId" json:"reportId"`
 	ParameterName string            `yaml:"parameterName,omitempty" json:"parameterName,omitempty"`
@@ -1733,7 +1734,7 @@ type AutomationDossierStep struct {
 	ObjectType    string            `yaml:"objectType,omitempty" json:"objectType,omitempty"`
 	Parameters    map[string]string `yaml:"parameters,omitempty" json:"parameters,omitempty"`
 	Justification string            `yaml:"justification,omitempty" json:"justification,omitempty"`
-	Recipients    []string          `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+	Recipients    []string          `yaml:"recipients" json:"recipients"` // user names
 }
 
 // AutomationEffectStep is one ordered step inside an AutomationType.Effects pipeline.

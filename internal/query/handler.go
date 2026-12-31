@@ -161,6 +161,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/{reportId}/render", wrap(h.renderLiveReport))
 			r.Post("/{reportId}/export-pdf", wrap(h.exportLiveReportPDF))
 			r.Post("/{reportId}/generate-dossiers", wrap(h.generateLiveReportDossiers))
+			r.Post("/{reportId}/dossier-deliveries", wrap(h.deliverReportDossiers))
 			r.Get("/{reportId}/dossier-jobs", wrap(h.listLiveReportDossierJobs))
 			r.Get("/{reportId}/subscriptions", wrap(h.listLiveReportSubscriptions))
 			r.Post("/{reportId}/subscriptions", wrap(h.createLiveReportSubscription))

@@ -1,6 +1,7 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -160,23 +162,27 @@ type EvaluatedReportSection struct {
 
 // EvaluatedLiveReport is returned by POST /api/v1/ontologies/{ont}/reports/{reportId}/render.
 type EvaluatedLiveReport struct {
-	ReportID        string                   `json:"reportId"`
-	Ontology        string                   `json:"ontology"`
-	OntologyVersion int64                    `json:"ontologyVersion"`
-	Title           string                   `json:"title"`
-	Description     string                   `json:"description,omitempty"`
-	Actor           string                   `json:"actor"`
-	OrgID           string                   `json:"orgId"`
-	Branch          string                   `json:"branch"`
-	ScenarioID      string                   `json:"scenarioId,omitempty"`
-	EvaluatedAt     time.Time                `json:"evaluatedAt"`
-	ParametersUsed  map[string]any           `json:"parametersUsed,omitempty"`
-	TotalRows       int                      `json:"totalRows"`
-	Sensitivity     string                   `json:"sensitivity"`
-	RedactedColumns []string                 `json:"redactedColumns"`
-	MarkingsSeen    []string                 `json:"markingsSeen"`
-	SamplePKs       []string                 `json:"samplePks,omitempty"`
-	Sections        []EvaluatedReportSection `json:"sections"`
+	ReportID        string         `json:"reportId"`
+	Ontology        string         `json:"ontology"`
+	OntologyVersion int64          `json:"ontologyVersion"`
+	Title           string         `json:"title"`
+	Description     string         `json:"description,omitempty"`
+	Actor           string         `json:"actor"`
+	OrgID           string         `json:"orgId"`
+	Branch          string         `json:"branch"`
+	ScenarioID      string         `json:"scenarioId,omitempty"`
+	EvaluatedAt     time.Time      `json:"evaluatedAt"`
+	ParametersUsed  map[string]any `json:"parametersUsed,omitempty"`
+	// Preview marks a report rendered without the required parameters listed in MissingParameters. Their placeholders
+	// stay in the texts.
+	Preview           bool                     `json:"preview,omitempty"`
+	MissingParameters []string                 `json:"missingParameters,omitempty"`
+	TotalRows         int                      `json:"totalRows"`
+	Sensitivity       string                   `json:"sensitivity"`
+	RedactedColumns   []string                 `json:"redactedColumns"`
+	MarkingsSeen      []string                 `json:"markingsSeen"`
+	SamplePKs         []string                 `json:"samplePks,omitempty"`
+	Sections          []EvaluatedReportSection `json:"sections"`
 }
 
 // LiveReportStore persists live reports and their share ACL entries.
@@ -185,7 +191,8 @@ type LiveReportStore interface {
 	GetLiveReport(ctx context.Context, ontology, id string) (*LiveReport, []LiveReportShare, error)
 	ListLiveReports(ctx context.Context, ontology string) ([]LiveReport, map[string][]LiveReportShare, error)
 	UpdateLiveReport(ctx context.Context, rec LiveReport) error
-	DeleteLiveReport(ctx context.Context, ontology, id string) error
+	// DeleteLiveReport returns the object storage keys of the snapshots that were deleted with the report.
+	DeleteLiveReport(ctx context.Context, ontology, id string) ([]string, error)
 	ReplaceLiveReportShares(ctx context.Context, ontology, id string, shares []LiveReportShare) error
 }
 
@@ -385,17 +392,17 @@ func (m *MemObjectSetStore) UpdateLiveReport(ctx context.Context, rec LiveReport
 	return nil
 }
 
-func (m *MemObjectSetStore) DeleteLiveReport(ctx context.Context, ontology, id string) error {
+func (m *MemObjectSetStore) DeleteLiveReport(ctx context.Context, ontology, id string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureReportMaps()
 	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
 	if _, ok := m.reports[k]; !ok {
-		return apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
+		return nil, apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 	}
 	delete(m.reports, k)
 	delete(m.reportShares, k)
-	return nil
+	return m.snapshotKeys(ctx, ontology, id, "", true), nil
 }
 
 func (m *MemObjectSetStore) ReplaceLiveReportShares(ctx context.Context, ontology, id string, shares []LiveReportShare) error {
@@ -599,20 +606,32 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`,
 	})
 }
 
-func (p *PGObjectSetStore) DeleteLiveReport(ctx context.Context, ontology, id string) error {
+func (p *PGObjectSetStore) DeleteLiveReport(ctx context.Context, ontology, id string) ([]string, error) {
 	orgID := tenant.OrgFrom(ctx)
-	return p.withTx(ctx, false, func(db objstore.DB) error {
+	var keys []string
+	err := p.withTx(ctx, false, func(db objstore.DB) error {
+		// The lock keeps others from adding a snapshot between the two deletions.
 		tag, err := db.Exec(ctx, `
-DELETE FROM query.live_report
-WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id)
+SELECT 1 FROM query.live_report
+WHERE org_id = $1 AND ontology = $2 AND id = $3 FOR UPDATE`, orgID, ontology, id)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return apperr.New(http.StatusNotFound, "REPORT_NOT_FOUND", "live report %q not found", id)
 		}
-		return nil
+		if keys, err = snapshotKeys(ctx, db, `
+DELETE FROM query.live_report_snapshot
+WHERE org_id = $1 AND ontology = $2 AND report_id = $3
+RETURNING s3_key`, orgID, ontology, id); err != nil {
+			return err
+		}
+		_, err = db.Exec(ctx, `
+DELETE FROM query.live_report
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id)
+		return err
 	})
+	return keys, err
 }
 
 func (p *PGObjectSetStore) ReplaceLiveReportShares(ctx context.Context, ontology, id string, shares []LiveReportShare) error {
@@ -656,6 +675,9 @@ func (s *Service) CreateLiveReport(ctx context.Context, c Caller, req CreateLive
 	}
 	params, err := normalizeReportParameters(req.Parameters)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkReportDefaults(ctx, c, ont, params); err != nil {
 		return nil, err
 	}
 	sections, err := normalizeReportSections(req.Sections)
@@ -827,6 +849,9 @@ func (s *Service) UpdateLiveReport(ctx context.Context, c Caller, id string, req
 		if err != nil {
 			return nil, err
 		}
+		if err := s.checkReportDefaults(ctx, c, ont, params); err != nil {
+			return nil, err
+		}
 		rec.Parameters = params
 	}
 	if req.Sections != nil {
@@ -872,7 +897,9 @@ func (s *Service) DeleteLiveReport(ctx context.Context, c Caller, id string) err
 	if roleRank(role) < roleRank(ShareRoleOwner) {
 		return apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "deleting live report %q requires OWNER role", id)
 	}
-	return s.liveReportStore().DeleteLiveReport(ctx, ont.APIName, id)
+	return s.deleteWithSnapshotFiles(ctx, ont.APIName, id, "", func() ([]string, error) {
+		return s.liveReportStore().DeleteLiveReport(ctx, ont.APIName, id)
+	})
 }
 
 func (s *Service) ListLiveReportShares(ctx context.Context, c Caller, id string) ([]LiveReportShare, error) {
@@ -968,6 +995,99 @@ func metricFloat(v any) float64 {
 	return 0
 }
 
+// reportParamValues picks the value of each declared parameter: the given one or the default. missing names the required
+// parameters that have none.
+func reportParamValues(defs []LiveReportParameter, given map[string]any) (values map[string]any, missing []string) {
+	usable := func(def LiveReportParameter, val any) bool {
+		if emptyReportParam(val) {
+			return false
+		}
+		if def.Kind == "objectRef" {
+			_, pk := parseObjectRefParamValue(val, def.ObjectType)
+			return pk != ""
+		}
+		return true
+	}
+	values = map[string]any{}
+	for _, def := range defs {
+		val := given[def.Name]
+		if emptyReportParam(val) {
+			val = def.DefaultValue
+		}
+		if usable(def, val) {
+			values[def.Name] = val
+		} else if def.Required {
+			missing = append(missing, def.Name)
+		}
+	}
+	return values, missing
+}
+
+func emptyReportParam(val any) bool { return val == nil || fmt.Sprint(val) == "" }
+
+// checkReportParams fails if parameters that are to be stored do not fit the report: c could not render it with them, or
+// only a preview of it, or not for long.
+func (s *Service) checkReportParams(ctx context.Context, c Caller, defs []LiveReportParameter, given map[string]any) error {
+	ctx = s.withBranchMain(callerCtx(ctx, c))
+	ont, err := s.ontology(ctx, nil)
+	if err != nil {
+		return err
+	}
+	values, missing := reportParamValues(defs, given)
+	for _, def := range defs {
+		if val, ok := values[def.Name]; ok && def.Kind == "objectSet" {
+			if err := s.checkLastingObjectSet(ctx, c, ont, def, val); err != nil {
+				return err
+			}
+		}
+	}
+	return missingReportParams(missing)
+}
+
+// checkLastingObjectSet checks the value of an objectSet parameter that is to be stored.
+func (s *Service) checkLastingObjectSet(ctx context.Context, c Caller, ont *spec.CompiledOntology, param LiveReportParameter, val any) error {
+	if _, err := s.reportObjectSet(ctx, c, ont, param, val); err != nil {
+		return err
+	}
+	def, _, err := parseObjectSetParamValue(val)
+	if err != nil || def == nil {
+		return err
+	}
+	ids, err := def.Refs()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !strings.HasPrefix(id, "sos_") {
+			return apperr.BadRequest("INVALID_REPORT_PARAMS", "objectSet parameter %q refers to the temporary object set %q; save the set and refer to the saved one", param.Name, id)
+		}
+	}
+	return nil
+}
+
+// checkReportDefaults fails if the default of an objectSet parameter is not valid: nobody could open the report.
+func (s *Service) checkReportDefaults(ctx context.Context, c Caller, ont *spec.CompiledOntology, defs []LiveReportParameter) error {
+	for _, def := range defs {
+		if def.Kind != "objectSet" || emptyReportParam(def.DefaultValue) {
+			continue
+		}
+		if err := s.checkLastingObjectSet(ctx, c, ont, def, def.DefaultValue); err != nil {
+			if ae := apperr.As(err); ae.HTTPStatus < http.StatusInternalServerError {
+				return apperr.BadRequest("INVALID_REPORT", "default value: %s", ae.Message)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func missingReportParams(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return apperr.BadRequest("INVALID_REPORT_PARAMS", "required report parameters are missing: %s", strings.Join(names, ", "))
+}
+
 // EvaluateLiveReport refreshes every section of a LiveReport live under the caller's permissions,
 // Restricted Views, sensitivity clearance, CBAC Markings, active branch, and active scenario.
 func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (*EvaluatedLiveReport, error) {
@@ -976,11 +1096,141 @@ func (s *Service) EvaluateLiveReport(ctx context.Context, c Caller, id string) (
 
 type resolvedReportParam struct {
 	Def      LiveReportParameter
+	NotGiven bool // an optional parameter without a value; texts show nothing in its place
 	Raw      any
 	Object   *ObjectView
-	ObjSet   *objstore.ObjectSetDef
-	ObjPKs   []string
+	Set      reportObjectSet
+	Denied   error // in a preview, why the caller cannot use the object set
 	Redacted map[string]bool
+}
+
+// reportObjectSet is the value of an objectSet parameter: either Def or PKs is not nil.
+type reportObjectSet struct {
+	Def   *objstore.ObjectSetDef // without references to stored sets
+	Types []string               // the object types that the elements of Def can have
+	PKs   []any                  // primary keys if the value is a list; not nil for an empty one
+}
+
+// reportObjectSet reads the value of an objectSet parameter with the rights of c. It fails if the value does not hold
+// objects of the type that the parameter declares.
+func (s *Service) reportObjectSet(ctx context.Context, c Caller, ont *spec.CompiledOntology, param LiveReportParameter, val any) (reportObjectSet, error) {
+	invalid := func(reason any) (reportObjectSet, error) {
+		return reportObjectSet{}, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectSet parameter %q is not valid: %v", param.Name, reason)
+	}
+	def, pks, err := parseObjectSetParamValue(val)
+	if err != nil {
+		return invalid(err)
+	}
+	if def == nil {
+		return reportObjectSet{PKs: pks}, nil
+	}
+	if def, err = s.expandObjectSet(ctx, ont.APIName, c, def, 0, nil); err != nil {
+		if ae := apperr.As(err); ae.HTTPStatus == http.StatusBadRequest {
+			return invalid(ae.Message)
+		}
+		return reportObjectSet{}, err
+	}
+	if _, foreign, err := s.detectCrossOntologySearchAround(ctx, c, ont, def); err != nil {
+		return reportObjectSet{}, err
+	} else if foreign {
+		return invalid("its objects belong to another ontology")
+	}
+	target := objstore.SetTarget{Kind: objstore.SetTargetObject}
+	if typ, where, virtual := extractSimpleVirtualObjectSet(ont, def); virtual {
+		target.Name = typ
+		_, err = objstore.QueryFields(ont, typ, where, nil)
+	} else if plan, perr := objstore.InspectObjectSet(ont, def, nil); perr != nil {
+		err = perr
+	} else {
+		target = plan.Target
+	}
+	if err != nil {
+		return invalid(err)
+	}
+	out := reportObjectSet{Def: def, Types: []string{target.Name}}
+	if target.Kind == objstore.SetTargetInterface {
+		out.Types = nil
+		for name, ot := range ont.ObjectTypes {
+			if ot.ImplementsInterface(target.Name) {
+				out.Types = append(out.Types, name)
+			}
+		}
+		slices.Sort(out.Types)
+	}
+	want := param.ObjectType
+	matches := target == objstore.SetTarget{Kind: objstore.SetTargetObject, Name: param.ObjectType}
+	if param.ObjectType == "" {
+		want = "@" + param.InterfaceType
+		matches = !slices.ContainsFunc(out.Types, func(name string) bool {
+			ot := ont.ObjectTypes[name]
+			return ot == nil || !ot.ImplementsInterface(param.InterfaceType)
+		})
+	}
+	if !matches {
+		return invalid(fmt.Sprintf("it holds objects of %s instead of %s", target.Name, want))
+	}
+	return out, nil
+}
+
+// parseObjectSetParamValue reads the value of an objectSet parameter: a list of primary keys, which may be empty, or
+// an object set. Exactly one result is not nil unless there is an error.
+func parseObjectSetParamValue(val any) (*objstore.ObjectSetDef, []any, error) {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return nil, nil, err
+	}
+	if raw[0] == '[' {
+		pks := []any{}
+		if err := json.Unmarshal(raw, &pks); err != nil {
+			return nil, nil, err
+		}
+		for _, pk := range pks {
+			if _, ok := pk.(string); !ok {
+				return nil, nil, fmt.Errorf("primary keys must be strings, got %v", pk)
+			}
+		}
+		return nil, pks, nil
+	}
+	if raw[0] != '{' {
+		return nil, nil, errors.New("neither a list of primary keys nor an object set")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+	set := &objstore.ObjectSetDef{}
+	if err := dec.Decode(set); err != nil {
+		return nil, nil, err
+	}
+	if err := set.CheckOperators(); err != nil {
+		return nil, nil, err
+	}
+	return set, nil, nil
+}
+
+// restrictSection returns the object set and the filter that limit a section to its object set parameter. It fails
+// if they cannot: a section must never cover more than the set it was made for.
+func restrictSection(ont *spec.CompiledOntology, sec LiveReportSection, where *objstore.Where, resolved map[string]resolvedReportParam) (*objstore.ObjectSetDef, *objstore.Where, error) {
+	if sec.ObjectSetParam == "" {
+		return nil, where, nil
+	}
+	rp, ok := resolved[sec.ObjectSetParam]
+	if !ok || rp.NotGiven {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs the object set parameter %q, which was not given", sec.ObjectSetParam)
+	}
+	if rp.Denied != nil {
+		return nil, nil, rp.Denied
+	}
+	if rp.Set.Def != nil {
+		return rp.Set.Def, where, nil
+	}
+	if rp.Set.PKs == nil {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "the section needs an object set, but parameter %q is of kind %s", sec.ObjectSetParam, rp.Def.Kind)
+	}
+	ot := ont.ObjectTypes[sec.ObjectType]
+	if ot == nil || ot.PrimaryKey == "" {
+		return nil, nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "parameter %q lists primary keys, but %q is no object type with a primary key", sec.ObjectSetParam, sec.ObjectType)
+	}
+	return nil, mergeWhereAnd(where, &objstore.Where{In: &objstore.InCmp{Field: ot.PrimaryKey, Values: rp.Set.PKs}}), nil
 }
 
 func resolveParamLookup(name, prop string, resolved map[string]resolvedReportParam, redAll map[string]struct{}) (any, bool) {
@@ -1025,7 +1275,10 @@ func interpolateReportString(in string, resolved map[string]resolvedReportParam,
 			return match
 		}
 		v, ok := resolveParamLookup(sub[1], sub[2], resolved, redAll)
-		if !ok || v == nil {
+		if !ok {
+			return match // not declared, or missing in a preview
+		}
+		if v == nil {
 			return ""
 		}
 		return fmt.Sprint(v)
@@ -1113,7 +1366,18 @@ func mergeWhereAnd(a, b *objstore.Where) *objstore.Where {
 
 // EvaluateLiveReportWithParams evaluates a LiveReport (or parameterized dossier template) live
 // under the caller's OpenFGA, Restricted View, cell masking, clearance, CBAC Markings, branch, and CoW Scenario.
+// It fails if a required parameter is missing.
 func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id string, paramValues map[string]any) (*EvaluatedLiveReport, error) {
+	return s.evaluateLiveReport(ctx, c, id, paramValues, false)
+}
+
+// PreviewLiveReport is EvaluateLiveReportWithParams for the screen: if required parameters are missing, it renders the
+// report without them and marks it as a preview.
+func (s *Service) PreviewLiveReport(ctx context.Context, c Caller, id string, paramValues map[string]any) (*EvaluatedLiveReport, error) {
+	return s.evaluateLiveReport(ctx, c, id, paramValues, true)
+}
+
+func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, paramValues map[string]any, preview bool) (*EvaluatedLiveReport, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, nil)
 	if err != nil {
@@ -1122,6 +1386,10 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	rec, err := s.GetLiveReport(ctx, c, id)
 	if err != nil {
 		return nil, err
+	}
+	values, missing := reportParamValues(rec.Parameters, paramValues)
+	if !preview && len(missing) > 0 {
+		return nil, missingReportParams(missing)
 	}
 
 	orgID := tenant.OrgFrom(ctx)
@@ -1138,27 +1406,27 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	markAll := map[string]struct{}{}
 	var samplePKs []string
 	maxSens := "PUBLIC"
+	holdsType := func(name string) {
+		ot := ont.ObjectTypes[name]
+		if ot == nil {
+			return
+		}
+		maxSens = maxSensitivity(maxSens, objectTypeSensitivity(ot))
+		for _, m := range ot.Markings {
+			if m != "" {
+				markAll[m] = struct{}{}
+			}
+		}
+	}
 
 	resolved := map[string]resolvedReportParam{}
 	paramsUsed := map[string]any{}
-	enforceRequired := paramValues != nil
 
 	for _, pdef := range rec.Parameters {
-		var val any
-		hasVal := false
-		if paramValues != nil {
-			if v, ok := paramValues[pdef.Name]; ok && v != nil && fmt.Sprint(v) != "" {
-				val = v
-				hasVal = true
-			}
-		}
-		if !hasVal && pdef.DefaultValue != nil && fmt.Sprint(pdef.DefaultValue) != "" {
-			val = pdef.DefaultValue
-			hasVal = true
-		}
-		if !hasVal {
-			if pdef.Required && enforceRequired {
-				return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "required report parameter %q is missing", pdef.Name)
+		val, given := values[pdef.Name]
+		if !given {
+			if !slices.Contains(missing, pdef.Name) {
+				resolved[pdef.Name] = resolvedReportParam{Def: pdef, NotGiven: true, Raw: ""}
 			}
 			continue
 		}
@@ -1166,12 +1434,6 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 		switch pdef.Kind {
 		case "objectRef":
 			objType, pk := parseObjectRefParamValue(val, pdef.ObjectType)
-			if pk == "" {
-				if pdef.Required && enforceRequired {
-					return nil, apperr.BadRequest("INVALID_REPORT_PARAMS", "objectRef parameter %q requires a non-empty primary key", pdef.Name)
-				}
-				continue
-			}
 			var loaded *ObjectView
 			if objType != "" {
 				ov, _, gerr := s.Get(ctx, c, nil, objType, pk)
@@ -1197,14 +1459,7 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 			}
 			if loaded != nil {
 				rp.Object = loaded
-				if ot := ont.ObjectTypes[loaded.Type]; ot != nil {
-					maxSens = maxSensitivity(maxSens, objectTypeSensitivity(ot))
-					for _, m := range ot.Markings {
-						if m != "" {
-							markAll[m] = struct{}{}
-						}
-					}
-				}
+				holdsType(loaded.Type)
 				for _, m := range loaded.Markings {
 					if m != "" {
 						markAll[m] = struct{}{}
@@ -1222,16 +1477,15 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 				paramsUsed[pdef.Name] = map[string]any{"objectType": loaded.Type, "pk": loaded.PK}
 			}
 		case "objectSet":
-			if rawBytes, merr := json.Marshal(val); merr == nil {
-				var osDef objstore.ObjectSetDef
-				if json.Unmarshal(rawBytes, &osDef) == nil && (osDef.Base != nil || osDef.Filter != nil || osDef.SearchAround != nil || osDef.NarrowTo != nil || len(osDef.Union) > 0 || len(osDef.Intersect) > 0 || osDef.Subtract != nil) {
-					rp.ObjSet = &osDef
-				} else {
-					var pks []string
-					if json.Unmarshal(rawBytes, &pks) == nil && len(pks) > 0 {
-						rp.ObjPKs = pks
-					}
-				}
+			rp.Set, err = s.reportObjectSet(ctx, c, ont, pdef, val)
+			if preview && err != nil && apperr.As(err).Code == "OBJECT_SET_NOT_FOUND" {
+				rp.Denied, err = err, nil // only the sections that need the set show nothing
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range rp.Set.Types {
+				holdsType(name)
 			}
 			paramsUsed[pdef.Name] = val
 		default:
@@ -1241,43 +1495,27 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 	}
 
 	out := &EvaluatedLiveReport{
-		ReportID:        rec.ID,
-		Ontology:        ont.APIName,
-		OntologyVersion: ont.Version,
-		Title:           interpolateReportString(rec.Title, resolved, redAll),
-		Description:     interpolateReportString(rec.Description, resolved, redAll),
-		Actor:           c.ID,
-		OrgID:           orgID,
-		Branch:          branch,
-		ScenarioID:      scenarioID,
-		EvaluatedAt:     time.Now().UTC(),
-		ParametersUsed:  paramsUsed,
-		Sensitivity:     maxSens,
-		RedactedColumns: []string{},
-		MarkingsSeen:    []string{},
-		Sections:        make([]EvaluatedReportSection, 0, len(rec.Sections)),
+		ReportID:          rec.ID,
+		Ontology:          ont.APIName,
+		OntologyVersion:   ont.Version,
+		Title:             interpolateReportString(rec.Title, resolved, redAll),
+		Description:       interpolateReportString(rec.Description, resolved, redAll),
+		Actor:             c.ID,
+		OrgID:             orgID,
+		Branch:            branch,
+		ScenarioID:        scenarioID,
+		EvaluatedAt:       time.Now().UTC(),
+		ParametersUsed:    paramsUsed,
+		Preview:           len(missing) > 0,
+		MissingParameters: missing,
+		RedactedColumns:   []string{},
+		MarkingsSeen:      []string{},
+		Sections:          make([]EvaluatedReportSection, 0, len(rec.Sections)),
 	}
 
 	for _, sec := range rec.Sections {
 		secTitle := interpolateReportString(sec.Title, resolved, redAll)
 		secWhere := interpolateReportWhere(sec.Where, resolved, redAll)
-		var secObjSet *objstore.ObjectSetDef
-		if sec.ObjectSetParam != "" {
-			if rp, ok := resolved[sec.ObjectSetParam]; ok {
-				if rp.ObjSet != nil {
-					secObjSet = rp.ObjSet
-				} else if len(rp.ObjPKs) > 0 {
-					if ot := ont.ObjectTypes[sec.ObjectType]; ot != nil && ot.PrimaryKey != "" {
-						vals := make([]any, len(rp.ObjPKs))
-						for i, pk := range rp.ObjPKs {
-							vals[i] = pk
-						}
-						secWhere = mergeWhereAnd(secWhere, &objstore.Where{In: &objstore.InCmp{Field: ot.PrimaryKey, Values: vals}})
-					}
-				}
-			}
-		}
-
 		ev := EvaluatedReportSection{
 			ID:         sec.ID,
 			Kind:       sec.Kind,
@@ -1286,12 +1524,15 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 			ChartType:  sec.ChartType,
 			Unit:       sec.Unit,
 		}
-		if ot := ont.ObjectTypes[sec.ObjectType]; ot != nil {
-			out.Sensitivity = maxSensitivity(out.Sensitivity, objectTypeSensitivity(ot))
-			for _, m := range ot.Markings {
-				if m != "" {
-					markAll[m] = struct{}{}
-				}
+		holdsType(sec.ObjectType)
+
+		var secObjSet *objstore.ObjectSetDef
+		if sec.Kind != "markdown" && sec.Kind != "graph_summary" { // these two do not query objects
+			var rerr error
+			if secObjSet, secWhere, rerr = restrictSection(ont, sec, secWhere, resolved); rerr != nil {
+				ev.Error = rerr.Error()
+				out.Sections = append(out.Sections, ev)
+				continue
 			}
 		}
 
@@ -1503,13 +1744,13 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 					StateProperty:   pRes.StateProperty,
 					TotalCases:      int(pRes.Summary.TotalCases),
 					SLABreachCases:  int(pRes.Summary.ViolatedCases),
-					AvgCycleSeconds: pRes.Summary.MedianCycleSeconds,
+					AvgCycleSeconds: pRes.Summary.AvgCycleSeconds,
 					Bottlenecks:     make([]EvaluatedProcessEdge, 0, len(pRes.Edges)),
 				}
 				edges := append([]objstore.ProcessFlowEdge(nil), pRes.Edges...)
 				sort.Slice(edges, func(i, j int) bool {
-					if edges[i].MedianTransitionSeconds != edges[j].MedianTransitionSeconds {
-						return edges[i].MedianTransitionSeconds > edges[j].MedianTransitionSeconds
+					if edges[i].AvgTransitionSeconds != edges[j].AvgTransitionSeconds {
+						return edges[i].AvgTransitionSeconds > edges[j].AvgTransitionSeconds
 					}
 					return edges[i].Count > edges[j].Count
 				})
@@ -1517,17 +1758,13 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 					if i >= 6 {
 						break
 					}
-					breaches := 0
-					if sec.SLAThresholdSeconds > 0 && e.MedianTransitionSeconds > float64(sec.SLAThresholdSeconds) {
-						breaches = int(e.Count)
-					}
 					ps.Bottlenecks = append(ps.Bottlenecks, EvaluatedProcessEdge{
 						From:            e.FromState,
 						To:              e.ToState,
 						TransitionCount: int(e.Count),
-						AvgSeconds:      e.MedianTransitionSeconds,
-						P90Seconds:      e.MedianTransitionSeconds,
-						SLABreachCount:  breaches,
+						AvgSeconds:      e.AvgTransitionSeconds,
+						P90Seconds:      e.P90TransitionSeconds,
+						SLABreachCount:  int(e.SLABreachCount),
 					})
 				}
 				ev.ProcessSummary = ps
@@ -1536,6 +1773,7 @@ func (s *Service) EvaluateLiveReportWithParams(ctx context.Context, c Caller, id
 		out.Sections = append(out.Sections, ev)
 	}
 
+	out.Sensitivity = maxSens
 	out.RedactedColumns = sortedKeys(redAll)
 	if out.RedactedColumns == nil {
 		out.RedactedColumns = []string{}

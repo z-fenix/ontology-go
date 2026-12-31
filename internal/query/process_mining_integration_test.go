@@ -259,6 +259,32 @@ VALUES ($1, 'proc_it', 'WorkOrder', $2, $3, 'MODIFY', 'ACTION', 'tester', '', js
 		t.Fatalf("expected rework edge REVIEW -> IN_PROGRESS (isRework=true, count=1), got %+v", res.Edges)
 	}
 
+	// Average, median, 90th percentile and SLA breaches of a transition are separate numbers. A caller who may see WO-3
+	// has three OPEN -> IN_PROGRESS transitions of 3600 s (WO-1), 7200 s (WO-2) and 3600 s (WO-3), and cycles of
+	// 18000 s, 36000 s and 36000 s.
+	cleared := apacCaller
+	cleared.Markings = []string{"CLASSIFICATION:SECRET"}
+	timed, err := svc.AnalyzeProcessFlow(orgACtx, cleared, ProcessAnalyzeRequest{
+		ObjectType:          "WorkOrder",
+		From:                queryFrom.Format(time.RFC3339),
+		To:                  queryTo.Format(time.RFC3339),
+		SLAThresholdSeconds: 5400,
+	})
+	if err != nil {
+		t.Fatalf("AnalyzeProcessFlow with marking: %v", err)
+	}
+	if sum := timed.Summary; math.Abs(sum.AvgCycleSeconds-30000) > 1e-3 || math.Abs(sum.MedianCycleSeconds-36000) > 1e-3 {
+		t.Errorf("cycle average %v and median %v, want 30000 and 36000", sum.AvgCycleSeconds, sum.MedianCycleSeconds)
+	}
+	i := slices.IndexFunc(timed.Edges, func(e objstore.ProcessFlowEdge) bool { return e.FromState == "OPEN" && e.ToState == "IN_PROGRESS" })
+	if i < 0 {
+		t.Fatalf("no OPEN -> IN_PROGRESS edge in %+v", timed.Edges)
+	}
+	if e := timed.Edges[i]; e.Count != 3 || math.Abs(e.MedianTransitionSeconds-3600) > 1e-3 || math.Abs(e.AvgTransitionSeconds-4800) > 1e-3 ||
+		math.Abs(e.P90TransitionSeconds-6480) > 1e-3 || e.SLABreachCount != 1 {
+		t.Errorf("edge %+v, want 3 transitions, median 3600, average 4800, P90 6480 and 1 SLA breach", e)
+	}
+
 	// Ensure hidden PKs never appear in topVariants.samplePks.
 	for _, v := range res.TopVariants {
 		for _, forbidden := range []string{"WO-3", "WO-4", "WO-B1"} {

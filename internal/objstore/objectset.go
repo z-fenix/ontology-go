@@ -127,6 +127,59 @@ func (d *ObjectSetDef) op() (string, error) {
 	return ops[0], nil
 }
 
+// CheckOperators says whether d and every set nested in it has exactly one operator. It does not look up the types,
+// links and references that the operators name.
+func (d *ObjectSetDef) CheckOperators() error {
+	return d.walk(func(*ObjectSetDef) {})
+}
+
+// Refs returns the IDs of the stored sets that d and the sets nested in it refer to.
+func (d *ObjectSetDef) Refs() ([]string, error) {
+	var ids []string
+	err := d.walk(func(n *ObjectSetDef) {
+		if n.Ref != nil {
+			ids = append(ids, n.Ref.ObjectSetID)
+		}
+	})
+	return ids, err
+}
+
+// walk calls visit for d and every set nested in it. It fails at a set that does not have exactly one operator.
+func (d *ObjectSetDef) walk(visit func(*ObjectSetDef)) error {
+	op, err := d.op()
+	if err != nil {
+		return err
+	}
+	visit(d)
+	var nested []*ObjectSetDef
+	switch op {
+	case "filter":
+		nested = append(nested, &d.Filter.From)
+	case "searchAround":
+		nested = append(nested, &d.SearchAround.From)
+	case "spatialSearchAround":
+		nested = append(nested, d.SpatialSearchAround.EffectiveSource())
+	case "narrowTo":
+		nested = append(nested, &d.NarrowTo.From)
+	case "union":
+		for i := range d.Union {
+			nested = append(nested, &d.Union[i])
+		}
+	case "intersect":
+		for i := range d.Intersect {
+			nested = append(nested, &d.Intersect[i])
+		}
+	case "subtract":
+		nested = append(nested, &d.Subtract.Left, &d.Subtract.Right)
+	}
+	for _, n := range nested {
+		if err := n.walk(visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ObjectSetPlan is the static analysis of an expanded ObjectSetDef: its output SetTarget, every
 // ObjectType touched (for row-level visibility resolution), and every QueryField referenced.
 type ObjectSetPlan struct {

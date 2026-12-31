@@ -418,7 +418,7 @@
   "dossierStep": {
    "type": "object",
    "additionalProperties": false,
-   "required": ["reportId"],
+   "required": ["reportId", "recipients"],
    "properties": {
     "reportId": { "type": "string", "minLength": 1 },
     "parameterName": { "$ref": "common.schema.json#/$defs/memberName" },
@@ -428,10 +428,16 @@
      "type": "object",
      "additionalProperties": { "type": "string" }
     },
-    "justification": { "type": "string" },
+    "justification": {
+     "type": "string",
+     "description": "Why the dossier is needed. Without it, the step fails if the dossier holds sensitive data and the export policy asks for a justification."
+    },
     "recipients": {
      "type": "array",
-     "items": { "type": "string" }
+     "minItems": 1,
+     "maxItems": 100,
+     "items": { "type": "string", "pattern": "\\S" },
+     "description": "User names. Each user gets a PDF of their own, rendered with their own rights."
     }
    }
   },

@@ -84,16 +84,22 @@ import type {
   VertexGraphView,
 } from "../types";
 import { ReportDossiersModal } from "../components/ReportDossiersModal";
+import { reportParameterText, reportParameterValue } from "../reportParameters";
 import { FormattedPropertyValue } from "../utils/propertyRender";
+import { saveBlob } from "../utils/saveBlob";
+import type { LinkedReport } from "../workspace/navigation";
 
 const REPORT_CHART_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
 
 interface LiveReportsViewProps {
   ontology: CompiledOntology;
   session: SessionConfig;
+  /** The report of a link, which opens as soon as the reports are loaded. */
+  linkedReport?: LinkedReport | null;
+  onLinkFollowed?: () => void;
 }
 
-export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
+export function LiveReportsView({ ontology, session, linkedReport = null, onLinkFollowed }: LiveReportsViewProps) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
@@ -194,6 +200,25 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     [session],
   );
 
+  const cleanedRuntimeParams = useCallback(() => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(runtimeParams)) {
+      if (v.trim() !== "") out[k] = reportParameterValue(parameters.find((p) => p.name === k)?.kind ?? "string", v);
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }, [parameters, runtimeParams]);
+
+  /** Parameter values as "label = value"; a required one without a value says that it is missing. */
+  const parameterSummary = (values: Record<string, unknown> | undefined) =>
+    parameters
+      .filter((p) => p.required || values?.[p.name] !== undefined)
+      .map((p) => {
+        const value = values?.[p.name] ?? p.defaultValue;
+        const text = value === undefined || value === null ? t("liveReports.subParamMissing") : reportParameterText(value);
+        return `${p.label || p.name} = ${text}`;
+      })
+      .join(" · ") || t("liveReports.subParamsNone");
+
   const openSubscriptionModal = async (initialTab: "schedules" | "snapshots" = "schedules") => {
     if (!selectedId) return;
     setSubModalTab(initialTab);
@@ -219,6 +244,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
         timezone: subTz.trim() || "UTC",
         recipientUsers,
         recipientGroups,
+        parameters: cleanedRuntimeParams(),
         attachPdfOnDirectEmail: subAttachPdf,
         snapshotTtlHours: Math.max(1, Math.min(8760, Number(subTtlHours) || 168)),
       });
@@ -269,6 +295,20 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     }
   };
 
+  const handleUseCurrentParameters = async (sub: LiveReportSubscription) => {
+    if (!selectedId) return;
+    setSubBusyId(`params:${sub.subscriptionId}`);
+    try {
+      await updateLiveReportSubscription(session, selectedId, sub.subscriptionId, { parameters: cleanedRuntimeParams() ?? {} });
+      toast(t("liveReports.subParamsSavedToast", { name: sub.name }), { tone: "success" });
+      await loadSubscriptionsAndSnapshots(selectedId);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
   const handleDeleteSubscription = async (subId: string) => {
     if (!selectedId) return;
     setSubBusyId(`del:${subId}`);
@@ -287,14 +327,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     setSubBusyId(`dl:${snap.snapshotId}`);
     try {
       const res = await downloadLiveReportSnapshot(session, snap.snapshotId);
-      const url = URL.createObjectURL(res.blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = res.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(res.blob, res.filename);
       toast(t("liveReports.snapDownloadedToast", { filename: res.filename }), { tone: "success" });
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
@@ -313,7 +346,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
       const initRuntime: Record<string, string> = {};
       for (const p of rpt.parameters ?? []) {
         if (p.defaultValue !== undefined && p.defaultValue !== null) {
-          initRuntime[p.name] = String(p.defaultValue);
+          initRuntime[p.name] = reportParameterText(p.defaultValue);
         }
       }
       setRuntimeParams(initRuntime);
@@ -334,25 +367,17 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     [session, t, toast],
   );
 
-  // Handle authenticated inbox deep-link (?reportId=...&snapshotId=...)
   useEffect(() => {
-    if (reports.length === 0) return;
-    const params = new URLSearchParams(window.location.search);
-    const targetReportId = params.get("reportId");
-    const targetSnapId = params.get("snapshotId");
-    if (targetReportId && !selectedId) {
-      const match = reports.find((r) => r.reportId === targetReportId);
-      if (match) {
-        void handleSelectReport(match).then(() => {
-          if (targetSnapId) {
-            setSubModalTab("snapshots");
-            setSubModalOpen(true);
-            void loadSubscriptionsAndSnapshots(match.reportId);
-          }
-        });
-      }
+    const match = linkedReport && reports.find((r) => r.reportId === linkedReport.reportId);
+    if (!match) return;
+    onLinkFollowed?.();
+    void handleSelectReport(match);
+    if (linkedReport.snapshotId) {
+      setSubModalTab("snapshots");
+      setSubModalOpen(true);
+      void loadSubscriptionsAndSnapshots(match.reportId);
     }
-  }, [reports, selectedId, handleSelectReport, loadSubscriptionsAndSnapshots]);
+  }, [linkedReport, onLinkFollowed, reports, handleSelectReport, loadSubscriptionsAndSnapshots]);
 
   const startNewReport = () => {
     const defaultOT = objectTypeNames[0] || "";
@@ -516,14 +541,6 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
       setSaving(false);
     }
   };
-
-  const cleanedRuntimeParams = useCallback(() => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(runtimeParams)) {
-      if (v.trim() !== "") out[k] = v.trim();
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
-  }, [runtimeParams]);
 
   const handleRefreshLive = async () => {
     if (!selectedId) return;
@@ -836,7 +853,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                         className="col-span-3 h-7 text-[11.5px]"
                         value={p.kind}
                         disabled={!canEdit}
-                        onChange={(e) => updateParameter(pi, { kind: e.target.value })}
+                        onChange={(e) => updateParameter(pi, { kind: e.target.value, defaultValue: undefined })}
                       >
                         <option value="objectRef">objectRef</option>
                         <option value="objectSet">objectSet</option>
@@ -1088,6 +1105,17 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
               <EmptyState title={t("liveReports.emptyList")} />
             ) : (
               <div className="flex flex-col gap-4" data-testid="live-reports-preview">
+                {evaluated.preview && (
+                  <div data-testid="report-preview-notice">
+                    <Callout tone="warning" title={t("liveReports.previewIncompleteTitle")}>
+                      {t("liveReports.previewIncompleteDesc", {
+                        params: (evaluated.missingParameters ?? [])
+                          .map((name) => parameters.find((p) => p.name === name)?.label || name)
+                          .join(", "),
+                      })}
+                    </Callout>
+                  </div>
+                )}
                 <div
                   className="rounded-lg border p-3.5"
                   style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
@@ -1517,6 +1545,11 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                     />
                     <span>{t("liveReports.subAttachPdfLabel")}</span>
                   </label>
+                  {parameters.length > 0 && (
+                    <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }} data-testid="report-sub-params">
+                      {t("liveReports.subParamsLabel")}: {parameterSummary(cleanedRuntimeParams())}
+                    </div>
+                  )}
                   <div className="flex justify-end">
                     <Button
                       size="sm"
@@ -1563,6 +1596,11 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                           {sub.nextRunAt ? `${t("liveReports.subNextRun")}: ${new Date(sub.nextRunAt).toLocaleString()}` : ""}
                           {sub.lastRunAt ? ` · ${t("liveReports.subLastRun")}: ${new Date(sub.lastRunAt).toLocaleString()}` : ""}
                         </div>
+                        {parameters.length > 0 && (
+                          <div className="text-[11px] break-all" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.subParamsLabel")}: {parameterSummary(sub.parameters)}
+                          </div>
+                        )}
                       </div>
                       {canEdit && (
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1576,6 +1614,18 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                           >
                             {t("liveReports.subRunNowBtn")}
                           </Button>
+                          {parameters.length > 0 && (
+                            <Button
+                              size="xs"
+                              variant="default"
+                              icon={<Sliders size={11} />}
+                              loading={subBusyId === `params:${sub.subscriptionId}`}
+                              onClick={() => void handleUseCurrentParameters(sub)}
+                              data-testid={`report-sub-use-params-btn-${sub.subscriptionId}`}
+                            >
+                              {t("liveReports.subUseCurrentParamsBtn")}
+                            </Button>
+                          )}
                           <Button
                             size="xs"
                             variant="default"
@@ -1615,6 +1665,7 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                         {sn.filename || sn.snapshotId}
                       </strong>
                       <Badge tone="green" mono>{sn.recipientId}</Badge>
+                      {sn.dossierJobId && <Badge tone="blue">{t("liveReports.snapFromAutomation")}</Badge>}
                       <Badge tone="neutral" mono>{Math.max(1, Math.round(sn.sizeBytes / 1024))} KB</Badge>
                     </div>
                     <div className="text-[11px] font-mono break-all" style={{ color: "var(--text-muted)" }}>

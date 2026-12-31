@@ -114,6 +114,8 @@ export interface ParsedWorkspaceLink {
   pageId?: string;
   savedViewId?: string;
   approvalId?: string;
+  reportId?: string;
+  snapshotId?: string;
   objectType?: string;
   objectPk?: string;
   tab?: string;
@@ -126,13 +128,14 @@ export interface ParsedWorkspaceLink {
  * - page=approvals | page=agent&approval=... | page=agent&tab=workflows&run=... -> approvals (targeting that ID)
  * - app=... -> workshop; mode=portal -> business portal
  * - reports, packages, developer-console, ontology, ops, media-sets, object-explorer, explorer, notifications -> matching modules
+ * - module=reports, in messages from before 1.4.0, means page=reports
  * - Unrecognized links stay in notifications inbox if opened from a notification, or open overview when navigated directly.
  */
 export function parseWorkspaceLink(search: string, fromNotification = false): ParsedWorkspaceLink {
   const clean = search.startsWith("?") ? search.slice(1) : search;
   const qs = new URLSearchParams(clean);
   const mode = qs.get("mode") || "";
-  const page = qs.get("page") || "";
+  const page = qs.get("page") || (qs.get("module") === "reports" ? "reports" : "");
   const app = qs.get("app") || "";
   const ontology = qs.get("ontology") || undefined;
   const branch = qs.get("branch") || undefined;
@@ -148,6 +151,8 @@ export function parseWorkspaceLink(search: string, fromNotification = false): Pa
     branch,
     appName: app || undefined,
     savedViewId: savedView,
+    reportId: qs.get("reportId") || undefined,
+    snapshotId: qs.get("snapshotId") || undefined,
     objectType: type,
     objectPk: pk,
     tab,
@@ -211,4 +216,14 @@ export function parseWorkspaceLink(search: string, fromNotification = false): Pa
     module: fromNotification ? "notifications" : "overview",
     recognized: !page,
   };
+}
+
+/** A report that a link opens, with the snapshots of the reader if it names one. */
+export interface LinkedReport {
+  reportId: string;
+  snapshotId?: string;
+}
+
+export function linkedReportOf(link: ParsedWorkspaceLink): LinkedReport | null {
+  return link.reportId ? { reportId: link.reportId, snapshotId: link.snapshotId } : null;
 }

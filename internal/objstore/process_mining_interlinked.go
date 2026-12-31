@@ -149,6 +149,17 @@ func percentileCont(values []float64, p float64) float64 {
 	return cp[lo] + frac*(cp[hi]-cp[lo])
 }
 
+func meanOf(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for _, v := range values {
+		sum += v
+	}
+	return sum / float64(len(values))
+}
+
 func parseDimensionTarget(defaultType, dim string) (objType, propName string) {
 	dim = strings.TrimSpace(dim)
 	if idx := strings.IndexByte(dim, '.'); idx > 0 {
@@ -780,6 +791,7 @@ func (s *Store) analyzeInterlinkedProcessFlow(
 		type edgeAgg struct {
 			count         int64
 			durations     []float64
+			slaBreach     int64
 			isRework      bool
 			isCrossObject bool
 		}
@@ -918,6 +930,9 @@ func (s *Store) analyzeInterlinkedProcessFlow(
 					}
 					ea.count++
 					ea.durations = append(ea.durations, dwell)
+					if q.SLAThresholdSeconds > 0 && dwell > q.SLAThresholdSeconds {
+						ea.slaBreach++
+					}
 					if isRework {
 						ea.isRework = true
 					}
@@ -1064,6 +1079,9 @@ func (s *Store) analyzeInterlinkedProcessFlow(
 				Count:                   ea.count,
 				Ratio:                   roundProcessFloat(ratio),
 				MedianTransitionSeconds: roundProcessFloat(percentileCont(ea.durations, 0.5)),
+				AvgTransitionSeconds:    roundProcessFloat(meanOf(ea.durations)),
+				P90TransitionSeconds:    roundProcessFloat(percentileCont(ea.durations, 0.9)),
+				SLABreachCount:          ea.slaBreach,
 				IsRework:                ea.isRework,
 				IsCrossObject:           ea.isCrossObject,
 			})
@@ -1105,6 +1123,7 @@ func (s *Store) analyzeInterlinkedProcessFlow(
 			TotalCases:         totalCases,
 			TotalTransitions:   totalTransitions,
 			ReworkRate:         roundProcessFloat(float64(reworkCases) / float64(totalCases)),
+			AvgCycleSeconds:    roundProcessFloat(meanOf(caseCycles)),
 			MedianCycleSeconds: p50,
 			P50CycleSeconds:    p50,
 			P90CycleSeconds:    roundProcessFloat(percentileCont(caseCycles, 0.9)),

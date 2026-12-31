@@ -671,3 +671,27 @@ func TestReportSubscriptionZeroLeakAndDirectEmailPDF(t *testing.T) {
 		}
 	}
 }
+
+func TestDossierNoticeSaysItIsADossier(t *testing.T) {
+	store := NewMemStore()
+	svc := NewService(store, nil, nil, nil)
+	ctx := tenant.WithOrg(context.Background(), "org_dossier")
+	in := ReportSnapshotRecipientInput{
+		Ontology: "mro", ReportID: "rpt_1", ReportTitle: "Dossier B-1001", SnapshotID: "rsnp_1", RecipientID: "alice", DedupeKey: "dossier:rsnp_1",
+	}
+	for range 2 { // the second one is a repetition
+		if _, err := svc.EmitReportSnapshotRecipient(ctx, in); err != nil {
+			t.Fatalf("EmitReportSnapshotRecipient: %v", err)
+		}
+	}
+	items, _, err := store.ListInbox(ctx, "alice", InboxFilter{Limit: 10})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("inbox %+v, error %v; want one message", items, err)
+	}
+	if items[0].Title != "[Dossier] Dossier B-1001" || strings.Contains(items[0].Body, "()") {
+		t.Errorf("title %q, body %q", items[0].Title, items[0].Body)
+	}
+	if _, has := items[0].Metadata["Schedule"]; has {
+		t.Errorf("metadata %v name a schedule", items[0].Metadata)
+	}
+}

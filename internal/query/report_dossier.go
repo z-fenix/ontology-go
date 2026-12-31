@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/objstore"
@@ -39,7 +40,7 @@ type LiveReportDossierJob struct {
 	OrgID           string    `json:"orgId,omitempty"`
 	Ontology        string    `json:"ontology"`
 	ReportID        string    `json:"reportId"`
-	Mode            string    `json:"mode"` // SINGLE_PDF | BATCH_ZIP
+	Mode            string    `json:"mode"` // SINGLE_PDF | BATCH_ZIP | PER_RECIPIENT
 	TargetType      string    `json:"targetType,omitempty"`
 	ObjectCount     int       `json:"objectCount"`
 	RedactedColumns []string  `json:"redactedColumns"`
@@ -82,7 +83,13 @@ type ReportDossierOutcome struct {
 type LiveReportDossierStore interface {
 	CreateLiveReportDossierJob(ctx context.Context, job LiveReportDossierJob) error
 	ListLiveReportDossierJobs(ctx context.Context, ontology, reportID string, limit int) ([]LiveReportDossierJob, error)
+	// CreateDossierDelivery stores a job together with its snapshots, or nothing and false if the job exists.
+	CreateDossierDelivery(ctx context.Context, job LiveReportDossierJob, snaps []LiveReportSnapshot) (bool, error)
+	// GetDossierDelivery returns a job and its snapshots that have not expired yet; no job is nil without an error.
+	GetDossierDelivery(ctx context.Context, ontology, jobID string) (*LiveReportDossierJob, []LiveReportSnapshot, error)
 }
+
+var _ LiveReportDossierStore = (*PGObjectSetStore)(nil)
 
 func newDossierJobID() string {
 	var b [10]byte
@@ -133,7 +140,17 @@ func (m *MemObjectSetStore) ListLiveReportDossierJobs(ctx context.Context, ontol
 // ---------- PostgreSQL 19 strict-RLS LiveReportDossierStore on PGObjectSetStore ----------
 
 func (p *PGObjectSetStore) CreateLiveReportDossierJob(ctx context.Context, job LiveReportDossierJob) error {
-	orgID := tenant.OrgFrom(ctx)
+	return p.withTx(ctx, false, func(db objstore.DB) error {
+		created, err := insertDossierJob(ctx, db, job)
+		if err == nil && !created {
+			err = fmt.Errorf("dossier job %s exists", job.ID)
+		}
+		return err
+	})
+}
+
+// insertDossierJob returns false if there is a job with this ID.
+func insertDossierJob(ctx context.Context, db objstore.DB, job LiveReportDossierJob) (bool, error) {
 	red := job.RedactedColumns
 	if red == nil {
 		red = []string{}
@@ -142,17 +159,34 @@ func (p *PGObjectSetStore) CreateLiveReportDossierJob(ctx context.Context, job L
 	if mks == nil {
 		mks = []string{}
 	}
-	return p.withTx(ctx, false, func(db objstore.DB) error {
-		_, err := db.Exec(ctx, `
+	tag, err := db.Exec(ctx, `
 INSERT INTO query.live_report_dossier_job
   (id, org_id, ontology, report_id, mode, target_type, object_count, redacted_columns, markings_seen,
    watermark_digest, justification, status, requested_by, error_message, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-			job.ID, orgID, job.Ontology, job.ReportID, job.Mode, job.TargetType, job.ObjectCount,
-			red, mks, job.WatermarkDigest, job.Justification, job.Status, job.RequestedBy,
-			job.ErrorMessage, job.CreatedAt)
-		return err
-	})
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+ON CONFLICT (id) DO NOTHING`,
+		job.ID, tenant.OrgFrom(ctx), job.Ontology, job.ReportID, job.Mode, job.TargetType, job.ObjectCount,
+		red, mks, job.WatermarkDigest, job.Justification, job.Status, job.RequestedBy,
+		job.ErrorMessage, job.CreatedAt)
+	return tag.RowsAffected() == 1, err
+}
+
+const dossierJobColumns = `id, org_id, ontology, report_id, mode, target_type, object_count, redacted_columns, markings_seen,
+       watermark_digest, justification, status, requested_by, error_message, created_at`
+
+func scanDossierJob(row pgx.Row) (LiveReportDossierJob, error) {
+	var j LiveReportDossierJob
+	err := row.Scan(
+		&j.ID, &j.OrgID, &j.Ontology, &j.ReportID, &j.Mode, &j.TargetType, &j.ObjectCount,
+		&j.RedactedColumns, &j.MarkingsSeen, &j.WatermarkDigest, &j.Justification,
+		&j.Status, &j.RequestedBy, &j.ErrorMessage, &j.CreatedAt)
+	if j.RedactedColumns == nil {
+		j.RedactedColumns = []string{}
+	}
+	if j.MarkingsSeen == nil {
+		j.MarkingsSeen = []string{}
+	}
+	return j, err
 }
 
 func (p *PGObjectSetStore) ListLiveReportDossierJobs(ctx context.Context, ontology, reportID string, limit int) ([]LiveReportDossierJob, error) {
@@ -163,8 +197,7 @@ func (p *PGObjectSetStore) ListLiveReportDossierJobs(ctx context.Context, ontolo
 	out := []LiveReportDossierJob{}
 	err := p.withTx(ctx, true, func(db objstore.DB) error {
 		rows, err := db.Query(ctx, `
-SELECT id, org_id, ontology, report_id, mode, target_type, object_count, redacted_columns, markings_seen,
-       watermark_digest, justification, status, requested_by, error_message, created_at
+SELECT `+dossierJobColumns+`
 FROM query.live_report_dossier_job
 WHERE org_id = $1 AND ontology = $2 AND report_id = $3
 ORDER BY created_at DESC
@@ -174,19 +207,9 @@ LIMIT $4`, orgID, ontology, reportID, limit)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var j LiveReportDossierJob
-			if err := rows.Scan(
-				&j.ID, &j.OrgID, &j.Ontology, &j.ReportID, &j.Mode, &j.TargetType, &j.ObjectCount,
-				&j.RedactedColumns, &j.MarkingsSeen, &j.WatermarkDigest, &j.Justification,
-				&j.Status, &j.RequestedBy, &j.ErrorMessage, &j.CreatedAt,
-			); err != nil {
+			j, err := scanDossierJob(rows)
+			if err != nil {
 				return err
-			}
-			if j.RedactedColumns == nil {
-				j.RedactedColumns = []string{}
-			}
-			if j.MarkingsSeen == nil {
-				j.MarkingsSeen = []string{}
 			}
 			out = append(out, j)
 		}
@@ -214,6 +237,51 @@ func findPrimaryObjectRefParam(rec *LiveReport, requestedName string) *LiveRepor
 	return nil
 }
 
+// dossierSubject names the parameter that takes the object of a dossier and the type of that object ("@" and a name for
+// an interface).
+func dossierSubject(rec *LiveReport, parameterName, objectType string) (paramName, targetType string) {
+	paramName, targetType = strings.TrimSpace(parameterName), strings.TrimSpace(objectType)
+	if def := findPrimaryObjectRefParam(rec, parameterName); def != nil {
+		paramName = def.Name
+		if targetType == "" {
+			targetType = def.ObjectType
+			if targetType == "" && def.InterfaceType != "" {
+				targetType = "@" + def.InterfaceType
+			}
+		}
+	}
+	if paramName == "" {
+		paramName = "object"
+	}
+	return paramName, targetType
+}
+
+// dossierParameters are the parameters of the report about one object.
+func dossierParameters(params map[string]any, paramName, objectType, pk string) map[string]any {
+	out := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
+	if objectType != "" && !strings.HasPrefix(objectType, "@") {
+		out[paramName] = map[string]any{"objectType": objectType, "pk": pk}
+	} else {
+		out[paramName] = pk
+	}
+	return out
+}
+
+// checkDossierJustification refuses a sensitive dossier without a justification if the export policy asks for one.
+// The error does not show the title of the dossier, which can hold data that only its recipient may see.
+func checkDossierJustification(pol ExportPolicy, ev *EvaluatedLiveReport, justification string) error {
+	sensitive := sensitivityRank(ev.Sensitivity) >= sensitivityRank("CONFIDENTIAL") || len(ev.MarkingsSeen) > 0
+	if !pol.ExportRequire428OnSensitive || !sensitive || len([]rune(justification)) >= MinExportJustificationLen {
+		return nil
+	}
+	return apperr.New(http.StatusPreconditionRequired, "EXPORT_JUSTIFICATION_REQUIRED",
+		"a dossier of report %s holds sensitive data and requires a justification (or X-Onto-Checkpoint-Justification) of at least %d characters",
+		ev.ReportID, MinExportJustificationLen)
+}
+
 // ListLiveReportDossierJobs lists recent parameterized dossier export runs for a report visible to c.
 func (s *Service) ListLiveReportDossierJobs(ctx context.Context, c Caller, reportID string, limit int) ([]LiveReportDossierJob, error) {
 	ctx = callerCtx(ctx, c)
@@ -238,21 +306,7 @@ func (s *Service) GenerateLiveReportDossiers(ctx context.Context, c Caller, repo
 		return nil, err
 	}
 
-	paramDef := findPrimaryObjectRefParam(rec, req.ParameterName)
-	paramName := strings.TrimSpace(req.ParameterName)
-	targetType := strings.TrimSpace(req.ObjectType)
-	if paramDef != nil {
-		paramName = paramDef.Name
-		if targetType == "" {
-			targetType = paramDef.ObjectType
-			if targetType == "" && paramDef.InterfaceType != "" {
-				targetType = "@" + paramDef.InterfaceType
-			}
-		}
-	}
-	if paramName == "" {
-		paramName = "object"
-	}
+	paramName, targetType := dossierSubject(rec, req.ParameterName, req.ObjectType)
 
 	isBatch := len(req.ObjectPKs) > 0 || req.ObjectSet != nil || strings.TrimSpace(req.SavedObjectSetID) != ""
 	type dossierTarget struct {
@@ -343,15 +397,7 @@ func (s *Service) GenerateLiveReportDossiers(ctx context.Context, c Caller, repo
 	totalRows := 0
 
 	for idx, tgt := range targets {
-		pMap := map[string]any{}
-		for k, v := range req.Parameters {
-			pMap[k] = v
-		}
-		if tgt.objType != "" && !strings.HasPrefix(tgt.objType, "@") {
-			pMap[paramName] = map[string]any{"objectType": tgt.objType, "pk": tgt.pk}
-		} else {
-			pMap[paramName] = tgt.pk
-		}
+		pMap := dossierParameters(req.Parameters, paramName, tgt.objType, tgt.pk)
 		ev, eerr := s.EvaluateLiveReportWithParams(ctx, c, reportID, pMap)
 		if eerr != nil {
 			return nil, eerr
@@ -370,12 +416,8 @@ func (s *Service) GenerateLiveReportDossiers(ctx context.Context, c Caller, repo
 		}
 		totalRows += ev.TotalRows
 
-		requires428 := pol.ExportRequire428OnSensitive &&
-			(sensitivityRank(ev.Sensitivity) >= sensitivityRank("CONFIDENTIAL") || len(ev.MarkingsSeen) > 0)
-		if requires428 && len([]rune(just)) < MinExportJustificationLen {
-			return nil, apperr.New(http.StatusPreconditionRequired, "EXPORT_JUSTIFICATION_REQUIRED",
-				"generating sensitive dossier (%s) requires X-Onto-Checkpoint-Justification (>= %d characters)",
-				ev.Title, MinExportJustificationLen)
+		if jerr := checkDossierJustification(pol, ev, just); jerr != nil {
+			return nil, jerr
 		}
 
 		wmInput := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%s",

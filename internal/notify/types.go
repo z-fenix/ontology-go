@@ -201,6 +201,7 @@ type Event struct {
 	RecipientUsers  []string          `json:"recipientUsers,omitempty"`
 	RecipientGroups []string          `json:"recipientGroups,omitempty"`
 	RecipientEmails []string          `json:"recipientEmails,omitempty"`
+	PersonalOnly    bool              `json:"personalOnly,omitempty"`  // Inbox and personal email only, no group channels
 	SummaryFields   map[string]string `json:"summaryFields,omitempty"` // Sanitized non-sensitive display metadata only
 	DedupeKey       string            `json:"dedupeKey,omitempty"`
 }

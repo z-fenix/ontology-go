@@ -51,7 +51,7 @@ func TestIntegrationParameterizedReportDossierStrictRLS(t *testing.T) {
 		t.Fatalf("CreateLiveReport orgA: %v", err)
 	}
 	defer func() {
-		_ = store.DeleteLiveReport(ctxA, "mro", recA.ID)
+		_, _ = store.DeleteLiveReport(ctxA, "mro", recA.ID)
 	}()
 
 	gotA, _, err := store.GetLiveReport(ctxA, "mro", recA.ID)

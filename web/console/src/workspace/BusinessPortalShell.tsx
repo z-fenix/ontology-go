@@ -18,6 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import {
   createPortalWorkspace,
+  downloadLiveReportSnapshot,
   exportLiveReportPDF,
   getCompiledOntology,
   getWorkshopApp,
@@ -27,6 +28,7 @@ import {
 import { deployment } from "../deployment";
 import { Spinner, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
 import type {
   CompiledOntology,
   EvaluatedLiveReport,
@@ -36,6 +38,7 @@ import type {
   WorkshopAppSpec,
 } from "../types";
 import { resolvePortalLink, type ConsolePage } from "../utils/portalLink";
+import { saveBlob } from "../utils/saveBlob";
 import {
   EmptyStateView,
   ModernButton,
@@ -65,6 +68,8 @@ export interface BusinessPortalShellProps {
   initialStage?: PortalStageKey;
   initialApprovalId?: string;
   initialLink?: string;
+  /** Called once initialLink has been followed, so that the portal does not follow it again when it is mounted anew. */
+  onInitialLinkFollowed?: () => void;
   onInboxChanged: (items: NotificationInboxItem[], unread: number) => void;
   onOpenNotification: (item: NotificationInboxItem) => void;
   onMarkAllNotificationsRead: () => void;
@@ -88,6 +93,7 @@ export function BusinessPortalShell({
   initialStage = "home",
   initialApprovalId = "",
   initialLink = "",
+  onInitialLinkFollowed,
   onInboxChanged,
   onOpenNotification,
   onMarkAllNotificationsRead,
@@ -218,6 +224,37 @@ export function BusinessPortalShell({
     [session, onOpenWorkshopApp],
   );
 
+  const openEmbeddedReport = useCallback(
+    async (ontologyName: string, reportId: string) => {
+      setStageLoading(true);
+      setStageError("");
+      try {
+        const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+        const evaluated = await renderLiveReport(cfg, reportId);
+        setEmbeddedReport({ ontology: ontologyName, reportId, evaluated });
+        setStage("report-detail");
+      } catch (e) {
+        setStageError((e as Error).message || "Failed to load report");
+      } finally {
+        setStageLoading(false);
+      }
+    },
+    [session],
+  );
+
+  const downloadSnapshot = useCallback(
+    async (ontologyName: string, snapshotId: string) => {
+      try {
+        const res = await downloadLiveReportSnapshot({ ...session, ontology: ontologyName }, snapshotId);
+        saveBlob(res.blob, res.filename);
+        pushToast(t("liveReports.snapDownloadedToast", { filename: res.filename }), { tone: "success" });
+      } catch (e) {
+        pushToast(translateApiError(e, t), { tone: "error" });
+      }
+    },
+    [session, pushToast, t],
+  );
+
   const applyPortalLink = useCallback(
     (link: string, fallbackOntology?: string) => {
       if (!link) return;
@@ -245,6 +282,17 @@ export function BusinessPortalShell({
         setStage("approvals");
         return;
       }
+      if (resolved.kind === "report") {
+        setConsoleOnlyNotice(null);
+        setAppAccessDenied("");
+        setStage("reports");
+        if (resolved.snapshotId) {
+          void downloadSnapshot(resolved.ontology, resolved.snapshotId);
+        } else if (resolved.reportId) {
+          void openEmbeddedReport(resolved.ontology, resolved.reportId);
+        }
+        return;
+      }
       if (resolved.kind === "app") {
         setConsoleOnlyNotice(null);
         const accessible = portalMe.accessibleApps.find(
@@ -268,7 +316,7 @@ export function BusinessPortalShell({
       setAppAccessDenied("");
       setConsoleOnlyNotice(resolved.page);
     },
-    [session.ontology, portalMe.accessibleApps, portalMe.canSwitchConsole, onOpenConsoleLink, openEmbeddedApp],
+    [session.ontology, portalMe.accessibleApps, portalMe.canSwitchConsole, onOpenConsoleLink, openEmbeddedApp, openEmbeddedReport, downloadSnapshot],
   );
 
   const appliedInitialLinkRef = useRef<string>("");
@@ -276,7 +324,8 @@ export function BusinessPortalShell({
     if (!initialLink || appliedInitialLinkRef.current === initialLink) return;
     appliedInitialLinkRef.current = initialLink;
     applyPortalLink(initialLink);
-  }, [initialLink, applyPortalLink]);
+    onInitialLinkFollowed?.();
+  }, [initialLink, applyPortalLink, onInitialLinkFollowed]);
 
   const handlePortalNotificationOpen = useCallback(
     (item: NotificationInboxItem) => {
@@ -290,36 +339,12 @@ export function BusinessPortalShell({
     [onOpenNotification, applyPortalLink],
   );
 
-  const openEmbeddedReport = async (ontologyName: string, reportId: string) => {
-    setStageLoading(true);
-    setStageError("");
-    try {
-      const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
-      const evaluated = await renderLiveReport(cfg, reportId);
-      setEmbeddedReport({ ontology: ontologyName, reportId, evaluated });
-      setStage("report-detail");
-    } catch (e) {
-      setStageError((e as Error).message || "Failed to load report");
-    } finally {
-      setStageLoading(false);
-    }
-  };
-
   const handleExportReportPdf = async () => {
     if (!embeddedReport) return;
     try {
       const cfg: SessionConfig = { ...session, ontology: embeddedReport.ontology };
       const res = await exportLiveReportPDF(cfg, embeddedReport.reportId);
-      if (res.blob) {
-        const url = URL.createObjectURL(res.blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = res.filename || `${embeddedReport.reportId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      }
+      if (res.blob) saveBlob(res.blob, res.filename || `${embeddedReport.reportId}.pdf`);
       pushToast(isEn ? "Report PDF exported" : "简报 PDF 已导出", { tone: "success" });
     } catch (e) {
       pushToast((e as Error).message || "PDF export failed", { tone: "error" });
@@ -671,6 +696,7 @@ export function BusinessPortalShell({
                 size="sm"
                 variant="secondary"
                 icon={<Download size={13} />}
+                isDisabled={embeddedReport.evaluated.preview}
                 onPress={() => void handleExportReportPdf()}
               >
                 PDF
@@ -678,6 +704,17 @@ export function BusinessPortalShell({
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-6">
               <div className="max-w-[960px] mx-auto flex flex-col gap-4">
+                {embeddedReport.evaluated.preview && (
+                  <div
+                    role="status"
+                    className="p-3 rounded-[6px] border text-[13px]"
+                    style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+                    data-testid="report-preview-notice"
+                  >
+                    <strong>{t("liveReports.previewIncompleteTitle")}</strong>{" "}
+                    {t("liveReports.previewIncompleteDesc", { params: (embeddedReport.evaluated.missingParameters ?? []).join(", ") })}
+                  </div>
+                )}
                 {(embeddedReport.evaluated.sections ?? []).map((sec, idx) => (
                   <section
                     key={idx}
@@ -686,7 +723,8 @@ export function BusinessPortalShell({
                   >
                     <h3 className="text-[14px] font-semibold m-0 mb-2">{sec.title || `Section ${idx + 1}`}</h3>
                     <div className="text-[13px] whitespace-pre-wrap" style={{ color: "var(--er-text-2)" }}>
-                      {sec.markdown ||
+                      {sec.error ||
+                        sec.markdown ||
                         (sec.metricValue !== undefined && sec.metricValue !== null
                           ? `${sec.metricValue}${sec.unit ? ` ${sec.unit}` : ""}`
                           : sec.rowCount !== undefined

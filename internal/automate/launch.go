@@ -20,7 +20,7 @@ type launcher struct {
 	applier   Applier
 	agents    *AgentTaskDispatcher
 	functions FunctionInvoker
-	dossiers  DossierGenerator
+	dossiers  DossierDeliverer
 	notifier  StepNotifier
 	nowFn     func() time.Time
 }
@@ -35,6 +35,7 @@ func (l launcher) now() time.Time {
 // occasion is one reason to run an automation.
 type occasion struct {
 	cause       string // see RunOutcome.Cause
+	firstRun    string // in a retry, key of the run that failed first
 	trigger     string // see RunOutcome.Trigger
 	triggerKind string
 	objectType  string
@@ -42,6 +43,14 @@ type occasion struct {
 	scopeSuffix string         // optional scope qualifier (e.g. geofence zoneKey) for OBJECT mute/digest windows
 	vars        map[string]any // template variables
 	causalDepth int            // of the change that led here
+}
+
+// key names the run for o.
+func (o occasion) key() string {
+	if o.cause != "" {
+		return o.cause
+	}
+	return o.trigger
 }
 
 // launch runs at for o. A failed action becomes a dead letter that an administrator can replay. launch returns an
@@ -124,6 +133,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 				ErrorMessage: out.Error, Attempts: 1, MaxAttempts: pol.MaxAttempts,
 				Status: "PENDING", LastErrorCode: errCode, Retryable: retryable,
 				FailedStepIndex: pipeRes.failedStepIndex, StepOutputs: pipeRes.stepOutputs, OccasionVars: o.vars,
+				RunKey: o.key(),
 			}
 			if retryable && pol.MaxAttempts > 1 {
 				nextAt := l.now().Add(nextRetryDelay(pol, 1))
