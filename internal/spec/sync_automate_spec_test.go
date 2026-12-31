@@ -60,6 +60,13 @@ func TestDatasourceLogicalReplicationValidation(t *testing.T) {
 			wantMatch: "only supports postgres",
 		},
 		{
+			name:      "incremental_files on postgres connector",
+			ontYAML:   validOntology,
+			objYAML:   strings.ReplaceAll(validObject, "syncMode: logical_replication", "syncMode: incremental_files"),
+			wantCode:  "OT033",
+			wantMatch: "only supports s3_parquet and sftp",
+		},
+		{
 			name:      "logical_replication on virtual datasource",
 			ontYAML:   validOntology,
 			objYAML:   strings.ReplaceAll(validObject, "syncMode: logical_replication", "mode: VIRTUAL\n    syncMode: logical_replication"),

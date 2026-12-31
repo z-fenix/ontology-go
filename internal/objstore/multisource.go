@@ -341,6 +341,11 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 					}
 				}
 
+				if prev, ok := state.sourceStates[sourceID]; ok && opts.SkipOlder && ts.Before(prev.TS) {
+					st.Skipped++
+					continue
+				}
+
 				// Collect union of previous properties from this source and newly incoming properties.
 				candSet := map[string]bool{}
 				for k := range state.sourceStates[sourceID].Props {

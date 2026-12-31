@@ -101,7 +101,7 @@ func (ix *Indexer) syncLogicalReplication(
 			return "full", objstore.SyncStats{}, err
 		}
 
-		stats, err := ix.fullSync(ctx, ont, p, pgSrc, source, cur, initialSync)
+		stats, err := ix.fullSync(ctx, ont, p, pgSrc, source, cur, objstore.SyncOptions{InitialSync: initialSync}, nil)
 		if err != nil {
 			return "full", stats, err
 		}

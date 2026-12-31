@@ -34,13 +34,28 @@ type ParquetRangeReader interface {
 	GetObjectRange(ctx context.Context, key string, start, end int64) ([]byte, error)
 }
 
+// ParquetVersionReader is what incremental_files needs of a storage: to tell from the listing alone which files have
+// changed. *attachment.S3Client and LocalParquetDir implement it.
+type ParquetVersionReader interface {
+	ListObjectInfo(ctx context.Context, prefix string) ([]attachment.ObjectInfo, error)
+}
+
 // LocalParquetDir implements ParquetObjectReader over a local directory for CLI / tests.
 type LocalParquetDir struct {
 	Root string
 }
 
-func (d LocalParquetDir) ListObjects(_ context.Context, prefix string) ([]string, error) {
-	var keys []string
+func (d LocalParquetDir) ListObjects(ctx context.Context, prefix string) ([]string, error) {
+	infos, err := d.ListObjectInfo(ctx, prefix)
+	keys := make([]string, len(infos))
+	for i, info := range infos {
+		keys[i] = info.Key
+	}
+	return keys, err
+}
+
+func (d LocalParquetDir) ListObjectInfo(_ context.Context, prefix string) ([]attachment.ObjectInfo, error) {
+	var out []attachment.ObjectInfo
 	err := filepath.Walk(d.Root, func(p string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return err
@@ -51,12 +66,12 @@ func (d LocalParquetDir) ListObjects(_ context.Context, prefix string) ([]string
 		}
 		rel = filepath.ToSlash(rel)
 		if strings.HasPrefix(rel, prefix) {
-			keys = append(keys, rel)
+			out = append(out, attachment.ObjectInfo{Key: rel, Size: info.Size(), Version: info.ModTime().UTC().Format(time.RFC3339Nano)})
 		}
 		return nil
 	})
-	sort.Strings(keys)
-	return keys, err
+	slices.SortFunc(out, func(a, b attachment.ObjectInfo) int { return strings.Compare(a.Key, b.Key) })
+	return out, err
 }
 
 func (d LocalParquetDir) GetObject(_ context.Context, key string, maxBytes int64) ([]byte, error) {
@@ -125,30 +140,37 @@ func (s *ParquetSource) maxBytes() int64 {
 	return 256 << 20 // 256 MiB per parquet part file
 }
 
+// tablePrefix is what the keys of the files of a table start with.
+func (s *ParquetSource) tablePrefix(table string) string {
+	tbl := strings.TrimPrefix(strings.TrimSpace(table), "public.")
+	tbl = strings.Trim(tbl, "/")
+	switch {
+	case s.BasePrefix == "":
+		return tbl
+	case tbl == "":
+		return s.BasePrefix
+	}
+	return s.BasePrefix + "/" + tbl
+}
+
+// isTableFile reports whether key is one of the Parquet files of the table with prefix.
+func isTableFile(key, prefix string) bool {
+	return strings.HasSuffix(strings.ToLower(key), ".parquet") &&
+		(key == prefix || key == prefix+".parquet" || strings.HasPrefix(key, strings.TrimRight(prefix, "/")+"/"))
+}
+
 func (s *ParquetSource) resolveKeys(ctx context.Context, table string) ([]string, error) {
 	if s.Storage == nil {
 		return nil, errors.New("parquet source has no storage reader configured")
 	}
-	tbl := strings.TrimPrefix(strings.TrimSpace(table), "public.")
-	tbl = strings.Trim(tbl, "/")
-	prefix := tbl
-	if s.BasePrefix != "" {
-		if tbl != "" {
-			prefix = s.BasePrefix + "/" + tbl
-		} else {
-			prefix = s.BasePrefix
-		}
-	}
+	prefix := s.tablePrefix(table)
 	all, err := s.Storage.ListObjects(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
 	var keys []string
 	for _, k := range all {
-		if !strings.HasSuffix(strings.ToLower(k), ".parquet") {
-			continue
-		}
-		if k == prefix || k == prefix+".parquet" || strings.HasPrefix(k, strings.TrimRight(prefix, "/")+"/") {
+		if isTableFile(k, prefix) {
 			keys = append(keys, k)
 		}
 	}
@@ -163,32 +185,37 @@ func (s *ParquetSource) loadTableRecords(ctx context.Context, table string, want
 	}
 	var all []map[string]any
 	for _, key := range keys {
-		data, err := s.Storage.GetObject(ctx, key, s.maxBytes())
+		rows, err := s.loadFileRecords(ctx, key, wantCols)
 		if err != nil {
-			return nil, fmt.Errorf("read parquet object %q: %w", key, err)
-		}
-		rows, err := ReadParquetBytes(data, wantCols)
-		if err != nil {
-			return nil, fmt.Errorf("decode parquet object %q: %w", key, err)
+			return nil, err
 		}
 		all = append(all, rows...)
 	}
 	return all, nil
 }
 
+func (s *ParquetSource) loadFileRecords(ctx context.Context, key string, wantCols []string) ([]map[string]any, error) {
+	data, err := s.Storage.GetObject(ctx, key, s.maxBytes())
+	if err != nil {
+		return nil, fmt.Errorf("read parquet object %q: %w", key, err)
+	}
+	rows, err := ReadParquetBytes(data, wantCols)
+	if err != nil {
+		return nil, fmt.Errorf("decode parquet object %q: %w", key, err)
+	}
+	return rows, nil
+}
+
 func (s *ParquetSource) loadPlanRows(ctx context.Context, p *sourcePlan) ([]objstore.SourceRow, error) {
-	want := make([]string, 0, len(p.columns)+1)
-	for _, c := range p.columns {
-		want = append(want, c.col)
-	}
-	if p.tsCol != "" {
-		want = append(want, p.tsCol)
-	}
-	recs, err := s.loadTableRecords(ctx, p.table, want)
+	recs, err := s.loadTableRecords(ctx, p.table, p.fileColumns())
 	if err != nil {
 		return nil, err
 	}
-	// Deduplicate by PK (latest timestamp wins across partitioned Parquet files).
+	return parquetPlanRows(p, recs)
+}
+
+// parquetPlanRows returns one row for each object: that with the latest timestamp, or else the last one.
+func parquetPlanRows(p *sourcePlan, recs []map[string]any) ([]objstore.SourceRow, error) {
 	byPK := make(map[string]objstore.SourceRow, len(recs))
 	for _, rec := range recs {
 		ts := time.Now().UTC()
@@ -260,109 +287,32 @@ func (s *ParquetSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK str
 	return filtered, nil
 }
 
-// ReadIncrementalFiles implements IncrementalFileSource for S3/local Parquet datasets, skipping
-// files whose (file_key, size, fingerprint) already match the persisted manifest (O(delta files)).
-func (s *ParquetSource) ReadIncrementalFiles(
-	ctx context.Context,
-	p *sourcePlan,
-	manifest map[string]SyncedFileEntry,
-) ([]objstore.SourceRow, []SyncedFileEntry, int, error) {
-	want := make([]string, 0, len(p.columns)+1)
-	for _, c := range p.columns {
-		want = append(want, c.col)
+func (s *ParquetSource) openFiles(ctx context.Context, p *sourcePlan) (*fileSet, error) {
+	storage, ok := s.Storage.(ParquetVersionReader)
+	if !ok {
+		return nil, fmt.Errorf("the parquet storage %T cannot tell which files have changed", s.Storage)
 	}
-	if p.tsCol != "" {
-		want = append(want, p.tsCol)
-	}
-	keys, err := s.resolveKeys(ctx, p.table)
+	prefix := s.tablePrefix(p.table)
+	objects, err := storage.ListObjectInfo(ctx, prefix)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, err
 	}
-	rangeReader, hasRange := s.Storage.(ParquetRangeReader)
-	byPK := make(map[string]objstore.SourceRow)
-	var synced []SyncedFileEntry
-	skipped := 0
-	now := time.Now().UTC()
-
-	for _, key := range keys {
-		var fileSize int64
-		var fingerprint string
-		var preloaded []byte
-
-		if hasRange {
-			sz, exists, herr := rangeReader.HeadObject(ctx, key)
-			if herr == nil && exists {
-				fileSize = sz
-				tailStart := sz - 65536
-				if tailStart < 0 {
-					tailStart = 0
-				}
-				tail, rerr := rangeReader.GetObjectRange(ctx, key, tailStart, sz-1)
-				if rerr == nil {
-					fingerprint = computeFileFingerprint(sz, tail)
-				}
-			}
+	set := &fileSet{close: func() {}, load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
+		recs, err := s.loadFileRecords(ctx, f.key, p.fileColumns())
+		if err != nil {
+			return nil, err
 		}
-		if fingerprint != "" {
-			if prev, ok := manifest[key]; ok && prev.FileSize == fileSize && prev.Fingerprint == fingerprint {
-				skipped++
-				continue
-			}
+		return parquetPlanRows(p, recs)
+	}}
+	for _, obj := range objects {
+		if isTableFile(obj.Key, prefix) {
+			set.files = append(set.files, sourceFile{key: obj.Key, size: obj.Size, fingerprint: fileFingerprint(p, obj.Size, obj.Version)})
 		}
-
-		data, gerr := s.Storage.GetObject(ctx, key, s.maxBytes())
-		if gerr != nil {
-			return nil, nil, skipped, fmt.Errorf("read parquet object %q: %w", key, gerr)
-		}
-		preloaded = data
-		if fileSize == 0 {
-			fileSize = int64(len(preloaded))
-		}
-		if fingerprint == "" {
-			fingerprint = computeFileFingerprint(fileSize, preloaded)
-			if prev, ok := manifest[key]; ok && prev.FileSize == fileSize && prev.Fingerprint == fingerprint {
-				skipped++
-				continue
-			}
-		}
-
-		recs, derr := ReadParquetBytes(preloaded, want)
-		if derr != nil {
-			return nil, nil, skipped, fmt.Errorf("decode parquet object %q: %w", key, derr)
-		}
-		for _, rec := range recs {
-			ts := now
-			if p.tsCol != "" && rec[p.tsCol] != nil {
-				tv, nerr := normalize(spec.TTimestamp, rec[p.tsCol])
-				if nerr != nil {
-					return nil, nil, skipped, fmt.Errorf("parquet column %s: %w", p.tsCol, nerr)
-				}
-				ts = tv.(time.Time)
-			}
-			sr, rerr := rowFromColumns(p, rec, ts)
-			if rerr != nil {
-				return nil, nil, skipped, rerr
-			}
-			if prev, exists := byPK[sr.PK]; !exists || !sr.TS.Before(prev.TS) {
-				byPK[sr.PK] = sr
-			}
-		}
-		synced = append(synced, SyncedFileEntry{
-			FileKey:     key,
-			FileSize:    fileSize,
-			Fingerprint: fingerprint,
-			RowCount:    int64(len(recs)),
-			SyncedAt:    now,
-		})
 	}
-
-	out := make([]objstore.SourceRow, 0, len(byPK))
-	for _, sr := range byPK {
-		out = append(out, sr)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PK < out[j].PK })
-	return out, synced, skipped, nil
+	return set, nil
 }
+
+func (s *ParquetSource) rowsAreDated(p *sourcePlan) bool { return p.tsCol != "" }
 
 // ReadLinks reads every Parquet row of a join table that names both ends of a link.
 func (s *ParquetSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {

@@ -1023,12 +1023,12 @@
       "logical_replication",
       "incremental_files"
      ],
-     "description": "Datasource synchronization strategy: polling (default), PostgreSQL WAL logical_replication, or S3/SFTP manifest-backed incremental_files."
+     "description": "Datasource synchronization strategy: polling (default), PostgreSQL WAL logical_replication, or incremental_files, which reads only new and changed files (s3_parquet and sftp connectors)."
     },
     "fullReconcileEveryRuns": {
      "type": "integer",
      "minimum": 0,
-     "description": "Optional periodic full-reconciliation cadence for incremental_files datasources."
+     "description": "For syncMode incremental_files: one of every N runs is a full sync, which deletes the objects whose rows are gone. Replaces the time interval of the indexer (ONTO_INDEXER_FULL_INTERVAL) for this datasource; 0 or unset keeps the interval."
     },
     "replicationSlot": {
      "type": "string"

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -376,8 +377,30 @@ func (c *S3Client) ListObjects(ctx context.Context, prefix string) ([]string, er
 	return keys, nil
 }
 
+// ObjectInfo describes an object without its content. Version differs whenever the content does.
+type ObjectInfo struct {
+	Key     string
+	Size    int64
+	Version string
+}
+
+// ListObjectInfo describes the objects under prefix, sorted by their keys.
+func (c *S3Client) ListObjectInfo(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+	var out []ObjectInfo
+	err := c.eachObject(ctx, prefix, func(obj types.Object) {
+		out = append(out, ObjectInfo{Key: *obj.Key, Size: aws.ToInt64(obj.Size),
+			Version: aws.ToString(obj.ETag) + " " + aws.ToTime(obj.LastModified).UTC().Format(time.RFC3339Nano)})
+	})
+	slices.SortFunc(out, func(a, b ObjectInfo) int { return strings.Compare(a.Key, b.Key) })
+	return out, err
+}
+
 // EachObject calls fn with the key and the size of every object under prefix.
 func (c *S3Client) EachObject(ctx context.Context, prefix string, fn func(key string, size int64)) error {
+	return c.eachObject(ctx, prefix, func(obj types.Object) { fn(*obj.Key, aws.ToInt64(obj.Size)) })
+}
+
+func (c *S3Client) eachObject(ctx context.Context, prefix string, fn func(types.Object)) error {
 	cli, err := c.client()
 	if err != nil {
 		return err
@@ -396,7 +419,7 @@ func (c *S3Client) EachObject(ctx context.Context, prefix string, fn func(key st
 		}
 		for _, obj := range page.Contents {
 			if obj.Key != nil {
-				fn(*obj.Key, aws.ToInt64(obj.Size))
+				fn(obj)
 			}
 		}
 	}

@@ -46,8 +46,9 @@ type Indexer struct {
 	Kafka      map[string]*KafkaSource // connector name -> pure-Go Kafka / Redpanda Debezium CDC consumer
 	// Connections, when set, opens the sources anew for each round and takes the place of the three maps above.
 	Connections *Connections
-	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
-	// (to catch hard deletes). Types without a timestampColumn always sync fully.
+	// FullInterval is how often a type with a timestampColumn, or with syncMode incremental_files, also gets a full
+	// snapshot (to catch hard deletes). Other types without a timestampColumn always sync fully. A datasource with
+	// fullReconcileEveryRuns counts its runs instead.
 	FullInterval  time.Duration
 	BatchSize     int
 	FullBatchSize int
@@ -86,7 +87,7 @@ type SearchSyncResult struct {
 // Result reports one source's sync.
 type Result struct {
 	Source string             `json:"source"`
-	Mode   string             `json:"mode"` // incremental | full
+	Mode   string             `json:"mode"` // incremental | full | logical_replication | incremental_files
 	Stats  objstore.SyncStats `json:"stats"`
 	Error  string             `json:"error,omitempty"`
 	// Skipped says why a type was left out. That is not an error: its connector has no address.
@@ -108,6 +109,7 @@ type cursor struct {
 	fullMaxPK     string
 	cdcLSN        string
 	cdcSlot       string
+	runsSinceFull int // of syncMode incremental_files
 }
 
 func (ix *Indexer) batch() int {
@@ -150,13 +152,13 @@ func (ix *Indexer) loadCursor(ctx context.Context, ont, source string) (cursor, 
 SELECT cursor_ts, cursor_pk, last_full_sync,
        full_sync_epoch, full_sync_after_pk, full_sync_started_at,
        full_sync_seen, full_sync_max_ts, full_sync_max_pk,
-       cdc_lsn, cdc_slot
+       cdc_lsn, cdc_slot, runs_since_full_sync
 FROM indexer.sync_state
 WHERE org_id = $1 AND ontology = $2 AND source = $3`, tenant.OrgFrom(ctx), ont, source).Scan(
 		&c.ts, &pk, &c.lastFull,
 		&c.fullEpoch, &afterPK, &c.fullStartedAt,
 		&c.fullSeen, &c.fullMaxTS, &fullMaxPK,
-		&cdcLSN, &cdcSlot,
+		&cdcLSN, &cdcSlot, &c.runsSinceFull,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cursor{}, nil
@@ -236,6 +238,7 @@ ON CONFLICT (org_id, ontology, source) DO UPDATE SET
   full_sync_seen = 0,
   full_sync_max_ts = NULL,
   full_sync_max_pk = NULL,
+  runs_since_full_sync = 0,
   last_run_at = now(),
   last_error = NULL`, tenant.OrgFrom(ctx), ont, source, c.ts, c.pk, epoch)
 	return err
@@ -353,10 +356,11 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 	initialSync := cur.lastFull == nil && cur.ts == nil
 	useCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeLogicalReplication
 	useIncrementalFiles := ds.SyncMode.Effective() == spec.DatasourceSyncModeIncrementalFiles
-	full := forceFull || cur.fullAfterPK != "" || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
-	if useIncrementalFiles && !forceFull {
-		full = cur.lastFull != nil && time.Since(*cur.lastFull) > interval
+	due := cur.lastFull == nil || time.Since(*cur.lastFull) > interval
+	if every := ds.FullReconcileEveryRuns; useIncrementalFiles && every > 0 { // replaces the interval
+		due = cur.lastFull == nil || cur.runsSinceFull+1 >= every
 	}
+	full := forceFull || cur.fullAfterPK != "" || plan.tsCol == "" && !useIncrementalFiles || due
 
 	// Inspect source schema drift (zero rows read) before pulling rows across all supported tabular connectors
 	// (postgres, mysql, mssql, clickhouse, s3_parquet).
@@ -393,32 +397,15 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		if err == nil {
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
-	case useIncrementalFiles && !full:
-		if incSrc, ok := q.(IncrementalFileSource); ok {
-			res.Mode = "incremental_files"
-			res.Stats, err = ix.syncIncrementalFiles(ctx, ont, plan, incSrc, ds.Connector, source, initialSync)
-			if err == nil {
-				metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
-			}
-			break
-		}
-		res.Mode = "full"
-		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, initialSync)
+	case useIncrementalFiles:
+		res.Mode, res.Stats, err = ix.syncFiles(ctx, ont, plan, q, source, cur, full, initialSync)
 		if err == nil {
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
 	case full:
 		res.Mode = "full"
-		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, initialSync)
+		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, objstore.SyncOptions{InitialSync: initialSync}, nil)
 		if err == nil {
-			if useIncrementalFiles {
-				if incSrc, ok := q.(IncrementalFileSource); ok {
-					// Refresh incremental file manifest after periodic or forced full reconcile.
-					if _, entries, _, merr := incSrc.ReadIncrementalFiles(ctx, plan, map[string]SyncedFileEntry{}); merr == nil && len(entries) > 0 {
-						_ = NewFileSyncManifestStore(ix.DB).UpsertSyncedFiles(ctx, ont.APIName, typ, ds.Connector, entries)
-					}
-				}
-			}
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
 	default:
@@ -491,50 +478,6 @@ func syncModeLabel(full, hasTransform, isCDC bool) string {
 	return "INCREMENTAL"
 }
 
-func (ix *Indexer) syncIncrementalFiles(
-	ctx context.Context,
-	ont *spec.CompiledOntology,
-	p *sourcePlan,
-	incSrc IncrementalFileSource,
-	connectorName, source string,
-	initialSync bool,
-) (objstore.SyncStats, error) {
-	manifestStore := NewFileSyncManifestStore(ix.DB)
-	manifest, err := manifestStore.ListManifest(ctx, ont.APIName, p.ot.APIName, connectorName)
-	if err != nil {
-		return objstore.SyncStats{}, fmt.Errorf("load file sync manifest: %w", err)
-	}
-	rows, syncedFiles, _, err := incSrc.ReadIncrementalFiles(ctx, p, manifest)
-	if err != nil {
-		return objstore.SyncStats{}, err
-	}
-	var total objstore.SyncStats
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
-	batchSize := ix.batch()
-	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
-		chunk := rows[i:end]
-		st, serr := ix.writeBatch(ctx, ont, p.ot.APIName, chunk, opts, ix.writers(len(chunk), i/batchSize), nil)
-		total.Add(st)
-		if serr != nil {
-			return total, serr
-		}
-	}
-	if len(syncedFiles) > 0 {
-		if uerr := manifestStore.UpsertSyncedFiles(ctx, ont.APIName, p.ot.APIName, connectorName, syncedFiles); uerr != nil {
-			return total, fmt.Errorf("persist file sync manifest: %w", uerr)
-		}
-	}
-	now := time.Now().UTC()
-	_ = ix.write(ctx, func(tx pgx.Tx) error {
-		return saveCursor(ctx, tx, ont.APIName, source, cursor{ts: &now}, false)
-	})
-	return total, nil
-}
-
 func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
 	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
@@ -566,12 +509,13 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 
 // fullSync reads every source row in bounded resumable chunks (default 5,000 rows, written by
 // short transactions, see writeBatch), tracks seen primary keys in indexer.sync_epoch_pk, and reconciles missing rows
-// against the epoch in a finalization transaction with the mass-delete guard.
-func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
+// against the epoch in a finalization transaction with the mass-delete guard. finish, if any, runs in the same transaction.
+func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor,
+	opts objstore.SyncOptions, finish func(context.Context, pgx.Tx) error) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
 	orgID := tenant.OrgFrom(ctx)
 	batchSize := ix.fullBatch()
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
+	opts.EmitOutbox, opts.SourceID = true, p.sourceID
 
 	epoch := cur.fullEpoch + 1
 	after := ""
@@ -672,9 +616,11 @@ ON CONFLICT DO NOTHING`, orgID, ont.APIName, source, epoch, pks); err != nil {
 		if err := saveFullSyncComplete(ctx, tx, ont.APIName, source, epoch, cursor{ts: maxTS, pk: maxPK}); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
-			orgID, ont.APIName, source, epoch)
-		return err
+		if _, err := tx.Exec(ctx, `DELETE FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
+			orgID, ont.APIName, source, epoch); err != nil || finish == nil {
+			return err
+		}
+		return finish(ctx, tx)
 	})
 	if errors.Is(err, ErrDeleteGuard) {
 		// Clear the incomplete checkpoint so the next run (after fixing the source or setting --force)

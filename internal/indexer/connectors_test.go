@@ -411,6 +411,7 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 		"snapshots/parts/part-0001.parquet": part2Bytes,
 	}
 
+	etag := `"first"`
 	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
 			http.Error(w, "missing SigV4 header", http.StatusForbidden)
@@ -422,7 +423,7 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 			var items strings.Builder
 			for k := range objects {
 				if strings.HasPrefix(k, prefix) {
-					items.WriteString("<Contents><Key>" + k + "</Key></Contents>")
+					items.WriteString("<Contents><Key>" + k + "</Key><Size>" + fmt.Sprint(len(objects[k])) + "</Size><ETag>" + etag + "</ETag><LastModified>2026-12-16T10:00:00.000Z</LastModified></Contents>")
 				}
 			}
 			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`+items.String()+`</ListBucketResult>`)
@@ -469,5 +470,25 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 	}
 	if len(changes) != 2 || changes[0].PK != "P-20" || changes[1].PK != "P-30" {
 		t.Fatalf("Parquet ReadChanges = %+v, want [P-20, P-30]", changes)
+	}
+
+	files := func() []sourceFile {
+		t.Helper()
+		set, err := ps.openFiles(context.Background(), plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(set.files) != 2 || set.files[0].key != "snapshots/parts/part-0000.parquet" || set.files[0].size != int64(len(part1Bytes)) {
+			t.Fatalf("files = %+v", set.files)
+		}
+		return set.files
+	}
+	before := files()
+	if again := files(); again[0] != before[0] {
+		t.Errorf("an unchanged file is listed as %+v, then as %+v", before[0], again[0])
+	}
+	etag = `"second"`
+	if files()[0].fingerprint == before[0].fingerprint {
+		t.Error("the fingerprint does not change with the ETag")
 	}
 }
