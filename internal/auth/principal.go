@@ -21,6 +21,8 @@ const (
 
 	// HeaderPurpose carries the caller's active PBAC compliance purpose code (or comma-separated list).
 	HeaderPurpose = "X-Onto-Purpose"
+	// HeaderJustification carries mandatory audit justification for high-risk or declassification operations.
+	HeaderJustification = "X-Onto-Justification"
 )
 
 // Principal is an authenticated caller.
@@ -42,8 +44,10 @@ type Principal struct {
 	AllowedOntologies []string
 	// Clearance is the effective sensitivity clearance from IAM ("PUBLIC"|"INTERNAL"|"CONFIDENTIAL"|"RESTRICTED").
 	Clearance string
-	// Markings are the caller's mandatory CBAC markings (e.g. "COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY").
+	// Markings are the caller's CBAC markings (e.g. "COMPARTMENT:FINANCE", "ORGANIZATION:EAST").
 	Markings []string
+	// DeclassifyMarkings lists the explicit marking IDs this caller is authorized to remove/declassify.
+	DeclassifyMarkings []string
 	// Purpose is the primary active verified PBAC compliance purpose for this request (empty if none verified).
 	Purpose string
 	// AuthorizedPurposes lists all verified active PBAC purposes for this request (already checked against IAM grants).
@@ -138,6 +142,7 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 		Scopes:             scopes(c),
 		Clearance:          strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
 		Markings:           c.Strings("markings"),
+		DeclassifyMarkings: c.Strings("declassify_markings"),
 		RequestedPurpose:   strings.TrimSpace(c.String("purpose")),
 		EmergencySessionID: strings.TrimSpace(c.String("emergency_session_id")),
 		Email:              strings.TrimSpace(c.String("email")),
@@ -268,6 +273,7 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		}
 		p.Clearance = b.Policy.EffectiveClearance(p.OrgID, effectiveSub, p.Groups, p.Clearance)
 		p.Markings = b.Policy.EffectiveMarkings(p.OrgID, effectiveSub, p.Groups, p.Markings)
+		p.DeclassifyMarkings = b.Policy.EffectiveDeclassifyMarkings(p.OrgID, effectiveSub, p.Groups, p.Roles, p.DeclassifyMarkings)
 	}
 	if err := checkAccess(p, r, b.EnforceScopes); err != nil {
 		return Principal{}, err
@@ -394,6 +400,7 @@ func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Groups:             SplitList(r.Header.Get("X-Actor-Groups")),
 		Roles:              SplitList(r.Header.Get("X-Actor-Roles")),
 		Markings:           SplitList(r.Header.Get("X-Actor-Markings")),
+		DeclassifyMarkings: SplitList(r.Header.Get("X-Actor-Declassify-Markings")),
 		Purpose:            primaryPurpose,
 		AuthorizedPurposes: authPurposes,
 		RequestedPurpose:   reqPurpose,

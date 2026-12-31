@@ -100,4 +100,54 @@ func TestActionMarkingsAccessAndMutationGating(t *testing.T) {
 	if res.Status != StatusCommitted {
 		t.Fatalf("expected COMMITTED, got %s", res.Status)
 	}
+
+	// 5. Removing an existing marking without DECLASSIFY grant -> 403 DECLASSIFY_PERMISSION_REQUIRED.
+	_, err = eng.Apply(context.Background(), ApplyRequest{
+		ActionType: "retagWorkOrder",
+		Parameters: map[string]any{"wo": "WO-1", "target": ""},
+		Actor: Actor{
+			ID:            "alice",
+			Kind:          ActorUser,
+			Roles:         []string{"marking_admin"},
+			Markings:      []string{"COMPARTMENT:FINANCE"},
+			Justification: "Compliance sign-off ticket #991",
+		},
+	})
+	if apperr.As(err).HTTPStatus != http.StatusForbidden || apperr.As(err).Code != "DECLASSIFY_PERMISSION_REQUIRED" {
+		t.Fatalf("expected 403 DECLASSIFY_PERMISSION_REQUIRED, got %v", err)
+	}
+
+	// 6. Removing with DECLASSIFY grant but missing/short justification -> 428 DECLASSIFICATION_JUSTIFICATION_REQUIRED.
+	_, err = eng.Apply(context.Background(), ApplyRequest{
+		ActionType: "retagWorkOrder",
+		Parameters: map[string]any{"wo": "WO-1", "target": ""},
+		Actor: Actor{
+			ID:                 "alice",
+			Kind:               ActorUser,
+			Roles:              []string{"marking_admin"},
+			Markings:           []string{"COMPARTMENT:FINANCE"},
+			DeclassifyMarkings: []string{"COMPARTMENT:FINANCE"},
+			Justification:      "too短",
+		},
+	})
+	if apperr.As(err).HTTPStatus != http.StatusPreconditionRequired || apperr.As(err).Code != "DECLASSIFICATION_JUSTIFICATION_REQUIRED" {
+		t.Fatalf("expected 428 DECLASSIFICATION_JUSTIFICATION_REQUIRED, got %v", err)
+	}
+
+	// 7. Removing with DECLASSIFY grant and >=8-char justification succeeds.
+	resDeclass, err := eng.Apply(context.Background(), ApplyRequest{
+		ActionType: "retagWorkOrder",
+		Parameters: map[string]any{"wo": "WO-1", "target": ""},
+		Actor: Actor{
+			ID:                 "alice",
+			Kind:               ActorUser,
+			Roles:              []string{"marking_admin"},
+			Markings:           []string{"COMPARTMENT:FINANCE"},
+			DeclassifyMarkings: []string{"COMPARTMENT:FINANCE"},
+			Justification:      "Quarterly finance audit completed; declassifying record",
+		},
+	})
+	if err != nil || resDeclass.Status != StatusCommitted {
+		t.Fatalf("expected authorized declassification to commit, got res=%+v err=%v", resDeclass, err)
+	}
 }

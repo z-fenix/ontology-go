@@ -28,8 +28,9 @@ import {
 import { deployment } from "../deployment";
 import { Spinner, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
-import { translateApiError } from "../i18n/ontology";
+import { resolvePurposeName, translateApiError } from "../i18n/ontology";
 import type {
+  AccessPurpose,
   CompiledOntology,
   EvaluatedLiveReport,
   NotificationInboxItem,
@@ -61,6 +62,8 @@ export interface BusinessPortalShellProps {
   session: SessionConfig;
   portalMe: PortalMeResponse;
   ontologies: OntologySummary[];
+  availablePurposes?: AccessPurpose[];
+  onChangePurpose?: (purposeCode: string) => void;
   userDisplayName: string;
   unreadNotifications: number;
   recentNotifications: NotificationInboxItem[];
@@ -86,6 +89,8 @@ export function BusinessPortalShell({
   session,
   portalMe,
   ontologies,
+  availablePurposes = [],
+  onChangePurpose,
   userDisplayName,
   unreadNotifications,
   recentNotifications,
@@ -460,6 +465,35 @@ export function BusinessPortalShell({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onChangePurpose && (availablePurposes.length > 0 || Boolean(session.purpose)) && (
+            <>
+              <label className="sr-only" htmlFor="portal-purpose-selector">
+                {t("portalPurpose.selectorLabel")}
+              </label>
+              <select
+                id="portal-purpose-selector"
+                data-testid="portal-purpose-selector"
+                aria-label={t("portalPurpose.selectorLabel")}
+                value={session.purpose || ""}
+                onChange={(e) => onChangePurpose(e.target.value)}
+                className="h-8 px-2 rounded-[4px] border text-[12px] font-medium cursor-pointer max-w-[200px]"
+                style={{
+                  background: session.purpose ? "var(--er-accent-bg)" : "var(--er-canvas)",
+                  borderColor: session.purpose ? "var(--er-accent)" : "var(--er-control)",
+                  color: session.purpose ? "var(--er-accent)" : "var(--er-text-2)",
+                }}
+              >
+                <option value="">{t("portalPurpose.noneOption")}</option>
+                {availablePurposes
+                  .filter((p) => p.status !== "DISABLED")
+                  .map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.code} · {resolvePurposeName(p.code, p.displayName, locale)}
+                    </option>
+                  ))}
+              </select>
+            </>
+          )}
           {portalMe.isAdmin && (
             <ModernButton
               size="sm"

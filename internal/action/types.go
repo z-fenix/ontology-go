@@ -41,6 +41,8 @@ type Actor struct {
 	Roles              []string
 	Clearance          string              // live sensitivity clearance from IAM RuntimePolicy / JWT claim
 	Markings           []string            // live multi-dimensional CBAC Markings held by the caller
+	DeclassifyMarkings []string            // explicit per-marking DECLASSIFY grants held by the caller
+	Justification      string              // request audit justification (X-Onto-Justification / X-Justification)
 	Purpose            string              // primary active verified PBAC compliance purpose
 	AuthorizedPurposes []string            // all verified active PBAC compliance purposes
 	PurposeOntologies  map[string][]string // optional per-purpose allowed ontology scope

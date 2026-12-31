@@ -61,6 +61,7 @@ type Caller struct {
 	Roles              []string
 	Clearance          string
 	Markings           []string
+	DeclassifyMarkings []string
 	Purpose            string
 	AuthorizedPurposes []string
 	PurposeOntologies  map[string][]string

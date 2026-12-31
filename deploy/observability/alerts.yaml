@@ -503,3 +503,13 @@ groups:
         annotations:
           summary: "Unresolved quarantine backlog awaiting steward triage ({{ $labels.ontology }}/{{ $labels.source }})"
           description: "Organization {{ $labels.org }} ontology {{ $labels.ontology }} has {{ $value }} unresolved QUARANTINED row(s) from {{ $labels.source }} awaiting steward triage and replay/discard for more than 15 minutes."
+
+      - alert: OntologyFinOpsBudgetThresholdReached
+        expr: onto_finops_budget_utilization_ratio >= 1.0
+        for: 1m
+        labels:
+          severity: critical
+          domain: finops
+        annotations:
+          summary: "FinOps budget limit reached ({{ $labels.org_id }}/{{ $labels.scope_kind }}:{{ $labels.scope_id }} {{ $labels.metric }})"
+          description: "FinOps budget {{ $labels.budget_id }} ({{ $labels.period }} {{ $labels.metric }}) for {{ $labels.org_id }}/{{ $labels.scope_kind }}:{{ $labels.scope_id }} reached utilization ratio {{ $value }} (>= 1.0)."

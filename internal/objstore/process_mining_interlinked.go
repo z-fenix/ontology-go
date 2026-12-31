@@ -453,7 +453,7 @@ func (s *Store) fetchStageEvents(
 		if cm == nil {
 			cm = []string{}
 		}
-		markFilter = fmt.Sprintf(` AND COALESCE(h.after_markings, '{}'::text[]) <@ $%d::text[]`, nextArg)
+		markFilter = " AND " + dualModeMarkingsSQL(`COALESCE(h.after_markings, '{}'::text[])`, fmt.Sprintf(`$%d::text[]`, nextArg))
 		args = append(args, cm)
 		nextArg++
 	}

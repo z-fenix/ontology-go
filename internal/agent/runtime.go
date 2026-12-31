@@ -714,6 +714,15 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			}
 		}
 		if rt.Quotas != nil {
+			if pgq, ok := rt.Quotas.(*PGQuotaStore); ok {
+				if ferr := pgq.CheckFinOpsBudget(ctx, sess.Ontology, sess.AgentType); ferr != nil {
+					metrics.CountAgentQuotaRejection("finops_budget")
+					sess.Status = SessionFailed
+					_ = rt.Store.UpdateSession(ctx, sess)
+					rt.emit(ctx, sess.SessionID, "quota.exceeded", map[string]any{"error": ferr.Error()})
+					return ferr
+				}
+			}
 			if qerr := rt.Quotas.CheckQuota(ctx, caller.ID, sess.Ontology, ""); qerr != nil {
 				scope := "session"
 				var qe *QuotaExceededError

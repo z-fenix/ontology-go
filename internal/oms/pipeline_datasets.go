@@ -234,6 +234,20 @@ func (h *Handler) createDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p := principalFrom(r)
+	just := requestJustificationHeader(r)
+	var prevDataset *pipeline.DatasetRecord
+	var removedDatasetMarks []string
+	if existing, gerr := h.pipelines.Datasets.GetDataset(r.Context(), ont, body.Name); gerr == nil && existing != nil {
+		prevDataset = existing
+		var derr error
+		removedDatasetMarks, derr = authz.CheckDeclassificationAuthority(p, existing.Markings, body.Markings, just)
+		if derr != nil {
+			httpx.WriteError(w, r, derr)
+			return
+		}
+	}
+
 	saved, err := h.pipelines.Datasets.UpsertDataset(r.Context(), pipeline.DatasetRecord{
 		Ontology:              ont,
 		Name:                  body.Name,
@@ -245,11 +259,33 @@ func (h *Handler) createDataset(w http.ResponseWriter, r *http.Request) {
 		DefaultBranch:         body.DefaultBranch,
 		Markings:              body.Markings,
 		SchemaEvolutionPolicy: body.SchemaEvolutionPolicy,
-		CreatedBy:             principalFrom(r).ID,
+		CreatedBy:             p.ID,
 	})
 	if err != nil {
 		httpx.WriteError(w, r, apperr.BadRequest("DATASET_INVALID", "%s", err.Error()))
 		return
+	}
+	if len(removedDatasetMarks) > 0 {
+		if pool, perr := h.pgPool(); perr == nil && pool != nil {
+			_, _ = audit.AppendCheckpointEvent(r.Context(), pool, audit.CheckpointEventInput{
+				OrgID:         orgID,
+				ScopeKind:     "MARKING_DECLASSIFY",
+				Actor:         p.ID,
+				ActorRoles:    p.Roles,
+				ResourceType:  "Dataset",
+				ResourceID:    saved.Name,
+				ActionName:    "dataset.declassify",
+				Justification: strings.TrimSpace(just),
+				Outcome:       "ALLOWED",
+				Metadata: map[string]any{
+					"eventType":       "MARKING_DECLASSIFY",
+					"ontology":        ont,
+					"beforeMarkings":  authz.NormalizeMarkings(prevDataset.Markings),
+					"afterMarkings":   authz.NormalizeMarkings(saved.Markings),
+					"removedMarkings": removedDatasetMarks,
+				},
+			})
+		}
 	}
 	httpx.WriteJSON(w, http.StatusCreated, saved)
 }

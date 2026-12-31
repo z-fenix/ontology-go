@@ -283,6 +283,12 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	if !h.enforcePipelineCompass(w, r, ontName, def.ID, def.APIName, true) {
 		return
 	}
+	if pool, perr := h.pgPool(); perr == nil && pool != nil {
+		if berr := CheckPipelineFinOpsHardCap(ctx, pool, ontName, def.ID, def.APIName); berr != nil {
+			httpx.WriteError(w, r, berr)
+			return
+		}
+	}
 	if branch != MainBranch {
 		// Draft branches MUST NEVER mutate production obj.* tables; only Iceberg branch outputs are permitted.
 		cloned := *def

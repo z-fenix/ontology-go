@@ -45,45 +45,109 @@ func UnionMarkings(sets ...[]string) []string {
 	return out
 }
 
-// SatisfiesMarkings enforces Mandatory AND CBAC semantics: returns true iff callerMarkings
-// contains EVERY marking listed in required. An empty required list always passes.
+// IsOrganizationMarking reports whether m belongs to the disjunctive ORGANIZATION category.
+func IsOrganizationMarking(m string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(m)), "ORGANIZATION:")
+}
+
+// SplitDualModeMarkings partitions normalized markings into conjunctive mandatory markings (AND)
+// and disjunctive organization branch markings (OR).
+func SplitDualModeMarkings(raw []string) (mandatory []string, orgs []string) {
+	norm := NormalizeMarkings(raw)
+	for _, m := range norm {
+		if IsOrganizationMarking(m) {
+			orgs = append(orgs, m)
+		} else {
+			mandatory = append(mandatory, m)
+		}
+	}
+	return mandatory, orgs
+}
+
+// DualModeMarkingsSQL builds a PostgreSQL boolean predicate enforcing Palantir dual-mode CBAC:
+//   - Every non-ORGANIZATION:* marking in colExpr MUST be present in paramExpr (conjunctive AND).
+//   - If colExpr contains one or more ORGANIZATION:* markings, at least one MUST be present in paramExpr (disjunctive OR).
+//   - Rows with cardinality(colExpr) = 0 short-circuit to TRUE without unnesting.
+func DualModeMarkingsSQL(colExpr, paramExpr string) string {
+	return "(cardinality(" + colExpr + ") = 0 OR (" +
+		"NOT EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk NOT LIKE 'ORGANIZATION:%' AND _mk <> ALL(" + paramExpr + ")) " +
+		"AND (NOT EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk LIKE 'ORGANIZATION:%') " +
+		"OR EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk LIKE 'ORGANIZATION:%' AND _mk = ANY(" + paramExpr + ")))))"
+}
+
+// SatisfiesMarkings enforces Palantir dual-mode CBAC semantics:
+//   - All non-ORGANIZATION:* markings in required MUST be held by callerMarkings (AND).
+//   - If required contains one or more ORGANIZATION:* markings, callerMarkings MUST hold at least one of them (OR).
+//   - If required contains no ORGANIZATION:* markings, no organization branch restriction applies.
 func SatisfiesMarkings(callerMarkings, required []string) bool {
 	if len(required) == 0 {
 		return true
 	}
 	held := make(map[string]bool, len(callerMarkings))
 	for _, m := range callerMarkings {
-		held[strings.ToUpper(strings.TrimSpace(m))] = true
+		if u := strings.ToUpper(strings.TrimSpace(m)); u != "" {
+			held[u] = true
+		}
 	}
+	hasOrgReq := false
+	matchedOrg := false
 	for _, req := range required {
 		r := strings.ToUpper(strings.TrimSpace(req))
 		if r == "" {
+			continue
+		}
+		if IsOrganizationMarking(r) {
+			hasOrgReq = true
+			if held[r] {
+				matchedOrg = true
+			}
 			continue
 		}
 		if !held[r] {
 			return false
 		}
 	}
-	return true
+	return !hasOrgReq || matchedOrg
 }
 
-// MissingMarkings returns the sorted subset of required markings absent from callerMarkings.
+// MissingMarkings returns the sorted list of unsatisfied required markings under dual-mode CBAC:
+// all absent mandatory markings, plus all required ORGANIZATION:* markings when the caller holds none of them.
 func MissingMarkings(callerMarkings, required []string) []string {
 	if len(required) == 0 {
 		return nil
 	}
 	held := make(map[string]bool, len(callerMarkings))
 	for _, m := range callerMarkings {
-		held[strings.ToUpper(strings.TrimSpace(m))] = true
+		if u := strings.ToUpper(strings.TrimSpace(m)); u != "" {
+			held[u] = true
+		}
 	}
 	var missing []string
+	var reqOrgs []string
+	matchedOrg := false
 	seen := map[string]bool{}
 	for _, req := range required {
 		r := strings.ToUpper(strings.TrimSpace(req))
-		if r != "" && !held[r] && !seen[r] {
+		if r == "" {
+			continue
+		}
+		if IsOrganizationMarking(r) {
+			if held[r] {
+				matchedOrg = true
+			}
+			if !seen[r] {
+				seen[r] = true
+				reqOrgs = append(reqOrgs, r)
+			}
+			continue
+		}
+		if !held[r] && !seen[r] {
 			seen[r] = true
 			missing = append(missing, r)
 		}
+	}
+	if len(reqOrgs) > 0 && !matchedOrg {
+		missing = append(missing, reqOrgs...)
 	}
 	sort.Strings(missing)
 	return missing
@@ -107,7 +171,89 @@ func HasMarkingAdmin(p auth.Principal) bool {
 	return false
 }
 
-// CanMutateMarkings enforces the Q8 invariant for modifying object markings:
+// RemovedMarkings returns the sorted list of markings present in current that are absent from desired.
+func RemovedMarkings(current, desired []string) []string {
+	curNorm := NormalizeMarkings(current)
+	if len(curNorm) == 0 {
+		return nil
+	}
+	desSet := make(map[string]bool, len(desired))
+	for _, m := range NormalizeMarkings(desired) {
+		desSet[m] = true
+	}
+	var removed []string
+	for _, m := range curNorm {
+		if !desSet[m] {
+			removed = append(removed, m)
+		}
+	}
+	return removed
+}
+
+const MinDeclassificationJustificationLen = 8
+
+// ValidateMarkingDeclassification enforces controlled CBAC declassification for object edits:
+//   - Adding markings follows CanMutateMarkings (marking_admin + holding every added marking).
+//   - Removing any existing marking additionally requires an explicit per-marking DECLASSIFY grant
+//     (403 DECLASSIFY_PERMISSION_REQUIRED) and a justification of at least 8 characters
+//     (428 DECLASSIFICATION_JUSTIFICATION_REQUIRED).
+func ValidateMarkingDeclassification(p auth.Principal, current, desired []string, justification string) ([]string, error) {
+	if err := CanMutateMarkings(p, current, desired); err != nil {
+		return nil, err
+	}
+	return CheckDeclassificationAuthority(p, current, desired, justification)
+}
+
+// CheckDeclassificationAuthority enforces explicit per-marking DECLASSIFY authority and
+// mandatory justification (>= 8 chars) whenever desired removes one or more markings from current.
+func CheckDeclassificationAuthority(p auth.Principal, current, desired []string, justification string) ([]string, error) {
+	removed := RemovedMarkings(current, desired)
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	held := make(map[string]bool, len(p.Markings))
+	for _, m := range NormalizeMarkings(p.Markings) {
+		held[m] = true
+	}
+	var notHeld []string
+	for _, m := range removed {
+		if !held[m] {
+			notHeld = append(notHeld, m)
+		}
+	}
+	if len(notHeld) > 0 {
+		return nil, apperr.New(http.StatusForbidden, "MARKING_NOT_HELD",
+			"caller must hold markings %v to remove them", notHeld)
+	}
+	declassSet := make(map[string]bool, len(p.DeclassifyMarkings))
+	for _, m := range NormalizeMarkings(p.DeclassifyMarkings) {
+		declassSet[m] = true
+	}
+	var missingDeclass []string
+	for _, m := range removed {
+		if !declassSet[m] {
+			missingDeclass = append(missingDeclass, m)
+		}
+	}
+	if len(missingDeclass) > 0 {
+		return nil, apperr.New(http.StatusForbidden, "DECLASSIFY_PERMISSION_REQUIRED",
+			"removing CBAC markings %v requires explicit DECLASSIFY grant", missingDeclass).
+			WithDetails(map[string]any{"missingDeclassifyMarkings": missingDeclass, "removedMarkings": removed})
+	}
+	if len([]rune(strings.TrimSpace(justification))) < MinDeclassificationJustificationLen {
+		return nil, apperr.New(http.StatusPreconditionRequired, "DECLASSIFICATION_JUSTIFICATION_REQUIRED",
+			"removing CBAC markings %v requires a declassification justification of at least %d characters",
+			removed, MinDeclassificationJustificationLen).
+			WithDetails(map[string]any{
+				"removedMarkings": removed,
+				"minLength":       MinDeclassificationJustificationLen,
+				"header":          auth.HeaderJustification,
+			})
+	}
+	return removed, nil
+}
+
+// CanMutateMarkings enforces the marking mutation invariant:
 // any added or removed marking requires BOTH marking_admin privilege AND the caller holding every changed marking.
 func CanMutateMarkings(p auth.Principal, current, desired []string) error {
 	curNorm := NormalizeMarkings(current)
@@ -138,7 +284,18 @@ func CanMutateMarkings(p auth.Principal, current, desired []string) error {
 		return apperr.New(http.StatusForbidden, "MARKING_ADMIN_REQUIRED",
 			"modifying object markings requires marking_admin privilege")
 	}
-	if missing := MissingMarkings(p.Markings, changed); len(missing) > 0 {
+	held := make(map[string]bool, len(p.Markings))
+	for _, m := range NormalizeMarkings(p.Markings) {
+		held[m] = true
+	}
+	var missing []string
+	for _, m := range changed {
+		if !held[m] {
+			missing = append(missing, m)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
 		return apperr.New(http.StatusForbidden, "MARKING_NOT_HELD",
 			"caller must hold markings %v to add or remove them", missing)
 	}

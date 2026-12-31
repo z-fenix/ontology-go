@@ -90,18 +90,21 @@ type EmergencySessionRuntime struct {
 }
 
 type runtimePolicySnapshot struct {
-	GroupClearances   map[string]string                  `json:"groupClearances"` // by "<organization>:<group>", see EffectiveClearance
-	UserClearances    map[string]string                  `json:"userClearances"`
-	GroupMarkings     map[string][]string                `json:"groupMarkings"`
-	UserMarkings      map[string][]string                `json:"userMarkings"`
-	PurposeCatalog    map[string]PurposePolicyEntry      `json:"purposeCatalog"`
-	GroupPurposes     map[string][]string                `json:"groupPurposes"`
-	UserPurposes      map[string][]string                `json:"userPurposes"`
-	EmergencySessions map[string]EmergencySessionRuntime `json:"emergencySessions"`
-	DisabledUsers     []string                           `json:"disabledUsers"`
-	RevokedJTIs       []string                           `json:"revokedJtis"`
-	SuspendedOrgs     []string                           `json:"suspendedOrgs"`
-	OrgQuotas         map[string]TenantQuota             `json:"orgQuotas"`
+	GroupClearances         map[string]string                  `json:"groupClearances"` // by "<organization>:<group>", see EffectiveClearance
+	UserClearances          map[string]string                  `json:"userClearances"`
+	GroupMarkings           map[string][]string                `json:"groupMarkings"`
+	UserMarkings            map[string][]string                `json:"userMarkings"`
+	UserDeclassifyMarkings  map[string][]string                `json:"userDeclassifyMarkings,omitempty"`
+	GroupDeclassifyMarkings map[string][]string                `json:"groupDeclassifyMarkings,omitempty"`
+	RoleDeclassifyMarkings  map[string][]string                `json:"roleDeclassifyMarkings,omitempty"`
+	PurposeCatalog          map[string]PurposePolicyEntry      `json:"purposeCatalog"`
+	GroupPurposes           map[string][]string                `json:"groupPurposes"`
+	UserPurposes            map[string][]string                `json:"userPurposes"`
+	EmergencySessions       map[string]EmergencySessionRuntime `json:"emergencySessions"`
+	DisabledUsers           []string                           `json:"disabledUsers"`
+	RevokedJTIs             []string                           `json:"revokedJtis"`
+	SuspendedOrgs           []string                           `json:"suspendedOrgs"`
+	OrgQuotas               map[string]TenantQuota             `json:"orgQuotas"`
 }
 
 type cachedPAT struct {
@@ -117,47 +120,54 @@ type RuntimePolicy struct {
 	ServiceToken string // credential of platform services for the IAM policy endpoints
 	HTTP         *http.Client
 
-	mu                sync.RWMutex
-	groupClearances   map[string]string
-	userClearances    map[string]string
-	groupMarkings     map[string][]string
-	userMarkings      map[string][]string
-	markingsSynced    bool
-	purposeCatalog    map[string]PurposePolicyEntry
-	groupPurposes     map[string][]string
-	userPurposes      map[string][]string
-	purposesSynced    bool
-	emergencySessions map[string]EmergencySessionRuntime
-	emergencySynced   bool
-	disabledUsers     map[string]bool
-	revokedJTIs       map[string]bool
-	suspendedOrgs     map[string]bool
-	orgQuotas         map[string]TenantQuota
-	orgBuckets        map[string]*orgTokenBucket
-	patCache          map[string]cachedPAT
+	mu                      sync.RWMutex
+	groupClearances         map[string]string
+	userClearances          map[string]string
+	groupMarkings           map[string][]string
+	userMarkings            map[string][]string
+	markingsSynced          bool
+	userDeclassifyMarkings  map[string][]string
+	groupDeclassifyMarkings map[string][]string
+	roleDeclassifyMarkings  map[string][]string
+	declassifySynced        bool
+	purposeCatalog          map[string]PurposePolicyEntry
+	groupPurposes           map[string][]string
+	userPurposes            map[string][]string
+	purposesSynced          bool
+	emergencySessions       map[string]EmergencySessionRuntime
+	emergencySynced         bool
+	disabledUsers           map[string]bool
+	revokedJTIs             map[string]bool
+	suspendedOrgs           map[string]bool
+	orgQuotas               map[string]TenantQuota
+	orgBuckets              map[string]*orgTokenBucket
+	patCache                map[string]cachedPAT
 }
 
 // NewRuntimePolicy fetches the initial IAM runtime policy and launches background sync
 // (periodic refresh + optional PostgreSQL `LISTEN iam_events` for <1s cluster propagation).
 func NewRuntimePolicy(ctx context.Context, iamURL, serviceToken, pgDSN string) *RuntimePolicy {
 	rp := &RuntimePolicy{
-		IAMURL:            strings.TrimRight(strings.TrimSpace(iamURL), "/"),
-		ServiceToken:      serviceToken,
-		HTTP:              &http.Client{Timeout: 5 * time.Second},
-		groupClearances:   map[string]string{},
-		userClearances:    map[string]string{},
-		groupMarkings:     map[string][]string{},
-		userMarkings:      map[string][]string{},
-		purposeCatalog:    map[string]PurposePolicyEntry{},
-		groupPurposes:     map[string][]string{},
-		userPurposes:      map[string][]string{},
-		emergencySessions: map[string]EmergencySessionRuntime{},
-		disabledUsers:     map[string]bool{},
-		revokedJTIs:       map[string]bool{},
-		suspendedOrgs:     map[string]bool{},
-		orgQuotas:         map[string]TenantQuota{},
-		orgBuckets:        map[string]*orgTokenBucket{},
-		patCache:          map[string]cachedPAT{},
+		IAMURL:                  strings.TrimRight(strings.TrimSpace(iamURL), "/"),
+		ServiceToken:            serviceToken,
+		HTTP:                    &http.Client{Timeout: 5 * time.Second},
+		groupClearances:         map[string]string{},
+		userClearances:          map[string]string{},
+		groupMarkings:           map[string][]string{},
+		userMarkings:            map[string][]string{},
+		userDeclassifyMarkings:  map[string][]string{},
+		groupDeclassifyMarkings: map[string][]string{},
+		roleDeclassifyMarkings:  map[string][]string{},
+		purposeCatalog:          map[string]PurposePolicyEntry{},
+		groupPurposes:           map[string][]string{},
+		userPurposes:            map[string][]string{},
+		emergencySessions:       map[string]EmergencySessionRuntime{},
+		disabledUsers:           map[string]bool{},
+		revokedJTIs:             map[string]bool{},
+		suspendedOrgs:           map[string]bool{},
+		orgQuotas:               map[string]TenantQuota{},
+		orgBuckets:              map[string]*orgTokenBucket{},
+		patCache:                map[string]cachedPAT{},
 	}
 	if rp.IAMURL == "" {
 		return rp
@@ -220,6 +230,18 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	if um == nil {
 		um = map[string][]string{}
 	}
+	ud := snap.UserDeclassifyMarkings
+	if ud == nil {
+		ud = map[string][]string{}
+	}
+	gd := snap.GroupDeclassifyMarkings
+	if gd == nil {
+		gd = map[string][]string{}
+	}
+	rd := snap.RoleDeclassifyMarkings
+	if rd == nil {
+		rd = map[string][]string{}
+	}
 	susp := make(map[string]bool, len(snap.SuspendedOrgs))
 	for _, oid := range snap.SuspendedOrgs {
 		susp[oid] = true
@@ -250,6 +272,10 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	rp.groupMarkings = gm
 	rp.userMarkings = um
 	rp.markingsSynced = snap.GroupMarkings != nil || snap.UserMarkings != nil
+	rp.userDeclassifyMarkings = ud
+	rp.groupDeclassifyMarkings = gd
+	rp.roleDeclassifyMarkings = rd
+	rp.declassifySynced = snap.UserDeclassifyMarkings != nil || snap.GroupDeclassifyMarkings != nil || snap.RoleDeclassifyMarkings != nil
 	rp.purposeCatalog = pc
 	rp.groupPurposes = gp
 	rp.userPurposes = up
@@ -397,6 +423,53 @@ func (rp *RuntimePolicy) EffectiveMarkings(orgID, userID string, groups []string
 		add(rp.groupMarkings[orgID+":"+g])
 		if orgID == tenant.DefaultOrgID {
 			add(rp.groupMarkings[g])
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for m := range seen {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// EffectiveDeclassifyMarkings returns the live per-marking DECLASSIFY grants held by userID/groups/roles
+// in orgID from IAM runtime policy, falling back to JWT claimDeclassify when not yet published by IAM.
+func (rp *RuntimePolicy) EffectiveDeclassifyMarkings(orgID, userID string, groups, roles, claimDeclassify []string) []string {
+	if rp == nil {
+		return dedupSorted(claimDeclassify)
+	}
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	if !rp.declassifySynced {
+		return dedupSorted(claimDeclassify)
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	seen := map[string]bool{}
+	add := func(list []string) {
+		for _, m := range list {
+			m = strings.ToUpper(strings.TrimSpace(m))
+			if m != "" {
+				seen[m] = true
+			}
+		}
+	}
+	add(rp.userDeclassifyMarkings[orgID+":"+userID])
+	if orgID == tenant.DefaultOrgID {
+		add(rp.userDeclassifyMarkings[userID])
+	}
+	for _, g := range groups {
+		add(rp.groupDeclassifyMarkings[orgID+":"+g])
+		if orgID == tenant.DefaultOrgID {
+			add(rp.groupDeclassifyMarkings[g])
+		}
+	}
+	for _, r := range roles {
+		add(rp.roleDeclassifyMarkings[orgID+":"+r])
+		if orgID == tenant.DefaultOrgID {
+			add(rp.roleDeclassifyMarkings[r])
 		}
 	}
 	out := make([]string, 0, len(seen))

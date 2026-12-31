@@ -73,8 +73,8 @@ func TestLinkedFieldSQLGenerationAndSecurityOnClause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compileAggregateSQL linked groupBy: %v", err)
 	}
-	if !strings.Contains(sql, "LEFT JOIN ") || !strings.Contains(sql, `"_markings" <@`) || !strings.Contains(sql, `"_pk" = ANY(`) {
-		t.Fatalf("expected LEFT JOIN with markings & OpenFGA visibility inside ON clause, got SQL:\n%s", sql)
+	if !strings.Contains(sql, "LEFT JOIN ") || !strings.Contains(sql, `cardinality(`) || !strings.Contains(sql, `ORGANIZATION:%`) || !strings.Contains(sql, `"_pk" = ANY(`) {
+		t.Fatalf("expected LEFT JOIN with dual-mode markings & OpenFGA visibility inside ON clause, got SQL:\n%s", sql)
 	}
 	if len(groups) != 1 || groups[0].key != "supplier.country" {
 		t.Fatalf("expected group key supplier.country, got %+v", groups)

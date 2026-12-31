@@ -86,24 +86,25 @@ type SecurityExplainAction struct {
 
 // SecurityExplainResult is the zero-side-channel, read-only 7-layer access explanation.
 type SecurityExplainResult struct {
-	Mode             string                    `json:"mode"`
-	Ontology         string                    `json:"ontology"`
-	OntologyVersion  int64                     `json:"ontologyVersion"`
-	OrgID            string                    `json:"orgId"`
-	SubjectUserID    string                    `json:"subjectUserId"`
-	SubjectGroups    []string                  `json:"subjectGroups,omitempty"`
-	SubjectRoles     []string                  `json:"subjectRoles,omitempty"`
-	SubjectClearance string                    `json:"subjectClearance,omitempty"`
-	SubjectMarkings  []string                  `json:"subjectMarkings,omitempty"`
-	SubjectPurposes  []string                  `json:"subjectPurposes,omitempty"`
-	ActivePurpose    string                    `json:"activePurpose,omitempty"`
-	ObjectType       string                    `json:"objectType"`
-	PK               string                    `json:"pk"`
-	ObjectExists     bool                      `json:"objectExists"`
-	Visible          bool                      `json:"visible"`
-	Layers           []SecurityExplainLayer    `json:"layers"`
-	Properties       []SecurityExplainProperty `json:"properties"`
-	Actions          []SecurityExplainAction   `json:"actions"`
+	Mode                      string                    `json:"mode"`
+	Ontology                  string                    `json:"ontology"`
+	OntologyVersion           int64                     `json:"ontologyVersion"`
+	OrgID                     string                    `json:"orgId"`
+	SubjectUserID             string                    `json:"subjectUserId"`
+	SubjectGroups             []string                  `json:"subjectGroups,omitempty"`
+	SubjectRoles              []string                  `json:"subjectRoles,omitempty"`
+	SubjectClearance          string                    `json:"subjectClearance,omitempty"`
+	SubjectMarkings           []string                  `json:"subjectMarkings,omitempty"`
+	SubjectDeclassifyMarkings []string                  `json:"subjectDeclassifyMarkings,omitempty"`
+	SubjectPurposes           []string                  `json:"subjectPurposes,omitempty"`
+	ActivePurpose             string                    `json:"activePurpose,omitempty"`
+	ObjectType                string                    `json:"objectType"`
+	PK                        string                    `json:"pk"`
+	ObjectExists              bool                      `json:"objectExists"`
+	Visible                   bool                      `json:"visible"`
+	Layers                    []SecurityExplainLayer    `json:"layers"`
+	Properties                []SecurityExplainProperty `json:"properties"`
+	Actions                   []SecurityExplainAction   `json:"actions"`
 }
 
 func isSecurityExplainAdmin(c Caller) bool {
@@ -157,6 +158,7 @@ func (s *Service) resolveExplainSubject(ctx context.Context, c Caller, requested
 		Roles:              append([]string(nil), p.Roles...),
 		Clearance:          p.Clearance,
 		Markings:           append([]string(nil), p.Markings...),
+		DeclassifyMarkings: append([]string(nil), p.DeclassifyMarkings...),
 		AuthorizedPurposes: append([]string(nil), p.Purposes...),
 		Attributes:         p.Attributes,
 	}, nil
@@ -279,23 +281,24 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 	}
 	subjectLevel := s.Clearances.LevelFor(subject.Groups, subject.Clearance)
 	res := &SecurityExplainResult{
-		Mode:             mode,
-		Ontology:         ont.APIName,
-		OntologyVersion:  ont.Version,
-		OrgID:            orgID,
-		SubjectUserID:    subjectPerson,
-		SubjectGroups:    append([]string(nil), subject.Groups...),
-		SubjectRoles:     append([]string(nil), subject.Roles...),
-		SubjectClearance: string(subjectLevel),
-		SubjectMarkings:  append([]string(nil), subject.Markings...),
-		SubjectPurposes:  subjectPurposes,
-		ActivePurpose:    activePurpose,
-		ObjectType:       ot.APIName,
-		PK:               req.PK,
-		ObjectExists:     obj != nil,
-		Layers:           make([]SecurityExplainLayer, 0, 9),
-		Properties:       []SecurityExplainProperty{},
-		Actions:          []SecurityExplainAction{},
+		Mode:                      mode,
+		Ontology:                  ont.APIName,
+		OntologyVersion:           ont.Version,
+		OrgID:                     orgID,
+		SubjectUserID:             subjectPerson,
+		SubjectGroups:             append([]string(nil), subject.Groups...),
+		SubjectRoles:              append([]string(nil), subject.Roles...),
+		SubjectClearance:          string(subjectLevel),
+		SubjectMarkings:           append([]string(nil), subject.Markings...),
+		SubjectDeclassifyMarkings: append([]string(nil), subject.DeclassifyMarkings...),
+		SubjectPurposes:           subjectPurposes,
+		ActivePurpose:             activePurpose,
+		ObjectType:                ot.APIName,
+		PK:                        req.PK,
+		ObjectExists:              obj != nil,
+		Layers:                    make([]SecurityExplainLayer, 0, 9),
+		Properties:                []SecurityExplainProperty{},
+		Actions:                   []SecurityExplainAction{},
 	}
 
 	// ---- Layer 1: Organization / Tenant Boundary ----
@@ -504,40 +507,53 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		}
 	}
 
-	// ---- Layer 5: CBAC Markings (Schema + Instance Mandatory Intersection) ----
+	// ---- Layer 5: CBAC Markings (Dual-Mode: Mandatory AND × ORGANIZATION OR) ----
 	var objMarkings []string
 	if obj != nil {
 		objMarkings = obj.Markings
 	}
 	effectiveObjMarkings := authz.ObjectEffectiveMarkings(ot, objMarkings)
+	reqMandatory, reqOrgs := authz.SplitDualModeMarkings(effectiveObjMarkings)
 	missingObjMarkings := authz.MissingMarkings(subject.Markings, effectiveObjMarkings)
+	missingMandatory, missingOrgs := authz.SplitDualModeMarkings(missingObjMarkings)
 	l5Pass := len(missingObjMarkings) == 0
 	switch {
 	case len(effectiveObjMarkings) == 0:
 		res.Layers = append(res.Layers, SecurityExplainLayer{
 			Layer:   "L5_CBAC_MARKINGS",
-			Name:    "CBAC Mandatory Markings",
+			Name:    "CBAC Markings (AND × ORGANIZATION OR)",
 			Status:  LayerStatusNotApplicable,
 			Summary: "No schema or instance CBAC markings are attached to this object",
 		})
 	case l5Pass:
 		res.Layers = append(res.Layers, SecurityExplainLayer{
 			Layer:   "L5_CBAC_MARKINGS",
-			Name:    "CBAC Mandatory Markings",
+			Name:    "CBAC Markings (AND × ORGANIZATION OR)",
 			Status:  LayerStatusAllow,
-			Summary: fmt.Sprintf("Subject holds all %d required CBAC markings", len(effectiveObjMarkings)),
-			Details: map[string]any{"requiredMarkings": effectiveObjMarkings, "missingMarkings": []string{}},
+			Summary: fmt.Sprintf("Subject satisfies all %d mandatory AND markings and %d disjunctive ORGANIZATION markings", len(reqMandatory), len(reqOrgs)),
+			Details: map[string]any{
+				"requiredMarkings":       effectiveObjMarkings,
+				"mandatoryAndMarkings":   reqMandatory,
+				"organizationOrMarkings": reqOrgs,
+				"missingMarkings":        []string{},
+				"canDeclassify":          authz.NormalizeMarkings(subject.DeclassifyMarkings),
+			},
 		})
 	default:
 		res.Layers = append(res.Layers, SecurityExplainLayer{
 			Layer:       "L5_CBAC_MARKINGS",
-			Name:        "CBAC Mandatory Markings",
+			Name:        "CBAC Markings (AND × ORGANIZATION OR)",
 			Status:      LayerStatusDeny,
-			Summary:     fmt.Sprintf("Subject %q lacks mandatory CBAC markings %v", subjectPerson, missingObjMarkings),
-			Remediation: fmt.Sprintf("Assign markings %v to %q via IAM Markings or JIT Elevation", missingObjMarkings, subjectPerson),
+			Summary:     fmt.Sprintf("Subject %q fails dual-mode CBAC markings check (missing=%v)", subjectPerson, missingObjMarkings),
+			Remediation: fmt.Sprintf("Assign required mandatory markings %v or at least one ORGANIZATION marking from %v to %q via IAM Markings or JIT Elevation", missingMandatory, missingOrgs, subjectPerson),
 			Details: map[string]any{
-				"requiredMarkings": effectiveObjMarkings,
-				"missingMarkings":  missingObjMarkings,
+				"requiredMarkings":         effectiveObjMarkings,
+				"mandatoryAndMarkings":     reqMandatory,
+				"organizationOrMarkings":   reqOrgs,
+				"missingMarkings":          missingObjMarkings,
+				"missingMandatoryMarkings": missingMandatory,
+				"missingOrganizationGroup": missingOrgs,
+				"canDeclassify":            authz.NormalizeMarkings(subject.DeclassifyMarkings),
 			},
 		})
 	}

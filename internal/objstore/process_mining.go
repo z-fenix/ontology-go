@@ -286,7 +286,7 @@ func compileProcessEventsCTE(ctx context.Context, ont *spec.CompiledOntology, q 
 			callerMarks = []string{}
 		}
 		markArg := b.raw(callerMarks, "::text[]")
-		markCond = fmt.Sprintf(` AND COALESCE(h.after_markings, '{}'::text[]) <@ %s`, markArg)
+		markCond = " AND " + dualModeMarkingsSQL(`COALESCE(h.after_markings, '{}'::text[])`, markArg)
 	}
 
 	histCTE := fmt.Sprintf(`visible_cases AS (

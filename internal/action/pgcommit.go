@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
@@ -414,6 +415,29 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 				ChangedFields:  changedFields,
 			}); err != nil {
 				return nil, err
+			}
+			if removedMarks := authz.RemovedMarkings(beforeMarks, afterMarks); len(removedMarks) > 0 {
+				if _, cerr := audit.AppendCheckpointEventTx(ctx, tx, audit.CheckpointEventInput{
+					OrgID:         orgID,
+					ScopeKind:     "MARKING_DECLASSIFY",
+					Actor:         in.Actor.ID,
+					ActorRoles:    in.Actor.Roles,
+					ResourceType:  ed.Ref.Type,
+					ResourceID:    ed.Ref.PK,
+					ActionName:    in.ActionType,
+					Justification: strings.TrimSpace(in.Actor.Justification),
+					Outcome:       "ALLOWED",
+					Metadata: map[string]any{
+						"eventType":       "MARKING_DECLASSIFY",
+						"ontology":        in.Ontology.APIName,
+						"actionRid":       in.ActionRID,
+						"beforeMarkings":  authz.NormalizeMarkings(beforeMarks),
+						"afterMarkings":   authz.NormalizeMarkings(afterMarks),
+						"removedMarkings": removedMarks,
+					},
+				}); cerr != nil {
+					return nil, cerr
+				}
 			}
 		} else if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
 			if lt := in.Ontology.LinkTypes[ed.LinkType]; lt != nil && lt.JoinTable != nil {

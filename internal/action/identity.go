@@ -2,9 +2,21 @@ package action
 
 import (
 	"net/http"
+	"strings"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 )
+
+func requestJustification(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if j := strings.TrimSpace(r.Header.Get(auth.HeaderJustification)); j != "" {
+		return j
+	}
+	return strings.TrimSpace(r.Header.Get(audit.HeaderJustification))
+}
 
 // IdentityFrom adapts an authenticator (OIDC bearer tokens, or dev headers) to the handler.
 func IdentityFrom(a auth.Authenticator) IdentityFunc {
@@ -13,7 +25,9 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 		if err != nil {
 			return Actor{}, err
 		}
-		return actorOf(p, r.Header.Get("Authorization")), nil
+		actor := actorOf(p, r.Header.Get("Authorization"))
+		actor.Justification = requestJustification(r)
+		return actor, nil
 	}
 }
 
@@ -27,6 +41,7 @@ func actorOf(p auth.Principal, authHeader string) Actor {
 		Roles:              p.Roles,
 		Clearance:          p.Clearance,
 		Markings:           p.Markings,
+		DeclassifyMarkings: p.DeclassifyMarkings,
 		Purpose:            p.Purpose,
 		AuthorizedPurposes: p.AuthorizedPurposes,
 		PurposeOntologies:  p.PurposeOntologies,

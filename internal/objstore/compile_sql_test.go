@@ -246,8 +246,8 @@ func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(sql, `"_org_id" = `) || !strings.Contains(sql, `"_markings" <@ `) {
-		t.Fatalf("expected _org_id and _markings pushdown in SQL:\n%s\nargs=%v", sql, args)
+	if !strings.Contains(sql, `"_org_id" = `) || !strings.Contains(sql, `cardinality(`) || !strings.Contains(sql, `ORGANIZATION:%`) {
+		t.Fatalf("expected _org_id and dual-mode _markings pushdown in SQL:\n%s\nargs=%v", sql, args)
 	}
 
 	ctxDenied := WithCallerMarkings(tenant.WithOrg(context.Background(), "acme"), []string{"COMPARTMENT:PII"})
@@ -269,7 +269,7 @@ func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
 	if !strings.Contains(sharedSQL, `"t1"."_org_id" =`) {
 		t.Fatalf("derived TENANT_ISOLATED WorkOrder subquery must still filter t1._org_id:\n%s", sharedSQL)
 	}
-	if !strings.Contains(sharedSQL, `"t0"."_markings" <@ `) {
-		t.Fatalf("SHARED Aircraft must still enforce _markings CBAC:\n%s", sharedSQL)
+	if !strings.Contains(sharedSQL, `cardinality("t0"."_markings") = 0`) || !strings.Contains(sharedSQL, `ORGANIZATION:%`) {
+		t.Fatalf("SHARED Aircraft must still enforce dual-mode _markings CBAC:\n%s", sharedSQL)
 	}
 }

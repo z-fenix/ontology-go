@@ -36,6 +36,7 @@ import { MigrationBackfillJobsCard } from "../components/MigrationBackfillJobsCa
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
 import { StateMachineContractCard } from "../components/StateMachineCard";
 import { StorageReclaimModal } from "../components/StorageReclaimModal";
+import { StorageReconcileModal } from "../components/StorageReconcileModal";
 import {
   Badge,
   Button,
@@ -139,6 +140,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   }));
   const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health" | "federation" | "usage">("contract");
   const [reclaimModalOpen, setReclaimModalOpen] = useState(false);
+  const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
   const [federationDeps, setFederationDeps] = useState<FederationDependenciesResponse | null>(null);
   const [federationLoading, setFederationLoading] = useState(false);
   const [fedIfaceName, setFedIfaceName] = useState("");
@@ -638,6 +640,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               data-testid="open-storage-reclaim-btn"
             >
               {t("lakehouseDagDriftBacktest.storageReclaimBtn")}
+            </Button>
+            <Button
+              icon={<Database size={13} />}
+              onClick={() => setReconcileModalOpen(true)}
+              data-testid="open-storage-reconcile-btn"
+            >
+              {t("storageReconcile.openBtn")}
             </Button>
             {currentOT && onExploreType && (
               <Button variant="primary" onClick={() => onExploreType(currentOT.apiName)}>
@@ -2135,6 +2144,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         open={reclaimModalOpen}
         onClose={() => setReclaimModalOpen(false)}
         session={session}
+        defaultObjectType={currentOT?.apiName}
+      />
+      <StorageReconcileModal
+        open={reconcileModalOpen}
+        onClose={() => setReconcileModalOpen(false)}
+        session={session}
+        ontology={ontology}
         defaultObjectType={currentOT?.apiName}
       />
     </div>

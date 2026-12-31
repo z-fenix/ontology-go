@@ -7885,3 +7885,107 @@ export interface AutomationBacktestResponse {
   sampleHits: AutomationBacktestSampleHit[];
   summary: string;
 }
+
+// ---------- Controlled CBAC Declassification, Storage Reconcile & Proactive FinOps Budgets ----------
+
+export interface MarkingDeclassifyGrant {
+  id: string;
+  orgId: string;
+  markingId: string;
+  subjectType: "user" | "group" | "role" | string;
+  subjectId: string;
+  subjectName?: string;
+  expiresAt?: string;
+  grantedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorageReconcileAction {
+  kind: "CREATE_TABLE" | "ADD_COLUMN" | "CREATE_INDEX" | "GRANT_RLS" | string;
+  objectType?: string;
+  linkType?: string;
+  tableName: string;
+  columnName?: string;
+  indexName?: string;
+  expectedType?: string;
+  statement?: string;
+  status: "PLANNED" | "APPLIED" | string;
+}
+
+export interface StorageReconcileTypeConflict {
+  objectType?: string;
+  linkType?: string;
+  tableName: string;
+  columnName: string;
+  expectedType: string;
+  actualType: string;
+}
+
+export interface StorageReconcileResponse {
+  ontology: string;
+  activeVersion: number;
+  dryRun: boolean;
+  checkedTables: number;
+  missingTables: number;
+  missingColumns: number;
+  missingIndexes: number;
+  appliedCount: number;
+  conflicts: StorageReconcileTypeConflict[];
+  actions: StorageReconcileAction[];
+  indexBuilderTriggered: boolean;
+}
+
+export interface FinOpsBudget {
+  id: string;
+  orgId: string;
+  name: string;
+  scopeKind: "ORGANIZATION" | "ONTOLOGY" | "AGENT_TYPE" | "PIPELINE" | string;
+  scopeId: string;
+  period: "DAILY" | "MONTHLY" | string;
+  metric: "AI_COST_CNY" | "API_CALLS" | "PIPELINE_DURATION_MS" | "COMPUTE_SECONDS" | string;
+  limitValue: number;
+  warnPercent: number;
+  enforcementMode: "WARN_ONLY" | "HARD_CAP" | string;
+  enabled: boolean;
+  overrideLimitValue?: number;
+  overrideExpiresAt?: string;
+  overrideJustification?: string;
+  overrideBy?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  usedValue: number;
+  effectiveLimit: number;
+  utilizationRatio: number;
+  overrideActive: boolean;
+  periodKey: string;
+  status: "OK" | "WARN" | "BREACHED" | "DISABLED" | string;
+}
+
+export interface FinOpsBudgetAlert {
+  id: string;
+  orgId: string;
+  budgetId: string;
+  budgetName?: string;
+  scopeKind?: string;
+  scopeId?: string;
+  metric?: string;
+  period?: string;
+  periodKey: string;
+  severity: "WARN" | "BREACH" | string;
+  usedValue: number;
+  limitValue: number;
+  utilizationRatio: number;
+  notifiedAt: string;
+}
+
+export interface FinOpsEvaluateResult {
+  orgId: string;
+  evaluated: number;
+  newAlerts: number;
+  breachedCount: number;
+  warningCount: number;
+  budgets: FinOpsBudget[];
+  emittedAlerts: FinOpsBudgetAlert[];
+}

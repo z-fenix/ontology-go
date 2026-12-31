@@ -616,8 +616,118 @@ WHERE org_id = $1 AND created_at >= $3 AND logic_function = $4 AND ($5 = '' OR o
 				return qerr
 			}
 		}
-		return nil
+		return checkAIFinOpsBudgetTx(ctx, tx, orgID, ontology, logicFunction, now)
 	})
+}
+
+// CheckFinOpsBudget enforces enabled HARD_CAP AI_COST_CNY rows in ops.finops_budget for an agent session or logic function.
+func (s *PGQuotaStore) CheckFinOpsBudget(ctx context.Context, ontology, agentType string) error {
+	if s == nil || s.Pool == nil {
+		return nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	now := time.Now().UTC()
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := tenant.ApplyTx(ctx, tx); err != nil {
+			return err
+		}
+		return checkAIFinOpsBudgetTx(ctx, tx, orgID, ontology, agentType, now)
+	})
+}
+
+func checkAIFinOpsBudgetTx(ctx context.Context, tx pgx.Tx, orgID, ontology, agentOrFunc string, now time.Time) error {
+	dayStart := utcDayStart(now)
+	monthStart := utcMonthStart(now)
+	rows, err := tx.Query(ctx, `
+SELECT id, name, scope_kind, scope_id, period, limit_value, override_limit_value, override_expires_at
+FROM ops.finops_budget
+WHERE org_id = $1
+  AND enabled = true
+  AND enforcement_mode = 'HARD_CAP'
+  AND metric = 'AI_COST_CNY'
+  AND (
+    scope_kind = 'ORGANIZATION'
+    OR (scope_kind = 'ONTOLOGY' AND (scope_id = '*' OR scope_id = $2))
+    OR (scope_kind = 'AGENT_TYPE' AND (scope_id = '*' OR ($3 <> '' AND scope_id = $3)))
+  )`, orgID, ontology, agentOrFunc)
+	if err != nil {
+		// Gracefully skip if ops.finops_budget is absent in isolated unit DBs.
+		if strings.Contains(err.Error(), "does not exist") {
+			return nil
+		}
+		return err
+	}
+	type budgetRow struct {
+		id, name, scopeKind, scopeID, period string
+		limitVal                             float64
+		ovLimit                              *float64
+		ovExp                                *time.Time
+	}
+	var budgets []budgetRow
+	for rows.Next() {
+		var b budgetRow
+		if serr := rows.Scan(&b.id, &b.name, &b.scopeKind, &b.scopeID, &b.period, &b.limitVal, &b.ovLimit, &b.ovExp); serr != nil {
+			rows.Close()
+			return serr
+		}
+		budgets = append(budgets, b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, b := range budgets {
+		effLimit := b.limitVal
+		if b.ovLimit != nil && *b.ovLimit > 0 && b.ovExp != nil && b.ovExp.After(now) {
+			effLimit = *b.ovLimit
+		}
+		since := dayStart
+		if b.period == "MONTHLY" {
+			since = monthStart
+		}
+		scopeID := strings.TrimSpace(b.scopeID)
+		if scopeID == "*" {
+			scopeID = ""
+		}
+		var used float64
+		switch b.scopeKind {
+		case "ORGANIZATION":
+			if qerr := tx.QueryRow(ctx, `SELECT COALESCE(SUM(cost_cny), 0)::double precision FROM agent.usage_ledger WHERE org_id = $1 AND created_at >= $2`, orgID, since).Scan(&used); qerr != nil {
+				return qerr
+			}
+		case "ONTOLOGY":
+			if qerr := tx.QueryRow(ctx, `SELECT COALESCE(SUM(cost_cny), 0)::double precision FROM agent.usage_ledger WHERE org_id = $1 AND created_at >= $2 AND ($3 = '' OR ontology = $3)`, orgID, since, scopeID).Scan(&used); qerr != nil {
+				return qerr
+			}
+		case "AGENT_TYPE":
+			if qerr := tx.QueryRow(ctx, `
+SELECT COALESCE(SUM(ul.cost_cny), 0)::double precision
+FROM agent.usage_ledger ul
+LEFT JOIN agent.session s ON s.org_id = ul.org_id AND s.session_id = ul.session_id
+WHERE ul.org_id = $1 AND ul.created_at >= $2
+  AND ($3 = '' OR ul.logic_function = $3 OR COALESCE(s.agent_type, '') = $3)`, orgID, since, scopeID).Scan(&used); qerr != nil {
+				return qerr
+			}
+		}
+		if effLimit > 0 && used >= effLimit {
+			return &LogicError{
+				Status:  http.StatusTooManyRequests,
+				Code:    "FINOPS_BUDGET_EXCEEDED",
+				Message: fmt.Sprintf("FinOps HARD_CAP budget %q (%s AI_COST_CNY) exceeded: used %.4g >= limit %.4g", b.name, b.period, used, effLimit),
+				Details: map[string]any{
+					"budgetId":   b.id,
+					"budgetName": b.name,
+					"scopeKind":  b.scopeKind,
+					"scopeId":    b.scopeID,
+					"period":     b.period,
+					"metric":     "AI_COST_CNY",
+					"used":       used,
+					"limit":      effLimit,
+				},
+			}
+		}
+	}
+	return nil
 }
 
 func (s *PGQuotaStore) SummarizeUsage(ctx context.Context, windowDays, recentLimit int) (*UsageSummary, error) {

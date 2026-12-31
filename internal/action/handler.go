@@ -64,6 +64,10 @@ func HeaderIdentity(r *http.Request) (Actor, error) {
 	if m := r.Header.Get("X-Actor-Markings"); m != "" {
 		a.Markings = splitCSV(m)
 	}
+	if dm := r.Header.Get("X-Actor-Declassify-Markings"); dm != "" {
+		a.DeclassifyMarkings = splitCSV(dm)
+	}
+	a.Justification = requestJustification(r)
 	if reqP := strings.TrimSpace(r.Header.Get("X-Onto-Purpose")); reqP != "" {
 		a.RequestedPurpose = reqP
 		reqList := splitCSV(reqP)

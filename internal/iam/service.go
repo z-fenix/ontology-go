@@ -30,6 +30,7 @@ type Service struct {
 	SecurityGovernance     SecurityGovernanceStore
 	CipherLicenses         CipherLicenseStore
 	Purposes               PurposeStore
+	DeclassifyGrants       DeclassifyGrantStore
 	EmergencyAccess        EmergencyAccessStore
 	ServicePrincipalGrants ServicePrincipalGrantStore
 	Notify                 *notify.Service
@@ -77,18 +78,21 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 	var secGov SecurityGovernanceStore
 	var cipherLics CipherLicenseStore
 	var purposes PurposeStore
+	var declassifyGrants DeclassifyGrantStore
 	var emergency EmergencyAccessStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		comp = NewPGComplianceStore(pg.Pool)
 		secGov = NewPGSecurityGovernanceStore(pg.Pool)
 		cipherLics = NewPGCipherLicenseStore(pg.Pool)
 		purposes = NewPGPurposeStore(pg.Pool)
+		declassifyGrants = NewPGDeclassifyGrantStore(pg.Pool)
 		emergency = NewPGEmergencyAccessStore(pg.Pool)
 	} else {
 		comp = NewMemoryComplianceStore()
 		secGov = NewMemSecurityGovernanceStore()
 		cipherLics = NewMemCipherLicenseStore()
 		purposes = NewMemPurposeStore()
+		declassifyGrants = NewMemDeclassifyGrantStore()
 		emergency = NewMemEmergencyAccessStore()
 	}
 	s := &Service{
@@ -97,6 +101,7 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 		SecurityGovernance: secGov,
 		CipherLicenses:     cipherLics,
 		Purposes:           purposes,
+		DeclassifyGrants:   declassifyGrants,
 		EmergencyAccess:    emergency,
 		Box:                box,
 		FGA:                fga,
@@ -251,16 +256,17 @@ func higherClearance(a, b string) string {
 // ResolvedIdentity holds the computed groups (including parent departments), roles, clearance, CBAC markings,
 // PBAC purposes, and any active Break-Glass emergency session of a user.
 type ResolvedIdentity struct {
-	User               *User
-	Org                *Organization
-	DirectGroups       []Group
-	EffectiveGroupIDs  []string
-	EffectiveGroups    []string
-	Roles              []string
-	EffectiveClearance string
-	EffectiveMarkings  []string
-	EffectivePurposes  []string
-	EmergencySessionID string
+	User                        *User
+	Org                         *Organization
+	DirectGroups                []Group
+	EffectiveGroupIDs           []string
+	EffectiveGroups             []string
+	Roles                       []string
+	EffectiveClearance          string
+	EffectiveMarkings           []string
+	EffectiveDeclassifyMarkings []string
+	EffectivePurposes           []string
+	EmergencySessionID          string
 }
 
 // ResolveIdentity expands a user's direct + ancestor groups, roles, and effective sensitivity clearance.
@@ -327,8 +333,10 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 	if err != nil {
 		return nil, err
 	}
+	roleIDs := make([]string, 0, len(roles))
 	roleNames := make([]string, 0, len(roles))
 	for _, r := range roles {
+		roleIDs = append(roleIDs, r.ID)
 		roleNames = append(roleNames, r.Name)
 	}
 	sort.Strings(roleNames)
@@ -399,6 +407,12 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		sort.Strings(markings)
 	}
 	effectivePurposes := s.EffectivePurposesForUser(ctx, u.OrgID, u.ID, u.Username, effIDs, effNames)
+	effectiveDeclassify, err := s.declassifyStore().ListDeclassifyMarkingsForPrincipal(
+		ctx, u.OrgID, u.ID, u.Username, effIDs, effNames, roleIDs, roleNames,
+	)
+	if err != nil {
+		return nil, err
+	}
 
 	uCopy := *u
 	uCopy.Groups = effNames
@@ -406,17 +420,19 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 	uCopy.Roles = roleNames
 	uCopy.EffectiveClearance = clearance
 	uCopy.Markings = markings
+	uCopy.DeclassifyMarkings = effectiveDeclassify
 	return &ResolvedIdentity{
-		User:               &uCopy,
-		Org:                org,
-		DirectGroups:       direct,
-		EffectiveGroupIDs:  effIDs,
-		EffectiveGroups:    effNames,
-		Roles:              roleNames,
-		EffectiveClearance: clearance,
-		EffectiveMarkings:  markings,
-		EffectivePurposes:  effectivePurposes,
-		EmergencySessionID: emergencySessionID,
+		User:                        &uCopy,
+		Org:                         org,
+		DirectGroups:                direct,
+		EffectiveGroupIDs:           effIDs,
+		EffectiveGroups:             effNames,
+		Roles:                       roleNames,
+		EffectiveClearance:          clearance,
+		EffectiveMarkings:           markings,
+		EffectiveDeclassifyMarkings: effectiveDeclassify,
+		EffectivePurposes:           effectivePurposes,
+		EmergencySessionID:          emergencySessionID,
 	}, nil
 }
 
@@ -655,25 +671,26 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 	}
 	jti := "tok-" + RandomToken(12)
 	claims := map[string]any{
-		"iss":        s.Issuer,
-		"sub":        res.User.Username,
-		"uid":        res.User.ID,
-		"aud":        auds,
-		"jti":        jti,
-		"iat":        now.Unix(),
-		"exp":        now.Add(time.Duration(accessTTL) * time.Second).Unix(),
-		"actor_kind": res.User.Kind,
-		"org":        res.User.OrgID,
-		"org_id":     res.User.OrgID,
-		"name":       res.User.DisplayName,
-		"email":      res.User.Email,
-		"department": resolveUserDepartment(res),
-		"attributes": res.User.Attributes,
-		"groups":     res.EffectiveGroups,
-		"roles":      res.Roles,
-		"clearance":  res.EffectiveClearance,
-		"markings":   res.EffectiveMarkings,
-		"scope":      strings.Join(scopes, " "),
+		"iss":                 s.Issuer,
+		"sub":                 res.User.Username,
+		"uid":                 res.User.ID,
+		"aud":                 auds,
+		"jti":                 jti,
+		"iat":                 now.Unix(),
+		"exp":                 now.Add(time.Duration(accessTTL) * time.Second).Unix(),
+		"actor_kind":          res.User.Kind,
+		"org":                 res.User.OrgID,
+		"org_id":              res.User.OrgID,
+		"name":                res.User.DisplayName,
+		"email":               res.User.Email,
+		"department":          resolveUserDepartment(res),
+		"attributes":          res.User.Attributes,
+		"groups":              res.EffectiveGroups,
+		"roles":               res.Roles,
+		"clearance":           res.EffectiveClearance,
+		"markings":            res.EffectiveMarkings,
+		"declassify_markings": res.EffectiveDeclassifyMarkings,
+		"scope":               strings.Join(scopes, " "),
 	}
 	if opts.ClientID != "" {
 		claims["azp"] = opts.ClientID
@@ -806,23 +823,24 @@ func (s *Service) VerifyToken(ctx context.Context, rawToken string) (map[string]
 		}
 		_ = s.Store.TouchPAT(ctx, pat.ID)
 		claims := map[string]any{
-			"iss":        s.Issuer,
-			"sub":        res.User.Username,
-			"uid":        res.User.ID,
-			"jti":        pat.ID,
-			"actor_kind": res.User.Kind,
-			"org":        res.User.OrgID,
-			"org_id":     res.User.OrgID,
-			"name":       res.User.DisplayName,
-			"email":      res.User.Email,
-			"department": resolveUserDepartment(res),
-			"attributes": res.User.Attributes,
-			"groups":     res.EffectiveGroups,
-			"roles":      res.Roles,
-			"clearance":  res.EffectiveClearance,
-			"markings":   res.EffectiveMarkings,
-			"scope":      strings.Join(pat.Scopes, " "),
-			"token_type": "pat",
+			"iss":                 s.Issuer,
+			"sub":                 res.User.Username,
+			"uid":                 res.User.ID,
+			"jti":                 pat.ID,
+			"actor_kind":          res.User.Kind,
+			"org":                 res.User.OrgID,
+			"org_id":              res.User.OrgID,
+			"name":                res.User.DisplayName,
+			"email":               res.User.Email,
+			"department":          resolveUserDepartment(res),
+			"attributes":          res.User.Attributes,
+			"groups":              res.EffectiveGroups,
+			"roles":               res.Roles,
+			"clearance":           res.EffectiveClearance,
+			"markings":            res.EffectiveMarkings,
+			"declassify_markings": res.EffectiveDeclassifyMarkings,
+			"scope":               strings.Join(pat.Scopes, " "),
+			"token_type":          "pat",
 		}
 		return claims, res, nil
 	}
@@ -912,17 +930,20 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 		return nil, err
 	}
 	pol := &RuntimePolicy{
-		GroupClearances:   make(map[string]string, len(groups)),
-		UserClearances:    map[string]string{},
-		GroupMarkings:     map[string][]string{},
-		UserMarkings:      map[string][]string{},
-		PurposeCatalog:    map[string]PurposePolicyEntry{},
-		GroupPurposes:     map[string][]string{},
-		UserPurposes:      map[string][]string{},
-		EmergencySessions: map[string]EmergencySessionRuntime{},
-		DisabledUsers:     []string{},
-		RevokedJTIs:       make([]string, 0, len(revoked)),
-		GeneratedAt:       time.Now().UTC(),
+		GroupClearances:         make(map[string]string, len(groups)),
+		UserClearances:          map[string]string{},
+		GroupMarkings:           map[string][]string{},
+		UserMarkings:            map[string][]string{},
+		GroupDeclassifyMarkings: map[string][]string{},
+		UserDeclassifyMarkings:  map[string][]string{},
+		RoleDeclassifyMarkings:  map[string][]string{},
+		PurposeCatalog:          map[string]PurposePolicyEntry{},
+		GroupPurposes:           map[string][]string{},
+		UserPurposes:            map[string][]string{},
+		EmergencySessions:       map[string]EmergencySessionRuntime{},
+		DisabledUsers:           []string{},
+		RevokedJTIs:             make([]string, 0, len(revoked)),
+		GeneratedAt:             time.Now().UTC(),
 	}
 	groupByID := make(map[string]Group, len(groups))
 	// Services up to 1.2.0 look for the group's name alone, whatever the caller's organization. During an upgrade they
@@ -999,6 +1020,48 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 			}
 		}
 		dst[key] = append(dst[key], val)
+	}
+	if dgrants, derr := s.declassifyStore().ListDeclassifyGrants(ctx, "", "", ""); derr == nil {
+		roleByID := map[string]Role{}
+		if allRoles, rerr := s.Store.ListRoles(ctx, ""); rerr == nil {
+			for _, rl := range allRoles {
+				roleByID[rl.ID] = rl
+			}
+		}
+		for _, dg := range dgrants {
+			if dg.ExpiresAt != nil && !dg.ExpiresAt.After(now) {
+				continue
+			}
+			switch dg.SubjectType {
+			case "group":
+				if g, ok := groupByID[dg.SubjectID]; ok {
+					addUniqueStr(pol.GroupDeclassifyMarkings, g.OrgID+":"+g.Name, dg.MarkingID)
+				} else {
+					addUniqueStr(pol.GroupDeclassifyMarkings, dg.OrgID+":"+dg.SubjectID, dg.MarkingID)
+				}
+			case "user":
+				if u, ok := userByID[dg.SubjectID]; ok {
+					addUniqueStr(pol.UserDeclassifyMarkings, u.OrgID+":"+u.Username, dg.MarkingID)
+				} else {
+					addUniqueStr(pol.UserDeclassifyMarkings, dg.OrgID+":"+dg.SubjectID, dg.MarkingID)
+				}
+			case "role":
+				if rl, ok := roleByID[dg.SubjectID]; ok {
+					addUniqueStr(pol.RoleDeclassifyMarkings, rl.OrgID+":"+rl.Name, dg.MarkingID)
+				} else {
+					addUniqueStr(pol.RoleDeclassifyMarkings, dg.OrgID+":"+dg.SubjectID, dg.MarkingID)
+				}
+			}
+		}
+		for k := range pol.GroupDeclassifyMarkings {
+			sort.Strings(pol.GroupDeclassifyMarkings[k])
+		}
+		for k := range pol.UserDeclassifyMarkings {
+			sort.Strings(pol.UserDeclassifyMarkings[k])
+		}
+		for k := range pol.RoleDeclassifyMarkings {
+			sort.Strings(pol.RoleDeclassifyMarkings[k])
+		}
 	}
 	if purposes, perr := s.purposeStore().ListAccessPurposes(ctx, ""); perr == nil {
 		for _, ap := range purposes {
@@ -1215,17 +1278,18 @@ func (s *Service) tuplesFromTables(ctx context.Context, nameOf nameInOpenFGA) ([
 // EvaluateMyPermissions queries OpenFGA for all apps, ontologies, and platform resources accessible to res.
 func (s *Service) EvaluateMyPermissions(ctx context.Context, res *ResolvedIdentity) (*MyPermissions, error) {
 	mp := &MyPermissions{
-		UserID:       res.User.ID,
-		Username:     res.User.Username,
-		DisplayName:  res.User.DisplayName,
-		OrgID:        res.User.OrgID,
-		Groups:       res.EffectiveGroups,
-		Roles:        res.Roles,
-		Clearance:    res.EffectiveClearance,
-		Markings:     res.EffectiveMarkings,
-		Applications: []string{},
-		Ontologies:   map[string][]string{},
-		Resources:    []string{},
+		UserID:             res.User.ID,
+		Username:           res.User.Username,
+		DisplayName:        res.User.DisplayName,
+		OrgID:              res.User.OrgID,
+		Groups:             res.EffectiveGroups,
+		Roles:              res.Roles,
+		Clearance:          res.EffectiveClearance,
+		Markings:           res.EffectiveMarkings,
+		DeclassifyMarkings: res.EffectiveDeclassifyMarkings,
+		Applications:       []string{},
+		Ontologies:         map[string][]string{},
+		Resources:          []string{},
 	}
 	subj := identityToFGA(ctx, res.User)
 	if s.FGA != nil && s.FGA.enabled() {

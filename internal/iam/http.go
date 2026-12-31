@@ -172,6 +172,9 @@ func (h *Handler) Routes() http.Handler {
 		// Multi-dimensional CBAC Markings management
 		r.Get("/markings", h.requireAuth(h.handleListMarkings))
 		r.Post("/markings", h.requireAdmin(h.handleUpsertMarking))
+		r.Get("/markings/declassify-grants", h.requireAdmin(h.handleListDeclassifyGrants))
+		r.Post("/markings/declassify-grants", h.requireAdmin(h.handleCreateDeclassifyGrant))
+		r.Delete("/markings/declassify-grants/{id}", h.requireAdmin(h.handleDeleteDeclassifyGrant))
 		r.Put("/markings/{id}", h.requireAdmin(h.handleUpsertMarking))
 		r.Delete("/markings/{id}", h.requireAdmin(h.handleDeleteMarking))
 		r.Get("/markings/{id}/assignments", h.requireAdmin(h.handleListMarkingAssignments))
@@ -717,15 +720,16 @@ func (h *Handler) handleVerifyPAT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active":    true,
-		"claims":    claims,
-		"username":  res.User.Username,
-		"orgId":     res.User.OrgID,
-		"kind":      res.User.Kind,
-		"groups":    res.EffectiveGroups,
-		"roles":     res.Roles,
-		"clearance": res.EffectiveClearance,
-		"markings":  res.EffectiveMarkings,
+		"active":             true,
+		"claims":             claims,
+		"username":           res.User.Username,
+		"orgId":              res.User.OrgID,
+		"kind":               res.User.Kind,
+		"groups":             res.EffectiveGroups,
+		"roles":              res.Roles,
+		"clearance":          res.EffectiveClearance,
+		"markings":           res.EffectiveMarkings,
+		"declassifyMarkings": res.EffectiveDeclassifyMarkings,
 	})
 }
 

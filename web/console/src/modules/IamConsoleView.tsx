@@ -16,10 +16,13 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  createDeclassifyGrant,
+  deleteDeclassifyGrant,
   discoverIdentityProviders,
   iamRequest,
   importSAMLMetadata,
   isForbidden,
+  listDeclassifyGrants,
   listOntologies,
   listSCIMTokens,
   samlMetadataUrl,
@@ -30,7 +33,7 @@ import { AccessRecertificationPanel } from "../components/AccessRecertificationP
 import { ScimDirectorySyncPanel } from "../components/ScimDirectorySyncPanel";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
 import { TenantGovernancePanel } from "../components/TenantGovernancePanel";
-import type { CompiledOntology, ProviderDiscoveryMatch } from "../types";
+import type { CompiledOntology, MarkingDeclassifyGrant, ProviderDiscoveryMatch } from "../types";
 import {
   Badge,
   Button,
@@ -277,6 +280,13 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
   const [markings, setMarkings] = useState<IamMarking[]>([]);
   const [selectedMarkingId, setSelectedMarkingId] = useState<string>("");
   const [markingAssignments, setMarkingAssignments] = useState<IamMarkingAssignment[]>([]);
+  const [declassifyGrants, setDeclassifyGrants] = useState<MarkingDeclassifyGrant[]>([]);
+  const [declassifyForm, setDeclassifyForm] = useState<{
+    markingId: string;
+    subjectType: "user" | "group" | "role";
+    subjectId: string;
+    expiresAt: string;
+  }>({ markingId: "", subjectType: "user", subjectId: "", expiresAt: "" });
   const [createMarkingOpen, setCreateMarkingOpen] = useState(false);
   const [newMarking, setNewMarking] = useState({
     category: "COMPARTMENT",
@@ -390,11 +400,12 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
 
       let lacking: OutstandingRights | null = null;
       let lackingError = "";
-      const [mdl, tups, mks, scimRes] = await Promise.all([
+      const [mdl, tups, mks, scimRes, decGrants] = await Promise.all([
         iamRequest<{ modelId: string; model: unknown }>(session, "/fga/model").catch(() => null),
         iamRequest<{ tuples: FgaTuple[] }>(session, "/fga/tuples").catch(() => ({ tuples: [] })),
         iamRequest<{ markings: IamMarking[] }>(session, "/markings").catch(() => ({ markings: [] })),
         listSCIMTokens(session).catch(() => ({ orgId: "default", endpoint: "", tokens: [] })),
+        listDeclassifyGrants(session).catch(() => [] as MarkingDeclassifyGrant[]),
         iamRequest<OutstandingRights>(session, "/fga/tuples/outstanding").then(
           (res) => {
             lacking = res;
@@ -411,7 +422,12 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
       setFgaTuples(tups.tuples || []);
       const mkList = mks.markings || [];
       setMarkings(mkList);
+      setDeclassifyGrants(decGrants || []);
       setSelectedMarkingId((prev) => (prev && mkList.some((m) => m.id === prev) ? prev : mkList[0]?.id || ""));
+      setDeclassifyForm((prev) => ({
+        ...prev,
+        markingId: prev.markingId && mkList.some((m) => m.id === prev.markingId) ? prev.markingId : mkList[0]?.id || "",
+      }));
       setScimActiveCount((scimRes.tokens ?? []).filter((tk) => tk.status === "ACTIVE").length);
     } catch (e) {
       setErrMsg(translateApiError(e, t));
@@ -964,6 +980,15 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                     </div>
                   </div>
 
+                  <div data-testid="iam-dual-mode-cbac-banner">
+                    <Callout tone="info">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="font-semibold text-[12.5px]">{t("dualMarkingsDeclassify.dualModeBadge")}</div>
+                        <div className="text-[12px]">{t("dualMarkingsDeclassify.dualModeHint")}</div>
+                      </div>
+                    </Callout>
+                  </div>
+
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
                     <Card className="xl:col-span-7 overflow-hidden">
                       <CardHeader
@@ -1010,9 +1035,14 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                                       </span>
                                     </td>
                                     <td>
-                                      <Badge tone={mk.category === "CLASSIFICATION" ? "red" : mk.category === "EXPORT_CONTROL" ? "amber" : "blue"}>
-                                        {t(`iam.markingCat_${mk.category}`, { defaultValue: mk.category })}
-                                      </Badge>
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <Badge tone={mk.category === "CLASSIFICATION" ? "red" : mk.category === "EXPORT_CONTROL" ? "amber" : "blue"}>
+                                          {t(`iam.markingCat_${mk.category}`, { defaultValue: mk.category })}
+                                        </Badge>
+                                        <Badge tone={mk.category === "ORGANIZATION" ? "green" : "neutral"} mono>
+                                          {mk.category === "ORGANIZATION" ? "OR" : "AND"}
+                                        </Badge>
+                                      </div>
                                     </td>
                                     <td>
                                       <div className="font-medium text-[12.5px]">{mk.displayName}</div>
@@ -1185,6 +1215,183 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                       </CardBody>
                     </Card>
                   </div>
+
+                  <Card className="overflow-hidden" data-testid="iam-declassify-grants-panel">
+                    <CardHeader
+                      title={
+                        <>
+                          <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
+                          {t("dualMarkingsDeclassify.panelTitle")} ({declassifyGrants.length})
+                        </>
+                      }
+                      subtitle={t("dualMarkingsDeclassify.panelSubtitle")}
+                    />
+                    <CardBody className="flex flex-col gap-3">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                        <div className="md:col-span-3">
+                          <FieldLabel>{t("dualMarkingsDeclassify.colMarking")}</FieldLabel>
+                          <Select
+                            value={declassifyForm.markingId}
+                            onChange={(e) => setDeclassifyForm({ ...declassifyForm, markingId: e.target.value })}
+                            className="w-full"
+                            data-testid="declassify-marking-select"
+                          >
+                            <option value="">—</option>
+                            {markings.map((mk) => (
+                              <option key={mk.id} value={mk.id}>
+                                {mk.id}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <FieldLabel>{t("iam.markingGrantSubjectType")}</FieldLabel>
+                          <Select
+                            value={declassifyForm.subjectType}
+                            onChange={(e) =>
+                              setDeclassifyForm({
+                                ...declassifyForm,
+                                subjectType: e.target.value as "user" | "group" | "role",
+                                subjectId: "",
+                              })
+                            }
+                            className="w-full"
+                            data-testid="declassify-subject-type-select"
+                          >
+                            <option value="user">{t("iam.markingSubjectUser")}</option>
+                            <option value="group">{t("iam.markingSubjectGroup")}</option>
+                            <option value="role">{t("dualMarkingsDeclassify.subjectRole")}</option>
+                          </Select>
+                        </div>
+                        <div className="md:col-span-3">
+                          <FieldLabel>{t("iam.markingGrantSubject")}</FieldLabel>
+                          <Select
+                            value={declassifyForm.subjectId}
+                            onChange={(e) => setDeclassifyForm({ ...declassifyForm, subjectId: e.target.value })}
+                            className="w-full"
+                            data-testid="declassify-subject-id-select"
+                          >
+                            <option value="">—</option>
+                            {declassifyForm.subjectType === "user"
+                              ? users.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.displayName} ({u.username})
+                                  </option>
+                                ))
+                              : declassifyForm.subjectType === "group"
+                                ? groups.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.displayName} ({g.name})
+                                    </option>
+                                  ))
+                                : roles.map((rl) => (
+                                    <option key={rl.id} value={rl.id}>
+                                      {rl.displayName} ({rl.name})
+                                    </option>
+                                  ))}
+                          </Select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <FieldLabel>{t("recertification.expiresAtLabel")}</FieldLabel>
+                          <Input
+                            type="datetime-local"
+                            value={declassifyForm.expiresAt}
+                            onChange={(e) => setDeclassifyForm({ ...declassifyForm, expiresAt: e.target.value })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <Button
+                            variant="primary"
+                            className="w-full"
+                            disabled={!declassifyForm.markingId || !declassifyForm.subjectId}
+                            data-testid="declassify-grant-submit-btn"
+                            onClick={async () => {
+                              try {
+                                await createDeclassifyGrant(session, {
+                                  markingId: declassifyForm.markingId,
+                                  subjectType: declassifyForm.subjectType,
+                                  subjectId: declassifyForm.subjectId,
+                                  expiresAt: declassifyForm.expiresAt
+                                    ? new Date(declassifyForm.expiresAt).toISOString()
+                                    : undefined,
+                                });
+                                toast(
+                                  t("dualMarkingsDeclassify.toastGranted", { marking: declassifyForm.markingId }),
+                                  { tone: "success" },
+                                );
+                                setDeclassifyForm({ ...declassifyForm, subjectId: "", expiresAt: "" });
+                                await loadAll();
+                              } catch (e) {
+                                toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                              }
+                            }}
+                          >
+                            {t("dualMarkingsDeclassify.grantBtn")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {declassifyGrants.length === 0 ? (
+                        <div className="py-4 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                          {t("dualMarkingsDeclassify.emptyGrants")}
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="console-table" data-testid="declassify-grants-table">
+                            <thead>
+                              <tr>
+                                <th>{t("dualMarkingsDeclassify.colMarking")}</th>
+                                <th>{t("dualMarkingsDeclassify.colSubject")}</th>
+                                <th>{t("dualMarkingsDeclassify.colExpires")}</th>
+                                <th>{t("dualMarkingsDeclassify.colGrantedBy")}</th>
+                                <th style={{ width: 92 }} />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {declassifyGrants.map((g) => (
+                                <tr key={g.id}>
+                                  <td className="font-mono-num text-[12px] font-semibold">{g.markingId}</td>
+                                  <td>
+                                    <div className="flex items-center gap-1.5">
+                                      <Badge
+                                        tone={g.subjectType === "user" ? "green" : g.subjectType === "group" ? "blue" : "amber"}
+                                        mono
+                                      >
+                                        {g.subjectType}
+                                      </Badge>
+                                      <span className="font-mono-num text-[12px]">{g.subjectName || g.subjectId}</span>
+                                    </div>
+                                  </td>
+                                  <td className="font-mono-num text-[12px]">
+                                    {g.expiresAt ? new Date(g.expiresAt).toLocaleString() : t("dualMarkingsDeclassify.permanent")}
+                                  </td>
+                                  <td className="font-mono-num text-[12px]">{g.grantedBy || "—"}</td>
+                                  <td>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={async () => {
+                                        try {
+                                          await deleteDeclassifyGrant(session, g.id);
+                                          toast(t("dualMarkingsDeclassify.toastRevoked"), { tone: "warning" });
+                                          await loadAll();
+                                        } catch (e) {
+                                          toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                                        }
+                                      }}
+                                    >
+                                      {t("dualMarkingsDeclassify.revokeBtn")}
+                                    </Button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </CardBody>
+                  </Card>
                 </>
               )}
 

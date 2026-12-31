@@ -440,6 +440,25 @@ func (e *Engine) Undo(ctx context.Context, audit AuditStore, req UndoRequest) (*
 		}
 	}
 
+	// Enforce controlled CBAC declassification when an undo removes markings from live objects.
+	undoPrincipal := actorPrincipal(req.Actor)
+	for _, ed := range revEdits {
+		if !ed.SetMarkings || ed.Op != objstore.OpModify {
+			continue
+		}
+		var curMarks []string
+		if cur := liveObjs[ed.Ref]; cur != nil {
+			curMarks = cur.Markings
+		} else if del := deletedObjs[ed.Ref]; del != nil {
+			curMarks = del.Markings
+		}
+		if len(authz.RemovedMarkings(curMarks, ed.Markings)) > 0 {
+			if _, derr := authz.ValidateMarkingDeclassification(undoPrincipal, curMarks, ed.Markings, req.Actor.Justification); derr != nil {
+				return nil, derr
+			}
+		}
+	}
+
 	undoRID := newActionRID()
 	params := map[string]any{
 		"revertedActionRid": origRun.ActionRID,

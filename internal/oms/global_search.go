@@ -479,7 +479,7 @@ ORDER BY updated_at DESC`, orgID, pattern)
 		rows, err := tx.Query(ctx, `
 SELECT id, ontology, name, display_name, description, markings
 FROM pipeline.dataset
-WHERE org_id = $1 AND markings <@ $2::text[]
+WHERE org_id = $1 AND `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$2::text[]")+`
   AND ($3 = '' OR LOWER(name) LIKE $3 ESCAPE '\' OR LOWER(display_name) LIKE $3 ESCAPE '\' OR LOWER(description) LIKE $3 ESCAPE '\' OR LOWER(ontology) LIKE $3 ESCAPE '\')
 ORDER BY updated_at DESC`, orgID, callerMarks, pattern)
 		if err != nil {
@@ -557,7 +557,7 @@ ORDER BY r.updated_at DESC`, orgID, p.ID, groups, pattern)
 		rows, err := tx.Query(ctx, `
 SELECT id, ontology, api_name, display_name, description, markings
 FROM media.media_set
-WHERE org_id = $1 AND markings <@ $2::text[]
+WHERE org_id = $1 AND `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$2::text[]")+`
   AND ($3 = '' OR LOWER(api_name) LIKE $3 ESCAPE '\' OR LOWER(display_name) LIKE $3 ESCAPE '\' OR LOWER(description) LIKE $3 ESCAPE '\' OR LOWER(ontology) LIKE $3 ESCAPE '\')
 ORDER BY updated_at DESC`, orgID, callerMarks, pattern)
 		if err != nil {

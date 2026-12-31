@@ -334,6 +334,36 @@ func run() error {
 		}
 	}()
 	slog.Info("compass trash retention sweeper started", "interval", trashPurgeInterval)
+	finopsBudgetInterval := envDuration("ONTO_FINOPS_BUDGET_EVAL_INTERVAL", 5*time.Minute)
+	go func() {
+		evalOnce := func() {
+			orgs, err := activeOrgs(ctx)
+			if err != nil {
+				slog.Warn("finops budget evaluator: failed to list orgs", "err", err)
+				return
+			}
+			for _, orgID := range orgs {
+				orgCtx := tenant.WithOrg(ctx, orgID)
+				if res, err := oms.EvaluateFinOpsBudgetsForPool(orgCtx, pool, notifySvc); err != nil {
+					slog.Warn("finops budget evaluation failed", "org", orgID, "err", err)
+				} else if res != nil && res.NewAlerts > 0 {
+					slog.Info("finops budget alerts emitted", "org", orgID, "evaluated", res.Evaluated, "newAlerts", res.NewAlerts)
+				}
+			}
+		}
+		evalOnce()
+		ticker := time.NewTicker(finopsBudgetInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				evalOnce()
+			}
+		}
+	}()
+	slog.Info("finops budget evaluator started", "interval", finopsBudgetInterval)
 	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
 		archiveSched := &audit.ArchiveScheduler{
 			Archiver: &audit.Archiver{

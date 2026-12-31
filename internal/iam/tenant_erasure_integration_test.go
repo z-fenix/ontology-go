@@ -63,6 +63,8 @@ var organizationSeed = []string{
 	`INSERT INTO pipeline.run (org_id, id, pipeline_id, ontology, pipeline_name, mode, status) VALUES ($1, $1 || '-run', $1 || '-pipe', 'probe', 'people', 'RUN', 'SUCCEEDED')`,
 	`INSERT INTO indexer.sync_quarantine (org_id, id, ontology, object_type, row_pk, row_payload, failure_reason) VALUES ($1, $1 || '-quar', 'probe', 'Person', 'P-1', '{"name":"Jane Doe"}', 'state')`,
 	`INSERT INTO ops.health_circuit_override (org_id, id, ontology, object_type, justification, overridden_by, expires_at) VALUES ($1, $1 || '-ovr', 'probe', 'Person', 'incident', 'alice', now())`,
+	`INSERT INTO ops.finops_budget (id, org_id, name, scope_kind, scope_id, period, metric, limit_value, warn_percent, enforcement_mode) VALUES ($1 || '-bud', $1, 'Probe Budget', 'ORGANIZATION', '*', 'MONTHLY', 'AI_COST_CNY', 100.0, 80, 'WARN_ONLY')`,
+	`INSERT INTO ops.finops_budget_alert (id, org_id, budget_id, period_key, severity, used_value, limit_value, utilization_ratio) VALUES ($1 || '-balt', $1, $1 || '-bud', '2026-12', 'WARN', 85.0, 100.0, 0.85)`,
 	`INSERT INTO agent.session (org_id, session_id, ontology, actor_id) VALUES ($1, $1 || '-agent', 'probe', 'alice')`,
 	`INSERT INTO agent.message (org_id, message_id, session_id, seq, role, content_json) VALUES ($1, $1 || '-msg', $1 || '-agent', 1, 'user', '{"text":"Who is Jane Doe?"}')`,
 	`INSERT INTO agent.execution_trace (org_id, id, ontology, kind, actor_id, status, input_json) VALUES ($1, $1 || '-trace', 'probe', 'AGENT_TURN', 'alice', 'SUCCEEDED', '{"text":"Who is Jane Doe?"}')`,
@@ -93,6 +95,7 @@ var organizationSeed = []string{
 	`INSERT INTO iam.saml_consumed_assertion (org_id, provider_id, assertion_id, expires_at) VALUES ($1, $1 || '-idp', $1 || '-assertion', now())`,
 	`INSERT INTO iam.marking (org_id, id, category, name, display_name) VALUES ($1, $1 || '-mark', 'COMPARTMENT', $1, 'M')`,
 	`INSERT INTO iam.principal_marking (org_id, marking_id, subject_type, subject_id) VALUES ($1, $1 || '-mark', 'user', $1 || '-user')`,
+	`INSERT INTO iam.marking_declassify_grant (id, org_id, marking_id, subject_type, subject_id, granted_by) VALUES ($1 || '-decl', $1, $1 || '-mark', 'user', $1 || '-user', 'alice')`,
 	`INSERT INTO iam.session (org_id, id, user_id, expires_at) VALUES ($1, $1 || '-session', $1 || '-user', now() + interval '1 hour')`,
 
 	// records that must be kept

@@ -13,6 +13,7 @@ import {
 import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, SegmentedControl, Spinner } from "../design-system";
 import { ActionUndoModal } from "../components/ActionUndoModal";
 import { FinOpsAttributionPanel } from "../components/FinOpsAttributionPanel";
+import { FinOpsBudgetsPanel } from "../components/FinOpsBudgetsPanel";
 import { AutomateOpsPanel, PipelineWritebackOpsPanel } from "../components/PipelineAndAutomateOpsPanel";
 import { QuarantineTriageDrawer } from "../components/QuarantineTriageDrawer";
 import { getCurrentLocale } from "../i18n";
@@ -130,7 +131,12 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
 
       {tab === "pipelines" && <PipelineWritebackOpsPanel session={session} />}
       {tab === "automations" && <AutomateOpsPanel session={session} actionTypes={Object.keys(ontology.actionTypes ?? {}).sort()} />}
-      {tab === "finops" && <FinOpsAttributionPanel session={session} />}
+      {tab === "finops" && (
+        <div className="flex flex-col gap-4">
+          <FinOpsAttributionPanel session={session} />
+          <FinOpsBudgetsPanel session={session} />
+        </div>
+      )}
 
       {tab === "telemetry" && (
         <>

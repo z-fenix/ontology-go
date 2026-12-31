@@ -77,6 +77,7 @@ type ExpiredGrantsReport struct {
 	GroupMembers      int `json:"groupMembers"`
 	RoleAssignments   int `json:"roleAssignments"`
 	PrincipalMarkings int `json:"principalMarkings"`
+	DeclassifyGrants  int `json:"declassifyGrants"`
 	CipherLicenses    int `json:"cipherLicenses"`
 	PurposeGrants     int `json:"purposeGrants"`
 	EmergencySessions int `json:"emergencySessions"`
@@ -481,11 +482,14 @@ func (p *Platform) checkExpiredGrants(ctx context.Context, r *Report, orgs []str
 	if err := countPerOrg("iam.purpose_grant", `SELECT count(*) FROM iam.purpose_grant WHERE org_id = $1 AND expires_at IS NOT NULL AND expires_at <= $2`, &eg.PurposeGrants); err != nil {
 		return err
 	}
+	if err := countPerOrg("iam.marking_declassify_grant", `SELECT count(*) FROM iam.marking_declassify_grant WHERE org_id = $1 AND expires_at IS NOT NULL AND expires_at <= $2`, &eg.DeclassifyGrants); err != nil {
+		return err
+	}
 	if err := countPerOrg("iam.emergency_access_session", `SELECT count(*) FROM iam.emergency_access_session WHERE org_id = $1 AND status = 'ACTIVE' AND expires_at <= $2`, &eg.EmergencySessions); err != nil {
 		return err
 	}
 
-	eg.Total = eg.GroupMembers + eg.RoleAssignments + eg.PrincipalMarkings + eg.CipherLicenses + eg.PurposeGrants + eg.EmergencySessions
+	eg.Total = eg.GroupMembers + eg.RoleAssignments + eg.PrincipalMarkings + eg.DeclassifyGrants + eg.CipherLicenses + eg.PurposeGrants + eg.EmergencySessions
 	if eg.Total > 0 {
 		r.ExpiredGrants = eg
 	}

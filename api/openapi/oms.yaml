@@ -2134,6 +2134,151 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/finops/budgets:
+    get:
+      operationId: listFinOpsBudgets
+      summary: List configured tenant FinOps budget guardrails with live utilization metrics
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Configured FinOps budgets and live utilization ratios.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: upsertFinOpsBudget
+      summary: Create or update a proactive FinOps budget guardrail (WARN_ONLY or HARD_CAP)
+      tags:
+      - operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: FinOps budget created or updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '428':
+          description: Temporary override justification required (>= 8 characters).
+  /api/v1/finops/budgets/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: updateFinOpsBudget
+      summary: Update a FinOps budget guardrail or configure a time-bounded temporary override
+      tags:
+      - operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: FinOps budget updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '428':
+          description: Temporary override justification required (>= 8 characters).
+    delete:
+      operationId: deleteFinOpsBudget
+      summary: Delete a FinOps budget guardrail
+      tags:
+      - operations
+      responses:
+        '200':
+          description: FinOps budget deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/finops/budgets/alerts:
+    get:
+      operationId: listFinOpsBudgetAlerts
+      summary: List deduplicated proactive FinOps budget warning and breach alerts
+      tags:
+      - operations
+      parameters:
+      - name: budgetId
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+      responses:
+        '200':
+          description: Recent FinOps budget threshold alerts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/finops/budgets/evaluate:
+    post:
+      operationId: evaluateFinOpsBudgets
+      summary: Immediately evaluate all enabled tenant FinOps budgets, refresh Prometheus utilization gauges, and emit deduplicated alerts
+      tags:
+      - operations
+      responses:
+        '200':
+          description: FinOps budget evaluation summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/packages/preflight-diff:
     post:
       operationId: preflightPackageDiff
@@ -2465,6 +2610,49 @@ paths:
           description: Mandatory compliance justification required when dryRun=false.
         '503':
           description: 'COLUMN_USE_UNKNOWN: the use of the columns could not be checked, so none was dropped.'
+  /api/v1/ontologies/{ont}/storage/reconcile-schema:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: reconcileStorageSchema
+      summary: Idempotently reconcile missing physical columns and declared indexes in obj.* tables against the active compiled ontology
+      description: >-
+        Inspects active materialized ObjectTypes and JoinTable LinkTypes against PostgreSQL pg_attribute and
+        pg_indexes catalogs. Performs additive ADD COLUMN IF NOT EXISTS and concurrent index creation when
+        dryRun=false, and strictly fails closed with HTTP 409 COLUMN_TYPE_CONFLICT if any existing physical
+        column has an incompatible PostgreSQL type.
+      tags:
+      - operations
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                objectType:
+                  type: string
+                dryRun:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: Physical storage schema reconciliation preview or applied summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'COLUMN_TYPE_CONFLICT: an existing physical column has a PostgreSQL type incompatible with the active ontology.'
   /api/v1/ontologies/{ont}/functions/tests/run:
     parameters:
     - name: ont

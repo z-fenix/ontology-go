@@ -429,7 +429,7 @@ func find(ctx context.Context, db DB, ont *spec.CompiledOntology, typ string, f 
 			return nil, "", nil
 		}
 		args = append(args, nonNilStrings(markings))
-		conds = append(conds, fmt.Sprintf(`"_markings" <@ $%d::text[]`, len(args)))
+		conds = append(conds, dualModeMarkingsSQL(`"_markings"`, fmt.Sprintf(`$%d::text[]`, len(args))))
 	}
 	for _, name := range sortedKeys(f.Eq) {
 		c, err := m.lookup(name)

@@ -358,7 +358,7 @@ func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(fun
 	return strings.Join(parts, ", "), scanFn, nil
 }
 
-// tenantAndMarkingsCond enforces multi-tenant row isolation (`_org_id`) and Mandatory AND CBAC Markings (`_markings`).
+// tenantAndMarkingsCond enforces multi-tenant row isolation (`_org_id`) and dual-mode CBAC Markings (`_markings`).
 func (b *builder) tenantAndMarkingsCond(m *tableMeta, alias string) (string, error) {
 	if b.enforceMarkings && !satisfiesAllMarkings(b.markings, m.ot.Markings) {
 		return "FALSE", nil
@@ -368,7 +368,7 @@ func (b *builder) tenantAndMarkingsCond(m *tableMeta, alias string) (string, err
 		conds = append(conds, ident(alias, "_org_id")+" = "+b.raw(b.orgID, "::text"))
 	}
 	if b.enforceMarkings && !m.ot.IsVirtual() {
-		conds = append(conds, ident(alias, "_markings")+" <@ "+b.raw(nonNilStrings(b.markings), "::text[]"))
+		conds = append(conds, dualModeMarkingsSQL(ident(alias, "_markings"), b.raw(nonNilStrings(b.markings), "::text[]")))
 	}
 	if len(conds) == 0 {
 		return "TRUE", nil

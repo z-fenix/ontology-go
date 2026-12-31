@@ -759,6 +759,33 @@ func (s *Service) executeSecurityChange(ctx context.Context, approver *ResolvedI
 			}
 			s.notifyIAM(ctx, "marking_unassigned:"+req.TargetID)
 			return map[string]any{"unassigned": req.TargetID}, nil
+		case "declassify_grant":
+			var exp *time.Time
+			if raw := strFromMap(req.Payload, "expiresAt"); raw != "" {
+				if parsed, perr := time.Parse(time.RFC3339, raw); perr == nil {
+					exp = &parsed
+				}
+			}
+			saved, derr := s.declassifyStore().UpsertDeclassifyGrant(ctx, DeclassifyGrant{
+				OrgID:       orgID,
+				MarkingID:   firstNonEmpty(strFromMap(req.Payload, "markingId"), req.TargetID),
+				SubjectType: strFromMap(req.Payload, "subjectType"),
+				SubjectID:   strFromMap(req.Payload, "subjectId"),
+				ExpiresAt:   exp,
+				GrantedBy:   approver.User.Username,
+			})
+			if derr != nil {
+				return nil, derr
+			}
+			s.notifyIAM(ctx, "declassify_grant_changed:"+saved.MarkingID)
+			return map[string]any{"grant": saved}, nil
+		case "declassify_revoke":
+			gid := strFromMap(req.Payload, "grantId")
+			if derr := s.declassifyStore().DeleteDeclassifyGrant(ctx, orgID, gid); derr != nil {
+				return nil, derr
+			}
+			s.notifyIAM(ctx, "declassify_grant_revoked:"+req.TargetID)
+			return map[string]any{"deleted": gid}, nil
 		default:
 			cat := strFromMap(req.Payload, "category")
 			name := strFromMap(req.Payload, "name")

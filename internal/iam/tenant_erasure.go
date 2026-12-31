@@ -83,6 +83,7 @@ var erasureCategories = []erasureCategory{
 	{name: "automations", tables: []string{"automate.geofence_membership", "automate.mute_window", "automate.digest_bucket", "automate.dead_letter", "automate.partition_cursor", "automate.run", "automate.run_history",
 		"automate.schedule_tick", "automate.trigger_state", "automate.trigger_watch"}},
 	{name: "healthChecks", tables: []string{"ops.health_alert", "ops.health_check_result", "ops.health_circuit_override"}},
+	{name: "finopsBudgets", tables: []string{"ops.finops_budget_alert", "ops.finops_budget"}},
 	{name: "agentSessions", tables: []string{"agent.approval", "agent.event", "agent.message_feedback", "agent.message", "agent.tool_call",
 		"agent.tool_spill", "agent.turn", "agent.session", "agent.autonomous_run", "agent.execution_span", "agent.execution_trace"}},
 	{name: "agentMemory", tables: []string{"agent.memory", "agent.domain_memory"}},
@@ -108,7 +109,7 @@ var erasureCategories = []erasureCategory{
 		"oms.branch_protection", "oms.code_rule", "oms.code_sequence", "oms.type_registry", "oms.migration_backfill_job", "oms.applied_migration", "oms.branch",
 		"oms.ontology_version_file", "oms.ontology_version", "oms.ontology"}},
 
-	{name: "securityPolicies", tables: []string{"oms.egress_policy", "iam.checkpoint_policy", "iam.security_governance_policy", "iam.access_review_item", "iam.access_review_campaign", "iam.cipher_license", "iam.service_principal_grant", "iam.emergency_access_session", "iam.purpose_grant", "iam.access_purpose"}},
+	{name: "securityPolicies", tables: []string{"oms.egress_policy", "iam.checkpoint_policy", "iam.security_governance_policy", "iam.access_review_item", "iam.access_review_campaign", "iam.cipher_license", "iam.service_principal_grant", "iam.emergency_access_session", "iam.marking_declassify_grant", "iam.purpose_grant", "iam.access_purpose"}},
 	{name: "quotas", tables: []string{"iam.organization_quota"}},
 	{name: "scimTokens", tables: []string{"iam.scim_token"}},
 	{name: "samlAssertions", tables: []string{"iam.saml_consumed_assertion"}},

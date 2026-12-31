@@ -165,7 +165,8 @@ func (h *Handler) upsertProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r)
-	saved, err := h.compass.UpsertProject(r.Context(), CompassProject{
+	just := requestJustificationHeader(r)
+	saved, err := h.compass.UpsertProjectWithPrincipal(r.Context(), CompassProject{
 		ID:             strings.TrimSpace(in.ID),
 		ParentID:       strings.TrimSpace(in.ParentID),
 		Slug:           strings.TrimSpace(in.Slug),
@@ -175,7 +176,7 @@ func (h *Handler) upsertProject(w http.ResponseWriter, r *http.Request) {
 		Markings:       in.Markings,
 		Members:        in.Members,
 		CreatedBy:      p.ID,
-	}, p.Markings)
+	}, p, just)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -229,7 +230,7 @@ func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) {
 	if in.Members != nil {
 		next.Members = *in.Members
 	}
-	saved, err := h.compass.UpsertProject(r.Context(), next, p.Markings)
+	saved, err := h.compass.UpsertProjectWithPrincipal(r.Context(), next, p, requestJustificationHeader(r))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -569,7 +570,22 @@ func (s *CompassStore) GetProject(ctx context.Context, idOrSlug string, callerMa
 	return found, nil
 }
 
+func requestJustificationHeader(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if j := strings.TrimSpace(r.Header.Get(auth.HeaderJustification)); j != "" {
+		return j
+	}
+	return strings.TrimSpace(r.Header.Get(audit.HeaderJustification))
+}
+
 func (s *CompassStore) UpsertProject(ctx context.Context, proj CompassProject, callerMarks []string) (*CompassProject, error) {
+	return s.UpsertProjectWithPrincipal(ctx, proj, auth.Principal{ID: proj.CreatedBy, Markings: callerMarks}, "")
+}
+
+func (s *CompassStore) UpsertProjectWithPrincipal(ctx context.Context, proj CompassProject, principal auth.Principal, justification string) (*CompassProject, error) {
+	callerMarks := principal.Markings
 	if !validProjectSlugRe.MatchString(proj.Slug) {
 		return nil, apperr.BadRequest("INVALID_PROJECT_SLUG", "slug %q must match %s", proj.Slug, validProjectSlugRe.String())
 	}
@@ -630,12 +646,18 @@ func (s *CompassStore) UpsertProject(ctx context.Context, proj CompassProject, c
 			}
 		}
 		targetID := proj.ID
+		var removedMarks []string
 		if existingTarget != nil {
 			targetID = existingTarget.ID
 			if resolvedCur, ok := resolved[existingTarget.ID]; ok {
 				if !authz.SatisfiesMarkings(normCaller, resolvedCur.EffectiveMarkings) {
 					return apperr.NotFound("project %q not found", proj.Slug)
 				}
+			}
+			var derr error
+			removedMarks, derr = authz.CheckDeclassificationAuthority(principal, existingTarget.Markings, marks, justification)
+			if derr != nil {
+				return derr
 			}
 		}
 		if targetID == "" {
@@ -723,6 +745,28 @@ RETURNING id`,
 					return apperr.Conflict("PROJECT_SLUG_EXISTS", "project slug %q already exists", proj.Slug)
 				}
 				return err
+			}
+			if len(removedMarks) > 0 {
+				if _, cerr := audit.AppendCheckpointEventTx(ctx, tx, audit.CheckpointEventInput{
+					OrgID:         orgID,
+					ScopeKind:     "MARKING_DECLASSIFY",
+					Actor:         principal.ID,
+					ActorRoles:    principal.Roles,
+					ResourceType:  "CompassProject",
+					ResourceID:    savedID,
+					ActionName:    "compass.project.declassify",
+					Justification: strings.TrimSpace(justification),
+					Outcome:       "ALLOWED",
+					Metadata: map[string]any{
+						"eventType":       "MARKING_DECLASSIFY",
+						"projectSlug":     proj.Slug,
+						"beforeMarkings":  authz.NormalizeMarkings(existingTarget.Markings),
+						"afterMarkings":   marks,
+						"removedMarkings": removedMarks,
+					},
+				}); cerr != nil {
+					return cerr
+				}
 			}
 			return nil
 		}

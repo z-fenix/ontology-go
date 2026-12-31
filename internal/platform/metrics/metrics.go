@@ -330,6 +330,12 @@ var (
 		Help: "Current number of unresolved QUARANTINED rows awaiting steward triage, by org, ontology, and source (indexer|pipeline).",
 	}, []string{"org", "ontology", "source"})
 
+	// FinOpsBudgetUtilization reports the live usage/limit utilization ratio for configured FinOps budgets.
+	FinOpsBudgetUtilization = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_finops_budget_utilization_ratio",
+		Help: "Current FinOps budget utilization ratio (used / effective_limit), by org_id, budget_id, scope_kind, scope_id, metric, and period.",
+	}, []string{"org_id", "budget_id", "scope_kind", "scope_id", "metric", "period"})
+
 	// FGASyncErrors counts permission sync failures by stage: those of fga-sync (settle|full|outbox|ontology) and those
 	// of iam-service (iam: OpenFGA did not get a change yet; iam_refused: OpenFGA refuses a grant).
 	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -467,7 +473,7 @@ func init() {
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
-		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks, DataHealthInvariantViolations, QuarantineBacklogRows,
+		PipelineRuns, PipelineQuarantinedRows, PipelineCircuitOpenBlocks, DataHealthInvariantViolations, QuarantineBacklogRows, FinOpsBudgetUtilization,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
@@ -986,4 +992,23 @@ func CountEmergencyAccessActivated(org string) {
 		org = "default"
 	}
 	IAMEmergencyAccessActivations.WithLabelValues(org).Inc()
+}
+
+// SetFinOpsBudgetUtilization updates the live utilization ratio gauge for one FinOps budget.
+func SetFinOpsBudgetUtilization(orgID, budgetID, scopeKind, scopeID, metric, period string, ratio float64) {
+	if orgID == "" {
+		orgID = "default"
+	}
+	if ratio < 0 {
+		ratio = 0
+	}
+	FinOpsBudgetUtilization.WithLabelValues(orgID, budgetID, scopeKind, scopeID, metric, period).Set(ratio)
+}
+
+// DeleteFinOpsBudgetUtilization removes the utilization gauge series for a deleted or disabled budget.
+func DeleteFinOpsBudgetUtilization(orgID, budgetID, scopeKind, scopeID, metric, period string) {
+	if orgID == "" {
+		orgID = "default"
+	}
+	FinOpsBudgetUtilization.DeleteLabelValues(orgID, budgetID, scopeKind, scopeID, metric, period)
 }

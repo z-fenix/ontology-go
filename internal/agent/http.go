@@ -159,6 +159,8 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				Roles:              p.Roles,
 				Clearance:          p.Clearance,
 				Markings:           p.Markings,
+				DeclassifyMarkings: p.DeclassifyMarkings,
+				Justification:      requestJustificationHeader(r),
 				Purpose:            p.Purpose,
 				EmergencySessionID: p.EmergencySessionID,
 				Ontologies:         p.AllowedOntologies,
@@ -185,6 +187,8 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				Roles:              auth.SplitList(r.Header.Get("X-Actor-Roles")),
 				Clearance:          strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
 				Markings:           auth.SplitList(r.Header.Get("X-Actor-Markings")),
+				DeclassifyMarkings: auth.SplitList(r.Header.Get("X-Actor-Declassify-Markings")),
+				Justification:      requestJustificationHeader(r),
 				Purpose:            strings.TrimSpace(r.Header.Get(auth.HeaderPurpose)),
 				EmergencySessionID: strings.TrimSpace(r.Header.Get("X-Emergency-Session-Id")),
 				RawAuthHeader:      r.Header.Get("Authorization"),
@@ -199,6 +203,16 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 		}
 		fn(w, r.WithContext(ctx), caller)
 	}
+}
+
+func requestJustificationHeader(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if j := strings.TrimSpace(r.Header.Get(auth.HeaderJustification)); j != "" {
+		return j
+	}
+	return strings.TrimSpace(r.Header.Get("X-Justification"))
 }
 
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -511,6 +525,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 			writeJSON(w, status, map[string]any{
 				"errorCode": lerr.Code,
 				"message":   lerr.Message,
+				"details":   lerr.Details,
 			})
 			return
 		}

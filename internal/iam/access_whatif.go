@@ -332,7 +332,11 @@ func (s *Service) countVisibleSampleRows(ctx context.Context, orgID string, ont 
 	args = append(args, normMarks)
 	marksIdx := len(args)
 
-	whereParts := []string{"_org_id = $1", "_deleted = FALSE", fmt.Sprintf("COALESCE(_markings, ARRAY[]::text[]) <@ $%d::text[]", marksIdx)}
+	whereParts := []string{
+		"_org_id = $1",
+		"_deleted = FALSE",
+		authz.DualModeMarkingsSQL("COALESCE(_markings, ARRAY[]::text[])", fmt.Sprintf("$%d::text[]", marksIdx)),
+	}
 	if rvSQL != "" {
 		whereParts = append(whereParts, "("+rvSQL+")")
 	}

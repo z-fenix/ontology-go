@@ -128,16 +128,17 @@ type ReportSubscriptionRunResult struct {
 
 // RecipientAuthProfile carries one active IAM recipient's real-time security context for per-recipient rendering.
 type RecipientAuthProfile struct {
-	UserID      string
-	Email       string
-	DisplayName string
-	Department  string
-	Groups      []string
-	Roles       []string
-	Clearance   string
-	Markings    []string
-	Purposes    []string
-	Attributes  map[string]any
+	UserID             string
+	Email              string
+	DisplayName        string
+	Department         string
+	Groups             []string
+	Roles              []string
+	Clearance          string
+	Markings           []string
+	DeclassifyMarkings []string
+	Purposes           []string
+	Attributes         map[string]any
 }
 
 // RecipientAuthResolver expands active IAM users and groups into per-recipient real-time security contexts.
@@ -354,6 +355,29 @@ WHERE m.org_id = $1
 				return err
 			}
 
+			declassifySet := map[string]bool{}
+			roleNameList := mapKeysSorted(roleSet)
+			if drows, derr := tx.Query(ctx, `
+SELECT DISTINCT dg.marking_id
+FROM iam.marking_declassify_grant dg
+WHERE dg.org_id = $1
+  AND (dg.expires_at IS NULL OR dg.expires_at > now())
+  AND (
+    (dg.subject_type = 'user' AND (dg.subject_id = $2 OR dg.subject_id = $3))
+    OR (dg.subject_type = 'group' AND (dg.subject_id = ANY($4) OR dg.subject_id = ANY($5)))
+    OR (dg.subject_type = 'role' AND (dg.subject_id = ANY($6) OR EXISTS (
+      SELECT 1 FROM iam.role r WHERE r.org_id = dg.org_id AND r.id = dg.subject_id AND r.name = ANY($6)
+    )))
+  )`, orgID, u.id, u.username, gIDList, mapKeysSorted(groupNames), roleNameList); derr == nil {
+				for drows.Next() {
+					var mk string
+					if drows.Scan(&mk) == nil && strings.TrimSpace(mk) != "" {
+						declassifySet[strings.TrimSpace(mk)] = true
+					}
+				}
+				drows.Close()
+			}
+
 			purposeSet := map[string]bool{}
 			if prows, perr := tx.Query(ctx, `
 SELECT DISTINCT pg.purpose_code
@@ -407,16 +431,17 @@ WHERE org_id = $1 AND status = 'ACTIVE' AND expires_at > now()
 			dept, _ := attrs["department"].(string)
 
 			out = append(out, RecipientAuthProfile{
-				UserID:      u.username,
-				Email:       u.email,
-				DisplayName: u.displayName,
-				Department:  dept,
-				Groups:      mapKeysSorted(groupNames),
-				Roles:       mapKeysSorted(roleSet),
-				Clearance:   effClearance,
-				Markings:    mapKeysSorted(markingSet),
-				Purposes:    mapKeysSorted(purposeSet),
-				Attributes:  attrs,
+				UserID:             u.username,
+				Email:              u.email,
+				DisplayName:        u.displayName,
+				Department:         dept,
+				Groups:             mapKeysSorted(groupNames),
+				Roles:              mapKeysSorted(roleSet),
+				Clearance:          effClearance,
+				Markings:           mapKeysSorted(markingSet),
+				DeclassifyMarkings: mapKeysSorted(declassifySet),
+				Purposes:           mapKeysSorted(purposeSet),
+				Attributes:         attrs,
 			})
 		}
 		return nil

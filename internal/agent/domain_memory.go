@@ -339,7 +339,7 @@ WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
   AND ($3 = '' OR object_type = $3)
   AND ($4 = '' OR object_pk = $4)
-  AND (NOT $6 OR markings <@ $7::text[])
+  AND (NOT $6 OR `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$7::text[]")+`)
   AND (NOT $8 OR expires_at IS NULL OR expires_at > now())
   AND (NOT $6 OR (
     CASE
@@ -401,7 +401,7 @@ WHERE org_id = $2
   AND ($4 = '' OR object_type = $4)
   AND ($5 = '' OR object_pk = $5)
   AND ((embedding IS NOT NULL AND embedding_mode = $8) OR title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\')
-  AND (NOT $9 OR markings <@ $10::text[])
+  AND (NOT $9 OR `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$10::text[]")+`)
   AND (NOT $11 OR expires_at IS NULL OR expires_at > now())
   AND (NOT $9 OR (
     CASE
@@ -441,7 +441,7 @@ WHERE org_id = $2
   AND ($4 = '' OR object_type = $4)
   AND ($5 = '' OR object_pk = $5)
   AND (tsv @@ plainto_tsquery('simple', $1) OR title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\')
-  AND (NOT $8 OR markings <@ $9::text[])
+  AND (NOT $8 OR `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$9::text[]")+`)
   AND (NOT $10 OR expires_at IS NULL OR expires_at > now())
   AND (NOT $8 OR (
     CASE

@@ -316,14 +316,15 @@ func actorCtx(ctx context.Context, actor Actor) context.Context {
 
 func actorPrincipal(a Actor) auth.Principal {
 	return auth.Principal{
-		ID:         a.ID,
-		OrgID:      a.OrgID,
-		Kind:       string(a.Kind),
-		OnBehalfOf: a.OnBehalfOf,
-		Groups:     a.Groups,
-		Roles:      a.Roles,
-		Clearance:  a.Clearance,
-		Markings:   a.Markings,
+		ID:                 a.ID,
+		OrgID:              a.OrgID,
+		Kind:               string(a.Kind),
+		OnBehalfOf:         a.OnBehalfOf,
+		Groups:             a.Groups,
+		Roles:              a.Roles,
+		Clearance:          a.Clearance,
+		Markings:           a.Markings,
+		DeclassifyMarkings: a.DeclassifyMarkings,
 	}
 }
 
@@ -1348,7 +1349,7 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 				if o != nil {
 					curMarkings = o.Markings
 				}
-				if err := authz.CanMutateMarkings(principal, curMarkings, ed.Markings); err != nil {
+				if _, err := authz.ValidateMarkingDeclassification(principal, curMarkings, ed.Markings, actor.Justification); err != nil {
 					return nil, nil, nil, err
 				}
 			}

@@ -14,7 +14,7 @@ type markingsCtxVal struct {
 }
 
 // WithCallerMarkings attaches the authenticated caller's CBAC markings onto ctx so objstore
-// read queries push down `(_markings <@ $callerMarkings)` and schema-level ObjectType markings.
+// read queries push down dual-mode CBAC (ORGANIZATION OR x mandatory markings AND) and schema-level markings.
 func WithCallerMarkings(ctx context.Context, markings []string) context.Context {
 	seen := make(map[string]bool, len(markings))
 	norm := make([]string, 0, len(markings))
@@ -47,21 +47,50 @@ func CallerMarkingsFrom(ctx context.Context) ([]string, bool) {
 	return v.markings, true
 }
 
+func isOrgMarking(m string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(m)), "ORGANIZATION:")
+}
+
+// dualModeMarkingsSQL builds a PostgreSQL boolean predicate enforcing Palantir dual-mode CBAC:
+//   - Every non-ORGANIZATION:* marking in colExpr MUST be held in paramExpr (conjunctive AND).
+//   - If colExpr contains one or more ORGANIZATION:* markings, at least one MUST be held in paramExpr (disjunctive OR).
+//   - Unmarked rows (cardinality = 0) short-circuit to TRUE.
+func dualModeMarkingsSQL(colExpr, paramExpr string) string {
+	return "(cardinality(" + colExpr + ") = 0 OR (" +
+		"NOT EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk NOT LIKE 'ORGANIZATION:%' AND _mk <> ALL(" + paramExpr + ")) " +
+		"AND (NOT EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk LIKE 'ORGANIZATION:%') " +
+		"OR EXISTS (SELECT 1 FROM unnest(" + colExpr + ") AS _mk WHERE _mk LIKE 'ORGANIZATION:%' AND _mk = ANY(" + paramExpr + ")))))"
+}
+
 func satisfiesAllMarkings(caller, required []string) bool {
 	if len(required) == 0 {
 		return true
 	}
 	held := make(map[string]bool, len(caller))
 	for _, m := range caller {
-		held[strings.ToUpper(strings.TrimSpace(m))] = true
+		if u := strings.ToUpper(strings.TrimSpace(m)); u != "" {
+			held[u] = true
+		}
 	}
+	hasOrgReq := false
+	matchedOrg := false
 	for _, r := range required {
 		u := strings.ToUpper(strings.TrimSpace(r))
-		if u != "" && !held[u] {
+		if u == "" {
+			continue
+		}
+		if isOrgMarking(u) {
+			hasOrgReq = true
+			if held[u] {
+				matchedOrg = true
+			}
+			continue
+		}
+		if !held[u] {
 			return false
 		}
 	}
-	return true
+	return !hasOrgReq || matchedOrg
 }
 
 func nonNilStrings(s []string) []string {

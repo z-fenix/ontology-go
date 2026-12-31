@@ -378,7 +378,7 @@ SELECT id, org_id, media_set_id, ontology, filename, logical_doc_key, version_nu
        byte_size, sha256, object_type, object_pk, markings, page_count, chunk_count, embedding_mode,
        status, error_message, metadata, uploaded_by, (raw_content IS NOT NULL) AS has_raw, created_at, updated_at
 FROM media.document
-WHERE org_id = $1 AND ontology = $2 AND id = $3 AND markings <@ $4::text[]`,
+WHERE org_id = $1 AND ontology = $2 AND id = $3 AND `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$4::text[]")+``,
 			orgID, ontology, docID, normMarks,
 		).Scan(&d.ID, &d.OrgID, &d.MediaSetID, &d.Ontology, &d.Filename, &d.LogicalDocKey, &d.VersionNum,
 			&d.ContentType, &d.FileExt, &d.ByteSize, &d.SHA256, &d.ObjectType, &d.ObjectPK, &d.Markings,
@@ -410,7 +410,7 @@ func (s *Store) GetDocumentContent(ctx context.Context, ontology, docID string, 
 		return tx.QueryRow(ctx, `
 SELECT id, filename, content_type, file_ext, raw_content
 FROM media.document
-WHERE org_id = $1 AND ontology = $2 AND id = $3 AND markings <@ $4::text[]`,
+WHERE org_id = $1 AND ontology = $2 AND id = $3 AND `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$4::text[]")+``,
 			orgID, ontology, docID, normMarks,
 		).Scan(&out.DocumentID, &out.Filename, &out.ContentType, &out.FileExt, &out.Data)
 	})
@@ -451,7 +451,7 @@ SELECT v.id, v.org_id, v.media_set_id, v.document_id, v.ontology, v.logical_doc_
        v.change_summary, v.uploaded_by, v.created_at
 FROM media.document_version v
 JOIN media.document d ON d.id = v.document_id AND d.org_id = v.org_id
-WHERE v.org_id = $1 AND v.ontology = $2 AND v.document_id = $3 AND d.markings <@ $4::text[]
+WHERE v.org_id = $1 AND v.ontology = $2 AND v.document_id = $3 AND `+authz.DualModeMarkingsSQL("COALESCE(d.markings, '{}'::text[])", "$4::text[]")+`
 ORDER BY v.version_num DESC`, orgID, ontology, docID, normMarks)
 		if err != nil {
 			return err
@@ -486,7 +486,7 @@ SELECT v.id, v.org_id, v.media_set_id, v.document_id, v.ontology, v.logical_doc_
        v.text_snapshot, v.chunks_snapshot, v.change_summary, v.uploaded_by, v.created_at
 FROM media.document_version v
 JOIN media.document d ON d.id = v.document_id AND d.org_id = v.org_id
-WHERE v.org_id = $1 AND v.ontology = $2 AND v.document_id = $3 AND v.version_num = $4 AND d.markings <@ $5::text[]`,
+WHERE v.org_id = $1 AND v.ontology = $2 AND v.document_id = $3 AND v.version_num = $4 AND `+authz.DualModeMarkingsSQL("COALESCE(d.markings, '{}'::text[])", "$5::text[]")+``,
 			orgID, ontology, docID, versionNum, normMarks,
 		).Scan(&v.ID, &v.OrgID, &v.MediaSetID, &v.DocumentID, &v.Ontology, &v.LogicalDocKey, &v.VersionNum,
 			&v.Filename, &v.ContentType, &v.FileExt, &v.ByteSize, &v.SHA256, &v.PageCount, &v.ChunkCount,

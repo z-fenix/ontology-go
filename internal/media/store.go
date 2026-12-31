@@ -263,7 +263,7 @@ SELECT ms.id, ms.org_id, ms.ontology, ms.api_name, ms.display_name, ms.descripti
        COALESCE((SELECT count(*) FROM media.chunk c WHERE c.media_set_id = ms.id AND c.org_id = ms.org_id), 0) AS chunk_count,
        COALESCE((SELECT count(*) FROM media.s3_watch_cursor w WHERE w.media_set_id = ms.id AND w.org_id = ms.org_id), 0) AS cursor_count
 FROM media.media_set ms
-WHERE ms.org_id = $1 AND ms.ontology = $2 AND ms.markings <@ $3::text[]
+WHERE ms.org_id = $1 AND ms.ontology = $2 AND `+authz.DualModeMarkingsSQL("COALESCE(ms.markings, '{}'::text[])", "$3::text[]")+`
 ORDER BY ms.created_at DESC`, orgID, ontology, normMarks)
 		if err != nil {
 			return err
@@ -663,7 +663,7 @@ WHERE d.org_id = $1 AND d.ontology = $2
   AND ($3 = '' OR d.media_set_id = $3 OR ms.api_name = $3)
   AND ($4 = '' OR d.object_type = $4)
   AND ($5 = '' OR d.object_pk = $5)
-  AND d.markings <@ $6::text[]
+  AND `+authz.DualModeMarkingsSQL("COALESCE(d.markings, '{}'::text[])", "$6::text[]")+`
 ORDER BY d.updated_at DESC, d.created_at DESC`, orgID, ontology, mediaSetID, objectType, objectPK, normMarks)
 		if err != nil {
 			return err
@@ -701,7 +701,7 @@ func (s *Store) ListChunks(ctx context.Context, ontology, documentID string, cal
 SELECT id, media_set_id, document_id, chunk_index, content, token_estimate,
        page_number, sheet_name, row_range, source_locator, bbox_json, object_type, object_pk, markings, created_at
 FROM media.chunk
-WHERE org_id = $1 AND ontology = $2 AND document_id = $3 AND markings <@ $4::text[]
+WHERE org_id = $1 AND ontology = $2 AND document_id = $3 AND `+authz.DualModeMarkingsSQL("COALESCE(markings, '{}'::text[])", "$4::text[]")+`
 ORDER BY chunk_index ASC`, orgID, ontology, documentID, normMarks)
 		if err != nil {
 			return err
@@ -929,7 +929,7 @@ WHERE c.org_id = $2 AND c.ontology = $3
   AND ($4 = '' OR c.media_set_id = $4 OR ms.api_name = $4)
   AND ($5 = '' OR c.object_type = $5)
   AND ($6 = '' OR c.object_pk = $6)
-  AND c.markings <@ $7::text[]
+  AND `+authz.DualModeMarkingsSQL("COALESCE(c.markings, '{}'::text[])", "$7::text[]")+`
   AND c.embedding IS NOT NULL AND d.embedding_mode = $9
 ORDER BY c.embedding <=> $1 ASC
 LIMIT $8`, qVec, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.ObjectPK, normMarks, fetchLimit, effectiveEmbMode)
@@ -972,7 +972,7 @@ WHERE c.org_id = $2 AND c.ontology = $3
   AND ($4 = '' OR c.media_set_id = $4 OR ms.api_name = $4)
   AND ($5 = '' OR c.object_type = $5)
   AND ($6 = '' OR c.object_pk = $6)
-  AND c.markings <@ $7::text[]
+  AND `+authz.DualModeMarkingsSQL("COALESCE(c.markings, '{}'::text[])", "$7::text[]")+`
   AND (c.tsv @@ plainto_tsquery('simple', $1) OR c.content ILIKE $8 ESCAPE '\')
 ORDER BY txt_score DESC, c.chunk_index ASC
 LIMIT $9`, req.Query, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.ObjectPK, normMarks, likePat, fetchLimit)

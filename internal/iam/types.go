@@ -227,6 +227,7 @@ type User struct {
 	GroupIDs           []string       `json:"groupIds,omitempty"`
 	Roles              []string       `json:"roles,omitempty"`
 	Markings           []string       `json:"markings,omitempty"`
+	DeclassifyMarkings []string       `json:"declassifyMarkings,omitempty"`
 	CreatedAt          time.Time      `json:"createdAt"`
 	UpdatedAt          time.Time      `json:"updatedAt"`
 }
@@ -484,33 +485,37 @@ type EmergencySessionRuntime struct {
 // PBAC purpose grants, active Break-Glass emergency sessions, and <1s revocation enforcement.
 type RuntimePolicy struct {
 	// Clearances and markings of groups are named "<organization>:<group>", as organizations may have equal group names.
-	GroupClearances   map[string]string                  `json:"groupClearances"`
-	UserClearances    map[string]string                  `json:"userClearances"`
-	GroupMarkings     map[string][]string                `json:"groupMarkings"`
-	UserMarkings      map[string][]string                `json:"userMarkings"`
-	PurposeCatalog    map[string]PurposePolicyEntry      `json:"purposeCatalog,omitempty"`
-	GroupPurposes     map[string][]string                `json:"groupPurposes,omitempty"`
-	UserPurposes      map[string][]string                `json:"userPurposes,omitempty"`
-	EmergencySessions map[string]EmergencySessionRuntime `json:"emergencySessions,omitempty"`
-	DisabledUsers     []string                           `json:"disabledUsers"`
-	RevokedJTIs       []string                           `json:"revokedJtis"`
-	SuspendedOrgs     []string                           `json:"suspendedOrgs,omitempty"`
-	OrgQuotas         map[string]OrganizationQuota       `json:"orgQuotas,omitempty"`
-	GeneratedAt       time.Time                          `json:"generatedAt"`
+	GroupClearances         map[string]string                  `json:"groupClearances"`
+	UserClearances          map[string]string                  `json:"userClearances"`
+	GroupMarkings           map[string][]string                `json:"groupMarkings"`
+	UserMarkings            map[string][]string                `json:"userMarkings"`
+	GroupDeclassifyMarkings map[string][]string                `json:"groupDeclassifyMarkings,omitempty"`
+	UserDeclassifyMarkings  map[string][]string                `json:"userDeclassifyMarkings,omitempty"`
+	RoleDeclassifyMarkings  map[string][]string                `json:"roleDeclassifyMarkings,omitempty"`
+	PurposeCatalog          map[string]PurposePolicyEntry      `json:"purposeCatalog,omitempty"`
+	GroupPurposes           map[string][]string                `json:"groupPurposes,omitempty"`
+	UserPurposes            map[string][]string                `json:"userPurposes,omitempty"`
+	EmergencySessions       map[string]EmergencySessionRuntime `json:"emergencySessions,omitempty"`
+	DisabledUsers           []string                           `json:"disabledUsers"`
+	RevokedJTIs             []string                           `json:"revokedJtis"`
+	SuspendedOrgs           []string                           `json:"suspendedOrgs,omitempty"`
+	OrgQuotas               map[string]OrganizationQuota       `json:"orgQuotas,omitempty"`
+	GeneratedAt             time.Time                          `json:"generatedAt"`
 }
 
 // MyPermissions summarizes a user's evaluated platform permissions from OpenFGA.
 type MyPermissions struct {
-	UserID       string              `json:"userId"`
-	Username     string              `json:"username"`
-	DisplayName  string              `json:"displayName"`
-	OrgID        string              `json:"orgId"`
-	Groups       []string            `json:"groups"`
-	Roles        []string            `json:"roles"`
-	Clearance    string              `json:"clearance"`
-	Markings     []string            `json:"markings"`
-	Applications []string            `json:"applications"`
-	Ontologies   map[string][]string `json:"ontologies"`
-	Resources    []string            `json:"resources"`
-	IsOrgAdmin   bool                `json:"isOrgAdmin"`
+	UserID             string              `json:"userId"`
+	Username           string              `json:"username"`
+	DisplayName        string              `json:"displayName"`
+	OrgID              string              `json:"orgId"`
+	Groups             []string            `json:"groups"`
+	Roles              []string            `json:"roles"`
+	Clearance          string              `json:"clearance"`
+	Markings           []string            `json:"markings"`
+	DeclassifyMarkings []string            `json:"declassifyMarkings,omitempty"`
+	Applications       []string            `json:"applications"`
+	Ontologies         map[string][]string `json:"ontologies"`
+	Resources          []string            `json:"resources"`
+	IsOrgAdmin         bool                `json:"isOrgAdmin"`
 }

@@ -7959,3 +7959,131 @@ export async function reviewEmergencyAccess(
   });
   return res.session;
 }
+
+export async function listDeclassifyGrants(
+  cfg: SessionConfig,
+  markingId?: string,
+): Promise<import("./types").MarkingDeclassifyGrant[]> {
+  const qs = markingId ? `?markingId=${enc(markingId)}` : "";
+  const res = await iamRequest<{ grants?: import("./types").MarkingDeclassifyGrant[] }>(
+    cfg,
+    `/markings/declassify-grants${qs}`,
+  );
+  return res.grants ?? [];
+}
+
+export async function createDeclassifyGrant(
+  cfg: SessionConfig,
+  payload: {
+    markingId: string;
+    subjectType: "user" | "group" | "role";
+    subjectId: string;
+    expiresAt?: string;
+  },
+): Promise<import("./types").MarkingDeclassifyGrant> {
+  const res = await iamRequest<{ grant: import("./types").MarkingDeclassifyGrant }>(
+    cfg,
+    `/markings/declassify-grants`,
+    { method: "POST", body: payload },
+  );
+  return res.grant;
+}
+
+export async function deleteDeclassifyGrant(cfg: SessionConfig, id: string): Promise<void> {
+  await iamRequest(cfg, `/markings/declassify-grants/${enc(id)}`, { method: "DELETE" });
+}
+
+export function reconcileOntologyStorageSchema(
+  cfg: SessionConfig,
+  payload: { objectType?: string; dryRun?: boolean },
+): Promise<import("./types").StorageReconcileResponse> {
+  return requestJson<import("./types").StorageReconcileResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/storage/reconcile-schema`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export async function listFinOpsBudgets(cfg: SessionConfig): Promise<import("./types").FinOpsBudget[]> {
+  const res = await requestJson<{ budgets?: import("./types").FinOpsBudget[] }>(
+    OMS_URL,
+    `/api/v1/finops/budgets`,
+    cfg,
+  );
+  return res.budgets ?? [];
+}
+
+export async function upsertFinOpsBudget(
+  cfg: SessionConfig,
+  payload: {
+    name: string;
+    scopeKind: string;
+    scopeId: string;
+    period: string;
+    metric: string;
+    limitValue: number;
+    warnPercent?: number;
+    enforcementMode: string;
+    enabled?: boolean;
+  },
+): Promise<import("./types").FinOpsBudget> {
+  const res = await requestJson<{ budget: import("./types").FinOpsBudget }>(
+    OMS_URL,
+    `/api/v1/finops/budgets`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+  return res.budget;
+}
+
+export async function updateFinOpsBudget(
+  cfg: SessionConfig,
+  id: string,
+  payload: {
+    name?: string;
+    limitValue?: number;
+    warnPercent?: number;
+    enforcementMode?: string;
+    enabled?: boolean;
+    overrideLimitValue?: number;
+    overrideExpiresAt?: string;
+    overrideJustification?: string;
+    clearOverride?: boolean;
+  },
+): Promise<import("./types").FinOpsBudget> {
+  const res = await requestJson<{ budget: import("./types").FinOpsBudget }>(
+    OMS_URL,
+    `/api/v1/finops/budgets/${enc(id)}`,
+    cfg,
+    { method: "PUT", body: payload },
+  );
+  return res.budget;
+}
+
+export function deleteFinOpsBudget(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/finops/budgets/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export async function listFinOpsBudgetAlerts(
+  cfg: SessionConfig,
+  limit = 50,
+): Promise<import("./types").FinOpsBudgetAlert[]> {
+  const res = await requestJson<{ alerts?: import("./types").FinOpsBudgetAlert[] }>(
+    OMS_URL,
+    `/api/v1/finops/budgets/alerts?limit=${limit}`,
+    cfg,
+  );
+  return res.alerts ?? [];
+}
+
+export function evaluateFinOpsBudgets(cfg: SessionConfig): Promise<import("./types").FinOpsEvaluateResult> {
+  return requestJson<import("./types").FinOpsEvaluateResult>(
+    OMS_URL,
+    `/api/v1/finops/budgets/evaluate`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}

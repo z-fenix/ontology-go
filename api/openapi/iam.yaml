@@ -2659,6 +2659,69 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/markings/declassify-grants:
+    get:
+      operationId: listMarkingDeclassifyGrants
+      summary: List controlled CBAC marking declassification grants
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Successful JSON response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createMarkingDeclassifyGrant
+      summary: Grant explicit DECLASSIFY authority for one CBAC marking to a user, group, or role
+      tags:
+        - rbac-markings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "201":
+          description: Grant created or updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/markings/declassify-grants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Declassify grant identifier.
+        schema:
+          type: string
+    delete:
+      operationId: deleteMarkingDeclassifyGrant
+      summary: Revoke a controlled CBAC marking declassification grant
+      tags:
+        - rbac-markings
+      responses:
+        "200":
+          description: Grant revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/iam/applications:
     get:
       operationId: listOAuthApplications

@@ -398,6 +398,10 @@ export function WorkspaceRoot({
           session={session}
           portalMe={portalMe}
           ontologies={ontologies}
+          availablePurposes={availablePurposes}
+          onChangePurpose={(purposeCode) =>
+            setSession((prev) => ({ ...prev, purpose: purposeCode.trim() || undefined }))
+          }
           userDisplayName={userDisplayName}
           unreadNotifications={unreadNotifications}
           recentNotifications={recentNotifications}

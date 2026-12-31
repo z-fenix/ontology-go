@@ -81,6 +81,8 @@ type Caller struct {
 	Roles              []string
 	Clearance          string
 	Markings           []string
+	DeclassifyMarkings []string
+	Justification      string
 	Purpose            string
 	EmergencySessionID string
 	Ontologies         []string // the only ontologies the caller's token covers; nil means all
@@ -129,6 +131,12 @@ func (c Caller) Headers(scenarioID string) http.Header {
 	}
 	if len(c.Markings) > 0 {
 		h.Set("X-Actor-Markings", joinComma(c.Markings))
+	}
+	if len(c.DeclassifyMarkings) > 0 {
+		h.Set("X-Actor-Declassify-Markings", joinComma(c.DeclassifyMarkings))
+	}
+	if c.Justification != "" {
+		h.Set("X-Onto-Justification", c.Justification)
 	}
 	if c.Purpose != "" {
 		h.Set("X-Onto-Purpose", c.Purpose)
