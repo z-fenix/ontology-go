@@ -71,6 +71,8 @@ type rawProperty struct {
 	MediaConstraint   *MediaConstraint       `yaml:"mediaConstraint"`
 	Cipher            *PropertyCipherConfig  `yaml:"cipher"`
 	MaskingPolicy     *PropertyMaskingPolicy `yaml:"maskingPolicy"`
+	RequirePurpose    *bool                  `yaml:"requirePurpose"`
+	AllowedPurposes   []string               `yaml:"allowedPurposes"`
 	TimeSeries        *TimeSeriesConfig      `yaml:"timeseries"`
 }
 
@@ -118,6 +120,8 @@ type rawObjectType struct {
 	Authz              *ObjectAuthz              `yaml:"authz"`
 	RestrictedView     *RestrictedViewPolicy     `yaml:"restrictedView"`
 	Markings           []string                  `yaml:"markings"`
+	RequirePurpose     *bool                     `yaml:"requirePurpose"`
+	AllowedPurposes    []string                  `yaml:"allowedPurposes"`
 	MarkingInheritance *MarkingInheritancePolicy `yaml:"markingInheritance"`
 	WritePolicy        *WritePolicy              `yaml:"writePolicy"`
 	EntityResolution   *EntityResolutionPolicy   `yaml:"entityResolution"`
@@ -277,6 +281,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkRestrictedView(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkPropertyMaskingPolicies(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+			c.checkObjectTypePurposeBinding(l.file, l.node, "objectTypes."+l.v.APIName, ot, l.v.RequirePurpose)
 			c.checkMarkingInheritanceAndWritePolicy(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkIndexes(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
@@ -736,7 +741,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "stateMachine", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "requirePurpose", "allowedPurposes", "markingInheritance", "writePolicy", "entityResolution", "stateMachine", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -763,6 +768,8 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		Authz:              r.Authz,
 		RestrictedView:     r.RestrictedView,
 		Markings:           c.compileMarkings(f, n, p+".markings", r.Markings),
+		RequirePurpose:     r.RequirePurpose != nil && *r.RequirePurpose,
+		AllowedPurposes:    r.AllowedPurposes,
 		MarkingInheritance: r.MarkingInheritance,
 		WritePolicy:        r.WritePolicy,
 		EntityResolution:   r.EntityResolution,
@@ -869,7 +876,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "maskingPolicy", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "mediaConstraint", "cipher", "maskingPolicy", "requirePurpose", "allowedPurposes", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -893,6 +900,8 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			MediaConstraint:   rp.MediaConstraint,
 			Cipher:            rp.Cipher,
 			MaskingPolicy:     rp.MaskingPolicy,
+			RequirePurpose:    rp.RequirePurpose != nil && *rp.RequirePurpose,
+			AllowedPurposes:   rp.AllowedPurposes,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
 			Markings:          c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
 			VisibleToRelation: rp.VisibleToRelation,

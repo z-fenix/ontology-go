@@ -214,6 +214,12 @@ func (h *Handler) recordReadAudit(w http.ResponseWriter, r *http.Request, c Call
 	if evt.IPAddr == "" {
 		evt.IPAddr = requestClientIP(r)
 	}
+	if evt.PurposeID == "" {
+		evt.PurposeID = c.Purpose
+	}
+	if evt.EmergencySessionID == "" {
+		evt.EmergencySessionID = c.EmergencySessionID
+	}
 	if evt.ObjectType != "" {
 		schemaSens, schemaMarks := h.Service.schemaSensitivityAndMarkings(r, evt.ObjectType)
 		evt.Sensitivity = maxSensitivity(evt.Sensitivity, schemaSens)
@@ -246,17 +252,19 @@ func (h *Handler) recordDeniedRead(r *http.Request, c Caller, operation, objType
 		channel = "virtual_table"
 	}
 	evt := audit.ReadAuditEvent{
-		OrgID:      c.OrgID,
-		Ontology:   chi.URLParam(r, "ont"),
-		Channel:    channel,
-		Operation:  operation,
-		Actor:      c.ID,
-		ActorRoles: append([]string(nil), c.Roles...),
-		IPAddr:     requestClientIP(r),
-		ObjectType: objType,
-		ObjectPK:   objPK,
-		Outcome:    "DENIED",
-		Metadata:   map[string]any{"error": err.Error()},
+		OrgID:              c.OrgID,
+		Ontology:           chi.URLParam(r, "ont"),
+		Channel:            channel,
+		Operation:          operation,
+		Actor:              c.ID,
+		ActorRoles:         append([]string(nil), c.Roles...),
+		IPAddr:             requestClientIP(r),
+		ObjectType:         objType,
+		ObjectPK:           objPK,
+		PurposeID:          c.Purpose,
+		EmergencySessionID: c.EmergencySessionID,
+		Outcome:            "DENIED",
+		Metadata:           map[string]any{"error": err.Error()},
 	}
 	if objType != "" {
 		schemaSens, schemaMarks := h.Service.schemaSensitivityAndMarkings(r, objType)

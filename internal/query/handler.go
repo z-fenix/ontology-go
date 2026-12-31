@@ -326,14 +326,20 @@ func (h *Handler) authenticateRequest(r *http.Request) (Caller, error) {
 		if err != nil {
 			return Caller{}, apperr.BadRequest("INVALID_ORG", "%v", err)
 		}
+		reqPurpose := strings.TrimSpace(r.Header.Get(auth.HeaderPurpose))
+		reqPurposes := auth.SplitList(reqPurpose)
 		return Caller{
-			ID:        actorID,
-			OrgID:     orgID,
-			Kind:      "USER",
-			Groups:    auth.SplitList(r.Header.Get("X-Actor-Groups")),
-			Roles:     auth.SplitList(r.Header.Get("X-Actor-Roles")),
-			Clearance: strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
-			Markings:  auth.SplitList(r.Header.Get("X-Actor-Markings")),
+			ID:                 actorID,
+			OrgID:              orgID,
+			Kind:               "USER",
+			Groups:             auth.SplitList(r.Header.Get("X-Actor-Groups")),
+			Roles:              auth.SplitList(r.Header.Get("X-Actor-Roles")),
+			Clearance:          strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
+			Markings:           auth.SplitList(r.Header.Get("X-Actor-Markings")),
+			Purpose:            reqPurpose,
+			AuthorizedPurposes: reqPurposes,
+			RequestedPurpose:   reqPurpose,
+			EmergencySessionID: strings.TrimSpace(r.Header.Get("X-Emergency-Session-Id")),
 		}, nil
 	}
 	p, err := h.Auth.Authenticate(r)
@@ -345,17 +351,22 @@ func (h *Handler) authenticateRequest(r *http.Request) (Caller, error) {
 
 func callerOf(p auth.Principal) Caller {
 	return Caller{
-		ID:         p.ID,
-		OrgID:      p.OrgID,
-		Kind:       p.Kind,
-		OnBehalfOf: p.OnBehalfOf,
-		Groups:     p.Groups,
-		Roles:      p.Roles,
-		Clearance:  p.Clearance,
-		Markings:   p.Markings,
-		Email:      p.Email,
-		Department: p.Department,
-		Attributes: p.Attributes,
+		ID:                 p.ID,
+		OrgID:              p.OrgID,
+		Kind:               p.Kind,
+		OnBehalfOf:         p.OnBehalfOf,
+		Groups:             p.Groups,
+		Roles:              p.Roles,
+		Clearance:          p.Clearance,
+		Markings:           p.Markings,
+		Purpose:            p.Purpose,
+		AuthorizedPurposes: p.AuthorizedPurposes,
+		PurposeOntologies:  p.PurposeOntologies,
+		RequestedPurpose:   p.RequestedPurpose,
+		EmergencySessionID: p.EmergencySessionID,
+		Email:              p.Email,
+		Department:         p.Department,
+		Attributes:         p.Attributes,
 	}
 }
 

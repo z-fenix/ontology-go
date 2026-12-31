@@ -161,6 +161,7 @@ export interface SessionConfig {
   ontology: string;
   scenarioId: string;
   branch?: string;
+  purpose?: string;
 }
 
 export class ApiError extends Error {
@@ -213,6 +214,10 @@ function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Reco
   const activeBranch = cfg.branch?.trim();
   if (activeBranch && activeBranch !== "main") {
     h["X-Onto-Branch"] = activeBranch;
+  }
+  const activePurpose = cfg.purpose?.trim();
+  if (activePurpose) {
+    h["X-Onto-Purpose"] = activePurpose;
   }
   if (extra) Object.assign(h, extra);
   return h;
@@ -7580,4 +7585,120 @@ export function preflightPackageDiff(
     method: "POST",
     body: input,
   });
+}
+
+// ---------- PBAC Compliance Purposes & Break-Glass Emergency Access ----------
+
+export async function listAccessPurposes(cfg: SessionConfig): Promise<import("./types").AccessPurpose[]> {
+  const res = await iamRequest<{ purposes?: import("./types").AccessPurpose[] }>(cfg, `/purposes`);
+  return res.purposes ?? [];
+}
+
+export function getMyAccessPurposes(cfg: SessionConfig): Promise<import("./types").MyAccessPurposesResponse> {
+  return iamRequest<import("./types").MyAccessPurposesResponse>(cfg, `/purposes/my`);
+}
+
+export async function upsertAccessPurpose(
+  cfg: SessionConfig,
+  input: {
+    code: string;
+    displayName?: string;
+    description?: string;
+    allowedOntologies?: string[];
+    allowedMarkings?: string[];
+    status?: string;
+  },
+): Promise<import("./types").AccessPurpose> {
+  const res = await iamRequest<{ purpose: import("./types").AccessPurpose }>(cfg, `/purposes`, {
+    method: "POST",
+    body: input,
+  });
+  return res.purpose;
+}
+
+export async function deleteAccessPurpose(cfg: SessionConfig, code: string): Promise<void> {
+  await iamRequest(cfg, `/purposes/${enc(code)}`, { method: "DELETE" });
+}
+
+export async function listPurposeGrants(
+  cfg: SessionConfig,
+  opts?: { purposeCode?: string; subjectId?: string },
+): Promise<import("./types").PurposeGrant[]> {
+  const qs = new URLSearchParams();
+  if (opts?.purposeCode) qs.set("purposeCode", opts.purposeCode);
+  if (opts?.subjectId) qs.set("subjectId", opts.subjectId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await iamRequest<{ grants?: import("./types").PurposeGrant[] }>(cfg, `/purpose-grants${suffix}`);
+  return res.grants ?? [];
+}
+
+export async function createPurposeGrant(
+  cfg: SessionConfig,
+  input: {
+    purposeCode: string;
+    subjectType: "user" | "group";
+    subjectId: string;
+    expiresAt?: string;
+    approvalRef?: string;
+  },
+): Promise<import("./types").PurposeGrant> {
+  const res = await iamRequest<{ grant: import("./types").PurposeGrant }>(cfg, `/purpose-grants`, {
+    method: "POST",
+    body: input,
+  });
+  return res.grant;
+}
+
+export async function revokePurposeGrant(cfg: SessionConfig, id: string): Promise<void> {
+  await iamRequest(cfg, `/purpose-grants/${enc(id)}`, { method: "DELETE" });
+}
+
+export async function listEmergencySessions(cfg: SessionConfig): Promise<import("./types").EmergencyAccessSession[]> {
+  const res = await iamRequest<{ sessions?: import("./types").EmergencyAccessSession[] }>(cfg, `/emergency-access`);
+  return res.sessions ?? [];
+}
+
+export function getEmergencySession(
+  cfg: SessionConfig,
+  id: string,
+): Promise<{
+  session: import("./types").EmergencyAccessSession;
+  audit: import("./types").EmergencySessionAuditSummary;
+}> {
+  return iamRequest(cfg, `/emergency-access/${enc(id)}`);
+}
+
+export async function activateEmergencyAccess(
+  cfg: SessionConfig,
+  input: import("./types").ActivateEmergencyAccessRequest,
+): Promise<import("./types").EmergencyAccessSession> {
+  const res = await iamRequest<{ session: import("./types").EmergencyAccessSession }>(cfg, `/emergency-access/activate`, {
+    method: "POST",
+    body: input,
+  });
+  return res.session;
+}
+
+export async function revokeEmergencyAccess(
+  cfg: SessionConfig,
+  id: string,
+  reason?: string,
+): Promise<import("./types").EmergencyAccessSession> {
+  const res = await iamRequest<{ session: import("./types").EmergencyAccessSession }>(cfg, `/emergency-access/${enc(id)}/revoke`, {
+    method: "POST",
+    body: { reason: reason || "" },
+  });
+  return res.session;
+}
+
+export async function reviewEmergencyAccess(
+  cfg: SessionConfig,
+  id: string,
+  reviewNote: string,
+): Promise<import("./types").EmergencyAccessSession> {
+  const res = await iamRequest<{ session: import("./types").EmergencyAccessSession }>(cfg, `/emergency-access/${enc(id)}/review`, {
+    method: "POST",
+    body: { reviewNote },
+  });
+  return res.session;
 }

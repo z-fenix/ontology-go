@@ -395,6 +395,11 @@ func invokeActionName(ctx context.Context, applier Applier, at *spec.AutomationT
 	}
 	actor := action.AutomationActor(at.APIName)
 	actor.OrgID = tenant.OrgFrom(ctx)
+	if strings.TrimSpace(at.Purpose) != "" {
+		actor.Purpose = strings.TrimSpace(at.Purpose)
+		actor.AuthorizedPurposes = []string{actor.Purpose}
+		actor.RequestedPurpose = actor.Purpose
+	}
 	return applier.Apply(ctx, action.ApplyRequest{
 		ActionType:     actionType,
 		Parameters:     params,

@@ -279,6 +279,9 @@ func isNotFoundOrForbidden(err error) bool {
 	if err == nil {
 		return false
 	}
+	if ae := apperr.As(err); ae != nil && ae.Code == "PURPOSE_REQUIRED" {
+		return false
+	}
 	if isForbiddenErr(err) {
 		return true
 	}

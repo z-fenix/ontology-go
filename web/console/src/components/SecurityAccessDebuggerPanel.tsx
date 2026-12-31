@@ -52,6 +52,7 @@ function propStatusTone(status: string): BadgeTone {
       return "amber";
     case "REDACTED_SENSITIVITY":
     case "REDACTED_MARKINGS":
+    case "REDACTED_PURPOSE":
       return "amber";
     default:
       return "neutral";
@@ -74,6 +75,7 @@ export function SecurityAccessDebuggerPanel({
   });
   const [pk, setPk] = useState("");
   const [actionType, setActionType] = useState("");
+  const [purposeCode, setPurposeCode] = useState(session.purpose || "");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<SecurityExplainResult | null>(null);
@@ -117,6 +119,8 @@ export function SecurityAccessDebuggerPanel({
         return t("securityGovernance.debuggerLayerL7");
       case "L8_CELL_MASKING":
         return t("securityGovernance.debuggerLayerL8");
+      case "L9_PURPOSE_BINDING":
+        return t("securityGovernance.debuggerLayerL9");
       default:
         return layer.name || layer.layer;
     }
@@ -147,6 +151,8 @@ export function SecurityAccessDebuggerPanel({
         return t("securityGovernance.debuggerPropRedactedSens");
       case "REDACTED_MARKINGS":
         return t("securityGovernance.debuggerPropRedactedMark");
+      case "REDACTED_PURPOSE":
+        return t("securityGovernance.debuggerPropRedactedPurpose");
       default:
         return status;
     }
@@ -164,6 +170,7 @@ export function SecurityAccessDebuggerPanel({
           objectType: objectType.trim(),
           pk: pk.trim(),
           actionType: actionType.trim() || undefined,
+          purpose: purposeCode.trim() || undefined,
         },
         targetOnt.trim() || session.ontology,
       );
@@ -199,7 +206,7 @@ export function SecurityAccessDebuggerPanel({
           subtitle={t("securityGovernance.debuggerSubtitle")}
         />
         <CardBody className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
             <div>
               <FieldLabel required>{t("securityGovernance.debuggerFieldOntology")}</FieldLabel>
               {ontologies.length > 0 ? (
@@ -314,6 +321,17 @@ export function SecurityAccessDebuggerPanel({
                   data-testid="debugger-input-action"
                 />
               )}
+            </div>
+
+            <div>
+              <FieldLabel>{t("securityGovernance.debuggerFieldPurpose")}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={purposeCode}
+                onChange={(e) => setPurposeCode(e.target.value)}
+                placeholder={t("securityGovernance.debuggerPurposePlaceholder")}
+                data-testid="debugger-input-purpose"
+              />
             </div>
           </div>
 

@@ -59,6 +59,8 @@ type rawAutomationType struct {
 	Description         string                 `yaml:"description"`
 	I18n                I18nMap                `yaml:"i18n"`
 	Enabled             *bool                  `yaml:"enabled"` // nil means true: an automation is on unless turned off
+	Purpose             string                 `yaml:"purpose"`
+	PrincipalID         string                 `yaml:"principalId"`
 	Trigger             rawAutomationTrig      `yaml:"trigger"`
 	Action              *AutomationAction      `yaml:"action"`
 	Effect              *AutomationEffect      `yaml:"effect"`
@@ -119,7 +121,7 @@ func validTimezone(name string) bool {
 func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect", "effects",
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "purpose", "principalId", "trigger", "action", "effect", "effects",
 		"muteWindow", "muteWindowSeconds", "muteScope", "digestWindowSeconds", "digestNotify", "retryPolicy")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
@@ -145,6 +147,8 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 		Description:         r.Description,
 		I18n:                r.I18n,
 		Enabled:             enabled,
+		Purpose:             strings.TrimSpace(r.Purpose),
+		PrincipalID:         strings.TrimSpace(r.PrincipalID),
 		Action:              act,
 		Effect:              r.Effect,
 		Effects:             r.Effects,
@@ -191,6 +195,7 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 			return
 		}
 		c.compileAutomationEffects(f, n, p, at)
+		c.checkAutomationPurposeBinding(f, n, p, at)
 		return
 	}
 	if hasAction == hasAgentTask {
@@ -202,6 +207,7 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	} else {
 		c.compileAutomationAgentTask(f, n, p, at)
 	}
+	c.checkAutomationPurposeBinding(f, n, p, at)
 }
 
 func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at *AutomationType, raw rawAutomationTrig) {

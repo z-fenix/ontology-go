@@ -47,6 +47,10 @@ export function AccessWhatIfSimulatorPanel({
   const [removeRoles, setRemoveRoles] = useState("");
   const [addMarkings, setAddMarkings] = useState("");
   const [removeMarkings, setRemoveMarkings] = useState("");
+  const [addPurposes, setAddPurposes] = useState("");
+  const [removePurposes, setRemovePurposes] = useState("");
+  const [addCipherLicenses, setAddCipherLicenses] = useState("");
+  const [removeCipherLicenses, setRemoveCipherLicenses] = useState("");
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
@@ -85,6 +89,10 @@ export function AccessWhatIfSimulatorPanel({
         removeRoles: parseCSVList(removeRoles),
         addMarkings: parseCSVList(addMarkings),
         removeMarkings: parseCSVList(removeMarkings),
+        addPurposes: parseCSVList(addPurposes),
+        removePurposes: parseCSVList(removePurposes),
+        addCipherLicenses: parseCSVList(addCipherLicenses),
+        removeCipherLicenses: parseCSVList(removeCipherLicenses),
       });
       setResult(res);
     } catch (e) {
@@ -270,6 +278,46 @@ export function AccessWhatIfSimulatorPanel({
                 data-testid="whatif-remove-markings"
               />
             </div>
+            <div>
+              <FieldLabel>{t("securityGovernance.fieldAddPurposes")}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={addPurposes}
+                onChange={(e) => setAddPurposes(e.target.value)}
+                placeholder="CLINICAL_CARE, SAFETY_AUDIT"
+                data-testid="whatif-add-purposes"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("securityGovernance.fieldRemovePurposes")}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={removePurposes}
+                onChange={(e) => setRemovePurposes(e.target.value)}
+                placeholder="SAFETY_AUDIT"
+                data-testid="whatif-remove-purposes"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("securityGovernance.fieldAddCipherLicenses")}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={addCipherLicenses}
+                onChange={(e) => setAddCipherLicenses(e.target.value)}
+                placeholder="pii_vault:DECRYPT, pii_vault:ENCRYPT"
+                data-testid="whatif-add-cipher"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("securityGovernance.fieldRemoveCipherLicenses")}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={removeCipherLicenses}
+                onChange={(e) => setRemoveCipherLicenses(e.target.value)}
+                placeholder="pii_vault:DECRYPT"
+                data-testid="whatif-remove-cipher"
+              />
+            </div>
           </div>
 
           <div className="flex justify-end">
@@ -357,6 +405,34 @@ export function AccessWhatIfSimulatorPanel({
                       ))
                     )}
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t("securityGovernance.purposesLabel")}:
+                    </span>
+                    {(snap.purposes ?? []).length === 0 ? (
+                      <span>—</span>
+                    ) : (
+                      (snap.purposes ?? []).map((p) => (
+                        <Badge key={p} tone="blue" mono>
+                          {p}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t("securityGovernance.cipherLicensesLabel")}:
+                    </span>
+                    {(snap.cipherLicenses ?? []).length === 0 ? (
+                      <span>—</span>
+                    ) : (
+                      (snap.cipherLicenses ?? []).map((c) => (
+                        <Badge key={c} tone="amber" mono>
+                          {c}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
                 </CardBody>
               </Card>
             ))}
@@ -388,7 +464,147 @@ export function AccessWhatIfSimulatorPanel({
               result.lostActions,
               "whatif-delta-actions",
             )}
+            {renderDeltaList(
+              t("securityGovernance.sectionCipherColumns"),
+              [
+                ...(result.gainedCipherDecryptProperties ?? []).map((p) => `${p} [DECRYPT]`),
+                ...(result.gainedCipherEncryptProperties ?? []).map((p) => `${p} [ENCRYPT]`),
+              ],
+              [
+                ...(result.lostCipherDecryptProperties ?? []).map((p) => `${p} [DECRYPT]`),
+                ...(result.lostCipherEncryptProperties ?? []).map((p) => `${p} [ENCRYPT]`),
+              ],
+              "whatif-delta-cipher",
+            )}
+            {renderDeltaList(
+              t("securityGovernance.sectionPurposeObjectTypes"),
+              result.gainedPurposeObjectTypes ?? [],
+              result.lostPurposeObjectTypes ?? [],
+              "whatif-delta-purpose-types",
+            )}
           </div>
+
+          {/* 4D Per-ObjectType Security Matrix */}
+          {(result.objectTypeFourDimDeltas ?? []).length > 0 && (
+            <Card>
+              <CardHeader title={t("securityGovernance.sectionFourDimMatrix")} />
+              <CardBody className="p-0 overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[12px]" data-testid="whatif-4d-matrix">
+                  <thead>
+                    <tr
+                      className="border-b"
+                      style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                    >
+                      <th className="py-2 px-3">{t("securityGovernance.colObjectType")}</th>
+                      <th className="py-2 px-3">{t("securityGovernance.colRowAccess")}</th>
+                      <th className="py-2 px-3">{t("securityGovernance.colCellMasking")}</th>
+                      <th className="py-2 px-3">{t("securityGovernance.colCipherAccess")}</th>
+                      <th className="py-2 px-3">{t("securityGovernance.colPurposeGate")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(result.objectTypeFourDimDeltas ?? []).map((row) => (
+                      <tr
+                        key={row.objectType}
+                        className="border-b"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                        data-testid={`whatif-4d-row-${row.objectType}`}
+                      >
+                        <td className="py-2 px-3 font-mono font-medium">{row.objectType}</td>
+                        <td className="py-2 px-3">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge tone={row.beforeAccessible ? "green" : "red"}>
+                              {row.beforeAccessible
+                                ? t("securityGovernance.accessible")
+                                : t("securityGovernance.denied")}
+                            </Badge>
+                            <ArrowRight size={12} />
+                            <Badge tone={row.afterAccessible ? "green" : "red"}>
+                              {row.afterAccessible
+                                ? t("securityGovernance.accessible")
+                                : t("securityGovernance.denied")}
+                            </Badge>
+                            {row.afterVisibleCount != null && (
+                              <span className="font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                                ({row.beforeVisibleCount ?? 0} → {row.afterVisibleCount} {t("securityGovernance.rowsUnit")})
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="flex flex-wrap gap-1">
+                            {row.unlockedMaskingProperties.map((p) => (
+                              <Badge key={`um-${p}`} tone="green" mono>
+                                +{p}
+                              </Badge>
+                            ))}
+                            {row.newlyMaskedProperties.map((p) => (
+                              <Badge key={`nm-${p}`} tone="red" mono>
+                                -{p}
+                              </Badge>
+                            ))}
+                            {row.unlockedMaskingProperties.length === 0 &&
+                              row.newlyMaskedProperties.length === 0 && (
+                                <span style={{ color: "var(--text-muted)" }}>—</span>
+                              )}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="flex flex-wrap gap-1">
+                            {row.afterCipherDecryptProperties.map((p) => (
+                              <Badge key={`cd-${p}`} tone="blue" mono>
+                                D:{p}
+                              </Badge>
+                            ))}
+                            {row.afterCipherEncryptProperties.map((p) => (
+                              <Badge key={`ce-${p}`} tone="amber" mono>
+                                E:{p}
+                              </Badge>
+                            ))}
+                            {row.afterCipherDecryptProperties.length === 0 &&
+                              row.afterCipherEncryptProperties.length === 0 && (
+                                <span style={{ color: "var(--text-muted)" }}>—</span>
+                              )}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {row.requirePurpose ? (
+                              <>
+                                <Badge tone={row.beforePurposeAllowed ? "green" : "red"}>
+                                  {row.beforePurposeAllowed
+                                    ? t("securityGovernance.purposeAllowed")
+                                    : t("securityGovernance.purposeBlocked")}
+                                </Badge>
+                                <ArrowRight size={12} />
+                                <Badge tone={row.afterPurposeAllowed ? "green" : "red"}>
+                                  {row.afterPurposeAllowed
+                                    ? t("securityGovernance.purposeAllowed")
+                                    : t("securityGovernance.purposeBlocked")}
+                                </Badge>
+                              </>
+                            ) : (
+                              <Badge tone="neutral">{t("securityGovernance.purposeNotRequired")}</Badge>
+                            )}
+                            {row.unlockedPurposeProperties.map((p) => (
+                              <Badge key={`up-${p}`} tone="green" mono>
+                                +{p}
+                              </Badge>
+                            ))}
+                            {row.newlyPurposeMaskedProperties.map((p) => (
+                              <Badge key={`np-${p}`} tone="red" mono>
+                                -{p}
+                              </Badge>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </CardBody>
+            </Card>
+          )}
 
           {/* Restricted View & Sample Visible Row Counts */}
           {result.restrictedViewDeltas.length > 0 && (

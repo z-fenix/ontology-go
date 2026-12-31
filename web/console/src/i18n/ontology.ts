@@ -114,6 +114,10 @@ const FALLBACK_ENUM_LABELS: Record<string, { "zh-CN": string; "en-US": string }>
   AUDIT: { "zh-CN": "仅审计", "en-US": "Audit Only" },
   BLOCK: { "zh-CN": "强制阻断", "en-US": "Block" },
   SANITIZE: { "zh-CN": "净化隔离", "en-US": "Sanitize" },
+  REVIEWED: { "zh-CN": "已复盘归档", "en-US": "Reviewed" },
+  EXPIRED: { "zh-CN": "已过期", "en-US": "Expired" },
+  REVOKED: { "zh-CN": "已撤权", "en-US": "Revoked" },
+  PURPOSE_GRANT: { "zh-CN": "合规事由授权", "en-US": "Purpose Grant" },
 };
 
 const ONTOLOGY_FALLBACK_NAMES: Record<string, { "zh-CN": string; "en-US": string }> = {
@@ -121,6 +125,27 @@ const ONTOLOGY_FALLBACK_NAMES: Record<string, { "zh-CN": string; "en-US": string
   supply_chain: { "zh-CN": "全球供应链控制塔", "en-US": "Global Supply Chain Control Tower" },
   enterprise_agent: { "zh-CN": "企业智能体应用平台", "en-US": "Enterprise Agent Platform" },
 };
+
+const PURPOSE_FALLBACK_NAMES: Record<string, { "zh-CN": string; "en-US": string }> = {
+  SAFETY_AUDIT: { "zh-CN": "安全合规审计", "en-US": "Safety & Compliance Audit" },
+  MAINTENANCE_OPS: { "zh-CN": "航空维保作业", "en-US": "Aviation Maintenance Operations" },
+  SUPPLY_DISRUPTION_RESPONSE: { "zh-CN": "供应链断链应急处置", "en-US": "Supply Disruption Response" },
+  FINANCIAL_RECONCILIATION: { "zh-CN": "财务核算对账", "en-US": "Financial Reconciliation" },
+};
+
+export function resolvePurposeName(
+  code: string,
+  displayName?: string,
+  locale: AppLocale = getCurrentLocale(),
+): string {
+  const fb = PURPOSE_FALLBACK_NAMES[code]?.[locale];
+  if (fb) return fb;
+  const trimmed = displayName?.trim();
+  if (trimmed && (locale !== "en-US" || !/[\u4e00-\u9fff]/.test(trimmed))) {
+    return trimmed;
+  }
+  return code;
+}
 
 export function resolveLabel(
   meta: LocalizableMeta | null | undefined,

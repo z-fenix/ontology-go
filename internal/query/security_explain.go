@@ -29,12 +29,13 @@ const (
 	LayerStatusNotApplicable = "NOT_APPLICABLE"
 )
 
-// SecurityExplainRequest diagnoses seven-layer object, property, and action access for one object.
+// SecurityExplainRequest diagnoses nine-layer object, property, purpose, and action access for one object.
 type SecurityExplainRequest struct {
 	UserID          string `json:"userId,omitempty"`
 	ObjectType      string `json:"objectType"`
 	PK              string `json:"pk"`
 	ActionType      string `json:"actionType,omitempty"`
+	Purpose         string `json:"purpose,omitempty"`
 	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
 }
 
@@ -94,6 +95,8 @@ type SecurityExplainResult struct {
 	SubjectRoles     []string                  `json:"subjectRoles,omitempty"`
 	SubjectClearance string                    `json:"subjectClearance,omitempty"`
 	SubjectMarkings  []string                  `json:"subjectMarkings,omitempty"`
+	SubjectPurposes  []string                  `json:"subjectPurposes,omitempty"`
+	ActivePurpose    string                    `json:"activePurpose,omitempty"`
 	ObjectType       string                    `json:"objectType"`
 	PK               string                    `json:"pk"`
 	ObjectExists     bool                      `json:"objectExists"`
@@ -145,16 +148,17 @@ func (s *Service) resolveExplainSubject(ctx context.Context, c Caller, requested
 	}
 	p := profiles[0]
 	return Caller{
-		ID:         p.UserID,
-		OrgID:      c.OrgID,
-		Kind:       "USER",
-		Email:      p.Email,
-		Department: p.Department,
-		Groups:     append([]string(nil), p.Groups...),
-		Roles:      append([]string(nil), p.Roles...),
-		Clearance:  p.Clearance,
-		Markings:   append([]string(nil), p.Markings...),
-		Attributes: p.Attributes,
+		ID:                 p.UserID,
+		OrgID:              c.OrgID,
+		Kind:               "USER",
+		Email:              p.Email,
+		Department:         p.Department,
+		Groups:             append([]string(nil), p.Groups...),
+		Roles:              append([]string(nil), p.Roles...),
+		Clearance:          p.Clearance,
+		Markings:           append([]string(nil), p.Markings...),
+		AuthorizedPurposes: append([]string(nil), p.Purposes...),
+		Attributes:         p.Attributes,
 	}, nil
 }
 
@@ -192,6 +196,33 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 	subject, err := s.resolveExplainSubject(ctx, c, req.UserID, isAdmin)
 	if err != nil {
 		return nil, err
+	}
+	if reqPurpose := strings.TrimSpace(req.Purpose); reqPurpose != "" {
+		subject.RequestedPurpose = reqPurpose
+		if req.UserID == "" || req.UserID == c.ID {
+			// Self-diagnosis only trusts verified caller purposes; filter to requested.
+			if slices.Contains(c.AuthorizedPurposesForOntology(ont.APIName), reqPurpose) {
+				subject.AuthorizedPurposes = []string{reqPurpose}
+				subject.Purpose = reqPurpose
+			} else {
+				subject.AuthorizedPurposes = nil
+				subject.Purpose = ""
+			}
+		} else {
+			// Admin explaining another user with an explicit simulated purpose checks against that user's granted purposes.
+			if slices.Contains(subject.AuthorizedPurposes, reqPurpose) {
+				subject.AuthorizedPurposes = []string{reqPurpose}
+				subject.Purpose = reqPurpose
+			} else {
+				subject.AuthorizedPurposes = nil
+				subject.Purpose = ""
+			}
+		}
+	}
+	subjectPurposes := subject.AuthorizedPurposesForOntology(ont.APIName)
+	activePurpose := subject.Purpose
+	if activePurpose == "" && len(subjectPurposes) > 0 {
+		activePurpose = subjectPurposes[0]
 	}
 	subjectPerson, hasPerson := subject.person()
 	if subjectPerson == "" {
@@ -257,10 +288,12 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		SubjectRoles:     append([]string(nil), subject.Roles...),
 		SubjectClearance: string(subjectLevel),
 		SubjectMarkings:  append([]string(nil), subject.Markings...),
+		SubjectPurposes:  subjectPurposes,
+		ActivePurpose:    activePurpose,
 		ObjectType:       ot.APIName,
 		PK:               req.PK,
 		ObjectExists:     obj != nil,
-		Layers:           make([]SecurityExplainLayer, 0, 8),
+		Layers:           make([]SecurityExplainLayer, 0, 9),
 		Properties:       []SecurityExplainProperty{},
 		Actions:          []SecurityExplainAction{},
 	}
@@ -509,7 +542,8 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 		})
 	}
 
-	res.Visible = l1Pass && l2Pass && l3Pass && l4Pass && l5Pass
+	l9OTPurposeOK, l9MatchedPurpose := authz.ObjectTypePermittedByPurpose(ot, subjectPurposes)
+	res.Visible = l1Pass && l2Pass && l3Pass && l4Pass && l5Pass && l9OTPurposeOK
 
 	// ---- Layer 6: Property Sensitivity Clearance, visibleToRelation & Cipher Licenses ----
 	allowedEncrypt := map[string]bool{}
@@ -527,6 +561,8 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 	cellMaskConfigured, cellMaskUnmasked, cellMaskMasked := 0, 0, 0
 	var cellMaskBypassed []string
 	var cellMaskMaskedProps []string
+	purposePropConfigured, purposePropAllowed, purposePropMasked := 0, 0, 0
+	var purposeMaskedProps []string
 	subjectActor := subject.ActorContext()
 	for _, pn := range ot.PropertyOrder {
 		p := ot.Properties[pn]
@@ -619,6 +655,27 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 					pe.Status = "MASKED_ABAC"
 					pe.Reason = fmt.Sprintf("Cell masked (%s) by property maskingPolicy (%s)", pe.MaskMode, p.MaskingPolicy.EffectiveCombine())
 					pe.Remediation = fmt.Sprintf("Satisfy %s.%s maskingPolicy ABAC rules or assign a bypass role (%v)", ot.APIName, pn, p.MaskingPolicy.BypassRoles)
+				}
+			}
+		}
+		// Layer 9 property-level PBAC purpose check (strict intersection; never relaxes sensitivity/markings/cellMasking).
+		if p.RequirePurpose || len(p.AllowedPurposes) > 0 {
+			purposePropConfigured++
+			if authz.PropertyPermittedByPurpose(p, subjectPurposes) {
+				purposePropAllowed++
+			} else {
+				purposePropMasked++
+				purposeMaskedProps = append(purposeMaskedProps, pn)
+				if pe.Status == "READABLE" {
+					readableCount--
+					pe.Status = "REDACTED_PURPOSE"
+					if len(p.AllowedPurposes) > 0 {
+						pe.Reason = fmt.Sprintf("Property requires an authorized PBAC purpose in %v", p.AllowedPurposes)
+						pe.Remediation = fmt.Sprintf("Grant a purpose in %v to %q and send %s", p.AllowedPurposes, subjectPerson, auth.HeaderPurpose)
+					} else {
+						pe.Reason = "Property requires an authorized PBAC compliance purpose"
+						pe.Remediation = fmt.Sprintf("Grant an active compliance purpose to %q and send %s", subjectPerson, auth.HeaderPurpose)
+					}
 				}
 			}
 		}
@@ -722,6 +779,53 @@ func (s *Service) ExplainObjectSecurity(ctx context.Context, c Caller, req Secur
 			"masked":               cellMaskMasked,
 			"maskedProperties":     cellMaskMaskedProps,
 			"bypassed":             cellMaskBypassed,
+		},
+	})
+
+	// ---- Layer 9: Purpose-Based Access Control (purposeBinding) ----
+	otRequiresPurpose := ot.RequirePurpose || len(ot.AllowedPurposes) > 0
+	l9Status := LayerStatusNotApplicable
+	l9Summary := "No PBAC purpose binding is declared on this object type or its properties"
+	l9Remediation := ""
+	switch {
+	case !otRequiresPurpose && purposePropConfigured == 0:
+		l9Status = LayerStatusNotApplicable
+	case otRequiresPurpose && !l9OTPurposeOK:
+		l9Status = LayerStatusDeny
+		if len(ot.AllowedPurposes) > 0 {
+			l9Summary = fmt.Sprintf("ObjectType %q requires an authorized purpose in %v (active=%v, requested=%q)",
+				ot.APIName, ot.AllowedPurposes, subjectPurposes, subject.RequestedPurpose)
+			l9Remediation = fmt.Sprintf("Grant an active purpose in %v to %q and pass %s", ot.AllowedPurposes, subjectPerson, auth.HeaderPurpose)
+		} else {
+			l9Summary = fmt.Sprintf("ObjectType %q requires an authorized compliance purpose (active=%v, requested=%q)",
+				ot.APIName, subjectPurposes, subject.RequestedPurpose)
+			l9Remediation = fmt.Sprintf("Grant an active compliance purpose to %q and pass %s", subjectPerson, auth.HeaderPurpose)
+		}
+	case purposePropMasked > 0:
+		l9Status = LayerStatusPartial
+		l9Summary = fmt.Sprintf("ObjectType purpose allowed (%s); %d/%d purpose-protected property(ies) redacted",
+			cmpOr(l9MatchedPurpose, "none"), purposePropMasked, purposePropConfigured)
+		l9Remediation = fmt.Sprintf("Activate an authorized compliance purpose covering %v via %s", purposeMaskedProps, auth.HeaderPurpose)
+	default:
+		l9Status = LayerStatusAllow
+		l9Summary = fmt.Sprintf("PBAC purpose binding satisfied (matched purpose=%s)", cmpOr(l9MatchedPurpose, activePurpose))
+	}
+	res.Layers = append(res.Layers, SecurityExplainLayer{
+		Layer:       "L9_PURPOSE_BINDING",
+		Name:        "Purpose-Based Access Control (PBAC)",
+		Status:      l9Status,
+		Summary:     l9Summary,
+		Remediation: l9Remediation,
+		Details: map[string]any{
+			"domain":               "purposeBinding",
+			"objectRequirePurpose": otRequiresPurpose,
+			"allowedPurposes":      ot.AllowedPurposes,
+			"matchedPurpose":       l9MatchedPurpose,
+			"subjectPurposes":      subjectPurposes,
+			"requestedPurpose":     subject.RequestedPurpose,
+			"configuredProperties": purposePropConfigured,
+			"allowedProperties":    purposePropAllowed,
+			"maskedProperties":     purposeMaskedProps,
 		},
 	})
 
@@ -916,7 +1020,33 @@ func (s *Service) explainActionForObject(
 		remediations = append(remediations, fmt.Sprintf("Grant ENCRYPT Cipher license on %v to %q", chs, subjectPerson))
 	}
 
-	ae.Allowed = objectVisible && ae.PermissionOK && ae.WritePolicyOK && ae.StateMachineOK && ae.CipherEncryptOK
+	// 5. PBAC property purpose check for properties written by declarative rules
+	subjectPurposes := subject.AuthorizedPurposesForOntology(ont.APIName)
+	var blockedPurposeProps []string
+	for _, r := range at.Rules {
+		if r.Kind != spec.RuleModify && r.Kind != spec.RuleCreate && r.Kind != spec.RuleCreateOrModify {
+			continue
+		}
+		for propName := range r.Set {
+			if p := ot.Properties[propName]; p != nil && !authz.PropertyPermittedByPurpose(p, subjectPurposes) && !slices.Contains(blockedPurposeProps, propName) {
+				blockedPurposeProps = append(blockedPurposeProps, propName)
+			}
+		}
+		for propName := range r.OnModify {
+			if p := ot.Properties[propName]; p != nil && !authz.PropertyPermittedByPurpose(p, subjectPurposes) && !slices.Contains(blockedPurposeProps, propName) {
+				blockedPurposeProps = append(blockedPurposeProps, propName)
+			}
+		}
+	}
+	purposeOK := true
+	if len(blockedPurposeProps) > 0 {
+		purposeOK = false
+		sort.Strings(blockedPurposeProps)
+		ae.Reasons = append(ae.Reasons, fmt.Sprintf("Missing authorized PBAC compliance purpose for written properties %v", blockedPurposeProps))
+		remediations = append(remediations, fmt.Sprintf("Grant a compliance purpose covering %v and send %s", blockedPurposeProps, auth.HeaderPurpose))
+	}
+
+	ae.Allowed = objectVisible && ae.PermissionOK && ae.WritePolicyOK && ae.StateMachineOK && ae.CipherEncryptOK && purposeOK
 	if len(remediations) > 0 {
 		ae.Remediation = strings.Join(remediations, "; ")
 	}

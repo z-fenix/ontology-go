@@ -224,6 +224,11 @@ func (s *Service) resolveWatchTarget(ctx context.Context, c Caller, ont *spec.Co
 	if err != nil {
 		return def, nil, "", queryErr(err)
 	}
+	for _, tname := range plan.Types {
+		if err := s.checkObjectTypePurpose(ont, c, ont.ObjectTypes[tname]); err != nil {
+			return def, nil, "", err
+		}
+	}
 	targetTypes := map[string]bool{}
 	targetLabel := plan.Target.Name
 	if plan.Target.Kind == objstore.SetTargetObject {

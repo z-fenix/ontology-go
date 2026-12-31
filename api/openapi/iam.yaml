@@ -2351,7 +2351,7 @@ paths:
                   type: string
                 scopeKind:
                   type: string
-                  enum: [MARKING, ROLE, GROUP, CIPHER_LICENSE, ALL_HIGH_SENSITIVITY]
+                  enum: [MARKING, ROLE, GROUP, CIPHER_LICENSE, PURPOSE_GRANT, ALL_HIGH_SENSITIVITY]
                 scopeTarget:
                   type: string
                 dueAt:
@@ -4175,7 +4175,12 @@ paths:
   /api/v1/iam/access/simulate:
     post:
       operationId: simulateAccessImpact
-      summary: Zero-side-effect What-If blast-radius simulation for role/marking/grant mutations
+      summary: Zero-side-effect four-dimensional What-If blast-radius simulation for group/role/marking/purpose/Cipher mutations
+      description: >-
+        Evaluates exact before-vs-after impact across all four security dimensions — row-level RestrictedView/Markings,
+        cell-level maskingPolicy/clearance, Cipher ENCRYPT/DECRYPT column licenses, and PBAC compliance purpose bindings —
+        accepting addGroups/removeGroups, addRoles/removeRoles, addMarkings/removeMarkings, addPurposes/removePurposes,
+        and addCipherLicenses/removeCipherLicenses. Returns objectTypeFourDimDeltas with sideEffects=NONE.
       tags:
         - security-governance
       responses:
@@ -4195,6 +4200,348 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/GenericObject"
+  /api/v1/iam/purposes:
+    get:
+      operationId: listAccessPurposes
+      summary: List PBAC compliance purpose definitions registered in the organization
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Compliance purpose catalog.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: upsertAccessPurpose
+      summary: Create or update a PBAC compliance purpose definition
+      tags:
+        - compliance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "200":
+          description: Upserted access purpose definition.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/iam/purposes/my:
+    get:
+      operationId: getMyAccessPurposes
+      summary: List PBAC compliance purposes currently authorized for the signed-in caller (including active Break-Glass grants)
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Caller effective compliance purposes and active emergency session if any.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /api/v1/iam/purposes/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        description: Compliance purpose code (e.g. SAFETY_AUDIT, CLINICAL_CARE).
+        schema:
+          type: string
+    put:
+      operationId: putAccessPurpose
+      summary: Update a PBAC compliance purpose definition by code
+      tags:
+        - compliance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "200":
+          description: Updated access purpose definition.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: deleteAccessPurpose
+      summary: Delete a PBAC compliance purpose definition and cascade its grants
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Deletion confirmation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/purpose-grants:
+    get:
+      operationId: listPurposeGrants
+      summary: List time-bounded PBAC compliance purpose grants for users and groups
+      tags:
+        - compliance
+      parameters:
+        - name: purposeCode
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: subjectId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Purpose grants in the organization.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createPurposeGrant
+      summary: Grant a PBAC compliance purpose to a user or group with optional expiration and approval reference
+      tags:
+        - compliance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "201":
+          description: Created purpose grant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/purpose-grants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: revokePurposeGrant
+      summary: Revoke a PBAC compliance purpose grant
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Revocation confirmation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/emergency-access:
+    get:
+      operationId: listEmergencyAccessSessions
+      summary: List Break-Glass emergency access sessions (administrators see organization; responders see their own)
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Break-Glass emergency sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /api/v1/iam/emergency-access/activate:
+    post:
+      operationId: activateEmergencyAccess
+      summary: Activate a time-bounded Break-Glass emergency access session (15-120 minutes, MFA + ticket + justification required, zero Cipher bypass)
+      tags:
+        - compliance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "201":
+          description: Activated Break-Glass emergency session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Active Break-Glass session already exists (EMERGENCY_SESSION_ALREADY_ACTIVE).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Duration outside 15-120 minute hard cap (INVALID_EMERGENCY_DURATION).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "428":
+          description: Emergency justification shorter than 12 characters (JUSTIFICATION_REQUIRED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/iam/emergency-access/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getEmergencyAccessSession
+      summary: Inspect a Break-Glass emergency session alongside its audited read and action event counts
+      tags:
+        - compliance
+      responses:
+        "200":
+          description: Emergency session details and audit summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/emergency-access/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: revokeEmergencyAccess
+      summary: Immediately revoke (kill-switch) an active Break-Glass emergency session and refresh OpenFGA
+      tags:
+        - compliance
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "200":
+          description: Revoked Break-Glass session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/iam/emergency-access/{id}/review:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: reviewEmergencyAccess
+      summary: Complete mandatory post-incident review for an expired or revoked Break-Glass session (second security administrator required; self-review returns 403 SELF_REVIEW_FORBIDDEN)
+      tags:
+        - compliance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenericObject"
+      responses:
+        "200":
+          description: Reviewed Break-Glass session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Session still active or already reviewed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "428":
+          description: Post-incident review note shorter than 12 characters (JUSTIFICATION_REQUIRED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/iam/fga/sync:
     post:
       operationId: syncOpenFGAModelAndTuples

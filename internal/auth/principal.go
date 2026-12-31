@@ -13,11 +13,14 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-// Principal kinds.
+// Principal kinds and PBAC/Break-Glass headers.
 const (
 	KindUser    = "USER"
 	KindAgent   = "AGENT"
 	KindService = "SERVICE"
+
+	// HeaderPurpose carries the caller's active PBAC compliance purpose code (or comma-separated list).
+	HeaderPurpose = "X-Onto-Purpose"
 )
 
 // Principal is an authenticated caller.
@@ -41,10 +44,45 @@ type Principal struct {
 	Clearance string
 	// Markings are the caller's mandatory CBAC markings (e.g. "COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY").
 	Markings []string
+	// Purpose is the primary active verified PBAC compliance purpose for this request (empty if none verified).
+	Purpose string
+	// AuthorizedPurposes lists all verified active PBAC purposes for this request (already checked against IAM grants).
+	AuthorizedPurposes []string
+	// PurposeOntologies maps each verified purpose code to its optional AllowedOntologies restriction (empty = all).
+	PurposeOntologies map[string][]string
+	// RequestedPurpose records the raw purpose requested via X-Onto-Purpose or JWT claim for diagnostics.
+	RequestedPurpose string
+	// EmergencySessionID is set whenever the caller operates under an active unexpired Break-Glass session.
+	EmergencySessionID string
 	// Email, Department, and Attributes supply ABAC claims for declarative Restricted Views.
 	Email      string
 	Department string
 	Attributes map[string]any
+}
+
+// AuthorizedPurposesForOntology returns the caller's verified active purposes permitted for ontology.
+func (p Principal) AuthorizedPurposesForOntology(ontology string) []string {
+	if len(p.AuthorizedPurposes) == 0 {
+		return nil
+	}
+	if len(p.PurposeOntologies) == 0 || ontology == "" {
+		return append([]string(nil), p.AuthorizedPurposes...)
+	}
+	out := make([]string, 0, len(p.AuthorizedPurposes))
+	for _, code := range p.AuthorizedPurposes {
+		allowed := p.PurposeOntologies[code]
+		if len(allowed) == 0 {
+			out = append(out, code)
+			continue
+		}
+		for _, o := range allowed {
+			if o == ontology {
+				out = append(out, code)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // Authenticator identifies the caller of an HTTP request.
@@ -92,17 +130,29 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 		}
 	}
 	p := Principal{
-		ID:         sub,
-		Kind:       KindUser,
-		OrgID:      orgID,
-		Groups:     c.Strings(groupsClaim),
-		Roles:      c.Strings("roles"),
-		Scopes:     scopes(c),
-		Clearance:  strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
-		Markings:   c.Strings("markings"),
-		Email:      strings.TrimSpace(c.String("email")),
-		Department: dept,
-		Attributes: attrs,
+		ID:                 sub,
+		Kind:               KindUser,
+		OrgID:              orgID,
+		Groups:             c.Strings(groupsClaim),
+		Roles:              c.Strings("roles"),
+		Scopes:             scopes(c),
+		Clearance:          strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
+		Markings:           c.Strings("markings"),
+		RequestedPurpose:   strings.TrimSpace(c.String("purpose")),
+		EmergencySessionID: strings.TrimSpace(c.String("emergency_session_id")),
+		Email:              strings.TrimSpace(c.String("email")),
+		Department:         dept,
+		Attributes:         attrs,
+	}
+	if reqPurposes := SplitList(p.RequestedPurpose); len(reqPurposes) > 0 {
+		p.AuthorizedPurposes = reqPurposes
+		p.Purpose = reqPurposes[0]
+	} else if claimPurposes := c.Strings("purpose"); len(claimPurposes) > 0 {
+		p.AuthorizedPurposes = dedupSorted(claimPurposes)
+		if len(p.AuthorizedPurposes) > 0 {
+			p.Purpose = p.AuthorizedPurposes[0]
+			p.RequestedPurpose = strings.Join(p.AuthorizedPurposes, ",")
+		}
 	}
 	if v, ok := c["allowed_ontologies"]; ok && v != nil {
 		p.AllowedOntologies = append([]string{}, c.Strings("allowed_ontologies")...)
@@ -197,6 +247,7 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		if err != nil {
 			return Principal{}, err
 		}
+		p = b.applyLivePurposeAndEmergency(p, r)
 		return b.enforceTenantRuntime(p)
 	}
 	claims, err := b.Verifier.Verify(r.Context(), token)
@@ -225,7 +276,59 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
+	p = b.applyLivePurposeAndEmergency(p, r)
 	return b.enforceTenantRuntime(p)
+}
+
+func (b *BearerAuthenticator) applyLivePurposeAndEmergency(p Principal, r *http.Request) Principal {
+	if r != nil {
+		if hdr := strings.TrimSpace(r.Header.Get(HeaderPurpose)); hdr != "" {
+			p.RequestedPurpose = hdr
+		}
+	}
+	reqCodes := SplitList(p.RequestedPurpose)
+	if b.Policy == nil {
+		if len(reqCodes) > 0 {
+			p.AuthorizedPurposes = dedupSorted(reqCodes)
+			p.Purpose = p.AuthorizedPurposes[0]
+		}
+		return p
+	}
+	effectiveSub := p.ID
+	if p.OnBehalfOf != "" {
+		effectiveSub = p.OnBehalfOf
+	}
+	// Overlay active unexpired Break-Glass emergency session (sub-second expiry enforced locally).
+	if emg, ok := b.Policy.ActiveEmergency(p.OrgID, effectiveSub); ok {
+		p.EmergencySessionID = emg.SessionID
+		if len(emg.GrantedRoles) > 0 {
+			p.Roles = dedupSorted(append(append([]string(nil), p.Roles...), emg.GrantedRoles...))
+		}
+		if len(emg.GrantedMarkings) > 0 {
+			p.Markings = dedupSorted(append(append([]string(nil), p.Markings...), emg.GrantedMarkings...))
+		}
+	} else {
+		// Clear any stale JWT emergency_session_id once expired/revoked in live RuntimePolicy.
+		if b.Policy.EmergencySynced() {
+			p.EmergencySessionID = ""
+		}
+	}
+	// Verify requested purposes against live IAM purpose_grant + active Break-Glass granted_purposes.
+	if len(reqCodes) == 0 {
+		p.AuthorizedPurposes = nil
+		p.Purpose = ""
+		p.PurposeOntologies = nil
+		return p
+	}
+	verified, ontMap := b.Policy.VerifyRequestedPurposes(p.OrgID, effectiveSub, p.Groups, reqCodes)
+	p.AuthorizedPurposes = verified
+	p.PurposeOntologies = ontMap
+	if len(verified) > 0 {
+		p.Purpose = verified[0]
+	} else {
+		p.Purpose = ""
+	}
+	return p
 }
 
 func (b *BearerAuthenticator) enforceTenantRuntime(p Principal) (Principal, error) {
@@ -263,16 +366,40 @@ func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, apperr.BadRequest("INVALID_ORG_ID", "%v", err)
 	}
+	reqPurpose := strings.TrimSpace(r.Header.Get(HeaderPurpose))
+	reqPurposes := SplitList(reqPurpose)
+	var authPurposes []string
+	if grantedRaw := strings.TrimSpace(r.Header.Get("X-Actor-Purposes")); grantedRaw != "" {
+		grantedSet := map[string]bool{}
+		for _, g := range SplitList(grantedRaw) {
+			grantedSet[g] = true
+		}
+		for _, rp := range reqPurposes {
+			if grantedSet[rp] {
+				authPurposes = append(authPurposes, rp)
+			}
+		}
+	} else {
+		authPurposes = reqPurposes
+	}
+	primaryPurpose := ""
+	if len(authPurposes) > 0 {
+		primaryPurpose = authPurposes[0]
+	}
 	p := Principal{
-		ID:         r.Header.Get("X-Actor"),
-		Kind:       strings.ToUpper(r.Header.Get("X-Actor-Kind")),
-		OnBehalfOf: r.Header.Get("X-On-Behalf-Of"),
-		OrgID:      orgID,
-		Groups:     SplitList(r.Header.Get("X-Actor-Groups")),
-		Roles:      SplitList(r.Header.Get("X-Actor-Roles")),
-		Markings:   SplitList(r.Header.Get("X-Actor-Markings")),
-		Email:      strings.TrimSpace(r.Header.Get("X-Actor-Email")),
-		Department: strings.TrimSpace(r.Header.Get("X-Actor-Department")),
+		ID:                 r.Header.Get("X-Actor"),
+		Kind:               strings.ToUpper(r.Header.Get("X-Actor-Kind")),
+		OnBehalfOf:         r.Header.Get("X-On-Behalf-Of"),
+		OrgID:              orgID,
+		Groups:             SplitList(r.Header.Get("X-Actor-Groups")),
+		Roles:              SplitList(r.Header.Get("X-Actor-Roles")),
+		Markings:           SplitList(r.Header.Get("X-Actor-Markings")),
+		Purpose:            primaryPurpose,
+		AuthorizedPurposes: authPurposes,
+		RequestedPurpose:   reqPurpose,
+		EmergencySessionID: strings.TrimSpace(r.Header.Get("X-Emergency-Session-Id")),
+		Email:              strings.TrimSpace(r.Header.Get("X-Actor-Email")),
+		Department:         strings.TrimSpace(r.Header.Get("X-Actor-Department")),
 	}
 	if p.ID == "" {
 		return Principal{}, unauthenticated("missing X-Actor header")

@@ -147,17 +147,19 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				return
 			}
 			caller = Caller{
-				ID:            p.ID,
-				OrgID:         p.OrgID,
-				Kind:          p.Kind,
-				OnBehalfOf:    p.OnBehalfOf,
-				Groups:        p.Groups,
-				Roles:         p.Roles,
-				Clearance:     p.Clearance,
-				Markings:      p.Markings,
-				Ontologies:    p.AllowedOntologies,
-				RawAuthHeader: r.Header.Get("Authorization"),
-				RawHeaders:    r.Header.Clone(),
+				ID:                 p.ID,
+				OrgID:              p.OrgID,
+				Kind:               p.Kind,
+				OnBehalfOf:         p.OnBehalfOf,
+				Groups:             p.Groups,
+				Roles:              p.Roles,
+				Clearance:          p.Clearance,
+				Markings:           p.Markings,
+				Purpose:            p.Purpose,
+				EmergencySessionID: p.EmergencySessionID,
+				Ontologies:         p.AllowedOntologies,
+				RawAuthHeader:      r.Header.Get("Authorization"),
+				RawHeaders:         r.Header.Clone(),
 			}
 		} else {
 			id := strings.TrimSpace(r.Header.Get("X-Actor"))
@@ -171,16 +173,18 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				return
 			}
 			caller = Caller{
-				ID:            id,
-				OrgID:         orgID,
-				Kind:          strings.TrimSpace(r.Header.Get("X-Actor-Kind")),
-				OnBehalfOf:    strings.TrimSpace(r.Header.Get("X-On-Behalf-Of")),
-				Groups:        auth.SplitList(r.Header.Get("X-Actor-Groups")),
-				Roles:         auth.SplitList(r.Header.Get("X-Actor-Roles")),
-				Clearance:     strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
-				Markings:      auth.SplitList(r.Header.Get("X-Actor-Markings")),
-				RawAuthHeader: r.Header.Get("Authorization"),
-				RawHeaders:    r.Header.Clone(),
+				ID:                 id,
+				OrgID:              orgID,
+				Kind:               strings.TrimSpace(r.Header.Get("X-Actor-Kind")),
+				OnBehalfOf:         strings.TrimSpace(r.Header.Get("X-On-Behalf-Of")),
+				Groups:             auth.SplitList(r.Header.Get("X-Actor-Groups")),
+				Roles:              auth.SplitList(r.Header.Get("X-Actor-Roles")),
+				Clearance:          strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
+				Markings:           auth.SplitList(r.Header.Get("X-Actor-Markings")),
+				Purpose:            strings.TrimSpace(r.Header.Get(auth.HeaderPurpose)),
+				EmergencySessionID: strings.TrimSpace(r.Header.Get("X-Emergency-Session-Id")),
+				RawAuthHeader:      r.Header.Get("Authorization"),
+				RawHeaders:         r.Header.Clone(),
 			}
 		}
 		ctx := tenant.WithOrg(r.Context(), caller.OrgID)

@@ -26,12 +26,12 @@ func newSecurityCmd(stdout, _ io.Writer) *cobra.Command {
 }
 
 func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
-	var queryURL, ontology, objectType, pk, userID, actionType, actor, orgID, scenarioID string
+	var queryURL, ontology, objectType, pk, userID, actionType, purposeCode, actor, orgID, scenarioID string
 	var asJSON bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "explain",
-		Short: "Explain eight-layer access decisions for one object (Org -> Compass -> OpenFGA -> RestrictedView -> Markings -> Sensitivity/Cipher -> CellMasking -> Actions)",
+		Short: "Explain nine-layer access decisions for one object (Org -> Compass -> OpenFGA -> RestrictedView -> Markings -> Sensitivity/Cipher -> Actions -> CellMasking -> PurposeBinding)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(queryURL) == "" || strings.TrimSpace(ontology) == "" ||
 				strings.TrimSpace(objectType) == "" || strings.TrimSpace(pk) == "" {
@@ -46,6 +46,9 @@ func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
 			}
 			if strings.TrimSpace(actionType) != "" {
 				payload["actionType"] = strings.TrimSpace(actionType)
+			}
+			if strings.TrimSpace(purposeCode) != "" {
+				payload["purpose"] = strings.TrimSpace(purposeCode)
 			}
 			body, _ := json.Marshal(payload)
 			endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/security/explain",
@@ -62,6 +65,9 @@ func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
 			}
 			if strings.TrimSpace(scenarioID) != "" {
 				req.Header.Set("X-Onto-Scenario", strings.TrimSpace(scenarioID))
+			}
+			if strings.TrimSpace(purposeCode) != "" {
+				req.Header.Set("X-Onto-Purpose", strings.TrimSpace(purposeCode))
 			}
 			if err := authorize(req, actor); err != nil {
 				return err
@@ -116,14 +122,14 @@ func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
 				}
 			}
 			for _, pr := range out.Properties {
-				if pr.Decision == "MASKED_ABAC" || pr.MaskBypassedBy != "" {
+				if pr.Decision == "MASKED_ABAC" || pr.Decision == "REDACTED_PURPOSE" || pr.MaskBypassedBy != "" {
 					extra := pr.MaskMode
 					if pr.MaskBypassedBy != "" {
 						extra = "bypass=" + pr.MaskBypassedBy
 					} else if pr.MaskedByPolicy != "" {
 						extra += " (" + pr.MaskedByPolicy + ")"
 					}
-					fmt.Fprintf(stdout, "  Property %-22s [%-14s] %s\n", pr.Property, pr.Decision, extra)
+					fmt.Fprintf(stdout, "  Property %-22s [%-16s] %s\n", pr.Property, pr.Decision, extra)
 				}
 			}
 			for _, a := range out.Actions {
@@ -142,6 +148,7 @@ func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&pk, "pk", "", "Object primary key")
 	cmd.Flags().StringVar(&userID, "user", "", "Optional target user ID (administrators only)")
 	cmd.Flags().StringVar(&actionType, "action", "", "Optional ActionType apiName")
+	cmd.Flags().StringVar(&purposeCode, "purpose", "", "Optional PBAC compliance purpose code (X-Onto-Purpose)")
 	cmd.Flags().StringVar(&scenarioID, "scenario", "", "Optional Scenario ID header")
 	cmd.Flags().StringVar(&actor, "actor", "", "Actor header when using development auth")
 	cmd.Flags().StringVar(&orgID, "org", "", "Organization ID")
@@ -151,7 +158,7 @@ func newSecurityExplainCmd(stdout io.Writer) *cobra.Command {
 }
 
 func newSecurityProvenanceCmd(stdout io.Writer) *cobra.Command {
-	var queryURL, ontology, objectType, pk, actor, orgID, scenarioID string
+	var queryURL, ontology, objectType, pk, purposeCode, actor, orgID, scenarioID string
 	var asJSON bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -178,6 +185,9 @@ func newSecurityProvenanceCmd(stdout io.Writer) *cobra.Command {
 			}
 			if strings.TrimSpace(scenarioID) != "" {
 				req.Header.Set("X-Onto-Scenario", strings.TrimSpace(scenarioID))
+			}
+			if strings.TrimSpace(purposeCode) != "" {
+				req.Header.Set("X-Onto-Purpose", strings.TrimSpace(purposeCode))
 			}
 			if err := authorize(req, actor); err != nil {
 				return err
@@ -241,6 +251,7 @@ func newSecurityProvenanceCmd(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&ontology, "ontology", envOrDefault("ONTO_ONTOLOGY", "mro"), "Ontology apiName")
 	cmd.Flags().StringVar(&objectType, "type", "", "Object type apiName")
 	cmd.Flags().StringVar(&pk, "pk", "", "Object primary key")
+	cmd.Flags().StringVar(&purposeCode, "purpose", "", "Optional PBAC compliance purpose code (X-Onto-Purpose)")
 	cmd.Flags().StringVar(&scenarioID, "scenario", "", "Optional Scenario ID header")
 	cmd.Flags().StringVar(&actor, "actor", "", "Actor header when using development auth")
 	cmd.Flags().StringVar(&orgID, "org", "", "Organization ID")

@@ -73,17 +73,19 @@ const (
 
 // Caller carries the authenticated caller identity forwarded to all ontology services.
 type Caller struct {
-	ID            string
-	OrgID         string
-	Kind          string
-	OnBehalfOf    string // for agents: the user the agent acts for
-	Groups        []string
-	Roles         []string
-	Clearance     string
-	Markings      []string
-	Ontologies    []string // the only ontologies the caller's token covers; nil means all
-	RawAuthHeader string
-	RawHeaders    http.Header
+	ID                 string
+	OrgID              string
+	Kind               string
+	OnBehalfOf         string // for agents: the user the agent acts for
+	Groups             []string
+	Roles              []string
+	Clearance          string
+	Markings           []string
+	Purpose            string
+	EmergencySessionID string
+	Ontologies         []string // the only ontologies the caller's token covers; nil means all
+	RawAuthHeader      string
+	RawHeaders         http.Header
 }
 
 // HasGroup reports whether the caller belongs to group.
@@ -128,6 +130,12 @@ func (c Caller) Headers(scenarioID string) http.Header {
 	if len(c.Markings) > 0 {
 		h.Set("X-Actor-Markings", joinComma(c.Markings))
 	}
+	if c.Purpose != "" {
+		h.Set("X-Onto-Purpose", c.Purpose)
+	}
+	if c.EmergencySessionID != "" {
+		h.Set("X-Emergency-Session-Id", c.EmergencySessionID)
+	}
 	if scenarioID != "" {
 		h.Set("X-Onto-Scenario", scenarioID)
 	}
@@ -163,6 +171,7 @@ type Session struct {
 	ProviderName         string                  `json:"providerName,omitempty"`
 	ModelName            string                  `json:"modelName,omitempty"`
 	ActiveScenarioID     string                  `json:"activeScenarioId,omitempty"`
+	ActivePurpose        string                  `json:"activePurpose,omitempty"`
 	PendingClarification *PendingClarification   `json:"pendingClarification,omitempty"`
 	Status               SessionStatus           `json:"status"`
 	Title                string                  `json:"title"`

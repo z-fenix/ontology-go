@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -142,9 +143,12 @@ func (m *PGEntityMerger) actorContext(a Actor) authz.ActorContext {
 	}
 }
 
-// passesPolicies checks markings and the restricted view, which is all but the relations in OpenFGA.
+// passesPolicies checks markings, PBAC purpose binding, and the restricted view, which is all but the relations in OpenFGA.
 func (m *PGEntityMerger) passesPolicies(a Actor, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
 	if !authz.ObjectTypePermittedByMarkings(ot, a.Markings) || !authz.SatisfiesMarkings(a.Markings, o.Markings) {
+		return false, nil
+	}
+	if ok, _ := authz.ObjectTypePermittedByPurpose(ot, a.AuthorizedPurposesForOntology("")); !ok {
 		return false, nil
 	}
 	if ot.RestrictedView == nil || len(ot.RestrictedView.Rules) == 0 {
@@ -183,6 +187,9 @@ func (m *PGEntityMerger) canSee(ctx context.Context, a Actor, ot *spec.ObjectTyp
 // canSeeField reports whether the actor sees the value of p on the object pk, which it can see.
 func (m *PGEntityMerger) canSeeField(ctx context.Context, a Actor, ot *spec.ObjectType, p *spec.Property, pk string) (bool, error) {
 	if !authz.PropertyPermittedByMarkings(p, a.Markings) {
+		return false, nil
+	}
+	if !authz.PropertyPermittedByPurpose(p, a.AuthorizedPurposesForOntology("")) {
 		return false, nil
 	}
 	if !authz.NeedsRedaction(p, m.Clearances.LevelFor(a.Groups, a.Clearance)) {
@@ -272,6 +279,14 @@ func (m *PGEntityMerger) authorizeUnmerge(ctx context.Context, a Actor, ont *spe
 	ot := ont.ObjectTypes[plan.Merge.ObjectType]
 	if ot == nil || !m.isAdmin(a) && !isMerger(a, plan.Merge) {
 		return unknown
+	}
+	if ok, _ := authz.ObjectTypePermittedByPurpose(ot, a.AuthorizedPurposesForOntology(plan.Merge.Ontology)); !ok {
+		return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+			"object type %q requires an authorized compliance purpose header (%s)", ot.APIName, auth.HeaderPurpose).
+			WithDetails(map[string]any{
+				"objectType":      ot.APIName,
+				"allowedPurposes": ot.AllowedPurposes,
+			})
 	}
 	// Nothing is left of an erased object that the permissions could be checked against.
 	erased := func(o *objstore.Object) bool { return slices.Contains(plan.Merge.ErasedPKs, o.Ref.PK) }
@@ -503,6 +518,14 @@ func (m *PGEntityMerger) MergeObjects(ctx context.Context, actor Actor, ontology
 	}
 	if ot.EntityResolution == nil || !ot.EntityResolution.Enabled {
 		return nil, apperr.BadRequest("ENTITY_RESOLUTION_NOT_ENABLED", "object type %q does not have entityResolution enabled", objectType)
+	}
+	if ok, _ := authz.ObjectTypePermittedByPurpose(ot, actor.AuthorizedPurposesForOntology(ontology)); !ok {
+		return nil, apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+			"object type %q requires an authorized compliance purpose header (%s)", ot.APIName, auth.HeaderPurpose).
+			WithDetails(map[string]any{
+				"objectType":      ot.APIName,
+				"allowedPurposes": ot.AllowedPurposes,
+			})
 	}
 
 	// Pre-check object visibility, CBAC markings, RestrictedView, WritePolicy, and the state machine.

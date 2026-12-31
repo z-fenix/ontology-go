@@ -438,6 +438,12 @@ var (
 		Name: "onto_tenant_suspended_blocked_total",
 		Help: "Requests blocked because the target organization is suspended or offboarded, by organization.",
 	}, []string{"org"})
+
+	// IAMEmergencyAccessActivations counts Break-Glass emergency access activations by organization.
+	IAMEmergencyAccessActivations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_iam_emergency_access_activations_total",
+		Help: "Total number of Break-Glass emergency access sessions activated, by organization.",
+	}, []string{"org"})
 )
 
 func init() {
@@ -451,7 +457,7 @@ func init() {
 		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
 		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
 		SearchDuration, EmbeddingDuration, AutomateCycleBreaks,
-		IAMAuthAttempts, IAMAccountLockouts, IAMMFAVerifications, IAMTokensIssued, IAMTokensRevoked,
+		IAMAuthAttempts, IAMAccountLockouts, IAMMFAVerifications, IAMTokensIssued, IAMTokensRevoked, IAMEmergencyAccessActivations,
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
@@ -951,4 +957,12 @@ func SetAuditSIEMLag(org, sinkID string, lagSeconds float64) {
 		lagSeconds = 0
 	}
 	AuditSIEMLagSeconds.WithLabelValues(org, sinkID).Set(lagSeconds)
+}
+
+// CountEmergencyAccessActivated records one Break-Glass emergency access session activation.
+func CountEmergencyAccessActivated(org string) {
+	if org == "" {
+		org = "default"
+	}
+	IAMEmergencyAccessActivations.WithLabelValues(org).Inc()
 }

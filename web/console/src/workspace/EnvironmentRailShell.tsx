@@ -25,6 +25,7 @@ import {
   Search,
   Share2,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -35,8 +36,10 @@ import { useTranslation } from "react-i18next";
 import type { SessionConfig } from "../api";
 import { useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
-import { resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
+import { resolveOntologyName, resolvePurposeName, resolveSensitivityLabel } from "../i18n/ontology";
 import type {
+  AccessPurpose,
+  EmergencyAccessSession,
   NotificationInboxItem,
   OntologySummary,
   SavedObjectSet,
@@ -65,6 +68,8 @@ export interface EnvironmentRailShellProps {
   ontologies: OntologySummary[];
   scenarios: ScenarioMeta[];
   savedObjectSets: SavedObjectSet[];
+  availablePurposes?: AccessPurpose[];
+  activeEmergency?: EmergencyAccessSession | null;
   pendingApprovalsCount: number;
   unreadNotifications: number;
   recentNotifications: NotificationInboxItem[];
@@ -74,6 +79,8 @@ export interface EnvironmentRailShellProps {
   onRetryLoadOntology: () => void;
   onRefreshNow: () => void;
   onChangeOntology: (apiName: string) => void;
+  onChangePurpose?: (purposeCode: string) => void;
+  onOpenBreakGlass?: () => void;
   onReturnToMain: () => void;
   onExitSandbox: () => void;
   onOpenSearch: () => void;
@@ -157,6 +164,8 @@ export function EnvironmentRailShell({
   ontologies,
   scenarios,
   savedObjectSets,
+  availablePurposes = [],
+  activeEmergency = null,
   pendingApprovalsCount,
   unreadNotifications,
   recentNotifications,
@@ -166,6 +175,8 @@ export function EnvironmentRailShell({
   onRetryLoadOntology,
   onRefreshNow,
   onChangeOntology,
+  onChangePurpose,
+  onOpenBreakGlass,
   onReturnToMain,
   onExitSandbox,
   onOpenSearch,
@@ -578,6 +589,70 @@ export function EnvironmentRailShell({
                   ))
                 )}
               </select>
+
+              {/* Global PBAC Compliance Purpose Switcher */}
+              {onChangePurpose && (
+                <>
+                  <label className="sr-only" htmlFor="env-purpose-select">
+                    {t("workspace.env.purposeLabel")}
+                  </label>
+                  <select
+                    id="env-purpose-select"
+                    data-testid="env-purpose-select"
+                    aria-label={t("workspace.env.purposeLabel")}
+                    value={session.purpose || ""}
+                    onChange={(e) => onChangePurpose(e.target.value)}
+                    className="h-8 px-2 rounded-[4px] border text-[12px] font-medium cursor-pointer max-w-[190px]"
+                    style={{
+                      background: session.purpose ? "var(--er-accent-bg)" : "var(--er-canvas)",
+                      borderColor: session.purpose ? "var(--er-accent)" : "var(--er-control)",
+                      color: session.purpose ? "var(--er-accent)" : "var(--er-text-2)",
+                    }}
+                  >
+                    <option value="">{t("workspace.env.purposeNone")}</option>
+                    {availablePurposes
+                      .filter(
+                        (p) =>
+                          p.status !== "DISABLED" &&
+                          (p.allowedOntologies.length === 0 || p.allowedOntologies.includes(session.ontology)),
+                      )
+                      .map((p) => (
+                        <option key={p.code} value={p.code}>
+                          {p.code} · {resolvePurposeName(p.code, p.displayName, locale)}
+                        </option>
+                      ))}
+                  </select>
+                </>
+              )}
+
+              {/* Live Break-Glass Active Emergency Indicator */}
+              {activeEmergency && activeEmergency.status === "ACTIVE" && (
+                <button
+                  type="button"
+                  data-testid="env-breakglass-badge"
+                  onClick={() => (onOpenBreakGlass ? onOpenBreakGlass() : onSelectModule("compliance-governance"))}
+                  className="h-7 px-2.5 rounded-[4px] border inline-flex items-center gap-1.5 text-[11.5px] font-semibold cursor-pointer shrink-0"
+                  style={{
+                    background: "var(--er-danger-bg, rgba(239, 68, 68, 0.14))",
+                    borderColor: "var(--er-danger, #ef4444)",
+                    color: "var(--er-danger, #ef4444)",
+                  }}
+                >
+                  <ShieldAlert size={13} aria-hidden="true" />
+                  <span>
+                    {t("workspace.env.breakGlassActiveBadge", {
+                      ticket: activeEmergency.incidentTicket,
+                      mins: Math.max(
+                        1,
+                        Math.ceil(
+                          (activeEmergency.remainingSeconds ??
+                            Math.max(0, (new Date(activeEmergency.expiresAt).getTime() - Date.now()) / 1000)) / 60,
+                        ),
+                      ),
+                    })}
+                  </span>
+                </button>
+              )}
 
               {/* Environment Indicator: color + icon + text */}
               <div

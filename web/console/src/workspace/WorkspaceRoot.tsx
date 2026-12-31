@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getCompiledOntology,
+  getMyAccessPurposes,
   getMyPortal,
   listAllActionApprovals,
   listNotificationInbox,
@@ -23,7 +24,9 @@ import {
   type StoredOidcSession,
 } from "../oidc";
 import type {
+  AccessPurpose,
   CompiledOntology,
+  EmergencyAccessSession,
   NotificationInboxItem,
   ObjectView,
   OntologySummary,
@@ -116,6 +119,8 @@ export function WorkspaceRoot({
 
   const [portalMe, setPortalMe] = useState<PortalMeResponse | null>(null);
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
+  const [availablePurposes, setAvailablePurposes] = useState<AccessPurpose[]>([]);
+  const [activeEmergency, setActiveEmergency] = useState<EmergencyAccessSession | null>(null);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [ontologyError, setOntologyError] = useState<string>("");
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
@@ -222,12 +227,22 @@ export function WorkspaceRoot({
       return;
     }
     try {
-      const [pm, inboxRes, apprRes] = await Promise.all([
+      const [pm, inboxRes, apprRes, myPurposesRes] = await Promise.all([
         getMyPortal(session).catch(() => null),
         listNotificationInbox(session, { limit: 20 }).catch(() => ({ data: [], unreadCount: 0 })),
         listAllActionApprovals(session, "PENDING_APPROVAL").catch(() => ({ approvals: [], total: 0 })),
+        getMyAccessPurposes(session).catch(() => ({
+          purposes: [] as AccessPurpose[],
+          codes: [] as string[],
+          emergencySession: null as EmergencyAccessSession | null,
+        })),
       ]);
       setPortalMe(pm);
+      setAvailablePurposes(myPurposesRes.purposes ?? []);
+      setActiveEmergency(myPurposesRes.emergencySession ?? null);
+      if (session.purpose && !(myPurposesRes.codes ?? []).includes(session.purpose)) {
+        setSession((prev) => ({ ...prev, purpose: "" }));
+      }
       if (pm && !pm.canSwitchConsole) {
         setUiMode("portal");
       } else if (pm && !userChoseMode && pm.defaultMode === "portal") {
@@ -458,6 +473,8 @@ export function WorkspaceRoot({
           ontologies={ontologies}
           scenarios={scenarios}
           savedObjectSets={savedObjectSets}
+          availablePurposes={availablePurposes}
+          activeEmergency={activeEmergency}
           pendingApprovalsCount={pendingApprovalsCount}
           unreadNotifications={unreadNotifications}
           recentNotifications={recentNotifications}
@@ -474,6 +491,10 @@ export function WorkspaceRoot({
             setVertexSeedHint(null);
             setSession((prev) => ({ ...prev, ontology: apiName, branch: "main", scenarioId: "" }));
           }}
+          onChangePurpose={(purposeCode) =>
+            setSession((prev) => ({ ...prev, purpose: purposeCode.trim() || undefined }))
+          }
+          onOpenBreakGlass={() => setActiveModule("compliance-governance")}
           onReturnToMain={() => setSession((prev) => ({ ...prev, branch: "main", scenarioId: "" }))}
           onExitSandbox={() => setSession((prev) => ({ ...prev, scenarioId: "" }))}
           onOpenSearch={() => setSearchOpen(true)}

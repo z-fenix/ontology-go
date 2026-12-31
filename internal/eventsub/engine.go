@@ -393,6 +393,7 @@ func (e *Engine) recordReadAudit(ctx context.Context, orgID, ontology string, su
 		ReturnedCount:  1,
 		SamplePKs:      []string{ev.PK},
 		RedactedFields: ev.Redacted,
+		PurposeID:      sub.Purpose,
 		Outcome:        "ALLOWED",
 		Metadata: map[string]any{
 			"subscription": sub.APIName,

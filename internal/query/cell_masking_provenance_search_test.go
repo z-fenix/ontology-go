@@ -197,8 +197,8 @@ objectTypes:
 	if err != nil {
 		t.Fatalf("Explain EU: %v", err)
 	}
-	if len(explainEU.Layers) != 8 || explainEU.Layers[7].Layer != "L8_CELL_MASKING" || explainEU.Layers[7].Status != LayerStatusPartial {
-		t.Fatalf("expected Layer 8 L8_CELL_MASKING PARTIAL, got %+v", explainEU.Layers)
+	if len(explainEU.Layers) != 9 || explainEU.Layers[7].Layer != "L8_CELL_MASKING" || explainEU.Layers[7].Status != LayerStatusPartial || explainEU.Layers[8].Layer != "L9_PURPOSE_BINDING" {
+		t.Fatalf("expected Layer 8 L8_CELL_MASKING PARTIAL and Layer 9 L9_PURPOSE_BINDING, got %+v", explainEU.Layers)
 	}
 
 	// 2. Cell provenance strips masked & redacted fields for EU caller, shows all for CN+finance caller.

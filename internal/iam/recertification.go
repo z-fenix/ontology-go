@@ -91,7 +91,7 @@ func activeReceiptHashAlgorithm() string {
 
 func validReviewScopeKind(k string) bool {
 	switch k {
-	case "MARKING", "ROLE", "GROUP", "CIPHER_LICENSE", "ALL_HIGH_SENSITIVITY":
+	case "MARKING", "ROLE", "GROUP", "CIPHER_LICENSE", "PURPOSE_GRANT", "ALL_HIGH_SENSITIVITY":
 		return true
 	default:
 		return false
@@ -242,6 +242,33 @@ ORDER BY ontology, channel, principal_id`, orgID, scopeTarget)
 			return rows.Err()
 		}); err != nil {
 			return nil, fmt.Errorf("snapshot cipher_license: %w", err)
+		}
+	}
+
+	if scopeKind == "PURPOSE_GRANT" || scopeKind == "ALL_HIGH_SENSITIVITY" {
+		pCtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, orgID), true)
+		if err := tenant.WithReadTx(pCtx, pg.Pool, func(tx pgx.Tx) error {
+			rows, qerr := tx.Query(pCtx, `
+SELECT id, purpose_code, subject_type, subject_id, expires_at
+FROM iam.purpose_grant
+WHERE org_id = $1
+  AND (expires_at IS NULL OR expires_at > now())
+  AND ($2 = '' OR purpose_code = $2)
+ORDER BY purpose_code, subject_type, subject_id`, orgID, scopeTarget)
+			if qerr != nil {
+				return qerr
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, code, st, sid string
+				var exp *time.Time
+				if rows.Scan(&id, &code, &st, &sid, &exp) == nil {
+					addItem("PURPOSE_GRANT", id, code, "", strings.ToLower(st), sid, exp)
+				}
+			}
+			return rows.Err()
+		}); err != nil {
+			return nil, fmt.Errorf("snapshot purpose_grant: %w", err)
 		}
 	}
 
@@ -512,6 +539,12 @@ func (s *Service) SealAccessReviewCampaign(ctx context.Context, orgID, campaignI
 				cCtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, orgID), true)
 				_ = tenant.WithTx(cCtx, pg.Pool, func(tx pgx.Tx) error {
 					_, derr := tx.Exec(cCtx, `DELETE FROM iam.cipher_license WHERE org_id = $1 AND id = $2`, orgID, it.TargetID)
+					return derr
+				})
+			case "PURPOSE_GRANT":
+				pCtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, orgID), true)
+				_ = tenant.WithTx(pCtx, pg.Pool, func(tx pgx.Tx) error {
+					_, derr := tx.Exec(pCtx, `DELETE FROM iam.purpose_grant WHERE org_id = $1 AND id = $2`, orgID, it.TargetID)
 					return derr
 				})
 			}

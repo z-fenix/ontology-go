@@ -116,6 +116,9 @@ func (te *temporalEvaluator) visibleObjects(ctx context.Context, typ string) ([]
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := te.svc.checkObjectTypePurpose(te.ont, te.caller, ot); err != nil {
+		return nil, nil, err
+	}
 	if !ot.HasMaterializedTable() {
 		return nil, nil, apperr.New(http.StatusNotImplemented, "VIRTUAL_TABLE_UNSUPPORTED",
 			"object type %q does not support point-in-time asOf queries", typ)

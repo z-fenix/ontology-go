@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -37,6 +38,7 @@ type EventSubscription struct {
 	Enabled     bool                    `yaml:"-" json:"enabled"`
 	ObjectType  string                  `yaml:"objectType" json:"objectType"`
 	PrincipalID string                  `yaml:"principalId" json:"principalId"`
+	Purpose     string                  `yaml:"purpose,omitempty" json:"purpose,omitempty"`
 	Filter      map[string]any          `yaml:"filter,omitempty" json:"filter,omitempty"`
 	Events      []string                `yaml:"events" json:"events"`
 	Target      EventSubscriptionTarget `yaml:"target" json:"target"`
@@ -53,6 +55,7 @@ type rawEventSubscription struct {
 	Enabled     *bool                   `yaml:"enabled"`
 	ObjectType  string                  `yaml:"objectType"`
 	PrincipalID string                  `yaml:"principalId"`
+	Purpose     string                  `yaml:"purpose"`
 	Filter      map[string]any          `yaml:"filter"`
 	Events      []string                `yaml:"events"`
 	Target      EventSubscriptionTarget `yaml:"target"`
@@ -77,7 +80,7 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 	r, f, n := l.v, l.file, l.node
 	p := "eventSubscriptions." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled",
-		"objectType", "principalId", "filter", "events", "target", "partitions", "batchSize")
+		"objectType", "principalId", "purpose", "filter", "events", "target", "partitions", "batchSize")
 
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("ES001", fieldPos(f, n, "apiName"), p+".apiName",
@@ -226,6 +229,23 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 		}
 	}
 
+	purpose := strings.TrimSpace(r.Purpose)
+	if purpose != "" && !RePurposeCode.MatchString(purpose) {
+		c.errf("ES002", fieldPos(f, n, "purpose"), p+".purpose",
+			"eventSubscription %q declares invalid purpose %q (must match %s)", r.APIName, purpose, RePurposeCode)
+	}
+	if ot != nil && ot.RequirePurpose {
+		if purpose == "" {
+			c.errf("ES002", fieldPos(f, n, "purpose"), p+".purpose",
+				"eventSubscription %q subscribes to purpose-protected objectType %q and must declare a static compliance purpose",
+				r.APIName, ot.APIName)
+		} else if len(ot.AllowedPurposes) > 0 && !slices.Contains(ot.AllowedPurposes, purpose) {
+			c.errf("ES002", fieldPos(f, n, "purpose"), p+".purpose",
+				"eventSubscription %q purpose %q is not in objectType %q allowedPurposes %v",
+				r.APIName, purpose, ot.APIName, ot.AllowedPurposes)
+		}
+	}
+
 	c.out.EventSubscriptions[r.APIName] = &EventSubscription{
 		APIName:     r.APIName,
 		DisplayName: displayName,
@@ -234,6 +254,7 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 		Enabled:     enabled,
 		ObjectType:  r.ObjectType,
 		PrincipalID: principalID,
+		Purpose:     purpose,
 		Filter:      r.Filter,
 		Events:      append([]string(nil), r.Events...),
 		Target:      target,

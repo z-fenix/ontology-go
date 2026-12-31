@@ -33,18 +33,52 @@ func isAutomation(a Actor) bool {
 
 // Actor is the authenticated caller.
 type Actor struct {
-	ID            string
-	OrgID         string
-	Kind          ActorKind
-	OnBehalfOf    string // required for agents (the user the agent acts for)
-	Groups        []string
-	Roles         []string
-	Clearance     string         // live sensitivity clearance from IAM RuntimePolicy / JWT claim
-	Markings      []string       // live multi-dimensional CBAC Markings held by the caller
-	Email         string         // ABAC claim for Restricted Views
-	Department    string         // ABAC claim for Restricted Views
-	Attributes    map[string]any // ABAC attributes for Restricted Views
-	RawAuthHeader string         `json:"-"` // verified Authorization header forwarded to remote OSDK callbacks; never stored
+	ID                 string
+	OrgID              string
+	Kind               ActorKind
+	OnBehalfOf         string // required for agents (the user the agent acts for)
+	Groups             []string
+	Roles              []string
+	Clearance          string              // live sensitivity clearance from IAM RuntimePolicy / JWT claim
+	Markings           []string            // live multi-dimensional CBAC Markings held by the caller
+	Purpose            string              // primary active verified PBAC compliance purpose
+	AuthorizedPurposes []string            // all verified active PBAC compliance purposes
+	PurposeOntologies  map[string][]string // optional per-purpose allowed ontology scope
+	RequestedPurpose   string              // raw requested X-Onto-Purpose / JWT claim for diagnostics
+	EmergencySessionID string              // active Break-Glass emergency session ID, if any
+	Email              string              // ABAC claim for Restricted Views
+	Department         string              // ABAC claim for Restricted Views
+	Attributes         map[string]any      // ABAC attributes for Restricted Views
+	RawAuthHeader      string              `json:"-"` // verified Authorization header forwarded to remote OSDK callbacks; never stored
+}
+
+// AuthorizedPurposesForOntology returns the actor's verified active PBAC purposes permitted for ontology.
+func (a Actor) AuthorizedPurposesForOntology(ontology string) []string {
+	list := a.AuthorizedPurposes
+	if len(list) == 0 && strings.TrimSpace(a.Purpose) != "" {
+		list = []string{strings.TrimSpace(a.Purpose)}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	if len(a.PurposeOntologies) == 0 || ontology == "" {
+		return authz.NormalizePurposes(list)
+	}
+	out := make([]string, 0, len(list))
+	for _, code := range authz.NormalizePurposes(list) {
+		allowed := a.PurposeOntologies[code]
+		if len(allowed) == 0 {
+			out = append(out, code)
+			continue
+		}
+		for _, o := range allowed {
+			if o == ontology {
+				out = append(out, code)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // ActorContext converts Actor into the ABAC attribute context used by Restricted Views.
@@ -215,19 +249,21 @@ type SideEffectRecord struct {
 
 // RunRecord is an action_run row for GET /actionRuns/{rid}.
 type RunRecord struct {
-	ActionRID         string             `json:"actionRid"`
-	Ontology          string             `json:"ontology,omitempty"`
-	OntologyVersion   int64              `json:"ontologyVersion,omitempty"`
-	ActionType        string             `json:"actionType"`
-	ActorID           string             `json:"actor"`
-	OnBehalfOf        string             `json:"onBehalfOf,omitempty"`
-	Status            string             `json:"status"`
-	RevertedActionRID string             `json:"revertedActionRid,omitempty"`
-	UndoneByRID       string             `json:"undoneByRid,omitempty"`
-	UndoReason        string             `json:"undoReason,omitempty"`
-	Result            *ApplyResult       `json:"result,omitempty"`
-	Error             map[string]any     `json:"error,omitempty"`
-	SideEffects       []SideEffectRecord `json:"sideEffects"`
+	ActionRID          string             `json:"actionRid"`
+	Ontology           string             `json:"ontology,omitempty"`
+	OntologyVersion    int64              `json:"ontologyVersion,omitempty"`
+	ActionType         string             `json:"actionType"`
+	ActorID            string             `json:"actor"`
+	OnBehalfOf         string             `json:"onBehalfOf,omitempty"`
+	Status             string             `json:"status"`
+	PurposeID          string             `json:"purposeId,omitempty"`
+	EmergencySessionID string             `json:"emergencySessionId,omitempty"`
+	RevertedActionRID  string             `json:"revertedActionRid,omitempty"`
+	UndoneByRID        string             `json:"undoneByRid,omitempty"`
+	UndoReason         string             `json:"undoReason,omitempty"`
+	Result             *ApplyResult       `json:"result,omitempty"`
+	Error              map[string]any     `json:"error,omitempty"`
+	SideEffects        []SideEffectRecord `json:"sideEffects"`
 }
 
 // BatchCommitter is an optional Committer capability that commits multiple action runs in one DB transaction.

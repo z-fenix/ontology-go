@@ -66,6 +66,7 @@ import {
 import { AccessWhatIfSimulatorPanel } from "../components/AccessWhatIfSimulatorPanel";
 import { AuditSiemPanel } from "../components/AuditSiemPanel";
 import { CryptoBaselineCard } from "../components/CryptoBaselineCard";
+import { PurposeAndEmergencyAccessPanel } from "../components/PurposeAndEmergencyAccessPanel";
 import { SecurityAccessDebuggerPanel } from "../components/SecurityAccessDebuggerPanel";
 import { SecurityFourEyesPanel } from "../components/SecurityFourEyesPanel";
 import {
@@ -113,7 +114,7 @@ interface ComplianceGovernanceViewProps {
   ontologies?: OntologySummary[];
 }
 
-type ComplianceTab = "compass" | "checkpoints" | "four-eyes" | "what-if" | "access-debugger" | "read-audit" | "erasure" | "jit" | "export";
+type ComplianceTab = "compass" | "checkpoints" | "purpose-breakglass" | "four-eyes" | "what-if" | "access-debugger" | "read-audit" | "erasure" | "jit" | "export";
 
 const RESOURCE_KINDS = [
   { value: "ONTOLOGY", zh: "本体域", en: "Ontology" },
@@ -981,6 +982,11 @@ export function ComplianceGovernanceView({
       label: isEn ? "Checkpoints Audit Chain" : "Checkpoints 事由强审计",
       icon: ShieldCheck,
       count: events.length,
+    },
+    {
+      key: "purpose-breakglass",
+      label: t("securityGovernance.tabPurposeBreakGlass"),
+      icon: KeyRound,
     },
     {
       key: "four-eyes",
@@ -2906,6 +2912,9 @@ recovery check`}</pre>
             </div>
           )}
 
+          {activeTab === "purpose-breakglass" && (
+            <PurposeAndEmergencyAccessPanel session={session} ontologies={ontologies} />
+          )}
           {activeTab === "four-eyes" && <SecurityFourEyesPanel session={session} />}
           {activeTab === "what-if" && (
             <AccessWhatIfSimulatorPanel session={session} ontologies={ontologies} />

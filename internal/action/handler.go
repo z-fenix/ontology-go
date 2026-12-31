@@ -64,6 +64,27 @@ func HeaderIdentity(r *http.Request) (Actor, error) {
 	if m := r.Header.Get("X-Actor-Markings"); m != "" {
 		a.Markings = splitCSV(m)
 	}
+	if reqP := strings.TrimSpace(r.Header.Get("X-Onto-Purpose")); reqP != "" {
+		a.RequestedPurpose = reqP
+		reqList := splitCSV(reqP)
+		if grantedRaw := strings.TrimSpace(r.Header.Get("X-Actor-Purposes")); grantedRaw != "" {
+			gset := map[string]bool{}
+			for _, g := range splitCSV(grantedRaw) {
+				gset[g] = true
+			}
+			for _, rp := range reqList {
+				if gset[rp] {
+					a.AuthorizedPurposes = append(a.AuthorizedPurposes, rp)
+				}
+			}
+		} else {
+			a.AuthorizedPurposes = reqList
+		}
+		if len(a.AuthorizedPurposes) > 0 {
+			a.Purpose = a.AuthorizedPurposes[0]
+		}
+	}
+	a.EmergencySessionID = strings.TrimSpace(r.Header.Get("X-Emergency-Session-Id"))
 	return a, nil
 }
 

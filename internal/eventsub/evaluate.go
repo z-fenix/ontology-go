@@ -175,13 +175,23 @@ func (ev *Evaluator) evalState(ctx context.Context, ont *spec.CompiledOntology, 
 		return evaluatedState{}, nil
 	}
 
-	// 4. Mandatory AND CBAC Markings (type-level + instance-level).
+	// 4. Mandatory AND CBAC Markings (type-level + instance-level) + PBAC compliance purpose binding.
 	reqMarkings := authz.UnionMarkings(ot.Markings, markings)
 	if !authz.SatisfiesMarkings(principal.Markings, reqMarkings) {
 		return evaluatedState{}, nil
 	}
+	var activePurposes []string
+	if sub != nil && strings.TrimSpace(sub.Purpose) != "" {
+		if !principal.HasPurpose(sub.Purpose) {
+			return evaluatedState{}, nil
+		}
+		activePurposes = []string{strings.TrimSpace(sub.Purpose)}
+	}
+	if ok, _ := authz.ObjectTypePermittedByPurpose(ot, activePurposes); !ok {
+		return evaluatedState{}, nil
+	}
 
-	// 5. Column-level security trimming (sensitivity + visibleToRelation + property markings) & Cipher masking iron rule.
+	// 5. Column-level security trimming (sensitivity + visibleToRelation + property markings + PBAC purpose) & Cipher masking iron rule.
 	effLevel := ev.Clearances.LevelFor(principal.Groups, principal.Clearance)
 	trimmed := make(map[string]any, len(ot.PropertyOrder))
 	redactedSet := map[string]bool{}
@@ -192,6 +202,11 @@ func (ev *Evaluator) evalState(ctx context.Context, ont *spec.CompiledOntology, 
 		}
 		// Property-level CBAC markings.
 		if !authz.SatisfiesMarkings(principal.Markings, p.Markings) {
+			redactedSet[pname] = true
+			continue
+		}
+		// Property-level PBAC purpose binding.
+		if !authz.PropertyPermittedByPurpose(p, activePurposes) {
 			redactedSet[pname] = true
 			continue
 		}

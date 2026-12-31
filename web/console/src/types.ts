@@ -257,6 +257,7 @@ export interface SecurityExplainRequest {
   objectType: string;
   pk: string;
   actionType?: string;
+  purpose?: string;
   ontologyVersion?: number;
 }
 
@@ -271,7 +272,7 @@ export interface SecurityExplainLayer {
 
 export interface SecurityExplainProperty {
   property: string;
-  status: "READABLE" | "MASKED_CIPHER" | "MASKED_ABAC" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | string;
+  status: "READABLE" | "MASKED_CIPHER" | "MASKED_ABAC" | "REDACTED_SENSITIVITY" | "REDACTED_MARKINGS" | "REDACTED_PURPOSE" | string;
   sensitivity?: string;
   requiredMarkings?: string[];
   missingMarkings?: string[];
@@ -6274,6 +6275,10 @@ export interface AccessSimulateRequest {
   removeRoles?: string[];
   addMarkings?: string[];
   removeMarkings?: string[];
+  addPurposes?: string[];
+  removePurposes?: string[];
+  addCipherLicenses?: string[];
+  removeCipherLicenses?: string[];
 }
 
 export interface SimulatedPrincipalSummary {
@@ -6283,6 +6288,8 @@ export interface SimulatedPrincipalSummary {
   roles: string[];
   clearance: string;
   markings: string[];
+  purposes?: string[];
+  cipherLicenses?: string[];
 }
 
 export interface SimulatedRestrictedViewDelta {
@@ -6296,6 +6303,29 @@ export interface SimulatedRestrictedViewDelta {
   afterVisibleCount?: number | null;
 }
 
+export interface SimulatedObjectTypeFourDimDelta {
+  objectType: string;
+  hasRestrictedView: boolean;
+  beforeAccessible: boolean;
+  afterAccessible: boolean;
+  beforeBypassed: boolean;
+  afterBypassed: boolean;
+  beforeVisibleCount?: number | null;
+  afterVisibleCount?: number | null;
+  unlockedMaskingProperties: string[];
+  newlyMaskedProperties: string[];
+  beforeCipherEncryptProperties: string[];
+  afterCipherEncryptProperties: string[];
+  beforeCipherDecryptProperties: string[];
+  afterCipherDecryptProperties: string[];
+  requirePurpose: boolean;
+  allowedPurposes: string[];
+  beforePurposeAllowed: boolean;
+  afterPurposeAllowed: boolean;
+  unlockedPurposeProperties: string[];
+  newlyPurposeMaskedProperties: string[];
+}
+
 export interface AccessSimulateResult {
   ontology: string;
   ontologyVersion: number;
@@ -6304,15 +6334,96 @@ export interface AccessSimulateResult {
   after: SimulatedPrincipalSummary;
   gainedObjectTypes: string[];
   lostObjectTypes: string[];
+  gainedPurposeObjectTypes?: string[];
+  lostPurposeObjectTypes?: string[];
   restrictedViewDeltas: SimulatedRestrictedViewDelta[];
+  objectTypeFourDimDeltas?: SimulatedObjectTypeFourDimDelta[];
   unlockedProperties: string[];
   newlyRedactedProperties: string[];
+  gainedCipherEncryptProperties?: string[];
+  lostCipherEncryptProperties?: string[];
+  gainedCipherDecryptProperties?: string[];
+  lostCipherDecryptProperties?: string[];
   gainedWorkshopApps: string[];
   lostWorkshopApps: string[];
   gainedWorkshopPages: string[];
   lostWorkshopPages: string[];
   gainedActions: string[];
   lostActions: string[];
+}
+
+export interface AccessPurpose {
+  code: string;
+  orgId?: string;
+  displayName: string;
+  description?: string;
+  allowedOntologies: string[];
+  allowedMarkings: string[];
+  status: "ACTIVE" | "DISABLED" | string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PurposeGrant {
+  id: string;
+  orgId?: string;
+  purposeCode: string;
+  subjectType: "user" | "group" | string;
+  subjectId: string;
+  subjectName?: string;
+  expiresAt?: string | null;
+  approvalRef?: string;
+  grantedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface EmergencyAccessSession {
+  id: string;
+  orgId?: string;
+  responderId: string;
+  responderUsername: string;
+  incidentTicket: string;
+  justification: string;
+  grantedMarkings: string[];
+  grantedRoles: string[];
+  grantedPurposes: string[];
+  expiresAt: string;
+  remainingSeconds?: number;
+  status: "ACTIVE" | "EXPIRED" | "REVOKED" | "REVIEWED" | string;
+  revokedBy?: string;
+  revokedReason?: string;
+  revokedAt?: string | null;
+  reviewerId?: string;
+  reviewerUsername?: string;
+  reviewNote?: string;
+  reviewedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface EmergencySessionAuditSummary {
+  readEventCount: number;
+  actionEventCount: number;
+  recentReads?: Array<Record<string, unknown>>;
+  recentActions?: Array<Record<string, unknown>>;
+}
+
+export interface MyAccessPurposesResponse {
+  purposes: AccessPurpose[];
+  codes: string[];
+  emergencySession?: EmergencyAccessSession | null;
+}
+
+export interface ActivateEmergencyAccessRequest {
+  incidentTicket: string;
+  justification: string;
+  mfaCode: string;
+  durationMinutes: number;
+  grantedMarkings?: string[];
+  grantedRoles?: string[];
+  grantedPurposes?: string[];
 }
 
 export interface ApplyBatchItemResult {

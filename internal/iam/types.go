@@ -459,20 +459,44 @@ type AuditLog struct {
 	CreatedAt  time.Time      `json:"createdAt"`
 }
 
+// PurposePolicyEntry captures one active PBAC compliance purpose for microservice RuntimePolicy.
+type PurposePolicyEntry struct {
+	OrgID             string   `json:"orgId"`
+	Code              string   `json:"code"`
+	Status            string   `json:"status"`
+	AllowedOntologies []string `json:"allowedOntologies,omitempty"`
+	AllowedMarkings   []string `json:"allowedMarkings,omitempty"`
+}
+
+// EmergencySessionRuntime captures an active Break-Glass emergency session synchronized to microservices.
+type EmergencySessionRuntime struct {
+	SessionID       string    `json:"sessionId"`
+	OrgID           string    `json:"orgId"`
+	Username        string    `json:"username"`
+	GrantedMarkings []string  `json:"grantedMarkings,omitempty"`
+	GrantedRoles    []string  `json:"grantedRoles,omitempty"`
+	GrantedPurposes []string  `json:"grantedPurposes,omitempty"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+}
+
 // RuntimePolicy is consumed by platform services (`query-service`, `action-service`, etc.)
-// on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances
-// and <1s revocation enforcement.
+// on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances,
+// PBAC purpose grants, active Break-Glass emergency sessions, and <1s revocation enforcement.
 type RuntimePolicy struct {
 	// Clearances and markings of groups are named "<organization>:<group>", as organizations may have equal group names.
-	GroupClearances map[string]string            `json:"groupClearances"`
-	UserClearances  map[string]string            `json:"userClearances"`
-	GroupMarkings   map[string][]string          `json:"groupMarkings"`
-	UserMarkings    map[string][]string          `json:"userMarkings"`
-	DisabledUsers   []string                     `json:"disabledUsers"`
-	RevokedJTIs     []string                     `json:"revokedJtis"`
-	SuspendedOrgs   []string                     `json:"suspendedOrgs,omitempty"`
-	OrgQuotas       map[string]OrganizationQuota `json:"orgQuotas,omitempty"`
-	GeneratedAt     time.Time                    `json:"generatedAt"`
+	GroupClearances   map[string]string                  `json:"groupClearances"`
+	UserClearances    map[string]string                  `json:"userClearances"`
+	GroupMarkings     map[string][]string                `json:"groupMarkings"`
+	UserMarkings      map[string][]string                `json:"userMarkings"`
+	PurposeCatalog    map[string]PurposePolicyEntry      `json:"purposeCatalog,omitempty"`
+	GroupPurposes     map[string][]string                `json:"groupPurposes,omitempty"`
+	UserPurposes      map[string][]string                `json:"userPurposes,omitempty"`
+	EmergencySessions map[string]EmergencySessionRuntime `json:"emergencySessions,omitempty"`
+	DisabledUsers     []string                           `json:"disabledUsers"`
+	RevokedJTIs       []string                           `json:"revokedJtis"`
+	SuspendedOrgs     []string                           `json:"suspendedOrgs,omitempty"`
+	OrgQuotas         map[string]OrganizationQuota       `json:"orgQuotas,omitempty"`
+	GeneratedAt       time.Time                          `json:"generatedAt"`
 }
 
 // MyPermissions summarizes a user's evaluated platform permissions from OpenFGA.

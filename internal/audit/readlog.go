@@ -49,44 +49,48 @@ const (
 
 // ReadAuditEvent is one tamper-evident row in audit.read_log.
 type ReadAuditEvent struct {
-	ID             string         `json:"id"`
-	OrgID          string         `json:"orgId"`
-	Ontology       string         `json:"ontology"`
-	Channel        string         `json:"channel"`
-	Operation      string         `json:"operation"`
-	Actor          string         `json:"actor"`
-	ActorRoles     []string       `json:"actorRoles"`
-	IPAddr         string         `json:"ipAddr,omitempty"`
-	ObjectType     string         `json:"objectType,omitempty"`
-	ObjectPK       string         `json:"objectPk,omitempty"`
-	Sensitivity    string         `json:"sensitivity,omitempty"`
-	Markings       []string       `json:"markings,omitempty"`
-	QueryHash      string         `json:"queryHash,omitempty"`
-	ReturnedCount  int            `json:"returnedCount"`
-	SamplePKs      []string       `json:"samplePks,omitempty"`
-	RedactedFields []string       `json:"redactedFields,omitempty"`
-	Outcome        string         `json:"outcome"` // ALLOWED | DENIED
-	Metadata       map[string]any `json:"metadata,omitempty"`
-	PrevHash       string         `json:"prevHash"`
-	EntryHash      string         `json:"entryHash"`
-	HashAlg        string         `json:"hashAlg,omitempty"`
-	RecordedAt     time.Time      `json:"recordedAt"`
+	ID                 string         `json:"id"`
+	OrgID              string         `json:"orgId"`
+	Ontology           string         `json:"ontology"`
+	Channel            string         `json:"channel"`
+	Operation          string         `json:"operation"`
+	Actor              string         `json:"actor"`
+	ActorRoles         []string       `json:"actorRoles"`
+	IPAddr             string         `json:"ipAddr,omitempty"`
+	ObjectType         string         `json:"objectType,omitempty"`
+	ObjectPK           string         `json:"objectPk,omitempty"`
+	Sensitivity        string         `json:"sensitivity,omitempty"`
+	Markings           []string       `json:"markings,omitempty"`
+	QueryHash          string         `json:"queryHash,omitempty"`
+	ReturnedCount      int            `json:"returnedCount"`
+	SamplePKs          []string       `json:"samplePks,omitempty"`
+	RedactedFields     []string       `json:"redactedFields,omitempty"`
+	PurposeID          string         `json:"purposeId,omitempty"`
+	EmergencySessionID string         `json:"emergencySessionId,omitempty"`
+	Outcome            string         `json:"outcome"` // ALLOWED | DENIED
+	Metadata           map[string]any `json:"metadata,omitempty"`
+	PrevHash           string         `json:"prevHash"`
+	EntryHash          string         `json:"entryHash"`
+	HashAlg            string         `json:"hashAlg,omitempty"`
+	RecordedAt         time.Time      `json:"recordedAt"`
 }
 
 // ReadAuditFilter constrains read-access audit log queries.
 type ReadAuditFilter struct {
-	OrgID       string
-	Ontology    string
-	Channel     string
-	Actor       string
-	ObjectType  string
-	ObjectTypes []string
-	ObjectPK    string
-	Operation   string
-	Outcome     string
-	From        *time.Time
-	To          *time.Time
-	Limit       int
+	OrgID              string
+	Ontology           string
+	Channel            string
+	Actor              string
+	ObjectType         string
+	ObjectTypes        []string
+	ObjectPK           string
+	Operation          string
+	Outcome            string
+	PurposeID          string
+	EmergencySessionID string
+	From               *time.Time
+	To                 *time.Time
+	Limit              int
 }
 
 // CanonicalTime formats t in UTC truncated to microsecond precision to match PostgreSQL TIMESTAMPTZ.
@@ -101,6 +105,9 @@ func ComputeReadLogHash(e ReadAuditEvent) string {
 		e.PrevHash, e.OrgID, e.Ontology, e.Channel, e.Operation, e.Actor,
 		e.ObjectType, e.ObjectPK, e.Sensitivity, e.QueryHash,
 		e.ReturnedCount, e.Outcome, CanonicalTime(e.RecordedAt))
+	if e.PurposeID != "" || e.EmergencySessionID != "" {
+		payload += fmt.Sprintf("|%s|%s", e.PurposeID, e.EmergencySessionID)
+	}
 	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(e.HashAlg), []byte(payload))
 }
 
@@ -185,6 +192,9 @@ func IsSensitiveRead(operation, sensitivity string, markings []string) bool {
 // ShouldFailClosed returns true when a failure to persist the read audit record must abort the read.
 func ShouldFailClosed(evt ReadAuditEvent, mode string) bool {
 	if strings.EqualFold(mode, ModeAllSync) {
+		return true
+	}
+	if strings.TrimSpace(evt.EmergencySessionID) != "" || strings.TrimSpace(evt.PurposeID) != "" {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(evt.Channel)) {
@@ -282,25 +292,42 @@ LIMIT 1`, evt.OrgID).Scan(&prevHash, &prevTime)
 			evt.HashAlg = ontocrypto.NormalizeHashAlg(evt.HashAlg)
 		}
 		evt.EntryHash = ComputeReadLogHash(evt)
-		return tx.QueryRow(ctx, `
+		var nullablePurpose, nullableEmergency any
+		if p := strings.TrimSpace(evt.PurposeID); p != "" {
+			nullablePurpose = p
+		}
+		if emg := strings.TrimSpace(evt.EmergencySessionID); emg != "" {
+			nullableEmergency = emg
+		}
+		var outPurpose, outEmergency *string
+		if err := tx.QueryRow(ctx, `
 INSERT INTO audit.read_log
   (id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
    sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-   prev_hash, entry_hash, hash_alg, recorded_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21,$22)
+   purpose_id, emergency_session_id, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21,$22,$23,$24)
 RETURNING id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
           sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-          prev_hash, entry_hash, hash_alg, recorded_at`,
+          purpose_id, emergency_session_id, prev_hash, entry_hash, hash_alg, recorded_at`,
 			evt.ID, evt.OrgID, evt.Ontology, evt.Channel, evt.Operation, evt.Actor, evt.ActorRoles,
 			evt.IPAddr, evt.ObjectType, evt.ObjectPK, evt.Sensitivity, evt.Markings, evt.QueryHash,
 			evt.ReturnedCount, evt.SamplePKs, evt.RedactedFields, evt.Outcome, string(metaJSON),
-			evt.PrevHash, evt.EntryHash, evt.HashAlg, evt.RecordedAt,
+			nullablePurpose, nullableEmergency, evt.PrevHash, evt.EntryHash, evt.HashAlg, evt.RecordedAt,
 		).Scan(
 			&out.ID, &out.OrgID, &out.Ontology, &out.Channel, &out.Operation, &out.Actor, &out.ActorRoles,
 			&out.IPAddr, &out.ObjectType, &out.ObjectPK, &out.Sensitivity, &out.Markings, &out.QueryHash,
 			&out.ReturnedCount, &out.SamplePKs, &out.RedactedFields, &out.Outcome, &outMeta,
-			&out.PrevHash, &out.EntryHash, &out.HashAlg, &out.RecordedAt,
-		)
+			&outPurpose, &outEmergency, &out.PrevHash, &out.EntryHash, &out.HashAlg, &out.RecordedAt,
+		); err != nil {
+			return err
+		}
+		if outPurpose != nil {
+			out.PurposeID = *outPurpose
+		}
+		if outEmergency != nil {
+			out.EmergencySessionID = *outEmergency
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -330,7 +357,7 @@ func (s *PGReadAuditStore) ListReads(ctx context.Context, f ReadAuditFilter) ([]
 		q := `
 SELECT id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
        sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-       prev_hash, entry_hash, hash_alg, recorded_at
+       purpose_id, emergency_session_id, prev_hash, entry_hash, hash_alg, recorded_at
 FROM audit.read_log
 WHERE org_id = $1`
 		args := []any{orgID}
@@ -365,6 +392,14 @@ WHERE org_id = $1`
 			args = append(args, strings.ToUpper(f.Outcome))
 			q += fmt.Sprintf(" AND outcome = $%d", len(args))
 		}
+		if f.PurposeID != "" {
+			args = append(args, f.PurposeID)
+			q += fmt.Sprintf(" AND purpose_id = $%d", len(args))
+		}
+		if f.EmergencySessionID != "" {
+			args = append(args, f.EmergencySessionID)
+			q += fmt.Sprintf(" AND emergency_session_id = $%d", len(args))
+		}
 		if f.From != nil {
 			args = append(args, *f.From)
 			q += fmt.Sprintf(" AND recorded_at >= $%d", len(args))
@@ -384,13 +419,20 @@ WHERE org_id = $1`
 		for rows.Next() {
 			var ev ReadAuditEvent
 			var meta []byte
+			var purposeID, emergencyID *string
 			if err := rows.Scan(
 				&ev.ID, &ev.OrgID, &ev.Ontology, &ev.Channel, &ev.Operation, &ev.Actor, &ev.ActorRoles,
 				&ev.IPAddr, &ev.ObjectType, &ev.ObjectPK, &ev.Sensitivity, &ev.Markings, &ev.QueryHash,
 				&ev.ReturnedCount, &ev.SamplePKs, &ev.RedactedFields, &ev.Outcome, &meta,
-				&ev.PrevHash, &ev.EntryHash, &ev.HashAlg, &ev.RecordedAt,
+				&purposeID, &emergencyID, &ev.PrevHash, &ev.EntryHash, &ev.HashAlg, &ev.RecordedAt,
 			); err != nil {
 				return err
+			}
+			if purposeID != nil {
+				ev.PurposeID = *purposeID
+			}
+			if emergencyID != nil {
+				ev.EmergencySessionID = *emergencyID
 			}
 			if len(meta) > 0 && string(meta) != "{}" {
 				_ = json.Unmarshal(meta, &ev.Metadata)
@@ -511,6 +553,12 @@ func (m *MemoryReadAuditStore) ListReads(ctx context.Context, f ReadAuditFilter)
 			continue
 		}
 		if f.Outcome != "" && !strings.EqualFold(ev.Outcome, f.Outcome) {
+			continue
+		}
+		if f.PurposeID != "" && ev.PurposeID != f.PurposeID {
+			continue
+		}
+		if f.EmergencySessionID != "" && ev.EmergencySessionID != f.EmergencySessionID {
 			continue
 		}
 		if f.From != nil && ev.RecordedAt.Before(*f.From) {

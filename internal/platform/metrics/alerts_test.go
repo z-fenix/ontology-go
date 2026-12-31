@@ -51,7 +51,7 @@ func registeredMetricNames(t *testing.T) map[string]bool {
 		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
 		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
 		SearchDuration, EmbeddingDuration, AutomateCycleBreaks,
-		IAMAuthAttempts, IAMAccountLockouts, IAMMFAVerifications, IAMTokensIssued, IAMTokensRevoked,
+		IAMAuthAttempts, IAMAccountLockouts, IAMMFAVerifications, IAMTokensIssued, IAMTokensRevoked, IAMEmergencyAccessActivations,
 		WorkbenchOperations, WorkbenchDuration,
 		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
 		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,

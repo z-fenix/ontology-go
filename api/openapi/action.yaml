@@ -2046,7 +2046,7 @@ paths:
                   default: true
       responses:
         '200':
-          description: Immutable SHA-256 physical erasure receipt.
+          description: Immutable SHA-256/SM3 physical erasure receipt including cascade-deleted object comments count (commentsDeleted).
           content:
             application/json:
               schema:
@@ -2818,6 +2818,12 @@ components:
         onBehalfOf:
           type: string
           description: 'For agent runs: the user the agent acted for.'
+        purposeId:
+          type: string
+          description: Active PBAC compliance purpose code stamped on the action run when present.
+        emergencySessionId:
+          type: string
+          description: Active Break-Glass emergency session ID stamped on the action run when present.
         status:
           $ref: '#/components/schemas/RunStatus'
         result:
@@ -2857,6 +2863,12 @@ components:
           - SERVICE
         onBehalfOf:
           type: string
+        purposeId:
+          type: string
+          description: Active PBAC compliance purpose code stamped on the action run when present.
+        emergencySessionId:
+          type: string
+          description: Active Break-Glass emergency session ID stamped on the action run when present.
         status:
           $ref: '#/components/schemas/RunStatus'
         error:

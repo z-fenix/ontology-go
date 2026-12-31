@@ -69,15 +69,39 @@ func (b *orgTokenBucket) allow(now time.Time, qps int) bool {
 	return true
 }
 
+// PurposePolicyEntry mirrors iam.PurposePolicyEntry synchronized into microservice RuntimePolicy.
+type PurposePolicyEntry struct {
+	OrgID             string   `json:"orgId"`
+	Code              string   `json:"code"`
+	Status            string   `json:"status"`
+	AllowedOntologies []string `json:"allowedOntologies,omitempty"`
+	AllowedMarkings   []string `json:"allowedMarkings,omitempty"`
+}
+
+// EmergencySessionRuntime mirrors iam.EmergencySessionRuntime synchronized into microservice RuntimePolicy.
+type EmergencySessionRuntime struct {
+	SessionID       string    `json:"sessionId"`
+	OrgID           string    `json:"orgId"`
+	Username        string    `json:"username"`
+	GrantedMarkings []string  `json:"grantedMarkings,omitempty"`
+	GrantedRoles    []string  `json:"grantedRoles,omitempty"`
+	GrantedPurposes []string  `json:"grantedPurposes,omitempty"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+}
+
 type runtimePolicySnapshot struct {
-	GroupClearances map[string]string      `json:"groupClearances"` // by "<organization>:<group>", see EffectiveClearance
-	UserClearances  map[string]string      `json:"userClearances"`
-	GroupMarkings   map[string][]string    `json:"groupMarkings"`
-	UserMarkings    map[string][]string    `json:"userMarkings"`
-	DisabledUsers   []string               `json:"disabledUsers"`
-	RevokedJTIs     []string               `json:"revokedJtis"`
-	SuspendedOrgs   []string               `json:"suspendedOrgs"`
-	OrgQuotas       map[string]TenantQuota `json:"orgQuotas"`
+	GroupClearances   map[string]string                  `json:"groupClearances"` // by "<organization>:<group>", see EffectiveClearance
+	UserClearances    map[string]string                  `json:"userClearances"`
+	GroupMarkings     map[string][]string                `json:"groupMarkings"`
+	UserMarkings      map[string][]string                `json:"userMarkings"`
+	PurposeCatalog    map[string]PurposePolicyEntry      `json:"purposeCatalog"`
+	GroupPurposes     map[string][]string                `json:"groupPurposes"`
+	UserPurposes      map[string][]string                `json:"userPurposes"`
+	EmergencySessions map[string]EmergencySessionRuntime `json:"emergencySessions"`
+	DisabledUsers     []string                           `json:"disabledUsers"`
+	RevokedJTIs       []string                           `json:"revokedJtis"`
+	SuspendedOrgs     []string                           `json:"suspendedOrgs"`
+	OrgQuotas         map[string]TenantQuota             `json:"orgQuotas"`
 }
 
 type cachedPAT struct {
@@ -93,37 +117,47 @@ type RuntimePolicy struct {
 	ServiceToken string // credential of platform services for the IAM policy endpoints
 	HTTP         *http.Client
 
-	mu              sync.RWMutex
-	groupClearances map[string]string
-	userClearances  map[string]string
-	groupMarkings   map[string][]string
-	userMarkings    map[string][]string
-	markingsSynced  bool
-	disabledUsers   map[string]bool
-	revokedJTIs     map[string]bool
-	suspendedOrgs   map[string]bool
-	orgQuotas       map[string]TenantQuota
-	orgBuckets      map[string]*orgTokenBucket
-	patCache        map[string]cachedPAT
+	mu                sync.RWMutex
+	groupClearances   map[string]string
+	userClearances    map[string]string
+	groupMarkings     map[string][]string
+	userMarkings      map[string][]string
+	markingsSynced    bool
+	purposeCatalog    map[string]PurposePolicyEntry
+	groupPurposes     map[string][]string
+	userPurposes      map[string][]string
+	purposesSynced    bool
+	emergencySessions map[string]EmergencySessionRuntime
+	emergencySynced   bool
+	disabledUsers     map[string]bool
+	revokedJTIs       map[string]bool
+	suspendedOrgs     map[string]bool
+	orgQuotas         map[string]TenantQuota
+	orgBuckets        map[string]*orgTokenBucket
+	patCache          map[string]cachedPAT
 }
 
 // NewRuntimePolicy fetches the initial IAM runtime policy and launches background sync
 // (periodic refresh + optional PostgreSQL `LISTEN iam_events` for <1s cluster propagation).
 func NewRuntimePolicy(ctx context.Context, iamURL, serviceToken, pgDSN string) *RuntimePolicy {
 	rp := &RuntimePolicy{
-		IAMURL:          strings.TrimRight(strings.TrimSpace(iamURL), "/"),
-		ServiceToken:    serviceToken,
-		HTTP:            &http.Client{Timeout: 5 * time.Second},
-		groupClearances: map[string]string{},
-		userClearances:  map[string]string{},
-		groupMarkings:   map[string][]string{},
-		userMarkings:    map[string][]string{},
-		disabledUsers:   map[string]bool{},
-		revokedJTIs:     map[string]bool{},
-		suspendedOrgs:   map[string]bool{},
-		orgQuotas:       map[string]TenantQuota{},
-		orgBuckets:      map[string]*orgTokenBucket{},
-		patCache:        map[string]cachedPAT{},
+		IAMURL:            strings.TrimRight(strings.TrimSpace(iamURL), "/"),
+		ServiceToken:      serviceToken,
+		HTTP:              &http.Client{Timeout: 5 * time.Second},
+		groupClearances:   map[string]string{},
+		userClearances:    map[string]string{},
+		groupMarkings:     map[string][]string{},
+		userMarkings:      map[string][]string{},
+		purposeCatalog:    map[string]PurposePolicyEntry{},
+		groupPurposes:     map[string][]string{},
+		userPurposes:      map[string][]string{},
+		emergencySessions: map[string]EmergencySessionRuntime{},
+		disabledUsers:     map[string]bool{},
+		revokedJTIs:       map[string]bool{},
+		suspendedOrgs:     map[string]bool{},
+		orgQuotas:         map[string]TenantQuota{},
+		orgBuckets:        map[string]*orgTokenBucket{},
+		patCache:          map[string]cachedPAT{},
 	}
 	if rp.IAMURL == "" {
 		return rp
@@ -194,12 +228,34 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	if quotas == nil {
 		quotas = map[string]TenantQuota{}
 	}
+	pc := snap.PurposeCatalog
+	if pc == nil {
+		pc = map[string]PurposePolicyEntry{}
+	}
+	gp := snap.GroupPurposes
+	if gp == nil {
+		gp = map[string][]string{}
+	}
+	up := snap.UserPurposes
+	if up == nil {
+		up = map[string][]string{}
+	}
+	emg := snap.EmergencySessions
+	if emg == nil {
+		emg = map[string]EmergencySessionRuntime{}
+	}
 	rp.mu.Lock()
 	rp.groupClearances = gc
 	rp.userClearances = uc
 	rp.groupMarkings = gm
 	rp.userMarkings = um
 	rp.markingsSynced = snap.GroupMarkings != nil || snap.UserMarkings != nil
+	rp.purposeCatalog = pc
+	rp.groupPurposes = gp
+	rp.userPurposes = up
+	rp.purposesSynced = snap.PurposeCatalog != nil || snap.GroupPurposes != nil || snap.UserPurposes != nil
+	rp.emergencySessions = emg
+	rp.emergencySynced = snap.EmergencySessions != nil || rp.purposesSynced
 	rp.disabledUsers = dis
 	rp.revokedJTIs = rev
 	rp.suspendedOrgs = susp
@@ -515,6 +571,124 @@ func (rp *RuntimePolicy) CheckQuotaDimension(orgID, dimension string, current, d
 			"delta":     delta,
 			"limit":     limit,
 		})
+}
+
+// EmergencySynced reports whether RuntimePolicy has received an emergency-session snapshot from IAM.
+func (rp *RuntimePolicy) EmergencySynced() bool {
+	if rp == nil {
+		return false
+	}
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	return rp.emergencySynced
+}
+
+// ActiveEmergency returns the caller's active unexpired Break-Glass session, enforcing sub-second expiry locally.
+func (rp *RuntimePolicy) ActiveEmergency(orgID, userID string) (EmergencySessionRuntime, bool) {
+	if rp == nil || strings.TrimSpace(userID) == "" {
+		return EmergencySessionRuntime{}, false
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	now := time.Now().UTC()
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	sess, ok := rp.emergencySessions[orgID+":"+userID]
+	if !ok || !sess.ExpiresAt.After(now) {
+		return EmergencySessionRuntime{}, false
+	}
+	return sess, true
+}
+
+// VerifyRequestedPurposes intersects requested purpose codes against live IAM purpose grants,
+// active purpose catalog entries, and any active unexpired Break-Glass emergency session.
+func (rp *RuntimePolicy) VerifyRequestedPurposes(orgID, userID string, groups []string, requested []string) ([]string, map[string][]string) {
+	req := dedupSorted(requested)
+	if len(req) == 0 {
+		return nil, nil
+	}
+	if rp == nil {
+		return req, nil
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	now := time.Now().UTC()
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	if !rp.purposesSynced {
+		return req, nil
+	}
+	granted := map[string]bool{}
+	for _, code := range rp.userPurposes[orgID+":"+userID] {
+		granted[code] = true
+	}
+	for _, g := range groups {
+		for _, code := range rp.groupPurposes[orgID+":"+g] {
+			granted[code] = true
+		}
+	}
+	if emg, ok := rp.emergencySessions[orgID+":"+userID]; ok && emg.ExpiresAt.After(now) {
+		for _, code := range emg.GrantedPurposes {
+			granted[code] = true
+		}
+	}
+	var verified []string
+	var ontMap map[string][]string
+	for _, code := range req {
+		if !granted[code] {
+			continue
+		}
+		if entry, exists := rp.purposeCatalog[orgID+":"+code]; exists {
+			if !strings.EqualFold(entry.Status, "ACTIVE") {
+				continue
+			}
+			if len(entry.AllowedOntologies) > 0 {
+				if ontMap == nil {
+					ontMap = map[string][]string{}
+				}
+				ontMap[code] = append([]string(nil), entry.AllowedOntologies...)
+			}
+		} else {
+			// Fail closed if purpose is missing from the synced catalog.
+			continue
+		}
+		verified = append(verified, code)
+	}
+	sort.Strings(verified)
+	return verified, ontMap
+}
+
+// SetPurposeAndEmergencyForTest seeds PBAC purpose catalog, grants, and Break-Glass sessions in unit tests.
+func (rp *RuntimePolicy) SetPurposeAndEmergencyForTest(
+	catalog map[string]PurposePolicyEntry,
+	userPurposes, groupPurposes map[string][]string,
+	emergencySessions map[string]EmergencySessionRuntime,
+) {
+	if rp == nil {
+		return
+	}
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	rp.purposeCatalog = catalog
+	if rp.purposeCatalog == nil {
+		rp.purposeCatalog = map[string]PurposePolicyEntry{}
+	}
+	rp.userPurposes = userPurposes
+	if rp.userPurposes == nil {
+		rp.userPurposes = map[string][]string{}
+	}
+	rp.groupPurposes = groupPurposes
+	if rp.groupPurposes == nil {
+		rp.groupPurposes = map[string][]string{}
+	}
+	rp.emergencySessions = emergencySessions
+	if rp.emergencySessions == nil {
+		rp.emergencySessions = map[string]EmergencySessionRuntime{}
+	}
+	rp.purposesSynced = true
+	rp.emergencySynced = true
 }
 
 // SetTenantPolicyForTest seeds suspended organizations and tenant quotas directly in unit tests.

@@ -52,6 +52,11 @@
      "minLength": 1,
      "description": "ID or username of an active IAM Service Principal within the current organization whose live permissions trim every outbound event. An administrator has to grant it to the ontology."
     },
+    "purpose": {
+     "type": "string",
+     "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{1,63}$",
+     "description": "Static PBAC compliance purpose code required when subscribing to purpose-protected ObjectTypes (ES002)."
+    },
     "filter": {
      "type": "object",
      "description": "Declarative where predicate evaluated against before and after states of visible objects."
@@ -71,7 +76,7 @@
     },
     "target": {
      "type": "object",
-     "additionalProperties": false,
+     "unevaluatedProperties": false,
      "oneOf": [
       {
        "required": [

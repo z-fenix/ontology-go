@@ -448,8 +448,79 @@ func (e *Engine) replay(ctx context.Context, req ApplyRequest, hash string) (*Ap
 	return &ApplyResult{ActionRID: prior.ActionRID, Status: prior.Status}, nil
 }
 
+func (e *Engine) checkActionPurpose(ont *spec.CompiledOntology, at *spec.ActionType, actor Actor) error {
+	if ont == nil || at == nil {
+		return nil
+	}
+	active := actor.AuthorizedPurposesForOntology(ont.APIName)
+	checkOT := func(ot *spec.ObjectType) error {
+		if ot == nil || (!ot.RequirePurpose && len(ot.AllowedPurposes) == 0) {
+			return nil
+		}
+		if ok, _ := authz.ObjectTypePermittedByPurpose(ot, active); ok {
+			return nil
+		}
+		msg := fmt.Sprintf("action %q targets purpose-protected objectType %q; an authorized compliance purpose (%s) is required", at.APIName, ot.APIName, auth.HeaderPurpose)
+		if len(ot.AllowedPurposes) > 0 {
+			msg = fmt.Sprintf("action %q targets purpose-protected objectType %q; an authorized compliance purpose in %v (%s) is required", at.APIName, ot.APIName, ot.AllowedPurposes, auth.HeaderPurpose)
+		}
+		return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED", "%s", msg).WithDetails(map[string]any{
+			"actionType":      at.APIName,
+			"objectType":      ot.APIName,
+			"allowedPurposes": ot.AllowedPurposes,
+		})
+	}
+	checked := map[string]bool{}
+	for _, p := range at.Parameters {
+		if p != nil && p.Type.ObjectType != "" && !checked[p.Type.ObjectType] {
+			checked[p.Type.ObjectType] = true
+			if err := checkOT(ont.ObjectTypes[p.Type.ObjectType]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range at.Rules {
+		var ot *spec.ObjectType
+		if r.ObjectType != "" {
+			ot = ont.ObjectTypes[r.ObjectType]
+		} else if r.Object != "" {
+			if p := at.Parameters[spec.ParamRef(r.Object)]; p != nil && p.Type.ObjectType != "" {
+				ot = ont.ObjectTypes[p.Type.ObjectType]
+			}
+		}
+		if ot != nil {
+			if !checked[ot.APIName] {
+				checked[ot.APIName] = true
+				if err := checkOT(ot); err != nil {
+					return err
+				}
+			}
+			for propName := range r.Set {
+				if prop := ot.Properties[propName]; prop != nil && !authz.PropertyPermittedByPurpose(prop, active) {
+					return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+						"writing property %s.%s requires an authorized compliance purpose (%s)", ot.APIName, propName, auth.HeaderPurpose).
+						WithDetails(map[string]any{"actionType": at.APIName, "objectType": ot.APIName, "property": propName, "allowedPurposes": prop.AllowedPurposes})
+				}
+			}
+			for propName := range r.OnModify {
+				if prop := ot.Properties[propName]; prop != nil && !authz.PropertyPermittedByPurpose(prop, active) {
+					return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+						"writing property %s.%s requires an authorized compliance purpose (%s)", ot.APIName, propName, auth.HeaderPurpose).
+						WithDetails(map[string]any{"actionType": at.APIName, "objectType": ot.APIName, "property": propName, "allowedPurposes": prop.AllowedPurposes})
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *spec.CompiledOntology, at *spec.ActionType,
 	env *expr.Env, criteria []*expr.Program, rp *resolvedParams, hash string, scenarioRec *objstore.ScenarioRecord) (*ApplyResult, error) {
+
+	// 3b. PBAC compliance purpose enforcement across target ObjectTypes and written properties.
+	if err := e.checkActionPurpose(ont, at, req.Actor); err != nil {
+		return nil, err
+	}
 
 	// 4. expand objectSet<T/@I> parameters under caller visibility + load referenced objects; missing or invisible ones are reported identically
 	expandedObjectSets, err := e.expandObjectSetParams(ctx, ont, at, rp, req.Actor)
@@ -468,6 +539,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
 		}
 		if ot := ont.ObjectTypes[ref.Type]; ot != nil {
+			if ok, _ := authz.ObjectTypePermittedByPurpose(ot, req.Actor.AuthorizedPurposesForOntology(ont.APIName)); !ok {
+				return nil, apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+					"object type %q requires an authorized compliance purpose (%s)", ot.APIName, auth.HeaderPurpose).
+					WithDetails(map[string]any{"objectType": ot.APIName, "allowedPurposes": ot.AllowedPurposes})
+			}
 			if !authz.ObjectTypePermittedByMarkings(ot, req.Actor.Markings) || !authz.SatisfiesMarkings(req.Actor.Markings, obj.Markings) {
 				return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
 			}

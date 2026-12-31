@@ -72,6 +72,9 @@ var organizationSeed = []string{
 	`INSERT INTO iam.audit_siem_sink (org_id, id, name, kind, endpoint, tls_ca_pem) VALUES ($1, $1 || '-sink', 'splunk', 'WEBHOOK', 'https://siem.customer.example', '')`,
 	`INSERT INTO iam.audit_siem_cursor (org_id, sink_id, table_name) VALUES ($1, $1 || '-sink', 'iam.audit_log')`,
 	`INSERT INTO iam.cipher_license (id, org_id, ontology, channel, principal_kind, principal_id, permissions, granted_by) VALUES ($1 || '-clic', $1, 'probe', 'piiVault', 'USER', 'alice', ARRAY['ENCRYPT','DECRYPT'], 'alice')`,
+	`INSERT INTO iam.access_purpose (org_id, code, display_name, allowed_ontologies, status, created_by) VALUES ($1, 'PROBE_AUDIT', 'Probe Audit', ARRAY['probe'], 'ACTIVE', 'alice')`,
+	`INSERT INTO iam.purpose_grant (id, org_id, purpose_code, subject_type, subject_id, granted_by) VALUES ($1 || '-pgr', $1, 'PROBE_AUDIT', 'user', $1 || '-user', 'alice')`,
+	`INSERT INTO iam.emergency_access_session (id, org_id, responder_id, responder_username, incident_ticket, justification, duration_minutes, granted_purposes, expires_at, status) VALUES ($1 || '-emg', $1, $1 || '-user', $1 || '-user', 'INC-PROBE', 'Emergency offboarding erasure probe session', 30, ARRAY['PROBE_AUDIT'], now() + interval '30 minutes', 'ACTIVE')`,
 	`INSERT INTO iam.access_review_campaign (id, org_id, name, scope_kind, created_by) VALUES ($1 || '-arc', $1, 'Q4 Review', 'MARKING', 'alice')`,
 	`INSERT INTO iam.access_review_item (id, org_id, campaign_id, grant_kind, target_id, subject_type, subject_id) VALUES ($1 || '-ari', $1, $1 || '-arc', 'PRINCIPAL_MARKING', $1 || '-mark', 'user', $1 || '-user')`,
 	`INSERT INTO iam.organization_quota (org_id) VALUES ($1)`,
@@ -166,7 +169,8 @@ func (e erasureEnv) organization(name string) string {
 			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
-			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger"} {
+			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger",
+			"iam.emergency_access_session", "iam.purpose_grant", "iam.access_purpose"} {
 			e.exec(`DELETE FROM `+table+` WHERE org_id = $1`, org)
 		}
 		e.exec(`DELETE FROM iam.role_assignment WHERE subject_id = $1 || '-user'`, org)

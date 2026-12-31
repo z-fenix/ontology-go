@@ -256,6 +256,23 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/cipher/licenses", h.requireAdmin(h.handleGrantCipherLicense))
 		r.Delete("/cipher/licenses/{id}", h.requireAdmin(h.handleRevokeCipherLicense))
 
+		// Purpose-Based Access Control (PBAC) catalog & time-bounded grants
+		r.Get("/purposes", h.requireAuth(h.handleListAccessPurposes))
+		r.Get("/purposes/my", h.requireAuth(h.handleGetMyAccessPurposes))
+		r.Post("/purposes", h.requireAdmin(h.handleUpsertAccessPurpose))
+		r.Put("/purposes/{code}", h.requireAdmin(h.handleUpsertAccessPurpose))
+		r.Delete("/purposes/{code}", h.requireAdmin(h.handleDeleteAccessPurpose))
+		r.Get("/purpose-grants", h.requireAdmin(h.handleListPurposeGrants))
+		r.Post("/purpose-grants", h.requireAdmin(h.handleCreatePurposeGrant))
+		r.Delete("/purpose-grants/{id}", h.requireAdmin(h.handleRevokePurposeGrant))
+
+		// Break-Glass Emergency Access Sessions & Mandatory Post-Incident Review
+		r.Get("/emergency-access", h.requireAuth(h.handleListEmergencySessions))
+		r.Post("/emergency-access/activate", h.requireAuth(h.handleActivateEmergencyAccess))
+		r.Get("/emergency-access/{id}", h.requireAuth(h.handleGetEmergencySession))
+		r.Post("/emergency-access/{id}/revoke", h.requireAuth(h.handleRevokeEmergencyAccess))
+		r.Post("/emergency-access/{id}/review", h.requireAdmin(h.handleReviewEmergencyAccess))
+
 		// Service accounts that the functions of an ontology may read as
 		r.Get("/service-principal-grants", h.requireAdmin(h.handleListServicePrincipalGrants))
 		r.Post("/service-principal-grants", h.requireAdmin(h.handleGrantServicePrincipal))

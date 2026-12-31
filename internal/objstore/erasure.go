@@ -34,6 +34,7 @@ type ErasureResult struct {
 	MediaRefsTombstoned   int64    `json:"mediaRefsTombstoned"`
 	EmbeddingsDeleted     int64    `json:"embeddingsDeleted"`
 	DomainMemoriesDeleted int64    `json:"domainMemoriesDeleted"`
+	CommentsDeleted       int64    `json:"commentsDeleted"`
 	MergeRecordsScrubbed  int64    `json:"mergeRecordsScrubbed"`
 	AttachmentS3Keys      []string `json:"-"`
 	TombstoneWritten      bool     `json:"tombstoneWritten"`
@@ -305,6 +306,16 @@ WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
 			return fmt.Errorf("delete linked domain memories: %w", err)
 		}
 		res.DomainMemoriesDeleted = tag.RowsAffected()
+
+		// 9c. Physically erase all object collaboration comments in oms.object_comment in the SAME transaction
+		tag, err = tx.Exec(ctx, `
+DELETE FROM oms.object_comment
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete linked object comments: %w", err)
+		}
+		res.CommentsDeleted = tag.RowsAffected()
 
 		// 10. Write anti-resync tombstone so Indexer/CDC/Pipelines do not re-import this PK
 		if opts.SuppressResync {

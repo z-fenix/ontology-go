@@ -34,19 +34,21 @@ type RunCursor struct {
 
 // RunSummary is one action run as listed by the audit API.
 type RunSummary struct {
-	ActionRID         string         `json:"actionRid"`
-	ActionType        string         `json:"actionType"`
-	OntologyVersion   int64          `json:"ontologyVersion"`
-	ActorID           string         `json:"actor"`
-	ActorKind         string         `json:"actorKind"`
-	OnBehalfOf        string         `json:"onBehalfOf,omitempty"`
-	Status            string         `json:"status"`
-	RevertedActionRID string         `json:"revertedActionRid,omitempty"`
-	UndoneByRID       string         `json:"undoneByRid,omitempty"`
-	UndoReason        string         `json:"undoReason,omitempty"`
-	Error             map[string]any `json:"error,omitempty"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	CommittedAt       *time.Time     `json:"committedAt,omitempty"`
+	ActionRID          string         `json:"actionRid"`
+	ActionType         string         `json:"actionType"`
+	OntologyVersion    int64          `json:"ontologyVersion"`
+	ActorID            string         `json:"actor"`
+	ActorKind          string         `json:"actorKind"`
+	OnBehalfOf         string         `json:"onBehalfOf,omitempty"`
+	Status             string         `json:"status"`
+	PurposeID          string         `json:"purposeId,omitempty"`
+	EmergencySessionID string         `json:"emergencySessionId,omitempty"`
+	RevertedActionRID  string         `json:"revertedActionRid,omitempty"`
+	UndoneByRID        string         `json:"undoneByRid,omitempty"`
+	UndoReason         string         `json:"undoReason,omitempty"`
+	Error              map[string]any `json:"error,omitempty"`
+	CreatedAt          time.Time      `json:"createdAt"`
+	CommittedAt        *time.Time     `json:"committedAt,omitempty"`
 }
 
 // EditRecord is one stored object edit of a run.
@@ -122,7 +124,8 @@ func (c *PGCommitter) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, 
 		where = append(where, fmt.Sprintf("(r.created_at, r.action_rid) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	q := `SELECT r.action_rid, r.action_type, r.ontology_ver, r.actor_id, r.actor_kind, COALESCE(r.on_behalf_of, ''),
-  r.status, COALESCE(r.reverted_action_rid, ''), COALESCE(r.undone_by_rid, ''), COALESCE(r.undo_reason, ''),
+  r.status, COALESCE(r.purpose_id, ''), COALESCE(r.emergency_session_id, ''),
+  COALESCE(r.reverted_action_rid, ''), COALESCE(r.undone_by_rid, ''), COALESCE(r.undo_reason, ''),
   r.error, r.created_at, r.committed_at FROM edits.action_run r`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -140,7 +143,8 @@ func (c *PGCommitter) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, 
 		var s RunSummary
 		var errJSON []byte
 		if err := rows.Scan(&s.ActionRID, &s.ActionType, &s.OntologyVersion, &s.ActorID, &s.ActorKind, &s.OnBehalfOf,
-			&s.Status, &s.RevertedActionRID, &s.UndoneByRID, &s.UndoReason,
+			&s.Status, &s.PurposeID, &s.EmergencySessionID,
+			&s.RevertedActionRID, &s.UndoneByRID, &s.UndoReason,
 			&errJSON, &s.CreatedAt, &s.CommittedAt); err != nil {
 			return nil, nil, err
 		}

@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // launcher runs automations and records what came of it, for every kind of trigger.
@@ -51,6 +55,52 @@ func (o occasion) key() string {
 		return o.cause
 	}
 	return o.trigger
+}
+
+// verifyAutomationPurposeGrant checks that the automation's bound service principal
+// (at.PrincipalID, defaulting to automate:<apiName>) holds an active unexpired iam.purpose_grant
+// for at.Purpose in the active tenant organization and ontology.
+func verifyAutomationPurposeGrant(ctx context.Context, pool *pgxpool.Pool, ontology string, at *spec.AutomationType) error {
+	purpose := strings.TrimSpace(at.Purpose)
+	if purpose == "" || pool == nil {
+		return nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	principalID := strings.TrimSpace(at.PrincipalID)
+	if principalID == "" {
+		principalID = "automate:" + at.APIName
+	}
+	var allowed bool
+	err := tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1
+  FROM iam.purpose_grant pg
+  JOIN iam.access_purpose ap ON ap.org_id = pg.org_id AND ap.code = pg.purpose_code
+  LEFT JOIN iam."user" u ON u.org_id = pg.org_id AND (u.id = $3 OR u.username = $3)
+  WHERE pg.org_id = $1
+    AND pg.purpose_code = $2
+    AND ap.status = 'ACTIVE'
+    AND (cardinality(ap.allowed_ontologies) = 0 OR $4 = '' OR $4 = ANY(ap.allowed_ontologies))
+    AND (pg.expires_at IS NULL OR pg.expires_at > now())
+    AND (
+      (pg.subject_type = 'user' AND (pg.subject_id = $3 OR (u.id IS NOT NULL AND pg.subject_id = u.id)))
+      OR (pg.subject_type = 'group' AND u.id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM iam.user_group ug WHERE ug.user_id = u.id AND ug.group_id = pg.subject_id
+          AND (ug.expires_at IS NULL OR ug.expires_at > now())
+      ))
+    )
+)`, orgID, purpose, principalID, ontology).Scan(&allowed)
+	})
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return apperr.New(403, "PURPOSE_REQUIRED",
+			"automation %q service principal %q lacks an active purpose_grant for compliance purpose %q",
+			at.APIName, principalID, purpose)
+	}
+	return nil
 }
 
 // launch runs at for o. A failed action becomes a dead letter that an administrator can replay. launch returns an
@@ -107,6 +157,20 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 	actionType := at.Action.Type
 	summary := o.trigger
 	var dead *DeadLetterEntry
+	if strings.TrimSpace(at.Purpose) != "" && l.store != nil && l.store.Pool != nil {
+		if perr := verifyAutomationPurposeGrant(ctx, l.store.Pool, ont.APIName, at); perr != nil {
+			if unavailable(perr) {
+				return fmt.Errorf("automation %s purpose grant check: %w", at.APIName, perr)
+			}
+			out.Status, out.Error = "FAILED", perr.Error()
+			history := &RunHistoryEntry{
+				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind, Status: "FAILED",
+				ObjectType: o.objectType, PK: o.pk, ActionType: actionType, Summary: summary,
+				ErrorMessage: out.Error, CausalDepth: o.causalDepth, DurationMs: int(time.Since(started).Milliseconds()),
+			}
+			return l.store.recordOutcome(ctx, out, history, nil)
+		}
+	}
 	if len(at.Effects) > 0 {
 		pipeRes := l.executeEffectsPipeline(ctx, ont, at, o, 0, nil)
 		if pipeRes.err != nil && (ctx.Err() != nil || unavailable(pipeRes.err)) {

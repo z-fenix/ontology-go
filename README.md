@@ -186,6 +186,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT044 | 错误 | 函数派生属性（derived.function）配置非法：derived.function 不可与 select/aggregate/expr 共存，ref 必须绑定当前本体已声明的托管只读 FunctionType（禁止绑定 ActionType 或 kind=llm 函数），inputProperties 必须非空、无重复且全部为同一对象类型上已声明的非派生非 Cipher 非向量持久化属性，timeoutMs 若声明须落在 [100, 5000] 毫秒范围内。 |
 | OT045 | 错误 | 大规模实体解析分块与合并胜出策略非法：entityResolution.blockingKeys 与 survivorship 仅支持物化对象类型的持久化非向量属性，禁止在 blockingKeys 或 matchFields 中引用 Cipher 密文列；NORMALIZED_PREFIX 要求 prefixLength 位于 1..32，TRIGRAM 仅支持 string 属性且 minSimilarity 须位于 (0, 1]；使用 SOURCE_PRIORITY 时 sourcePriority 须非空且匹配已绑定数据源或管道标识；Cipher 属性的 survivorship 仅允许 TARGET_PREFERRED、MOST_RECENT_EDIT 或 NON_NULL。 |
 | OT046 | 错误 | 单元格级动态 ABAC 属性脱敏策略（maskingPolicy）非法：property.maskingPolicy 仅允许声明在非主键、非向量、非函数派生、非 Cipher、非全文/向量索引源的标量属性上；combine 仅支持 ALL/ANY，maskMode 仅支持 NULL/LAST4/EMAIL/SHA256_PREFIX（其中 LAST4/EMAIL 仅限 string），rules 不可为空且表达式仅允许引用同对象非主键、非派生、非向量、非 Cipher 的合法受控属性与主体属性。 |
+| OT047 | 错误 | PBAC 合规事由绑定配置（requirePurpose / allowedPurposes）非法：objectType 或 property 的 allowedPurposes 仅允许合法且不重复的事由编码（^[a-zA-Z][a-zA-Z0-9_-]{1,63}$），声明 allowedPurposes 时禁止显式设置 requirePurpose: false；属性级 requirePurpose 不得声明在主键、vector 属性、全文检索 textFields 或向量 derivedFrom 源属性上。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | WS003 | 错误 | Writeback Sink 签名密钥或外部对账配置非法：hmacSecretRef 仅支持 rest 连接器且须以 vault:// 或 env:// 开头；reconcile 仅支持 rest、postgres、mysql 或 mssql 连接器，method 须为 GET 或 POST，且 rest 写回对账必须提供以 / 开头的相对 endpoint。 |
@@ -195,6 +196,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
 | AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask/generateDossier）、合法目标引用及 onError（ABORT/CONTINUE）；generateDossier 步骤须用 recipients 指明 1 至 100 个用户名（不可用模板）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AU011 | 错误 | 地理围栏触发器配置非法：trigger.geofence 的 objectType 与 zoneObjectType 必须为已声明的物化对象类型，geometryProperty 须为 geopoint 或 geoshape，zoneGeometryProperty 须为 geoshape，transition 须为 ENTER/EXIT/BOTH，bufferMeters 须位于 [0, 100000]，且 zoneWhere（若填写）仅可引用合法非密文属性。 |
+| AU012 | 错误 | 自动化合规事由声明（purpose）非法或缺失：automationType 声明的 purpose 须符合合法事由编码格式；若自动化触发器或动作涉及声明了 requirePurpose: true 的对象类型，则必须声明静态 purpose 且须落入该对象类型的 allowedPurposes（若已限定）。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知或未导出资产：agentType.capabilities 引用的本地资产须在当前本体声明；跨本体只读 objectTypes 仅允许引用已导入本体 exports 白名单中的 <alias>.<ObjectType> 或 @<alias>.<InterfaceType>，严禁在 actionTypes 中引用跨本体写动作。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
@@ -211,6 +213,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FD002 | 错误 | 跨本体只读关联配置非法：声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE，可选声明无冲突的反向 to.apiName 与 ONE/MANY 基数供上游双向只读透视），严禁跨本体 joinTable、viaObjectType、边属性、写策略或动作写编辑。 |
 | FD003 | 错误 | 跨本体派生属性或跨本体接口实现契约非法：跨本体 derived 仅允许在物化非虚拟对象上通过单跳（最大跨本体跳数 1）跨本体链接使用 select 或 aggregate 引用上游导出物化对象的持久化非 Cipher、非向量属性（禁止多跳或循环跨本体派生链）；导出接口的 links 目标必须同步列入 ontology.exports 白名单，且下游跨本体接口实现必须完整满足属性与关系契约。 |
 | ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。发布时该服务主体须启用，且已由管理员授权给本体。 |
+| ES002 | 错误 | 事件流订阅合规事由声明（purpose）非法或缺失：eventSubscription 声明的 purpose 须符合合法事由编码格式；若目标对象类型声明了 requirePurpose: true，则事件订阅必须声明静态 purpose 且须落入该对象类型的 allowedPurposes（若已限定）。 |
 
 规则说明：
 - 字段名写错（G005）会直接报错，不会被静默忽略。

@@ -330,11 +330,17 @@ func scheduleVars(now time.Time) map[string]any {
 // invoke runs at's action with params as a SERVICE actor. causalDepth counts the automations in the chain so far;
 // a non-empty key makes a repeated call return the result of the first one.
 func invoke(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any, causalDepth int, key string) (*action.ApplyResult, error) {
+	actor := action.AutomationActor(at.APIName)
+	if strings.TrimSpace(at.Purpose) != "" {
+		actor.Purpose = strings.TrimSpace(at.Purpose)
+		actor.AuthorizedPurposes = []string{actor.Purpose}
+		actor.RequestedPurpose = actor.Purpose
+	}
 	return applier.Apply(ctx, action.ApplyRequest{
 		ActionType:     at.Action.Type,
 		Parameters:     params,
 		Mode:           action.ModeApply,
-		Actor:          action.AutomationActor(at.APIName),
+		Actor:          actor,
 		CausalDepth:    causalDepth,
 		IdempotencyKey: key,
 	})

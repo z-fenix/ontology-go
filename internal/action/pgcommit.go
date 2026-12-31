@@ -90,11 +90,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, in *CommitInput, status string, p
 	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind,
-  on_behalf_of, idempotency_key, request_hash, parameters, status, plan, workflow_id, reverted_action_rid, undo_reason)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+  on_behalf_of, idempotency_key, request_hash, parameters, status, plan, workflow_id, reverted_action_rid, undo_reason,
+  purpose_id, emergency_session_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		orgID, in.ActionRID, in.Ontology.APIName, in.Ontology.Version, in.ActionType, in.Actor.ID, string(in.Actor.Kind),
 		nullable(in.Actor.OnBehalfOf), nullable(in.IdempotencyKey), in.RequestHash, params, status, plan,
-		nullable(workflowIDFor(status, in.ActionRID)), nullable(in.RevertsActionRID), in.UndoReason)
+		nullable(workflowIDFor(status, in.ActionRID)), nullable(in.RevertsActionRID), in.UndoReason,
+		nullable(in.Actor.Purpose), nullable(in.Actor.EmergencySessionID))
 	if isIdemViolation(err) {
 		return ErrIdempotencyRace
 	}
@@ -693,9 +695,11 @@ func (c *PGCommitter) GetRun(ctx context.Context, actionRID string) (*RunRecord,
 	var rr RunRecord
 	var result, errJSON []byte
 	err := c.Pool.QueryRow(ctx, `SELECT action_rid, ontology, ontology_ver, action_type, actor_id, COALESCE(on_behalf_of, ''), status,
+  COALESCE(purpose_id, ''), COALESCE(emergency_session_id, ''),
   COALESCE(reverted_action_rid, ''), COALESCE(undone_by_rid, ''), COALESCE(undo_reason, ''), result, error
 FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, orgID, actionRID).Scan(
 		&rr.ActionRID, &rr.Ontology, &rr.OntologyVersion, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf, &rr.Status,
+		&rr.PurposeID, &rr.EmergencySessionID,
 		&rr.RevertedActionRID, &rr.UndoneByRID, &rr.UndoReason, &result, &errJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

@@ -136,6 +136,7 @@ type RecipientAuthProfile struct {
 	Roles       []string
 	Clearance   string
 	Markings    []string
+	Purposes    []string
 	Attributes  map[string]any
 }
 
@@ -353,6 +354,52 @@ WHERE m.org_id = $1
 				return err
 			}
 
+			purposeSet := map[string]bool{}
+			if prows, perr := tx.Query(ctx, `
+SELECT DISTINCT pg.purpose_code
+FROM iam.purpose_grant pg
+JOIN iam.access_purpose ap ON ap.org_id = pg.org_id AND ap.code = pg.purpose_code
+WHERE pg.org_id = $1
+  AND ap.status = 'ACTIVE'
+  AND (pg.expires_at IS NULL OR pg.expires_at > now())
+  AND ((pg.subject_type = 'user' AND (pg.subject_id = $2 OR pg.subject_id = $3))
+    OR (pg.subject_type = 'group' AND pg.subject_id = ANY($4)))`, orgID, u.id, u.username, gIDList); perr == nil {
+				for prows.Next() {
+					var pc string
+					if prows.Scan(&pc) == nil && strings.TrimSpace(pc) != "" {
+						purposeSet[strings.TrimSpace(pc)] = true
+					}
+				}
+				prows.Close()
+			}
+			if erows, eerr := tx.Query(ctx, `
+SELECT granted_roles, granted_markings, granted_purposes
+FROM iam.emergency_access_session
+WHERE org_id = $1 AND status = 'ACTIVE' AND expires_at > now()
+  AND (responder_id = $2 OR responder_username = $3)`, orgID, u.id, u.username); eerr == nil {
+				for erows.Next() {
+					var eroles, emarks, epurposes []string
+					if erows.Scan(&eroles, &emarks, &epurposes) == nil {
+						for _, rn := range eroles {
+							if strings.TrimSpace(rn) != "" {
+								roleSet[strings.TrimSpace(rn)] = true
+							}
+						}
+						for _, mk := range emarks {
+							if strings.TrimSpace(mk) != "" {
+								markingSet[strings.TrimSpace(mk)] = true
+							}
+						}
+						for _, pc := range epurposes {
+							if strings.TrimSpace(pc) != "" {
+								purposeSet[strings.TrimSpace(pc)] = true
+							}
+						}
+					}
+				}
+				erows.Close()
+			}
+
 			attrs := map[string]any{}
 			if len(u.attrsRaw) > 0 {
 				_ = json.Unmarshal(u.attrsRaw, &attrs)
@@ -368,6 +415,7 @@ WHERE m.org_id = $1
 				Roles:       mapKeysSorted(roleSet),
 				Clearance:   effClearance,
 				Markings:    mapKeysSorted(markingSet),
+				Purposes:    mapKeysSorted(purposeSet),
 				Attributes:  attrs,
 			})
 		}

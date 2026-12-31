@@ -401,6 +401,7 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 		ProviderName:     prov.Name(),
 		ModelName:        model,
 		ActiveScenarioID: strings.TrimSpace(in.ActiveScenarioID),
+		ActivePurpose:    strings.TrimSpace(caller.Purpose),
 		Status:           SessionIdle,
 		Title:            title,
 	}
@@ -427,6 +428,12 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 	sess, err := rt.Store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(caller.Purpose) == "" && strings.TrimSpace(sess.ActivePurpose) != "" {
+		caller.Purpose = strings.TrimSpace(sess.ActivePurpose)
+	} else if strings.TrimSpace(caller.Purpose) != "" && sess.ActivePurpose != strings.TrimSpace(caller.Purpose) {
+		sess.ActivePurpose = strings.TrimSpace(caller.Purpose)
+		_ = rt.Store.UpdateSession(ctx, sess)
 	}
 	if err := rt.ownSession(caller, sess); err != nil {
 		return nil, err

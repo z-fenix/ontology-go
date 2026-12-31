@@ -444,6 +444,11 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	if err != nil {
 		return nil, queryErr(err)
 	}
+	for _, tname := range plan.Types {
+		if err := s.checkObjectTypePurpose(ont, c, ont.ObjectTypes[tname]); err != nil {
+			return nil, err
+		}
+	}
 	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, plan.Fields)
 	if err != nil {
 		return nil, err
@@ -535,6 +540,11 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	plan, err := objstore.InspectObjectSet(ont, expanded, extraFields)
 	if err != nil {
 		return nil, queryErr(err)
+	}
+	for _, tname := range plan.Types {
+		if err := s.checkObjectTypePurpose(ont, c, ont.ObjectTypes[tname]); err != nil {
+			return nil, err
+		}
 	}
 	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, plan.Fields)
 	if err != nil {

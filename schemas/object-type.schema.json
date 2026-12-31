@@ -168,6 +168,19 @@
      },
      "description": "Mandatory CBAC markings required to access objects of this type (OT026)."
     },
+    "requirePurpose": {
+     "type": "boolean",
+     "description": "Require an authorized PBAC compliance purpose on every read, export, action, and subscription (OT047)."
+    },
+    "allowedPurposes": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{1,63}$"
+     },
+     "description": "Restrict access to this object type to one of the listed PBAC compliance purpose codes (implies requirePurpose, OT047)."
+    },
     "markingInheritance": {
      "$ref": "object-type.schema.json#/$defs/markingInheritance"
     },
@@ -623,6 +636,19 @@
     },
     "maskingPolicy": {
      "$ref": "object-type.schema.json#/$defs/propertyMaskingPolicy"
+    },
+    "requirePurpose": {
+     "type": "boolean",
+     "description": "Require an authorized PBAC compliance purpose to read, filter, sort, or aggregate this property (OT047)."
+    },
+    "allowedPurposes": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{1,63}$"
+     },
+     "description": "Restrict reading/filtering this property to the listed PBAC compliance purpose codes (implies requirePurpose, OT047)."
     },
     "sensitivity": {
      "type": "string",

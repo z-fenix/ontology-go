@@ -97,7 +97,9 @@ func TestObjectCommentsPermissionsMentionsAndStrictRLS(t *testing.T) {
 	fga := mapAuthorizer{
 		"user:alice|viewer|" + woObj:   true,
 		"user:bob|viewer|" + woObj:     true,
+		"user:carol|viewer|" + woObj:   true,
 		"user:dave|viewer|" + woObj:    true,
+		"user:frank|viewer|" + woObj:   true,
 		"user:admin_u|viewer|" + woObj: true,
 	}
 	notifyStore := notify.NewPGStore(pool)
@@ -116,6 +118,17 @@ func TestObjectCommentsPermissionsMentionsAndStrictRLS(t *testing.T) {
 			Authz:      fga,
 			Comments:   cmtStore,
 			Notify:     notifySvc,
+			RecipientAuth: &StaticRecipientAuthResolver{
+				UsersByID: map[string]RecipientAuthProfile{
+					"bob":   {UserID: "bob", Clearance: "INTERNAL", Markings: []string{"COMPARTMENT:MRO_OPS"}},
+					"carol": {UserID: "carol", Groups: []string{"qa_reviewers"}, Clearance: "INTERNAL", Markings: []string{"COMPARTMENT:MRO_OPS"}},
+					"frank": {UserID: "frank", Clearance: "INTERNAL", Markings: []string{"COMPARTMENT:MRO_OPS"}},
+					"eve":   {UserID: "eve", Clearance: "INTERNAL", Markings: []string{}},
+				},
+				UsersByGroup: map[string][]RecipientAuthProfile{
+					"qa_reviewers": {{UserID: "carol", Groups: []string{"qa_reviewers"}, Clearance: "INTERNAL", Markings: []string{"COMPARTMENT:MRO_OPS"}}},
+				},
+			},
 		},
 		Ontology: "mro",
 		Auth:     auth.HeaderAuthenticator{},
@@ -144,9 +157,9 @@ func TestObjectCommentsPermissionsMentionsAndStrictRLS(t *testing.T) {
 
 	baseURL := "/api/v1/ontologies/mro/objects/WorkOrder/WO-77/comments"
 
-	// 1. Authorized user alice posts comment mentioning @bob, @group:qa_reviewers, and herself (@alice).
+	// 1. Authorized user alice posts comment mentioning @bob, @group:qa_reviewers, unauthorized @eve, and herself (@alice).
 	createRec := doReq(http.MethodPost, baseURL, orgAlpha, "alice", "COMPARTMENT:MRO_OPS", "", map[string]any{
-		"body": "Please double-check torque spec @bob and @group:qa_reviewers (ignore ops@example.com, self @alice).",
+		"body": "Please double-check torque spec @bob, @group:qa_reviewers, and @eve (ignore ops@example.com, self @alice).",
 	})
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create comment status=%d body=%s", createRec.Code, createRec.Body.String())

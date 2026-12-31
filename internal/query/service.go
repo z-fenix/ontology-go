@@ -14,6 +14,7 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"sort"
@@ -52,17 +53,77 @@ const (
 
 // Caller is the authenticated principal making a request.
 type Caller struct {
-	ID         string
-	OrgID      string
-	Kind       string // USER | AGENT | SERVICE
-	OnBehalfOf string
-	Groups     []string
-	Roles      []string
-	Clearance  string
-	Markings   []string
-	Email      string
-	Department string
-	Attributes map[string]any
+	ID                 string
+	OrgID              string
+	Kind               string // USER | AGENT | SERVICE
+	OnBehalfOf         string
+	Groups             []string
+	Roles              []string
+	Clearance          string
+	Markings           []string
+	Purpose            string
+	AuthorizedPurposes []string
+	PurposeOntologies  map[string][]string
+	RequestedPurpose   string
+	EmergencySessionID string
+	Email              string
+	Department         string
+	Attributes         map[string]any
+}
+
+// AuthorizedPurposesForOntology returns the caller's verified active PBAC purposes permitted for ontology.
+func (c Caller) AuthorizedPurposesForOntology(ontology string) []string {
+	list := c.AuthorizedPurposes
+	if len(list) == 0 && strings.TrimSpace(c.Purpose) != "" {
+		list = []string{strings.TrimSpace(c.Purpose)}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	if len(c.PurposeOntologies) == 0 || ontology == "" {
+		return authz.NormalizePurposes(list)
+	}
+	out := make([]string, 0, len(list))
+	for _, code := range authz.NormalizePurposes(list) {
+		allowed := c.PurposeOntologies[code]
+		if len(allowed) == 0 {
+			out = append(out, code)
+			continue
+		}
+		for _, o := range allowed {
+			if o == ontology {
+				out = append(out, code)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func (s *Service) checkObjectTypePurpose(ont *spec.CompiledOntology, c Caller, ot *spec.ObjectType) error {
+	if ot == nil || (!ot.RequirePurpose && len(ot.AllowedPurposes) == 0) {
+		return nil
+	}
+	ontName := ""
+	if ont != nil {
+		ontName = ont.APIName
+	}
+	active := c.AuthorizedPurposesForOntology(ontName)
+	if ok, _ := authz.ObjectTypePermittedByPurpose(ot, active); ok {
+		return nil
+	}
+	msg := fmt.Sprintf("object type %q requires an authorized compliance purpose (%s)", ot.APIName, auth.HeaderPurpose)
+	if len(ot.AllowedPurposes) > 0 {
+		msg = fmt.Sprintf("object type %q requires an authorized compliance purpose in %v (%s)", ot.APIName, ot.AllowedPurposes, auth.HeaderPurpose)
+	}
+	details := map[string]any{
+		"objectType":      ot.APIName,
+		"allowedPurposes": ot.AllowedPurposes,
+	}
+	if c.RequestedPurpose != "" {
+		details["requestedPurpose"] = c.RequestedPurpose
+	}
+	return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED", "%s", msg).WithDetails(details)
 }
 
 // ActorContext builds the ABAC attribute view for declarative Restricted Views.
@@ -107,6 +168,11 @@ func callerCtx(ctx context.Context, c Caller) context.Context {
 		colFn func(string) (string, *spec.Property, error),
 		argFn func(any, string) string,
 	) (string, error) {
+		if prop != nil && (prop.RequirePurpose || len(prop.AllowedPurposes) > 0) {
+			if !authz.PropertyPermittedByPurpose(prop, c.AuthorizedPurposesForOntology("")) {
+				return "FALSE", nil
+			}
+		}
 		sqlExpr, _, _, err := authz.CompilePropertyMaskingSQL(ot, prop, actor, colFn, argFn)
 		return sqlExpr, err
 	})
@@ -373,9 +439,25 @@ func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) Object
 		redSet[r] = true
 	}
 	actor := c.ActorContext()
+	activePurposes := c.AuthorizedPurposesForOntology("")
 	for _, pn := range ot.PropertyOrder {
 		p := ot.Properties[pn]
-		if p == nil || p.MaskingPolicy == nil || redSet[pn] {
+		if p == nil || redSet[pn] {
+			continue
+		}
+		if !authz.PropertyPermittedByPurpose(p, activePurposes) {
+			if _, present := props[pn]; present {
+				if p.MaskingPolicy != nil {
+					props[pn] = authz.ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), props[pn])
+				} else {
+					props[pn] = nil
+				}
+			}
+			redSet[pn] = true
+			red = append(red, pn)
+			continue
+		}
+		if p.MaskingPolicy == nil {
 			continue
 		}
 		unmasked, _, _, err := authz.MatchPropertyMasking(ot, p, actor, o.Props)
@@ -461,9 +543,25 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 			redSet[r] = true
 		}
 		actor := c.ActorContext()
+		activePurposes := c.AuthorizedPurposesForOntology(ont.APIName)
 		for _, pn := range ot.PropertyOrder {
 			p := ot.Properties[pn]
-			if p == nil || p.MaskingPolicy == nil || redSet[pn] {
+			if p == nil || redSet[pn] {
+				continue
+			}
+			if !authz.PropertyPermittedByPurpose(p, activePurposes) {
+				if _, present := props[pn]; present {
+					if p.MaskingPolicy != nil {
+						props[pn] = authz.ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), props[pn])
+					} else {
+						props[pn] = nil
+					}
+				}
+				redSet[pn] = true
+				red = append(red, pn)
+				continue
+			}
+			if p.MaskingPolicy == nil {
 				continue
 			}
 			unmasked, _, _, merr := authz.MatchPropertyMasking(ot, p, actor, o.Props)
@@ -515,9 +613,11 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 				}
 				srcProp := srcOT.Properties[ref.Field]
 				markingBlocked := !authz.ObjectTypePermittedByMarkings(srcOT, c.Markings) || !authz.PropertyPermittedByMarkings(srcProp, c.Markings)
+				otPurposeOK, _ := authz.ObjectTypePermittedByPurpose(srcOT, activePurposes)
+				purposeBlocked := !otPurposeOK || !authz.PropertyPermittedByPurpose(srcProp, activePurposes)
 				clearanceBlocked := authz.NeedsRedaction(srcProp, level) && !(ref.Type == ot.APIName && unlocked[ref.Field])
 				sameRowMasked := ref.Type == ot.APIName && redSet[ref.Field]
-				if !markingBlocked && !clearanceBlocked && !sameRowMasked {
+				if !markingBlocked && !purposeBlocked && !clearanceBlocked && !sameRowMasked {
 					continue
 				}
 				if _, present := props[pn]; present || dp.IsFunctionDerived() {
@@ -592,6 +692,11 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
 		}
+		if !authz.PropertyPermittedByPurpose(p, c.AuthorizedPurposesForOntology(ont.APIName)) {
+			return apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+				"filtering, sorting or aggregating on %s.%s requires an authorized compliance purpose (%s)", f.Type, f.Field, auth.HeaderPurpose).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field, "allowedPurposes": p.AllowedPurposes})
+		}
 		if authz.NeedsRedaction(p, level) {
 			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"filtering, sorting or aggregating on %s.%s (%s) requires a higher clearance", f.Type, f.Field, p.Sensitivity)
@@ -657,6 +762,11 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 		if !authz.PropertyPermittedByMarkings(p, c.Markings) {
 			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
+		}
+		if !authz.PropertyPermittedByPurpose(p, c.AuthorizedPurposesForOntology(ont.APIName)) {
+			return nil, apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+				"filtering, sorting or aggregating on %s.%s requires an authorized compliance purpose (%s)", f.Type, f.Field, auth.HeaderPurpose).
+				WithDetails(map[string]any{"objectType": f.Type, "property": f.Field, "allowedPurposes": p.AllowedPurposes})
 		}
 		if !authz.NeedsRedaction(p, level) {
 			continue
@@ -871,6 +981,9 @@ func (s *Service) GetWithOptions(ctx context.Context, c Caller, version *int64, 
 	if err != nil {
 		return nil, 0, err
 	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
+		return nil, 0, err
+	}
 	ref := objstore.ObjectRef{Type: typ, PK: pk}
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return nil, 0, notFound(ref)
@@ -959,11 +1072,19 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	var visMap objstore.VisMap
 	if n, ok := ont.Navigate(typ, nav); ok {
 		if tgt := ont.ObjectTypes[n.Target]; tgt != nil {
+			if err := s.checkObjectTypePurpose(ont, c, tgt); err != nil {
+				return nil, err
+			}
 			if visMap, err = s.linkedVisFor(ctx, c, ont, tgt, nil, nil); err != nil {
 				return nil, err
 			}
 		}
 		if n.Link != nil && n.Link.ViaObjectType != nil {
+			if viaOT := ont.ObjectTypes[n.Link.ViaObjectType.ObjectType]; viaOT != nil {
+				if err := s.checkObjectTypePurpose(ont, c, viaOT); err != nil {
+					return nil, err
+				}
+			}
 			// Enforce caller visibility (OpenFGA + RestrictedView + Markings) on the intermediary ObjectType!
 			visMap, _, err = s.resolveVisibility(ctx, c, ont, []string{n.Link.ViaObjectType.ObjectType}, visMap)
 			if err != nil {
@@ -1084,6 +1205,9 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	}
 	ot, err := objectType(ont, typ)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
 		return nil, err
 	}
 	if asOf != nil {
@@ -1262,6 +1386,9 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	}
 	ot, err := objectType(ont, typ)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
 		return nil, err
 	}
 	if asOf != nil {

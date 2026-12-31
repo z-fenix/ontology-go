@@ -15,12 +15,14 @@ import (
 
 // ExpiringGrantSweepResult summarizes one sweep of expired IAM grants across all grant tables.
 type ExpiringGrantSweepResult struct {
-	SweptAt             time.Time `json:"sweptAt"`
-	GroupMembersRevoked int       `json:"groupMembersRevoked"`
-	RolesRevoked        int       `json:"rolesRevoked"`
-	MarkingsRevoked     int       `json:"markingsRevoked"`
-	CipherRevoked       int       `json:"cipherLicensesRevoked"`
-	TotalRevoked        int       `json:"totalRevoked"`
+	SweptAt                  time.Time `json:"sweptAt"`
+	GroupMembersRevoked      int       `json:"groupMembersRevoked"`
+	RolesRevoked             int       `json:"rolesRevoked"`
+	MarkingsRevoked          int       `json:"markingsRevoked"`
+	CipherRevoked            int       `json:"cipherLicensesRevoked"`
+	PurposesRevoked          int       `json:"purposeGrantsRevoked"`
+	EmergencySessionsExpired int       `json:"emergencySessionsExpired"`
+	TotalRevoked             int       `json:"totalRevoked"`
 }
 
 // AddGroupMemberWithExpiry adds or updates a single user's membership in a group with an optional expiration time.
@@ -154,7 +156,51 @@ RETURNING org_id, id, ontology, channel, principal_kind, principal_id, expires_a
 		return nil, fmt.Errorf("sweep expired cipher_license: %w", err)
 	}
 
-	out.TotalRevoked = out.GroupMembersRevoked + out.RolesRevoked + out.MarkingsRevoked + out.CipherRevoked
+	// 5. Expired PBAC purpose grants
+	purposeSweep := func(sweepOrg string) error {
+		txCtx := tenant.WithStrictRLS(tenant.WithOrg(ctx, sweepOrg), sweepOrg != "")
+		return tenant.WithTx(txCtx, pg.Pool, func(tx pgx.Tx) error {
+			rows, qerr := tx.Query(ctx, `
+DELETE FROM iam.purpose_grant
+WHERE expires_at IS NOT NULL AND expires_at <= $1
+  AND ($2 = '' OR org_id = $2)
+RETURNING org_id, id, purpose_code, subject_type, subject_id, expires_at`, now, sweepOrg)
+			if qerr != nil {
+				return qerr
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var orgID, id, code, st, sid string
+				var exp time.Time
+				if rows.Scan(&orgID, &id, &code, &st, &sid, &exp) == nil {
+					out.PurposesRevoked++
+					revoked = append(revoked, revokedRecord{
+						orgID: orgID, kind: "PURPOSE_GRANT", targetType: "purpose_grant", targetID: id,
+						meta: map[string]any{"grantKind": "PURPOSE_GRANT", "purposeCode": code, "subject": st + ":" + sid, "expiredAt": exp.Format(time.RFC3339)},
+					})
+				}
+			}
+			return rows.Err()
+		})
+	}
+	if err := purposeSweep(orgFilter); err != nil {
+		return nil, fmt.Errorf("sweep expired purpose_grant: %w", err)
+	}
+
+	// 6. Expired Break-Glass emergency access sessions (second-level auto-revocation + OpenFGA refresh)
+	expiredEmg, err := s.emergencyStore().ExpireDueEmergencySessions(ctx, orgFilter, now)
+	if err != nil {
+		return nil, fmt.Errorf("sweep expired emergency_access_session: %w", err)
+	}
+	for _, emg := range expiredEmg {
+		out.EmergencySessionsExpired++
+		revoked = append(revoked, revokedRecord{
+			orgID: emg.OrgID, kind: "EMERGENCY_ACCESS", targetType: "emergency_access_session", targetID: emg.ID,
+			meta: map[string]any{"grantKind": "EMERGENCY_ACCESS", "responder": emg.ResponderUsername, "incidentTicket": emg.IncidentTicket, "expiredAt": emg.ExpiresAt.Format(time.RFC3339)},
+		})
+	}
+
+	out.TotalRevoked = out.GroupMembersRevoked + out.RolesRevoked + out.MarkingsRevoked + out.CipherRevoked + out.PurposesRevoked + out.EmergencySessionsExpired
 	if out.TotalRevoked > 0 {
 		s.updateOpenFGA(ctx)
 		s.notifyIAM(ctx, "expired_grants_revoked")

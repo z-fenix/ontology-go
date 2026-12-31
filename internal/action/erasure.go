@@ -166,6 +166,7 @@ func (e *PGObjectEraser) EraseObject(
 		"mediaDocsDeleted":      pgRes.MediaDocsDeleted,
 		"embeddingsDeleted":     pgRes.EmbeddingsDeleted,
 		"domainMemoriesDeleted": pgRes.DomainMemoriesDeleted,
+		"commentsDeleted":       pgRes.CommentsDeleted,
 		"openSearchDeleted":     openSearchDeleted,
 		"fgaTuplesDeleted":      fgaTuplesDeleted,
 		"tombstoneWritten":      pgRes.TombstoneWritten,

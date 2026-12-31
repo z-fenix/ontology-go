@@ -107,7 +107,7 @@ var erasureCategories = []erasureCategory{
 		"oms.branch_protection", "oms.code_rule", "oms.code_sequence", "oms.type_registry", "oms.migration_backfill_job", "oms.applied_migration", "oms.branch",
 		"oms.ontology_version_file", "oms.ontology_version", "oms.ontology"}},
 
-	{name: "securityPolicies", tables: []string{"oms.egress_policy", "iam.checkpoint_policy", "iam.security_governance_policy", "iam.access_review_item", "iam.access_review_campaign", "iam.cipher_license", "iam.service_principal_grant"}},
+	{name: "securityPolicies", tables: []string{"oms.egress_policy", "iam.checkpoint_policy", "iam.security_governance_policy", "iam.access_review_item", "iam.access_review_campaign", "iam.cipher_license", "iam.service_principal_grant", "iam.emergency_access_session", "iam.purpose_grant", "iam.access_purpose"}},
 	{name: "quotas", tables: []string{"iam.organization_quota"}},
 	{name: "scimTokens", tables: []string{"iam.scim_token"}},
 	{name: "samlAssertions", tables: []string{"iam.saml_consumed_assertion"}},

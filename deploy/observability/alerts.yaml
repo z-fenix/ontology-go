@@ -483,3 +483,13 @@ groups:
         annotations:
           summary: "Cross-object semantic invariant violated ({{ $labels.ontology }}/{{ $labels.object_type }}/{{ $labels.check_name }})"
           description: "Cross-object invariant {{ $labels.check_name }} ({{ $labels.invariant_kind }}) on {{ $labels.org }}/{{ $labels.ontology }}.{{ $labels.object_type }} detected {{ $value }} violating object(s)."
+
+      - alert: OntologyEmergencyAccessActivated
+        expr: sum by (org) (increase(onto_iam_emergency_access_activations_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          domain: security
+        annotations:
+          summary: "Break-Glass emergency access activated ({{ $labels.org }})"
+          description: "An emergency responder activated a time-bounded Break-Glass emergency access session in organization {{ $labels.org }}. Immediate security oversight and mandatory post-incident review by another administrator are required."

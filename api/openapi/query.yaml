@@ -2984,15 +2984,23 @@ paths:
         type: string
     post:
       operationId: explainObjectSecurity
-      summary: Explain seven-layer object, property, and action security decisions
+      summary: Explain nine-layer object, property, and action security decisions
       description: >-
-        Zero-mutation, zero-side-channel seven-layer security debugger tracing L1 Tenant Org,
+        Zero-mutation, zero-side-channel nine-layer security debugger tracing L1 Tenant Org,
         L2 Compass Space, L3 OpenFGA ReBAC, L4 RestrictedView ABAC rules, L5 CBAC Markings,
-        L6 Property Sensitivity/visibleToRelation/Cipher licenses, and L7 Kinetic Action
-        permission/WritePolicy/StateMachine eligibility. Non-administrators may only self-diagnose
-        objects already visible to them (invisible objects return 404 OBJECT_NOT_FOUND).
+        L6 Property Sensitivity/visibleToRelation/Cipher licenses, L7 Kinetic Action
+        permission/WritePolicy/StateMachine/PBAC eligibility, L8 Cell-Level Dynamic ABAC Masking,
+        and L9 PBAC Purpose-Based Access Control (X-Onto-Purpose). Non-administrators may only
+        self-diagnose objects already visible to them (invisible objects return 404 OBJECT_NOT_FOUND).
       tags:
       - governance
+      parameters:
+      - name: X-Onto-Purpose
+        in: header
+        required: false
+        description: Optional active PBAC compliance purpose code to evaluate against Layer 9.
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -3001,7 +3009,7 @@ paths:
               $ref: '#/components/schemas/SecurityExplainRequest'
       responses:
         '200':
-          description: Seven-layer security explanation, property access matrix, and action eligibility.
+          description: Nine-layer security explanation, property access matrix, and action eligibility.
           content:
             application/json:
               schema:
@@ -4964,6 +4972,9 @@ components:
         actionType:
           type: string
           description: Optional single ActionType to diagnose; omits to evaluate all applicable ActionTypes.
+        purpose:
+          type: string
+          description: Optional PBAC compliance purpose code to simulate for Layer 9 evaluation.
         ontologyVersion:
           type: integer
           format: int64
@@ -5009,6 +5020,7 @@ components:
           - MASKED_CIPHER
           - REDACTED_SENSITIVITY
           - REDACTED_MARKINGS
+          - REDACTED_PURPOSE
         sensitivity:
           type: string
         requiredMarkings:

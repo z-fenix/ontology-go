@@ -148,6 +148,9 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
+		return nil, err
+	}
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
 	}
@@ -203,6 +206,9 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	}
 	ot, err := s.searchConfig(ont, typ)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
 		return nil, err
 	}
 	if req.Query == "" {
@@ -294,6 +300,9 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	}
 	ot, err := s.searchConfig(ont, typ)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
 		return nil, err
 	}
 	if req.Query == "" {

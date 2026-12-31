@@ -29,6 +29,8 @@ type Service struct {
 	Compliance             ComplianceStore
 	SecurityGovernance     SecurityGovernanceStore
 	CipherLicenses         CipherLicenseStore
+	Purposes               PurposeStore
+	EmergencyAccess        EmergencyAccessStore
 	ServicePrincipalGrants ServicePrincipalGrantStore
 	Notify                 *notify.Service
 	OntologyLoader         func(ctx context.Context, orgID, ontology string) (*spec.CompiledOntology, error)
@@ -74,20 +76,28 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 	var comp ComplianceStore
 	var secGov SecurityGovernanceStore
 	var cipherLics CipherLicenseStore
+	var purposes PurposeStore
+	var emergency EmergencyAccessStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		comp = NewPGComplianceStore(pg.Pool)
 		secGov = NewPGSecurityGovernanceStore(pg.Pool)
 		cipherLics = NewPGCipherLicenseStore(pg.Pool)
+		purposes = NewPGPurposeStore(pg.Pool)
+		emergency = NewPGEmergencyAccessStore(pg.Pool)
 	} else {
 		comp = NewMemoryComplianceStore()
 		secGov = NewMemSecurityGovernanceStore()
 		cipherLics = NewMemCipherLicenseStore()
+		purposes = NewMemPurposeStore()
+		emergency = NewMemEmergencyAccessStore()
 	}
 	s := &Service{
 		Store:              store,
 		Compliance:         comp,
 		SecurityGovernance: secGov,
 		CipherLicenses:     cipherLics,
+		Purposes:           purposes,
+		EmergencyAccess:    emergency,
 		Box:                box,
 		FGA:                fga,
 		Issuer:             issuer,
@@ -238,7 +248,8 @@ func higherClearance(a, b string) string {
 	return a
 }
 
-// ResolvedIdentity holds the computed groups (including parent departments), roles, clearance, and CBAC markings of a user.
+// ResolvedIdentity holds the computed groups (including parent departments), roles, clearance, CBAC markings,
+// PBAC purposes, and any active Break-Glass emergency session of a user.
 type ResolvedIdentity struct {
 	User               *User
 	Org                *Organization
@@ -248,6 +259,8 @@ type ResolvedIdentity struct {
 	Roles              []string
 	EffectiveClearance string
 	EffectiveMarkings  []string
+	EffectivePurposes  []string
+	EmergencySessionID string
 }
 
 // ResolveIdentity expands a user's direct + ancestor groups, roles, and effective sensitivity clearance.
@@ -358,6 +371,35 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		}
 	}
 
+	// Merge active non-expired Break-Glass emergency session roles & markings dynamically.
+	var emergencySessionID string
+	if emg, eerr := s.activeEmergencySessionForUser(ctx, u.OrgID, u.ID, u.Username, time.Now().UTC()); eerr == nil && emg != nil {
+		emergencySessionID = emg.ID
+		roleSet := map[string]bool{}
+		for _, rn := range roleNames {
+			roleSet[rn] = true
+		}
+		markSet := map[string]bool{}
+		for _, mk := range markings {
+			markSet[mk] = true
+		}
+		for _, r := range emg.GrantedRoles {
+			if r = strings.TrimSpace(r); r != "" && !roleSet[r] {
+				roleSet[r] = true
+				roleNames = append(roleNames, r)
+			}
+		}
+		for _, mk := range emg.GrantedMarkings {
+			if mk = strings.TrimSpace(mk); mk != "" && !markSet[mk] {
+				markSet[mk] = true
+				markings = append(markings, mk)
+			}
+		}
+		sort.Strings(roleNames)
+		sort.Strings(markings)
+	}
+	effectivePurposes := s.EffectivePurposesForUser(ctx, u.OrgID, u.ID, u.Username, effIDs, effNames)
+
 	uCopy := *u
 	uCopy.Groups = effNames
 	uCopy.GroupIDs = effIDs
@@ -373,6 +415,8 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		Roles:              roleNames,
 		EffectiveClearance: clearance,
 		EffectiveMarkings:  markings,
+		EffectivePurposes:  effectivePurposes,
+		EmergencySessionID: emergencySessionID,
 	}, nil
 }
 
@@ -546,6 +590,7 @@ type IssueOptions struct {
 	Scopes         []string // all scopes of the application when empty
 	Ontologies     []string // limits the token further than its application does; nil means no further limit
 	Nonce          string
+	Purpose        string // optional PBAC purpose claim embedded in JWT
 	ActSub         string // RFC 8693 delegation: acting agent/service sub
 	ImpersonatorID string
 	TTL            time.Duration // lifetime of the access token when shorter than the configured one
@@ -638,6 +683,12 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 	}
 	if opts.ImpersonatorID != "" {
 		claims["impersonated_by"] = opts.ImpersonatorID
+	}
+	if p := strings.TrimSpace(opts.Purpose); p != "" {
+		claims["purpose"] = p
+	}
+	if res.EmergencySessionID != "" {
+		claims["emergency_session_id"] = res.EmergencySessionID
 	}
 	ontologies := opts.Ontologies
 	switch {
@@ -861,13 +912,17 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 		return nil, err
 	}
 	pol := &RuntimePolicy{
-		GroupClearances: make(map[string]string, len(groups)),
-		UserClearances:  map[string]string{},
-		GroupMarkings:   map[string][]string{},
-		UserMarkings:    map[string][]string{},
-		DisabledUsers:   []string{},
-		RevokedJTIs:     make([]string, 0, len(revoked)),
-		GeneratedAt:     time.Now().UTC(),
+		GroupClearances:   make(map[string]string, len(groups)),
+		UserClearances:    map[string]string{},
+		GroupMarkings:     map[string][]string{},
+		UserMarkings:      map[string][]string{},
+		PurposeCatalog:    map[string]PurposePolicyEntry{},
+		GroupPurposes:     map[string][]string{},
+		UserPurposes:      map[string][]string{},
+		EmergencySessions: map[string]EmergencySessionRuntime{},
+		DisabledUsers:     []string{},
+		RevokedJTIs:       make([]string, 0, len(revoked)),
+		GeneratedAt:       time.Now().UTC(),
 	}
 	groupByID := make(map[string]Group, len(groups))
 	// Services up to 1.2.0 look for the group's name alone, whatever the caller's organization. During an upgrade they
@@ -934,6 +989,77 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 		pol.OrgQuotas = make(map[string]OrganizationQuota, len(quotas))
 		for _, q := range quotas {
 			pol.OrgQuotas[q.OrgID] = q
+		}
+	}
+	now := time.Now().UTC()
+	addUniqueStr := func(dst map[string][]string, key, val string) {
+		for _, cur := range dst[key] {
+			if cur == val {
+				return
+			}
+		}
+		dst[key] = append(dst[key], val)
+	}
+	if purposes, perr := s.purposeStore().ListAccessPurposes(ctx, ""); perr == nil {
+		for _, ap := range purposes {
+			pol.PurposeCatalog[ap.OrgID+":"+ap.Code] = PurposePolicyEntry{
+				OrgID:             ap.OrgID,
+				Code:              ap.Code,
+				Status:            ap.Status,
+				AllowedOntologies: ap.AllowedOntologies,
+				AllowedMarkings:   ap.AllowedMarkings,
+			}
+		}
+	}
+	if pgrants, gerr := s.purposeStore().ListPurposeGrants(ctx, "", "", ""); gerr == nil {
+		for _, pg := range pgrants {
+			if pg.ExpiresAt != nil && !pg.ExpiresAt.After(now) {
+				continue
+			}
+			switch pg.SubjectType {
+			case "group":
+				if g, ok := groupByID[pg.SubjectID]; ok {
+					addUniqueStr(pol.GroupPurposes, g.OrgID+":"+g.Name, pg.PurposeCode)
+				}
+			case "user":
+				if u, ok := userByID[pg.SubjectID]; ok {
+					addUniqueStr(pol.UserPurposes, u.OrgID+":"+u.Username, pg.PurposeCode)
+				} else {
+					addUniqueStr(pol.UserPurposes, pg.OrgID+":"+pg.SubjectID, pg.PurposeCode)
+				}
+			}
+		}
+		for k := range pol.GroupPurposes {
+			sort.Strings(pol.GroupPurposes[k])
+		}
+		for k := range pol.UserPurposes {
+			sort.Strings(pol.UserPurposes[k])
+		}
+	}
+	if emgs, eerr := s.emergencyStore().ListActiveEmergencySessions(ctx, "", now); eerr == nil {
+		for _, emg := range emgs {
+			key := emg.OrgID + ":" + emg.ResponderUsername
+			pol.EmergencySessions[key] = EmergencySessionRuntime{
+				SessionID:       emg.ID,
+				OrgID:           emg.OrgID,
+				Username:        emg.ResponderUsername,
+				GrantedMarkings: emg.GrantedMarkings,
+				GrantedRoles:    emg.GrantedRoles,
+				GrantedPurposes: emg.GrantedPurposes,
+				ExpiresAt:       emg.ExpiresAt,
+			}
+			for _, mk := range emg.GrantedMarkings {
+				addUniqueStr(pol.UserMarkings, key, mk)
+			}
+			for _, pc := range emg.GrantedPurposes {
+				addUniqueStr(pol.UserPurposes, key, pc)
+			}
+		}
+		for k := range pol.UserMarkings {
+			sort.Strings(pol.UserMarkings[k])
+		}
+		for k := range pol.UserPurposes {
+			sort.Strings(pol.UserPurposes[k])
 		}
 	}
 	sort.Strings(pol.DisabledUsers)
@@ -1038,6 +1164,26 @@ func (s *Service) tuplesFromTables(ctx context.Context, nameOf nameInOpenFGA) ([
 		}
 		if subj := subject(ra.SubjectType, ra.SubjectID); subj != "" && ra.SubjectType != "role" {
 			tuples = append(tuples, authz.Tuple{User: subj, Relation: "assignee", Object: role(r)})
+		}
+	}
+	// 3b. Active Break-Glass emergency session temporary roles (auto-removed upon expiry/revocation).
+	if emgs, eerr := s.emergencyStore().ListActiveEmergencySessions(ctx, "", time.Now().UTC()); eerr == nil {
+		roleByOrgName := map[string]Role{}
+		for _, r := range roles {
+			roleByOrgName[r.OrgID+":"+r.Name] = r
+		}
+		for _, emg := range emgs {
+			if _, ok := userByID[emg.ResponderID]; !ok {
+				continue
+			}
+			subj := AccountToFGA(emg.ResponderUsername)
+			for _, rname := range emg.GrantedRoles {
+				if r, ok := roleByOrgName[emg.OrgID+":"+rname]; ok {
+					tuples = append(tuples, authz.Tuple{User: subj, Relation: "assignee", Object: role(r)})
+				} else {
+					tuples = append(tuples, authz.Tuple{User: subj, Relation: "assignee", Object: nameOf(emg.OrgID, "role", rname)})
+				}
+			}
 		}
 	}
 	// 4. Applications & org links.
@@ -1146,6 +1292,7 @@ func builtinRoles() []Role {
 		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
 		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
 		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
+		{ID: "role-emergency-responder", OrgID: "default", Name: "emergency_responder", DisplayName: "紧急破窗响应员", Description: "具备激活限时 Break-Glass 紧急破窗会话（需 MFA + 事故单号 + 事后双人复盘）资格的应急值守人员", SystemBuiltin: true},
 	}
 }
 
@@ -1323,6 +1470,29 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 	}
 	for _, a := range defaultMarkingAssigns {
 		_ = s.Store.AddMarkingAssignment(ctx, a)
+	}
+
+	// Built-in PBAC compliance purposes for default organization.
+	defaultPurposes := []AccessPurpose{
+		{OrgID: "default", Code: "SAFETY_AUDIT", DisplayName: "安全合规审计", Description: "用于航空安全检查、合规审查与事故溯源分析", AllowedOntologies: []string{}, AllowedMarkings: []string{}, Status: "ACTIVE", CreatedBy: "system"},
+		{OrgID: "default", Code: "MAINTENANCE_OPS", DisplayName: "航空维保作业", Description: "用于 MRO 机队故障排查、工单派发与适航放行", AllowedOntologies: []string{"mro"}, AllowedMarkings: []string{}, Status: "ACTIVE", CreatedBy: "system"},
+		{OrgID: "default", Code: "SUPPLY_DISRUPTION_RESPONSE", DisplayName: "供应链断链应急处置", Description: "用于全球供应链断链推演与跨仓紧急调拨", AllowedOntologies: []string{"supply_chain"}, AllowedMarkings: []string{}, Status: "ACTIVE", CreatedBy: "system"},
+		{OrgID: "default", Code: "FINANCIAL_RECONCILIATION", DisplayName: "财务核算对账", Description: "用于财务入库耗用核对与企业成本核算分析", AllowedOntologies: []string{"enterprise_agent"}, AllowedMarkings: []string{"COMPARTMENT:FINANCE"}, Status: "ACTIVE", CreatedBy: "system"},
+	}
+	for _, ap := range defaultPurposes {
+		if _, err := s.purposeStore().GetAccessPurpose(ctx, ap.OrgID, ap.Code); errors.Is(err, ErrNotFound) {
+			_, _ = s.purposeStore().UpsertAccessPurpose(ctx, ap)
+		}
+	}
+	for _, code := range []string{"SAFETY_AUDIT", "MAINTENANCE_OPS", "SUPPLY_DISRUPTION_RESPONSE", "FINANCIAL_RECONCILIATION"} {
+		_, _ = s.purposeStore().UpsertPurposeGrant(ctx, PurposeGrant{
+			OrgID:       "default",
+			PurposeCode: code,
+			SubjectType: "group",
+			SubjectID:   "grp-sys-admin",
+			ApprovalRef: "SEED-DEFAULT",
+			GrantedBy:   "system",
+		})
 	}
 
 	// Built-in OAuth2/OIDC Applications (4 Web SPAs + CLI Device Flow + MCP/Agent Delegation Client).

@@ -417,6 +417,11 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	if err != nil {
 		return nil, err
 	}
+	for _, tname := range types {
+		if err := s.checkObjectTypePurpose(ont, c, ont.ObjectTypes[tname]); err != nil {
+			return nil, err
+		}
+	}
 	if err := checkInterfaceWhere(ont, it, req.Where, req.OrderBy); err != nil {
 		return nil, err
 	}
@@ -517,6 +522,11 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 	it, types, err := interfaceType(ont, iface)
 	if err != nil {
 		return nil, err
+	}
+	for _, tname := range types {
+		if err := s.checkObjectTypePurpose(ont, c, ont.ObjectTypes[tname]); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkInterfaceWhere(ont, it, req.Where, nil); err != nil {
 		return nil, err

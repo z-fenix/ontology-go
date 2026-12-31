@@ -27,7 +27,16 @@ type Profile struct {
 	Roles      []string
 	Clearance  string
 	Markings   []string
+	Purposes   []string
 	Attributes map[string]any
+}
+
+// HasPurpose reports whether p holds an active unexpired grant for code.
+func (p *Profile) HasPurpose(code string) bool {
+	if p == nil || strings.TrimSpace(code) == "" {
+		return false
+	}
+	return slices.Contains(p.Purposes, strings.TrimSpace(code))
 }
 
 // Resolver returns the service accounts that ontologies read as, or ErrNotActive or ErrNotGranted if they may not.
@@ -174,6 +183,26 @@ WHERE m.org_id = $1
 			return err
 		}
 
+		purposeSet := map[string]bool{}
+		prows, err := tx.Query(ctx, `
+SELECT DISTINCT pg.purpose_code
+FROM iam.purpose_grant pg
+JOIN iam.access_purpose ap ON ap.org_id = pg.org_id AND ap.code = pg.purpose_code
+WHERE pg.org_id = $1
+  AND ap.status = 'ACTIVE'
+  AND (pg.expires_at IS NULL OR pg.expires_at > now())
+  AND ((pg.subject_type = 'user' AND (pg.subject_id = $2 OR pg.subject_id = $3))
+    OR (pg.subject_type = 'group' AND pg.subject_id = ANY($4)))`, orgID, id, username, gIDList)
+		if err == nil {
+			for prows.Next() {
+				var pc string
+				if prows.Scan(&pc) == nil && strings.TrimSpace(pc) != "" {
+					purposeSet[strings.TrimSpace(pc)] = true
+				}
+			}
+			prows.Close()
+		}
+
 		attrs := map[string]any{}
 		if len(attrsRaw) > 0 {
 			_ = json.Unmarshal(attrsRaw, &attrs)
@@ -190,6 +219,7 @@ WHERE m.org_id = $1
 			Roles:      sortedKeys(roleSet),
 			Clearance:  effClearance,
 			Markings:   authz.NormalizeMarkings(sortedKeys(markingSet)),
+			Purposes:   sortedKeys(purposeSet),
 			Attributes: attrs,
 		}
 		return nil

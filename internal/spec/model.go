@@ -483,6 +483,8 @@ type Property struct {
 	MediaConstraint   *MediaConstraint        `json:"mediaConstraint,omitempty"`
 	Cipher            *PropertyCipherConfig   `json:"cipher,omitempty"`
 	MaskingPolicy     *PropertyMaskingPolicy  `json:"maskingPolicy,omitempty"`
+	RequirePurpose    bool                    `json:"requirePurpose,omitempty"`
+	AllowedPurposes   []string                `json:"allowedPurposes,omitempty"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
 	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
@@ -1073,6 +1075,8 @@ type ObjectType struct {
 	Authz              *ObjectAuthz              `json:"authz,omitempty"`
 	RestrictedView     *RestrictedViewPolicy     `json:"restrictedView,omitempty"`
 	Markings           []string                  `json:"markings,omitempty"`
+	RequirePurpose     bool                      `json:"requirePurpose,omitempty"`
+	AllowedPurposes    []string                  `json:"allowedPurposes,omitempty"`
 	MarkingInheritance *MarkingInheritancePolicy `json:"markingInheritance,omitempty"`
 	WritePolicy        *WritePolicy              `json:"writePolicy,omitempty"`
 	EntityResolution   *EntityResolutionPolicy   `json:"entityResolution,omitempty"`
@@ -1796,6 +1800,8 @@ type AutomationType struct {
 	Description         string                 `json:"description,omitempty"`
 	I18n                I18nMap                `json:"i18n,omitempty"`
 	Enabled             bool                   `json:"enabled"`
+	Purpose             string                 `json:"purpose,omitempty"`
+	PrincipalID         string                 `json:"principalId,omitempty"`
 	Trigger             AutomationTrigger      `json:"trigger"`
 	Action              AutomationAction       `json:"action,omitempty"`
 	Effect              *AutomationEffect      `json:"effect,omitempty"`
