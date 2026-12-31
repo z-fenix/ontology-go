@@ -4,7 +4,7 @@
 
 ## 升级到 1.4.0（从 1.3.0 升级）
 
-**1.4.0** 在 1.3.0 基础上补齐其余全量企业级本体能力：文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅与 GraphQL 订阅保活、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测、共享对象表缺列自动补齐，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000109`–`000113`。从 1.2.0 或更早版本直接跨版本升级的部署，请先按[升级到 1.3.0](#升级到-130从-120-升级)完成安全修复相关的升级前检查、服务账号授权和遗留授权清理。
+**1.4.0** 在 1.3.0 基础上补齐其余全量企业级本体能力：文档多实体子图抽取与跨对象守恒不变量、联邦智能体/评测矩阵/缺参追问/`skillTypes`/MCP 资源订阅与 GraphQL 订阅保活、ObjectView 受控多页签与参数化水印档案、Workshop 嵌入子模块与暂存动作购物车、湖仓 Iceberg `MERGE`/`SCD_TYPE_2` 与事件驱动管道 DAG、S3/SFTP 增量清单/HyperAuto 启发式关系/Drift 提案/软删列安全回收/函数第 9 门禁/Automate 历史回测、共享对象表缺列自动补齐，以及定期权限复核战役、到期授权自动回收、企业微信与国密/国际签名通用 Webhook、租户级 FinOps 归因、双向 GitOps 与 `.ontopkg` 跨环境推广语义预检。数据库迁移为 `000109`–`000117`。从 1.2.0 或更早版本直接跨版本升级的部署，请先按[升级到 1.3.0](#升级到-130从-120-升级)完成安全修复相关的升级前检查、服务账号授权和遗留授权清理。
 
 下面的变化不使用新功能也会遇到：
 
@@ -13,6 +13,7 @@
 - 批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作) 会被当作引用，[MCP 通知](#mcp-客户端可以订阅资源变化)的发送方式有变化；
 - 选中推演沙箱时提交的提取草稿，[不再标为已提交](#从一份文档提取主对象和多行明细迁移-000109)；
 - 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里；
+- 报告订阅的[群通知标题不再包含数据](#报告可以带参数按对象生成档案迁移-000110000114规则-au010vw007)，以前发出的群消息请自行检查；删除报告或订阅时，已生成的 PDF 会一并删除；
 - 多组织共用对象表发布同名但类型冲突的属性时，现在严格返回 [`409 COLUMN_TYPE_CONFLICT`](#首次发布时补齐对象表缺少的列)；
 - 函数的[回调地址改为各 Pod 自己的地址](#函数的回调发到发起调用的-podhelm-部署kubernetes-托管函数)，自己写了网络策略的部署请检查；平台托管在 Kubernetes 上的函数，升级后要发布一个新版本才能读取数据。
 
@@ -20,9 +21,9 @@
 
 1. 执行[备份](backup-and-restore.md)。
 2. 完成升级前检查：
-   - 修改或删除过已有流水线的分支，请[在升级前合并](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)；
+   - 从分支合并来的流水线，请核对[冷却时间和级联开关](#流水线的冷却时间和级联开关随分支合并)；
    - 多组织共用一套部署的，请核对[共享对象表补列与类型冲突说明](#首次发布时补齐对象表缺少的列)。
-3. 执行数据库迁移 `000109`–`000113`（Helm 升级会自动按序执行）。五项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`pipeline.definition`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
+3. 执行数据库迁移 `000109`–`000117`（Helm 升级会自动按序执行）。九项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`query.live_report_snapshot`、`automate.dead_letter`、`pipeline.definition`、`pipeline.dataset`、`indexer.sync_state`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`query.live_report_snapshot`、`query.export_job`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000114` 时，`automate-service` 无法保存失败的运行；缺少 `000115` 时，写入数据集的流水线虽然已经写入数据，但无法保存运行状态；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
 4. 滚动更新全部平台服务与控制台：请先升级 `iam-service` 与 `pipeline-runner`，再升级 `oms`（旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集）；接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）；之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
 5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
 
@@ -31,13 +32,13 @@
 - **文档多实体子图抽取、跨对象守恒不变量、联邦智能体、评测矩阵与实时订阅（迁移 `000109`、`000112`，规则 `HC006`、`SK001`、`AG002`）**：
   - 支持 `POST /api/v1/ontologies/{ont}/actions/applyBatch` 异构批量动作与 `{{$batch.<stepId>}}` 引用、文档 `SUBGRAPH` 主从子图抽取与沙箱暂存、`crossObjectInvariants` 跨对象数量/合计不变量（含告警 `OntologyCrossObjectInvariantViolated`）；
   - 本体可声明版本化 `skillTypes` 与跨本体联邦只读智能体；支持多模型 × 多提示词评测矩阵、`ask_clarification` 缺参追问、安全裁剪 MCP `resources/subscribe` 推送以及 GraphQL SSE 订阅心跳保活。
-- **ObjectView 360° 多页签、参数化档案模板与 Workshop 子模块/动作购物车（迁移 `000110`，规则 `VW017`、`VW018`）**：
+- **ObjectView 360° 多页签、参数化档案模板与 Workshop 子模块/动作购物车（迁移 `000110`、`000114`，规则 `VW017`、`VW018`）**：
   - `ObjectView` 支持受控 `tabs[]`（服务端按 `access` 剥离无权页签并按权限指纹隔离 `ETag`），可组合渲染 `propertyGroups`、`linkedTables`、`spatial_map`、`process_flow`、`media_preview` 与 `quiver_card`。
-  - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。使用前请看[已知限制](#报告可以带参数按对象生成档案迁移-000110规则-au010vw007)。
+  - `LiveReport` 支持 `parameters[]` 与 `POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 单对象水印 PDF 及批量水印 PDF ZIP（上限 100 对象，高敏强制 HTTP `428` 事由确认，写入不可篡改 `audit.read_log(channel='report_dossier')`）。详见[下文](#报告可以带参数按对象生成档案迁移-000110000114规则-au010vw007)。
   - `WorkshopWidget` 新增 `embedded_module`（`VW018` 校验参数类型、环引用与最大深度 3）及 `enableActionCart: true` 暂存动作购物车（支持 `ModeValidate` 预检、原子批量提交或一键转存 CoW Scenario）。
-- **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`，规则 `FT010`）**：
-  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[说明和已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111)。
-  - S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`），但[目前会使 `indexer` 崩溃，请勿使用](#按文件增量同步暂时不能使用迁移-000111)。
+- **湖仓 Iceberg `MERGE / SCD_TYPE_2`、事件驱动管道 DAG、增量文件、漂移提案、软删列回收、函数第 9 门禁与 Automate 历史回测（迁移 `000111`、`000115`、`000116`，规则 `FT010`）**：
+  - `ICEBERG_DATASET` 支持 Copy-on-Write `MERGE` 与 `SCD_TYPE_2`（并发提交冲突返回 `409 ICEBERG_COMMIT_CONFLICT`）；管道支持 `triggers.upstreams[]`（防环返回 `409 PIPELINE_TRIGGER_CYCLE`）。使用前请看[说明和已知限制](#流水线可以按主键合并保留历史版本并由上游触发迁移-000111000115)。
+  - S3/SFTP 新增 `syncMode: incremental_files`（`indexer.file_sync_manifest`），详见[下文](#按文件增量同步-s3-parquet-和-sftp迁移-000111000116)。
   - `HyperAuto` 支持 `inferHeuristicLinks: true`；`POST /api/v1/ontologies/{ont}/drift/propose` 一键生成草稿分支补丁提案；`POST /api/v1/ontologies/{ont}/storage/reclaim-columns` 与 `ontoctl storage reclaim` 受控回收过保留期的软删物理列（强制 HTTP `428` 检查点存证）。执行前请看[说明](#回收已删除属性占用的物理列)。
   - 新增 `functionTests`（规则 `FT010`）、`ontoctl fn test` 与主干保护第 9 门禁 `function_contract_tests`；新增零副作用历史回测 `POST /api/v1/ontologies/{ont}/automations/{name}/backtest`。函数契约测试和回测都有已知限制，见[函数契约测试](#函数可以声明契约测试规则-ft010)和[历史回测](#自动化可以用历史事件回测)。
 - **定期权限复核战役、到期授权回收、企微/签名 Webhook、FinOps 归因、双向 GitOps 与 `.ontopkg` 推广预检（迁移 `000113`）**：
@@ -101,21 +102,33 @@
   - 请求带 `X-Onto-Scenario`（控制台选中了沙箱）时，草稿写入该沙箱，状态仍为待审核。此时运行的提取流水线不会自动提交，草稿带一条警告并转给审核人。
   - 此前这样的草稿只写入了沙箱，却变为 `SUBMITTED` 或 `AUTO_COMMITTED`，不能再次提交。它们的 `actionResponse.status` 是 `SCENARIO_APPLIED`，升级不会修改它们。如果对应的沙箱没有提交，数据就不在生产中，请重新提取文档并提交。
 
-### 报告可以带参数，按对象生成档案（迁移 `000110`，规则 `AU010`、`VW007`）
+### 报告可以带参数，按对象生成档案（迁移 `000110`、`000114`，规则 `AU010`、`VW007`）
 
 - **实时报告可以声明 `parameters`（新功能，无需操作）**：
   - 参数类型为 `objectRef`、`objectSet`、`string`、`date` 或 `timestamp`，在标题、正文和筛选条件里用 `{{params.<参数>}}` 或 `{{params.<参数>.<属性>}}` 引用。调用者无权查看的属性显示为 `[REDACTED]`。
+  - 对象集参数的值是主键字符串的列表或一个对象集，类型必须与声明一致，不能指向其他本体。空列表得到空区块；无效的值返回 `400 INVALID_REPORT_PARAMS`；没有传入时，引用它的区块显示错误。
+  - 参数的默认值和订阅不能直接使用一天后失效的临时对象集，请先保存对象集。保存带对象集默认值的报告时，编辑者要能读取这个对象集，否则返回 400。
+  - 缺少必填参数时，`render` 返回的结果标为预览（`preview: true`），并在 `missingParameters` 列出缺少的参数。导出 PDF、新建或启用订阅、手动派发返回 `400 INVALID_REPORT_PARAMS`；定时派发跳过这一次，并通知订阅的创建人。给已有订阅的报告增加必填参数后，请在控制台填好参数，再在订阅上点“改用当前参数”。
   - 新增两种区块：`chart`（柱状、折线、占比）和 `process_summary`（流程摘要）。原有报告和订阅不变，订阅可以保存固定的 `parameters`。
 - **`POST /api/v1/ontologies/{ont}/reports/{reportId}/generate-dossiers` 为每个对象生成一份带水印的 PDF（新功能，无需操作）**：
   - 一个对象返回 PDF；多个主键或对象集返回 ZIP，最多 100 个对象。只要有一个对象不存在或调用者无权查看，整批都不生成。
   - 数据为机密以上级别或带有标记时，默认需要填写至少 8 个字的理由，否则返回 `428 EXPORT_JUSTIFICATION_REQUIRED`。
   - 生成记录在 `GET …/reports/{reportId}/dossier-jobs`，看得到报告的用户都能查看。平台只保存记录，不保存文件。
-  - Workshop 按钮和多步自动化可以用 `generateDossier` 生成档案。
-- **已知限制**：
-  - **区块用 `objectSetParam` 引用的对象集为空、格式不对或没有传入时，不会返回空结果，而是统计调用者看得到的全部对象。** 请在提交前检查对象集不为空。
-  - 请求里没有 `parameters` 时不检查必填参数，标题和正文里的 `{{params.…}}` 原样显示。给已有订阅的报告增加必填参数后，请同时更新订阅的 `parameters`。
-  - `process_summary` 里标为平均值（Avg）和 P90 的数字目前都是中位数。
-  - 自动化生成的档案不会保存或发送，接收人只收到完成通知，需要自己重新生成。没有填写 `justification` 时，自动化会自动填入一段理由，因此不会被 428 拦下。
+  - Workshop 按钮可以用 `generateDossier` 生成档案。
+- **多步自动化可以用 `generateDossier` 为每个接收人生成档案（新功能，无需操作）**：
+  - 必须用 `recipients` 写明 1–100 个用户名，不能用模板，否则编译报错 `AU010`。每人各得到一份按自己权限生成的 PDF，保存 168 小时，只有本人能下载：在控制台的报告快照列表里，或在业务门户点通知里的链接。
+  - 需要为 `query-service` 配置对象存储（`ONTO_S3_*`），否则步骤失败，错误为 `503 STORAGE_UNAVAILABLE`。报告还要设为全组织可见，或共享给用户 `automate:<自动化名称>`。
+  - 数据敏感而步骤没有写 `justification` 时，步骤失败，错误为 `428 EXPORT_JUSTIFICATION_REQUIRED`。
+  - 重试不会重复发送。档案过期后再重放，步骤失败，错误为 `410 DOSSIER_EXPIRED`。
+- **订阅的群通知标题不再包含参数的值（请检查以前的群消息）**：标题里的参数在飞书、钉钉、企业微信和 Webhook 通知里显示为“…”。使用过带参数标题的，以前发出的群消息可能含有群成员无权查看的数据。个人站内信和邮件不变。
+- **删除报告或订阅时，已生成的 PDF 一并删除（请清理以前留下的文件）**：
+  - 此前只删除记录，PDF 会一直留在对象存储的 `reports/` 下，需要自行清理。
+  - 对象存储不可用时返回 `503 STORAGE_UNAVAILABLE`，报告、订阅和记录都会保留，但部分 PDF 可能已经删除，请稍后重试。
+  - `query-service` 在生成档案时中断，可能留下没有记录的 PDF。建议为 `reports/` 设置生命周期规则，在最长保留期之后几天自动删除。
+- **通知里的报告链接可以打开报告（无需操作）**：此前的链接打不开，旧通知里的链接现在也能使用。
+- **流程分析接口新增真实的平均值、P90 和超时次数（无需操作）**：转换增加 `avgTransitionSeconds`、`p90TransitionSeconds`、`slaBreachCount`，汇总增加 `avgCycleSeconds`，原有字段不变。
+- **报告的 `render` 和 PDF 接口现在拒绝无法解析的请求体和未知字段（请检查自行开发的客户端）**：返回 `400 INVALID_BODY`，此前会忽略。
+- **回退到旧版本时，请同时回退迁移 `000114`**：否则有自动化档案时，旧版 `query-service` 读取接收人的快照列表和清理过期文件都会报错。回退迁移会删除这些档案的记录，PDF 仍留在对象存储里。
 
 ### 对象视图可以分页签（规则 `VW017`）
 
@@ -135,7 +148,7 @@
   - 已经选中沙箱时，提交同样是逐个写入该沙箱，已写入的动作不会再次提交。
 - **已知限制**：暂存的动作只保存在当前页面，刷新或离开后丢失。
 
-### 流水线可以按主键合并、保留历史版本，并由上游触发（迁移 `000111`）
+### 流水线可以按主键合并、保留历史版本，并由上游触发（迁移 `000111`、`000115`）
 
 - **写入数据集时可以选择 `MERGE` 或 `SCD_TYPE_2`（新功能，无需操作）**：
   - `MERGE` 按 `mergeKeys` 更新或新增行，`deleteWhen` 删除满足条件的行。`SCD_TYPE_2` 按 `businessKeys` 保留每次变化，并增加 `_valid_from`、`_valid_to`、`_is_current` 三列。现有流水线的写入模式不变。
@@ -160,12 +173,15 @@
 - **不再误报冲突（无需操作）**：主干流水线设置过冷却时间或关闭过级联时，在分支里修改或删除它，合并时此前会返回 `409 MERGE_CONFLICT`，即使主干没有变化。主干没有变化时，已打开的分支现在可以直接合并。
 - **主干改了这两项时会报告冲突**：分支里也修改或删除了同一条流水线时，合并返回 `409 MERGE_CONFLICT`，此前不会发现。
 
-### 按文件增量同步暂时不能使用（迁移 `000111`）
+### 按文件增量同步 S3 Parquet 和 SFTP（迁移 `000111`、`000116`）
 
-- **请勿把数据源设为 `syncMode: incremental_files`**：
-  - 这个模式的目的是只读取 S3 Parquet 和 SFTP 目录里新增或变化的文件。但只要有一个文件需要读取，`indexer` 就会崩溃并不断重启，所有组织和对象类型的同步都会中断。编译和发布不会拒绝这个设置。
-  - 已经发布时，请改回 `polling` 并重新发布，`indexer` 重启后恢复正常。
-  - `fullReconcileEveryRuns` 可以填写，但不起作用。
+- **数据源可以设置 `syncMode: incremental_files`，每轮只读取新增或变化的文件（新功能，无需操作）**：
+  - 首次同步是全量快照。从文件里消失的行和被移走的文件，要到下一次全量快照才会删除对应的对象。
+  - 全量快照默认每 `ONTO_INDEXER_FULL_INTERVAL`（1 小时）做一次。设置 `fullReconcileEveryRuns: N` 后，该数据源改为每 N 轮做一次，不再按时间间隔。N 越大，已删除的行保留得越久。
+  - 一个文件的数据全部写入后才记为已读，中断后会重读这个文件，不会跳过。属性或 `columnMapping` 变化后，所有文件会重读一遍。
+  - 同一对象出现在多个文件里时，以时间戳较新的行为准，晚到的旧文件不会覆盖新数据。Parquet 数据源须声明 `timestampColumn`，否则以最后读取的文件为准。
+  - 全量快照会把全部文件的数据读入内存，请按数据量配置 `indexer` 的内存。
+- **只支持 `s3_parquet` 和 `sftp` 连接器**：其他连接器使用这个设置时，编译报错 `OT033`。
 - 默认的 `polling` 和 `logical_replication` 不受影响，现有的 Parquet 和 SFTP 数据源无需修改。
 
 ### 回收已删除属性占用的物理列
@@ -178,7 +194,9 @@
 - **多个组织共用一套部署时，其他组织仍需要的列会保留（请先检查组织是否已登记）**：
   - 不同组织里同名的本体共用同一批 `obj.*` 表。其他组织需要的列不会删除，原因为 `used_by_another_organization`，不指明是哪个组织。无论 `retainVersions` 是多少，其他组织至少保留最近 5 个历史版本用到的列。
   - 检查以 `iam.organization` 里的登记为准。只出现在外部身份提供方的令牌里、没有登记的组织可能检查不到，请先登记再回收。
-- **已知限制**：列删除后，仍可以激活使用该属性的旧版本，但列和数据都不会恢复，读取该对象类型会报错。请先备份，回收后不要回退到这些版本。
+- **列删除后，不能再回退到使用该属性的旧版本（请先备份）**：
+  - 激活这样的版本时返回 `409 ROLLBACK_INCOMPATIBLE`，`details.missingColumns` 列出缺少的列，当前版本不变。软件包回退也是如此。
+  - 要重新使用该属性，请发布包含它的新版本，内容不能与旧版本完全相同，否则只返回 `reused: true`，不会执行。原来的数据不会恢复。
 
 ### 函数可以声明契约测试（规则 `FT010`）
 

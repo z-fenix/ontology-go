@@ -302,7 +302,9 @@ func (b *backedUp) drill(t *testing.T) {
 // waitForArchive waits until everything that has been done is in the archive.
 func (b *backedUp) waitForArchive(t *testing.T) {
 	t.Helper()
-	segment := query[string](t, b.dsn, `SELECT pg_walfile_name(pg_switch_wal())`)
+	// Without any write since the last switch, which a backup also makes, pg_switch_wal returns the start of the segment
+	// in use. That one is not archived for another minute, so take the segment before this position.
+	segment := query[string](t, b.dsn, `SELECT pg_walfile_name(pg_switch_wal() - 1::numeric)`)
 	eventually(t, "the archive", func() bool {
 		return query[bool](t, b.dsn, `SELECT COALESCE(last_archived_wal >= $1, false) FROM pg_stat_archiver`, segment)
 	})
