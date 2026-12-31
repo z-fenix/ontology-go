@@ -3,6 +3,7 @@ package oms
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,6 +39,16 @@ type DriftWidenedProperty struct {
 	ToType     string `json:"toType"`
 }
 
+// DriftUnproposedColumn is a source column whose new type the proposal does not adopt. Somebody has to decide about it.
+type DriftUnproposedColumn struct {
+	ObjectType string `json:"objectType"`
+	Property   string `json:"property"`
+	Column     string `json:"column"`
+	FromType   string `json:"fromType"`
+	ToType     string `json:"toType"`
+	Reason     string `json:"reason"`
+}
+
 // DriftProposeResponse reports the newly created draft branch, change proposal, and synthesized YAML patch.
 type DriftProposeResponse struct {
 	Ontology          string                   `json:"ontology"`
@@ -47,10 +58,15 @@ type DriftProposeResponse struct {
 	Proposal          *ChangeProposal          `json:"proposal"`
 	AddedProperties   []HyperAutoAddedProperty `json:"addedProperties"`
 	WidenedProperties []DriftWidenedProperty   `json:"widenedProperties"`
+	UnproposedColumns []DriftUnproposedColumn  `json:"unproposedColumns"`
 	UpdatedFile       string                   `json:"updatedFile"`
-	UnifiedDiff       string                   `json:"unifiedDiff"`
+	// MigrationFile holds the castProperty migrations of the widened properties; empty without any.
+	MigrationFile string `json:"migrationFile,omitempty"`
+	UnifiedDiff   string `json:"unifiedDiff"`
 }
 
+// isCompatibleTypeWidening reports whether a drift proposal adopts the change of a source column from one type to
+// another. castProperty has to be able to convert the stored values, or the proposal could not be merged.
 func isCompatibleTypeWidening(currentType, sourceOntologyType string) bool {
 	cur := strings.ToLower(strings.TrimSpace(currentType))
 	nxt := strings.ToLower(strings.TrimSpace(sourceOntologyType))
@@ -62,10 +78,71 @@ func isCompatibleTypeWidening(currentType, sourceOntologyType string) bool {
 		return nxt == string(spec.TLong) || nxt == string(spec.TDouble) || strings.HasPrefix(nxt, "decimal(")
 	case string(spec.TLong):
 		return nxt == string(spec.TDouble) || strings.HasPrefix(nxt, "decimal(")
-	case string(spec.TDate):
-		return nxt == string(spec.TTimestamp)
 	}
 	return false
+}
+
+// addCastMigrations declares a castProperty migration for each widened property and returns the changed sources with the
+// path of the file that has them. A file has one top-level kind, so they go to the first file of migrations, or to a new one.
+func addCastMigrations(files []SourceFile, declared []spec.Migration, widened []DriftWidenedProperty) ([]SourceFile, string, error) {
+	var missing []DriftWidenedProperty
+	for _, w := range widened {
+		// One from an earlier widening of the same property converts this one too.
+		if !slices.ContainsFunc(declared, func(m spec.Migration) bool {
+			return m.Type == spec.MigCastProperty && m.ObjectType == w.ObjectType && m.Property == w.Property
+		}) {
+			missing = append(missing, w)
+		}
+	}
+	if len(missing) == 0 {
+		return files, "", nil
+	}
+	target, taken := -1, map[string]bool{}
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	for i, f := range files {
+		taken[f.Path] = true
+		var d yaml.Node
+		if target < 0 && yaml.Unmarshal([]byte(f.Content), &d) == nil && len(d.Content) > 0 {
+			if list := yamlMapValue(d.Content[0], "migrations"); list != nil && list.Kind == yaml.SequenceNode {
+				target, doc = i, &d
+			}
+		}
+	}
+	list := yamlMapValue(doc.Content[0], "migrations")
+	if list == nil {
+		list = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		appendYAMLMapEntry(doc.Content[0], "migrations", list)
+	}
+	for _, w := range missing {
+		m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendYAMLMapEntry(m, "type", yamlScalar(string(spec.MigCastProperty)))
+		appendYAMLMapEntry(m, "objectType", yamlScalar(w.ObjectType))
+		appendYAMLMapEntry(m, "property", yamlScalar(w.Property))
+		list.Content = append(list.Content, m)
+	}
+	content, err := encodeYAMLDoc(doc)
+	if err != nil {
+		return nil, "", err
+	}
+	out := slices.Clone(files)
+	if target >= 0 {
+		out[target].Content = content
+		return out, out[target].Path, nil
+	}
+	path := "migrations.yaml"
+	for n := 2; taken[path]; n++ {
+		path = fmt.Sprintf("migrations-%d.yaml", n)
+	}
+	return append(out, SourceFile{Path: path, Content: content}), path, nil
+}
+
+// unproposedSummary tells in words what a drift proposal leaves out.
+func unproposedSummary(cols []DriftUnproposedColumn) string {
+	lines := make([]string, len(cols))
+	for i, c := range cols {
+		lines[i] = fmt.Sprintf("column %s (property %s) changed from %s to %s: %s", c.Column, c.Property, c.FromType, c.ToType, c.Reason)
+	}
+	return strings.Join(lines, "; ")
 }
 
 func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +298,7 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 
 	var addedProps []HyperAutoAddedProperty
 	var widenedProps []DriftWidenedProperty
+	unproposed := []DriftUnproposedColumn{}
 
 	// 1. Propose compatible type widenings on existing mapped properties.
 	propNames := make([]string, 0, len(propToCol))
@@ -248,22 +326,29 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		curTypeStr := curProp.Type.String()
+		if curProp.Type.Base == spec.TDate && mappedOntType == string(spec.TTimestamp) {
+			unproposed = append(unproposed, DriftUnproposedColumn{ObjectType: otName, Property: pn, Column: col, FromType: curTypeStr, ToType: mappedOntType,
+				Reason: "no migration converts stored dates to timestamps; keep the property as it is, or add a timestamp property for the column"})
+			continue
+		}
 		if !isCompatibleTypeWidening(curTypeStr, mappedOntType) {
 			continue
 		}
-		pNode := yamlMapValue(propsNode, pn)
-		if pNode != nil && pNode.Kind == yaml.MappingNode {
-			if tNode := yamlMapValue(pNode, "type"); tNode != nil {
-				tNode.Value = mappedOntType
-				widenedProps = append(widenedProps, DriftWidenedProperty{
-					ObjectType: otName,
-					Property:   pn,
-					Column:     col,
-					FromType:   curTypeStr,
-					ToType:     mappedOntType,
-				})
-			}
+		tNode := yamlMapValue(propsNode, pn)
+		if tNode != nil && tNode.Kind == yaml.MappingNode { // otherwise the short form "<property>: <type>"
+			tNode = yamlMapValue(tNode, "type")
 		}
+		if tNode == nil || tNode.Kind != yaml.ScalarNode {
+			continue
+		}
+		tNode.Value = mappedOntType
+		widenedProps = append(widenedProps, DriftWidenedProperty{
+			ObjectType: otName,
+			Property:   pn,
+			Column:     col,
+			FromType:   curTypeStr,
+			ToType:     mappedOntType,
+		})
 	}
 
 	// 2. Propose newly detected upstream columns as lossless property + columnMapping additions.
@@ -314,8 +399,12 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(addedProps) == 0 && len(widenedProps) == 0 {
-		httpx.WriteError(w, r, apperr.BadRequest("NO_DRIFT_CHANGES",
-			"no new columns or compatible type widenings found to propose for %s.%s", ontName, otName))
+		failure := apperr.BadRequest("NO_DRIFT_CHANGES", "no new columns or compatible type widenings found to propose for %s.%s", ontName, otName)
+		if len(unproposed) > 0 {
+			failure = apperr.BadRequest("NO_DRIFT_CHANGES", "nothing can be proposed for %s.%s: %s", ontName, otName, unproposedSummary(unproposed)).
+				WithDetails(map[string]any{"unproposedColumns": unproposed})
+		}
+		httpx.WriteError(w, r, failure)
 		return
 	}
 
@@ -327,6 +416,11 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 	patchedFiles := make([]SourceFile, len(baseFiles))
 	copy(patchedFiles, baseFiles)
 	patchedFiles[targetFileIdx].Content = encoded
+	patchedFiles, migrationFile, err := addCastMigrations(patchedFiles, ont.Migrations, widenedProps)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusInternalServerError, "YAML_ENCODE_FAILED", "encode migrations: %v", err))
+		return
+	}
 
 	// Compile-check candidate files before creating branch + proposal.
 	if _, diags := h.svc.compileFilesForOrg(r.Context(), patchedFiles); diags.HasErrors(false) {
@@ -367,6 +461,9 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 	if desc == "" {
 		desc = fmt.Sprintf("Auto-generated from datasource %s (%s) schema drift inspection on object type %s.", targetDS.Connector, connKind, otName)
 	}
+	if len(unproposed) > 0 {
+		desc += "\n\nNot part of this proposal: " + unproposedSummary(unproposed) + "."
+	}
 	prop, err := h.svc.CreateProposal(r.Context(), ontName, CreateProposalInput{
 		Title:             title,
 		Description:       desc,
@@ -383,6 +480,18 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 	if widenedProps == nil {
 		widenedProps = []DriftWidenedProperty{}
 	}
+	diff := buildSimpleUnifiedDiff(baseFiles[targetFileIdx].Path, baseFiles[targetFileIdx].Content, encoded)
+	if migrationFile != "" {
+		content := func(files []SourceFile) string {
+			for _, f := range files {
+				if f.Path == migrationFile {
+					return f.Content
+				}
+			}
+			return ""
+		}
+		diff += buildSimpleUnifiedDiff(migrationFile, content(baseFiles), content(patchedFiles))
+	}
 	httpx.WriteJSON(w, http.StatusCreated, DriftProposeResponse{
 		Ontology:          ontName,
 		ObjectType:        otName,
@@ -391,8 +500,10 @@ func (h *Handler) proposeDriftPatch(w http.ResponseWriter, r *http.Request) {
 		Proposal:          prop,
 		AddedProperties:   addedProps,
 		WidenedProperties: widenedProps,
+		UnproposedColumns: unproposed,
 		UpdatedFile:       patchedFiles[targetFileIdx].Path,
-		UnifiedDiff:       buildSimpleUnifiedDiff(baseFiles[targetFileIdx].Path, baseFiles[targetFileIdx].Content, encoded),
+		MigrationFile:     migrationFile,
+		UnifiedDiff:       diff,
 	})
 }
 

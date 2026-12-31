@@ -4,18 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/cel-go/cel"
 
+	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -113,22 +112,7 @@ func (s *Service) RunFunctionContractTests(
 			})
 			continue
 		}
-		invRes, invErr := s.invokeFunctionForTest(ctx, ont, branch, ft, tc)
-		caseRes := FunctionTestCaseResult{
-			APIName:       tc.APIName,
-			DisplayName:   tc.DisplayName,
-			FunctionType:  tc.FunctionType,
-			DurationMs:    invRes.DurationMs,
-			MaxDurationMs: tc.Expect.MaxDurationMs,
-			ActualOutput:  invRes.Output,
-			ActualError:   invRes.ErrorCode,
-		}
-		if invErr != nil && invRes.ErrorCode == "" {
-			caseRes.Passed = false
-			caseRes.FailureReason = invErr.Error()
-		} else {
-			caseRes.Passed, caseRes.FailureReason = evaluateFunctionTestExpectation(tc.Expect, invRes)
-		}
+		caseRes := s.runFunctionTest(ctx, ont, branch, ft, tc)
 		if caseRes.Passed {
 			out.Passed++
 		} else {
@@ -137,6 +121,36 @@ func (s *Service) RunFunctionContractTests(
 		out.Results = append(out.Results, caseRes)
 	}
 	return out, nil
+}
+
+func (s *Service) runFunctionTest(ctx context.Context, ont *spec.CompiledOntology, branch string, ft *spec.FunctionType, tc *spec.FunctionTest) FunctionTestCaseResult {
+	res := FunctionTestCaseResult{
+		APIName:       tc.APIName,
+		DisplayName:   tc.DisplayName,
+		FunctionType:  tc.FunctionType,
+		MaxDurationMs: tc.Expect.MaxDurationMs,
+	}
+	mocks, err := newMockObjects(ont, tc.MockObjects)
+	if err != nil {
+		res.FailureReason = err.Error()
+		return res
+	}
+	expect := tc.Expect
+	if expect.ErrorCode == "" && expect.Output != nil {
+		// Written the way that callers get it: a decimal as text, for example.
+		if expect.Output, err = action.CheckFunctionOutput(ctx, ont, ft, yamlDate(ft.Output.Type.Value.Base, expect.Output), mocks); err != nil {
+			res.FailureReason = "expect.output does not match the output that the function declares: " + apperr.As(err).Message
+			return res
+		}
+	}
+	got, err := s.invokeFunctionForTest(ctx, ont, branch, ft, tc, mocks)
+	res.DurationMs, res.ActualOutput, res.ActualError = got.DurationMs, got.Output, got.ErrorCode
+	if err != nil && got.ErrorCode == "" {
+		res.FailureReason = err.Error()
+		return res
+	}
+	res.Passed, res.FailureReason = evaluateFunctionTestExpectation(expect, got)
+	return res
 }
 
 func evaluateFunctionTestExpectation(exp spec.FunctionTestExpect, got FunctionTestInvokeResult) (bool, string) {
@@ -176,249 +190,73 @@ func canonicalJSONEqual(a, b any) bool {
 	return reflect.DeepEqual(av, bv)
 }
 
+// functionTestCaller is who calls the functions in contract tests. It is the same for everybody who runs them or opens
+// a proposal, or the verdict would depend on them. It has no groups, roles or markings, and nothing is read for it.
+const functionTestCaller = "function-contract-test"
+
+// invokeFunctionForTest calls ft as query-service does for a caller, but with the objects of the test. Proposals run the
+// tests each time somebody opens them, so a test changes nothing and costs nothing: it cannot call webhooks or models.
+// An error without an error code in the result says that the function could not be tested.
 func (s *Service) invokeFunctionForTest(
 	ctx context.Context,
 	ont *spec.CompiledOntology,
 	branch string,
 	ft *spec.FunctionType,
 	tc *spec.FunctionTest,
+	mocks *mockObjects,
 ) (FunctionTestInvokeResult, error) {
-	if s != nil && s.functionTestInvoker != nil {
+	if s.functionTestInvoker != nil {
 		return s.functionTestInvoker(ctx, ont, branch, ft, tc)
 	}
+	if ft.IsLLM() {
+		return FunctionTestInvokeResult{}, fmt.Errorf("functionType %s calls a language model, which contract tests do not do; test it with an evalSuite", ft.APIName)
+	}
+	var rt *action.RemoteRuntime
+	if ft.Expression == "" {
+		if s.functionTestRuntimes == nil {
+			return FunctionTestInvokeResult{}, errors.New("this service has no access to function runtimes")
+		}
+		var err error
+		if rt, err = s.functionTestRuntimes.runtime(ctx, ont.APIName, branch, ft.Function.Runtime); err != nil {
+			return FunctionTestInvokeResult{}, err
+		}
+	}
+	given := make(map[string]any, len(tc.Inputs))
+	for name, v := range tc.Inputs {
+		if p := ft.Parameters[name]; p != nil && p.Type.Kind == spec.FKindValue {
+			v = yamlDate(p.Type.Value.Base, v)
+		}
+		given[name] = v
+	}
+
 	started := time.Now()
-
-	// 1. Declarative CEL expression FunctionType runs directly in-process with zero external network I/O.
-	if strings.TrimSpace(ft.Expression) != "" {
-		val, err := evalCELFunctionForTest(ft, tc)
-		dur := time.Since(started).Milliseconds()
-		if err != nil {
-			return FunctionTestInvokeResult{ErrorCode: "EXPRESSION_ERROR", ErrorMsg: err.Error(), DurationMs: dur}, nil
-		}
-		return FunctionTestInvokeResult{Output: val, DurationMs: dur}, nil
+	output, err := callFunctionForTest(ctx, ont, ft, rt, given, mocks)
+	res := FunctionTestInvokeResult{Output: output, DurationMs: time.Since(started).Milliseconds()}
+	var failure *apperr.Error
+	if errors.As(err, &failure) {
+		res.ErrorCode, res.ErrorMsg = failure.Code, failure.Message
 	}
-
-	// 2. External or hosted runtime FunctionType: resolve branch-bound runtime URL and invoke with ephemeral mock callback.
-	rtName := strings.TrimSpace(ft.Function.Runtime)
-	if rtName == "" {
-		return FunctionTestInvokeResult{ErrorCode: "RUNTIME_NOT_CONFIGURED", ErrorMsg: "functionType has no runtime configured", DurationMs: time.Since(started).Milliseconds()}, nil
-	}
-	var baseURL string
-	var timeoutMs = 10000
-	if s != nil && s.store != nil {
-		bctx := tenant.WithBranch(ctx, branch)
-		if runtimes, err := s.store.ListRuntimes(bctx, ont.APIName); err == nil {
-			for _, rt := range runtimes {
-				if rt.RuntimeName == rtName && strings.EqualFold(rt.Status, "ACTIVE") {
-					baseURL = strings.TrimRight(strings.TrimSpace(rt.BaseURL), "/")
-					if rt.TimeoutMs > 0 {
-						timeoutMs = rt.TimeoutMs
-					}
-					break
-				}
-			}
-		}
-	}
-	if baseURL == "" {
-		return FunctionTestInvokeResult{
-			ErrorCode:  "RUNTIME_UNAVAILABLE",
-			ErrorMsg:   fmt.Sprintf("active runtime %q not found on branch %q", rtName, branch),
-			DurationMs: time.Since(started).Milliseconds(),
-		}, nil
-	}
-
-	var callbackURL string
-	if len(tc.MockObjects) > 0 {
-		mockSrv := newMockObjectsCallbackServer(ont, tc.MockObjects)
-		defer mockSrv.Close()
-		callbackURL = mockSrv.URL
-	}
-
-	reqBody, _ := json.Marshal(map[string]any{
-		"ontology":    ont.APIName,
-		"branch":      branch,
-		"function":    ft.APIName,
-		"ref":         ft.Function.Ref,
-		"parameters":  tc.Inputs,
-		"callbackUrl": callbackURL,
-		"mockObjects": tc.MockObjects,
-	})
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/invoke", bytes.NewReader(reqBody))
-	if err != nil {
-		return FunctionTestInvokeResult{ErrorCode: "REQUEST_ERROR", ErrorMsg: err.Error(), DurationMs: time.Since(started).Milliseconds()}, nil
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	cli := &http.Client{Timeout: time.Duration(timeoutMs) * time.Millisecond}
-	resp, err := cli.Do(httpReq)
-	dur := time.Since(started).Milliseconds()
-	if err != nil {
-		return FunctionTestInvokeResult{ErrorCode: "RUNTIME_UNREACHABLE", ErrorMsg: err.Error(), DurationMs: dur}, nil
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	var parsed struct {
-		Output    any    `json:"output"`
-		Result    any    `json:"result"`
-		ErrorCode string `json:"errorCode"`
-		Code      string `json:"code"`
-		Message   string `json:"message"`
-	}
-	_ = json.Unmarshal(raw, &parsed)
-	if resp.StatusCode >= 400 || parsed.ErrorCode != "" || parsed.Code != "" {
-		code := parsed.ErrorCode
-		if code == "" {
-			code = parsed.Code
-		}
-		if code == "" {
-			code = fmt.Sprintf("HTTP_%d", resp.StatusCode)
-		}
-		return FunctionTestInvokeResult{ErrorCode: code, ErrorMsg: parsed.Message, DurationMs: dur}, nil
-	}
-	outVal := parsed.Output
-	if outVal == nil && parsed.Result != nil {
-		outVal = parsed.Result
-	}
-	return FunctionTestInvokeResult{Output: outVal, DurationMs: dur}, nil
+	return res, err
 }
 
-func evalCELFunctionForTest(ft *spec.FunctionType, tc *spec.FunctionTest) (any, error) {
-	opts := make([]cel.EnvOption, 0, len(ft.Parameters)+2)
-	vars := make(map[string]any, len(ft.Parameters)+2)
-	for pName, param := range ft.Parameters {
-		opts = append(opts, cel.Variable(pName, cel.DynType))
-		val := tc.Inputs[pName]
-		if val == nil && param.Default != nil {
-			val = param.Default
-		}
-		// Resolve objectRef<T> PK against mockObjects if present so CEL can read object properties directly.
-		if param.Type.ObjectType != "" {
-			if pkStr, ok := val.(string); ok {
-				for _, m := range tc.MockObjects[param.Type.ObjectType] {
-					if fmt.Sprint(m["pk"]) == pkStr || hasMatchingValue(m, pkStr) {
-						val = m
-						break
-					}
-				}
-			}
-		}
-		vars[pName] = coerceCELParamValue(param.Type, val)
-	}
-	opts = append(opts, cel.Variable("mockObjects", cel.MapType(cel.StringType, cel.DynType)))
-	vars["mockObjects"] = tc.MockObjects
-	env, err := cel.NewEnv(opts...)
+func callFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, rt *action.RemoteRuntime, given map[string]any, mocks *mockObjects) (any, error) {
+	in, err := action.ResolveFunctionInputs(ctx, ont, ft, given, mocks)
 	if err != nil {
 		return nil, err
 	}
-	ast, iss := env.Compile(ft.Expression)
-	if iss.Err() != nil {
-		return nil, iss.Err()
+	caller := action.QueryActor{ID: functionTestCaller, OrgID: tenant.OrgFrom(ctx), Kind: "USER"}
+	var raw any
+	if rt == nil {
+		raw, err = action.EvalFunctionExpression(ft, in, caller)
+	} else {
+		raw, err = rt.CallQuery(context.WithValue(ctx, mockObjectsCtxKey{}, mocks), ont, ft.Function.Ref, action.QueryInvokeInput{
+			Ontology: ont.APIName, Actor: caller, Params: in.Params, Objects: in.Objects, Lists: in.Lists, ObjectSets: in.ObjectSets,
+			Reader: mocks, AllowedWebhooks: ft.AllowedWebhooks()})
 	}
-	prg, err := env.Program(ast)
 	if err != nil {
 		return nil, err
 	}
-	out, _, err := prg.Eval(vars)
-	if err != nil {
-		return nil, err
-	}
-	return out.Value(), nil
-}
-
-func coerceCELParamValue(tr spec.FunctionDataType, val any) any {
-	if val == nil {
-		return nil
-	}
-	switch tr.Value.Base {
-	case spec.TInteger, spec.TLong:
-		switch v := val.(type) {
-		case int:
-			return int64(v)
-		case int32:
-			return int64(v)
-		case int64:
-			return v
-		case float64:
-			return int64(v)
-		case float32:
-			return int64(v)
-		case json.Number:
-			if n, err := v.Int64(); err == nil {
-				return n
-			}
-		}
-	case spec.TDouble, spec.TDecimal:
-		switch v := val.(type) {
-		case int:
-			return float64(v)
-		case int32:
-			return float64(v)
-		case int64:
-			return float64(v)
-		case float32:
-			return float64(v)
-		case float64:
-			return v
-		case json.Number:
-			if f, err := v.Float64(); err == nil {
-				return f
-			}
-		}
-	}
-	return val
-}
-
-func hasMatchingValue(m map[string]any, pk string) bool {
-	for _, v := range m {
-		if fmt.Sprint(v) == pk {
-			return true
-		}
-	}
-	return false
-}
-
-func newMockObjectsCallbackServer(ont *spec.CompiledOntology, mocks map[string][]map[string]any) *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/ontologies/", func(w http.ResponseWriter, r *http.Request) {
-		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-		// /api/v1/ontologies/{ont}/objects/{type}/{pk} or /search
-		if len(parts) >= 7 && parts[4] == "objects" {
-			otName := parts[5]
-			tail := parts[6]
-			rows := mocks[otName]
-			pkProp := "id"
-			if ont != nil && ont.ObjectTypes[otName] != nil {
-				pkProp = ont.ObjectTypes[otName].PrimaryKey
-			}
-			if tail == "search" {
-				data := make([]map[string]any, 0, len(rows))
-				for _, row := range rows {
-					data = append(data, map[string]any{
-						"__apiName":    otName,
-						"__primaryKey": fmt.Sprint(row[pkProp]),
-						"properties":   row,
-					})
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "totalCount": len(data)})
-				return
-			}
-			for _, row := range rows {
-				if fmt.Sprint(row[pkProp]) == tail {
-					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"__apiName":    otName,
-						"__primaryKey": tail,
-						"properties":   row,
-					})
-					return
-				}
-			}
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	})
-	return httptest.NewServer(mux)
+	return action.CheckFunctionOutput(ctx, ont, ft, raw, mocks)
 }
 
 func (h *Handler) runFunctionContractTests(w http.ResponseWriter, r *http.Request) {

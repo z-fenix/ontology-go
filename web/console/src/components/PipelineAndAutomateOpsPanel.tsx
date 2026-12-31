@@ -372,6 +372,13 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
         }),
         { tone: "success" },
       );
+      const unproposed = res.unproposedColumns ?? [];
+      if (unproposed.length > 0) {
+        toast(t("lakehouseDagDriftBacktest.driftUnproposedColumns"), {
+          tone: "warning",
+          detail: unproposed.map((c) => `${c.column}: ${c.fromType} → ${c.toType}`).join(", "),
+        });
+      }
     } catch (e) {
       toast(t("lakehouseDagDriftBacktest.driftProposeError"), {
         tone: "danger",

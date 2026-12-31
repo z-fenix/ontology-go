@@ -7400,6 +7400,11 @@ export interface DriftWidenedProperty {
   toType: string;
 }
 
+/** A source column whose new type the proposal does not adopt, and why. */
+export interface DriftUnproposedColumn extends DriftWidenedProperty {
+  reason: string;
+}
+
 export interface DriftProposeResponse {
   ontology: string;
   objectType: string;
@@ -7408,7 +7413,9 @@ export interface DriftProposeResponse {
   proposal: ChangeProposal;
   addedProperties: HyperAutoAddedProperty[];
   widenedProperties: DriftWidenedProperty[];
+  unproposedColumns?: DriftUnproposedColumn[];
   updatedFile: string;
+  migrationFile?: string;
   unifiedDiff: string;
 }
 

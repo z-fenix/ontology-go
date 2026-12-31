@@ -2,6 +2,7 @@ package objstore
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,5 +154,23 @@ func TestUUIDColumnAndPartialUniqueIndexDDL(t *testing.T) {
 	}
 	if findStmt(stmts, `ENABLE ROW LEVEL SECURITY`) == "" || findStmt(stmts, `USING GIN ("_markings")`) == "" {
 		t.Errorf("expected RLS and _markings GIN index in %v", stmts)
+	}
+}
+
+// The first version of an object type may find a table that has only some of its columns.
+func TestGenerateDDLCompletesExistingTables(t *testing.T) {
+	stmts, err := GenerateDDL(loadExample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := func(substr string) int {
+		return slices.IndexFunc(stmts, func(s string) bool { return strings.Contains(s, substr) })
+	}
+	create := position(`CREATE TABLE IF NOT EXISTS "obj"."mro__work_order"`)
+	add := position(`ALTER TABLE "obj"."mro__work_order" ADD COLUMN IF NOT EXISTS "work_order_id" TEXT, ADD COLUMN IF NOT EXISTS `)
+	check := position(`to_regclass('"obj"."mro__work_order"') AND a.attname = w.name`)
+	index := position(`"ix_mro__work_order_tail_number"`)
+	if create < 0 || add <= create || check <= add || index <= check {
+		t.Errorf("CREATE TABLE at %d, ADD COLUMN at %d, type check at %d, index at %d; want this order", create, add, check, index)
 	}
 }

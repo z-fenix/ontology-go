@@ -1,11 +1,12 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $fullname := include "ontology.fullname" . -}}
-{{- range $cbComp := list "action-api" "query" }}
+{{- range $cbComp := list "action-api" "query" "oms" }}
 {{- $comp := index $.Values.components $cbComp }}
 {{- if and $comp $comp.enabled $comp.callbackPort }}
 ---
 # {{ $cbComp }}: the API and metrics ports are open; the function read-callback port admits only
-# the function runtime pods (the callbacks expose object reads under the invoking user's permissions).
+# the function runtime pods (the callbacks expose object reads under the invoking user's permissions,
+# those of oms the mock objects of contract tests).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -37,8 +38,8 @@ spec:
 {{- end }}
 {{- if $anyRuntime }}
 ---
-# Function runtimes: accept calls only from action-api and query, and may themselves reach
-# nothing but action-api/query read-callback ports and DNS.
+# Function runtimes: accept calls only from action-api, query and oms (contract tests), and may themselves reach
+# nothing but the read-callback ports of these three and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -61,6 +62,10 @@ spec:
             matchLabels:
               {{- include "ontology.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: query
+        - podSelector:
+            matchLabels:
+              {{- include "ontology.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: oms
       ports:
         - port: http
   egress:
@@ -73,6 +78,10 @@ spec:
             matchLabels:
               {{- include "ontology.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: query
+        - podSelector:
+            matchLabels:
+              {{- include "ontology.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: oms
       ports:
         - port: callbacks
     - ports:

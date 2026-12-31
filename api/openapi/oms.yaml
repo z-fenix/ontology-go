@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Metadata Service (OMS)
-  version: 1.3.0
+  version: 1.4.0
   description: Publishes, versions and serves ontology definitions.
   license:
     name: Proprietary
@@ -155,7 +155,9 @@ paths:
         and lists the migrations. A dropAllEdits needs confirmDropAllEdits (409 MIGRATION_CONFIRMATION_REQUIRED
         otherwise; 403 when ONTO_OMS_DROP_EDITS_GROUPS is set and the caller is not a member). A transformProperty
         runs once per id; one that has run is refused with another expression (409 MIGRATION_CHANGED), unless its
-        backfill has FAILED, which then goes on with the new expression.
+        backfill has FAILED, which then goes on with the new expression. A new property whose storage column already
+        exists with a different type is refused (409 COLUMN_TYPE_CONFLICT) and the version is FAILED; dryRun does not
+        check this.
       requestBody:
         required: true
         content:
@@ -2408,7 +2410,7 @@ paths:
                   additionalProperties: { type: string }
       responses:
         '201':
-          description: Draft branch and Change Proposal created for detected schema drift.
+          description: Draft branch and Change Proposal created for detected schema drift. A widened property comes with its castProperty migration (migrationFile). unproposedColumns lists the columns whose new type has no migration, such as date to timestamp; the proposal leaves them out.
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -2425,6 +2427,10 @@ paths:
     post:
       operationId: reclaimStorageColumns
       summary: Preview or physically drop soft-deleted physical columns in obj.* tables under lock_timeout and HTTP 428 checkpoint governance
+      description: >-
+        Organizations with an ontology of the same name share its obj.* tables. A column that another organization
+        needs is reported as BLOCKED with the reason used_by_another_organization, without naming the organization.
+        Columns that the caller's organization has not had itself are not listed when the tables are shared.
       tags:
       - operations
       requestBody:
@@ -2434,17 +2440,28 @@ paths:
               type: object
               properties:
                 objectType: { type: string }
-                retainVersions: { type: integer, minimum: 0, maximum: 100, default: 5 }
+                retainVersions:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  default: 5
+                  description: >-
+                    Number of earlier versions of the caller's organization whose columns are kept. For other
+                    organizations at least 5 versions are kept, whatever the value.
                 dryRun: { type: boolean, default: true }
                 lockTimeoutMs: { type: integer, minimum: 100, maximum: 10000, default: 2000 }
                 justification: { type: string }
       responses:
         '200':
-          description: Column reclamation preview or execution report.
+          description: >-
+            Column reclamation preview or execution report. Before a column is dropped its use is checked again; if
+            that is not possible, or a publish is under way, it is BLOCKED with the reason column_use_check_failed.
         '403':
           $ref: '#/components/responses/Forbidden'
         '428':
           description: Mandatory compliance justification required when dryRun=false.
+        '503':
+          description: 'COLUMN_USE_UNKNOWN: the use of the columns could not be checked, so none was dropped.'
   /api/v1/ontologies/{ont}/functions/tests/run:
     parameters:
     - name: ont
@@ -2455,6 +2472,10 @@ paths:
     post:
       operationId: runFunctionContractTests
       summary: Execute declarative functionTests contract regression suite against branch or main runtimes
+      description: >-
+        Calls each function as query-service does for a caller, with a fixed caller (USER function-contract-test,
+        without groups, roles or markings) and the mockObjects of the test instead of stored objects. Webhooks are not
+        called, and functions of kind llm are not run: their tests fail.
       tags:
       - functions
       requestBody:

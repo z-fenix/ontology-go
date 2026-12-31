@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,6 +28,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/tenant"
@@ -202,6 +204,18 @@ func main() {
 			cbBase = "http://" + addr
 		}
 	}
+	// The contract tests of functions call the runtimes that action-service and query-service call.
+	runtimeOpts := runtimeclient.OptionsFromEnv("", "", "", "", nil)
+	testRuntimes := &oms.FunctionTestRuntimes{Store: store, Releases: fnHostSvc.BuildRoutingSnapshot, Secret: secretProvider.Secret,
+		Static: map[string]string{}, Token: runtimeOpts.DefaultToken, Timeout: runtimeOpts.DefaultTimeout}
+	for name, target := range staticPy {
+		testRuntimes.Static[name] = target.BaseURL
+	}
+	// Only the process that runs a test can answer what its function reads, so with several replicas the address must be
+	// that of this one. ONTO_FUNCTION_CALLBACK_* are not used here: a shared config file has those of action-service.
+	testCallbackAddr := strings.TrimSpace(os.Getenv("ONTO_OMS_FUNCTION_CALLBACK_ADDR"))
+	testRuntimes.CallbackURL = functionCallbackURL(os.Getenv("ONTO_OMS_FUNCTION_CALLBACK_URL"), testCallbackAddr, cbBase)
+	svc.SetFunctionTestRuntimes(testRuntimes)
 	pipeExec.CallbackBaseURL = cbBase
 	pipeExec.CallbackToken = runnerToken
 	pipeExec.AgentBaseURL = strings.TrimSpace(os.Getenv("ONTO_AGENT_URL"))
@@ -225,9 +239,38 @@ func main() {
 	h.SetNotifications(notifySvc, notifyHub)
 	go notifyHub.Listen(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) })
 
+	routes := h.Routes()
+	// The reads of functions during contract tests. Each path carries a random token that is valid for one call.
+	callbacks := http.StripPrefix("/internal/function-reads", testRuntimes.CallbackHandler())
+	if testCallbackAddr == "" {
+		api := routes
+		routes = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/internal/function-reads/") {
+				callbacks.ServeHTTP(w, r)
+				return
+			}
+			api.ServeHTTP(w, r)
+		})
+	} else {
+		cbRoutes := http.NewServeMux()
+		cbRoutes.Handle("/internal/function-reads/", callbacks)
+		cbSrv := &http.Server{Addr: testCallbackAddr, Handler: obs.Middleware(cbRoutes), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			slog.Info("function read callbacks listening", "addr", testCallbackAddr)
+			if err := cbSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("callback server error", "err", err)
+				stop()
+			}
+		}()
+		defer func() {
+			shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = cbSrv.Shutdown(shut)
+		}()
+	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           obs.Handler(httpx.CORS(h.Routes())),
+		Handler:           obs.Handler(httpx.CORS(routes)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -261,4 +304,20 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// functionCallbackURL is where the function runtimes reach this process: the given URL, else the listener for callbacks
+// on this machine, else the address of the API.
+func functionCallbackURL(given, listener, api string) string {
+	if given = strings.TrimSpace(given); given == "" {
+		given = api
+		if listener != "" {
+			host, port, _ := net.SplitHostPort(listener)
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				host = "127.0.0.1"
+			}
+			given = "http://" + net.JoinHostPort(host, port)
+		}
+	}
+	return strings.TrimRight(given, "/")
 }

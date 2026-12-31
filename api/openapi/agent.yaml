@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ontology Platform — Agent Service API
-  version: 1.3.0
+  version: 1.4.0
   description: >-
     Governed AIP Agent Runtime (:8086) providing version-pinned AgentType sessions,
     four-layer prompt injection defense and security audit ledger, Temporal-backed
