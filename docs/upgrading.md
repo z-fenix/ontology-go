@@ -176,21 +176,27 @@
 - **`functionTests` 声明函数的输入和预期结果（新功能，无需操作）**：用 `ontoctl fn test` 或 `POST /api/v1/ontologies/{ont}/functions/tests/run` 运行，有测试失败时命令的退出码不为 0。
 - **分支保护新增 `functionTestGateMode`（新功能，无需操作）**：默认为 `OFF`；`WARN` 只提示，`BLOCK` 在测试失败时阻止合并。设为后两者时，每次打开提案都会运行测试。
 - **提案的检查项从 8 项变为 9 项（请检查自行开发的客户端）**：新增 `function_contract_tests`，门禁关闭时状态为通过。
+- **测试按实际调用的方式执行**：在函数运行时里执行的函数，用同一套协议调用该分支所用的运行时；表达式可以使用 `caller` 和 `convertUnit`。测试不会调用 webhook。
+- **函数运行时要能访问 `oms`（不用 Helm 部署的请检查）**：函数在测试中读取的对象由 `oms` 提供，地址默认为 `ONTO_OMS_INTERNAL_URL`。`oms` 有多个副本时，请为每个副本把 `ONTO_OMS_FUNCTION_CALLBACK_URL` 设为它自己的地址，见[契约测试](../runtimes/README.md#契约测试)。Helm 部署已经设好，使用 `oms` 的 8093 端口；自己写了网络策略的，请放行函数运行时到这个端口的连接，以及 `oms` 到函数运行时的连接。
 - **已知限制**：
-  - **目前只能测试用 `expression` 声明的函数。** 在函数运行时里执行的函数，测试总是失败（通常为 `HTTP_404`），因为测试调用的地址与实际调用不同。为这类函数声明了测试时，请不要设为 `BLOCK`，否则提案无法合并。
-  - 表达式使用 `caller` 或 `convertUnit` 时，测试也会失败，错误为 `EXPRESSION_ERROR`，但实际调用正常。
+  - 调用者固定为 `function-contract-test`，没有组、角色和标记，与谁运行测试无关。依赖组或角色的函数，只能测试没有这些权限时的结果。
+  - 函数只读得到测试的 `mockObjects`，不能做聚合和关系查询，否则返回 `422 FUNCTION_TEST_READ_UNSUPPORTED`。
+  - `kind: llm` 的函数不执行，测试总是失败，请改用 `evalSuite`。为这类函数声明了测试时，请不要设为 `BLOCK`，否则提案无法合并。
 
 ### 从来源表结构变化生成提案，推断关联
 
 - **发现来源表结构变化后，可以生成变更提案（新功能，无需操作）**：控制台按钮为“一键生成漂移变更提案”，接口为 `POST /api/v1/ontologies/{ont}/drift/propose`。平台新建一个分支，加入新列对应的属性，放宽可以兼容的类型，并创建提案，不直接修改主干。
-- **已知限制**：提案放宽了属性类型时（例如 `integer` 改为 `long`），合并会被拒绝，错误为 `PUB002`。请先在该分支的 `migrations` 里加入 `{ type: castProperty, objectType: <对象类型>, property: <属性> }`。`date` 改为 `timestamp` 没有对应的迁移，请在分支里把该属性改回 `date`。
+- **放宽属性类型的提案可以直接合并**：提案同时加入对应的 `castProperty` 迁移，例如 `integer` 改为 `long`。
+- **已知限制**：
+  - `date` 改为 `timestamp` 没有对应的迁移，不会进入提案。提案说明、控制台和响应的 `unproposedColumns` 会列出这些列，请保留原属性，或为该列另加一个 `timestamp` 属性。没有其他变化时不创建提案，返回错误 `NO_DRIFT_CHANGES`。
+  - 其他不能放宽的类型变化（例如文本改为数字）既不进入提案，也不在 `unproposedColumns` 里列出，请自行核对。
 - **HyperAuto 可以在没有外键时推断关联（新功能，无需操作）**：设置 `inferHeuristicLinks`（命令行为 `--infer-heuristic-links`）后，按 `_id`、`_code` 等列名和主键类型推断，结果标为 `HEURISTIC_NAMING`。默认关闭；这些关联只是猜测，请逐条确认后再采用。
 
 ### 自动化可以用历史事件回测
 
 - **`POST /api/v1/ontologies/{ont}/automations/{name}/backtest` 用最近 1–30 天的事件模拟自动化（新功能，无需操作）**：结果包括命中次数、预计触发次数，以及被静音窗口、摘要窗口和因果深度拦下的次数。它不执行动作，也不发送通知。控制台按钮为“历史事件回测”，只有本体所有者可以使用。
+- **回测样本不显示当前用户无权查看的值**：包括属性的旧值，以及 `{{object}}` 这样的整个对象。用到这些值的动作参数为空，参数名列在 `redactedParams` 里（事件里没有所需的值时也是如此）；`changedFields` 也不列出无权查看的属性。派生属性和加密属性的旧值，对所有人都不显示。
 - **已知限制**：
-  - **动作参数使用 `{{previous.<属性>}}` 时，回测样本会显示该属性的旧值，即使当前用户无权查看这个属性。** 参数涉及保密属性时，请不要使用回测。
   - 只能回测由对象变化触发的自动化（`event` 和 `objectSet`）。按时间、时序数据和地理围栏触发的自动化，命中次数总是 0。
   - 事件超过 10 万条时只统计最早的部分，结果里的 `truncated` 为 `true`。请缩短天数。
 
