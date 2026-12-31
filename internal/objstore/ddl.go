@@ -4,11 +4,13 @@ package objstore
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/acme/ontology/internal/spec"
 )
@@ -209,6 +211,79 @@ func storedColumns(ot *spec.ObjectType) ([]column, error) {
 	return cols, nil
 }
 
+// columnDef is the definition of c in CREATE TABLE and ADD COLUMN.
+func columnDef(c column) (string, error) {
+	typ, err := PGType(c.prop.Type)
+	if err != nil {
+		return "", err
+	}
+	def := ident(c.name) + " " + typ
+	if c.prop.Type.Base == spec.TGeoShape {
+		def += fmt.Sprintf(" CHECK (%s IS NULL OR ST_IsValid(%s))", ident(c.name), ident(c.name))
+	}
+	return def, nil
+}
+
+// columnTypeConflictState is the SQLSTATE of the statements of addColumns that find a column of another type.
+const columnTypeConflictState = "OC001"
+
+// ColumnTypeConflict returns the message of a planned statement that failed because a table already has a column of
+// another type than the new version needs.
+func ColumnTypeConflict(err error) (string, bool) {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == columnTypeConflictState {
+		return pe.Message, true
+	}
+	return "", false
+}
+
+// addColumns returns statements that add those of cols that the table of owner (an object or link type) lacks, and fail
+// when one exists with another type. A table can have columns that the previous version does not tell of: those of
+// removed properties, and those of other organizations, because its name does not contain the organization. The message
+// therefore does not say what the existing type is.
+func addColumns(table, owner string, cols []column) ([]string, error) {
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	var adds, wanted []string
+	for _, c := range cols {
+		def, err := columnDef(c)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%s: %w", owner, c.prop.APIName, err)
+		}
+		typ, err := PGType(c.prop.Type)
+		if err != nil {
+			return nil, err
+		}
+		adds = append(adds, "ADD COLUMN IF NOT EXISTS "+def)
+		wanted = append(wanted, fmt.Sprintf("(%s, %s, %s)", sqlLiteral(c.name), sqlLiteral(catalogType(typ)),
+			sqlLiteral(fmt.Sprintf("%s.%s (needs %s)", owner, c.prop.APIName, typ))))
+	}
+	return []string{
+		fmt.Sprintf("ALTER TABLE %s %s", tableIdent(table), strings.Join(adds, ", ")),
+		fmt.Sprintf(`DO $$
+DECLARE conflicts TEXT;
+BEGIN
+  SELECT string_agg(w.property, ', ') INTO conflicts
+  FROM (VALUES %s) AS w(name, type, property)
+  JOIN pg_attribute a ON a.attrelid = to_regclass(%s) AND a.attname = w.name AND NOT a.attisdropped
+  WHERE lower(format_type(a.atttypid, a.atttypmod)) <> w.type;
+  IF conflicts IS NOT NULL THEN
+    RAISE EXCEPTION USING ERRCODE = '%s',
+      MESSAGE = 'the storage table already has a column of a different type for ' || conflicts || '; use another apiName or type for each of them';
+  END IF;
+END $$`, strings.Join(wanted, ", "), sqlLiteral(tableIdent(table)), columnTypeConflictState),
+	}, nil
+}
+
+// catalogType is a type of PGType as format_type writes it, in lower case.
+func catalogType(typ string) string {
+	if typ == "TIMESTAMPTZ" {
+		return "timestamp with time zone"
+	}
+	return strings.ToLower(strings.ReplaceAll(typ, ", ", ","))
+}
+
 func createObjectTable(ot *spec.ObjectType) (string, error) {
 	cols, err := storedColumns(ot)
 	if err != nil {
@@ -216,13 +291,9 @@ func createObjectTable(ot *spec.ObjectType) (string, error) {
 	}
 	defs := append([]string(nil), systemColumns...)
 	for _, c := range cols {
-		typ, err := PGType(c.prop.Type)
+		def, err := columnDef(c)
 		if err != nil {
 			return "", fmt.Errorf("%s.%s: %w", ot.APIName, c.prop.APIName, err)
-		}
-		def := ident(c.name) + " " + typ
-		if c.prop.Type.Base == spec.TGeoShape {
-			def += fmt.Sprintf(" CHECK (%s IS NULL OR ST_IsValid(%s))", ident(c.name), ident(c.name))
 		}
 		defs = append(defs, def)
 	}
@@ -273,11 +344,11 @@ func createLinkTable(lt *spec.LinkType) ([]string, error) {
 		if p == nil || !Stored(p) {
 			continue
 		}
-		pgTyp, err := PGType(p.Type)
+		def, err := columnDef(column{prop: p, name: ColumnName(p)})
 		if err != nil {
 			return nil, fmt.Errorf("link %s.%s: %w", lt.APIName, p.APIName, err)
 		}
-		cols = append(cols, fmt.Sprintf("%s %s", ident(ColumnName(p)), pgTyp))
+		cols = append(cols, def)
 	}
 	cols = append(cols, `PRIMARY KEY ("_org_id", "from_pk", "to_pk")`)
 	return []string{
@@ -313,6 +384,7 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 			if old != nil {
 				prev = old.LinkTypes[name]
 			}
+			var added []column
 			for _, pn := range lt.PropertyOrder {
 				p := lt.Properties[pn]
 				if p == nil || !Stored(p) {
@@ -321,12 +393,13 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 				if prev != nil && prev.Properties[pn] != nil {
 					continue
 				}
-				pgTyp, err := PGType(p.Type)
-				if err != nil {
-					return nil, fmt.Errorf("link %s.%s: %w", lt.APIName, p.APIName, err)
-				}
-				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", t, ident(ColumnName(p)), pgTyp))
+				added = append(added, column{prop: p, name: ColumnName(p)})
 			}
+			ltStmts, err = addColumns(LinkTableName(lt), lt.APIName, added)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, ltStmts...)
 			continue
 		}
 		if lt.ViaObjectType != nil {
@@ -457,6 +530,15 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 				return nil, err
 			}
 			stmts = append(stmts, s)
+			cols, err := storedColumns(ot)
+			if err != nil {
+				return nil, err
+			}
+			adds, err := addColumns(ot.TableName, name, cols) // the table may be there already
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, adds...)
 			stmts = append(stmts, rlsObjectTableDDL(ot)...)
 			continue
 		}
@@ -467,6 +549,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 		if err != nil {
 			return nil, err
 		}
+		var added []column
 		for _, c := range cols {
 			typ, err := PGType(c.prop.Type)
 			if err != nil {
@@ -482,8 +565,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 				}
 			}
 			if !existed || !Stored(pp) {
-				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s",
-					tableIdent(ot.TableName), ident(c.name), typ))
+				added = append(added, c)
 				continue
 			}
 			oldTyp, err := PGType(pp.Type)
@@ -501,6 +583,11 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s USING %s::%s",
 				tableIdent(ot.TableName), ident(c.name), typ, ident(c.name), typ))
 		}
+		adds, err := addColumns(ot.TableName, name, added)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, adds...)
 		if prev.TenantScope.Effective() != ot.TenantScope.Effective() {
 			stmts = append(stmts, rlsObjectTableDDL(ot)...)
 		}
