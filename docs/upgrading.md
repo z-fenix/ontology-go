@@ -15,7 +15,10 @@
 - 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里；
 - 报告订阅的[群通知标题不再包含数据](#报告可以带参数按对象生成档案迁移-000110000114规则-au010vw007)，以前发出的群消息请自行检查；删除报告或订阅时，已生成的 PDF 会一并删除；
 - 多组织共用对象表发布同名但类型冲突的属性时，现在严格返回 [`409 COLUMN_TYPE_CONFLICT`](#首次发布时补齐对象表缺少的列)；
-- 函数的[回调地址改为各 Pod 自己的地址](#函数的回调发到发起调用的-podhelm-部署kubernetes-托管函数)，自己写了网络策略的部署请检查；平台托管在 Kubernetes 上的函数，升级后要发布一个新版本才能读取数据。
+- 函数的[回调地址改为各 Pod 自己的地址](#函数的回调发到发起调用的-podhelm-部署kubernetes-托管函数)，自己写了网络策略的部署请检查；平台托管在 Kubernetes 上的函数，升级后要发布一个新版本才能读取数据；
+- 时序公式和相关性分析[会检查单位](#时序公式和相关性分析会检查单位)：量纲不同时返回 422，单位不同时先换算再计算，已有卡片的结果可能变化；
+- 按接口导出的 CSV 和 Excel [列有变化](#对象可以导出为-parquet迁移-000117)，也可能需要填写理由；
+- 自然语言查询可能返回[多跳查询](#自然语言查询支持多跳关系和接口)，自行调用这个接口的客户端请适配。
 
 升级步骤：
 
@@ -25,7 +28,7 @@
    - 多组织共用一套部署的，请核对[共享对象表补列与类型冲突说明](#首次发布时补齐对象表缺少的列)。
 3. 执行数据库迁移 `000109`–`000117`（Helm 升级会自动按序执行）。九项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign` 和 `iam.access_review_item`，给 `media.extraction_pipeline`、`media.extraction_draft`、`agent.session`、`query.live_report`、`query.live_report_subscription`、`query.live_report_snapshot`、`automate.dead_letter`、`pipeline.definition`、`pipeline.dataset`、`indexer.sync_state`、`oms.branch_protection`、`iam.user_group`、`iam.role_assignment`、`iam.principal_marking` 和 `notify.user_preference` 加列，并重建 `agent.session`、`agent.turn`、`agent.tool_call`、`ops.health_check_result`、`query.live_report_snapshot`、`query.export_job`、`notify.channel` 与 `notify.delivery` 的检查约束，重建时会短暂锁住这些元数据表。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的列，缺少时相关请求会失败。例如缺少 `000113` 时，`iam-service` 无法读取组成员，各服务无法发送通知；缺少 `000114` 时，`automate-service` 无法保存失败的运行；缺少 `000115` 时，写入数据集的流水线虽然已经写入数据，但无法保存运行状态；缺少 `000112` 时，自动触发的智能体和真实调用模型的智能体评测无法创建会话。
 4. 滚动更新全部平台服务与控制台：请先升级 `iam-service` 与 `pipeline-runner`，再升级 `oms`（旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集）；接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）；之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
-5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
+5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`、`LT010`，派生属性的 `edgeProperty`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`）。旧版 `query-service` 不认识关系属性的 `maskingPolicy`，会返回未脱敏的值。建议先用新版 `ontoctl validate --schema` 完成编译期校验。
 
 ### 1.4.0 核心新能力与变更说明
 
@@ -47,6 +50,9 @@
   - 通知中心新增 `WECOM`（企业微信机器人 Markdown）与 `WEBHOOK`（支持 `HMAC-SHA256` 与国密 `HMAC-SM3` 签名头 `X-Onto-Signature-256` / `X-Onto-Signature-SM3`），先验出站白名单再解析 `secretRef`；同步扩展用户偏好 `wecomEnabled` / `webhookEnabled`。
   - 新增租户级统一 FinOps 归因接口 `GET /api/v1/finops/summary` 与 `ontoctl finops summary`，按组织/本体/消费者/模型汇总 API、AI 成本、管道/同步、托管函数与对象存储占用。
   - 新增双向 GitOps 命令 `ontoctl branch pull`、`ontoctl branch diff` 与 `.onto-branch-lock.json` 乐观并发锁（远端分支头推进时 `POST .../branches/{branch}/versions` 严格返回 `409 BRANCH_HEAD_CONFLICT`）；新增 `POST /api/v1/packages/preflight-diff` 与 `ontoctl package preflight` 零写入检查目标环境连接器/密钥/Webhook 槽位、OSDK 应用漂移与下游联邦本体兼容性。
+- **关系属性、加权图分析、多跳自然语言查询、时序单位与 Parquet 导出（迁移 `000117`，规则 `LT010`）**：
+  - `searchAround` 支持 `edgeWhere`，派生属性可以汇总关系属性，关系属性可以设置 `maskingPolicy`，见[说明](#关系的属性可以筛选汇总和脱敏规则-lt010)；最短路径和 PageRank 可以用 `weightProperty` [加权](#图分析可以按关系的属性加权)。
+  - 自然语言查询支持最多 3 跳关系和接口；时序公式新增 `detectAnomalies` 并检查单位；受控导出新增 `parquet` 格式。使用前请看[自然语言查询](#自然语言查询支持多跳关系和接口)、[时序单位](#时序公式和相关性分析会检查单位)和[导出](#对象可以导出为-parquet迁移-000117)的已知限制。
 
 ### 一批里提交不同类型的动作
 
@@ -252,6 +258,63 @@
   - `graphql-gateway` 现在每 20 秒发送一行 SSE 注释（`: keepalive`），控制台代理的读取超时改为 1 小时，与 `/query/`、`/agent/` 相同。
   - 平台的 SDK 和控制台会忽略注释行。自行解析 SSE 的客户端须忽略以 `:` 开头的行，这是 SSE 标准的要求。
   - 网络中断或服务重启时连接仍会断开，客户端仍需要自动重连，并用 `lastEventId` 接着接收。
+
+### 关系的属性可以筛选、汇总和脱敏（规则 `LT010`）
+
+- **对象集的 `searchAround` 可以用 `edgeWhere` 按关系的属性筛选（新功能，无需操作）**：
+  - 适用于 `joinTable` 关系和 `viaObjectType` 关系，后者筛选的是中间对象的属性。外键关系没有属性，返回 `400 INVALID_QUERY`。
+  - 不能与 `a.b` 这样的多跳写法同时使用，请改为嵌套的 `searchAround`，在需要的一跳上筛选。
+  - 平台各语言的 SDK 还没有这个参数，需要时请直接调用 REST 接口。
+- **派生属性可以汇总关系的属性（新功能，无需操作）**：
+  - 用 `derived.aggregate.edgeProperty` 代替 `property`，例如合计各条运输线路的费用。只支持本体内的单跳关系，否则编译报错 `OT019` 或 `FD003`。
+  - 对调用者脱敏的值不计入汇总，结果里也没有标记。因此同一对象的合计可能因人而异，不要把它当作完整的总数。
+- **`joinTable` 关系的属性可以设置 `maskingPolicy`（新功能，无需操作）**：写法与对象属性相同，规则只能引用同一关系的属性和调用者的属性。`edgeWhere` 按脱敏后的值筛选，不能用来猜出原值。
+- **已知限制**：对跨本体关系使用 `edgeWhere` 时不报错，但返回未筛选的结果，请不要这样使用。
+
+### 图分析可以按关系的属性加权
+
+- **`graph/shortestPath` 和 `graph/analytics` 可以设置 `weightProperty`（新功能，无需操作）**：
+  - 最短路径改为求权重之和最小的路径，返回 `totalWeight` 和每一步的 `weight`，跳数仍受 `maxHops` 限制。图分析只有 PageRank 使用权重，度数、介数和连通分量不变。
+  - 只经过带有这个数值属性的 `joinTable` 和 `viaObjectType` 关系，其他关系会跳过，因此结果里的对象可能比不加权时少。
+- **遇到无效的权重时，整个请求失败**：
+  - 经过的关系里有一条权重为空或为负数时，返回 `422 NEGATIVE_EDGE_WEIGHT`。使用前请补齐数据，或用 `linkTypes` 缩小范围。
+  - 经过的关系里有一条的权重对调用者脱敏时，返回 `403 FIELD_NOT_PERMITTED`，即使另有一条不经过它的路径。
+- **`shortestPath` 的 `asOf` 现在使用当时的关系（结果可能变化）**：此前沿现在的关系查找，只有对象的属性取自当时。
+- **已知限制**：`asOf` 与 `weightProperty` 同时使用时，不支持 `viaObjectType` 关系，返回 `422 NEGATIVE_EDGE_WEIGHT`。
+
+### 自然语言查询支持多跳关系和接口
+
+- **`POST /api/v1/agent/nl2query` 可以生成最多 3 跳的查询，也可以查询接口（自行调用的客户端请适配）**：
+  - 结果新增 `objectSet`、`hops` 和 `interfaceType`。多跳查询的条件在 `objectSet` 里，`where` 可能为空；只读取 `objectType` 和 `where` 的客户端会漏掉条件，返回过多的对象。请改为执行 `objectSet`。
+  - 请求里的 `objectType` 现在只是起点或首选类型，结果的 `objectType` 可能是另一个类型。按接口查询时设置 `interfaceType`，结果没有 `objectType`。
+  - 超过 3 跳时返回 `422 NL2QUERY_MAX_HOPS_EXCEEDED`。
+- **发送给模型的内容增多（使用外部模型的请留意）**：指定了 `objectType` 时，此前只发送这个类型的结构，现在发送调用者可见的全部对象类型、接口和关系的结构，费用随之增加。不发送对象的数据；调用者无权查看的属性和加密属性不会发送。
+- **已知限制**：多跳查询和接口查询的结果里，在控制台删除一个筛选条件不起作用，应用后仍按原来的条件查询。请改写问题后重新生成。
+
+### 时序公式和相关性分析会检查单位
+
+- **公式的加减先统一单位（请检查已有的 Quiver 卡片）**：
+  - 单位取自时序属性的设置或数据，没有时取自 `valueType`。没有单位的序列照常计算。
+  - 同一量纲、单位不同的两个序列，右侧先换算为左侧的单位，也可以用 `toUnit` 指定。此前直接用原始数值相加减，这类公式的结果会变化。
+  - 量纲不同时（例如温度加压力）返回 `422 INCOMPATIBLE_PHYSICAL_UNITS`，此前会算出一个没有意义的值。乘除不检查单位，结果不带单位。
+- **相关性分析默认拒绝不同量纲的序列（请检查已有的 Quiver 卡片）**：`timeseries/correlate` 此前不检查，现在返回 `422 INCOMPATIBLE_PHYSICAL_UNITS`。确实要比较时，请设置 `allowCrossDimension: true`，或在卡片上勾选“允许跨量纲相关性计算”。
+- **公式新增 `detectAnomalies`（新功能，无需操作）**：用滚动 Z 分数（`rolling_zscore`）或中位数绝对偏差（`rolling_mad`）标出异常点，并合并为时间段。
+- **已知限制**：`rolling_zscore` 用默认参数（窗口 10、阈值 3）时几乎标不出异常点，再大的突变也是如此，因为窗口为 10 时分数最大只能到 3。请把窗口设为 20 以上，或改用 `rolling_mad`。
+
+### 对象可以导出为 Parquet（迁移 `000117`）
+
+- **受控导出可以选择 `format: "parquet"`（新功能，无需操作）**：
+  - 权限、理由、审批和行数上限与 CSV、Excel 相同。水印、操作者和导出编号写在文件末尾的元数据里，普通的表格工具不显示。
+  - 只要有一行的某一列被脱敏，整列都不导出，与 CSV 相同。
+  - `integer` 和 `long` 写为 INT64，`double` 和 `decimal` 写为 DOUBLE，`boolean` 写为 BOOLEAN，其他类型写为文本。
+- **按接口导出的列有变化，CSV 和 Excel 也是如此（请检查读取这些文件的程序）**：
+  - 此前以第一行的对象类型决定列，其他类型特有的属性会丢失。现在固定为 `_objectType`、`_pk` 和接口的属性，需要其他属性时请用 `columns` 指定。
+  - 导出记录里的对象类型现在是 `@<接口>`，文件名里为 `iface_<接口>`。
+  - 此前只按第一行的对象类型判断是否敏感，现在检查结果里的全部类型。含有敏感类型或标记时，没有填写理由的导出会返回 `428 EXPORT_JUSTIFICATION_REQUIRED`，定时导出的程序请补上理由。
+- **已知限制**：
+  - `decimal` 写为 DOUBLE 后只有约 15 位有效数字，位数更多的金额会有误差。需要精确金额时请导出 CSV。
+  - `date` 和 `timestamp` 写为文本，`timestamp` 的值两端还带有双引号（CSV 也是如此），读取时请去掉再转换。
+- 回退迁移 `000117` 时，会删除 Parquet 导出的记录，CSV 和 Excel 的记录保留。
 
 ### 首次发布时补齐对象表缺少的列
 
