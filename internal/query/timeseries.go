@@ -48,6 +48,7 @@ type TimeSeriesPointsResult struct {
 	SeriesID        string            `json:"seriesId"`
 	Source          string            `json:"source"`
 	Unit            string            `json:"unit,omitempty"`
+	Dimension       string            `json:"dimension,omitempty"`
 	Interval        string            `json:"interval,omitempty"`
 	Agg             string            `json:"agg,omitempty"`
 	OntologyVersion int64             `json:"ontologyVersion"`
@@ -107,6 +108,20 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 	}
 
 	seriesID, ptrSource, unit := parseTimeSeriesPointer(objView.Properties[propName], pk, propName, prop.TimeSeries)
+	var dimension string
+	if prop.ValueType != "" {
+		if vt := ont.ValueTypes[prop.ValueType]; vt != nil {
+			dimension = vt.Dimension
+			if unit == "" && vt.Unit != "" {
+				unit = vt.Unit
+			}
+		}
+	}
+	if dimension == "" && unit != "" {
+		if d, ok := spec.DimensionOfUnit(unit); ok {
+			dimension = d
+		}
+	}
 	interval := strings.TrimSpace(req.Interval)
 	if interval == "" && prop.TimeSeries != nil {
 		interval = prop.TimeSeries.DefaultInterval
@@ -220,6 +235,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		SeriesID:        seriesID,
 		Source:          sourceName,
 		Unit:            unit,
+		Dimension:       dimension,
 		Interval:        interval,
 		Agg:             agg,
 		OntologyVersion: ver,

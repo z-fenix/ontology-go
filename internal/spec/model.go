@@ -362,12 +362,13 @@ type DerivedWhere struct {
 	In    []any  `yaml:"in,omitempty" json:"in,omitempty"`
 }
 
-// DerivedAggregate computes an aggregate metric over linked objects (1:N or M:N).
+// DerivedAggregate computes an aggregate metric over linked objects (1:N or M:N) or link edge properties.
 type DerivedAggregate struct {
-	Link     string        `yaml:"link" json:"link"`
-	Op       string        `yaml:"op" json:"op"` // count | sum | avg | min | max
-	Property string        `yaml:"property,omitempty" json:"property,omitempty"`
-	Where    *DerivedWhere `yaml:"where,omitempty" json:"where,omitempty"`
+	Link         string        `yaml:"link" json:"link"`
+	Op           string        `yaml:"op" json:"op"` // count | sum | avg | min | max
+	Property     string        `yaml:"property,omitempty" json:"property,omitempty"`
+	EdgeProperty string        `yaml:"edgeProperty,omitempty" json:"edgeProperty,omitempty"`
+	Where        *DerivedWhere `yaml:"where,omitempty" json:"where,omitempty"`
 }
 
 // DerivedExpr evaluates a deterministic SQL scalar arithmetic or string operation over same-row properties and literals.

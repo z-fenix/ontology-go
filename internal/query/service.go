@@ -489,6 +489,26 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 			}
 			refs, _ := ont.DerivedSources(ot.APIName, pn)
 			for _, ref := range refs {
+				if strings.HasPrefix(ref.Type, "link:") {
+					linkName := strings.TrimPrefix(ref.Type, "link:")
+					lt := ont.LinkTypes[linkName]
+					if lt == nil {
+						continue
+					}
+					srcProp := lt.Properties[ref.Field]
+					if srcProp == nil {
+						continue
+					}
+					if !authz.PropertyPermittedByMarkings(srcProp, c.Markings) || authz.NeedsRedaction(srcProp, level) {
+						if _, present := props[pn]; present || dp.IsFunctionDerived() {
+							props[pn] = nil
+							redSet[pn] = true
+							red = append(red, pn)
+						}
+						break
+					}
+					continue
+				}
 				srcOT := ont.ObjectTypes[ref.Type]
 				if srcOT == nil {
 					continue
@@ -529,6 +549,25 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) error {
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	for _, f := range fields {
+		if strings.HasPrefix(f.Type, "link:") {
+			lt := ont.LinkTypes[strings.TrimPrefix(f.Type, "link:")]
+			if lt == nil {
+				continue
+			}
+			p := lt.Properties[f.Field]
+			if p == nil {
+				continue
+			}
+			if !authz.PropertyPermittedByMarkings(p, c.Markings) {
+				return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+					"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
+			}
+			if authz.NeedsRedaction(p, level) {
+				return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+					"filtering, sorting or aggregating on %s.%s (%s) requires a higher clearance", f.Type, f.Field, p.Sensitivity)
+			}
+			continue
+		}
 		ot := ont.ObjectTypes[f.Type]
 		if ot == nil {
 			continue
@@ -577,6 +616,24 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 	}
 
 	for _, f := range fields {
+		if strings.HasPrefix(f.Type, "link:") {
+			lt := ont.LinkTypes[strings.TrimPrefix(f.Type, "link:")]
+			if lt == nil {
+				continue
+			}
+			p := lt.Properties[f.Field]
+			if p == nil {
+				continue
+			}
+			if !authz.PropertyPermittedByMarkings(p, c.Markings) {
+				return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+					"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
+			}
+			if authz.NeedsRedaction(p, level) {
+				return nil, deny(f, p)
+			}
+			continue
+		}
 		ot := ont.ObjectTypes[f.Type]
 		if ot == nil {
 			continue
@@ -986,9 +1043,13 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 				}
 			}
 		} else if len(n.Link.Properties) > 0 {
+			actor := c.ActorContext()
 			for i, o := range keep {
 				if i < len(vs) && len(o.EdgeProps) > 0 {
-					lp, lred := authz.RedactLinkWithMarkings(n.Link, o.EdgeProps, level, c.Markings)
+					lp, lred, merr := authz.RedactLinkWithMasking(n.Link, o.EdgeProps, level, c.Markings, actor)
+					if merr != nil {
+						return nil, apperr.New(http.StatusInternalServerError, "MASKING_POLICY_ERROR", "edge maskingPolicy evaluation failed").Wrap(merr)
+					}
 					vs[i].LinkProperties = lp
 					vs[i].LinkRedacted = lred
 				}

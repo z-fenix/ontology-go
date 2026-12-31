@@ -46,10 +46,12 @@ type FilterObjectSet struct {
 	Where *Where       `json:"where,omitempty"`
 }
 
-// SearchAroundObjectSet pivots from From along Link (1..3 hops on an ObjectType, or an interface link).
+// SearchAroundObjectSet pivots from From along Link (1..3 hops on an ObjectType, or an interface link),
+// with optional EdgeWhere filtering over joinTable or viaObjectType edge properties.
 type SearchAroundObjectSet struct {
-	From ObjectSetDef `json:"from"`
-	Link string       `json:"link"`
+	From      ObjectSetDef `json:"from"`
+	Link      string       `json:"link"`
+	EdgeWhere *Where       `json:"edgeWhere,omitempty"`
 }
 
 // NarrowObjectSet narrows a polymorphic interface ObjectSet to one implementing ObjectType or sub-InterfaceType.
@@ -232,7 +234,9 @@ func InspectObjectSet(ont *spec.CompiledOntology, def *ObjectSetDef, extraRootFi
 		}
 	}
 	for _, f := range b.fields {
-		touched[f.Type] = true
+		if !strings.HasPrefix(f.Type, "link:") {
+			touched[f.Type] = true
+		}
 	}
 	return &ObjectSetPlan{Target: target, Types: sortedKeys(touched), Fields: b.fields}, nil
 }
@@ -447,6 +451,9 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 	case "searchAround":
 		// Support dotted multi-hop searchAround links by desugaring "a.b" into searchAround(searchAround(from, "a"), "b").
 		if head, tail, dotted := strings.Cut(def.SearchAround.Link, "."); dotted {
+			if def.SearchAround.EdgeWhere != nil {
+				return "", SetTarget{}, fmt.Errorf("%w: edgeWhere cannot be combined with multi-hop dotted link %q; use nested searchAround nodes to filter intermediate edges", ErrInvalidQuery, def.SearchAround.Link)
+			}
 			step1 := ObjectSetDef{SearchAround: &SearchAroundObjectSet{From: def.SearchAround.From, Link: head}}
 			step2 := ObjectSetDef{SearchAround: &SearchAroundObjectSet{From: step1, Link: tail}}
 			return compileSetKeysSQL(b, &step2, depth+1, noteType)
@@ -457,9 +464,9 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 		}
 		switch srcTarget.Kind {
 		case SetTargetObject:
-			return compileObjectSearchAround(b, fromSQL, srcTarget.Name, def.SearchAround.Link, noteType)
+			return compileObjectSearchAround(b, fromSQL, srcTarget.Name, def.SearchAround.Link, def.SearchAround.EdgeWhere, noteType)
 		case SetTargetInterface:
-			return compileInterfaceSearchAround(b, fromSQL, srcTarget.Name, def.SearchAround.Link, noteType)
+			return compileInterfaceSearchAround(b, fromSQL, srcTarget.Name, def.SearchAround.Link, def.SearchAround.EdgeWhere, noteType)
 		}
 
 	case "spatialSearchAround":
@@ -511,7 +518,7 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 	return "", SetTarget{}, fmt.Errorf("%w: unknown objectSet operator %q", ErrInvalidQuery, op)
 }
 
-func compileObjectSearchAround(b *builder, fromSQL, srcType, nav string, noteType func(string)) (string, SetTarget, error) {
+func compileObjectSearchAround(b *builder, fromSQL, srcType, nav string, edgeWhere *Where, noteType func(string)) (string, SetTarget, error) {
 	rl, err := resolveLink(b.ont, srcType, nav)
 	if err != nil {
 		return "", SetTarget{}, fmt.Errorf("%w: %v", ErrInvalidQuery, err)
@@ -538,7 +545,7 @@ func compileObjectSearchAround(b *builder, fromSQL, srcType, nav string, noteTyp
 		return "", SetTarget{}, err
 	}
 	setAlias, srcAlias, tgtAlias := b.alias(), b.alias(), b.alias()
-	extraFrom, joinWhere, err := b.linkJoinCond(srcMeta, srcAlias, rl, tgtMeta, tgtAlias)
+	extraFrom, joinWhere, _, _, err := b.linkJoinCondWithEdge(srcMeta, srcAlias, rl, tgtMeta, tgtAlias, edgeWhere)
 	if err != nil {
 		return "", SetTarget{}, err
 	}
@@ -562,7 +569,7 @@ func compileObjectSearchAround(b *builder, fromSQL, srcType, nav string, noteTyp
 	return sql, SetTarget{Kind: SetTargetObject, Name: rl.target}, nil
 }
 
-func compileInterfaceSearchAround(b *builder, fromSQL, ifaceName, linkName string, noteType func(string)) (string, SetTarget, error) {
+func compileInterfaceSearchAround(b *builder, fromSQL, ifaceName, linkName string, edgeWhere *Where, noteType func(string)) (string, SetTarget, error) {
 	it := b.ont.InterfaceTypes[ifaceName]
 	if it == nil {
 		return "", SetTarget{}, fmt.Errorf("%w: interface type %q", ErrUnknownType, ifaceName)
@@ -583,7 +590,7 @@ func compileInterfaceSearchAround(b *builder, fromSQL, ifaceName, linkName strin
 	}
 	var branches []string
 	for _, impl := range impls {
-		brSQL, _, err := compileObjectSearchAround(b, fromSQL, impl, linkName, noteType)
+		brSQL, _, err := compileObjectSearchAround(b, fromSQL, impl, linkName, edgeWhere, noteType)
 		if err != nil {
 			return "", SetTarget{}, err
 		}

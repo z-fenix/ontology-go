@@ -842,6 +842,10 @@
       "property": {
        "$ref": "common.schema.json#/$defs/memberName"
       },
+      "edgeProperty": {
+       "$ref": "common.schema.json#/$defs/memberName",
+       "description": "Edge property on a single-hop joinTable or viaObjectType link to aggregate (mutually exclusive with property)."
+      },
       "where": {
        "type": "object",
        "additionalProperties": false,

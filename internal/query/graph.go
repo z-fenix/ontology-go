@@ -1,15 +1,18 @@
 package query
 
 import (
+	"container/heap"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -50,6 +54,7 @@ type ShortestPathRequest struct {
 	MaxHops         int          `json:"maxHops,omitempty"`
 	MaxVisited      int          `json:"maxVisited,omitempty"`
 	LinkTypes       []string     `json:"linkTypes,omitempty"`
+	WeightProperty  string       `json:"weightProperty,omitempty"`
 	AsOf            string       `json:"asOf,omitempty"`
 	OntologyVersion *int64       `json:"ontologyVersion,omitempty"`
 }
@@ -66,18 +71,20 @@ type GraphPathNode struct {
 
 // GraphPathEdge is one traversed relationship step along a shortest path.
 type GraphPathEdge struct {
-	FromObjectType string `json:"fromObjectType"`
-	FromPK         string `json:"fromPk"`
-	ToObjectType   string `json:"toObjectType"`
-	ToPK           string `json:"toPk"`
-	LinkType       string `json:"linkType"`
-	NavName        string `json:"navName"`
+	FromObjectType string   `json:"fromObjectType"`
+	FromPK         string   `json:"fromPk"`
+	ToObjectType   string   `json:"toObjectType"`
+	ToPK           string   `json:"toPk"`
+	LinkType       string   `json:"linkType"`
+	NavName        string   `json:"navName"`
+	Weight         *float64 `json:"weight,omitempty"`
 }
 
 // ShortestPathResult is returned by POST /api/v1/ontologies/{ont}/graph/shortestPath.
 type ShortestPathResult struct {
 	Found           bool            `json:"found"`
 	Hops            int             `json:"hops"`
+	TotalWeight     *float64        `json:"totalWeight,omitempty"`
 	VisitedCount    int             `json:"visitedCount"`
 	Path            []GraphPathNode `json:"path"`
 	Edges           []GraphPathEdge `json:"edges"`
@@ -270,24 +277,166 @@ func (s *Service) ShortestPath(ctx context.Context, c Caller, req ShortestPathRe
 		}
 	}
 
-	type nodeKey struct {
-		typ string
-		pk  string
+	weightProp := strings.TrimSpace(req.WeightProperty)
+	var weightedLinks map[string]*spec.Property
+	if weightProp != "" {
+		var werr error
+		weightedLinks, werr = s.validateWeightedLinkProperty(ont, c, allowedLinks, weightProp)
+		if werr != nil {
+			return nil, werr
+		}
+		if req.From.ObjectType == req.To.ObjectType && req.From.PK == req.To.PK {
+			zero := 0.0
+			res.TotalWeight = &zero
+			return res, nil
+		}
 	}
+
+	fetchLinks := func(typ, pk, nav string) (*Page, error) {
+		if asOf != nil {
+			return s.temporalLinks(ctx, c, ont, typ, pk, nav, 200, *asOf)
+		}
+		return s.Links(ctx, c, req.OntologyVersion, typ, pk, nav, 200)
+	}
+
 	type parentStep struct {
-		prev nodeKey
+		prev dijkstraNodeKey
 		edge GraphPathEdge
 	}
+
+	startKey := dijkstraNodeKey{typ: fromOT.APIName, pk: startView.PK}
+	targetKey := dijkstraNodeKey{typ: toOT.APIName, pk: endView.PK}
+
+	if weightProp != "" {
+		// Weighted Dijkstra shortest path bounded by maxHops and maxVisited.
+		type stateKey struct {
+			node dijkstraNodeKey
+			hops int
+		}
+		dist := map[stateKey]float64{{node: startKey, hops: 0}: 0}
+		bestAtNode := map[dijkstraNodeKey]float64{startKey: 0}
+		visitedNodes := map[dijkstraNodeKey]*ObjectView{startKey: startView}
+		parent := map[stateKey]struct {
+			prev stateKey
+			edge GraphPathEdge
+		}{}
+		pq := &dijkstraHeap{{node: startKey, hops: 0, dist: 0}}
+		heap.Init(pq)
+
+		for pq.Len() > 0 {
+			cur := heap.Pop(pq).(dijkstraItem)
+			curState := stateKey{node: cur.node, hops: cur.hops}
+			if d, ok := dist[curState]; !ok || cur.dist > d+1e-12 {
+				continue
+			}
+			if cur.node == targetKey {
+				var revNodes []dijkstraNodeKey
+				var revEdges []GraphPathEdge
+				walk := curState
+				for walk.node != startKey || walk.hops != 0 {
+					revNodes = append(revNodes, walk.node)
+					st := parent[walk]
+					revEdges = append(revEdges, st.edge)
+					walk = st.prev
+				}
+				revNodes = append(revNodes, startKey)
+				slices.Reverse(revNodes)
+				slices.Reverse(revEdges)
+
+				pathNodes := make([]GraphPathNode, 0, len(revNodes))
+				for _, k := range revNodes {
+					pathNodes = append(pathNodes, nodeFromView(k.typ, visitedNodes[k]))
+				}
+				totalW := cur.dist
+				res.Found = true
+				res.Hops = len(revEdges)
+				res.TotalWeight = &totalW
+				res.VisitedCount = len(visitedNodes)
+				res.Path = pathNodes
+				res.Edges = revEdges
+				return res, nil
+			}
+			if cur.hops >= maxHops {
+				continue
+			}
+			traversals := outgoingTraversals(ont, cur.node.typ, allowedLinks)
+			for _, tr := range traversals {
+				if weightedLinks[tr.linkType] == nil {
+					continue
+				}
+				page, err := fetchLinks(cur.node.typ, cur.node.pk, tr.navName)
+				if err != nil {
+					if isForbiddenErr(err) {
+						continue
+					}
+					return nil, err
+				}
+				for i := range page.Data {
+					nbrView := page.Data[i]
+					w, werr := extractEdgeWeight(&nbrView, tr.linkType, weightProp)
+					if werr != nil {
+						return nil, werr
+					}
+					nbrKey := dijkstraNodeKey{typ: tr.targetType, pk: nbrView.PK}
+					if _, seen := visitedNodes[nbrKey]; !seen {
+						if len(visitedNodes)+1 > maxVisited {
+							return nil, apperr.New(http.StatusUnprocessableEntity, "GRAPH_TRAVERSAL_LIMIT_EXCEEDED",
+								"graph traversal exceeded maxVisited limit (%d nodes); narrow linkTypes or reduce maxHops", maxVisited)
+						}
+						cp := nbrView
+						visitedNodes[nbrKey] = &cp
+					}
+					nextDist := cur.dist + w
+					nextState := stateKey{node: nbrKey, hops: cur.hops + 1}
+					if prevBest, ok := dist[nextState]; ok && nextDist >= prevBest-1e-12 {
+						continue
+					}
+					// Skip dominated states that already reached nbrKey with <= hops and <= dist.
+					dominated := false
+					for h := 0; h <= cur.hops; h++ {
+						if bd, ok := dist[stateKey{node: nbrKey, hops: h}]; ok && bd <= nextDist+1e-12 {
+							dominated = true
+							break
+						}
+					}
+					if dominated {
+						continue
+					}
+					dist[nextState] = nextDist
+					if bn, ok := bestAtNode[nbrKey]; !ok || nextDist < bn {
+						bestAtNode[nbrKey] = nextDist
+					}
+					wCopy := w
+					parent[nextState] = struct {
+						prev stateKey
+						edge GraphPathEdge
+					}{
+						prev: curState,
+						edge: GraphPathEdge{
+							FromObjectType: cur.node.typ,
+							FromPK:         cur.node.pk,
+							ToObjectType:   nbrKey.typ,
+							ToPK:           nbrKey.pk,
+							LinkType:       tr.linkType,
+							NavName:        tr.navName,
+							Weight:         &wCopy,
+						},
+					}
+					heap.Push(pq, dijkstraItem{node: nbrKey, hops: cur.hops + 1, dist: nextDist})
+				}
+			}
+		}
+		res.VisitedCount = len(visitedNodes)
+		return res, nil
+	}
+
 	type queueItem struct {
-		key   nodeKey
+		key   dijkstraNodeKey
 		depth int
 	}
 
-	startKey := nodeKey{typ: fromOT.APIName, pk: startView.PK}
-	targetKey := nodeKey{typ: toOT.APIName, pk: endView.PK}
-
-	visited := map[nodeKey]*ObjectView{startKey: startView}
-	parent := map[nodeKey]parentStep{}
+	visited := map[dijkstraNodeKey]*ObjectView{startKey: startView}
+	parent := map[dijkstraNodeKey]parentStep{}
 	queue := []queueItem{{key: startKey, depth: 0}}
 
 	for len(queue) > 0 {
@@ -298,7 +447,7 @@ func (s *Service) ShortestPath(ctx context.Context, c Caller, req ShortestPathRe
 		}
 		traversals := outgoingTraversals(ont, cur.key.typ, allowedLinks)
 		for _, tr := range traversals {
-			page, err := s.Links(ctx, c, req.OntologyVersion, cur.key.typ, cur.key.pk, tr.navName, 200)
+			page, err := fetchLinks(cur.key.typ, cur.key.pk, tr.navName)
 			if err != nil {
 				// Skip links whose target type is inaccessible to caller without leaking details.
 				if isForbiddenErr(err) {
@@ -308,16 +457,9 @@ func (s *Service) ShortestPath(ctx context.Context, c Caller, req ShortestPathRe
 			}
 			for i := range page.Data {
 				nbrView := page.Data[i]
-				nbrKey := nodeKey{typ: tr.targetType, pk: nbrView.PK}
+				nbrKey := dijkstraNodeKey{typ: tr.targetType, pk: nbrView.PK}
 				if _, seen := visited[nbrKey]; seen {
 					continue
-				}
-				if asOf != nil {
-					histView, herr := fetchNode(nbrKey.typ, nbrKey.pk)
-					if herr != nil {
-						continue
-					}
-					nbrView = *histView
 				}
 				if len(visited)+1 > maxVisited {
 					return nil, apperr.New(http.StatusUnprocessableEntity, "GRAPH_TRAVERSAL_LIMIT_EXCEEDED",
@@ -338,7 +480,7 @@ func (s *Service) ShortestPath(ctx context.Context, c Caller, req ShortestPathRe
 				}
 				if nbrKey == targetKey {
 					// Reconstruct shortest path start -> target.
-					var revKeys []nodeKey
+					var revKeys []dijkstraNodeKey
 					var revEdges []GraphPathEdge
 					walk := targetKey
 					for walk != startKey {
@@ -369,6 +511,129 @@ func (s *Service) ShortestPath(ctx context.Context, c Caller, req ShortestPathRe
 
 	res.VisitedCount = len(visited)
 	return res, nil
+}
+
+type dijkstraNodeKey struct {
+	typ string
+	pk  string
+}
+
+type dijkstraItem struct {
+	node dijkstraNodeKey
+	hops int
+	dist float64
+}
+
+type dijkstraHeap []dijkstraItem
+
+func (h dijkstraHeap) Len() int           { return len(h) }
+func (h dijkstraHeap) Less(i, j int) bool { return h[i].dist < h[j].dist }
+func (h dijkstraHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *dijkstraHeap) Push(x any)        { *h = append(*h, x.(dijkstraItem)) }
+func (h *dijkstraHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+func (s *Service) validateWeightedLinkProperty(ont *spec.CompiledOntology, c Caller, allowedLinks map[string]bool, weightProp string) (map[string]*spec.Property, error) {
+	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
+	matched := map[string]*spec.Property{}
+	for _, lt := range ont.LinkTypes {
+		if len(allowedLinks) > 0 && !allowedLinks[lt.APIName] && !allowedLinks[lt.From.APIName] && !allowedLinks[lt.To.APIName] {
+			continue
+		}
+		var prop *spec.Property
+		var ownerLabel string
+		switch {
+		case lt.JoinTable != nil:
+			prop = lt.Properties[weightProp]
+			ownerLabel = "link:" + lt.APIName
+		case lt.ViaObjectType != nil:
+			if midOT := ont.ObjectTypes[lt.ViaObjectType.ObjectType]; midOT != nil {
+				prop = midOT.Properties[weightProp]
+				ownerLabel = midOT.APIName
+			}
+		}
+		if prop == nil {
+			continue
+		}
+		if prop.Cipher != nil {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"weighted graph traversal cannot use Cipher-encrypted property %s.%s", ownerLabel, weightProp)
+		}
+		if !prop.Type.Base.IsNumeric() {
+			return nil, apperr.BadRequest("INVALID_WEIGHT_PROPERTY",
+				"weightProperty %s.%s must be numeric; got %s", ownerLabel, weightProp, prop.Type)
+		}
+		if !authz.PropertyPermittedByMarkings(prop, c.Markings) {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"weighted graph traversal on %s.%s requires markings %v", ownerLabel, weightProp, prop.Markings)
+		}
+		if authz.NeedsRedaction(prop, level) {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"weighted graph traversal on %s.%s (%s) requires a higher clearance", ownerLabel, weightProp, prop.Sensitivity)
+		}
+		matched[lt.APIName] = prop
+	}
+	if len(matched) == 0 {
+		return nil, apperr.BadRequest("INVALID_WEIGHT_PROPERTY",
+			"no eligible joinTable or viaObjectType link defines numeric weightProperty %q", weightProp)
+	}
+	return matched, nil
+}
+
+func extractEdgeWeight(nbr *ObjectView, linkType, weightProp string) (float64, error) {
+	if nbr == nil {
+		return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+			"missing edge weight %q on link %s", weightProp, linkType)
+	}
+	if slices.Contains(nbr.LinkRedacted, weightProp) {
+		return 0, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+			"edge weight property %q on link %s is masked or redacted for the caller", weightProp, linkType)
+	}
+	raw, ok := nbr.LinkProperties[weightProp]
+	if !ok || raw == nil {
+		return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+			"edge on link %s has missing weight property %q", linkType, weightProp)
+	}
+	var w float64
+	switch v := raw.(type) {
+	case float64:
+		w = v
+	case float32:
+		w = float64(v)
+	case int:
+		w = float64(v)
+	case int64:
+		w = float64(v)
+	case int32:
+		w = float64(v)
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+				"edge on link %s has non-numeric weight %q", linkType, weightProp)
+		}
+		w = f
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+				"edge on link %s has non-numeric weight %q", linkType, weightProp)
+		}
+		w = f
+	default:
+		return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+			"edge on link %s has unsupported weight type %T for %q", linkType, raw, weightProp)
+	}
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 {
+		return 0, apperr.New(http.StatusUnprocessableEntity, "NEGATIVE_EDGE_WEIGHT",
+			"edge on link %s has invalid negative or non-finite weight %v for %q", linkType, w, weightProp)
+	}
+	return w, nil
 }
 
 // GraphTimeline collects chronological state evolution frames for up to MaxGraphTimelineNodes visible objects.

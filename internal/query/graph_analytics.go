@@ -44,6 +44,7 @@ type GraphAnalyticsRequest struct {
 	Algorithms      []string               `json:"algorithms,omitempty"`
 	Directed        bool                   `json:"directed,omitempty"`
 	DampingFactor   float64                `json:"dampingFactor,omitempty"`
+	WeightProperty  string                 `json:"weightProperty,omitempty"`
 	ScenarioID      string                 `json:"scenarioId,omitempty"`
 	CompareBaseline *bool                  `json:"compareBaseline,omitempty"`
 	IncludeEdges    bool                   `json:"includeEdges,omitempty"`
@@ -339,6 +340,8 @@ func (s *Service) extractSecurityTrimmedSubgraph(
 	objectSet *objstore.ObjectSetDef,
 	allowedLinks map[string]bool,
 	maxHops, maxNodes, maxEdges int,
+	weightProp string,
+	weightedLinks map[string]*spec.Property,
 ) (*extractedSubgraph, error) {
 	seedKeys, views, err := s.resolveSubgraphSeeds(ctx, c, ont, version, seeds, objectSet, maxNodes)
 	if err != nil {
@@ -368,6 +371,9 @@ func (s *Service) extractSecurityTrimmedSubgraph(
 		}
 		traversals := outgoingTraversals(ont, cur.key.typ, allowedLinks)
 		for _, tr := range traversals {
+			if weightProp != "" && weightedLinks[tr.linkType] == nil {
+				continue
+			}
 			// Request one above MaxPageSize ceiling or bounded page to detect large fanout.
 			page, err := s.Links(ctx, c, version, cur.key.typ, cur.key.pk, tr.navName, MaxPageSize)
 			if err != nil {
@@ -378,6 +384,15 @@ func (s *Service) extractSecurityTrimmedSubgraph(
 			}
 			for i := range page.Data {
 				nbrView := page.Data[i]
+				var edgeW *float64
+				if weightProp != "" {
+					w, werr := extractEdgeWeight(&nbrView, tr.linkType, weightProp)
+					if werr != nil {
+						return nil, werr
+					}
+					wCopy := w
+					edgeW = &wCopy
+				}
 				nbrKey := graphNodeKey{typ: tr.targetType, pk: nbrView.PK}
 				if _, seen := sg.nodes[nbrKey]; !seen {
 					if len(sg.nodes)+1 > maxNodes {
@@ -390,6 +405,7 @@ func (s *Service) extractSecurityTrimmedSubgraph(
 					queue = append(queue, qItem{key: nbrKey, hop: cur.hop + 1})
 				}
 				edge, ek := canonicalDirectedEdge(ont, cur.key, tr, nbrKey)
+				edge.Weight = edgeW
 				if !sg.edgeIndex[ek] {
 					if len(sg.edges)+1 > maxEdges {
 						return nil, apperr.New(http.StatusUnprocessableEntity, "GRAPH_SUBGRAPH_LIMIT_EXCEEDED",
@@ -459,25 +475,41 @@ func computeSubgraphTopology(
 		idxOf[k] = i
 	}
 
+	type weightedNbr struct {
+		to     int
+		weight float64
+	}
 	inDeg := make([]int, n)
 	outDeg := make([]int, n)
 	outAdj := make([][]int, n)
+	outWeighted := make([][]weightedNbr, n)
 	undirAdj := make([][]int, n)
+	undirWeighted := make([]map[int]float64, n)
 	undirSeen := make([]map[int]bool, n)
 	for i := 0; i < n; i++ {
 		undirSeen[i] = map[int]bool{}
+		undirWeighted[i] = map[int]float64{}
 	}
 
+	hasWeights := false
 	for _, e := range sg.edges {
 		u, okU := idxOf[graphNodeKey{typ: e.FromObjectType, pk: e.FromPK}]
 		v, okV := idxOf[graphNodeKey{typ: e.ToObjectType, pk: e.ToPK}]
 		if !okU || !okV {
 			continue
 		}
+		ew := 1.0
+		if e.Weight != nil {
+			ew = *e.Weight
+			hasWeights = true
+		}
 		outDeg[u]++
 		inDeg[v]++
 		outAdj[u] = append(outAdj[u], v)
+		outWeighted[u] = append(outWeighted[u], weightedNbr{to: v, weight: ew})
 		if u != v {
+			undirWeighted[u][v] += ew
+			undirWeighted[v][u] += ew
 			if !undirSeen[u][v] {
 				undirSeen[u][v] = true
 				undirAdj[u] = append(undirAdj[u], v)
@@ -493,12 +525,35 @@ func computeSubgraphTopology(
 		sort.Ints(undirAdj[i])
 	}
 
-	// 1. PageRank (power iteration with dangling-node redistribution).
+	// 1. PageRank (weighted or unweighted power iteration with dangling-node redistribution).
 	pr := make([]float64, n)
 	if algSet["pagerank"] {
-		prAdj := outAdj
-		if !directed {
-			prAdj = undirAdj
+		prWeighted := make([][]weightedNbr, n)
+		prOutSum := make([]float64, n)
+		if directed {
+			for u := 0; u < n; u++ {
+				if hasWeights {
+					prWeighted[u] = outWeighted[u]
+				} else {
+					for _, v := range outAdj[u] {
+						prWeighted[u] = append(prWeighted[u], weightedNbr{to: v, weight: 1.0})
+					}
+				}
+				for _, wn := range prWeighted[u] {
+					prOutSum[u] += wn.weight
+				}
+			}
+		} else {
+			for u := 0; u < n; u++ {
+				for _, v := range undirAdj[u] {
+					w := 1.0
+					if hasWeights {
+						w = undirWeighted[u][v]
+					}
+					prWeighted[u] = append(prWeighted[u], weightedNbr{to: v, weight: w})
+					prOutSum[u] += w
+				}
+			}
 		}
 		invN := 1.0 / float64(n)
 		for i := 0; i < n; i++ {
@@ -509,7 +564,7 @@ func computeSubgraphTopology(
 			danglingSum := 0.0
 			for i := 0; i < n; i++ {
 				next[i] = (1.0 - damping) * invN
-				if len(prAdj[i]) == 0 {
+				if prOutSum[i] <= 0 {
 					danglingSum += pr[i]
 				}
 			}
@@ -518,13 +573,14 @@ func computeSubgraphTopology(
 				next[i] += danglingShare
 			}
 			for u := 0; u < n; u++ {
-				deg := len(prAdj[u])
-				if deg == 0 {
+				if prOutSum[u] <= 0 {
 					continue
 				}
-				share := damping * pr[u] / float64(deg)
-				for _, v := range prAdj[u] {
-					next[v] += share
+				for _, wn := range prWeighted[u] {
+					if wn.weight <= 0 {
+						continue
+					}
+					next[wn.to] += damping * pr[u] * (wn.weight / prOutSum[u])
 				}
 			}
 			diff := 0.0
@@ -759,7 +815,17 @@ func (s *Service) AnalyzeGraphTopology(ctx context.Context, c Caller, req GraphA
 		}
 	}
 
-	sg, err := s.extractSecurityTrimmedSubgraph(ctx, c, ont, req.OntologyVersion, req.Seeds, req.ObjectSet, allowedLinks, maxHops, maxNodes, maxEdges)
+	weightProp := strings.TrimSpace(req.WeightProperty)
+	var weightedLinks map[string]*spec.Property
+	if weightProp != "" {
+		var werr error
+		weightedLinks, werr = s.validateWeightedLinkProperty(ont, c, allowedLinks, weightProp)
+		if werr != nil {
+			return nil, werr
+		}
+	}
+
+	sg, err := s.extractSecurityTrimmedSubgraph(ctx, c, ont, req.OntologyVersion, req.Seeds, req.ObjectSet, allowedLinks, maxHops, maxNodes, maxEdges, weightProp, weightedLinks)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +853,7 @@ func (s *Service) AnalyzeGraphTopology(ctx context.Context, c Caller, req GraphA
 	compareBaseline := scenarioID != "" && (req.CompareBaseline == nil || *req.CompareBaseline)
 	if compareBaseline {
 		baseCtx := objstore.WithoutScenarioOverlay(ctx)
-		baseSG, berr := s.extractSecurityTrimmedSubgraph(baseCtx, c, ont, req.OntologyVersion, req.Seeds, req.ObjectSet, allowedLinks, maxHops, maxNodes, maxEdges)
+		baseSG, berr := s.extractSecurityTrimmedSubgraph(baseCtx, c, ont, req.OntologyVersion, req.Seeds, req.ObjectSet, allowedLinks, maxHops, maxNodes, maxEdges, weightProp, weightedLinks)
 		if berr != nil {
 			return nil, berr
 		}

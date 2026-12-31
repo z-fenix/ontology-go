@@ -80,6 +80,22 @@ func PropagateDerivedMarkings(ont *CompiledOntology) {
 						}
 					}
 				}
+				if prop.Derived.Aggregate.EdgeProperty != "" {
+					if nav, ok := ont.Navigate(ot.APIName, prop.Derived.Aggregate.Link); ok && nav.Link != nil {
+						if nav.Link.JoinTable != nil {
+							if ep := nav.Link.Properties[prop.Derived.Aggregate.EdgeProperty]; ep != nil {
+								inherited = append(inherited, ep.Markings)
+							}
+						} else if nav.Link.ViaObjectType != nil {
+							if midOT := ont.ObjectTypes[nav.Link.ViaObjectType.ObjectType]; midOT != nil {
+								inherited = append(inherited, midOT.Markings)
+								if ep := midOT.Properties[prop.Derived.Aggregate.EdgeProperty]; ep != nil {
+									inherited = append(inherited, ep.Markings)
+								}
+							}
+						}
+					}
+				}
 			}
 			if prop.Derived.Expr != nil {
 				for _, arg := range prop.Derived.Expr.Args {

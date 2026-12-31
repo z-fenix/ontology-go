@@ -240,6 +240,56 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 		if !ok {
 			return
 		}
+		if d.Aggregate.Property != "" && d.Aggregate.EdgeProperty != "" {
+			c.errf("OT019", prop.Pos, pp+".aggregate",
+				"derived.aggregate on %s.%s cannot set both property and edgeProperty", ot.APIName, prop.APIName)
+			return
+		}
+		var edgeProp *Property
+		edgeSourceLabel := ""
+		if d.Aggregate.EdgeProperty != "" {
+			if crossOnt != "" {
+				c.errf("FD003", prop.Pos, pp+".aggregate.edgeProperty",
+					"cross-ontology derived.aggregate %s.%s cannot use edgeProperty (cross-ontology links have no edge properties)",
+					ot.APIName, prop.APIName)
+				return
+			}
+			if strings.Contains(d.Aggregate.Link, ".") {
+				c.errf("OT019", prop.Pos, pp+".aggregate.edgeProperty",
+					"derived.aggregate.edgeProperty on %s.%s requires a single-hop link; got %q", ot.APIName, prop.APIName, d.Aggregate.Link)
+				return
+			}
+			nav, navOK := c.out.Navigate(ot.APIName, d.Aggregate.Link)
+			if !navOK || nav.Link == nil {
+				c.errf("OT019", prop.Pos, pp+".aggregate.link", "link %q not found on %s", d.Aggregate.Link, ot.APIName)
+				return
+			}
+			switch {
+			case nav.Link.JoinTable != nil:
+				edgeProp = nav.Link.Properties[d.Aggregate.EdgeProperty]
+				edgeSourceLabel = "link " + nav.Link.APIName
+			case nav.Link.ViaObjectType != nil:
+				midOT := c.out.ObjectTypes[nav.Link.ViaObjectType.ObjectType]
+				if midOT != nil {
+					edgeProp = midOT.Properties[d.Aggregate.EdgeProperty]
+					edgeSourceLabel = midOT.APIName
+				}
+			default:
+				c.errf("OT019", prop.Pos, pp+".aggregate.edgeProperty",
+					"derived.aggregate.edgeProperty requires a joinTable or viaObjectType link; %q uses foreignKey", nav.Link.APIName)
+				return
+			}
+			if edgeProp == nil {
+				c.errf("OT019", prop.Pos, pp+".aggregate.edgeProperty",
+					"%s has no edge property %q", edgeSourceLabel, d.Aggregate.EdgeProperty)
+				return
+			}
+			if edgeProp.Cipher != nil || edgeProp.IsDerived() || edgeProp.Type.Base == TVector {
+				c.errf("OT019", prop.Pos, pp+".aggregate.edgeProperty",
+					"edgeProperty %s.%s must be a persisted non-Cipher, non-vector property", edgeSourceLabel, edgeProp.APIName)
+				return
+			}
+		}
 		if crossOnt != "" && d.Aggregate.Property != "" {
 			if tp := targetOT.Properties[d.Aggregate.Property]; tp != nil && (tp.IsDerived() || tp.DerivedFrom != "" || tp.Cipher != nil || tp.Type.Base == TVector) {
 				c.errf("FD003", prop.Pos, pp+".aggregate.property",
@@ -250,47 +300,55 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 		}
 		op := strings.ToLower(strings.TrimSpace(d.Aggregate.Op))
 		d.Aggregate.Op = op
+		aggTargetProp := targetOT.Properties[d.Aggregate.Property]
+		aggTargetLabel := targetOT.APIName
+		aggFieldPath := pp + ".aggregate.property"
+		aggFieldName := d.Aggregate.Property
+		if edgeProp != nil {
+			aggTargetProp = edgeProp
+			aggTargetLabel = edgeSourceLabel
+			aggFieldPath = pp + ".aggregate.edgeProperty"
+			aggFieldName = d.Aggregate.EdgeProperty
+		}
 		switch op {
 		case "count":
 			if prop.Type.Base != TLong && prop.Type.Base != TInteger {
 				c.errf("OT019", prop.Pos, pp+".aggregate.op", "count derived property %s.%s must have type integer or long; got %s", ot.APIName, prop.APIName, prop.Type)
 			}
-			if d.Aggregate.Property != "" {
-				if tp := targetOT.Properties[d.Aggregate.Property]; tp == nil || tp.Type.Base == TVector {
+			if aggFieldName != "" {
+				if aggTargetProp == nil || aggTargetProp.Type.Base == TVector {
 					code := "OT019"
 					if crossOnt != "" {
 						code = "FD003"
 					}
-					c.errf(code, prop.Pos, pp+".aggregate.property", "target %s has no queryable property %q", targetOT.APIName, d.Aggregate.Property)
+					c.errf(code, prop.Pos, aggFieldPath, "target %s has no queryable property %q", aggTargetLabel, aggFieldName)
 				}
 			}
 		case "sum", "avg":
-			tp := targetOT.Properties[d.Aggregate.Property]
 			switch {
-			case d.Aggregate.Property == "" || tp == nil:
+			case aggFieldName == "" || aggTargetProp == nil:
 				code := "OT019"
 				if crossOnt != "" {
 					code = "FD003"
 				}
-				c.errf(code, prop.Pos, pp+".aggregate.property", "%s requires a valid numeric property on %s", op, targetOT.APIName)
-			case !tp.Type.Base.IsNumeric():
-				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a numeric property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
+				c.errf(code, prop.Pos, aggFieldPath, "%s requires a valid numeric property on %s", op, aggTargetLabel)
+			case !aggTargetProp.Type.Base.IsNumeric():
+				c.errf("OT019", prop.Pos, aggFieldPath, "%s requires a numeric property; %s.%s is %s", op, aggTargetLabel, aggTargetProp.APIName, aggTargetProp.Type)
 			case !prop.Type.Base.IsNumeric():
 				c.errf("OT019", prop.Pos, pp+".aggregate.op", "%s derived property %s.%s must have a numeric type; got %s", op, ot.APIName, prop.APIName, prop.Type)
 			}
 		case "min", "max":
-			tp := targetOT.Properties[d.Aggregate.Property]
 			switch {
-			case d.Aggregate.Property == "" || tp == nil:
+			case aggFieldName == "" || aggTargetProp == nil:
 				code := "OT019"
 				if crossOnt != "" {
 					code = "FD003"
 				}
-				c.errf(code, prop.Pos, pp+".aggregate.property", "%s requires a valid property on %s", op, targetOT.APIName)
-			case !tp.Type.Base.IsScalar() || tp.Type.Base == TBoolean:
-				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires an orderable scalar property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
-			case prop.Type.Base != tp.Type.Base:
-				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s derived property %s.%s has base type %s, want %s", op, ot.APIName, prop.APIName, prop.Type.Base, tp.Type.Base)
+				c.errf(code, prop.Pos, aggFieldPath, "%s requires a valid property on %s", op, aggTargetLabel)
+			case !aggTargetProp.Type.Base.IsScalar() || aggTargetProp.Type.Base == TBoolean:
+				c.errf("OT019", prop.Pos, aggFieldPath, "%s requires an orderable scalar property; %s.%s is %s", op, aggTargetLabel, aggTargetProp.APIName, aggTargetProp.Type)
+			case prop.Type.Base != aggTargetProp.Type.Base:
+				c.errf("OT019", prop.Pos, aggFieldPath, "%s derived property %s.%s has base type %s, want %s", op, ot.APIName, prop.APIName, prop.Type.Base, aggTargetProp.Type.Base)
 			}
 		default:
 			c.errf("OT019", prop.Pos, pp+".aggregate.op", "aggregate.op must be count, sum, avg, min or max; got %q", d.Aggregate.Op)
@@ -641,6 +699,15 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 			if tgt := walkLink(d.Aggregate.Link); tgt != "" {
 				if d.Aggregate.Property != "" {
 					walk(propNode{tgt, d.Aggregate.Property})
+				}
+				if d.Aggregate.EdgeProperty != "" {
+					if nav, ok := o.Navigate(u.typ, d.Aggregate.Link); ok && nav.Link != nil {
+						if nav.Link.ViaObjectType != nil {
+							walk(propNode{nav.Link.ViaObjectType.ObjectType, d.Aggregate.EdgeProperty})
+						} else if nav.Link.JoinTable != nil {
+							fields = append(fields, DerivedRef{Type: "link:" + nav.Link.APIName, Field: d.Aggregate.EdgeProperty})
+						}
+					}
 				}
 				if d.Aggregate.Where != nil && d.Aggregate.Where.Field != "" {
 					walk(propNode{tgt, d.Aggregate.Where.Field})

@@ -4041,12 +4041,12 @@ paths:
         type: string
     post:
       operationId: exportObjects
-      summary: Export governed objects as watermarked CSV or Excel workbook (<= 50,000 rows, strips __redacted, 428 on sensitive)
+      summary: Export governed objects as watermarked CSV, Excel workbook, or Apache Parquet (<= 50,000 rows, strips __redacted, 428 on sensitive)
       tags:
       - objects
       responses:
         '200':
-          description: Watermarked CSV or XLSX attachment stream.
+          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream (Parquet embeds watermark fields in Footer Key-Value Metadata).
         '202':
           description: Queued for Four-Eyes export approval when exceeding organization threshold.
         '428':
@@ -4060,12 +4060,12 @@ paths:
         type: string
     post:
       operationId: exportObjectSet
-      summary: Export a dynamic ObjectSet AST as watermarked CSV or Excel workbook
+      summary: Export a dynamic ObjectSet AST (including polymorphic @InterfaceType sets) as watermarked CSV, Excel workbook, or Apache Parquet
       tags:
       - objectSets
       responses:
         '200':
-          description: Watermarked CSV or XLSX attachment stream.
+          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream.
         '202':
           description: Queued for Four-Eyes export approval.
         '428':
@@ -4084,12 +4084,12 @@ paths:
         type: string
     post:
       operationId: exportSavedObjectSet
-      summary: Export a persisted SavedObjectSet as watermarked CSV or Excel workbook
+      summary: Export a persisted SavedObjectSet as watermarked CSV, Excel workbook, or Apache Parquet
       tags:
       - objectSets
       responses:
         '200':
-          description: Watermarked CSV or XLSX attachment stream.
+          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream.
         '202':
           description: Queued for Four-Eyes export approval.
         '428':
@@ -4180,7 +4180,7 @@ paths:
       - objects
       responses:
         '200':
-          description: Watermarked CSV or XLSX attachment stream.
+          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream.
   /api/v1/ontologies/{ont}/graph/shortestPath:
     parameters:
     - name: ont
@@ -4190,14 +4190,16 @@ paths:
         type: string
     post:
       operationId: graphShortestPath
-      summary: Security-trimmed BFS shortest path between two ontology objects (maxHops<=5, maxVisited<=2000)
+      summary: Security-trimmed BFS or weighted Dijkstra shortest path between two ontology objects (maxHops<=5, maxVisited<=2000, optional numeric edge weightProperty)
       tags:
       - graph
       responses:
         '200':
-          description: Shortest path result with traversed nodes and edges.
+          description: Shortest path result with traversed nodes, edges, optional per-edge weight, and totalWeight.
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
-          description: Traversal exceeded maxVisited limit (GRAPH_TRAVERSAL_LIMIT_EXCEEDED).
+          description: Traversal exceeded maxVisited limit (GRAPH_TRAVERSAL_LIMIT_EXCEEDED) or encountered negative/missing edge weight (NEGATIVE_EDGE_WEIGHT).
   /api/v1/ontologies/{ont}/graph/timeline:
     parameters:
     - name: ont
@@ -4239,16 +4241,18 @@ paths:
         type: string
     post:
       operationId: graphAnalytics
-      summary: Run security-trimmed subgraph topology algorithms (PageRank, degree, Brandes betweenness centrality, connected components) with optional CoW Scenario split delta
+      summary: Run security-trimmed subgraph topology algorithms (unweighted or weighted PageRank via weightProperty, degree, Brandes betweenness centrality, connected components) with optional CoW Scenario split delta
       tags:
       - graph
       responses:
         '200':
           description: Ranked node centrality metrics, weakly connected components, and optional CoW Scenario split deltas.
         '400':
-          description: Invalid seeds/objectSet, maxHops (>5), or unsupported algorithm.
+          description: Invalid seeds/objectSet, maxHops (>5), unsupported algorithm, or invalid weightProperty.
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
-          description: Subgraph exceeded hard limit of 10,000 visible nodes or 50,000 edges (GRAPH_SUBGRAPH_LIMIT_EXCEEDED).
+          description: Subgraph exceeded hard limit of 10,000 visible nodes / 50,000 edges (GRAPH_SUBGRAPH_LIMIT_EXCEEDED) or encountered negative edge weight (NEGATIVE_EDGE_WEIGHT).
   /api/v1/ontologies/{ont}/graph/motifs:
     parameters:
     - name: ont
@@ -4279,16 +4283,18 @@ paths:
         type: string
     post:
       operationId: timeseriesFormula
-      summary: Evaluate pure-Go stateless timeseries formula pipeline (rolling stats, derivative, cumsum, shift, binaryOp, zscoreAnomaly, detectWindows, convertUnit, deterministic linear/holt_winters forecast)
+      summary: Evaluate pure-Go stateless unit-aware timeseries formula pipeline (rolling stats, derivative, cumsum, shift, unit-checked binaryOp, zscoreAnomaly, detectWindows, detectAnomalies rolling_zscore/rolling_mad, convertUnit, linear/holt_winters forecast)
       tags:
       - objects
       responses:
         '200':
-          description: Evaluated input and derived timeseries curves with optional anomaly bands, forecast 80%/95% confidence bounds, and detected contiguous TimeWindows.
+          description: Evaluated input and derived timeseries curves with unit/dimension metadata, optional anomaly bands, forecast 80%/95% confidence bounds, and detected contiguous TimeWindows.
         '400':
           description: Invalid formula pipeline step or parameter.
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Incompatible physical dimensions in add/sub or target unit conversion (INCOMPATIBLE_PHYSICAL_UNITS).
   /api/v1/ontologies/{ont}/timeseries/correlate:
     parameters:
     - name: ont
@@ -4298,16 +4304,18 @@ paths:
         type: string
     post:
       operationId: timeseriesCorrelate
-      summary: Compute Pearson and Spearman cross-correlation curves across [-maxLagSteps, +maxLagSteps] (<= 120) between two authorized timeseries
+      summary: Compute unit-aware Pearson and Spearman cross-correlation curves across [-maxLagSteps, +maxLagSteps] (<= 120) between two authorized timeseries (auto-aligns same-dimension units; set allowCrossDimension=true to correlate distinct physical dimensions)
       tags:
       - objects
       responses:
         '200':
-          description: Lag correlation curves with optimal Pearson and Spearman lead/lag offsets.
+          description: Lag correlation curves with unit/dimension alignment metadata and optimal Pearson and Spearman lead/lag offsets.
         '400':
           description: Invalid interval, timestamps, or maxLagSteps (>120).
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Distinct physical dimensions without allowCrossDimension=true (INCOMPATIBLE_PHYSICAL_UNITS).
   /api/v1/ontologies/{ont}/timeseries/events-overlay:
     parameters:
     - name: ont
@@ -5777,6 +5785,9 @@ components:
               $ref: '#/components/schemas/ObjectSetDef'
             link:
               type: string
+            edgeWhere:
+              $ref: '#/components/schemas/Where'
+              description: Optional predicate evaluated against single-hop joinTable or viaObjectType link edge properties with anti-side-channel masking enforcement.
         spatialSearchAround:
           type: object
           required:

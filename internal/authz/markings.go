@@ -202,6 +202,43 @@ func RedactLinkWithMarkings(lt *spec.LinkType, props map[string]any, level spec.
 	return out, redacted
 }
 
+// RedactLinkWithMasking applies sensitivity clearance, Mandatory CBAC Markings, and cell-level
+// dynamic ABAC maskingPolicy (LT010) to joinTable link edge properties.
+func RedactLinkWithMasking(lt *spec.LinkType, props map[string]any, level spec.Sensitivity, callerMarkings []string, actor ActorContext) (map[string]any, []string, error) {
+	out, redacted := RedactLinkWithMarkings(lt, props, level, callerMarkings)
+	if lt == nil || len(out) == 0 {
+		return out, redacted, nil
+	}
+	redSet := make(map[string]bool, len(redacted))
+	for _, r := range redacted {
+		redSet[r] = true
+	}
+	synOT := &spec.ObjectType{
+		APIName:       "link:" + lt.APIName,
+		Properties:    lt.Properties,
+		PropertyOrder: lt.PropertyOrder,
+	}
+	for _, pn := range lt.PropertyOrder {
+		p := lt.Properties[pn]
+		if p == nil || p.MaskingPolicy == nil || redSet[pn] {
+			continue
+		}
+		unmasked, _, _, err := MatchPropertyMasking(synOT, p, actor, props)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !unmasked {
+			if _, present := out[pn]; present {
+				out[pn] = ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), out[pn])
+			}
+			redSet[pn] = true
+			redacted = append(redacted, pn)
+		}
+	}
+	sort.Strings(redacted)
+	return out, redacted, nil
+}
+
 // ObjectEffectiveMarkings returns the combined schema + instance markings for an object.
 func ObjectEffectiveMarkings(ot *spec.ObjectType, instanceMarkings []string) []string {
 	if ot == nil {

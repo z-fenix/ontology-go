@@ -157,6 +157,7 @@ export interface QuiverCardConfig {
   formulaBinaryOp?: "add" | "sub" | "mul" | "div";
   formulaSecondPk?: string;
   formulaDetectMode?: "threshold" | "zscore";
+  formulaAnomalyMethod?: "rolling_zscore" | "rolling_mad";
   formulaThresholdOp?: "gt" | "gte" | "lt" | "lte";
   formulaThresholdValue?: number;
   formulaMinDuration?: string;
@@ -172,6 +173,7 @@ export interface QuiverCardConfig {
   correlateRightProperty?: string;
   correlateRightPk?: string;
   correlateMaxLag?: number;
+  correlateAllowCrossDimension?: boolean;
   // fleet timeseries rollup
   rollupPerObjectAgg?: "avg" | "min" | "max" | "sum" | "last";
   rollupGroupBy?: string;
@@ -684,6 +686,12 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             } else if (op === "zscoreAnomaly") {
               step.window = Math.max(2, Number(card.formulaWindow) || 5);
               step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 2.0;
+            } else if (op === "detectAnomalies") {
+              step.method = card.formulaAnomalyMethod || "rolling_zscore";
+              step.window = Math.max(3, Number(card.formulaWindow) || 10);
+              step.sigma = Number(card.formulaSigma) > 0 ? Number(card.formulaSigma) : 3.0;
+              if (card.formulaMinDuration) step.minDuration = card.formulaMinDuration;
+              if (card.formulaMaxGap) step.maxGap = card.formulaMaxGap;
             } else if (op === "shift") {
               step.shift = card.formulaShift || "1h";
             } else if (op === "convertUnit") {
@@ -783,6 +791,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             interval: card.tsInterval || "1h",
             agg: card.tsAgg || "avg",
             maxLagSteps: Math.max(0, Math.min(120, Number(card.correlateMaxLag) || 12)),
+            ...(card.correlateAllowCrossDimension ? { allowCrossDimension: true } : {}),
           });
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, tsCorrelate: cRes } }));
           return;
@@ -2086,6 +2095,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                             }
                           >
                             <option value="zscoreAnomaly">{t("quiverFormula.opZscoreAnomaly")}</option>
+                            <option value="detectAnomalies">{t("quiverFormula.opDetectAnomalies")}</option>
                             <option value="detectWindows">{t("quiverFormula.opDetectWindows")}</option>
                             <option value="rollingMean">{t("quiverFormula.opRollingMean")}</option>
                             <option value="rollingStd">{t("quiverFormula.opRollingStd")}</option>
@@ -2104,19 +2114,23 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           card.formulaOp === "rollingMin" ||
                           card.formulaOp === "rollingMax" ||
                           !card.formulaOp ||
-                          card.formulaOp === "zscoreAnomaly") && (
+                          card.formulaOp === "zscoreAnomaly" ||
+                          card.formulaOp === "detectAnomalies") && (
                           <div>
                             <FieldLabel>{t("quiverFormula.windowLabel")}</FieldLabel>
                             <Input
                               type="number"
-                              min={2}
+                              min={card.formulaOp === "detectAnomalies" ? 3 : 2}
                               max={200}
-                              value={String(card.formulaWindow ?? 5)}
+                              value={String(card.formulaWindow ?? (card.formulaOp === "detectAnomalies" ? 10 : 5))}
                               onChange={(e) => updateCard(card.id, { formulaWindow: Number(e.target.value) || 5 })}
                             />
                           </div>
                         )}
-                        {(!card.formulaOp || card.formulaOp === "zscoreAnomaly" || (card.formulaOp === "detectWindows" && card.formulaDetectMode === "zscore")) && (
+                        {(!card.formulaOp ||
+                          card.formulaOp === "zscoreAnomaly" ||
+                          card.formulaOp === "detectAnomalies" ||
+                          (card.formulaOp === "detectWindows" && card.formulaDetectMode === "zscore")) && (
                           <div>
                             <FieldLabel>{t("quiverFormula.sigmaLabel")}</FieldLabel>
                             <Input
@@ -2124,9 +2138,27 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               step="0.1"
                               min={0.5}
                               max={6}
-                              value={String(card.formulaSigma ?? 2.0)}
+                              value={String(card.formulaSigma ?? (card.formulaOp === "detectAnomalies" ? 3.0 : 2.0))}
                               onChange={(e) => updateCard(card.id, { formulaSigma: Number(e.target.value) || 2.0 })}
                             />
+                          </div>
+                        )}
+                        {card.formulaOp === "detectAnomalies" && (
+                          <div>
+                            <FieldLabel>{t("quiverFormula.anomalyMethodLabel")}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={card.formulaAnomalyMethod || "rolling_zscore"}
+                              onChange={(e) =>
+                                updateCard(card.id, {
+                                  formulaAnomalyMethod: e.target.value as "rolling_zscore" | "rolling_mad",
+                                })
+                              }
+                              data-testid="quiver-formula-anomaly-method"
+                            >
+                              <option value="rolling_zscore">{t("quiverFormula.methodRollingZscore")}</option>
+                              <option value="rolling_mad">{t("quiverFormula.methodRollingMad")}</option>
+                            </Select>
                           </div>
                         )}
                         {card.formulaOp === "detectWindows" && (
@@ -2548,6 +2580,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                           data-testid="quiver-correlate-max-lag"
                         />
                       </div>
+                      <label className="sm:col-span-6 inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer" style={{ color: "var(--text-secondary)" }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(card.correlateAllowCrossDimension)}
+                          onChange={(e) => updateCard(card.id, { correlateAllowCrossDimension: e.target.checked })}
+                          data-testid="quiver-correlate-allow-cross-dim"
+                        />
+                        <span>{t("quiverAdvanced.correlateAllowCrossDim")}</span>
+                      </label>
                     </div>
                   )}
 
@@ -2806,11 +2847,17 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                       }));
                       return (
                         <div className="flex flex-col gap-2">
-                          {derived && derived.op === "zscoreAnomaly" && (
-                            <div className="flex items-center gap-2">
+                          {derived && (derived.op === "zscoreAnomaly" || derived.op === "detectAnomalies") && (
+                            <div className="flex flex-wrap items-center gap-2">
                               <Badge tone={(derived.anomalyCount ?? 0) > 0 ? "red" : "green"} data-testid="quiver-formula-anomaly-badge">
                                 {t("quiverFormula.anomaliesBadge", { count: derived.anomalyCount ?? 0 })}
                               </Badge>
+                              {derived.dimension && (
+                                <Badge tone="neutral" mono>
+                                  {t("quiverFormula.dimensionBadge", { dimension: derived.dimension })}
+                                  {derived.unit ? ` (${derived.unit})` : ""}
+                                </Badge>
+                              )}
                             </div>
                           )}
                           {derived && derived.op === "forecast" && (
@@ -2833,7 +2880,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                                   <YAxis tick={{ fontSize: 11 }} />
                                   <Tooltip />
                                   <Legend />
-                                  {primary && card.formulaOp !== "zscoreAnomaly" && card.formulaOp !== "forecast" && (
+                                  {primary && card.formulaOp !== "zscoreAnomaly" && card.formulaOp !== "detectAnomalies" && card.formulaOp !== "forecast" && (
                                     <Line type="monotone" dataKey="primary" stroke="#94a3b8" strokeDasharray="4 4" strokeWidth={1.5} dot={false} />
                                   )}
                                   <Line type="monotone" dataKey="derived" stroke="#2563eb" strokeWidth={2} dot={false} connectNulls />
@@ -2846,9 +2893,9 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                                       <Line type="monotone" dataKey="lower95" stroke="#64748b" strokeDasharray="3 3" strokeWidth={1} dot={false} />
                                     </>
                                   )}
-                                  {(card.formulaOp === "zscoreAnomaly" || card.formulaOp === "detectWindows") && (
+                                  {(card.formulaOp === "zscoreAnomaly" || card.formulaOp === "detectAnomalies" || card.formulaOp === "detectWindows") && (
                                     <>
-                                      {card.formulaOp === "zscoreAnomaly" && (
+                                      {(card.formulaOp === "zscoreAnomaly" || card.formulaOp === "detectAnomalies") && (
                                         <>
                                           <Line type="monotone" dataKey="upperBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
                                           <Line type="monotone" dataKey="lowerBand" stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} dot={false} />
@@ -2861,10 +2908,13 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               </ResponsiveContainer>
                             )}
                           </div>
-                          {derived && (derived.op === "detectWindows" || (derived.windows && derived.windows.length > 0)) && (
+                          {derived &&
+                            (derived.op === "detectWindows" ||
+                              derived.op === "detectAnomalies" ||
+                              ((derived.detectedWindows ?? derived.windows)?.length ?? 0) > 0) && (
                             <QuiverDetectedWindowsTable
                               session={session}
-                              windows={derived.windows ?? []}
+                              windows={derived.detectedWindows ?? derived.windows ?? []}
                               truncated={derived.windowsTruncated}
                               unit={derived.unit}
                             />

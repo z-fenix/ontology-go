@@ -164,6 +164,7 @@ export function GovernedExportModal({
             >
               <option value="csv">{t("governedExport.formatCsv")}</option>
               <option value="xlsx">{t("governedExport.formatXlsx")}</option>
+              <option value="parquet">{t("governedExport.formatParquet")}</option>
             </Select>
           </div>
           <div>
@@ -179,6 +180,14 @@ export function GovernedExportModal({
             />
           </div>
         </div>
+
+        {format === "parquet" && (
+          <Callout tone="info">
+            <span className="text-[11.5px]" data-testid="governed-export-parquet-hint">
+              {t("governedExport.parquetFooterHint")}
+            </span>
+          </Callout>
+        )}
 
         <div>
           <FieldLabel required={needs428}>{t("governedExport.justificationLabel")}</FieldLabel>

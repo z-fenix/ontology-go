@@ -8,8 +8,14 @@ import type { NL2QueryFilterChip, NL2QueryResult } from "../types";
 export interface NL2QueryBarProps {
   session: SessionConfig;
   objectType?: string;
+  interfaces?: string[];
   compact?: boolean;
-  onApply: (plan: NL2QueryResult, chips: NL2QueryFilterChip[], effectiveWhere?: Record<string, unknown>) => void;
+  onApply: (
+    plan: NL2QueryResult,
+    chips: NL2QueryFilterChip[],
+    effectiveWhere?: Record<string, unknown>,
+    effectiveObjectSet?: Record<string, unknown>,
+  ) => void;
   onClear?: () => void;
 }
 
@@ -48,10 +54,11 @@ export function buildWhereFromNL2Chips(
   return { and: clauses };
 }
 
-export function NL2QueryBar({ session, objectType, compact = false, onApply, onClear }: NL2QueryBarProps) {
+export function NL2QueryBar({ session, objectType, interfaces = [], compact = false, onApply, onClear }: NL2QueryBarProps) {
   const { t } = useTranslation();
   const [queryText, setQueryText] = useState("");
   const [mode, setMode] = useState<"live" | "deterministic">("live");
+  const [selectedInterface, setSelectedInterface] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [plan, setPlan] = useState<NL2QueryResult | null>(null);
@@ -65,7 +72,11 @@ export function NL2QueryBar({ session, objectType, compact = false, onApply, onC
     try {
       const res = await nl2query(session, {
         ontology: session.ontology,
-        objectType: objectType || undefined,
+        ...(selectedInterface
+          ? { interfaceType: selectedInterface }
+          : objectType
+            ? { objectType }
+            : {}),
         query: q,
         mode,
       });
@@ -87,11 +98,14 @@ export function NL2QueryBar({ session, objectType, compact = false, onApply, onC
   const handleConfirmApply = () => {
     if (!plan) return;
     const effectiveWhere = buildWhereFromNL2Chips(reviewedChips, plan);
-    onApply(plan, reviewedChips, effectiveWhere);
+    const isGraphOrPolymorphic = Boolean((plan.hops && plan.hops.length > 0) || plan.interfaceType);
+    const effectiveObjectSet = isGraphOrPolymorphic ? plan.objectSet : undefined;
+    onApply(plan, reviewedChips, effectiveWhere, effectiveObjectSet);
   };
 
   const handleReset = () => {
     setQueryText("");
+    setSelectedInterface("");
     setPlan(null);
     setReviewedChips([]);
     setErrorMsg("");
@@ -122,6 +136,21 @@ export function NL2QueryBar({ session, objectType, compact = false, onApply, onC
           placeholder={t("nl2query.placeholder")}
           data-testid="nl2query-input"
         />
+        {interfaces.length > 0 && (
+          <Select
+            value={selectedInterface}
+            onChange={(e) => setSelectedInterface(e.target.value)}
+            className="h-8 text-[11.5px]"
+            data-testid="nl2query-interface-select"
+          >
+            <option value="">{t("nl2query.targetAllAuto")}</option>
+            {interfaces.map((ifName) => (
+              <option key={ifName} value={ifName}>
+                @{ifName}
+              </option>
+            ))}
+          </Select>
+        )}
         <Select
           value={mode}
           onChange={(e) => setMode(e.target.value as "live" | "deterministic")}
@@ -163,9 +192,14 @@ export function NL2QueryBar({ session, objectType, compact = false, onApply, onC
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-              <Badge tone="blue" mono>
-                {plan.objectType}
+              <Badge tone={plan.interfaceType ? "ai" : "blue"} mono data-testid="nl2query-target-badge">
+                {plan.interfaceType ? `@${plan.interfaceType}` : plan.objectType}
               </Badge>
+              {plan.hops && plan.hops.length > 0 && (
+                <Badge tone="green" mono data-testid="nl2query-hops-count-badge">
+                  {t("nl2query.hopsCountBadge", { count: plan.hops.length })}
+                </Badge>
+              )}
               <Badge tone={plan.mode === "live" ? "ai" : "neutral"} mono>
                 {plan.mode}
               </Badge>
@@ -181,6 +215,28 @@ export function NL2QueryBar({ session, objectType, compact = false, onApply, onC
               {t("nl2query.applyBtn")}
             </Button>
           </div>
+
+          {plan.hops && plan.hops.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="nl2query-hops-list">
+              {plan.hops.map((hop) => (
+                <div key={hop.id} className="inline-flex flex-wrap items-center gap-1">
+                  <Badge tone="green" mono className="text-[11px]" data-testid={`nl2query-hop-${hop.link}`}>
+                    → {hop.summary}
+                  </Badge>
+                  {hop.edgeChips?.map((ec) => (
+                    <Badge key={ec.id} tone="amber" className="text-[11px]" data-testid={`nl2query-edge-chip-${ec.field}`}>
+                      {t("nl2query.edgeFilterBadge")}: {ec.summary}
+                    </Badge>
+                  ))}
+                  {hop.targetChips?.map((tc) => (
+                    <Badge key={tc.id} tone="blue" className="text-[11px]" data-testid={`nl2query-target-chip-${tc.field}`}>
+                      {tc.summary}
+                    </Badge>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-1.5">
             {reviewedChips.length > 0 ? (
