@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"testing"
@@ -19,9 +20,26 @@ import (
 	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
+
+type spatialOrgSecrets map[string]string
+
+func (s spatialOrgSecrets) Secret(_ context.Context, ref string) (string, error) {
+	if v, ok := s[ref]; ok {
+		return v, nil
+	}
+	return "", secrets.ErrNotFound
+}
+
+func (s spatialOrgSecrets) OrganizationSecret(_ context.Context, ref string) (string, error) {
+	if v, ok := s[ref]; ok {
+		return v, nil
+	}
+	return "", secrets.ErrNotFound
+}
 
 type spatialAuthzStub struct {
 	deny map[string]bool
@@ -44,7 +62,7 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	files, ld := spec.LoadFS(fstest.MapFS{
 		"ontology.yaml": {Data: []byte(`ontology:
@@ -53,7 +71,7 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
   connectors:
     extPg:
       kind: postgres
-      dsnRef: env://ONTO_DB_DSN
+      dsnRef: vault://extPg
 `)},
 		"objects.yaml": {Data: []byte(`objectTypes:
   - apiName: StormZone
@@ -202,6 +220,22 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 			Changes: map[string]any{"tail": "AC-ORGB", "currentPosition": map[string]any{"lat": 31.2304, "lon": 121.4737}, "fuelPct": 99.0, "status": "AIRBORNE"}},
 	})
 
+	srcDSN, srcPool := sourceDatabase(t)
+	srcURL, err := url.Parse(srcDSN)
+	if err != nil {
+		t.Fatalf("parse source DSN: %v", err)
+	}
+	egress := secrets.NewEgressStore(pool)
+	if _, err := egress.UpsertPolicy(ctxA, "test", secrets.EgressPolicy{AllowedHosts: []string{srcURL.Hostname()}}); err != nil {
+		t.Fatalf("upsert egress policy: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM oms.egress_policy WHERE org_id = $1`, orgA)
+	})
+	vexec := NewVirtualTableExecutor(spatialOrgSecrets{"vault://extPg": srcDSN}, pool)
+	vexec.Egress = egress
+	t.Cleanup(vexec.Close)
+
 	fgaDeny := &spatialAuthzStub{
 		deny: map[string]bool{
 			"user:hq_ops|viewer|" + authz.ObjectName(ctxA, "aircraft", "AC-IN-SHA-DENY"): true,
@@ -213,7 +247,7 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 		Authz:      fgaDeny,
 		Clearances: authz.Clearances{},
 		Compass:    compassguard.New(pool),
-		Virtual:    NewVirtualTableExecutor(nil, pool),
+		Virtual:    vexec,
 	}
 
 	hqCaller := Caller{ID: "hq_ops", OrgID: orgA, Kind: "USER", Clearance: "CONFIDENTIAL", Department: "HQ", Groups: []string{"hq_ops"}}
@@ -283,14 +317,14 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 	}
 
 	// 4. Cross-storage VIRTUAL <-> MATERIALIZED spatialSearchAround (bounding box SQL pre-filter + exact geometry + dual-side authz).
-	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS public.v_radar (id TEXT PRIMARY KEY, pos JSONB)`); err != nil {
+	if _, err := srcPool.Exec(ctx, `CREATE TABLE IF NOT EXISTS public.v_radar (id TEXT PRIMARY KEY, pos JSONB)`); err != nil {
 		t.Fatalf("create virtual radar table: %v", err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS public.v_radar`) })
-	if _, err := pool.Exec(ctx, `TRUNCATE TABLE public.v_radar`); err != nil {
+	t.Cleanup(func() { _, _ = srcPool.Exec(context.Background(), `DROP TABLE IF EXISTS public.v_radar`) })
+	if _, err := srcPool.Exec(ctx, `TRUNCATE TABLE public.v_radar`); err != nil {
 		t.Fatalf("truncate v_radar: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := srcPool.Exec(ctx, `
 INSERT INTO public.v_radar (id, pos) VALUES
   ('RADAR-SHA', '{"lat": 31.2304, "lon": 121.4737}'::jsonb),
   ('RADAR-FAR', '{"lat": 48.8566, "lon": 2.3522}'::jsonb)`); err != nil {

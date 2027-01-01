@@ -331,11 +331,11 @@ func (p *PGExportStore) CompleteExportJob(ctx context.Context, ontology, id stri
 	err := tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 UPDATE query.export_job
-SET status = 'COMPLETED', row_count = $4, processed_rows = $4, redacted_columns = $5, markings_seen = $6,
-    watermark_digest = $7, completed_at = now(), updated_at = now()
+SET status = 'COMPLETED', row_count = $4, processed_rows = $5, redacted_columns = $6, markings_seen = $7,
+    watermark_digest = $8, completed_at = now(), updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
 RETURNING `+exportJobSelectCols,
-			orgID, ontology, id, rowCount, redacted, markings, digest)
+			orgID, ontology, id, rowCount, int64(rowCount), redacted, markings, digest)
 		j, err := scanExportJob(row)
 		if err != nil {
 			return err

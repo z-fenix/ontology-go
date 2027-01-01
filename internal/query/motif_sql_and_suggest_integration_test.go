@@ -31,7 +31,7 @@ func TestSQLMotifsPushdownAndPGTrgmSuggestIntegration(t *testing.T) {
 
 	files, ld := spec.LoadFS(fstest.MapFS{
 		"ontology.yaml": {Data: []byte("ontology:\n  apiName: motif_suggest_it\n  displayName: Motif & Suggest IT\n")},
-		"types.yaml": {Data: []byte(`objectTypes:
+		"objects.yaml": {Data: []byte(`objectTypes:
   - apiName: Supplier
     primaryKey: id
     titleProperty: name
@@ -54,17 +54,16 @@ func TestSQLMotifsPushdownAndPGTrgmSuggestIntegration(t *testing.T) {
       id: { type: string, required: true }
       name: { type: string, required: true }
       partId: { type: string }
-linkTypes:
+`)},
+		"links.yaml": {Data: []byte(`linkTypes:
   - apiName: supplierParts
-    from: { objectType: Supplier, apiName: parts }
-    to: { objectType: Part, apiName: supplier }
-    cardinality: ONE_TO_MANY
-    foreignKey: { property: supplierId }
+    from: { objectType: Supplier, apiName: parts, cardinality: MANY }
+    to: { objectType: Part, apiName: supplier, cardinality: ONE }
+    foreignKey: { on: Part, property: supplierId }
   - apiName: partAssemblies
-    from: { objectType: Part, apiName: assemblies }
-    to: { objectType: Assembly, apiName: part }
-    cardinality: ONE_TO_MANY
-    foreignKey: { property: partId }
+    from: { objectType: Part, apiName: assemblies, cardinality: MANY }
+    to: { objectType: Assembly, apiName: part, cardinality: ONE }
+    foreignKey: { on: Assembly, property: partId }
 `)},
 	}, ".")
 	if ld.HasErrors(false) {
@@ -135,6 +134,22 @@ linkTypes:
 	}
 
 	// 2. CoW Scenario overlay fused directly into SQL /graph/motifs pushdown!
+	if err := tenant.WithTx(orgCtx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(orgCtx, `DELETE FROM edits.scenario WHERE scenario_id = 'sc_motif_1'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(orgCtx, `
+INSERT INTO edits.scenario (scenario_id, org_id, ontology, base_ontology_ver, name, status, created_by)
+VALUES ('sc_motif_1', $1, 'motif_suggest_it', 1, 'Motif Overlay', 'OPEN', 'ops')`, orgID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(orgCtx, `
+INSERT INTO edits.scenario_object_overlay (scenario_id, org_id, object_type, object_pk, base_version, sim_version, op, full_props, deleted)
+VALUES ('sc_motif_1', $1, 'Assembly', 'ASM-SCEN', 0, 1, 'CREATE', '{"id":"ASM-SCEN","name":"Simulated Core","partId":"PRT-1"}'::jsonb, false)`, orgID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed scenario overlay: %v", err)
+	}
 	scCtx := objstore.WithScenarioOverlay(orgCtx, &objstore.ScenarioOverlay{
 		ScenarioID: "sc_motif_1",
 		Objects: map[string]map[string]objstore.ScenarioObjectOverlay{
