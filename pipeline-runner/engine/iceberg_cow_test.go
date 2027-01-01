@@ -297,3 +297,45 @@ func TestExecuteOutOfCoreIcebergCoWSCD2HistoryOrderAndCloseDeleted(t *testing.T)
 		t.Fatalf("unexpected SCD2 output rows (a1=%v a2=%v a3Maint=%v a3Cur=%v): %+v", a1Active, a2Closed, a3MaintClosed, a3ActiveCurrent, rows)
 	}
 }
+
+func TestExecuteOutOfCoreIcebergCoWPreservesTypeOnAllNullIncomingColumn(t *testing.T) {
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "ext_typed.parquet")
+	incPath := filepath.Join(dir, "inc_all_null.parquet")
+	outPath := filepath.Join(dir, "out_typed.parquet")
+
+	writeTestParquetFile(t, extPath, []string{"id", "cost"}, []map[string]any{
+		{"id": "A-1", "cost": 12.5},
+	})
+	// cost is all-nil here so writeTestParquetFile writes it as physical VARCHAR NULL;
+	// out-of-core MERGE must keep cost as DOUBLE rather than promoting 12.5 to "12.5".
+	writeTestParquetFile(t, incPath, []string{"id", "cost"}, []map[string]any{
+		{"id": "A-2", "cost": nil},
+	})
+
+	_, count, err := ExecuteOutOfCoreIcebergCoW(
+		context.Background(), IcebergModeMerge,
+		extPath, []string{"id", "cost"},
+		incPath, []string{"id", "cost"},
+		outPath,
+		IcebergWriteOptions{MergeKeys: []string{"id"}, MemoryLimit: "64MB", TempDir: dir},
+	)
+	if err != nil {
+		t.Fatalf("out-of-core merge with all-null column: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 merged rows, got %d", count)
+	}
+	rows, _ := readTestParquetFile(t, outPath)
+	byID := map[string]map[string]any{}
+	for _, r := range rows {
+		byID[fmt.Sprint(r["id"])] = r
+	}
+	cost, ok := byID["A-1"]["cost"].(float64)
+	if !ok || cost != 12.5 {
+		t.Fatalf("expected A-1 cost float64(12.5), got %T (%v)", byID["A-1"]["cost"], byID["A-1"]["cost"])
+	}
+	if byID["A-2"]["cost"] != nil {
+		t.Fatalf("expected A-2 cost nil, got %T (%v)", byID["A-2"]["cost"], byID["A-2"]["cost"])
+	}
+}

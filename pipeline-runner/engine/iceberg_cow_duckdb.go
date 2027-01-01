@@ -79,9 +79,12 @@ func ExecuteOutOfCoreIcebergCoW(
 	}
 
 	// Bind incoming Parquet view.
-	incColsActual, err := bindParquetView(ctx, db, "cow_inc_src", incomingParquetPath)
+	incColsActual, err := bindParquetView(ctx, db, "cow_inc_raw", incomingParquetPath)
 	if err != nil {
 		return nil, 0, fmt.Errorf("bind incoming parquet: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TEMP VIEW cow_inc_src AS SELECT * FROM cow_inc_raw`); err != nil {
+		return nil, 0, fmt.Errorf("create cow_inc_src view: %w", err)
 	}
 	if len(incColsActual) == 0 {
 		incColsActual = dedupeOrderedStrings(incomingCols)
@@ -107,10 +110,78 @@ func ExecuteOutOfCoreIcebergCoW(
 		}
 	}
 
+	// Preserve existing column types when an incoming batch has all-NULL values for a shared column
+	// (preventing DuckDB CASE/UNION from promoting DOUBLE/BIGINT/BOOLEAN columns to VARCHAR).
+	if hasExisting && incCount > 0 && len(incColsActual) > 0 {
+		if err := alignAllNullIncomingColumnTypes(ctx, db, incColsActual, extColSet); err != nil {
+			return nil, 0, err
+		}
+	}
+
 	if mode == IcebergModeMerge {
 		return executeOutOfCoreMerge(ctx, db, hasExisting, extColsActual, extColSet, incColsActual, incColSet, incCount, outParquetPath, opts)
 	}
 	return executeOutOfCoreSCD2(ctx, db, hasExisting, extColsActual, extColSet, incColsActual, incColSet, incCount, outParquetPath, opts)
+}
+
+func alignAllNullIncomingColumnTypes(ctx context.Context, db *sql.DB, incCols []string, extColSet map[string]bool) error {
+	extTypes, err := describeColumnTypes(ctx, db, "cow_ext_src")
+	if err != nil {
+		return err
+	}
+	incTypes, err := describeColumnTypes(ctx, db, "cow_inc_raw")
+	if err != nil {
+		return err
+	}
+	castTo := map[string]string{}
+	for _, c := range incCols {
+		if !extColSet[c] {
+			continue
+		}
+		et, it := extTypes[c], incTypes[c]
+		if et == "" || et == it {
+			continue
+		}
+		var nonNull int64
+		if err := db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM cow_inc_raw WHERE %s IS NOT NULL`, qIdent(c))).Scan(&nonNull); err != nil {
+			return fmt.Errorf("count non-null incoming %q: %w", c, err)
+		}
+		if nonNull == 0 {
+			castTo[c] = et
+		}
+	}
+	if len(castTo) == 0 {
+		return nil
+	}
+	proj := make([]string, len(incCols))
+	for i, c := range incCols {
+		if targetType, ok := castTo[c]; ok {
+			proj[i] = fmt.Sprintf(`CAST(NULL AS %s) AS %s`, targetType, qIdent(c))
+		} else {
+			proj[i] = qIdent(c)
+		}
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE OR REPLACE TEMP VIEW cow_inc_src AS SELECT %s FROM cow_inc_raw`, strings.Join(proj, ", "))); err != nil {
+		return fmt.Errorf("align all-null incoming column types: %w", err)
+	}
+	return nil
+}
+
+func describeColumnTypes(ctx context.Context, db *sql.DB, viewName string) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT column_name, column_type FROM (DESCRIBE %s)`, viewName))
+	if err != nil {
+		return nil, fmt.Errorf("describe %s: %w", viewName, err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, typ string
+		if err := rows.Scan(&name, &typ); err != nil {
+			return nil, err
+		}
+		out[name] = typ
+	}
+	return out, rows.Err()
 }
 
 func bindParquetView(ctx context.Context, db *sql.DB, viewName, path string) ([]string, error) {

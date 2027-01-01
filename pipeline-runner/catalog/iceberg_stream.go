@@ -183,14 +183,15 @@ func arrowToIcebergType(dt arrow.DataType) iceberg.Type {
 }
 
 // inspectParquetSchemaAndRows reads only the Parquet file footer/schema without loading row groups.
-// When numRows == 0, inferredTypes is empty so 0-row incremental runs never falsely fail schema compatibility.
+// When numRows == 0 or every value in a column is NULL, that column is omitted from inferredTypes so
+// incremental batches with empty or all-NULL columns never falsely fail schema compatibility checks.
 func inspectParquetSchemaAndRows(parquetPath string, hintCols []string, hintTypes map[string]string) ([]string, map[string]iceberg.Type, int64, error) {
 	pf, err := file.OpenParquetFile(parquetPath, false)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("open parquet %q: %w", parquetPath, err)
 	}
 	defer pf.Close()
-	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
+	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: parquetStreamBatchSize}, memory.DefaultAllocator)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("create parquet arrow reader: %w", err)
 	}
@@ -204,7 +205,7 @@ func inspectParquetSchemaAndRows(parquetPath string, hintCols []string, hintType
 	for i := 0; i < sc.NumFields(); i++ {
 		f := sc.Field(i)
 		cols = append(cols, f.Name)
-		if numRows > 0 {
+		if numRows > 0 && !parquetColumnAllNull(pf, fr, sc, i, numRows) {
 			inferred[f.Name] = arrowToIcebergType(f.Type)
 		}
 	}
@@ -212,6 +213,57 @@ func inspectParquetSchemaAndRows(parquetPath string, hintCols []string, hintType
 		cols = append(cols, hintCols...)
 	}
 	return cols, inferred, numRows, nil
+}
+
+// parquetColumnAllNull reports whether every value in Arrow field fieldIdx across the Parquet file is NULL.
+// Uses O(rowGroups) footer statistics when leaf columns map 1:1 to top-level Arrow fields, and falls back
+// to a streaming single-column Arrow reader (stopping at the first non-null batch) otherwise.
+func parquetColumnAllNull(pf *file.Reader, fr *pqarrow.FileReader, sc *arrow.Schema, fieldIdx int, numRows int64) bool {
+	if numRows <= 0 {
+		return true
+	}
+	meta := pf.MetaData()
+	if meta != nil && meta.NumColumns() == sc.NumFields() && meta.NumRowGroups() > 0 {
+		var totalNulls int64
+		statsComplete := true
+		for rgIdx := 0; rgIdx < meta.NumRowGroups(); rgIdx++ {
+			cc, err := meta.RowGroup(rgIdx).ColumnChunk(fieldIdx)
+			if err != nil {
+				statsComplete = false
+				break
+			}
+			ok, err := cc.StatsSet()
+			if err != nil || !ok {
+				statsComplete = false
+				break
+			}
+			st, err := cc.Statistics()
+			if err != nil || st == nil || !st.HasNullCount() {
+				statsComplete = false
+				break
+			}
+			totalNulls += st.NullCount()
+		}
+		if statsComplete {
+			return totalNulls >= numRows
+		}
+	}
+
+	recRdr, err := fr.GetRecordReader(context.Background(), []int{fieldIdx}, nil)
+	if err != nil {
+		return false
+	}
+	defer recRdr.Release()
+	for recRdr.Next() {
+		rec := recRdr.RecordBatch()
+		if rec.NumCols() > 0 {
+			col := rec.Column(0)
+			if col.NullN() < col.Len() {
+				return false
+			}
+		}
+	}
+	return recRdr.Err() == nil
 }
 
 // writeRowsToTempParquet streams an in-memory row slice into a local Zstd Parquet file in bounded chunks
