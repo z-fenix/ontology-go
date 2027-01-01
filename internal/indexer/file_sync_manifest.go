@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -28,56 +27,42 @@ type sourceFile struct {
 
 // fileSet is what a source has for a datasource at one moment.
 type fileSet struct {
-	files []sourceFile // in the order in which they are to be read
-	load  func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error)
-	close func()
+	files  []sourceFile // in the order in which they are to be read
+	stream func(ctx context.Context, f *sourceFile, batchSize int, onBatch func([]objstore.SourceRow) error) error
+	load   func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error)
+	close  func()
 }
 
-// read returns the rows of a file by their keys, one for each object, and notes how many they are.
-func (s *fileSet) read(ctx context.Context, f *sourceFile) ([]objstore.SourceRow, error) {
+// streamFile reads a single file in bounded chunks of at most batchSize rows without holding the full
+// datasource in memory, updating f.rows with the number of rows yielded.
+func (s *fileSet) streamFile(ctx context.Context, f *sourceFile, batchSize int, onBatch func([]objstore.SourceRow) error) error {
+	if batchSize <= 0 {
+		batchSize = 5000
+	}
+	if s.stream != nil {
+		f.rows = 0
+		return s.stream(ctx, f, batchSize, func(batch []objstore.SourceRow) error {
+			f.rows += len(batch)
+			return onBatch(batch)
+		})
+	}
 	rows, err := s.load(ctx, *f)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	f.rows = len(rows)
 	slices.SortFunc(rows, byKey)
-	return rows, nil
-}
-
-// readAll returns the rows of all files by their keys, one for each object: the newest, or else that of the last file.
-func (s *fileSet) readAll(ctx context.Context) ([]objstore.SourceRow, error) {
-	newest := map[string]objstore.SourceRow{}
-	for i := range s.files {
-		rows, err := s.read(ctx, &s.files[i])
-		if err != nil {
-			return nil, err
+	for len(rows) > 0 {
+		n := min(batchSize, len(rows))
+		if err := onBatch(rows[:n]); err != nil {
+			return err
 		}
-		for _, r := range rows {
-			if prev, ok := newest[r.PK]; !ok || !r.TS.Before(prev.TS) {
-				newest[r.PK] = r
-			}
-		}
+		rows = rows[n:]
 	}
-	return slices.SortedFunc(maps.Values(newest), byKey), nil
+	return nil
 }
 
 func byKey(a, b objstore.SourceRow) int { return strings.Compare(a.PK, b.PK) }
-
-// loadedSource has read all of its rows already, sorted by their keys. A full sync would otherwise read every file again
-// for each of its pages.
-type loadedSource struct {
-	RowSource
-	rows []objstore.SourceRow
-}
-
-func (s loadedSource) ReadPage(_ context.Context, _ *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error) {
-	i, found := slices.BinarySearchFunc(s.rows, objstore.SourceRow{PK: afterPK}, byKey)
-	if found {
-		i++
-	}
-	rows := s.rows[i:]
-	return rows[:min(limit, len(rows))], nil
-}
 
 // FileSource is a RowSource that consists of files (S3 Parquet and SFTP). The sync mode incremental_files needs one.
 type FileSource interface {

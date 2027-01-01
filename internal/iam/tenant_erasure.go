@@ -76,9 +76,9 @@ var erasureCategories = []erasureCategory{
 	{name: "erasureTombstones", tables: []string{"edits.erased_object"}},
 	{name: "authorizationSync", tables: []string{"authz.derived_tuple", "authz.sync_cursor"}},
 
-	{name: "pipelines", tables: []string{"pipeline.quarantine_row", "pipeline.watermark_object", "pipeline.watermark_row", "pipeline.run",
+	{name: "pipelines", tables: []string{"pipeline.run_output", "pipeline.quarantine_row", "pipeline.watermark_object", "pipeline.watermark_row", "pipeline.run",
 		"pipeline.backfill_job", "pipeline.orchestration_event", "pipeline.trigger_subscription", "pipeline.dataset", "pipeline.definition"}},
-	{name: "dataSync", tables: []string{"indexer.sync_epoch_pk", "indexer.sync_state", "indexer.search_state", "indexer.kafka_offset",
+	{name: "dataSync", tables: []string{"indexer.file_reconcile_stage", "indexer.sync_epoch_pk", "indexer.sync_state", "indexer.search_state", "indexer.kafka_offset",
 		"indexer.push_ingest_receipt", "indexer.sync_quarantine", "indexer.file_sync_manifest", "oms.sync_run"}},
 	{name: "automations", tables: []string{"automate.geofence_membership", "automate.mute_window", "automate.digest_bucket", "automate.dead_letter", "automate.partition_cursor", "automate.run", "automate.run_history",
 		"automate.schedule_tick", "automate.trigger_state", "automate.trigger_watch"}},

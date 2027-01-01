@@ -51,6 +51,9 @@ func (ix *Indexer) writeBatch(ctx context.Context, ont *spec.CompiledOntology, t
 			if total, err = ix.Store.UpsertFromSourceWith(ctx, tx, ont, typ, rows, opts); err != nil {
 				return err
 			}
+			if finish == nil {
+				return nil
+			}
 			return finish(ctx, tx)
 		})
 		if err != nil {
@@ -84,6 +87,9 @@ func (ix *Indexer) writeBatch(ctx context.Context, ont *spec.CompiledOntology, t
 	}
 	if err := context.Cause(wctx); err != nil {
 		return total, err
+	}
+	if finish == nil {
+		return total, nil
 	}
 	return total, ix.write(ctx, func(tx pgx.Tx) error { return finish(ctx, tx) })
 }

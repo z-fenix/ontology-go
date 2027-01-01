@@ -30,6 +30,7 @@ type Store interface {
 	UpdateRun(ctx context.Context, run PipelineRun) error
 	MarkRunCancelRequested(ctx context.Context, ontology, runID string) (*PipelineRun, error)
 	ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error)
+	ListRunOutputs(ctx context.Context, ontology, runID string) ([]PipelineRunOutput, error)
 
 	InsertQuarantineRows(ctx context.Context, rows []QuarantineRow) error
 	ListQuarantineRows(ctx context.Context, ontology, pipelineID, status string, limit int) ([]QuarantineRow, error)
@@ -420,7 +421,87 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
 		run.CompiledSQL, nmRaw, qrRaw, run.WatermarkBefore, run.WatermarkAfter,
 		run.ErrorMessage, run.TriggeredBy, run.RunnerID, run.HeartbeatAt, run.CancelRequested,
 		icRaw, scRaw, run.DurationMs, run.StartedAt, run.FinishedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	return upsertRunOutputsTx(ctx, tx, orgID, run)
+}
+
+func upsertRunOutputsTx(ctx context.Context, tx pgx.Tx, orgID string, run PipelineRun) error {
+	for _, out := range run.Outputs {
+		id := out.ID
+		if id == "" {
+			id = "prout_" + uuid.NewString()[:16]
+		}
+		status := out.Status
+		if status == "" {
+			status = "SUCCEEDED"
+		}
+		createdAt := out.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = time.Now().UTC()
+		}
+		_, err := tx.Exec(ctx, `
+INSERT INTO pipeline.run_output
+  (id, org_id, run_id, pipeline_id, ontology, node_id, node_label, target_kind, target_name,
+   dataset_branch, write_mode, snapshot_id, input_rows, output_rows, inserted_rows, updated_rows,
+   quarantined_rows, status, error_message, duration_ms, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+ON CONFLICT (org_id, run_id, node_id) DO UPDATE SET
+  node_label = EXCLUDED.node_label,
+  target_kind = EXCLUDED.target_kind,
+  target_name = EXCLUDED.target_name,
+  dataset_branch = EXCLUDED.dataset_branch,
+  write_mode = EXCLUDED.write_mode,
+  snapshot_id = EXCLUDED.snapshot_id,
+  input_rows = EXCLUDED.input_rows,
+  output_rows = EXCLUDED.output_rows,
+  inserted_rows = EXCLUDED.inserted_rows,
+  updated_rows = EXCLUDED.updated_rows,
+  quarantined_rows = EXCLUDED.quarantined_rows,
+  status = EXCLUDED.status,
+  error_message = EXCLUDED.error_message,
+  duration_ms = EXCLUDED.duration_ms`,
+			id, orgID, run.ID, run.PipelineID, run.Ontology, out.NodeID, out.NodeLabel, out.TargetKind, out.TargetName,
+			out.DatasetBranch, out.WriteMode, int64(out.SnapshotID), out.InputRows, out.OutputRows, out.InsertedRows, out.UpdatedRows,
+			out.QuarantinedRows, status, out.ErrorMessage, out.DurationMs, createdAt)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadRunOutputsTx(ctx context.Context, tx pgx.Tx, ontology string, runIDs []string) (map[string][]PipelineRunOutput, error) {
+	byRun := map[string][]PipelineRunOutput{}
+	if len(runIDs) == 0 {
+		return byRun, nil
+	}
+	rows, err := tx.Query(ctx, `
+SELECT id, org_id, run_id, pipeline_id, ontology, node_id, node_label, target_kind, target_name,
+       dataset_branch, write_mode, snapshot_id, input_rows, output_rows, inserted_rows, updated_rows,
+       quarantined_rows, status, error_message, duration_ms, created_at
+FROM pipeline.run_output
+WHERE ontology = $1 AND run_id = ANY($2::text[])
+ORDER BY created_at ASC, node_id ASC`, ontology, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o PipelineRunOutput
+		var snap int64
+		if err := rows.Scan(
+			&o.ID, &o.OrgID, &o.RunID, &o.PipelineID, &o.Ontology, &o.NodeID, &o.NodeLabel, &o.TargetKind, &o.TargetName,
+			&o.DatasetBranch, &o.WriteMode, &snap, &o.InputRows, &o.OutputRows, &o.InsertedRows, &o.UpdatedRows,
+			&o.QuarantinedRows, &o.Status, &o.ErrorMessage, &o.DurationMs, &o.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		o.SnapshotID = SnapshotID(snap)
+		byRun[o.RunID] = append(byRun[o.RunID], o)
+	}
+	return byRun, rows.Err()
 }
 
 func (s *PGStore) GetRun(ctx context.Context, ontology, runID string) (*PipelineRun, error) {
@@ -441,7 +522,28 @@ WHERE ontology = $1 AND id = $2`, ontology, runID)
 		if err != nil {
 			return err
 		}
+		byRun, oerr := loadRunOutputsTx(ctx, tx, ontology, []string{r.ID})
+		if oerr != nil {
+			return oerr
+		}
+		r.Outputs = byRun[r.ID]
 		out = &r
+		return nil
+	})
+	return out, err
+}
+
+func (s *PGStore) ListRunOutputs(ctx context.Context, ontology, runID string) ([]PipelineRunOutput, error) {
+	var out []PipelineRunOutput
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		byRun, err := loadRunOutputsTx(ctx, tx, ontology, []string{runID})
+		if err != nil {
+			return err
+		}
+		out = byRun[runID]
+		if out == nil {
+			out = []PipelineRunOutput{}
+		}
 		return nil
 	})
 	return out, err
@@ -495,7 +597,7 @@ WHERE id = $1`,
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
-		return nil
+		return upsertRunOutputsTx(ctx, tx, tenant.OrgFrom(ctx), run)
 	})
 }
 
@@ -563,14 +665,28 @@ LIMIT $2`, ontology, limit)
 			return err
 		}
 		defer rows.Close()
+		runIDs := make([]string, 0, len(out))
 		for rows.Next() {
 			r, err := scanRun(rows)
 			if err != nil {
 				return err
 			}
 			out = append(out, r)
+			runIDs = append(runIDs, r.ID)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		byRun, oerr := loadRunOutputsTx(ctx, tx, ontology, runIDs)
+		if oerr != nil {
+			return oerr
+		}
+		for i := range out {
+			if outs := byRun[out[i].ID]; len(outs) > 0 {
+				out[i].Outputs = outs
+			}
+		}
+		return nil
 	})
 	return out, err
 }
@@ -993,6 +1109,19 @@ func (m *MemoryStore) ListRuns(ctx context.Context, ontology, pipelineID string,
 			}
 		}
 	}
+	return out, nil
+}
+
+func (m *MemoryStore) ListRunOutputs(ctx context.Context, ontology, runID string) ([]PipelineRunOutput, error) {
+	run, err := m.GetRun(ctx, ontology, runID)
+	if err != nil {
+		return nil, err
+	}
+	if len(run.Outputs) == 0 {
+		return []PipelineRunOutput{}, nil
+	}
+	out := make([]PipelineRunOutput, len(run.Outputs))
+	copy(out, run.Outputs)
 	return out, nil
 }
 

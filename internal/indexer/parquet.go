@@ -297,13 +297,29 @@ func (s *ParquetSource) openFiles(ctx context.Context, p *sourcePlan) (*fileSet,
 	if err != nil {
 		return nil, err
 	}
-	set := &fileSet{close: func() {}, load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
-		recs, err := s.loadFileRecords(ctx, f.key, p.fileColumns())
-		if err != nil {
-			return nil, err
-		}
-		return parquetPlanRows(p, recs)
-	}}
+	set := &fileSet{
+		close: func() {},
+		stream: func(ctx context.Context, f *sourceFile, batchSize int, onBatch func([]objstore.SourceRow) error) error {
+			data, err := s.Storage.GetObject(ctx, f.key, s.maxBytes())
+			if err != nil {
+				return fmt.Errorf("read parquet object %q: %w", f.key, err)
+			}
+			return StreamParquetBytes(data, p.fileColumns(), batchSize, func(recs []map[string]any) error {
+				rows, err := parquetPlanRows(p, recs)
+				if err != nil {
+					return err
+				}
+				return onBatch(rows)
+			})
+		},
+		load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
+			recs, err := s.loadFileRecords(ctx, f.key, p.fileColumns())
+			if err != nil {
+				return nil, err
+			}
+			return parquetPlanRows(p, recs)
+		},
+	}
 	for _, obj := range objects {
 		if isTableFile(obj.Key, prefix) {
 			set.files = append(set.files, sourceFile{key: obj.Key, size: obj.Size, fingerprint: fileFingerprint(p, obj.Size, obj.Version)})
@@ -349,12 +365,15 @@ func (s *ParquetSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.
 	return out, nil
 }
 
-// ReadParquetBytes decodes an Apache Parquet file into row maps using parquet-go, optionally projecting
-// only columns in wantCols (when non-empty).
-func ReadParquetBytes(data []byte, wantCols []string) ([]map[string]any, error) {
+// StreamParquetBytes streams an Apache Parquet file in bounded chunks of batchSize row maps
+// without holding the entire decoded row slice in memory.
+func StreamParquetBytes(data []byte, wantCols []string, batchSize int, onBatch func([]map[string]any) error) error {
+	if batchSize <= 0 {
+		batchSize = 5000
+	}
 	f, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, fmt.Errorf("open parquet: %w", err)
+		return fmt.Errorf("open parquet: %w", err)
 	}
 	var want map[string]bool
 	if len(wantCols) > 0 {
@@ -366,7 +385,7 @@ func ReadParquetBytes(data []byte, wantCols []string) ([]map[string]any, error) 
 	reader := parquet.NewReader(f)
 	defer reader.Close()
 
-	out := make([]map[string]any, 0, int(f.NumRows()))
+	buf := make([]map[string]any, 0, min(batchSize, int(f.NumRows())))
 	for {
 		row := map[string]any{}
 		err := reader.Read(&row)
@@ -374,7 +393,7 @@ func ReadParquetBytes(data []byte, wantCols []string) ([]map[string]any, error) 
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read parquet row: %w", err)
+			return fmt.Errorf("read parquet row: %w", err)
 		}
 		if want != nil {
 			projected := make(map[string]any, len(want))
@@ -385,7 +404,27 @@ func ReadParquetBytes(data []byte, wantCols []string) ([]map[string]any, error) 
 			}
 			row = projected
 		}
-		out = append(out, row)
+		buf = append(buf, row)
+		if len(buf) >= batchSize {
+			if err := onBatch(buf); err != nil {
+				return err
+			}
+			buf = buf[:0]
+		}
 	}
-	return out, nil
+	if len(buf) > 0 {
+		return onBatch(buf)
+	}
+	return nil
+}
+
+// ReadParquetBytes decodes an Apache Parquet file into row maps using parquet-go, optionally projecting
+// only columns in wantCols (when non-empty).
+func ReadParquetBytes(data []byte, wantCols []string) ([]map[string]any, error) {
+	var out []map[string]any
+	err := StreamParquetBytes(data, wantCols, 5000, func(batch []map[string]any) error {
+		out = append(out, batch...)
+		return nil
+	})
+	return out, err
 }

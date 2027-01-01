@@ -82,8 +82,13 @@ const (
 	NodeJoin         NodeKind = "JOIN"
 	NodeUnion        NodeKind = "UNION"
 	NodeDerive       NodeKind = "DERIVE"
+	NodeAggregate    NodeKind = "AGGREGATE"
+	NodeWindow       NodeKind = "WINDOW"
+	NodePivot        NodeKind = "PIVOT"
+	NodeUnpivot      NodeKind = "UNPIVOT"
 	NodeSQL          NodeKind = "SQL"
 	NodePython       NodeKind = "PYTHON"
+	NodeTransform    NodeKind = "TRANSFORM"
 	NodeAIPLogic     NodeKind = "AIP_LOGIC"
 	NodeExpectations NodeKind = "EXPECTATIONS"
 	NodeOutput       NodeKind = "OUTPUT"
@@ -95,6 +100,28 @@ type DeriveExpr struct {
 	LeftField   string `json:"leftField,omitempty"`
 	RightField  string `json:"rightField,omitempty"`
 	Literal     string `json:"literal,omitempty"`
+}
+
+type AggregateExpr struct {
+	OutputField string   `json:"outputField"`
+	Op          string   `json:"op"` // COUNT | SUM | AVG | MIN | MAX | COUNT_DISTINCT | PERCENTILE
+	Field       string   `json:"field,omitempty"`
+	Percentile  *float64 `json:"percentile,omitempty"`
+}
+
+type WindowOrderField struct {
+	Field     string `json:"field"`
+	Direction string `json:"direction,omitempty"` // ASC (default) | DESC
+}
+
+type WindowExpr struct {
+	OutputField    string `json:"outputField"`
+	Fn             string `json:"fn"` // DEDUPLICATE | ROW_NUMBER | RANK | DENSE_RANK | LAG | LEAD | SUM | AVG | MIN | MAX | COUNT
+	Field          string `json:"field,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
+	DefaultValue   string `json:"defaultValue,omitempty"`
+	FramePreceding *int   `json:"framePreceding,omitempty"`
+	FrameFollowing *int   `json:"frameFollowing,omitempty"`
 }
 
 type QualityRule struct {
@@ -141,6 +168,25 @@ type NodeConfig struct {
 	UnionMode string `json:"unionMode,omitempty"`
 
 	Expressions []DeriveExpr `json:"expressions,omitempty"`
+
+	GroupBy      []string        `json:"groupBy,omitempty"`
+	Aggregations []AggregateExpr `json:"aggregations,omitempty"`
+
+	WindowMode    string             `json:"windowMode,omitempty"`
+	PartitionBy   []string           `json:"partitionBy,omitempty"`
+	WindowOrderBy []WindowOrderField `json:"windowOrderBy,omitempty"`
+	Windows       []WindowExpr       `json:"windows,omitempty"`
+
+	PivotMode           string   `json:"pivotMode,omitempty"`
+	PivotGroupBy        []string `json:"pivotGroupBy,omitempty"`
+	PivotOnField        string   `json:"pivotOnField,omitempty"`
+	PivotValueField     string   `json:"pivotValueField,omitempty"`
+	PivotValues         []string `json:"pivotValues,omitempty"`
+	PivotAgg            string   `json:"pivotAgg,omitempty"`
+	UnpivotKeepColumns  []string `json:"unpivotKeepColumns,omitempty"`
+	UnpivotValueColumns []string `json:"unpivotValueColumns,omitempty"`
+	UnpivotNameColumn   string   `json:"unpivotNameColumn,omitempty"`
+	UnpivotValueColumn  string   `json:"unpivotValueColumn,omitempty"`
 
 	SQL          string            `json:"sql,omitempty"`
 	InputAliases map[string]string `json:"inputAliases,omitempty"`
@@ -332,50 +378,76 @@ type IcebergCommitRef struct {
 	Mode        string     `json:"mode"`
 }
 
+type PipelineRunOutput struct {
+	ID              string     `json:"id"`
+	OrgID           string     `json:"orgId,omitempty"`
+	RunID           string     `json:"runId"`
+	PipelineID      string     `json:"pipelineId"`
+	Ontology        string     `json:"ontology"`
+	NodeID          string     `json:"nodeId"`
+	NodeLabel       string     `json:"nodeLabel,omitempty"`
+	TargetKind      string     `json:"targetKind"` // OBJECT_TYPE | ICEBERG_DATASET
+	TargetName      string     `json:"targetName"`
+	DatasetBranch   string     `json:"datasetBranch,omitempty"`
+	WriteMode       string     `json:"writeMode,omitempty"`
+	SnapshotID      SnapshotID `json:"snapshotId,omitempty"`
+	InputRows       int64      `json:"inputRows"`
+	OutputRows      int64      `json:"outputRows"`
+	InsertedRows    int64      `json:"insertedRows"`
+	UpdatedRows     int64      `json:"updatedRows"`
+	QuarantinedRows int64      `json:"quarantinedRows"`
+	Status          string     `json:"status"` // SUCCEEDED | BLOCKED_BY_QUALITY | FAILED
+	ErrorMessage    string     `json:"errorMessage,omitempty"`
+	DurationMs      int        `json:"durationMs"`
+	CreatedAt       time.Time  `json:"createdAt"`
+}
+
 type PipelineRun struct {
-	ID               string             `json:"id"`
-	OrgID            string             `json:"orgId"`
-	PipelineID       string             `json:"pipelineId"`
-	Ontology         string             `json:"ontology"`
-	PipelineName     string             `json:"pipelineName"`
-	Mode             string             `json:"mode"`
-	Status           string             `json:"status"`
-	TargetObjectType string             `json:"targetObjectType,omitempty"`
-	InputRows        int                `json:"inputRows"`
-	OutputRows       int                `json:"outputRows"`
-	InsertedRows     int                `json:"insertedRows"`
-	UpdatedRows      int                `json:"updatedRows"`
-	WarningRows      int                `json:"warningRows"`
-	QuarantinedRows  int                `json:"quarantinedRows"`
-	CompiledSQL      string             `json:"compiledSql,omitempty"`
-	NodeMetrics      []NodeMetric       `json:"nodeMetrics"`
-	QualityReport    QualityReport      `json:"qualityReport"`
-	WatermarkBefore  string             `json:"watermarkBefore,omitempty"`
-	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
-	ErrorMessage     string             `json:"errorMessage,omitempty"`
-	TriggeredBy      string             `json:"triggeredBy,omitempty"`
-	RunnerID         string             `json:"runnerId,omitempty"`
-	HeartbeatAt      *time.Time         `json:"heartbeatAt,omitempty"`
-	CancelRequested  bool               `json:"cancelRequested,omitempty"`
-	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
-	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
-	DurationMs       int                `json:"durationMs"`
-	StartedAt        time.Time          `json:"startedAt"`
-	FinishedAt       *time.Time         `json:"finishedAt,omitempty"`
+	ID               string              `json:"id"`
+	OrgID            string              `json:"orgId"`
+	PipelineID       string              `json:"pipelineId"`
+	Ontology         string              `json:"ontology"`
+	PipelineName     string              `json:"pipelineName"`
+	Mode             string              `json:"mode"`
+	Status           string              `json:"status"`
+	TargetObjectType string              `json:"targetObjectType,omitempty"`
+	InputRows        int                 `json:"inputRows"`
+	OutputRows       int                 `json:"outputRows"`
+	InsertedRows     int                 `json:"insertedRows"`
+	UpdatedRows      int                 `json:"updatedRows"`
+	WarningRows      int                 `json:"warningRows"`
+	QuarantinedRows  int                 `json:"quarantinedRows"`
+	CompiledSQL      string              `json:"compiledSql,omitempty"`
+	NodeMetrics      []NodeMetric        `json:"nodeMetrics"`
+	QualityReport    QualityReport       `json:"qualityReport"`
+	WatermarkBefore  string              `json:"watermarkBefore,omitempty"`
+	WatermarkAfter   string              `json:"watermarkAfter,omitempty"`
+	ErrorMessage     string              `json:"errorMessage,omitempty"`
+	TriggeredBy      string              `json:"triggeredBy,omitempty"`
+	RunnerID         string              `json:"runnerId,omitempty"`
+	HeartbeatAt      *time.Time          `json:"heartbeatAt,omitempty"`
+	CancelRequested  bool                `json:"cancelRequested,omitempty"`
+	IcebergCommits   []IcebergCommitRef  `json:"icebergCommits,omitempty"`
+	Outputs          []PipelineRunOutput `json:"outputs,omitempty"`
+	SourceCursors    map[string]int64    `json:"sourceCursors,omitempty"`
+	DurationMs       int                 `json:"durationMs"`
+	StartedAt        time.Time           `json:"startedAt"`
+	FinishedAt       *time.Time          `json:"finishedAt,omitempty"`
 }
 
 type PreviewResult struct {
-	PipelineID      string           `json:"pipelineId"`
-	PipelineName    string           `json:"pipelineName"`
-	CompiledSQL     string           `json:"compiledSql"`
-	Columns         []string         `json:"columns"`
-	PreviewRows     []map[string]any `json:"previewRows"`
-	QuarantineRows  []QuarantineRow  `json:"quarantineRows"`
-	NodeMetrics     []NodeMetric     `json:"nodeMetrics"`
-	QualityReport   QualityReport    `json:"qualityReport"`
-	WatermarkBefore string           `json:"watermarkBefore,omitempty"`
-	WatermarkAfter  string           `json:"watermarkAfter,omitempty"`
-	DurationMs      int              `json:"durationMs"`
+	PipelineID      string                      `json:"pipelineId"`
+	PipelineName    string                      `json:"pipelineName"`
+	CompiledSQL     string                      `json:"compiledSql"`
+	Columns         []string                    `json:"columns"`
+	PreviewRows     []map[string]any            `json:"previewRows"`
+	OutputPreviews  map[string][]map[string]any `json:"outputPreviews,omitempty"`
+	QuarantineRows  []QuarantineRow             `json:"quarantineRows"`
+	NodeMetrics     []NodeMetric                `json:"nodeMetrics"`
+	QualityReport   QualityReport               `json:"qualityReport"`
+	WatermarkBefore string                      `json:"watermarkBefore,omitempty"`
+	WatermarkAfter  string                      `json:"watermarkAfter,omitempty"`
+	DurationMs      int                         `json:"durationMs"`
 }
 
 type MaterializeRequest struct {

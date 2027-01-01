@@ -70,6 +70,14 @@ func NewParquetExchanger(cfg S3ExchangeConfig) *ParquetExchanger {
 	}
 }
 
+// NamedTableInput carries one named upstream table passed into a single- or multi-input @transform node.
+type NamedTableInput struct {
+	NodeID  string
+	Alias   string
+	Columns []string
+	Rows    []map[string]any
+}
+
 // Exchange writes inRows to a temporary S3 Parquet object, calls POST /transforms/<ref> with
 // presigned inputUrl/outputUrl, reads the transformed Parquet output back, and deletes both temporary objects.
 func (p *ParquetExchanger) Exchange(
@@ -81,42 +89,77 @@ func (p *ParquetExchanger) Exchange(
 	inCols []string,
 	inRows []map[string]any,
 ) ([]map[string]any, []string, error) {
-	inBytes, err := encodeRowsToParquet(inCols, inRows)
-	if err != nil {
-		return nil, nil, fmt.Errorf("encode input parquet for python node: %w", err)
+	return p.ExchangeMulti(ctx, cli, target, req, n, []NamedTableInput{
+		{NodeID: "input", Alias: "input", Columns: inCols, Rows: inRows},
+	})
+}
+
+// ExchangeMulti uploads 1..N named upstream tables as temporary S3 Parquet objects, invokes
+// POST /transforms/<ref> with presigned inputUrls (plus inputUrl for primary/single-input compatibility)
+// and outputUrl, decodes the transformed output Parquet, and deletes all temporary S3 objects.
+func (p *ParquetExchanger) ExchangeMulti(
+	ctx context.Context,
+	cli *http.Client,
+	target PythonTarget,
+	req JobRequest,
+	n *PipelineNode,
+	inputs []NamedTableInput,
+) ([]map[string]any, []string, error) {
+	if len(inputs) == 0 {
+		return []map[string]any{}, nil, nil
 	}
 	baseKey := fmt.Sprintf("%s/%s/%s-%d", strings.Trim(p.cfg.Prefix, "/"), req.RunID, sanitizeViewIdent(n.ID), time.Now().UnixNano())
-	inKey := baseKey + "-in.parquet"
 	outKey := baseKey + "-out.parquet"
-
-	if _, err := p.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      aws.String(p.cfg.Bucket),
-		Key:         aws.String(inKey),
-		Body:        bytes.NewReader(inBytes),
-		ContentType: aws.String("application/octet-stream"),
-	}); err != nil {
-		return nil, nil, fmt.Errorf("upload python input parquet: %w", err)
-	}
+	var uploadedKeys []string
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = p.client.DeleteObject(cleanCtx, &s3.DeleteObjectInput{Bucket: aws.String(p.cfg.Bucket), Key: aws.String(inKey)})
+		for _, k := range uploadedKeys {
+			_, _ = p.client.DeleteObject(cleanCtx, &s3.DeleteObjectInput{Bucket: aws.String(p.cfg.Bucket), Key: aws.String(k)})
+		}
 		_, _ = p.client.DeleteObject(cleanCtx, &s3.DeleteObjectInput{Bucket: aws.String(p.cfg.Bucket), Key: aws.String(outKey)})
 	}()
 
-	getPresigned, err := p.presign.PresignGetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(p.cfg.Bucket),
-		Key:    aws.String(inKey),
-	}, s3.WithPresignExpires(15*time.Minute))
-	if err != nil {
-		return nil, nil, fmt.Errorf("presign python inputUrl: %w", err)
+	inputURLs := make(map[string]string, len(inputs))
+	primaryInputURL := ""
+	for idx, inp := range inputs {
+		alias := strings.TrimSpace(inp.Alias)
+		if alias == "" {
+			alias = fmt.Sprintf("input_%d", idx)
+		}
+		inBytes, err := encodeRowsToParquet(inp.Columns, inp.Rows)
+		if err != nil {
+			return nil, nil, fmt.Errorf("encode input parquet for transform node input %q: %w", alias, err)
+		}
+		inKey := fmt.Sprintf("%s-in-%s.parquet", baseKey, sanitizeViewIdent(alias))
+		if _, err := p.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      aws.String(p.cfg.Bucket),
+			Key:         aws.String(inKey),
+			Body:        bytes.NewReader(inBytes),
+			ContentType: aws.String("application/octet-stream"),
+		}); err != nil {
+			return nil, nil, fmt.Errorf("upload transform input parquet %q: %w", alias, err)
+		}
+		uploadedKeys = append(uploadedKeys, inKey)
+		getPresigned, err := p.presign.PresignGetObject(ctx, &s3.GetObjectInput{
+			Bucket: aws.String(p.cfg.Bucket),
+			Key:    aws.String(inKey),
+		}, s3.WithPresignExpires(15*time.Minute))
+		if err != nil {
+			return nil, nil, fmt.Errorf("presign transform inputUrl %q: %w", alias, err)
+		}
+		inputURLs[alias] = getPresigned.URL
+		if idx == 0 {
+			primaryInputURL = getPresigned.URL
+		}
 	}
+
 	putPresigned, err := p.presign.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(p.cfg.Bucket),
 		Key:    aws.String(outKey),
 	}, s3.WithPresignExpires(15*time.Minute))
 	if err != nil {
-		return nil, nil, fmt.Errorf("presign python outputUrl: %w", err)
+		return nil, nil, fmt.Errorf("presign transform outputUrl: %w", err)
 	}
 
 	payload := map[string]any{
@@ -124,7 +167,8 @@ func (p *ParquetExchanger) Exchange(
 		"mode":      "S3_PARQUET",
 		"ontology":  req.Ontology,
 		"params":    n.Config.Params,
-		"inputUrl":  getPresigned.URL,
+		"inputUrl":  primaryInputURL,
+		"inputUrls": inputURLs,
 		"outputUrl": putPresigned.URL,
 	}
 	raw, _ := json.Marshal(payload)
@@ -139,7 +183,7 @@ func (p *ParquetExchanger) Exchange(
 	}
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return nil, nil, fmt.Errorf("call python S3_PARQUET transform %s/%s: %w", n.Config.RuntimeName, n.Config.FunctionRef, err)
+		return nil, nil, fmt.Errorf("call S3_PARQUET transform %s/%s: %w", n.Config.RuntimeName, n.Config.FunctionRef, err)
 	}
 	respBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	resp.Body.Close()
@@ -148,7 +192,7 @@ func (p *ParquetExchanger) Exchange(
 	}
 	if resp.StatusCode >= 400 {
 		return nil, nil, NewAPIError(http.StatusBadGateway, "PYTHON_TRANSFORM_FAILED",
-			"python S3_PARQUET transform %s returned HTTP %d: %s", n.Config.FunctionRef, resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			"S3_PARQUET transform %s returned HTTP %d: %s", n.Config.FunctionRef, resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 
 	outObj, err := p.client.GetObject(ctx, &s3.GetObjectInput{
@@ -156,7 +200,7 @@ func (p *ParquetExchanger) Exchange(
 		Key:    aws.String(outKey),
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("download python output parquet: %w", err)
+		return nil, nil, fmt.Errorf("download transform output parquet: %w", err)
 	}
 	defer outObj.Body.Close()
 	outBytes, err := io.ReadAll(outObj.Body)

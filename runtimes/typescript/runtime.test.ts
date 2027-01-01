@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { edit, invoke, register, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
+import { edit, invoke, invokeTransform, register, registerQuery, registerTransform, Rejected, serve, type InvocationRequest } from "./runtime.ts";
 import "./example_functions.ts";
 import "./isolation_fixture.ts";
 
@@ -299,4 +299,146 @@ test("search, searchAround (with edgeWhere), aggregate, and systemReader graph/a
     sa: ["IL-1"],
     sagg: [{ metrics: { count: 1, sum_amount: 250 } }],
   });
+});
+
+test("registerTransform exposes /functions, /healthz, multi-input JSON_BATCH, Rejected 422, raw S3_PARQUET, and worker isolation", async () => {
+  registerTransform("tsJoinOrdersRates", async (ctx) => {
+    const rateMap = new Map<string, number>();
+    for (const r of ctx.input("rates")) {
+      rateMap.set(String(r.code), Number(r.rate ?? 0));
+    }
+    return ctx.input("orders").map((o) => {
+      const qty = Number(o.qty ?? 0);
+      if (qty < 0) throw new Rejected("NEGATIVE_QTY", "qty must be >= 0");
+      return { id: o.id, total: qty * (rateMap.get(String(o.code)) ?? 0) };
+    });
+  });
+
+  registerTransform(
+    "tsRawMultiParquet",
+    async (ctx) => {
+      const left = await ctx.downloadInput("left");
+      const right = await ctx.downloadInput("right");
+      const combined = Buffer.concat([Buffer.from(left), Buffer.from("|"), Buffer.from(right)]);
+      await ctx.uploadOutput(combined);
+      return { rowsWritten: 3 };
+    },
+    { rawParquet: true },
+  );
+
+  // 1. Direct invokeTransform: 404, 422 Rejected, 501 non-raw S3_PARQUET
+  const [st404] = await invokeTransform({ ref: "missingTransform", rows: [] });
+  assert.equal(st404, 404);
+  const [st422, b422] = (await invokeTransform({
+    ref: "tsJoinOrdersRates",
+    inputs: { orders: [{ id: "O-BAD", code: "ENG", qty: -1 }], rates: [{ code: "ENG", rate: 100 }] },
+  })) as [number, any];
+  assert.equal(st422, 422);
+  assert.equal(b422.errorCode, "NEGATIVE_QTY");
+  const [st501, b501] = (await invokeTransform({
+    ref: "tsJoinOrdersRates",
+    mode: "S3_PARQUET",
+    inputUrl: "http://127.0.0.1:1/in.parquet",
+    outputUrl: "http://127.0.0.1:1/out.parquet",
+  })) as [number, any];
+  assert.equal(st501, 501);
+  assert.equal(b501.errorCode, "PARQUET_BRIDGE_REQUIRES_RAW_MODE");
+
+  // 2. HTTP /functions manifest, /healthz, bearer auth, and multi-input POST /transforms/<ref>
+  const { port, close } = await startIsolated({ token: "ts-tok" });
+  try {
+    const manResp = await fetch(`http://127.0.0.1:${port}/functions`);
+    assert.equal(manResp.status, 200);
+    const manBody = (await manResp.json()) as { functions: Array<{ ref: string; kind: string }> };
+    assert.ok(manBody.functions.some((f) => f.ref === "tsJoinOrdersRates" && f.kind === "transform"));
+
+    const hzResp = await fetch(`http://127.0.0.1:${port}/healthz`);
+    assert.equal(hzResp.status, 200);
+    const hzBody = (await hzResp.json()) as { transforms: string[] };
+    assert.ok(hzBody.transforms.includes("tsJoinOrdersRates"));
+
+    const unauth = await fetch(`http://127.0.0.1:${port}/transforms/tsJoinOrdersRates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unauth.status, 401);
+
+    const okResp = await fetch(`http://127.0.0.1:${port}/transforms/tsJoinOrdersRates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer ts-tok" },
+      body: JSON.stringify({
+        mode: "JSON_BATCH",
+        inputs: {
+          orders: [{ id: "O-1", code: "ENG", qty: 4 }],
+          rates: [{ code: "ENG", rate: 125 }],
+        },
+      }),
+    });
+    assert.equal(okResp.status, 200);
+    const okBody = (await okResp.json()) as { rows: Array<Record<string, unknown>> };
+    assert.deepEqual(okBody.rows, [{ id: "O-1", total: 500 }]);
+
+    // 3. Raw S3_PARQUET multi-input presigned GET/PUT round-trip
+    let uploaded = Buffer.alloc(0);
+    const mockS3 = createServer((req, res) => {
+      if (req.method === "GET") {
+        res.writeHead(200);
+        res.end(req.url === "/left" ? "PAR-LEFT" : "PAR-RIGHT");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c as Buffer));
+      req.on("end", () => {
+        uploaded = Buffer.concat(chunks);
+        res.writeHead(200);
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => mockS3.listen(0, "127.0.0.1", () => r()));
+    const s3Port = (mockS3.address() as AddressInfo).port;
+    try {
+      const pqResp = await fetch(`http://127.0.0.1:${port}/transforms/tsRawMultiParquet`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer ts-tok" },
+        body: JSON.stringify({
+          mode: "S3_PARQUET",
+          inputUrls: {
+            left: `http://127.0.0.1:${s3Port}/left`,
+            right: `http://127.0.0.1:${s3Port}/right`,
+          },
+          outputUrl: `http://127.0.0.1:${s3Port}/out`,
+        }),
+      });
+      assert.equal(pqResp.status, 200);
+      const pqBody = (await pqResp.json()) as { rowsWritten: number };
+      assert.equal(pqBody.rowsWritten, 3);
+      assert.equal(uploaded.toString("utf8"), "PAR-LEFT|PAR-RIGHT");
+    } finally {
+      mockS3.close();
+    }
+  } finally {
+    close();
+  }
+
+  // 4. Worker-isolated transform execution
+  const iso = await startIsolated({ isolation: { isolateWorker: true, entryFile: isolationFixture, callTimeoutMs: 5000 } });
+  try {
+    const resp = await fetch(`http://127.0.0.1:${iso.port}/transforms/workerJoinOrdersRates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "JSON_BATCH",
+        inputs: {
+          orders: [{ id: "O-W", code: "AVN", qty: 2 }],
+          rates: [{ code: "AVN", rate: 300 }],
+        },
+      }),
+    });
+    assert.equal(resp.status, 200);
+    const body = (await resp.json()) as { rows: Array<Record<string, unknown>> };
+    assert.deepEqual(body.rows, [{ id: "O-W", total: 600 }]);
+  } finally {
+    iso.close();
+  }
 });

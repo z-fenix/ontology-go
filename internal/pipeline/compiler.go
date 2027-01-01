@@ -63,7 +63,7 @@ func (d *CompiledDAG) RequiresRunner() bool {
 	}
 	for _, n := range d.Order {
 		switch n.Kind {
-		case NodeSQL, NodePython, NodeAIPLogic:
+		case NodeSQL, NodePython, NodeTransform, NodeAIPLogic:
 			return true
 		case NodeSource:
 			sk := strings.ToUpper(strings.TrimSpace(n.Config.SourceKind))
@@ -178,6 +178,7 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 	}
 
 	// Validate each node's semantics and input arity.
+	seenOutputTargets := map[string]string{}
 	for _, n := range order {
 		ups := inputs[n.ID]
 		switch n.Kind {
@@ -254,20 +255,38 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 					return nil, fmt.Errorf("SQL node %q has invalid input alias %q for %q", n.ID, alias, upID)
 				}
 			}
-		case NodePython:
-			if len(ups) != 1 {
-				return nil, fmt.Errorf("PYTHON node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
+		case NodePython, NodeTransform:
+			if len(ups) < 1 {
+				return nil, fmt.Errorf("%s node %q requires at least 1 upstream input, got %d", n.Kind, n.ID, len(ups))
 			}
 			if strings.TrimSpace(n.Config.RuntimeName) == "" {
-				return nil, fmt.Errorf("PYTHON node %q requires runtimeName", n.ID)
+				return nil, fmt.Errorf("%s node %q requires runtimeName", n.Kind, n.ID)
 			}
 			if strings.TrimSpace(n.Config.FunctionRef) == "" {
-				return nil, fmt.Errorf("PYTHON node %q requires functionRef", n.ID)
+				return nil, fmt.Errorf("%s node %q requires functionRef", n.Kind, n.ID)
+			}
+			seenAlias := map[string]string{}
+			for _, u := range ups {
+				alias := strings.TrimSpace(n.Config.InputAliases[u])
+				if alias == "" {
+					alias = sanitizeTransformAlias(u)
+				} else if !reSafeCol.MatchString(alias) {
+					return nil, fmt.Errorf("%s node %q has invalid input alias %q for %q", n.Kind, n.ID, alias, u)
+				}
+				if prev, dup := seenAlias[alias]; dup {
+					return nil, fmt.Errorf("%s node %q maps both %q and %q to duplicate input alias %q", n.Kind, n.ID, prev, u, alias)
+				}
+				seenAlias[alias] = u
+			}
+			for upID, alias := range n.Config.InputAliases {
+				if alias != "" && !reSafeCol.MatchString(alias) {
+					return nil, fmt.Errorf("%s node %q has invalid input alias %q for %q", n.Kind, n.ID, alias, upID)
+				}
 			}
 			switch strings.ToUpper(strings.TrimSpace(n.Config.TransferMode)) {
 			case "", "AUTO", "JSON_BATCH", "S3_PARQUET":
 			default:
-				return nil, fmt.Errorf("PYTHON node %q has unsupported transferMode %q", n.ID, n.Config.TransferMode)
+				return nil, fmt.Errorf("%s node %q has unsupported transferMode %q", n.Kind, n.ID, n.Config.TransferMode)
 			}
 		case NodeAIPLogic:
 			if len(ups) != 1 {
@@ -334,6 +353,167 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 			if !reSafeCol.MatchString(n.Config.LeftKey) || !reSafeCol.MatchString(n.Config.RightKey) {
 				return nil, fmt.Errorf("JOIN node %q requires valid leftKey and rightKey identifiers", n.ID)
 			}
+			switch strings.ToUpper(strings.TrimSpace(n.Config.JoinType)) {
+			case "", "INNER", "LEFT", "RIGHT", "FULL", "SEMI", "ANTI":
+			default:
+				return nil, fmt.Errorf("JOIN node %q has unsupported joinType %q (use INNER, LEFT, RIGHT, FULL, SEMI, or ANTI)", n.ID, n.Config.JoinType)
+			}
+		case NodeAggregate:
+			if len(ups) != 1 {
+				return nil, fmt.Errorf("AGGREGATE node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
+			}
+			for _, g := range n.Config.GroupBy {
+				if !reSafeCol.MatchString(strings.TrimSpace(g)) {
+					return nil, fmt.Errorf("AGGREGATE node %q has invalid groupBy column %q", n.ID, g)
+				}
+			}
+			if len(n.Config.Aggregations) == 0 {
+				return nil, fmt.Errorf("AGGREGATE node %q requires at least one aggregation expression", n.ID)
+			}
+			for _, ag := range n.Config.Aggregations {
+				if !reSafeCol.MatchString(strings.TrimSpace(ag.OutputField)) {
+					return nil, fmt.Errorf("AGGREGATE node %q has invalid outputField %q", n.ID, ag.OutputField)
+				}
+				op := normalizeAggregateOp(ag.Op)
+				switch op {
+				case "COUNT":
+					if f := strings.TrimSpace(ag.Field); f != "" && f != "*" && !reSafeCol.MatchString(f) {
+						return nil, fmt.Errorf("AGGREGATE node %q COUNT has invalid field %q", n.ID, ag.Field)
+					}
+				case "SUM", "AVG", "MIN", "MAX", "COUNT_DISTINCT":
+					if !reSafeCol.MatchString(strings.TrimSpace(ag.Field)) {
+						return nil, fmt.Errorf("AGGREGATE node %q %s requires a valid field identifier", n.ID, op)
+					}
+				case "PERCENTILE":
+					if !reSafeCol.MatchString(strings.TrimSpace(ag.Field)) {
+						return nil, fmt.Errorf("AGGREGATE node %q PERCENTILE requires a valid field identifier", n.ID)
+					}
+					if ag.Percentile != nil && (*ag.Percentile < 0 || *ag.Percentile > 1) {
+						return nil, fmt.Errorf("AGGREGATE node %q PERCENTILE must be in [0, 1], got %v", n.ID, *ag.Percentile)
+					}
+				default:
+					return nil, fmt.Errorf("AGGREGATE node %q has unsupported op %q", n.ID, ag.Op)
+				}
+			}
+		case NodeWindow:
+			if len(ups) != 1 {
+				return nil, fmt.Errorf("WINDOW node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
+			}
+			for _, p := range n.Config.PartitionBy {
+				if !reSafeCol.MatchString(strings.TrimSpace(p)) {
+					return nil, fmt.Errorf("WINDOW node %q has invalid partitionBy column %q", n.ID, p)
+				}
+			}
+			for _, ob := range n.Config.WindowOrderBy {
+				if !reSafeCol.MatchString(strings.TrimSpace(ob.Field)) {
+					return nil, fmt.Errorf("WINDOW node %q has invalid windowOrderBy field %q", n.ID, ob.Field)
+				}
+				switch strings.ToUpper(strings.TrimSpace(ob.Direction)) {
+				case "", "ASC", "DESC":
+				default:
+					return nil, fmt.Errorf("WINDOW node %q has unsupported order direction %q", n.ID, ob.Direction)
+				}
+			}
+			wMode := strings.ToUpper(strings.TrimSpace(n.Config.WindowMode))
+			isDedup := wMode == "DEDUPLICATE" || (wMode == "" && len(n.Config.Windows) == 1 && strings.EqualFold(strings.TrimSpace(n.Config.Windows[0].Fn), "DEDUPLICATE"))
+			switch wMode {
+			case "", "DEDUPLICATE", "COMPUTE":
+			default:
+				return nil, fmt.Errorf("WINDOW node %q has unsupported windowMode %q (use DEDUPLICATE or COMPUTE)", n.ID, n.Config.WindowMode)
+			}
+			if isDedup {
+				if len(n.Config.PartitionBy) == 0 {
+					return nil, fmt.Errorf("WINDOW node %q in DEDUPLICATE mode requires non-empty partitionBy", n.ID)
+				}
+			} else {
+				if len(n.Config.Windows) == 0 {
+					return nil, fmt.Errorf("WINDOW node %q requires at least one window expression", n.ID)
+				}
+				for _, wx := range n.Config.Windows {
+					if !reSafeCol.MatchString(strings.TrimSpace(wx.OutputField)) {
+						return nil, fmt.Errorf("WINDOW node %q has invalid outputField %q", n.ID, wx.OutputField)
+					}
+					fn := strings.ToUpper(strings.TrimSpace(wx.Fn))
+					switch fn {
+					case "ROW_NUMBER", "RANK", "DENSE_RANK":
+					case "LAG", "LEAD", "SUM", "AVG", "MIN", "MAX":
+						if !reSafeCol.MatchString(strings.TrimSpace(wx.Field)) {
+							return nil, fmt.Errorf("WINDOW node %q %s requires a valid field identifier", n.ID, fn)
+						}
+					case "COUNT":
+						if f := strings.TrimSpace(wx.Field); f != "" && f != "*" && !reSafeCol.MatchString(f) {
+							return nil, fmt.Errorf("WINDOW node %q COUNT has invalid field %q", n.ID, wx.Field)
+						}
+					default:
+						return nil, fmt.Errorf("WINDOW node %q has unsupported function %q", n.ID, wx.Fn)
+					}
+					if wx.Offset < 0 {
+						return nil, fmt.Errorf("WINDOW node %q offset must be >= 0", n.ID)
+					}
+					if wx.FramePreceding != nil && *wx.FramePreceding < 0 {
+						return nil, fmt.Errorf("WINDOW node %q framePreceding must be >= 0", n.ID)
+					}
+					if wx.FrameFollowing != nil && *wx.FrameFollowing < 0 {
+						return nil, fmt.Errorf("WINDOW node %q frameFollowing must be >= 0", n.ID)
+					}
+				}
+			}
+		case NodePivot, NodeUnpivot:
+			if len(ups) != 1 {
+				return nil, fmt.Errorf("%s node %q requires exactly 1 upstream input, got %d", n.Kind, n.ID, len(ups))
+			}
+			pm := strings.ToUpper(strings.TrimSpace(n.Config.PivotMode))
+			if pm == "" {
+				if n.Kind == NodeUnpivot {
+					pm = "UNPIVOT"
+				} else {
+					pm = "PIVOT"
+				}
+			}
+			switch pm {
+			case "PIVOT":
+				for _, g := range n.Config.PivotGroupBy {
+					if !reSafeCol.MatchString(strings.TrimSpace(g)) {
+						return nil, fmt.Errorf("PIVOT node %q has invalid pivotGroupBy column %q", n.ID, g)
+					}
+				}
+				if !reSafeCol.MatchString(strings.TrimSpace(n.Config.PivotOnField)) {
+					return nil, fmt.Errorf("PIVOT node %q requires valid pivotOnField", n.ID)
+				}
+				if !reSafeCol.MatchString(strings.TrimSpace(n.Config.PivotValueField)) {
+					return nil, fmt.Errorf("PIVOT node %q requires valid pivotValueField", n.ID)
+				}
+				if len(n.Config.PivotValues) == 0 {
+					return nil, fmt.Errorf("PIVOT node %q requires at least one pivotValues entry", n.ID)
+				}
+				switch strings.ToUpper(strings.TrimSpace(n.Config.PivotAgg)) {
+				case "", "SUM", "AVG", "MIN", "MAX", "COUNT", "FIRST":
+				default:
+					return nil, fmt.Errorf("PIVOT node %q has unsupported pivotAgg %q", n.ID, n.Config.PivotAgg)
+				}
+			case "UNPIVOT":
+				for _, k := range n.Config.UnpivotKeepColumns {
+					if !reSafeCol.MatchString(strings.TrimSpace(k)) {
+						return nil, fmt.Errorf("UNPIVOT node %q has invalid unpivotKeepColumns entry %q", n.ID, k)
+					}
+				}
+				if len(n.Config.UnpivotValueColumns) == 0 {
+					return nil, fmt.Errorf("UNPIVOT node %q requires at least one unpivotValueColumns entry", n.ID)
+				}
+				for _, vc := range n.Config.UnpivotValueColumns {
+					if !reSafeCol.MatchString(strings.TrimSpace(vc)) {
+						return nil, fmt.Errorf("UNPIVOT node %q has invalid unpivotValueColumns entry %q", n.ID, vc)
+					}
+				}
+				if nc := strings.TrimSpace(n.Config.UnpivotNameColumn); nc != "" && !reSafeCol.MatchString(nc) {
+					return nil, fmt.Errorf("UNPIVOT node %q has invalid unpivotNameColumn %q", n.ID, nc)
+				}
+				if vc := strings.TrimSpace(n.Config.UnpivotValueColumn); vc != "" && !reSafeCol.MatchString(vc) {
+					return nil, fmt.Errorf("UNPIVOT node %q has invalid unpivotValueColumn %q", n.ID, vc)
+				}
+			default:
+				return nil, fmt.Errorf("%s node %q has unsupported pivotMode %q (use PIVOT or UNPIVOT)", n.Kind, n.ID, n.Config.PivotMode)
+			}
 		case NodeUnion:
 			if len(ups) < 2 {
 				return nil, fmt.Errorf("UNION node %q requires at least 2 upstream inputs, got %d", n.ID, len(ups))
@@ -396,10 +576,19 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 				default:
 					return nil, fmt.Errorf("OUTPUT node %q has unsupported writeMode %q (use %s or %s)", n.ID, n.Config.WriteMode, WriteModeUpsert, WriteModeAppendOnly)
 				}
-				if dag.OutputNode != nil && strings.ToUpper(strings.TrimSpace(dag.OutputNode.Config.TargetKind)) != TargetIcebergDataset {
-					return nil, fmt.Errorf("pipeline may have at most one OBJECT_TYPE OUTPUT node")
+				if strings.TrimSpace(n.Config.DeleteWhen) != "" {
+					return nil, &InvalidDeleteWhenError{Message: fmt.Sprintf("OUTPUT node %q specifies deleteWhen, which is only valid on ICEBERG_DATASET outputs with datasetWriteMode=MERGE", n.ID)}
 				}
-				dag.OutputNode = n
+				targetKey := "OBJECT_TYPE:" + strings.TrimSpace(n.Config.TargetObjectType)
+				if n.Config.TargetObjectType != "" {
+					if prevID, dup := seenOutputTargets[targetKey]; dup {
+						return nil, fmt.Errorf("pipeline has duplicate OBJECT_TYPE OUTPUT nodes (%q and %q) targeting %q", prevID, n.ID, n.Config.TargetObjectType)
+					}
+					seenOutputTargets[targetKey] = n.ID
+				}
+				if dag.OutputNode == nil || strings.ToUpper(strings.TrimSpace(dag.OutputNode.Config.TargetKind)) == TargetIcebergDataset {
+					dag.OutputNode = n
+				}
 			case TargetIcebergDataset:
 				if !reDatasetName.MatchString(n.Config.DatasetName) {
 					return nil, fmt.Errorf("OUTPUT node %q has invalid datasetName %q (must match %s)", n.ID, n.Config.DatasetName, reDatasetName.String())
@@ -410,6 +599,9 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 				dwm := strings.ToUpper(strings.TrimSpace(n.Config.DatasetWriteMode))
 				switch dwm {
 				case "", IcebergModeAppend, IcebergModeOverwrite:
+					if strings.TrimSpace(n.Config.DeleteWhen) != "" {
+						return nil, &InvalidDeleteWhenError{Message: fmt.Sprintf("OUTPUT node %q specifies deleteWhen, which is only valid when datasetWriteMode=MERGE", n.ID)}
+					}
 				case IcebergModeMerge:
 					if len(n.Config.MergeKeys) == 0 {
 						return nil, fmt.Errorf("OUTPUT node %q with datasetWriteMode=MERGE requires non-empty mergeKeys", n.ID)
@@ -419,12 +611,13 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 							return nil, fmt.Errorf("OUTPUT node %q has invalid mergeKey %q", n.ID, k)
 						}
 					}
-					if dw := strings.TrimSpace(n.Config.DeleteWhen); dw != "" {
-						if strings.ContainsAny(dw, ";`$") || strings.Contains(dw, "--") || strings.Contains(dw, "/*") {
-							return nil, fmt.Errorf("OUTPUT node %q deleteWhen contains forbidden SQL tokens", n.ID)
-						}
+					if err := ValidateDeleteWhen(n.Config.DeleteWhen); err != nil {
+						return nil, fmt.Errorf("OUTPUT node %q: %w", n.ID, err)
 					}
 				case IcebergModeSCDType2:
+					if strings.TrimSpace(n.Config.DeleteWhen) != "" {
+						return nil, &InvalidDeleteWhenError{Message: fmt.Sprintf("OUTPUT node %q specifies deleteWhen, which is only valid when datasetWriteMode=MERGE", n.ID)}
+					}
 					if len(n.Config.BusinessKeys) == 0 {
 						return nil, fmt.Errorf("OUTPUT node %q with datasetWriteMode=SCD_TYPE_2 requires non-empty businessKeys", n.ID)
 					}
@@ -444,6 +637,15 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 				default:
 					return nil, fmt.Errorf("OUTPUT node %q has unsupported schemaEvolution %q (use STRICT or ADD_COLUMNS)", n.ID, n.Config.SchemaEvolution)
 				}
+				br := strings.TrimSpace(n.Config.DatasetBranch)
+				if br == "" {
+					br = "main"
+				}
+				targetKey := "ICEBERG_DATASET:" + strings.TrimSpace(n.Config.DatasetName) + "@" + br
+				if prevID, dup := seenOutputTargets[targetKey]; dup {
+					return nil, fmt.Errorf("pipeline has duplicate ICEBERG_DATASET OUTPUT nodes (%q and %q) targeting %s@%s", prevID, n.ID, n.Config.DatasetName, br)
+				}
+				seenOutputTargets[targetKey] = n.ID
 				if dag.OutputNode == nil {
 					dag.OutputNode = n
 				}
@@ -714,12 +916,31 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 				leftID, rightID = n.Config.LeftNodeID, n.Config.RightNodeID
 			}
 			leftAlias, rightAlias := cteMap[leftID], cteMap[rightID]
-			jType := "INNER JOIN"
-			if strings.EqualFold(n.Config.JoinType, "LEFT") {
-				jType = "LEFT JOIN"
+			joinKind := strings.ToUpper(strings.TrimSpace(n.Config.JoinType))
+			if joinKind == "" {
+				joinKind = "INNER"
 			}
 			leftCols := colMap[leftID]
 			rightCols := colMap[rightID]
+			if joinKind == "SEMI" || joinKind == "ANTI" {
+				neg := ""
+				if joinKind == "ANTI" {
+					neg = "NOT "
+				}
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT l.* FROM %s l\n  WHERE %sEXISTS (SELECT 1 FROM %s r WHERE CAST(l.%s AS TEXT) = CAST(r.%s AS TEXT))\n)",
+					qIdent(alias), qIdent(leftAlias), neg, qIdent(rightAlias), qIdent(n.Config.LeftKey), qIdent(n.Config.RightKey)))
+				colMap[n.ID] = append([]string(nil), leftCols...)
+				continue
+			}
+			jType := "INNER JOIN"
+			switch joinKind {
+			case "LEFT":
+				jType = "LEFT JOIN"
+			case "RIGHT":
+				jType = "RIGHT JOIN"
+			case "FULL":
+				jType = "FULL OUTER JOIN"
+			}
 			leftSet := map[string]bool{}
 			var sel []string
 			var outCols []string
@@ -760,6 +981,142 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 				qIdent(alias), strings.Join(sel, ", "), qIdent(leftAlias), jType, qIdent(rightAlias),
 				qIdent(n.Config.LeftKey), qIdent(n.Config.RightKey)))
 			colMap[n.ID] = outCols
+
+		case NodeAggregate:
+			upAlias := cteMap[ups[0]]
+			var sel, grp, outCols []string
+			for _, g := range n.Config.GroupBy {
+				g = strings.TrimSpace(g)
+				sel = append(sel, qIdent(g))
+				grp = append(grp, qIdent(g))
+				outCols = append(outCols, g)
+			}
+			for _, ag := range n.Config.Aggregations {
+				exprSQL, err := compilePGAggregateExpr(ag)
+				if err != nil {
+					return nil, fmt.Errorf("AGGREGATE node %q: %w", n.ID, err)
+				}
+				sel = append(sel, fmt.Sprintf("%s AS %s", exprSQL, qIdent(ag.OutputField)))
+				outCols = append(outCols, ag.OutputField)
+			}
+			grpClause := ""
+			if len(grp) > 0 {
+				grpClause = "\n  GROUP BY " + strings.Join(grp, ", ")
+			}
+			ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s%s\n)",
+				qIdent(alias), strings.Join(sel, ", "), qIdent(upAlias), grpClause))
+			colMap[n.ID] = outCols
+
+		case NodeWindow:
+			upAlias := cteMap[ups[0]]
+			upCols := append([]string(nil), colMap[ups[0]]...)
+			overClause := compilePGWindowOver(n.Config.PartitionBy, n.Config.WindowOrderBy, nil, nil)
+			wMode := strings.ToUpper(strings.TrimSpace(n.Config.WindowMode))
+			isDedup := wMode == "DEDUPLICATE" || (wMode == "" && len(n.Config.Windows) == 1 && strings.EqualFold(strings.TrimSpace(n.Config.Windows[0].Fn), "DEDUPLICATE"))
+			if isDedup {
+				proj := "*"
+				if len(upCols) > 0 {
+					parts := make([]string, len(upCols))
+					for i, c := range upCols {
+						parts[i] = qIdent(c)
+					}
+					proj = strings.Join(parts, ", ")
+				}
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s FROM (\n    SELECT *, ROW_NUMBER() OVER (%s) AS _onto_rn FROM %s\n  ) AS _w WHERE _onto_rn = 1\n)",
+					qIdent(alias), proj, overClause, qIdent(upAlias)))
+				colMap[n.ID] = upCols
+			} else {
+				outCols := append([]string(nil), upCols...)
+				sel := []string{"*"}
+				for _, wx := range n.Config.Windows {
+					exprSQL, err := compilePGWindowExpr(wx, n.Config.PartitionBy, n.Config.WindowOrderBy, addArg)
+					if err != nil {
+						return nil, fmt.Errorf("WINDOW node %q: %w", n.ID, err)
+					}
+					sel = append(sel, fmt.Sprintf("%s AS %s", exprSQL, qIdent(wx.OutputField)))
+					outCols = append(outCols, wx.OutputField)
+				}
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s\n)",
+					qIdent(alias), strings.Join(sel, ", "), qIdent(upAlias)))
+				colMap[n.ID] = outCols
+			}
+
+		case NodePivot, NodeUnpivot:
+			upAlias := cteMap[ups[0]]
+			pm := strings.ToUpper(strings.TrimSpace(n.Config.PivotMode))
+			if pm == "" {
+				if n.Kind == NodeUnpivot {
+					pm = "UNPIVOT"
+				} else {
+					pm = "PIVOT"
+				}
+			}
+			if pm == "PIVOT" {
+				var sel, grp, outCols []string
+				for _, g := range n.Config.PivotGroupBy {
+					g = strings.TrimSpace(g)
+					sel = append(sel, qIdent(g))
+					grp = append(grp, qIdent(g))
+					outCols = append(outCols, g)
+				}
+				agg := strings.ToUpper(strings.TrimSpace(n.Config.PivotAgg))
+				if agg == "" {
+					agg = "SUM"
+				}
+				for _, pv := range n.Config.PivotValues {
+					colAlias := safePivotColumnAlias(pv)
+					cond := fmt.Sprintf("CAST(%s AS TEXT) = %s", qIdent(n.Config.PivotOnField), addArg(pv))
+					var expr string
+					switch agg {
+					case "COUNT":
+						expr = fmt.Sprintf("COUNT(*) FILTER (WHERE %s)", cond)
+					case "FIRST", "MIN", "MAX":
+						fn := agg
+						if fn == "FIRST" {
+							fn = "MIN"
+						}
+						expr = fmt.Sprintf("%s(CASE WHEN %s THEN %s END)", fn, cond, qIdent(n.Config.PivotValueField))
+					default: // SUM, AVG
+						expr = fmt.Sprintf("%s(CASE WHEN %s THEN NULLIF(CAST(%s AS TEXT), '')::DOUBLE PRECISION END)", agg, cond, qIdent(n.Config.PivotValueField))
+					}
+					sel = append(sel, fmt.Sprintf("%s AS %s", expr, qIdent(colAlias)))
+					outCols = append(outCols, colAlias)
+				}
+				grpClause := ""
+				if len(grp) > 0 {
+					grpClause = "\n  GROUP BY " + strings.Join(grp, ", ")
+				}
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s%s\n)",
+					qIdent(alias), strings.Join(sel, ", "), qIdent(upAlias), grpClause))
+				colMap[n.ID] = outCols
+			} else {
+				nameCol := strings.TrimSpace(n.Config.UnpivotNameColumn)
+				if nameCol == "" {
+					nameCol = "metric_name"
+				}
+				valCol := strings.TrimSpace(n.Config.UnpivotValueColumn)
+				if valCol == "" {
+					valCol = "metric_value"
+				}
+				var outCols []string
+				var keepSel []string
+				for _, k := range n.Config.UnpivotKeepColumns {
+					k = strings.TrimSpace(k)
+					keepSel = append(keepSel, qIdent(k))
+					outCols = append(outCols, k)
+				}
+				outCols = append(outCols, nameCol, valCol)
+				branches := make([]string, 0, len(n.Config.UnpivotValueColumns))
+				for _, vc := range n.Config.UnpivotValueColumns {
+					vc = strings.TrimSpace(vc)
+					parts := append([]string(nil), keepSel...)
+					parts = append(parts, fmt.Sprintf("%s AS %s", pgQuoteLiteral(vc), qIdent(nameCol)))
+					parts = append(parts, fmt.Sprintf("CAST(%s AS TEXT) AS %s", qIdent(vc), qIdent(valCol)))
+					branches = append(branches, fmt.Sprintf("SELECT %s FROM %s", strings.Join(parts, ", "), qIdent(upAlias)))
+				}
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  %s\n)", qIdent(alias), strings.Join(branches, "\n  UNION ALL\n  ")))
+				colMap[n.ID] = outCols
+			}
 
 		case NodeUnion:
 			// Intersect or align columns on the first upstream node's schema.
@@ -966,5 +1323,157 @@ func compileDeriveExpr(ex DeriveExpr, addArg func(any) string) (string, error) {
 		return fmt.Sprintf("(%s %s %s)", lhs, sym, rhs), nil
 	default:
 		return "", fmt.Errorf("unsupported derive op %q", ex.Op)
+	}
+}
+
+func sanitizeTransformAlias(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "input"
+	}
+	if out[0] >= '0' && out[0] <= '9' {
+		return "in_" + out
+	}
+	return out
+}
+
+func normalizeAggregateOp(op string) string {
+	u := strings.ToUpper(strings.TrimSpace(op))
+	if u == "COUNTDISTINCT" {
+		return "COUNT_DISTINCT"
+	}
+	return u
+}
+
+func safePivotColumnAlias(v string) string {
+	if reSafeCol.MatchString(v) {
+		return v
+	}
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(v) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), "_")
+	if s == "" {
+		return "pivot_val"
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		s = "v_" + s
+	}
+	if len(s) > 62 {
+		s = s[:62]
+	}
+	return s
+}
+
+func compilePGAggregateExpr(ag AggregateExpr) (string, error) {
+	op := normalizeAggregateOp(ag.Op)
+	switch op {
+	case "COUNT":
+		if f := strings.TrimSpace(ag.Field); f == "" || f == "*" {
+			return "COUNT(*)", nil
+		}
+		return fmt.Sprintf("COUNT(%s)", qIdent(strings.TrimSpace(ag.Field))), nil
+	case "COUNT_DISTINCT":
+		return fmt.Sprintf("COUNT(DISTINCT %s)", qIdent(strings.TrimSpace(ag.Field))), nil
+	case "SUM", "AVG":
+		return fmt.Sprintf("%s(NULLIF(CAST(%s AS TEXT), '')::DOUBLE PRECISION)", op, qIdent(strings.TrimSpace(ag.Field))), nil
+	case "MIN", "MAX":
+		return fmt.Sprintf("%s(%s)", op, qIdent(strings.TrimSpace(ag.Field))), nil
+	case "PERCENTILE":
+		pct := 0.5
+		if ag.Percentile != nil {
+			pct = *ag.Percentile
+		}
+		return fmt.Sprintf("PERCENTILE_CONT(%g) WITHIN GROUP (ORDER BY NULLIF(CAST(%s AS TEXT), '')::DOUBLE PRECISION)", pct, qIdent(strings.TrimSpace(ag.Field))), nil
+	default:
+		return "", fmt.Errorf("unsupported aggregate op %q", ag.Op)
+	}
+}
+
+func compilePGWindowOver(partBy []string, orderBy []WindowOrderField, prec, foll *int) string {
+	var parts []string
+	if len(partBy) > 0 {
+		ps := make([]string, len(partBy))
+		for i, p := range partBy {
+			ps[i] = qIdent(strings.TrimSpace(p))
+		}
+		parts = append(parts, "PARTITION BY "+strings.Join(ps, ", "))
+	}
+	if len(orderBy) > 0 {
+		os := make([]string, len(orderBy))
+		for i, ob := range orderBy {
+			dir := "ASC"
+			if strings.EqualFold(strings.TrimSpace(ob.Direction), "DESC") {
+				dir = "DESC"
+			}
+			os[i] = qIdent(strings.TrimSpace(ob.Field)) + " " + dir
+		}
+		parts = append(parts, "ORDER BY "+strings.Join(os, ", "))
+	}
+	if prec != nil || foll != nil {
+		p := 0
+		if prec != nil {
+			p = *prec
+		}
+		f := 0
+		if foll != nil {
+			f = *foll
+		}
+		lo := "CURRENT ROW"
+		if p > 0 {
+			lo = fmt.Sprintf("%d PRECEDING", p)
+		}
+		hi := "CURRENT ROW"
+		if f > 0 {
+			hi = fmt.Sprintf("%d FOLLOWING", f)
+		}
+		parts = append(parts, fmt.Sprintf("ROWS BETWEEN %s AND %s", lo, hi))
+	}
+	return strings.Join(parts, " ")
+}
+
+func compilePGWindowExpr(wx WindowExpr, partBy []string, orderBy []WindowOrderField, addArg func(any) string) (string, error) {
+	fn := strings.ToUpper(strings.TrimSpace(wx.Fn))
+	switch fn {
+	case "ROW_NUMBER", "RANK", "DENSE_RANK":
+		return fmt.Sprintf("%s() OVER (%s)", fn, compilePGWindowOver(partBy, orderBy, nil, nil)), nil
+	case "LAG", "LEAD":
+		off := wx.Offset
+		if off <= 0 {
+			off = 1
+		}
+		if wx.DefaultValue != "" {
+			return fmt.Sprintf("%s(CAST(%s AS TEXT), %d, %s) OVER (%s)",
+				fn, qIdent(strings.TrimSpace(wx.Field)), off, addArg(wx.DefaultValue), compilePGWindowOver(partBy, orderBy, nil, nil)), nil
+		}
+		return fmt.Sprintf("%s(%s, %d) OVER (%s)",
+			fn, qIdent(strings.TrimSpace(wx.Field)), off, compilePGWindowOver(partBy, orderBy, nil, nil)), nil
+	case "SUM", "AVG":
+		return fmt.Sprintf("%s(NULLIF(CAST(%s AS TEXT), '')::DOUBLE PRECISION) OVER (%s)",
+			fn, qIdent(strings.TrimSpace(wx.Field)), compilePGWindowOver(partBy, orderBy, wx.FramePreceding, wx.FrameFollowing)), nil
+	case "MIN", "MAX":
+		return fmt.Sprintf("%s(%s) OVER (%s)",
+			fn, qIdent(strings.TrimSpace(wx.Field)), compilePGWindowOver(partBy, orderBy, wx.FramePreceding, wx.FrameFollowing)), nil
+	case "COUNT":
+		arg := "*"
+		if f := strings.TrimSpace(wx.Field); f != "" && f != "*" {
+			arg = qIdent(f)
+		}
+		return fmt.Sprintf("COUNT(%s) OVER (%s)", arg, compilePGWindowOver(partBy, orderBy, wx.FramePreceding, wx.FrameFollowing)), nil
+	default:
+		return "", fmt.Errorf("unsupported window function %q", wx.Fn)
 	}
 }

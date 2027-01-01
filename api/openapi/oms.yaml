@@ -3012,7 +3012,29 @@ paths:
       - pipelines
       responses:
         '200':
-          description: Pipeline run status, node metrics, quality report, and Iceberg commit metadata.
+          description: Pipeline run status, node metrics, per-output execution summaries, quality report, and Iceberg commit metadata.
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/pipelines/runs/{runId}/outputs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineDAGRunOutputs
+      summary: List per-output branch execution statistics, dataset snapshot IDs, and quality status for a multi-output pipeline run
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Per-output execution records for the pipeline run.
         '404':
           $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/pipelines/runs/{runId}/cancel:

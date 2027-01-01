@@ -69,6 +69,9 @@ func (h *Handler) getPipelineDAGRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.isOwner(r) {
 		run.ErrorMessage = ""
+		for i := range run.Outputs {
+			run.Outputs[i].ErrorMessage = ""
+		}
 		for i := range run.QualityReport.Rules {
 			run.QualityReport.Rules[i].SampleReasons = nil
 		}

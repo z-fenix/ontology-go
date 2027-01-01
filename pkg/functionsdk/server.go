@@ -143,10 +143,12 @@ type Options struct {
 }
 
 type regEntry struct {
-	kind   string
-	desc   string
-	action ActionFunc
-	query  QueryFunc
+	kind         string
+	desc         string
+	action       ActionFunc
+	query        QueryFunc
+	transform    TransformFunc
+	rawTransform RawParquetTransformFunc
 }
 
 // Server serves registered ActionFunc and QueryFunc handlers over the ontology runtime protocol.
@@ -208,11 +210,28 @@ func (s *Server) Manifest() []ManifestEntry {
 	return out
 }
 
-// Handler returns an http.Handler serving /healthz, /functions, and POST /functions/{ref}.
+// Handler returns an http.Handler serving /healthz, /functions, POST /functions/{ref}, and POST /transforms/{ref}.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		s.mu.RLock()
+		var fns, xforms []string
+		for k, e := range s.regs {
+			_, ref, _ := strings.Cut(k, ":")
+			if e.kind == "transform" {
+				xforms = append(xforms, ref)
+			} else {
+				fns = append(fns, ref)
+			}
+		}
+		s.mu.RUnlock()
+		sort.Strings(fns)
+		sort.Strings(xforms)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":     "ok",
+			"functions":  fns,
+			"transforms": xforms,
+		})
 	})
 	mux.HandleFunc("/functions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -225,6 +244,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 	mux.HandleFunc("/functions/", s.handleInvoke)
+	mux.HandleFunc("/transforms/", s.handleTransform)
 	return mux
 }
 

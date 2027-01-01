@@ -4,11 +4,13 @@ package oms
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -243,5 +245,49 @@ func TestBranchMergeKeepsEverySettingOfAPipeline(t *testing.T) {
 				t.Errorf("main has\n%+v\nafter the merge, want\n%+v", *got, *want)
 			}
 		})
+	}
+}
+
+func TestBranchPipelineInvalidDeleteWhenBlocksMergeAndProposal(t *testing.T) {
+	f := newPipelineBranch(t, nil)
+	f.save(t, f.branch, func(d *pipeline.PipelineDefinition) {
+		d.Nodes = []pipeline.PipelineNode{
+			{ID: "in", Kind: pipeline.NodeSource, Label: "Input"},
+			{ID: "out", Kind: pipeline.NodeOutput, Label: "Output", Config: pipeline.NodeConfig{
+				DatasetName: "wo_ds",
+				DeleteWhen:  "_op = 'DELETE'; DROP TABLE x",
+			}},
+		}
+		d.Edges = []pipeline.PipelineEdge{{ID: "e1", Source: "in", Target: "out"}}
+	})
+
+	if _, err := f.svc.MergeBranch(f.ctx, "mro", "feat/pipes", "alice"); err == nil {
+		t.Fatal("expected MergeBranch to reject invalid deleteWhen on branch pipeline")
+	} else {
+		var ae *apperr.Error
+		if !errors.As(err, &ae) || ae.Code != "INVALID_DELETE_WHEN" {
+			t.Fatalf("MergeBranch error = %v, want INVALID_DELETE_WHEN", err)
+		}
+	}
+
+	prop, err := f.svc.CreateProposal(f.ctx, "mro", CreateProposalInput{
+		Title:        "Reject invalid deleteWhen",
+		SourceBranch: "feat/pipes",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("CreateProposal: %v", err)
+	}
+	detail, err := f.svc.GetProposalDetail(f.ctx, "mro", prop.ID)
+	if err != nil {
+		t.Fatalf("GetProposalDetail: %v", err)
+	}
+	foundFail := false
+	for _, ch := range detail.Checks {
+		if ch.Name == "compile_diagnostics" && ch.Status == CheckFail && ch.Details["pipelineErrorCode"] == "INVALID_DELETE_WHEN" {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected compile_diagnostics FAIL with INVALID_DELETE_WHEN, got checks=%+v", detail.Checks)
 	}
 }

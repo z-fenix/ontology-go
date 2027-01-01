@@ -431,3 +431,36 @@ func TestIncrementalFilesFromSFTP(t *testing.T) {
 	l.mustSync("full", objstore.SyncStats{Updated: 1, Unchanged: 1, Deleted: 1})
 	l.want("after the full sync", "P-1 one 1", "P-2 two 2")
 }
+
+func TestIncrementalFilesStreamingFullReconcileMultiFileBatches(t *testing.T) {
+	l := setupLake(t)
+	l.ix.DB = tenanttest.ServicePool(t, l.pool, "onto_stream_files_test", "obj", "obj_history", "edits", "indexer", "oms", "ops", "pipeline")
+	l.ix.Store = objstore.New(l.ix.DB)
+	l.ont.ObjectTypes["Part"].Datasource.TimestampColumn = "updated_at"
+	l.ix.FullBatchSize = 3
+	at := func(day int, sn, num string, life float64) partFileRow {
+		r := part(sn, num, life)
+		r.UpdatedAt = time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
+		return r
+	}
+	l.write("f1.parquet", at(3, "P-01", "v1", 10), at(2, "P-02", "v1", 20), at(3, "P-03", "v1", 30), at(1, "P-04", "old", 40))
+	l.write("f2.parquet", at(5, "P-04", "v5", 45), at(4, "P-05", "v4", 50), at(2, "P-06", "v2", 60))
+	l.write("f3.parquet", at(6, "P-07", "v6", 70), at(1, "P-01", "stale", 1))
+	l.mustSync("full", objstore.SyncStats{Inserted: 7})
+	l.want("after streaming multi-file full sync",
+		"P-01 v1 10", "P-02 v1 20", "P-03 v1 30", "P-04 v5 45", "P-05 v4 50", "P-06 v2 60", "P-07 v6 70")
+
+	var leftoverStage int
+	if err := l.pool.QueryRow(t.Context(), `SELECT count(*) FROM indexer.file_reconcile_stage`).Scan(&leftoverStage); err != nil {
+		t.Fatal(err)
+	}
+	if leftoverStage != 0 {
+		t.Fatalf("expected file_reconcile_stage cleaned after full sync, got %d rows", leftoverStage)
+	}
+
+	l.remove("f3.parquet")
+	l.fullSyncIsDue()
+	l.mustSync("full", objstore.SyncStats{Unchanged: 6, Deleted: 1})
+	l.want("after removing f3 and full reconcile",
+		"P-01 v1 10", "P-02 v1 20", "P-03 v1 30", "P-04 v5 45", "P-05 v4 50", "P-06 v2 60")
+}

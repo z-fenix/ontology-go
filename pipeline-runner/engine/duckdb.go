@@ -21,6 +21,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/compress"
+	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 )
 
@@ -57,6 +63,25 @@ type IcebergOptionsBackend interface {
 		rows []map[string]any,
 		opts IcebergWriteOptions,
 	) (snapshotID int64, rowsWritten int64, err error)
+}
+
+// IcebergParquetBackend is an optional streaming extension of IcebergBackend that avoids full-table
+// Go slice materialization by exchanging local Zstd Parquet scratch files with the catalog manager.
+type IcebergParquetBackend interface {
+	WriteParquetWithOptions(
+		ctx context.Context,
+		orgID, ontology, namespace, dataset, branch, mode, schemaEvolution, runID string,
+		parquetPath string,
+		columns []string,
+		types map[string]string,
+		opts IcebergWriteOptions,
+	) (snapshotID int64, rowsWritten int64, err error)
+	ExportDatasetToParquet(
+		ctx context.Context,
+		namespace, dataset, branch string,
+		snapshotID int64,
+		destParquetPath string,
+	) (schema []DatasetSchemaField, resolvedSnapshotID int64, rowCount int64, err error)
 }
 
 // Config configures DuckDB resource limits and extension loading for each pipeline job.
@@ -294,6 +319,33 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				return nil, fmt.Errorf("derive node %q: %w", n.ID, err)
 			}
 			outRows = countTableRows(ctx, db, tblName)
+		case NodeAggregate:
+			sqlStmt, err = buildAggregateSQL(nodeTables[ups[0]], tblName, n.Config)
+			if err != nil {
+				return nil, fmt.Errorf("aggregate node %q: %w", n.ID, err)
+			}
+			if _, err = db.ExecContext(ctx, sqlStmt); err != nil {
+				return nil, fmt.Errorf("aggregate node %q: %w", n.ID, err)
+			}
+			outRows = countTableRows(ctx, db, tblName)
+		case NodeWindow:
+			sqlStmt, err = buildWindowSQL(nodeTables[ups[0]], tblName, n.Config)
+			if err != nil {
+				return nil, fmt.Errorf("window node %q: %w", n.ID, err)
+			}
+			if _, err = db.ExecContext(ctx, sqlStmt); err != nil {
+				return nil, fmt.Errorf("window node %q: %w", n.ID, err)
+			}
+			outRows = countTableRows(ctx, db, tblName)
+		case NodePivot, NodeUnpivot:
+			sqlStmt, err = buildPivotOrUnpivotSQL(nodeTables[ups[0]], tblName, n.Kind, n.Config)
+			if err != nil {
+				return nil, fmt.Errorf("%s node %q: %w", n.Kind, n.ID, err)
+			}
+			if _, err = db.ExecContext(ctx, sqlStmt); err != nil {
+				return nil, fmt.Errorf("%s node %q: %w", n.Kind, n.ID, err)
+			}
+			outRows = countTableRows(ctx, db, tblName)
 		case NodeSQL:
 			if err = ValidateReadOnlySQL(n.Config.SQL); err != nil {
 				return nil, err
@@ -326,19 +378,35 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				_, _ = db.ExecContext(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s`, qIdent(v)))
 			}
 			outRows = countTableRows(ctx, db, tblName)
-		case NodePython:
-			cols, rows, rerr := queryTableRows(ctx, db, nodeTables[ups[0]], 0)
-			if rerr != nil {
-				return nil, fmt.Errorf("read input for python node %q: %w", n.ID, rerr)
+		case NodePython, NodeTransform:
+			namedInputs := make([]NamedTableInput, 0, len(ups))
+			totalUpRows := 0
+			for _, u := range ups {
+				cols, rows, rerr := queryTableRows(ctx, db, nodeTables[u], 0)
+				if rerr != nil {
+					return nil, fmt.Errorf("read input %q for %s node %q: %w", u, n.Kind, n.ID, rerr)
+				}
+				alias := strings.TrimSpace(n.Config.InputAliases[u])
+				if alias == "" {
+					alias = sanitizeTransformAlias(u)
+				}
+				namedInputs = append(namedInputs, NamedTableInput{
+					NodeID:  u,
+					Alias:   alias,
+					Columns: cols,
+					Rows:    rows,
+				})
+				totalUpRows += len(rows)
 			}
-			outRowsData, outCols, perr := e.invokePythonTransform(ctx, req, n, cols, rows)
+			inRows = totalUpRows
+			outRowsData, outCols, perr := e.invokeCodeTransform(ctx, req, n, namedInputs)
 			if perr != nil {
-				return nil, fmt.Errorf("python node %q: %w", n.ID, perr)
+				return nil, fmt.Errorf("%s node %q: %w", strings.ToLower(string(n.Kind)), n.ID, perr)
 			}
 			if err = insertRowsIntoTempTable(ctx, db, tblName, outCols, outRowsData); err != nil {
-				return nil, fmt.Errorf("materialize python node %q result: %w", n.ID, err)
+				return nil, fmt.Errorf("materialize %s node %q result: %w", strings.ToLower(string(n.Kind)), n.ID, err)
 			}
-			sqlStmt = fmt.Sprintf("-- PYTHON transform %s/%s (%d -> %d rows)", n.Config.RuntimeName, n.Config.FunctionRef, len(rows), len(outRowsData))
+			sqlStmt = fmt.Sprintf("-- %s transform %s/%s (%d inputs, %d -> %d rows)", n.Kind, n.Config.RuntimeName, n.Config.FunctionRef, len(namedInputs), totalUpRows, len(outRowsData))
 			outRows = len(outRowsData)
 		case NodeAIPLogic:
 			checked = append(checked, nodeTables[ups[0]])
@@ -433,13 +501,24 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 
 	compiledSQL := strings.Join(compiledLog, ";\n")
 
-	// PREVIEW MODE: sample rows from terminal node without writing to Iceberg or OMS.
+	// PREVIEW MODE: sample rows from every OUTPUT node (plus primary previewRows) without writing to Iceberg or OMS.
 	if isPreview {
 		terminalTbl := ""
-		if len(outputNodes) > 0 {
-			if ups := inputs[outputNodes[0].ID]; len(ups) > 0 {
-				terminalTbl = nodeTables[ups[0]]
+		outputPreviews := map[string][]map[string]any{}
+		for idx, outNode := range outputNodes {
+			ups := inputs[outNode.ID]
+			if len(ups) == 0 {
+				continue
 			}
+			upTbl := nodeTables[ups[0]]
+			if idx == 0 {
+				terminalTbl = upTbl
+			}
+			_, branchRows, berr := queryTableRows(ctx, db, upTbl, limit)
+			if berr != nil {
+				return nil, fmt.Errorf("sample preview output %q: %w", outNode.ID, berr)
+			}
+			outputPreviews[outNode.ID] = branchRows
 		}
 		if terminalTbl == "" && lastDataNodeID != "" {
 			terminalTbl = nodeTables[lastDataNodeID]
@@ -461,6 +540,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		if len(qSample) > limit {
 			qSample = qSample[:limit]
 		}
+		var outPrev map[string][]map[string]any
+		if len(outputPreviews) > 0 {
+			outPrev = outputPreviews
+		}
 		return &RunResult{
 			Preview: &PreviewResult{
 				PipelineID:      req.Definition.ID,
@@ -468,6 +551,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				CompiledSQL:     compiledSQL,
 				Columns:         cols,
 				PreviewRows:     previewRows,
+				OutputPreviews:  outPrev,
 				QuarantineRows:  qSample,
 				NodeMetrics:     nodeMetrics,
 				QualityReport:   combinedQuality,
@@ -498,6 +582,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		TriggeredBy:     req.TriggeredBy,
 		RunnerID:        e.Cfg.RunnerID,
 		IcebergCommits:  []IcebergCommitRef{},
+		Outputs:         []PipelineRunOutput{},
 		SourceCursors:   sourceCursors,
 		StartedAt:       start.UTC(),
 	}
@@ -509,6 +594,42 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		fin := time.Now().UTC()
 		run.FinishedAt = &fin
 		run.DurationMs = int(fin.Sub(start).Milliseconds())
+		for _, outNode := range outputNodes {
+			tk := resolveOutputTargetKind(outNode)
+			tName := outNode.Config.TargetObjectType
+			br := ""
+			wm := outNode.Config.WriteMode
+			if tk == "ICEBERG_DATASET" {
+				tName = outNode.Config.DatasetName
+				br = strings.TrimSpace(outNode.Config.DatasetBranch)
+				if br == "" {
+					br = "main"
+				}
+				wm = strings.ToUpper(strings.TrimSpace(outNode.Config.DatasetWriteMode))
+				if wm == "" {
+					wm = "APPEND"
+				}
+			} else if wm == "" {
+				wm = "UPSERT"
+			}
+			run.Outputs = append(run.Outputs, PipelineRunOutput{
+				ID:            fmt.Sprintf("prout_%s_%s", req.RunID, sanitizeViewIdent(outNode.ID)),
+				OrgID:         req.OrgID,
+				RunID:         req.RunID,
+				PipelineID:    req.Definition.ID,
+				Ontology:      req.Ontology,
+				NodeID:        outNode.ID,
+				NodeLabel:     outNode.Label,
+				TargetKind:    tk,
+				TargetName:    tName,
+				DatasetBranch: br,
+				WriteMode:     wm,
+				Status:        "BLOCKED_BY_QUALITY",
+				ErrorMessage:  run.ErrorMessage,
+				DurationMs:    run.DurationMs,
+				CreatedAt:     fin,
+			})
+		}
 		return &RunResult{Run: run, QuarantineRows: allQuarantine}, nil
 	}
 	progress, err := read.progress(ctx, db, watermarkAfter, req.Definition.WatermarkLookback)
@@ -516,6 +637,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 		return nil, fmt.Errorf("record the rows that were read: %w", err)
 	}
 
+	reportedIcebergCommits := 0
 	for _, outNode := range outputNodes {
 		oStart := time.Now()
 		ups := inputs[outNode.ID]
@@ -523,30 +645,12 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			continue
 		}
 		upTbl := nodeTables[ups[0]]
-		targetKind := strings.ToUpper(strings.TrimSpace(outNode.Config.TargetKind))
-		if targetKind == "" {
-			if outNode.Config.DatasetName != "" && outNode.Config.TargetObjectType == "" {
-				targetKind = "ICEBERG_DATASET"
-			} else {
-				targetKind = "OBJECT_TYPE"
-			}
-		}
+		targetKind := resolveOutputTargetKind(outNode)
 
 		switch targetKind {
 		case "ICEBERG_DATASET":
 			if e.Iceberg == nil {
 				return nil, NewAPIError(http.StatusServiceUnavailable, "ICEBERG_UNAVAILABLE", "iceberg catalog manager is not configured")
-			}
-			cols, rows, qerr := queryTableRows(ctx, db, upTbl, 0)
-			if qerr != nil {
-				return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
-			}
-			if len(rows) == 0 && slices.Equal(cols, []string{noColumns}) {
-				cols = nil
-			}
-			types, terr := valueTypes(ctx, db, upTbl)
-			if terr != nil {
-				return nil, fmt.Errorf("read types of output node %q: %w", outNode.ID, terr)
 			}
 			branch := strings.TrimSpace(outNode.Config.DatasetBranch)
 			if branch == "" {
@@ -560,29 +664,62 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			if evo == "" {
 				evo = "STRICT"
 			}
-			var snapID, written int64
+			cowOpts := IcebergWriteOptions{
+				MergeKeys:                outNode.Config.MergeKeys,
+				DeleteWhen:               outNode.Config.DeleteWhen,
+				PartialUpdate:            outNode.Config.PartialUpdate,
+				BusinessKeys:             outNode.Config.BusinessKeys,
+				OrderByColumn:            outNode.Config.OrderByColumn,
+				CloseDeletedRows:         outNode.Config.CloseDeletedRows,
+				ExpectedParentSnapshotID: outNode.Config.ExpectedParentSnapshotID,
+				MemoryLimit:              e.Cfg.MemoryLimit,
+				TempDir:                  jobDir,
+			}
+
+			var snapID, written, inRowCount int64
 			var werr error
-			if optBackend, ok := e.Iceberg.(IcebergOptionsBackend); ok {
-				snapID, written, werr = optBackend.WriteRowsWithOptions(
+			if pqBackend, ok := e.Iceberg.(IcebergParquetBackend); ok {
+				scratchPath := filepath.Join(jobDir, fmt.Sprintf("out_%s.parquet", sanitizeViewIdent(outNode.ID)))
+				cols, types, exportedRows, eerr := exportTableToParquet(ctx, db, upTbl, scratchPath)
+				if eerr != nil {
+					return nil, fmt.Errorf("stream output node %q to parquet: %w", outNode.ID, eerr)
+				}
+				inRowCount = exportedRows
+				parquetArg := scratchPath
+				if len(cols) == 0 && exportedRows == 0 {
+					parquetArg = ""
+				}
+				snapID, written, werr = pqBackend.WriteParquetWithOptions(
 					ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
 					outNode.Config.DatasetName, branch, mode, evo, req.RunID,
-					cols, types, rows,
-					IcebergWriteOptions{
-						MergeKeys:                outNode.Config.MergeKeys,
-						DeleteWhen:               outNode.Config.DeleteWhen,
-						PartialUpdate:            outNode.Config.PartialUpdate,
-						BusinessKeys:             outNode.Config.BusinessKeys,
-						OrderByColumn:            outNode.Config.OrderByColumn,
-						CloseDeletedRows:         outNode.Config.CloseDeletedRows,
-						ExpectedParentSnapshotID: outNode.Config.ExpectedParentSnapshotID,
-					},
+					parquetArg, cols, types, cowOpts,
 				)
 			} else {
-				snapID, written, werr = e.Iceberg.WriteRows(
-					ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
-					outNode.Config.DatasetName, branch, mode, evo, req.RunID,
-					cols, types, rows,
-				)
+				cols, rows, qerr := queryTableRows(ctx, db, upTbl, 0)
+				if qerr != nil {
+					return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
+				}
+				inRowCount = int64(len(rows))
+				if len(rows) == 0 && slices.Equal(cols, []string{noColumns}) {
+					cols = nil
+				}
+				types, terr := valueTypes(ctx, db, upTbl)
+				if terr != nil {
+					return nil, fmt.Errorf("read types of output node %q: %w", outNode.ID, terr)
+				}
+				if optBackend, ok := e.Iceberg.(IcebergOptionsBackend); ok {
+					snapID, written, werr = optBackend.WriteRowsWithOptions(
+						ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
+						outNode.Config.DatasetName, branch, mode, evo, req.RunID,
+						cols, types, rows, cowOpts,
+					)
+				} else {
+					snapID, written, werr = e.Iceberg.WriteRows(
+						ctx, req.OrgID, req.Ontology, req.CatalogNamespace,
+						outNode.Config.DatasetName, branch, mode, evo, req.RunID,
+						cols, types, rows,
+					)
+				}
 			}
 			if werr != nil {
 				return nil, fmt.Errorf("write iceberg dataset %q: %w", outNode.Config.DatasetName, werr)
@@ -598,23 +735,51 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 					Mode:        mode,
 				})
 			}
+			durMs := int(time.Since(oStart).Milliseconds())
+			run.Outputs = append(run.Outputs, PipelineRunOutput{
+				ID:            fmt.Sprintf("prout_%s_%s", req.RunID, sanitizeViewIdent(outNode.ID)),
+				OrgID:         req.OrgID,
+				RunID:         req.RunID,
+				PipelineID:    req.Definition.ID,
+				Ontology:      req.Ontology,
+				NodeID:        outNode.ID,
+				NodeLabel:     outNode.Label,
+				TargetKind:    "ICEBERG_DATASET",
+				TargetName:    outNode.Config.DatasetName,
+				DatasetBranch: branch,
+				WriteMode:     mode,
+				SnapshotID:    SnapshotID(snapID),
+				InputRows:     inRowCount,
+				OutputRows:    written,
+				InsertedRows:  written,
+				Status:        "SUCCEEDED",
+				DurationMs:    durMs,
+				CreatedAt:     time.Now().UTC(),
+			})
 			run.NodeMetrics = append(run.NodeMetrics, NodeMetric{
 				NodeID:     outNode.ID,
 				Kind:       outNode.Kind,
 				Label:      outNode.Label,
-				InputRows:  len(rows),
+				InputRows:  int(inRowCount),
 				OutputRows: int(written),
-				DurationMs: int(time.Since(oStart).Milliseconds()),
+				DurationMs: durMs,
 				Status:     "OK",
 			})
 		default: // OBJECT_TYPE -> callback OMS internal materialize endpoint
-			run.TargetObjectType = outNode.Config.TargetObjectType
+			if run.TargetObjectType == "" {
+				run.TargetObjectType = outNode.Config.TargetObjectType
+			}
 			if req.CallbackURL == "" {
 				return nil, NewAPIError(http.StatusBadGateway, "CALLBACK_URL_MISSING", "OBJECT_TYPE materialization requires OMS callbackUrl")
 			}
 			out, qerr := read.oldestFirst(ctx, db, upTbl)
 			if qerr != nil {
 				return nil, fmt.Errorf("read output node %q rows: %w", outNode.ID, qerr)
+			}
+			var pendingCommits []IcebergCommitRef
+			if reportedIcebergCommits < len(run.IcebergCommits) {
+				pendingCommits = run.IcebergCommits[reportedIcebergCommits:]
+				reportedIcebergCommits = len(run.IcebergCommits)
 			}
 			matRes, merr := e.callbackMaterialize(ctx, req, MaterializeRequest{
 				TargetObjectType: outNode.Config.TargetObjectType,
@@ -624,7 +789,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 				WatermarkType:    out.typ,
 				LookbackKnown:    read.lookback.on() && read.complete,
 				WatermarkAfter:   watermarkAfter,
-				IcebergCommits:   run.IcebergCommits,
+				IcebergCommits:   pendingCommits,
 				SourceCursors:    sourceCursors,
 				CompiledSQL:      compiledSQL,
 				NodeMetrics:      run.NodeMetrics,
@@ -637,6 +802,10 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			run.UpdatedRows += matRes.UpdatedRows
 			run.WarningRows += matRes.WarningRows
 			run.QuarantinedRows += matRes.QuarantinedRows
+			outStatus := matRes.Status
+			if outStatus == "" {
+				outStatus = "SUCCEEDED"
+			}
 			if matRes.Status == "BLOCKED_BY_QUALITY" {
 				run.Status = "BLOCKED_BY_QUALITY"
 				run.WatermarkAfter = run.WatermarkBefore
@@ -644,13 +813,38 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			if len(matRes.QualityReport.Rules) > 0 {
 				run.QualityReport = matRes.QualityReport
 			}
+			wm := outNode.Config.WriteMode
+			if wm == "" {
+				wm = "UPSERT"
+			}
+			durMs := int(time.Since(oStart).Milliseconds())
+			run.Outputs = append(run.Outputs, PipelineRunOutput{
+				ID:              fmt.Sprintf("prout_%s_%s", req.RunID, sanitizeViewIdent(outNode.ID)),
+				OrgID:           req.OrgID,
+				RunID:           req.RunID,
+				PipelineID:      req.Definition.ID,
+				Ontology:        req.Ontology,
+				NodeID:          outNode.ID,
+				NodeLabel:       outNode.Label,
+				TargetKind:      "OBJECT_TYPE",
+				TargetName:      outNode.Config.TargetObjectType,
+				WriteMode:       wm,
+				InputRows:       int64(len(out.rows)),
+				OutputRows:      int64(matRes.OutputRows),
+				InsertedRows:    int64(matRes.InsertedRows),
+				UpdatedRows:     int64(matRes.UpdatedRows),
+				QuarantinedRows: int64(matRes.QuarantinedRows),
+				Status:          outStatus,
+				DurationMs:      durMs,
+				CreatedAt:       time.Now().UTC(),
+			})
 			run.NodeMetrics = append(run.NodeMetrics, NodeMetric{
 				NodeID:     outNode.ID,
 				Kind:       outNode.Kind,
 				Label:      outNode.Label,
 				InputRows:  len(out.rows),
 				OutputRows: matRes.OutputRows,
-				DurationMs: int(time.Since(oStart).Milliseconds()),
+				DurationMs: durMs,
 				Status:     "OK",
 			})
 		}
@@ -804,6 +998,34 @@ func (e *Engine) loadSourceNode(
 			branch = "main"
 		}
 		incMode := strings.ToUpper(strings.TrimSpace(n.Config.IncrementalMode))
+		if incMode != "SNAPSHOT" {
+			if pqBackend, ok := e.Iceberg.(IcebergParquetBackend); ok {
+				srcParquet := filepath.Join(jobDir, tblName+".parquet")
+				schema, snapID, rowCount, perr := pqBackend.ExportDatasetToParquet(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, int64(n.Config.DatasetSnapshotID), srcParquet)
+				if perr != nil {
+					return 0, "", 0, perr
+				}
+				cols, types := datasetTypes(schema)
+				if rowCount > 0 {
+					if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * FROM read_parquet('%s')`, tblName, escLit(srcParquet))); err != nil {
+						return 0, "", 0, fmt.Errorf("load iceberg parquet %q into duckdb: %w", n.Config.DatasetName, err)
+					}
+				} else {
+					if err := loadJSONRowsIntoTempTable(ctx, db, jobDir, tblName, cols, nil); err != nil {
+						return 0, "", 0, err
+					}
+				}
+				if err := setTypes(ctx, db, tblName, types); err != nil {
+					return 0, "", 0, err
+				}
+				if incMode == "WATERMARK" {
+					if err := read.keepUnread(ctx, db, n.ID, tblName, wm); err != nil {
+						return 0, "", 0, err
+					}
+				}
+				return countTableRows(ctx, db, tblName), fmt.Sprintf("-- SOURCE ICEBERG_DATASET %s@%s (snap=%d)", n.Config.DatasetName, branch, snapID), snapID, nil
+			}
+		}
 		var (
 			rows      []map[string]any
 			schema    []DatasetSchemaField
@@ -1064,16 +1286,18 @@ func (e *Engine) loadConnectorSource(
 	}
 }
 
-func (e *Engine) invokePythonTransform(
+func (e *Engine) invokeCodeTransform(
 	ctx context.Context,
 	req JobRequest,
 	n *PipelineNode,
-	inCols []string,
-	inRows []map[string]any,
+	inputs []NamedTableInput,
 ) ([]map[string]any, []string, error) {
 	target, ok := req.PythonTargets[n.Config.RuntimeName]
 	if !ok || strings.TrimSpace(target.BaseURL) == "" {
-		return nil, nil, NewAPIError(http.StatusBadGateway, "PYTHON_RUNTIME_NOT_FOUND", "python runtime %q is not registered", n.Config.RuntimeName)
+		return nil, nil, NewAPIError(http.StatusBadGateway, "PYTHON_RUNTIME_NOT_FOUND", "transform runtime %q is not registered", n.Config.RuntimeName)
+	}
+	if len(inputs) == 0 {
+		return []map[string]any{}, nil, nil
 	}
 	batchSize := n.Config.BatchSize
 	if batchSize <= 0 || batchSize > 20000 {
@@ -1086,73 +1310,126 @@ func (e *Engine) invokePythonTransform(
 	cli := &http.Client{Timeout: timeout}
 	endpoint := strings.TrimRight(target.BaseURL, "/") + "/transforms/" + url.PathEscape(n.Config.FunctionRef)
 
-	if len(inRows) == 0 {
-		return []map[string]any{}, inCols, nil
+	totalRows := 0
+	for _, inp := range inputs {
+		totalRows += len(inp.Rows)
 	}
+	if len(inputs) == 1 && len(inputs[0].Rows) == 0 {
+		return []map[string]any{}, inputs[0].Columns, nil
+	}
+
 	mode := strings.ToUpper(strings.TrimSpace(n.Config.TransferMode))
-	if mode == "S3_PARQUET" || ((mode == "" || mode == "AUTO") && len(inRows) >= 10000 && e.S3Exchange != nil) {
+	if mode == "S3_PARQUET" || ((mode == "" || mode == "AUTO") && totalRows >= 10000 && e.S3Exchange != nil) {
 		if e.S3Exchange == nil {
 			return nil, nil, NewAPIError(http.StatusServiceUnavailable, "S3_EXCHANGE_UNAVAILABLE",
 				"S3_PARQUET transferMode requires S3 exchange configuration on pipeline-runner")
 		}
-		return e.S3Exchange.Exchange(ctx, cli, target, req, n, inCols, inRows)
+		return e.S3Exchange.ExchangeMulti(ctx, cli, target, req, n, inputs)
 	}
+
 	var allOut []map[string]any
-	for i := 0; i < len(inRows); i += batchSize {
-		end := i + batchSize
-		if end > len(inRows) {
-			end = len(inRows)
+	if len(inputs) == 1 {
+		inRows := inputs[0].Rows
+		alias0 := inputs[0].Alias
+		for i := 0; i < len(inRows); i += batchSize {
+			end := i + batchSize
+			if end > len(inRows) {
+				end = len(inRows)
+			}
+			chunk := inRows[i:end]
+			payload := map[string]any{
+				"ref":      n.Config.FunctionRef,
+				"mode":     "JSON_BATCH",
+				"ontology": req.Ontology,
+				"params":   n.Config.Params,
+				"rows":     chunk,
+				"inputs":   map[string]any{alias0: chunk},
+			}
+			batchOut, err := postJSONTransform(ctx, cli, endpoint, target.Token, n.Config.RuntimeName, n.Config.FunctionRef, payload)
+			if err != nil {
+				return nil, nil, err
+			}
+			allOut = append(allOut, batchOut...)
+		}
+	} else {
+		inputsMap := make(map[string]any, len(inputs))
+		for _, inp := range inputs {
+			rows := inp.Rows
+			if rows == nil {
+				rows = []map[string]any{}
+			}
+			inputsMap[inp.Alias] = rows
+		}
+		primaryRows := inputs[0].Rows
+		if primaryRows == nil {
+			primaryRows = []map[string]any{}
 		}
 		payload := map[string]any{
 			"ref":      n.Config.FunctionRef,
 			"mode":     "JSON_BATCH",
 			"ontology": req.Ontology,
 			"params":   n.Config.Params,
-			"rows":     inRows[i:end],
+			"rows":     primaryRows,
+			"inputs":   inputsMap,
 		}
-		raw, _ := json.Marshal(payload)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+		batchOut, err := postJSONTransform(ctx, cli, endpoint, target.Token, n.Config.RuntimeName, n.Config.FunctionRef, payload)
 		if err != nil {
 			return nil, nil, err
 		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if target.Token != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+target.Token)
-		}
-		resp, err := cli.Do(httpReq)
-		if err != nil {
-			return nil, nil, fmt.Errorf("call python transform %s/%s: %w", n.Config.RuntimeName, n.Config.FunctionRef, err)
-		}
-		respBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-		resp.Body.Close()
-		if rerr != nil {
-			return nil, nil, rerr
-		}
-		if resp.StatusCode >= 400 {
-			return nil, nil, NewAPIError(http.StatusBadGateway, "PYTHON_TRANSFORM_FAILED", "python transform %s returned HTTP %d: %s", n.Config.FunctionRef, resp.StatusCode, strings.TrimSpace(string(respBytes)))
-		}
-		var parsed struct {
-			Rows []map[string]any `json:"rows"`
-		}
-		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return nil, nil, fmt.Errorf("decode python transform response: %w", err)
-		}
-		allOut = append(allOut, parsed.Rows...)
+		allOut = batchOut
 	}
 
-	outCols := inCols
+	outCols := inputs[0].Columns
 	if len(allOut) > 0 {
 		seen := map[string]bool{}
 		outCols = make([]string, 0, len(allOut[0]))
-		for k := range allOut[0] {
-			if !seen[k] {
-				seen[k] = true
-				outCols = append(outCols, k)
+		for _, r := range allOut {
+			for k := range r {
+				if !seen[k] {
+					seen[k] = true
+					outCols = append(outCols, k)
+				}
 			}
 		}
 		sort.Strings(outCols)
 	}
 	return allOut, outCols, nil
+}
+
+func postJSONTransform(
+	ctx context.Context,
+	cli *http.Client,
+	endpoint, token, runtimeName, funcRef string,
+	payload map[string]any,
+) ([]map[string]any, error) {
+	raw, _ := json.Marshal(payload)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := cli.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("call transform %s/%s: %w", runtimeName, funcRef, err)
+	}
+	respBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	resp.Body.Close()
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resp.StatusCode >= 400 {
+		return nil, NewAPIError(http.StatusBadGateway, "PYTHON_TRANSFORM_FAILED", "transform %s returned HTTP %d: %s", funcRef, resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	var parsed struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("decode transform response: %w", err)
+	}
+	return parsed.Rows, nil
 }
 
 func (e *Engine) callbackMaterialize(
@@ -1306,9 +1583,30 @@ func buildJoinSQL(ctx context.Context, db *sql.DB, leftTbl, rightTbl, outTbl str
 	if !reSafeIdent.MatchString(cfg.LeftKey) || !reSafeIdent.MatchString(cfg.RightKey) {
 		return "", fmt.Errorf("invalid join keys")
 	}
-	jt := "INNER JOIN"
-	if strings.EqualFold(cfg.JoinType, "LEFT") {
+	joinKind := strings.ToUpper(strings.TrimSpace(cfg.JoinType))
+	if joinKind == "" {
+		joinKind = "INNER"
+	}
+	if joinKind == "SEMI" || joinKind == "ANTI" {
+		neg := ""
+		if joinKind == "ANTI" {
+			neg = "NOT "
+		}
+		return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT l.* FROM %s l WHERE %sEXISTS (SELECT 1 FROM %s r WHERE CAST(l.%s AS VARCHAR) = CAST(r.%s AS VARCHAR))`,
+			outTbl, leftTbl, neg, rightTbl, qIdent(cfg.LeftKey), qIdent(cfg.RightKey)), nil
+	}
+	var jt string
+	switch joinKind {
+	case "INNER":
+		jt = "INNER JOIN"
+	case "LEFT":
 		jt = "LEFT JOIN"
+	case "RIGHT":
+		jt = "RIGHT JOIN"
+	case "FULL":
+		jt = "FULL OUTER JOIN"
+	default:
+		return "", fmt.Errorf("unsupported joinType %q", cfg.JoinType)
 	}
 	rightCols := cfg.SelectRightColumns
 	if len(rightCols) == 0 {
@@ -1323,7 +1621,7 @@ func buildJoinSQL(ctx context.Context, db *sql.DB, leftTbl, rightTbl, outTbl str
 		if !reSafeIdent.MatchString(rc) {
 			continue
 		}
-		if rc == cfg.RightKey && cfg.RightPrefix == "" && leftColsSet[rc] {
+		if rc == cfg.RightKey && cfg.RightPrefix == "" && leftColsSet[rc] && (joinKind == "INNER" || joinKind == "LEFT") {
 			continue
 		}
 		alias := rc
@@ -1336,6 +1634,546 @@ func buildJoinSQL(ctx context.Context, db *sql.DB, leftTbl, rightTbl, outTbl str
 	}
 	return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s l %s %s r ON CAST(l.%s AS VARCHAR) = CAST(r.%s AS VARCHAR)`,
 		outTbl, strings.Join(sel, ", "), leftTbl, jt, rightTbl, qIdent(cfg.LeftKey), qIdent(cfg.RightKey)), nil
+}
+
+func normalizeAggregateOp(op string) string {
+	u := strings.ToUpper(strings.TrimSpace(op))
+	if u == "COUNTDISTINCT" {
+		return "COUNT_DISTINCT"
+	}
+	return u
+}
+
+func buildAggregateSQL(inTbl, outTbl string, cfg NodeConfig) (string, error) {
+	if len(cfg.Aggregations) == 0 {
+		return "", fmt.Errorf("AGGREGATE requires at least one aggregation expression")
+	}
+	var sel, grp []string
+	for _, g := range cfg.GroupBy {
+		g = strings.TrimSpace(g)
+		if !reSafeIdent.MatchString(g) {
+			return "", fmt.Errorf("invalid groupBy column %q", g)
+		}
+		sel = append(sel, qIdent(g))
+		grp = append(grp, qIdent(g))
+	}
+	for _, ag := range cfg.Aggregations {
+		outField := strings.TrimSpace(ag.OutputField)
+		if !reSafeIdent.MatchString(outField) {
+			return "", fmt.Errorf("invalid outputField %q", ag.OutputField)
+		}
+		op := normalizeAggregateOp(ag.Op)
+		f := strings.TrimSpace(ag.Field)
+		var expr string
+		switch op {
+		case "COUNT":
+			if f == "" || f == "*" {
+				expr = "COUNT(*)"
+			} else {
+				if !reSafeIdent.MatchString(f) {
+					return "", fmt.Errorf("invalid COUNT field %q", ag.Field)
+				}
+				expr = fmt.Sprintf("COUNT(%s)", qIdent(f))
+			}
+		case "COUNT_DISTINCT":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid COUNT_DISTINCT field %q", ag.Field)
+			}
+			expr = fmt.Sprintf("COUNT(DISTINCT %s)", qIdent(f))
+		case "SUM", "AVG":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid %s field %q", op, ag.Field)
+			}
+			expr = fmt.Sprintf("%s(TRY_CAST(%s AS DOUBLE))", op, qIdent(f))
+		case "MIN", "MAX":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid %s field %q", op, ag.Field)
+			}
+			expr = fmt.Sprintf("%s(%s)", op, qIdent(f))
+		case "PERCENTILE":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid PERCENTILE field %q", ag.Field)
+			}
+			pct := 0.5
+			if ag.Percentile != nil {
+				pct = *ag.Percentile
+			}
+			if pct < 0 || pct > 1 {
+				return "", fmt.Errorf("PERCENTILE must be in [0, 1], got %v", pct)
+			}
+			expr = fmt.Sprintf("QUANTILE_CONT(TRY_CAST(%s AS DOUBLE), %g)", qIdent(f), pct)
+		default:
+			return "", fmt.Errorf("unsupported aggregate op %q", ag.Op)
+		}
+		sel = append(sel, fmt.Sprintf("%s AS %s", expr, qIdent(outField)))
+	}
+	grpClause := ""
+	if len(grp) > 0 {
+		grpClause = " GROUP BY " + strings.Join(grp, ", ")
+	}
+	return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s%s`, outTbl, strings.Join(sel, ", "), inTbl, grpClause), nil
+}
+
+func buildWindowOverSQL(partBy []string, orderBy []WindowOrderField, prec, foll *int) (string, error) {
+	var parts []string
+	if len(partBy) > 0 {
+		ps := make([]string, len(partBy))
+		for i, p := range partBy {
+			p = strings.TrimSpace(p)
+			if !reSafeIdent.MatchString(p) {
+				return "", fmt.Errorf("invalid partitionBy column %q", p)
+			}
+			ps[i] = qIdent(p)
+		}
+		parts = append(parts, "PARTITION BY "+strings.Join(ps, ", "))
+	}
+	if len(orderBy) > 0 {
+		os := make([]string, len(orderBy))
+		for i, ob := range orderBy {
+			f := strings.TrimSpace(ob.Field)
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid windowOrderBy field %q", ob.Field)
+			}
+			dir := "ASC"
+			if strings.EqualFold(strings.TrimSpace(ob.Direction), "DESC") {
+				dir = "DESC"
+			}
+			os[i] = qIdent(f) + " " + dir
+		}
+		parts = append(parts, "ORDER BY "+strings.Join(os, ", "))
+	}
+	if prec != nil || foll != nil {
+		p := 0
+		if prec != nil {
+			p = *prec
+		}
+		f := 0
+		if foll != nil {
+			f = *foll
+		}
+		lo := "CURRENT ROW"
+		if p > 0 {
+			lo = fmt.Sprintf("%d PRECEDING", p)
+		}
+		hi := "CURRENT ROW"
+		if f > 0 {
+			hi = fmt.Sprintf("%d FOLLOWING", f)
+		}
+		parts = append(parts, fmt.Sprintf("ROWS BETWEEN %s AND %s", lo, hi))
+	}
+	return strings.Join(parts, " "), nil
+}
+
+func buildWindowSQL(inTbl, outTbl string, cfg NodeConfig) (string, error) {
+	wMode := strings.ToUpper(strings.TrimSpace(cfg.WindowMode))
+	isDedup := wMode == "DEDUPLICATE" || (wMode == "" && len(cfg.Windows) == 1 && strings.EqualFold(strings.TrimSpace(cfg.Windows[0].Fn), "DEDUPLICATE"))
+	if isDedup {
+		if len(cfg.PartitionBy) == 0 {
+			return "", fmt.Errorf("WINDOW DEDUPLICATE requires non-empty partitionBy")
+		}
+		over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, nil, nil)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT * EXCLUDE (_onto_rn) FROM (SELECT *, ROW_NUMBER() OVER (%s) AS _onto_rn FROM %s) WHERE _onto_rn = 1`,
+			outTbl, over, inTbl), nil
+	}
+	if len(cfg.Windows) == 0 {
+		return "", fmt.Errorf("WINDOW requires at least one window expression")
+	}
+	sel := []string{"*"}
+	for _, wx := range cfg.Windows {
+		outField := strings.TrimSpace(wx.OutputField)
+		if !reSafeIdent.MatchString(outField) {
+			return "", fmt.Errorf("invalid window outputField %q", wx.OutputField)
+		}
+		fn := strings.ToUpper(strings.TrimSpace(wx.Fn))
+		f := strings.TrimSpace(wx.Field)
+		var expr string
+		switch fn {
+		case "ROW_NUMBER", "RANK", "DENSE_RANK":
+			over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, nil, nil)
+			if err != nil {
+				return "", err
+			}
+			expr = fmt.Sprintf("%s() OVER (%s)", fn, over)
+		case "LAG", "LEAD":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid %s field %q", fn, wx.Field)
+			}
+			over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, nil, nil)
+			if err != nil {
+				return "", err
+			}
+			off := wx.Offset
+			if off <= 0 {
+				off = 1
+			}
+			if wx.DefaultValue != "" {
+				expr = fmt.Sprintf("%s(CAST(%s AS VARCHAR), %d, '%s') OVER (%s)", fn, qIdent(f), off, escLit(wx.DefaultValue), over)
+			} else {
+				expr = fmt.Sprintf("%s(%s, %d) OVER (%s)", fn, qIdent(f), off, over)
+			}
+		case "SUM", "AVG":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid %s field %q", fn, wx.Field)
+			}
+			over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, wx.FramePreceding, wx.FrameFollowing)
+			if err != nil {
+				return "", err
+			}
+			expr = fmt.Sprintf("%s(TRY_CAST(%s AS DOUBLE)) OVER (%s)", fn, qIdent(f), over)
+		case "MIN", "MAX":
+			if !reSafeIdent.MatchString(f) {
+				return "", fmt.Errorf("invalid %s field %q", fn, wx.Field)
+			}
+			over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, wx.FramePreceding, wx.FrameFollowing)
+			if err != nil {
+				return "", err
+			}
+			expr = fmt.Sprintf("%s(%s) OVER (%s)", fn, qIdent(f), over)
+		case "COUNT":
+			arg := "*"
+			if f != "" && f != "*" {
+				if !reSafeIdent.MatchString(f) {
+					return "", fmt.Errorf("invalid COUNT field %q", wx.Field)
+				}
+				arg = qIdent(f)
+			}
+			over, err := buildWindowOverSQL(cfg.PartitionBy, cfg.WindowOrderBy, wx.FramePreceding, wx.FrameFollowing)
+			if err != nil {
+				return "", err
+			}
+			expr = fmt.Sprintf("COUNT(%s) OVER (%s)", arg, over)
+		default:
+			return "", fmt.Errorf("unsupported window function %q", wx.Fn)
+		}
+		sel = append(sel, fmt.Sprintf("%s AS %s", expr, qIdent(outField)))
+	}
+	return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s`, outTbl, strings.Join(sel, ", "), inTbl), nil
+}
+
+func safePivotColumnAlias(v string) string {
+	if reSafeIdent.MatchString(v) {
+		return v
+	}
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(v) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), "_")
+	if s == "" {
+		return "pivot_val"
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		s = "v_" + s
+	}
+	if len(s) > 62 {
+		s = s[:62]
+	}
+	return s
+}
+
+func buildPivotOrUnpivotSQL(inTbl, outTbl string, kind NodeKind, cfg NodeConfig) (string, error) {
+	pm := strings.ToUpper(strings.TrimSpace(cfg.PivotMode))
+	if pm == "" {
+		if kind == NodeUnpivot {
+			pm = "UNPIVOT"
+		} else {
+			pm = "PIVOT"
+		}
+	}
+	switch pm {
+	case "PIVOT":
+		if !reSafeIdent.MatchString(strings.TrimSpace(cfg.PivotOnField)) {
+			return "", fmt.Errorf("invalid pivotOnField %q", cfg.PivotOnField)
+		}
+		if !reSafeIdent.MatchString(strings.TrimSpace(cfg.PivotValueField)) {
+			return "", fmt.Errorf("invalid pivotValueField %q", cfg.PivotValueField)
+		}
+		if len(cfg.PivotValues) == 0 {
+			return "", fmt.Errorf("PIVOT requires at least one pivotValues entry")
+		}
+		var sel, grp []string
+		for _, g := range cfg.PivotGroupBy {
+			g = strings.TrimSpace(g)
+			if !reSafeIdent.MatchString(g) {
+				return "", fmt.Errorf("invalid pivotGroupBy column %q", g)
+			}
+			sel = append(sel, qIdent(g))
+			grp = append(grp, qIdent(g))
+		}
+		agg := strings.ToUpper(strings.TrimSpace(cfg.PivotAgg))
+		if agg == "" {
+			agg = "SUM"
+		}
+		for _, pv := range cfg.PivotValues {
+			colAlias := safePivotColumnAlias(pv)
+			cond := fmt.Sprintf("CAST(%s AS VARCHAR) = '%s'", qIdent(strings.TrimSpace(cfg.PivotOnField)), escLit(pv))
+			var expr string
+			switch agg {
+			case "COUNT":
+				expr = fmt.Sprintf("COUNT(*) FILTER (WHERE %s)", cond)
+			case "FIRST", "MIN", "MAX":
+				fn := agg
+				if fn == "FIRST" {
+					fn = "MIN"
+				}
+				expr = fmt.Sprintf("%s(CASE WHEN %s THEN %s END)", fn, cond, qIdent(strings.TrimSpace(cfg.PivotValueField)))
+			case "SUM", "AVG":
+				expr = fmt.Sprintf("%s(CASE WHEN %s THEN TRY_CAST(%s AS DOUBLE) END)", agg, cond, qIdent(strings.TrimSpace(cfg.PivotValueField)))
+			default:
+				return "", fmt.Errorf("unsupported pivotAgg %q", cfg.PivotAgg)
+			}
+			sel = append(sel, fmt.Sprintf("%s AS %s", expr, qIdent(colAlias)))
+		}
+		grpClause := ""
+		if len(grp) > 0 {
+			grpClause = " GROUP BY " + strings.Join(grp, ", ")
+		}
+		return fmt.Sprintf(`CREATE TEMP TABLE %s AS SELECT %s FROM %s%s`, outTbl, strings.Join(sel, ", "), inTbl, grpClause), nil
+
+	case "UNPIVOT":
+		if len(cfg.UnpivotValueColumns) == 0 {
+			return "", fmt.Errorf("UNPIVOT requires at least one unpivotValueColumns entry")
+		}
+		nameCol := strings.TrimSpace(cfg.UnpivotNameColumn)
+		if nameCol == "" {
+			nameCol = "metric_name"
+		}
+		if !reSafeIdent.MatchString(nameCol) {
+			return "", fmt.Errorf("invalid unpivotNameColumn %q", nameCol)
+		}
+		valCol := strings.TrimSpace(cfg.UnpivotValueColumn)
+		if valCol == "" {
+			valCol = "metric_value"
+		}
+		if !reSafeIdent.MatchString(valCol) {
+			return "", fmt.Errorf("invalid unpivotValueColumn %q", valCol)
+		}
+		var keepSel []string
+		for _, k := range cfg.UnpivotKeepColumns {
+			k = strings.TrimSpace(k)
+			if !reSafeIdent.MatchString(k) {
+				return "", fmt.Errorf("invalid unpivotKeepColumns entry %q", k)
+			}
+			keepSel = append(keepSel, qIdent(k))
+		}
+		branches := make([]string, 0, len(cfg.UnpivotValueColumns))
+		for _, vc := range cfg.UnpivotValueColumns {
+			vc = strings.TrimSpace(vc)
+			if !reSafeIdent.MatchString(vc) {
+				return "", fmt.Errorf("invalid unpivotValueColumns entry %q", vc)
+			}
+			parts := append([]string(nil), keepSel...)
+			parts = append(parts, fmt.Sprintf("'%s' AS %s", escLit(vc), qIdent(nameCol)))
+			parts = append(parts, fmt.Sprintf("CAST(%s AS VARCHAR) AS %s", qIdent(vc), qIdent(valCol)))
+			branches = append(branches, fmt.Sprintf("SELECT %s FROM %s", strings.Join(parts, ", "), inTbl))
+		}
+		return fmt.Sprintf(`CREATE TEMP TABLE %s AS %s`, outTbl, strings.Join(branches, " UNION ALL ")), nil
+	default:
+		return "", fmt.Errorf("unsupported pivotMode %q", cfg.PivotMode)
+	}
+}
+
+func resolveOutputTargetKind(outNode *PipelineNode) string {
+	tk := strings.ToUpper(strings.TrimSpace(outNode.Config.TargetKind))
+	if tk == "" {
+		if outNode.Config.DatasetName != "" && outNode.Config.TargetObjectType == "" {
+			return "ICEBERG_DATASET"
+		}
+		return "OBJECT_TYPE"
+	}
+	return tk
+}
+
+func sanitizeTransformAlias(s string) string {
+	out := sanitizeViewIdent(s)
+	if out == "" {
+		return "input"
+	}
+	if out[0] >= '0' && out[0] <= '9' {
+		return "in_" + out
+	}
+	return out
+}
+
+// exportTableToParquet streams rows from a DuckDB temp table into a local Zstd Parquet file in bounded
+// 4,096-row Arrow record batches. This operates purely over the Go sql.Rows cursor so the DuckDB session
+// keeps enable_external_access=false intact while avoiding full-table Go memory materialization.
+func exportTableToParquet(ctx context.Context, db *sql.DB, tblName, destPath string) ([]string, map[string]string, int64, error) {
+	colTypes, err := valueTypes(ctx, db, tblName)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT * FROM %s`, tblName))
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	read, err := rowReader(rows)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	if slices.Equal(cols, []string{noColumns}) {
+		if !rows.Next() {
+			return nil, map[string]string{}, 0, rows.Err()
+		}
+	}
+
+	arrowFields := make([]arrow.Field, 0, len(cols))
+	for _, c := range cols {
+		var dt arrow.DataType
+		switch colTypes[c] {
+		case "BOOLEAN":
+			dt = arrow.FixedWidthTypes.Boolean
+		case "BIGINT":
+			dt = arrow.PrimitiveTypes.Int64
+		case "DOUBLE":
+			dt = arrow.PrimitiveTypes.Float64
+		default:
+			dt = arrow.BinaryTypes.String
+		}
+		arrowFields = append(arrowFields, arrow.Field{Name: c, Type: dt, Nullable: true})
+	}
+	sc := arrow.NewSchema(arrowFields, nil)
+	f, err := os.Create(destPath)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+	}()
+	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd))
+	w, err := pqarrow.NewFileWriter(sc, f, props, pqarrow.DefaultWriterProps())
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	const chunkRows = 4096
+	alloc := memory.DefaultAllocator
+	rb := array.NewRecordBuilder(alloc, sc)
+	buffered := 0
+	var total int64
+
+	flush := func() error {
+		if buffered == 0 {
+			return nil
+		}
+		rec := rb.NewRecord()
+		err := w.Write(rec)
+		rec.Release()
+		buffered = 0
+		return err
+	}
+
+	for rows.Next() {
+		vals, rerr := read()
+		if rerr != nil {
+			rb.Release()
+			_ = w.Close()
+			return nil, nil, 0, rerr
+		}
+		for i := range cols {
+			appendExportArrowValue(rb.Field(i), vals[i])
+		}
+		buffered++
+		total++
+		if buffered >= chunkRows {
+			if ferr := flush(); ferr != nil {
+				rb.Release()
+				_ = w.Close()
+				return nil, nil, 0, ferr
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rb.Release()
+		_ = w.Close()
+		return nil, nil, 0, err
+	}
+	if err := flush(); err != nil {
+		rb.Release()
+		_ = w.Close()
+		return nil, nil, 0, err
+	}
+	rb.Release()
+	if err := w.Close(); err != nil {
+		return nil, nil, 0, err
+	}
+	// pqarrow.FileWriter.Close closes the underlying io.Closer (f) automatically.
+	f = nil
+	return cols, colTypes, total, nil
+}
+
+func appendExportArrowValue(b array.Builder, v any) {
+	if v == nil {
+		b.AppendNull()
+		return
+	}
+	switch tb := b.(type) {
+	case *array.BooleanBuilder:
+		switch x := v.(type) {
+		case bool:
+			tb.Append(x)
+		case string:
+			tb.Append(strings.EqualFold(strings.TrimSpace(x), "true") || strings.TrimSpace(x) == "1")
+		default:
+			tb.AppendNull()
+		}
+	case *array.Int64Builder:
+		switch x := v.(type) {
+		case int:
+			tb.Append(int64(x))
+		case int32:
+			tb.Append(int64(x))
+		case int64:
+			tb.Append(x)
+		case float32:
+			tb.Append(int64(x))
+		case float64:
+			tb.Append(int64(x))
+		default:
+			tb.AppendNull()
+		}
+	case *array.Float64Builder:
+		switch x := v.(type) {
+		case float64:
+			tb.Append(x)
+		case float32:
+			tb.Append(float64(x))
+		case int:
+			tb.Append(float64(x))
+		case int32:
+			tb.Append(float64(x))
+		case int64:
+			tb.Append(float64(x))
+		default:
+			tb.AppendNull()
+		}
+	case *array.StringBuilder:
+		switch x := v.(type) {
+		case string:
+			tb.Append(x)
+		case []byte:
+			tb.Append(string(x))
+		default:
+			tb.Append(canonicalScalarString(x))
+		}
+	default:
+		b.AppendNull()
+	}
 }
 
 func buildUnionSQL(upTbls []string, outTbl, mode string) string {

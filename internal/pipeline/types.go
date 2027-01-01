@@ -70,8 +70,13 @@ const (
 	NodeJoin         NodeKind = "JOIN"
 	NodeUnion        NodeKind = "UNION"
 	NodeDerive       NodeKind = "DERIVE"
+	NodeAggregate    NodeKind = "AGGREGATE"
+	NodeWindow       NodeKind = "WINDOW"
+	NodePivot        NodeKind = "PIVOT"
+	NodeUnpivot      NodeKind = "UNPIVOT"
 	NodeSQL          NodeKind = "SQL"
 	NodePython       NodeKind = "PYTHON"
+	NodeTransform    NodeKind = "TRANSFORM"
 	NodeAIPLogic     NodeKind = "AIP_LOGIC"
 	NodeExpectations NodeKind = "EXPECTATIONS"
 	NodeOutput       NodeKind = "OUTPUT"
@@ -140,6 +145,31 @@ type DeriveExpr struct {
 	Literal     string `json:"literal,omitempty"`
 }
 
+// AggregateExpr declares one aggregation calculation for an AGGREGATE DAG node.
+type AggregateExpr struct {
+	OutputField string   `json:"outputField"`
+	Op          string   `json:"op"` // COUNT | SUM | AVG | MIN | MAX | COUNT_DISTINCT | PERCENTILE
+	Field       string   `json:"field,omitempty"`
+	Percentile  *float64 `json:"percentile,omitempty"`
+}
+
+// WindowOrderField specifies one ORDER BY key for a WINDOW DAG node.
+type WindowOrderField struct {
+	Field     string `json:"field"`
+	Direction string `json:"direction,omitempty"` // ASC (default) | DESC
+}
+
+// WindowExpr declares one window calculation for a WINDOW DAG node.
+type WindowExpr struct {
+	OutputField    string `json:"outputField"`
+	Fn             string `json:"fn"` // DEDUPLICATE | ROW_NUMBER | RANK | DENSE_RANK | LAG | LEAD | SUM | AVG | MIN | MAX | COUNT
+	Field          string `json:"field,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
+	DefaultValue   string `json:"defaultValue,omitempty"`
+	FramePreceding *int   `json:"framePreceding,omitempty"`
+	FrameFollowing *int   `json:"frameFollowing,omitempty"`
+}
+
 // QualityRule declares one Data Quality Expectation rule attached to an EXPECTATIONS node.
 type QualityRule struct {
 	Name          string          `json:"name"`
@@ -178,7 +208,7 @@ type NodeConfig struct {
 	Values []string `json:"values,omitempty"`
 
 	// JOIN
-	JoinType           string   `json:"joinType,omitempty"` // INNER | LEFT
+	JoinType           string   `json:"joinType,omitempty"` // INNER | LEFT | RIGHT | FULL | SEMI | ANTI
 	LeftNodeID         string   `json:"leftNodeId,omitempty"`
 	RightNodeID        string   `json:"rightNodeId,omitempty"`
 	LeftKey            string   `json:"leftKey,omitempty"`
@@ -192,11 +222,33 @@ type NodeConfig struct {
 	// DERIVE
 	Expressions []DeriveExpr `json:"expressions,omitempty"`
 
+	// AGGREGATE
+	GroupBy      []string        `json:"groupBy,omitempty"`
+	Aggregations []AggregateExpr `json:"aggregations,omitempty"`
+
+	// WINDOW
+	WindowMode    string             `json:"windowMode,omitempty"` // DEDUPLICATE | COMPUTE
+	PartitionBy   []string           `json:"partitionBy,omitempty"`
+	WindowOrderBy []WindowOrderField `json:"windowOrderBy,omitempty"`
+	Windows       []WindowExpr       `json:"windows,omitempty"`
+
+	// PIVOT / UNPIVOT
+	PivotMode           string   `json:"pivotMode,omitempty"` // PIVOT | UNPIVOT
+	PivotGroupBy        []string `json:"pivotGroupBy,omitempty"`
+	PivotOnField        string   `json:"pivotOnField,omitempty"`
+	PivotValueField     string   `json:"pivotValueField,omitempty"`
+	PivotValues         []string `json:"pivotValues,omitempty"`
+	PivotAgg            string   `json:"pivotAgg,omitempty"` // SUM | AVG | MIN | MAX | COUNT | FIRST
+	UnpivotKeepColumns  []string `json:"unpivotKeepColumns,omitempty"`
+	UnpivotValueColumns []string `json:"unpivotValueColumns,omitempty"`
+	UnpivotNameColumn   string   `json:"unpivotNameColumn,omitempty"`
+	UnpivotValueColumn  string   `json:"unpivotValueColumn,omitempty"`
+
 	// SQL (read-only DuckDB SQL referencing upstream node IDs or aliases)
 	SQL          string            `json:"sql,omitempty"`
-	InputAliases map[string]string `json:"inputAliases,omitempty"` // nodeID -> SQL view alias
+	InputAliases map[string]string `json:"inputAliases,omitempty"` // nodeID -> SQL/transform input alias
 
-	// PYTHON (external Python function container @transform invocation)
+	// PYTHON / TRANSFORM (external Go / TypeScript / Python function container @transform invocation)
 	RuntimeName    string         `json:"runtimeName,omitempty"`
 	FunctionRef    string         `json:"functionRef,omitempty"`
 	TransferMode   string         `json:"transferMode,omitempty"` // AUTO | JSON_BATCH | S3_PARQUET
@@ -375,6 +427,30 @@ func (d PipelineDefinition) EffectiveDependsOnDatasets() []string {
 	return out
 }
 
+// OutputObjectTypes returns all distinct ObjectType names written by OUTPUT nodes in this pipeline.
+func (d PipelineDefinition) OutputObjectTypes() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range d.Nodes {
+		if n.Kind != NodeOutput {
+			continue
+		}
+		tk := strings.ToUpper(strings.TrimSpace(n.Config.TargetKind))
+		if tk == TargetIcebergDataset || (tk == "" && strings.TrimSpace(n.Config.DatasetName) != "" && strings.TrimSpace(n.Config.TargetObjectType) == "") {
+			continue
+		}
+		name := strings.TrimSpace(n.Config.TargetObjectType)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 && strings.TrimSpace(d.TargetObjectType) != "" {
+		out = append(out, strings.TrimSpace(d.TargetObjectType))
+	}
+	return out
+}
+
 // OutputDatasets returns all Iceberg dataset names written by OUTPUT nodes in this pipeline.
 func (d PipelineDefinition) OutputDatasets() []string {
 	seen := map[string]bool{}
@@ -506,53 +582,80 @@ type IcebergCommitRef struct {
 	Branch      string     `json:"branch"`
 	SnapshotID  SnapshotID `json:"snapshotId"`
 	RowsWritten int64      `json:"rowsWritten"`
-	Mode        string     `json:"mode"` // APPEND | OVERWRITE
+	Mode        string     `json:"mode"` // APPEND | OVERWRITE | MERGE | SCD_TYPE_2
+}
+
+// PipelineRunOutput records per-OUTPUT branch execution stats and snapshot lineage in pipeline.run_output.
+type PipelineRunOutput struct {
+	ID              string     `json:"id"`
+	OrgID           string     `json:"orgId,omitempty"`
+	RunID           string     `json:"runId"`
+	PipelineID      string     `json:"pipelineId"`
+	Ontology        string     `json:"ontology"`
+	NodeID          string     `json:"nodeId"`
+	NodeLabel       string     `json:"nodeLabel,omitempty"`
+	TargetKind      string     `json:"targetKind"` // OBJECT_TYPE | ICEBERG_DATASET
+	TargetName      string     `json:"targetName"`
+	DatasetBranch   string     `json:"datasetBranch,omitempty"`
+	WriteMode       string     `json:"writeMode,omitempty"`
+	SnapshotID      SnapshotID `json:"snapshotId,omitempty"`
+	InputRows       int64      `json:"inputRows"`
+	OutputRows      int64      `json:"outputRows"`
+	InsertedRows    int64      `json:"insertedRows"`
+	UpdatedRows     int64      `json:"updatedRows"`
+	QuarantinedRows int64      `json:"quarantinedRows"`
+	Status          string     `json:"status"` // SUCCEEDED | BLOCKED_BY_QUALITY | FAILED
+	ErrorMessage    string     `json:"errorMessage,omitempty"`
+	DurationMs      int        `json:"durationMs"`
+	CreatedAt       time.Time  `json:"createdAt"`
 }
 
 // PipelineRun records one persisted preview/materialization/replay execution in pipeline.run.
 type PipelineRun struct {
-	ID               string             `json:"id"`
-	OrgID            string             `json:"orgId"`
-	PipelineID       string             `json:"pipelineId"`
-	Ontology         string             `json:"ontology"`
-	PipelineName     string             `json:"pipelineName"`
-	Mode             string             `json:"mode"`   // PREVIEW | RUN | REPLAY
-	Status           string             `json:"status"` // QUEUED | RUNNING | SUCCEEDED | BLOCKED_BY_QUALITY | FAILED | CANCELLED
-	TargetObjectType string             `json:"targetObjectType,omitempty"`
-	InputRows        int                `json:"inputRows"`
-	OutputRows       int                `json:"outputRows"`
-	InsertedRows     int                `json:"insertedRows"`
-	UpdatedRows      int                `json:"updatedRows"`
-	WarningRows      int                `json:"warningRows"`
-	QuarantinedRows  int                `json:"quarantinedRows"`
-	CompiledSQL      string             `json:"compiledSql,omitempty"`
-	NodeMetrics      []NodeMetric       `json:"nodeMetrics"`
-	QualityReport    QualityReport      `json:"qualityReport"`
-	WatermarkBefore  string             `json:"watermarkBefore,omitempty"`
-	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
-	ErrorMessage     string             `json:"errorMessage,omitempty"`
-	TriggeredBy      string             `json:"triggeredBy,omitempty"`
-	RunnerID         string             `json:"runnerId,omitempty"`
-	HeartbeatAt      *time.Time         `json:"heartbeatAt,omitempty"`
-	CancelRequested  bool               `json:"cancelRequested,omitempty"`
-	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
-	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
-	DurationMs       int                `json:"durationMs"`
-	StartedAt        time.Time          `json:"startedAt"`
-	FinishedAt       *time.Time         `json:"finishedAt,omitempty"`
+	ID               string              `json:"id"`
+	OrgID            string              `json:"orgId"`
+	PipelineID       string              `json:"pipelineId"`
+	Ontology         string              `json:"ontology"`
+	PipelineName     string              `json:"pipelineName"`
+	Mode             string              `json:"mode"`   // PREVIEW | RUN | REPLAY
+	Status           string              `json:"status"` // QUEUED | RUNNING | SUCCEEDED | BLOCKED_BY_QUALITY | FAILED | CANCELLED
+	TargetObjectType string              `json:"targetObjectType,omitempty"`
+	InputRows        int                 `json:"inputRows"`
+	OutputRows       int                 `json:"outputRows"`
+	InsertedRows     int                 `json:"insertedRows"`
+	UpdatedRows      int                 `json:"updatedRows"`
+	WarningRows      int                 `json:"warningRows"`
+	QuarantinedRows  int                 `json:"quarantinedRows"`
+	CompiledSQL      string              `json:"compiledSql,omitempty"`
+	NodeMetrics      []NodeMetric        `json:"nodeMetrics"`
+	QualityReport    QualityReport       `json:"qualityReport"`
+	WatermarkBefore  string              `json:"watermarkBefore,omitempty"`
+	WatermarkAfter   string              `json:"watermarkAfter,omitempty"`
+	ErrorMessage     string              `json:"errorMessage,omitempty"`
+	TriggeredBy      string              `json:"triggeredBy,omitempty"`
+	RunnerID         string              `json:"runnerId,omitempty"`
+	HeartbeatAt      *time.Time          `json:"heartbeatAt,omitempty"`
+	CancelRequested  bool                `json:"cancelRequested,omitempty"`
+	IcebergCommits   []IcebergCommitRef  `json:"icebergCommits,omitempty"`
+	Outputs          []PipelineRunOutput `json:"outputs,omitempty"`
+	SourceCursors    map[string]int64    `json:"sourceCursors,omitempty"`
+	DurationMs       int                 `json:"durationMs"`
+	StartedAt        time.Time           `json:"startedAt"`
+	FinishedAt       *time.Time          `json:"finishedAt,omitempty"`
 }
 
 // PreviewResult is returned by POST .../pipelines/{id}/preview (strictly read-only).
 type PreviewResult struct {
-	PipelineID      string           `json:"pipelineId"`
-	PipelineName    string           `json:"pipelineName"`
-	CompiledSQL     string           `json:"compiledSql"`
-	Columns         []string         `json:"columns"`
-	PreviewRows     []map[string]any `json:"previewRows"`
-	QuarantineRows  []QuarantineRow  `json:"quarantineRows"`
-	NodeMetrics     []NodeMetric     `json:"nodeMetrics"`
-	QualityReport   QualityReport    `json:"qualityReport"`
-	WatermarkBefore string           `json:"watermarkBefore,omitempty"`
-	WatermarkAfter  string           `json:"watermarkAfter,omitempty"`
-	DurationMs      int              `json:"durationMs"`
+	PipelineID      string                      `json:"pipelineId"`
+	PipelineName    string                      `json:"pipelineName"`
+	CompiledSQL     string                      `json:"compiledSql"`
+	Columns         []string                    `json:"columns"`
+	PreviewRows     []map[string]any            `json:"previewRows"`
+	OutputPreviews  map[string][]map[string]any `json:"outputPreviews,omitempty"`
+	QuarantineRows  []QuarantineRow             `json:"quarantineRows"`
+	NodeMetrics     []NodeMetric                `json:"nodeMetrics"`
+	QualityReport   QualityReport               `json:"qualityReport"`
+	WatermarkBefore string                      `json:"watermarkBefore,omitempty"`
+	WatermarkAfter  string                      `json:"watermarkAfter,omitempty"`
+	DurationMs      int                         `json:"durationMs"`
 }

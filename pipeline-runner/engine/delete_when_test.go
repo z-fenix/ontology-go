@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 )
@@ -128,5 +129,60 @@ func TestIcebergMergeDeletesOnlyRowsThatMeetTheWholePredicate(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["id"] != "2" {
 		t.Fatalf("got %v, want only the row 2", rows)
+	}
+}
+
+func TestCompileDeleteWhenDuckDBSQLEquivalence(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatalf("open duckdb: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TEMP TABLE t (_op VARCHAR, gone BOOLEAN, n BIGINT, ratio DOUBLE, empty VARCHAR, a VARCHAR, b VARCHAR, c VARCHAR)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO t VALUES ('DELETE', TRUE, 3, 1.5, NULL, 'it''s AND that', 'y', 'w')`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	row := map[string]any{"_op": "DELETE", "gone": true, "n": int64(3), "ratio": 1.5, "empty": nil, "a": "it's AND that", "b": "y", "c": "w"}
+	avail := map[string]bool{"_op": true, "gone": true, "n": true, "ratio": true, "empty": true, "a": true, "b": true, "c": true}
+
+	exprs := []string{
+		"",
+		"_op = 'DELETE'",
+		`_op != "UPSERT"`,
+		"_op <> 'UPSERT'",
+		"gone IS TRUE",
+		"gone IS FALSE",
+		"n = 3",
+		"n IN (1, 2, 3)",
+		"ratio = 1.5",
+		"empty IS NULL",
+		"missing IS NULL",
+		"empty IS NOT NULL",
+		"a = 'it''s AND that'",
+		"(a = 'nope' OR b = 'y') AND (c = 'z' OR c = 'w')",
+		"a = 'nope' AND b = 'y' OR c = 'w'",
+	}
+	for _, expr := range exprs {
+		want, err := EvalDeleteWhen(expr, row)
+		if err != nil {
+			t.Fatalf("EvalDeleteWhen(%q): %v", expr, err)
+		}
+		sqlPred, err := CompileDeleteWhenDuckDBSQLForColumns(expr, "t", avail)
+		if err != nil {
+			t.Fatalf("CompileDeleteWhenDuckDBSQLForColumns(%q): %v", expr, err)
+		}
+		var got bool
+		if err := db.QueryRow("SELECT (" + sqlPred + ") FROM t").Scan(&got); err != nil {
+			t.Fatalf("duckdb eval %q -> %s: %v", expr, sqlPred, err)
+		}
+		if got != want {
+			t.Errorf("expr %q (SQL %s): duckdb=%v, want=%v", expr, sqlPred, got, want)
+		}
+	}
+
+	if _, err := CompileDeleteWhenDuckDBSQL("a = 'x'; DROP TABLE t", ""); err == nil {
+		t.Fatal("expected SQL injection to be rejected")
 	}
 }

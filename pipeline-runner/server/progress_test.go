@@ -43,11 +43,11 @@ func newDeployment(t *testing.T) *deployment {
 	}
 	d := &deployment{t: t, db: db}
 	var migrated bool
-	if err := db.QueryRow(`SELECT to_regclass('pipeline.watermark_object') IS NOT NULL AND to_regclass('pipeline.dataset') IS NOT NULL`).Scan(&migrated); err != nil {
+	if err := db.QueryRow(`SELECT to_regclass('pipeline.watermark_object') IS NOT NULL AND to_regclass('pipeline.dataset') IS NOT NULL AND to_regclass('pipeline.run_output') IS NOT NULL`).Scan(&migrated); err != nil {
 		t.Fatal(err)
 	}
 	if !migrated {
-		for _, name := range []string{"000027_pipeline_dag_and_quality", "000039_pipeline_watermark_rows", "000045_pipeline_late_rows", "000052_pipeline_datasets_and_runner_jobs", "000115_dataset_branch_snapshots"} {
+		for _, name := range []string{"000027_pipeline_dag_and_quality", "000039_pipeline_watermark_rows", "000045_pipeline_late_rows", "000052_pipeline_datasets_and_runner_jobs", "000115_dataset_branch_snapshots", "000124_multi_output_pipelines"} {
 			migration, err := os.ReadFile("../../migrations/" + name + ".up.sql")
 			if err != nil {
 				t.Fatal(err)

@@ -256,6 +256,10 @@ SET full_sync_after_pk = NULL, full_sync_started_at = NULL, full_sync_seen = 0, 
 WHERE org_id = $1 AND ontology = $2 AND source = $3`, orgID, ont, source); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM indexer.file_reconcile_stage WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
+			orgID, ont, source, epoch); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `DELETE FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
 			orgID, ont, source, epoch)
 		return err

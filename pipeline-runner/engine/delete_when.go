@@ -32,6 +32,88 @@ func EvalDeleteWhen(expr string, row map[string]any) (bool, error) {
 	return pred.matches(row), nil
 }
 
+// CompileDeleteWhenDuckDBSQL parses raw via the strict recursive-descent AST and compiles it into an
+// injection-proof DuckDB boolean SQL expression with quoted identifiers and escaped literals.
+// An empty predicate compiles to "FALSE".
+func CompileDeleteWhenDuckDBSQL(raw, tableAlias string) (string, error) {
+	return CompileDeleteWhenDuckDBSQLForColumns(raw, tableAlias, nil)
+}
+
+// CompileDeleteWhenDuckDBSQLForColumns compiles raw like CompileDeleteWhenDuckDBSQL, folding clauses on
+// columns absent from availableCols (when non-nil) to TRUE for IS NULL and FALSE otherwise.
+func CompileDeleteWhenDuckDBSQLForColumns(raw, tableAlias string, availableCols map[string]bool) (string, error) {
+	pred, err := parseDeleteWhen(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(pred.alternatives) == 0 {
+		return "FALSE", nil
+	}
+	return compileDeleteWhenPredSQL(pred, tableAlias, availableCols), nil
+}
+
+func compileDeleteWhenPredSQL(pred deleteWhenPredicate, tableAlias string, availableCols map[string]bool) string {
+	altSQL := make([]string, 0, len(pred.alternatives))
+	for _, terms := range pred.alternatives {
+		termSQL := make([]string, 0, len(terms))
+		for _, t := range terms {
+			if t.group != nil {
+				termSQL = append(termSQL, "("+compileDeleteWhenPredSQL(*t.group, tableAlias, availableCols)+")")
+			} else {
+				termSQL = append(termSQL, compileDeleteWhenClauseSQL(t.clause, tableAlias, availableCols))
+			}
+		}
+		joined := strings.Join(termSQL, " AND ")
+		if len(termSQL) > 1 {
+			joined = "(" + joined + ")"
+		}
+		altSQL = append(altSQL, joined)
+	}
+	out := strings.Join(altSQL, " OR ")
+	if len(altSQL) > 1 {
+		out = "(" + out + ")"
+	}
+	return out
+}
+
+func compileDeleteWhenClauseSQL(cl deleteWhenClause, tableAlias string, availableCols map[string]bool) string {
+	if availableCols != nil && !availableCols[cl.col] {
+		if cl.op == "IS NULL" {
+			return "TRUE"
+		}
+		return "FALSE"
+	}
+	col := qIdent(cl.col)
+	if strings.TrimSpace(tableAlias) != "" {
+		col = qIdent(strings.TrimSpace(tableAlias)) + "." + col
+	}
+	switch cl.op {
+	case "IS NULL":
+		return "(" + col + " IS NULL)"
+	case "IS NOT NULL":
+		return "(" + col + " IS NOT NULL)"
+	case "IS TRUE":
+		return "(COALESCE(TRY_CAST(" + col + " AS BOOLEAN), LOWER(TRIM(CAST(" + col + " AS VARCHAR))) IN ('true', '1'), FALSE))"
+	case "IS FALSE":
+		return "(" + col + " IS NOT NULL AND NOT COALESCE(TRY_CAST(" + col + " AS BOOLEAN), LOWER(TRIM(CAST(" + col + " AS VARCHAR))) IN ('true', '1'), FALSE))"
+	case "=":
+		return "(" + col + " IS NOT NULL AND CAST(" + col + " AS VARCHAR) = '" + escLit(cl.value) + "')"
+	case "!=", "<>":
+		return "(" + col + " IS NOT NULL AND CAST(" + col + " AS VARCHAR) <> '" + escLit(cl.value) + "')"
+	case "IN":
+		if len(cl.inSet) == 0 {
+			return "FALSE"
+		}
+		lits := make([]string, len(cl.inSet))
+		for i, v := range cl.inSet {
+			lits[i] = "'" + escLit(v) + "'"
+		}
+		return "(" + col + " IS NOT NULL AND CAST(" + col + " AS VARCHAR) IN (" + strings.Join(lits, ", ") + "))"
+	default:
+		return "FALSE"
+	}
+}
+
 // deleteWhenPredicate is the parsed predicate as SQL groups it, AND before OR: a row meets it when it meets all terms
 // of at least one alternative. The zero value matches no row.
 type deleteWhenPredicate struct {

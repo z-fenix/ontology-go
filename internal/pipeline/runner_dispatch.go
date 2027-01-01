@@ -131,7 +131,7 @@ func (e *Executor) buildRunnerRequest(
 					req.Connectors[name] = sec
 				}
 			}
-		case NodePython:
+		case NodePython, NodeTransform:
 			rt := strings.TrimSpace(n.Config.RuntimeName)
 			if _, seen := req.PythonTargets[rt]; !seen {
 				if e.PythonTargets == nil {
@@ -361,7 +361,7 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 	}
 
 	if e.Pool == nil {
-		qo, qerr := newExpectations(dag, req.RunID, e.RefChecker, out).outcome(ctx, req.Rows)
+		qo, qerr := newExpectationsForOutput(dag, req.OutputNodeID, req.RunID, e.RefChecker, out).outcome(ctx, req.Rows)
 		if qerr != nil {
 			return nil, qerr
 		}
@@ -380,7 +380,7 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 	}
 
 	err = tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
-		rules := newExpectations(dag, req.RunID, e.refChecker(objstore.New(tx), ont), out)
+		rules := newExpectationsForOutput(dag, req.OutputNodeID, req.RunID, e.refChecker(objstore.New(tx), ont), out)
 		validIdx, quarantined, qerr := rules.evaluate(ctx, req.Rows)
 		if qerr != nil {
 			return qerr

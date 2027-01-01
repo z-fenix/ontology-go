@@ -11,18 +11,23 @@
 // is required, or this worker would also try to bind the runtime's HTTP port and crash with
 // EADDRINUSE.
 import { parentPort, workerData } from "node:worker_threads";
-import { invoke, type InvocationRequest } from "./runtime.ts";
+import { invoke, invokeTransform, type InvocationRequest, type TransformRequest } from "./runtime.ts";
 
 interface BootstrapData {
   entryFile: string;
-  req: InvocationRequest;
+  kind?: "function" | "transform";
+  req: InvocationRequest | TransformRequest;
 }
 
 async function main(): Promise<void> {
-  const { entryFile, req } = workerData as BootstrapData;
+  const { entryFile, kind, req } = workerData as BootstrapData;
   if (!entryFile) throw new Error("ONTO_RUNTIME_ISOLATE_WORKER needs an entry file (opts.isolation.entryFile or argv[1])");
   await import(entryFile);
-  parentPort?.postMessage(await invoke(req));
+  if (kind === "transform") {
+    parentPort?.postMessage(await invokeTransform(req as TransformRequest));
+    return;
+  }
+  parentPort?.postMessage(await invoke(req as InvocationRequest));
 }
 
 main().catch((err: unknown) => {

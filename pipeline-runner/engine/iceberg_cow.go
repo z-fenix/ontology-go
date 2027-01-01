@@ -36,6 +36,8 @@ type IcebergWriteOptions struct {
 	CloseDeletedRows         bool
 	ExpectedParentSnapshotID SnapshotID
 	NowFunc                  func() time.Time
+	MemoryLimit              string
+	TempDir                  string
 }
 
 func isTruthyBool(v any) bool {

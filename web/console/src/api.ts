@@ -115,6 +115,7 @@ import type {
   PipelineDefinition,
   PipelinePreviewResult,
   PipelineQuarantineRow,
+  PipelineRunOutputRecord,
   PipelineRunRecord,
   PromptABCompareResult,
   PromptVersion,
@@ -4080,6 +4081,18 @@ export function getPipelineDAGRun(cfg: SessionConfig, runId: string): Promise<Pi
     `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/runs/${enc(runId)}`,
     cfg,
   );
+}
+
+export async function listPipelineDAGRunOutputs(
+  cfg: SessionConfig,
+  runId: string,
+): Promise<PipelineRunOutputRecord[]> {
+  const res = await requestJson<{ runId?: string; outputs?: PipelineRunOutputRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/runs/${enc(runId)}/outputs`,
+    cfg,
+  );
+  return res.outputs ?? [];
 }
 
 export function cancelPipelineDAGRun(cfg: SessionConfig, runId: string): Promise<PipelineRunRecord> {

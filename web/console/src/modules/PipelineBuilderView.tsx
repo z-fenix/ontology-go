@@ -39,6 +39,7 @@ import {
   getPipelineDAGRun,
   listDatasets,
   listFunctionRuntimes,
+  listPipelineDAGRunOutputs,
   listPipelineDAGRuns,
   listPipelineDefs,
   listPipelineQuarantine,
@@ -78,6 +79,7 @@ import { OwnerOnlyNotice } from "../components/OwnerOnlyNotice";
 import type {
   CompiledOntology,
   DatasetRecord,
+  PipelineAggregateExpr,
   PipelineDefinition,
   PipelineDeriveExpr,
   PipelineEdgeSpec,
@@ -89,7 +91,10 @@ import type {
   PipelineQualitySeverity,
   PipelineQuarantineRow,
   PipelineRuleKind,
+  PipelineRunOutputRecord,
   PipelineRunRecord,
+  PipelineWindowExpr,
+  PipelineWindowOrderField,
   SyncRunRecord,
 } from "../types";
 
@@ -104,8 +109,13 @@ const NODE_COLORS: Record<PipelineNodeKind, { bg: string; border: string; badge:
   JOIN: { bg: "rgba(124,58,237,0.08)", border: "#7c3aed", badge: "ai", labelZh: "多源关联", labelEn: "Join" },
   UNION: { bg: "rgba(99,102,241,0.08)", border: "#4f46e5", badge: "ai", labelZh: "多源合并", labelEn: "Union" },
   DERIVE: { bg: "rgba(245,158,11,0.08)", border: "#d97706", badge: "amber", labelZh: "派生变换", labelEn: "Derive" },
+  AGGREGATE: { bg: "rgba(234,88,12,0.08)", border: "#ea580c", badge: "amber", labelZh: "分组聚合", labelEn: "Aggregate" },
+  WINDOW: { bg: "rgba(20,184,166,0.08)", border: "#0d9488", badge: "blue", labelZh: "窗口与去重", labelEn: "Window" },
+  PIVOT: { bg: "rgba(217,119,6,0.08)", border: "#b45309", badge: "amber", labelZh: "行转列透视", labelEn: "Pivot" },
+  UNPIVOT: { bg: "rgba(180,83,9,0.08)", border: "#92400e", badge: "amber", labelZh: "列转行逆透视", labelEn: "Unpivot" },
   SQL: { bg: "rgba(8,145,178,0.08)", border: "#0891b2", badge: "blue", labelZh: "SQL 查询", labelEn: "DuckDB SQL" },
   PYTHON: { bg: "rgba(147,51,234,0.08)", border: "#9333ea", badge: "ai", labelZh: "Python 容器", labelEn: "Python Container" },
+  TRANSFORM: { bg: "rgba(192,38,211,0.08)", border: "#a21caf", badge: "ai", labelZh: "多语言转换", labelEn: "Polyglot Transform" },
   AIP_LOGIC: { bg: "rgba(168,85,247,0.10)", border: "#7c3aed", badge: "ai", labelZh: "AI 逻辑算子", labelEn: "AIP Logic" },
   EXPECTATIONS: { bg: "rgba(220,38,38,0.08)", border: "#dc2626", badge: "red", labelZh: "质量门禁", labelEn: "Expectations" },
   OUTPUT: { bg: "rgba(16,185,129,0.08)", border: "#059669", badge: "green", labelZh: "目标落库", labelEn: "Output" },
@@ -146,8 +156,15 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
     if (spec.kind === "JOIN") return `${c.joinType || "LEFT"} ON ${c.leftKey || "?"}=${c.rightKey || "?"}`;
     if (spec.kind === "UNION") return c.unionMode === "UNION" ? (isEn ? "UNION (dedup)" : "合并去重") : (isEn ? "UNION ALL" : "合并全部");
     if (spec.kind === "DERIVE") return `${c.expressions?.length ?? 0} ${isEn ? "exprs" : "个派生列"}`;
+    if (spec.kind === "AGGREGATE") return `GROUP(${(c.groupBy ?? []).join(",") || "*"}) · ${c.aggregations?.length ?? 0}`;
+    if (spec.kind === "WINDOW") {
+      const wm = (c.windowMode || "COMPUTE").toUpperCase();
+      return wm === "DEDUPLICATE" ? `DEDUP(${(c.partitionBy ?? []).join(",") || "?"})` : `WIN(${c.windows?.length ?? 0})`;
+    }
+    if (spec.kind === "PIVOT") return `PIVOT ${c.pivotOnField || "?"} (${c.pivotValues?.length ?? 0})`;
+    if (spec.kind === "UNPIVOT") return `UNPIVOT (${c.unpivotValueColumns?.length ?? 0} cols)`;
     if (spec.kind === "SQL") return (c.sql || "SELECT * FROM ...").replace(/\s+/g, " ").slice(0, 32);
-    if (spec.kind === "PYTHON") return `${c.runtimeName || "python"}::${c.functionRef || "?"}`;
+    if (spec.kind === "PYTHON" || spec.kind === "TRANSFORM") return `${c.runtimeName || "runtime"}::${c.functionRef || "?"}`;
     if (spec.kind === "AIP_LOGIC") return `ai::${c.logicFunction || "?"} (${c.onError || "FAIL"})`;
     if (spec.kind === "EXPECTATIONS") return `${c.rules?.length ?? 0} ${isEn ? "rules" : "条质量规则"}`;
     if (c.targetKind === "ICEBERG_DATASET" || (c.datasetName && !c.targetObjectType)) {
@@ -501,6 +518,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const [busy, setBusy] = useState<string>("");
   const [showSQL, setShowSQL] = useState(false);
   const [activeAsyncRunId, setActiveAsyncRunId] = useState<string>("");
+  const [selectedPreviewOutputId, setSelectedPreviewOutputId] = useState<string>("");
+  const [runOutputsByRunId, setRunOutputsByRunId] = useState<Record<string, PipelineRunOutputRecord[]>>({});
 
   // Inline Quarantine Repair & Replay Modal
   const [repairRow, setRepairRow] = useState<PipelineQuarantineRow | null>(null);
@@ -690,17 +709,25 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               ? { joinType: "LEFT", leftKey: "id", rightKey: "id", rightPrefix: "r_" }
               : kind === "UNION"
                 ? { unionMode: "UNION_ALL" }
-                : kind === "DERIVE"
-                  ? { expressions: [{ outputField: "derivedCol", op: "LITERAL", literal: "ok" }] }
-                  : kind === "SQL"
-                    ? { sql: `SELECT * FROM ${activeDef.nodes[activeDef.nodes.length - 1]?.id || "src"}` }
-                    : kind === "PYTHON"
-                      ? { runtimeName: runtimes[0]?.runtimeName || "python", functionRef: "enrichWorkOrderCost", transferMode: "AUTO", batchSize: 5000 }
-                      : kind === "AIP_LOGIC"
-                        ? buildDefaultAIPLogicConfig(llmFunctions[0]?.apiName || "")
-                        : kind === "EXPECTATIONS"
-                          ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
-                          : { targetKind: "OBJECT_TYPE", targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
+                  : kind === "DERIVE"
+                    ? { expressions: [{ outputField: "derivedCol", op: "LITERAL", literal: "ok" }] }
+                    : kind === "AGGREGATE"
+                      ? { groupBy: [objectTypes[0]?.primaryKey || "category"], aggregations: [{ outputField: "row_count", op: "COUNT" }] }
+                      : kind === "WINDOW"
+                        ? { windowMode: "DEDUPLICATE", partitionBy: [objectTypes[0]?.primaryKey || "id"], windowOrderBy: [{ field: "updatedAt", direction: "DESC" }], windows: [] }
+                        : kind === "PIVOT"
+                          ? { pivotMode: "PIVOT", pivotGroupBy: ["site"], pivotOnField: "category", pivotValueField: "amount", pivotValues: ["A", "B"], pivotAgg: "SUM" }
+                          : kind === "UNPIVOT"
+                            ? { pivotMode: "UNPIVOT", unpivotKeepColumns: ["id"], unpivotValueColumns: ["col_a", "col_b"], unpivotNameColumn: "metric_name", unpivotValueColumn: "metric_value" }
+                            : kind === "SQL"
+                              ? { sql: `SELECT * FROM ${activeDef.nodes[activeDef.nodes.length - 1]?.id || "src"}` }
+                              : kind === "PYTHON" || kind === "TRANSFORM"
+                                ? { runtimeName: runtimes[0]?.runtimeName || "python", functionRef: "enrichWorkOrderCost", transferMode: "AUTO", batchSize: 5000, inputAliases: {} }
+                                : kind === "AIP_LOGIC"
+                                  ? buildDefaultAIPLogicConfig(llmFunctions[0]?.apiName || "")
+                                  : kind === "EXPECTATIONS"
+                                    ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
+                                    : { targetKind: "OBJECT_TYPE", targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
     };
     const prevLast = activeDef.nodes[activeDef.nodes.length - 1];
     const nextEdges =
@@ -753,6 +780,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     try {
       const res = await previewPipelineDAG(session, activeDef.id || activeDef.apiName || "draft", activeDef);
       setPreview(res);
+      const outKeys = Object.keys(res.outputPreviews ?? {});
+      setSelectedPreviewOutputId(outKeys[0] ?? "");
       setBottomTab(res.qualityReport.quarantinedRows > 0 || res.qualityReport.blocked ? "quality" : "preview");
       toast(
         isEn
@@ -1365,7 +1394,25 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加算子节点"}</FieldLabel>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
-                  {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "SQL", "PYTHON", "AIP_LOGIC", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
+                  {(
+                    [
+                      "SOURCE",
+                      "FILTER",
+                      "JOIN",
+                      "UNION",
+                      "DERIVE",
+                      "AGGREGATE",
+                      "WINDOW",
+                      "PIVOT",
+                      "UNPIVOT",
+                      "SQL",
+                      "PYTHON",
+                      "TRANSFORM",
+                      "AIP_LOGIC",
+                      "EXPECTATIONS",
+                      "OUTPUT",
+                    ] as PipelineNodeKind[]
+                  ).map((k) => (
                     <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addNode(k)} data-testid={`pipeline-add-node-${k.toLowerCase()}`}>
                       {isEn ? NODE_COLORS[k].labelEn : NODE_COLORS[k].labelZh}
                     </Button>
@@ -1664,9 +1711,14 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                             className="w-full"
                             value={selectedNode.config.joinType || "LEFT"}
                             onChange={(e) => updateNodeConfig(selectedNode.id, { joinType: e.target.value })}
+                            data-testid="pipeline-join-type-select"
                           >
-                            <option value="LEFT">LEFT JOIN</option>
-                            <option value="INNER">INNER JOIN</option>
+                            <option value="LEFT">{t("pipelineAdvancedOps.joinLeft")}</option>
+                            <option value="INNER">{t("pipelineAdvancedOps.joinInner")}</option>
+                            <option value="RIGHT">{t("pipelineAdvancedOps.joinRight")}</option>
+                            <option value="FULL">{t("pipelineAdvancedOps.joinFull")}</option>
+                            <option value="SEMI">{t("pipelineAdvancedOps.joinSemi")}</option>
+                            <option value="ANTI">{t("pipelineAdvancedOps.joinAnti")}</option>
                           </Select>
                         </div>
                         <div>
@@ -1790,6 +1842,388 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {/* AGGREGATE config */}
+                  {selectedNode.kind === "AGGREGATE" && (
+                    <div className="flex flex-col gap-2.5" data-testid="pipeline-aggregate-inspector">
+                      <div>
+                        <FieldLabel>{t("pipelineAdvancedOps.groupByLabel")}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={(selectedNode.config.groupBy ?? []).join(", ")}
+                          placeholder={t("pipelineAdvancedOps.groupByPlaceholder")}
+                          onChange={(e) =>
+                            updateNodeConfig(selectedNode.id, {
+                              groupBy: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                          data-testid="pipeline-aggregate-groupby"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <FieldLabel>{t("pipelineAdvancedOps.aggregationsLabel")}</FieldLabel>
+                        <Button
+                          size="xs"
+                          icon={<Plus size={11} />}
+                          onClick={() =>
+                            updateNodeConfig(selectedNode.id, {
+                              aggregations: [
+                                ...(selectedNode.config.aggregations ?? []),
+                                { outputField: `metric_${(selectedNode.config.aggregations?.length ?? 0) + 1}`, op: "COUNT" },
+                              ],
+                            })
+                          }
+                        >
+                          {t("pipelineAdvancedOps.addAggBtn")}
+                        </Button>
+                      </div>
+                      {(selectedNode.config.aggregations ?? []).map((ag, i) => (
+                        <div key={i} className="rounded-lg border p-2 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <Input
+                              className="font-mono"
+                              placeholder="outputField"
+                              value={ag.outputField}
+                              onChange={(e) => {
+                                const next = [...(selectedNode.config.aggregations ?? [])];
+                                next[i] = { ...ag, outputField: e.target.value };
+                                updateNodeConfig(selectedNode.id, { aggregations: next });
+                              }}
+                            />
+                            <Select
+                              value={ag.op}
+                              onChange={(e) => {
+                                const next = [...(selectedNode.config.aggregations ?? [])];
+                                next[i] = { ...ag, op: e.target.value as PipelineAggregateExpr["op"] };
+                                updateNodeConfig(selectedNode.id, { aggregations: next });
+                              }}
+                            >
+                              {["COUNT", "SUM", "AVG", "MIN", "MAX", "COUNT_DISTINCT", "PERCENTILE"].map((op) => (
+                                <option key={op} value={op}>{op}</option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <Input
+                              className="font-mono"
+                              placeholder="field"
+                              value={ag.field || ""}
+                              onChange={(e) => {
+                                const next = [...(selectedNode.config.aggregations ?? [])];
+                                next[i] = { ...ag, field: e.target.value };
+                                updateNodeConfig(selectedNode.id, { aggregations: next });
+                              }}
+                            />
+                            {ag.op === "PERCENTILE" ? (
+                              <Input
+                                type="number"
+                                step="0.05"
+                                min={0}
+                                max={1}
+                                className="font-mono"
+                                placeholder={t("pipelineAdvancedOps.percentileLabel")}
+                                value={ag.percentile ?? 0.5}
+                                onChange={(e) => {
+                                  const next = [...(selectedNode.config.aggregations ?? [])];
+                                  next[i] = { ...ag, percentile: Number(e.target.value) };
+                                  updateNodeConfig(selectedNode.id, { aggregations: next });
+                                }}
+                              />
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                icon={<Trash2 size={11} />}
+                                onClick={() =>
+                                  updateNodeConfig(selectedNode.id, {
+                                    aggregations: (selectedNode.config.aggregations ?? []).filter((_, idx) => idx !== i),
+                                  })
+                                }
+                              >
+                                {isEn ? "Remove" : "移除"}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* WINDOW config */}
+                  {selectedNode.kind === "WINDOW" && (
+                    <div className="flex flex-col gap-2.5" data-testid="pipeline-window-inspector">
+                      <div>
+                        <FieldLabel>{t("pipelineAdvancedOps.windowModeLabel")}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={selectedNode.config.windowMode || "DEDUPLICATE"}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { windowMode: e.target.value })}
+                          data-testid="pipeline-window-mode"
+                        >
+                          <option value="DEDUPLICATE">{t("pipelineAdvancedOps.windowModeDeduplicate")}</option>
+                          <option value="COMPUTE">{t("pipelineAdvancedOps.windowModeCompute")}</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("pipelineAdvancedOps.partitionByLabel")}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={(selectedNode.config.partitionBy ?? []).join(", ")}
+                          onChange={(e) =>
+                            updateNodeConfig(selectedNode.id, {
+                              partitionBy: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <FieldLabel>{t("pipelineAdvancedOps.windowOrderByLabel")}</FieldLabel>
+                          <Button
+                            size="xs"
+                            icon={<Plus size={11} />}
+                            onClick={() =>
+                              updateNodeConfig(selectedNode.id, {
+                                windowOrderBy: [...(selectedNode.config.windowOrderBy ?? []), { field: "ts", direction: "DESC" }],
+                              })
+                            }
+                          >
+                            {t("pipelineAdvancedOps.addOrderBtn")}
+                          </Button>
+                        </div>
+                        {(selectedNode.config.windowOrderBy ?? []).map((ob, i) => (
+                          <div key={i} className="grid grid-cols-12 gap-1.5 items-center">
+                            <Input
+                              className="col-span-6 font-mono"
+                              value={ob.field}
+                              onChange={(e) => {
+                                const next: PipelineWindowOrderField[] = [...(selectedNode.config.windowOrderBy ?? [])];
+                                next[i] = { ...ob, field: e.target.value };
+                                updateNodeConfig(selectedNode.id, { windowOrderBy: next });
+                              }}
+                            />
+                            <Select
+                              className="col-span-4"
+                              value={ob.direction || "ASC"}
+                              onChange={(e) => {
+                                const next: PipelineWindowOrderField[] = [...(selectedNode.config.windowOrderBy ?? [])];
+                                next[i] = { ...ob, direction: e.target.value };
+                                updateNodeConfig(selectedNode.id, { windowOrderBy: next });
+                              }}
+                            >
+                              <option value="ASC">ASC</option>
+                              <option value="DESC">DESC</option>
+                            </Select>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="col-span-2"
+                              icon={<Trash2 size={11} />}
+                              onClick={() =>
+                                updateNodeConfig(selectedNode.id, {
+                                  windowOrderBy: (selectedNode.config.windowOrderBy ?? []).filter((_, idx) => idx !== i),
+                                })
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      {(selectedNode.config.windowMode || "DEDUPLICATE") === "COMPUTE" && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <FieldLabel>{t("pipelineAdvancedOps.windowsLabel")}</FieldLabel>
+                            <Button
+                              size="xs"
+                              icon={<Plus size={11} />}
+                              onClick={() =>
+                                updateNodeConfig(selectedNode.id, {
+                                  windows: [
+                                    ...(selectedNode.config.windows ?? []),
+                                    { outputField: `win_${(selectedNode.config.windows?.length ?? 0) + 1}`, fn: "ROW_NUMBER" },
+                                  ],
+                                })
+                              }
+                            >
+                              {t("pipelineAdvancedOps.addWindowBtn")}
+                            </Button>
+                          </div>
+                          {(selectedNode.config.windows ?? []).map((wx, i) => (
+                            <div key={i} className="rounded-lg border p-2 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <Input
+                                  className="font-mono"
+                                  placeholder="outputField"
+                                  value={wx.outputField}
+                                  onChange={(e) => {
+                                    const next: PipelineWindowExpr[] = [...(selectedNode.config.windows ?? [])];
+                                    next[i] = { ...wx, outputField: e.target.value };
+                                    updateNodeConfig(selectedNode.id, { windows: next });
+                                  }}
+                                />
+                                <Select
+                                  value={wx.fn}
+                                  onChange={(e) => {
+                                    const next: PipelineWindowExpr[] = [...(selectedNode.config.windows ?? [])];
+                                    next[i] = { ...wx, fn: e.target.value };
+                                    updateNodeConfig(selectedNode.id, { windows: next });
+                                  }}
+                                >
+                                  {["ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "SUM", "AVG", "MIN", "MAX", "COUNT"].map((f) => (
+                                    <option key={f} value={f}>{f}</option>
+                                  ))}
+                                </Select>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <Input
+                                  className="font-mono"
+                                  placeholder="field"
+                                  value={wx.field || ""}
+                                  onChange={(e) => {
+                                    const next: PipelineWindowExpr[] = [...(selectedNode.config.windows ?? [])];
+                                    next[i] = { ...wx, field: e.target.value };
+                                    updateNodeConfig(selectedNode.id, { windows: next });
+                                  }}
+                                />
+                                <Input
+                                  type="number"
+                                  className="font-mono"
+                                  placeholder={t("pipelineAdvancedOps.framePrecedingLabel")}
+                                  value={wx.framePreceding ?? ""}
+                                  onChange={(e) => {
+                                    const next: PipelineWindowExpr[] = [...(selectedNode.config.windows ?? [])];
+                                    next[i] = { ...wx, framePreceding: e.target.value === "" ? undefined : Number(e.target.value) };
+                                    updateNodeConfig(selectedNode.id, { windows: next });
+                                  }}
+                                />
+                                <Input
+                                  type="number"
+                                  className="font-mono"
+                                  placeholder={t("pipelineAdvancedOps.frameFollowingLabel")}
+                                  value={wx.frameFollowing ?? ""}
+                                  onChange={(e) => {
+                                    const next: PipelineWindowExpr[] = [...(selectedNode.config.windows ?? [])];
+                                    next[i] = { ...wx, frameFollowing: e.target.value === "" ? undefined : Number(e.target.value) };
+                                    updateNodeConfig(selectedNode.id, { windows: next });
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* PIVOT / UNPIVOT config */}
+                  {(selectedNode.kind === "PIVOT" || selectedNode.kind === "UNPIVOT") && (
+                    <div className="flex flex-col gap-2.5" data-testid="pipeline-pivot-inspector">
+                      {selectedNode.kind === "PIVOT" ? (
+                        <>
+                          <div>
+                            <FieldLabel>{t("pipelineAdvancedOps.pivotGroupByLabel")}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={(selectedNode.config.pivotGroupBy ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  pivotGroupBy: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.pivotOnFieldLabel")}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.pivotOnField || ""}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { pivotOnField: e.target.value })}
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.pivotValueFieldLabel")}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.pivotValueField || ""}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { pivotValueField: e.target.value })}
+                              />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.pivotValuesLabel")}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={(selectedNode.config.pivotValues ?? []).join(", ")}
+                                onChange={(e) =>
+                                  updateNodeConfig(selectedNode.id, {
+                                    pivotValues: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.pivotAggLabel")}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={selectedNode.config.pivotAgg || "SUM"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { pivotAgg: e.target.value })}
+                              >
+                                {["SUM", "AVG", "MIN", "MAX", "COUNT", "FIRST"].map((a) => (
+                                  <option key={a} value={a}>{a}</option>
+                                ))}
+                              </Select>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <FieldLabel>{t("pipelineAdvancedOps.unpivotKeepLabel")}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={(selectedNode.config.unpivotKeepColumns ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  unpivotKeepColumns: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("pipelineAdvancedOps.unpivotValueColsLabel")}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={(selectedNode.config.unpivotValueColumns ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  unpivotValueColumns: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.unpivotNameColLabel")}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.unpivotNameColumn || "metric_name"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { unpivotNameColumn: e.target.value })}
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{t("pipelineAdvancedOps.unpivotValueColLabel")}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.unpivotValueColumn || "metric_value"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { unpivotValueColumn: e.target.value })}
+                              />
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
 
@@ -1987,11 +2421,11 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                     </div>
                   )}
 
-                  {/* PYTHON container node config */}
-                  {selectedNode.kind === "PYTHON" && (
-                    <div className="flex flex-col gap-2.5">
+                  {/* PYTHON / TRANSFORM polyglot container node config */}
+                  {(selectedNode.kind === "PYTHON" || selectedNode.kind === "TRANSFORM") && (
+                    <div className="flex flex-col gap-2.5" data-testid="pipeline-transform-inspector">
                       <div>
-                        <FieldLabel>{isEn ? "Registered Python Runtime" : "已注册 Python 函数容器"}</FieldLabel>
+                        <FieldLabel>{t("pipelineAdvancedOps.transformRuntimeLabel")}</FieldLabel>
                         <Select
                           className="w-full font-mono"
                           value={selectedNode.config.runtimeName || ""}
@@ -2017,6 +2451,37 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           onChange={(e) => updateNodeConfig(selectedNode.id, { functionRef: e.target.value })}
                           placeholder="enrichWorkOrderCost"
                         />
+                      </div>
+                      <div className="space-y-1.5 rounded-lg border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }} data-testid="pipeline-transform-input-aliases">
+                        <FieldLabel>{t("pipelineAdvancedOps.inputAliasesLabel")}</FieldLabel>
+                        {upstreamForSelected.length === 0 ? (
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {t("pipelineAdvancedOps.inputAliasesEmpty")}
+                          </div>
+                        ) : (
+                          upstreamForSelected.map((upId) => (
+                            <div key={upId} className="grid grid-cols-2 gap-1.5 items-center">
+                              <Badge tone="blue" mono className="justify-center truncate">
+                                {upId}
+                              </Badge>
+                              <Input
+                                className="h-7 text-[11.5px] font-mono w-full"
+                                value={selectedNode.config.inputAliases?.[upId] ?? ""}
+                                placeholder={upId.toLowerCase()}
+                                onChange={(e) => {
+                                  const next = { ...(selectedNode.config.inputAliases ?? {}) };
+                                  if (e.target.value.trim()) {
+                                    next[upId] = e.target.value.trim();
+                                  } else {
+                                    delete next[upId];
+                                  }
+                                  updateNodeConfig(selectedNode.id, { inputAliases: next });
+                                }}
+                                data-testid={`pipeline-transform-alias-${upId}`}
+                              />
+                            </div>
+                          ))
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
@@ -2332,6 +2797,15 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                   data-testid="pipeline-iceberg-delete-when"
                                 />
                               </div>
+                              <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer pt-0.5">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedNode.config.partialUpdate)}
+                                  onChange={(e) => updateNodeConfig(selectedNode.id, { partialUpdate: e.target.checked })}
+                                  data-testid="pipeline-iceberg-partial-update"
+                                />
+                                <span>{t("pipelineAdvancedOps.partialUpdateLabel")}</span>
+                              </label>
                             </div>
                           )}
                           {selectedNode.config.datasetWriteMode === "SCD_TYPE_2" && (
@@ -2360,6 +2834,15 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                   data-testid="pipeline-iceberg-order-by"
                                 />
                               </div>
+                              <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer pt-0.5">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedNode.config.closeDeletedRows)}
+                                  onChange={(e) => updateNodeConfig(selectedNode.id, { closeDeletedRows: e.target.checked })}
+                                  data-testid="pipeline-iceberg-close-deleted"
+                                />
+                                <span>{t("pipelineAdvancedOps.closeDeletedRowsLabel")}</span>
+                              </label>
                             </div>
                           )}
                           <div>
@@ -2398,7 +2881,13 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 const otName = e.target.value;
                                 const pk = ontology.objectTypes?.[otName]?.primaryKey || "id";
                                 updateNodeConfig(selectedNode.id, { targetObjectType: otName, pkField: pk });
-                                setActiveDef((p) => ({ ...p, targetObjectType: otName }));
+                                setActiveDef((p) => {
+                                  const firstObjOut = p.nodes.find((n) => n.kind === "OUTPUT" && (n.config.targetKind || "OBJECT_TYPE") !== "ICEBERG_DATASET");
+                                  if (!p.targetObjectType || firstObjOut?.id === selectedNode.id) {
+                                    return { ...p, targetObjectType: otName };
+                                  }
+                                  return p;
+                                });
                               }}
                             >
                               <option value="">({isEn ? "Preview Only" : "仅只读分析"})</option>
@@ -2459,47 +2948,86 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             </pre>
           )}
 
-          {bottomTab === "preview" && (
-            <>
-              {!preview ? (
-                <EmptyState
-                  icon={<Eye size={24} />}
-                  title={isEn ? "Run a Read-Only Preview to inspect output rows" : "点击「只读试运行预览」实时查看管道输出与编译 SQL"}
-                  description={isEn ? "Executes inside an isolated read-only sandbox without modifying target datasets or ontology objects." : "在独立沙箱中只读执行管道逻辑，不会修改目标数据集或业务对象表。"}
-                />
-              ) : (
-                <div className="overflow-x-auto border rounded-lg" style={{ borderColor: "var(--border-subtle)" }}>
-                  <table className="w-full text-[12px] border-collapse">
-                    <thead>
-                      <tr style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}>
-                        {(preview.columns ?? []).map((c) => (
-                          <th key={c} className="text-left px-3 py-2 font-mono whitespace-nowrap">{c}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(preview.previewRows ?? []).slice(0, 20).map((row, ri) => (
-                        <tr key={ri} className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
-                          {(preview.columns ?? []).map((c) => (
-                            <td key={c} className="px-3 py-1.5 max-w-[180px] truncate whitespace-nowrap">
-                              {row[c] === null || row[c] === undefined ? "—" : typeof row[c] === "object" ? JSON.stringify(row[c]) : String(row[c])}
-                            </td>
+          {bottomTab === "preview" && (() => {
+            const outPreviewKeys = Object.keys(preview?.outputPreviews ?? {});
+            const activeBranchId =
+              selectedPreviewOutputId && preview?.outputPreviews?.[selectedPreviewOutputId]
+                ? selectedPreviewOutputId
+                : outPreviewKeys[0] || "";
+            const activeRows =
+              activeBranchId && preview?.outputPreviews?.[activeBranchId]
+                ? preview.outputPreviews[activeBranchId]
+                : (preview?.previewRows ?? []);
+            const activeCols =
+              activeBranchId && activeRows.length > 0
+                ? Object.keys(activeRows[0])
+                : (preview?.columns ?? []);
+            return (
+              <>
+                {!preview ? (
+                  <EmptyState
+                    icon={<Eye size={24} />}
+                    title={isEn ? "Run a Read-Only Preview to inspect output rows" : "点击「只读试运行预览」实时查看管道输出与编译 SQL"}
+                    description={isEn ? "Executes inside an isolated read-only sandbox without modifying target datasets or ontology objects." : "在独立沙箱中只读执行管道逻辑，不会修改目标数据集或业务对象表。"}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {outPreviewKeys.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5" data-testid="pipeline-preview-output-selector">
+                        <span className="text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                          {t("pipelineAdvancedOps.outputPreviewLabel")}:
+                        </span>
+                        {outPreviewKeys.map((oid) => {
+                          const nodeLabel = activeDef.nodes.find((n) => n.id === oid)?.label || oid;
+                          const isSelected = oid === activeBranchId;
+                          return (
+                            <Button
+                              key={oid}
+                              size="xs"
+                              variant={isSelected ? "primary" : "ghost"}
+                              onClick={() => setSelectedPreviewOutputId(oid)}
+                              data-testid={`pipeline-preview-branch-${oid}`}
+                            >
+                              {nodeLabel} ({preview.outputPreviews?.[oid]?.length ?? 0})
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="overflow-x-auto border rounded-lg" style={{ borderColor: "var(--border-subtle)" }}>
+                      <table className="w-full text-[12px] border-collapse">
+                        <thead>
+                          <tr style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}>
+                            {activeCols.map((c) => (
+                              <th key={c} className="text-left px-3 py-2 font-mono whitespace-nowrap">{c}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeRows.slice(0, 20).map((row, ri) => (
+                            <tr key={ri} className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                              {activeCols.map((c) => (
+                                <td key={c} className="px-3 py-1.5 max-w-[180px] truncate whitespace-nowrap">
+                                  {row[c] === null || row[c] === undefined ? "—" : typeof row[c] === "object" ? JSON.stringify(row[c]) : String(row[c])}
+                                </td>
+                              ))}
+                            </tr>
                           ))}
-                        </tr>
-                      ))}
-                      {preview.previewRows.length === 0 && (
-                        <tr>
-                          <td colSpan={Math.max(1, preview.columns.length)} className="px-3 py-6 text-center" style={{ color: "var(--text-muted)" }}>
-                            {isEn ? "0 valid output rows" : "0 条合规输出行"}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          )}
+                          {activeRows.length === 0 && (
+                            <tr>
+                              <td colSpan={Math.max(1, activeCols.length)} className="px-3 py-6 text-center" style={{ color: "var(--text-muted)" }}>
+                                {isEn ? "0 valid output rows" : "0 条合规输出行"}
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {bottomTab === "quality" && (
             <>
@@ -2660,7 +3188,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                   </tr>
                 </thead>
                 <tbody>
-                  {runs.map((r) => (
+                  {runs.map((r) => {
+                    const branchOutputs = r.outputs && r.outputs.length > 0 ? r.outputs : (runOutputsByRunId[r.id] ?? []);
+                    return (
                     <tr key={r.id} className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
                       <td className="px-3 py-2 font-mono">
                         <div>{r.id}</div>
@@ -2671,6 +3201,51 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 {c.dataset}@{c.branch} #{String(c.snapshotId).slice(-6)}
                               </Badge>
                             ))}
+                          </div>
+                        )}
+                        {branchOutputs.length > 0 ? (
+                          <div className="flex flex-col gap-1 mt-1.5" data-testid="pipeline-run-outputs-panel">
+                            <div className="text-[10px] font-sans font-semibold" style={{ color: "var(--text-muted)" }}>
+                              {t("pipelineAdvancedOps.runOutputsTitle")} ({branchOutputs.length})
+                            </div>
+                            {branchOutputs.map((bo) => (
+                              <div
+                                key={`${bo.runId}-${bo.nodeId}`}
+                                className="flex flex-wrap items-center gap-1.5 rounded border px-1.5 py-0.5 text-[10.5px]"
+                                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                              >
+                                <Badge tone={bo.targetKind === "ICEBERG_DATASET" ? "blue" : "green"} mono>
+                                  {bo.targetKind === "ICEBERG_DATASET" ? `${bo.targetName}@${bo.datasetBranch || "main"}` : bo.targetName}
+                                </Badge>
+                                <span style={{ color: "var(--text-muted)" }}>
+                                  {bo.writeMode || "-"} · {t("pipelineAdvancedOps.branchOutputRows", { rows: bo.outputRows })}
+                                </span>
+                                {bo.snapshotId && String(bo.snapshotId) !== "0" && (
+                                  <Badge tone="neutral" mono>#{String(bo.snapshotId).slice(-6)}</Badge>
+                                )}
+                                <Badge tone={bo.status === "SUCCEEDED" ? "green" : "red"}>
+                                  {fmtRunStatus(bo.status)}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="mt-1">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={async () => {
+                                try {
+                                  const outs = await listPipelineDAGRunOutputs(session, r.id);
+                                  setRunOutputsByRunId((prev) => ({ ...prev, [r.id]: outs }));
+                                } catch {
+                                  // ignore transient fetch errors
+                                }
+                              }}
+                              data-testid={`pipeline-load-run-outputs-${r.id}`}
+                            >
+                              {t("pipelineAdvancedOps.loadOutputsBtn")}
+                            </Button>
                           </div>
                         )}
                       </td>
@@ -2696,7 +3271,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         {isEn ? `${r.durationMs} ms` : `${r.durationMs} 毫秒`} · {r.startedAt?.slice(0, 19).replace("T", " ")}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {runs.length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-3 py-6 text-center" style={{ color: "var(--text-muted)" }}>

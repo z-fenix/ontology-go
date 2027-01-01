@@ -489,13 +489,25 @@ func (s *SFTPSource) openFiles(ctx context.Context, p *sourcePlan) (*fileSet, er
 		return nil, err
 	}
 	modTimes := make(map[string]time.Time, len(entries))
-	set := &fileSet{close: cleanup, load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
-		recs, err := s.readFile(ctx, client, f.key, p.fileColumns())
-		if err != nil {
-			return nil, err
-		}
-		return sftpPlanRows(p, sftpRecordBatch{modTime: modTimes[f.key], rows: recs})
-	}}
+	set := &fileSet{
+		close: cleanup,
+		stream: func(ctx context.Context, f *sourceFile, batchSize int, onBatch func([]objstore.SourceRow) error) error {
+			return s.streamFile(ctx, client, f.key, p.fileColumns(), batchSize, func(recs []map[string]any) error {
+				rows, err := sftpPlanRows(p, sftpRecordBatch{modTime: modTimes[f.key], rows: recs})
+				if err != nil {
+					return err
+				}
+				return onBatch(rows)
+			})
+		},
+		load: func(ctx context.Context, f sourceFile) ([]objstore.SourceRow, error) {
+			recs, err := s.readFile(ctx, client, f.key, p.fileColumns())
+			if err != nil {
+				return nil, err
+			}
+			return sftpPlanRows(p, sftpRecordBatch{modTime: modTimes[f.key], rows: recs})
+		},
+	}
 	for _, e := range entries {
 		modTimes[e.fullPath] = e.modTime
 		version := e.modTime.Format(time.RFC3339Nano)
@@ -507,18 +519,49 @@ func (s *SFTPSource) openFiles(ctx context.Context, p *sourcePlan) (*fileSet, er
 // rowsAreDated is always true: a row without a timestamp is as old as its file.
 func (s *SFTPSource) rowsAreDated(*sourcePlan) bool { return true }
 
-// ReadCSVBytes decodes a UTF-8 (with optional BOM) CSV payload into row maps, projecting only
-// wantCols when non-empty. Empty CSV cells map to nil so optional numeric/boolean/date columns decode cleanly.
-func ReadCSVBytes(data []byte, wantCols []string) ([]map[string]any, error) {
+func (s *SFTPSource) streamFile(ctx context.Context, client *sftp.Client, name string, wantCols []string, batchSize int, onBatch func([]map[string]any) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := client.Open(name)
+	if err != nil {
+		return fmt.Errorf("sftp open %q: %w", name, err)
+	}
+	limit := s.maxBytes()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	_ = f.Close()
+	if err != nil {
+		return fmt.Errorf("sftp read %q: %w", name, err)
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("sftp file %q exceeds maxBytes %d", name, limit)
+	}
+	if strings.HasSuffix(strings.ToLower(name), ".parquet") {
+		if err := StreamParquetBytes(data, wantCols, batchSize, onBatch); err != nil {
+			return fmt.Errorf("decode sftp file %q: %w", name, err)
+		}
+		return nil
+	}
+	if err := StreamCSVBytes(data, wantCols, batchSize, onBatch); err != nil {
+		return fmt.Errorf("decode sftp file %q: %w", name, err)
+	}
+	return nil
+}
+
+// StreamCSVBytes decodes a UTF-8 (with optional BOM) CSV payload in bounded chunks of batchSize row maps.
+func StreamCSVBytes(data []byte, wantCols []string, batchSize int, onBatch func([]map[string]any) error) error {
+	if batchSize <= 0 {
+		batchSize = 5000
+	}
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	r := csv.NewReader(bytes.NewReader(data))
 	r.FieldsPerRecord = -1
 	header, err := r.Read()
 	if errors.Is(err, io.EOF) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read csv header: %w", err)
+		return fmt.Errorf("read csv header: %w", err)
 	}
 	for i := range header {
 		header[i] = strings.TrimSpace(header[i])
@@ -530,14 +573,14 @@ func ReadCSVBytes(data []byte, wantCols []string) ([]map[string]any, error) {
 			want[c] = true
 		}
 	}
-	var out []map[string]any
+	buf := make([]map[string]any, 0, min(batchSize, 1024))
 	for {
 		rec, err := r.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read csv row: %w", err)
+			return fmt.Errorf("read csv row: %w", err)
 		}
 		row := make(map[string]any, len(header))
 		for i, col := range header {
@@ -553,7 +596,27 @@ func ReadCSVBytes(data []byte, wantCols []string) ([]map[string]any, error) {
 				row[col] = rec[i]
 			}
 		}
-		out = append(out, row)
+		buf = append(buf, row)
+		if len(buf) >= batchSize {
+			if err := onBatch(buf); err != nil {
+				return err
+			}
+			buf = buf[:0]
+		}
 	}
-	return out, nil
+	if len(buf) > 0 {
+		return onBatch(buf)
+	}
+	return nil
+}
+
+// ReadCSVBytes decodes a UTF-8 (with optional BOM) CSV payload into row maps, projecting only
+// wantCols when non-empty. Empty CSV cells map to nil so optional numeric/boolean/date columns decode cleanly.
+func ReadCSVBytes(data []byte, wantCols []string) ([]map[string]any, error) {
+	var out []map[string]any
+	err := StreamCSVBytes(data, wantCols, 5000, func(batch []map[string]any) error {
+		out = append(out, batch...)
+		return nil
+	})
+	return out, err
 }

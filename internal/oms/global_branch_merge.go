@@ -359,6 +359,41 @@ func (s *Service) ComputeGlobalBranchDiff(ctx context.Context, ontology, branch 
 	return diff, nil
 }
 
+// validateBranchPipelines statically validates deleteWhen AST predicates on all non-deleted pipeline
+// branch overlays prior to branch merge or proposal approval.
+func (s *Service) validateBranchPipelines(ctx context.Context, ontology, branch string, _ *spec.CompiledOntology) error {
+	if s == nil || s.store == nil || s.store.db == nil {
+		return nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	branchPipes, err := s.loadRawBranchPipelines(ctx, orgID, ontology, branch)
+	if err != nil {
+		return err
+	}
+	for i := range branchPipes {
+		bp := branchPipes[i]
+		if bp.DeletedInBranch {
+			continue
+		}
+		if err := validatePipelineDeleteWhen(bp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePipelineDeleteWhen(bp pipeline.PipelineDefinition) error {
+	for _, n := range bp.Nodes {
+		if n.Kind != pipeline.NodeOutput && strings.TrimSpace(n.Config.DeleteWhen) == "" {
+			continue
+		}
+		if err := pipeline.ValidateDeleteWhen(n.Config.DeleteWhen); err != nil {
+			return apperr.BadRequest("INVALID_DELETE_WHEN", "pipeline %q node %q: %s", bp.APIName, n.ID, err.Error())
+		}
+	}
+	return nil
+}
+
 // mergeCrossAssetOverlaysTx atomically applies branch overlays for pipelines, function runtimes,
 // and business code rules into branch='main' inside the active PostgreSQL transaction.
 func (s *Service) mergeCrossAssetOverlaysTx(ctx context.Context, tx pgx.Tx, ontology, branch, actor string) ([]string, error) {
@@ -378,6 +413,9 @@ DELETE FROM pipeline.definition WHERE org_id = $1 AND ontology = $2 AND branch =
 				return nil, fmt.Errorf("delete main pipeline %q: %w", bp.APIName, err)
 			}
 			continue
+		}
+		if verr := validatePipelineDeleteWhen(bp); verr != nil {
+			return nil, verr
 		}
 		nodesRaw, _ := json.Marshal(bp.Nodes)
 		edgesRaw, _ := json.Marshal(bp.Edges)

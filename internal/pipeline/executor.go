@@ -238,6 +238,33 @@ func (e *Executor) run(ctx context.Context, ont *spec.CompiledOntology, def *Pip
 		} else {
 			finish("SUCCEEDED")
 		}
+		if out != nil && dag.OutputNode != nil {
+			wm := dag.OutputNode.Config.WriteMode
+			if wm == "" {
+				wm = WriteModeUpsert
+			}
+			run.Outputs = []PipelineRunOutput{{
+				ID:              "prout_" + uuid.NewString()[:16],
+				OrgID:           tenant.OrgFrom(ctx),
+				RunID:           run.ID,
+				PipelineID:      run.PipelineID,
+				Ontology:        run.Ontology,
+				NodeID:          dag.OutputNode.ID,
+				NodeLabel:       dag.OutputNode.Label,
+				TargetKind:      TargetObjectType,
+				TargetName:      out.ot.APIName,
+				WriteMode:       wm,
+				InputRows:       int64(run.InputRows),
+				OutputRows:      int64(run.OutputRows),
+				InsertedRows:    int64(run.InsertedRows),
+				UpdatedRows:     int64(run.UpdatedRows),
+				QuarantinedRows: int64(run.QuarantinedRows),
+				Status:          run.Status,
+				ErrorMessage:    run.ErrorMessage,
+				DurationMs:      run.DurationMs,
+				CreatedAt:       time.Now().UTC(),
+			}}
+		}
 		return insertRun(ctx, tx, *run)
 	})
 	if errors.Is(err, ErrRunning) {

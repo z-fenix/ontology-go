@@ -61,6 +61,8 @@ var organizationSeed = []string{
 	`INSERT INTO oms.package_asset_lock (org_id, target_ontology, asset_kind, asset_name, package_name, package_version, install_id) VALUES ($1, 'probe', 'objectType', 'Person', 'probe-pkg', '1.0.0', $1 || '-pkg')`,
 	`INSERT INTO pipeline.definition (org_id, id, ontology, api_name) VALUES ($1, $1 || '-pipe', 'probe', 'people')`,
 	`INSERT INTO pipeline.run (org_id, id, pipeline_id, ontology, pipeline_name, mode, status) VALUES ($1, $1 || '-run', $1 || '-pipe', 'probe', 'people', 'RUN', 'SUCCEEDED')`,
+	`INSERT INTO pipeline.run_output (id, org_id, run_id, pipeline_id, ontology, node_id, target_kind, target_name, status) VALUES ($1 || '-rout', $1, $1 || '-run', $1 || '-pipe', 'probe', 'out_1', 'OBJECT_TYPE', 'Person', 'SUCCEEDED')`,
+	`INSERT INTO indexer.file_reconcile_stage (org_id, ontology, source, epoch, pk, props) VALUES ($1, 'probe', 'object:Person', 1, 'P-1', '{"name":"Jane Doe"}')`,
 	`INSERT INTO indexer.sync_quarantine (org_id, id, ontology, object_type, row_pk, row_payload, failure_reason) VALUES ($1, $1 || '-quar', 'probe', 'Person', 'P-1', '{"name":"Jane Doe"}', 'state')`,
 	`INSERT INTO ops.health_circuit_override (org_id, id, ontology, object_type, justification, overridden_by, expires_at) VALUES ($1, $1 || '-ovr', 'probe', 'Person', 'incident', 'alice', now())`,
 	`INSERT INTO ops.finops_budget (id, org_id, name, scope_kind, scope_id, period, metric, limit_value, warn_percent, enforcement_mode) VALUES ($1 || '-bud', $1, 'Probe Budget', 'ORGANIZATION', '*', 'MONTHLY', 'AI_COST_CNY', 100.0, 80, 'WARN_ONLY')`,
@@ -174,8 +176,8 @@ func (e erasureEnv) organization(name string) string {
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
 			"edits.object_merge_ledger", "edits.attachment", "edits.workshop_action_cart", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.s3_watch_cursor", "media.media_set", "mcp.resource_subscription", "oms.tenant_secret",
-			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.definition",
-			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.sync_quarantine", "ops.health_circuit_override",
+			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.run_output", "pipeline.definition",
+			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.file_reconcile_stage", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
 			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger",
 			"iam.emergency_access_session", "iam.purpose_grant", "iam.access_purpose"} {

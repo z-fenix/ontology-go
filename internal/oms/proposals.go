@@ -524,20 +524,41 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		}
 	}
 
-	// 1. Compile diagnostics check
+	// 1. Compile diagnostics check (YAML specs + branch pipeline DAG / deleteWhen AST validation)
 	var compileDiags spec.Diagnostics
 	if b != nil {
 		if branchFiles, ferr := s.store.LoadFiles(ctx, ontology, prop.SourceBranch, currentHead); ferr == nil && len(branchFiles) > 0 {
 			_, compileDiags = s.compileFilesForOrg(ctx, branchFiles)
 		}
 	}
+	var pipeValidationErr error
+	if b != nil {
+		pipeValidationErr = s.validateBranchPipelines(ctx, ontology, prop.SourceBranch, branchOnt)
+	}
 	detail.Diagnostics = compileDiags
-	if compileDiags.HasErrors(false) {
+	if compileDiags.HasErrors(false) || pipeValidationErr != nil {
 		errCnt, warnCnt := compileDiags.Count()
+		summary := fmt.Sprintf("%d compiler error(s), %d warning(s)", errCnt, warnCnt)
+		details := map[string]any{}
+		if pipeValidationErr != nil {
+			errCode := "INVALID_PIPELINE_DAG"
+			var ae *apperr.Error
+			if errors.As(pipeValidationErr, &ae) && ae.Code != "" {
+				errCode = ae.Code
+			}
+			details["pipelineErrorCode"] = errCode
+			details["pipelineError"] = pipeValidationErr.Error()
+			if errCnt == 0 {
+				summary = fmt.Sprintf("Branch pipeline validation failed (%s): %s", errCode, pipeValidationErr.Error())
+			} else {
+				summary = fmt.Sprintf("%d compiler error(s), %d warning(s); pipeline error (%s): %s", errCnt, warnCnt, errCode, pipeValidationErr.Error())
+			}
+		}
 		detail.Checks = append(detail.Checks, ProposalCheck{
 			Name:    "compile_diagnostics",
 			Status:  CheckFail,
-			Summary: fmt.Sprintf("%d compiler error(s), %d warning(s)", errCnt, warnCnt),
+			Summary: summary,
+			Details: details,
 		})
 		detail.BlockingReasons = append(detail.BlockingReasons, "compile_diagnostics_failed")
 	} else {

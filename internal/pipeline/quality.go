@@ -74,17 +74,51 @@ func digestOf(s string) valueDigest {
 }
 
 func newExpectations(dag *CompiledDAG, runID string, refCheck RefExistenceChecker, out *output) *expectations {
+	return newExpectationsForOutput(dag, "", runID, refCheck, out)
+}
+
+func ancestorNodeSet(dag *CompiledDAG, targetID string) map[string]bool {
+	anc := map[string]bool{}
+	if dag == nil || targetID == "" {
+		return anc
+	}
+	stack := []string{targetID}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, up := range dag.Inputs[cur] {
+			if !anc[up] {
+				anc[up] = true
+				stack = append(stack, up)
+			}
+		}
+	}
+	return anc
+}
+
+func newExpectationsForOutput(dag *CompiledDAG, outputNodeID, runID string, refCheck RefExistenceChecker, out *output) *expectations {
 	x := &expectations{
 		def: dag.Def, runID: runID, targetOT: dag.Def.TargetObjectType, refCheck: refCheck, output: out,
 		report: QualityReport{Rules: []RuleResult{}}, now: time.Now().UTC(),
 	}
-	if n := dag.OutputNode; n != nil {
-		if n.Config.TargetObjectType != "" {
-			x.targetOT = n.Config.TargetObjectType
+	outNode := dag.OutputNode
+	var anc map[string]bool
+	if outputNodeID != "" {
+		if n := dag.ByID[outputNodeID]; n != nil {
+			outNode = n
+			anc = ancestorNodeSet(dag, outputNodeID)
 		}
-		x.pkField, x.outputID = n.Config.PKField, n.ID
+	}
+	if outNode != nil {
+		if outNode.Config.TargetObjectType != "" {
+			x.targetOT = outNode.Config.TargetObjectType
+		}
+		x.pkField, x.outputID = outNode.Config.PKField, outNode.ID
 	}
 	for _, n := range dag.ExpectationNodes {
+		if anc != nil && !anc[n.ID] {
+			continue
+		}
 		node := &expectationNode{metric: NodeMetric{NodeID: n.ID, Kind: NodeExpectations, Label: n.Label, Status: "OK"}}
 		for _, r := range n.Config.Rules {
 			sev := normalizeSeverity(r.Severity)

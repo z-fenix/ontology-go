@@ -113,6 +113,11 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	}
 	dag, err := pipeline.ValidateAndSortDAG(&def, compiled)
 	if err != nil {
+		var dwErr *pipeline.InvalidDeleteWhenError
+		if errors.As(err, &dwErr) {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_DELETE_WHEN", "%s", err.Error()))
+			return
+		}
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_PIPELINE_DAG", "%s", err.Error()))
 		return
 	}
@@ -252,6 +257,11 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	res, err := h.pipelines.Preview(ctx, compiled, def, limit)
 	if err != nil {
+		var dwErr *pipeline.InvalidDeleteWhenError
+		if errors.As(err, &dwErr) {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_DELETE_WHEN", "%s", err.Error()))
+			return
+		}
 		writeRunnerError(w, r, "PIPELINE_PREVIEW_FAILED", err)
 		return
 	}
@@ -338,12 +348,38 @@ func (h *Handler) listPipelineDAGRuns(w http.ResponseWriter, r *http.Request) {
 	if !h.isOwner(r) { // error texts and the reasons of rejected rows quote values, like the quarantine list
 		for i := range runs {
 			runs[i].ErrorMessage = ""
+			for j := range runs[i].Outputs {
+				runs[i].Outputs[j].ErrorMessage = ""
+			}
 			for j := range runs[i].QualityReport.Rules {
 				runs[i].QualityReport.Rules[j].SampleReasons = nil
 			}
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) listPipelineDAGRunOutputs(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	runID := chi.URLParam(r, "runId")
+	outputs, err := h.pipelines.Store.ListRunOutputs(r.Context(), ont, runID)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("pipeline run %q not found", runID))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.isOwner(r) {
+		for i := range outputs {
+			outputs[i].ErrorMessage = ""
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runId": runID, "outputs": outputs})
 }
 
 func (h *Handler) listPipelineQuarantine(w http.ResponseWriter, r *http.Request) {

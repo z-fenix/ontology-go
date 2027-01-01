@@ -312,6 +312,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/pipelines", h.requireOwner(h.upsertPipelineDef))
 		r.Get("/pipelines/runs", h.listPipelineRuns)
 		r.Get("/pipelines/runs/{runId}", h.getPipelineDAGRun)
+		r.Get("/pipelines/runs/{runId}/outputs", h.listPipelineDAGRunOutputs)
 		r.Post("/pipelines/runs/{runId}/cancel", h.requireOwner(h.cancelPipelineDAGRun))
 		r.Post("/pipelines/drift-check", h.requireOwner(h.runPipelineDriftCheck))
 		r.Post("/drift/propose", h.requireContributor(h.proposeDriftPatch))

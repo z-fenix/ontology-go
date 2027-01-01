@@ -395,6 +395,55 @@ WHERE id = $1`,
 		return
 	}
 
+	// Persist per-OUTPUT branch execution stats and dataset snapshot lineage into pipeline.run_output.
+	for _, o := range run.Outputs {
+		oOrg := o.OrgID
+		if oOrg == "" {
+			oOrg = orgID
+		}
+		oID := o.ID
+		if oID == "" {
+			oID = fmt.Sprintf("prout_%s_%s", run.ID, o.NodeID)
+		}
+		oStatus := o.Status
+		if oStatus == "" {
+			oStatus = run.Status
+		}
+		if oStatus != "SUCCEEDED" && oStatus != "BLOCKED_BY_QUALITY" && oStatus != "FAILED" {
+			oStatus = "SUCCEEDED"
+		}
+		oCreated := o.CreatedAt
+		if oCreated.IsZero() {
+			oCreated = time.Now().UTC()
+		}
+		if _, oerr := tx.ExecContext(ctx, `
+INSERT INTO pipeline.run_output
+  (id, org_id, run_id, pipeline_id, ontology, node_id, node_label, target_kind, target_name,
+   dataset_branch, write_mode, snapshot_id, input_rows, output_rows, inserted_rows, updated_rows,
+   quarantined_rows, status, error_message, duration_ms, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+ON CONFLICT (org_id, run_id, node_id) DO UPDATE SET
+  node_label = EXCLUDED.node_label,
+  target_kind = EXCLUDED.target_kind,
+  target_name = EXCLUDED.target_name,
+  dataset_branch = EXCLUDED.dataset_branch,
+  write_mode = EXCLUDED.write_mode,
+  snapshot_id = EXCLUDED.snapshot_id,
+  input_rows = EXCLUDED.input_rows,
+  output_rows = EXCLUDED.output_rows,
+  inserted_rows = EXCLUDED.inserted_rows,
+  updated_rows = EXCLUDED.updated_rows,
+  quarantined_rows = EXCLUDED.quarantined_rows,
+  status = EXCLUDED.status,
+  error_message = EXCLUDED.error_message,
+  duration_ms = EXCLUDED.duration_ms`,
+			oID, oOrg, run.ID, run.PipelineID, run.Ontology, o.NodeID, o.NodeLabel, o.TargetKind, o.TargetName,
+			o.DatasetBranch, o.WriteMode, int64(o.SnapshotID), o.InputRows, o.OutputRows, o.InsertedRows, o.UpdatedRows,
+			o.QuarantinedRows, oStatus, o.ErrorMessage, o.DurationMs, oCreated); oerr != nil {
+			slog.Error("pipeline-runner upsert pipeline.run_output failed", "runId", run.ID, "nodeId", o.NodeID, "err", oerr)
+		}
+	}
+
 	// Persist any rows quarantined by AIP_LOGIC or EXPECTATIONS nodes inside pipeline-runner.
 	for _, qr := range res.QuarantineRows {
 		payloadRaw, merr := json.Marshal(qr.RowPayload)

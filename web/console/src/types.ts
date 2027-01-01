@@ -4810,8 +4810,13 @@ export type PipelineNodeKind =
   | "JOIN"
   | "UNION"
   | "DERIVE"
+  | "AGGREGATE"
+  | "WINDOW"
+  | "PIVOT"
+  | "UNPIVOT"
   | "SQL"
   | "PYTHON"
+  | "TRANSFORM"
   | "AIP_LOGIC"
   | "EXPECTATIONS"
   | "OUTPUT";
@@ -4825,6 +4830,28 @@ export interface PipelineDeriveExpr {
   leftField?: string;
   rightField?: string;
   literal?: string;
+}
+
+export interface PipelineAggregateExpr {
+  outputField: string;
+  op: "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "COUNT_DISTINCT" | "PERCENTILE" | string;
+  field?: string;
+  percentile?: number;
+}
+
+export interface PipelineWindowOrderField {
+  field: string;
+  direction?: "ASC" | "DESC" | string;
+}
+
+export interface PipelineWindowExpr {
+  outputField: string;
+  fn: "DEDUPLICATE" | "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "LAG" | "LEAD" | "SUM" | "AVG" | "MIN" | "MAX" | "COUNT" | string;
+  field?: string;
+  offset?: number;
+  defaultValue?: string;
+  framePreceding?: number;
+  frameFollowing?: number;
 }
 
 export interface PipelineQualityRule {
@@ -4858,7 +4885,7 @@ export interface PipelineNodeConfig {
   op?: string;
   value?: string;
   values?: string[];
-  joinType?: "INNER" | "LEFT" | string;
+  joinType?: "INNER" | "LEFT" | "RIGHT" | "FULL" | "SEMI" | "ANTI" | string;
   leftNodeId?: string;
   rightNodeId?: string;
   leftKey?: string;
@@ -4867,6 +4894,22 @@ export interface PipelineNodeConfig {
   selectRightColumns?: string[];
   unionMode?: "UNION_ALL" | "UNION" | string;
   expressions?: PipelineDeriveExpr[];
+  groupBy?: string[];
+  aggregations?: PipelineAggregateExpr[];
+  windowMode?: "DEDUPLICATE" | "COMPUTE" | string;
+  partitionBy?: string[];
+  windowOrderBy?: PipelineWindowOrderField[];
+  windows?: PipelineWindowExpr[];
+  pivotMode?: "PIVOT" | "UNPIVOT" | string;
+  pivotGroupBy?: string[];
+  pivotOnField?: string;
+  pivotValueField?: string;
+  pivotValues?: string[];
+  pivotAgg?: "SUM" | "AVG" | "MIN" | "MAX" | "COUNT" | "FIRST" | string;
+  unpivotKeepColumns?: string[];
+  unpivotValueColumns?: string[];
+  unpivotNameColumn?: string;
+  unpivotValueColumn?: string;
   sql?: string;
   inputAliases?: Record<string, string>;
   runtimeName?: string;
@@ -4892,8 +4935,11 @@ export interface PipelineNodeConfig {
   datasetWriteMode?: "APPEND" | "OVERWRITE" | "MERGE" | "SCD_TYPE_2" | string;
   mergeKeys?: string[];
   deleteWhen?: string;
+  partialUpdate?: boolean;
   businessKeys?: string[];
   orderByColumn?: string;
+  closeDeletedRows?: boolean;
+  expectedParentSnapshotId?: string;
   schemaEvolution?: "STRICT" | "ADD_COLUMNS" | string;
   datasetMarkings?: string[];
 }
@@ -5148,7 +5194,31 @@ export interface IcebergCommitRef {
   branch: string;
   snapshotId: string;
   rowsWritten: number;
-  mode: "APPEND" | "OVERWRITE" | string;
+  mode: "APPEND" | "OVERWRITE" | "MERGE" | "SCD_TYPE_2" | string;
+}
+
+export interface PipelineRunOutputRecord {
+  id: string;
+  orgId?: string;
+  runId: string;
+  pipelineId: string;
+  ontology: string;
+  nodeId: string;
+  nodeLabel?: string;
+  targetKind: "OBJECT_TYPE" | "ICEBERG_DATASET" | string;
+  targetName: string;
+  datasetBranch?: string;
+  writeMode?: string;
+  snapshotId?: string;
+  inputRows: number;
+  outputRows: number;
+  insertedRows: number;
+  updatedRows: number;
+  quarantinedRows: number;
+  status: "SUCCEEDED" | "BLOCKED_BY_QUALITY" | "FAILED" | string;
+  errorMessage?: string;
+  durationMs: number;
+  createdAt?: string;
 }
 
 export interface PipelineRunRecord {
@@ -5177,6 +5247,7 @@ export interface PipelineRunRecord {
   heartbeatAt?: string;
   cancelRequested?: boolean;
   icebergCommits?: IcebergCommitRef[];
+  outputs?: PipelineRunOutputRecord[];
   sourceCursors?: Record<string, number>;
   durationMs: number;
   startedAt: string;
@@ -5311,6 +5382,7 @@ export interface PipelinePreviewResult {
   compiledSql: string;
   columns: string[];
   previewRows: Array<Record<string, unknown>>;
+  outputPreviews?: Record<string, Array<Record<string, unknown>>>;
   quarantineRows: PipelineQuarantineRow[];
   nodeMetrics: PipelineNodeMetric[];
   qualityReport: PipelineQualityReport;

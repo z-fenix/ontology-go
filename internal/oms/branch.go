@@ -474,6 +474,11 @@ func (s *Service) MergeBranch(ctx context.Context, ontology, branch, actor strin
 	if len(conflicts) > 0 {
 		return &MergeResult{Conflicts: conflicts}, nil
 	}
+	if branchOnt, berr := s.branchCompiled(ctx, ontology, branch, b.HeadVersion); berr == nil {
+		if verr := s.validateBranchPipelines(ctx, ontology, branch, branchOnt); verr != nil {
+			return nil, verr
+		}
+	}
 	res, err := s.Publish(ctx, PublishInput{Ontology: ontology, Files: merged, Actor: actor, GitCommit: "merge:" + branch})
 	if err != nil {
 		return nil, err

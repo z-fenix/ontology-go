@@ -388,3 +388,68 @@ class TransformTest(unittest.TestCase):
         self.assertEqual(st, 200, body)
         self.assertEqual(body["rowsWritten"], 42)
         self.assertEqual(storage["out"], b"PAR1-MOCK-INPUT|TRANSFORMED")
+
+    def test_multi_input_json_batch_and_s3_parquet_alias_download(self):
+        @transform("pyJoinOrdersRates")
+        def _join_orders_rates(ctx):
+            rate_map = {r["code"]: r["rate"] for r in ctx.input("rates")}
+            return [
+                {"id": o["id"], "total": o["qty"] * rate_map[o["code"]]}
+                for o in ctx.input("orders")
+            ]
+
+        st, body = invoke_transform({
+            "ref": "pyJoinOrdersRates",
+            "mode": "JSON_BATCH",
+            "inputs": {
+                "orders": [{"id": "O-1", "code": "ENG", "qty": 3}],
+                "rates": [{"code": "ENG", "rate": 250}],
+            },
+        })
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["rows"], [{"id": "O-1", "total": 750}])
+
+        @transform("pyRawMultiParquet", raw_parquet=True)
+        def _raw_multi(ctx):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                a_path = ctx.download_input(os.path.join(td, "a.bin"), alias="left")
+                b_path = ctx.download_input(os.path.join(td, "b.bin"), alias="right")
+                out_p = os.path.join(td, "out.bin")
+                with open(a_path, "rb") as fa, open(b_path, "rb") as fb, open(out_p, "wb") as fo:
+                    fo.write(fa.read() + b"+" + fb.read())
+                ctx.upload_output(out_p)
+            return 2
+
+        blobs = {"/left.parquet": b"LEFT-DATA", "/right.parquet": b"RIGHT-DATA", "out": b""}
+
+        class MultiPresignedMock(BaseHTTPRequestHandler):
+            def do_GET(self):
+                raw = blobs.get(self.path, b"")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_PUT(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                blobs["out"] = self.rfile.read(n)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MultiPresignedMock)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        base = "http://127.0.0.1:%d" % srv.server_address[1]
+        st, body = invoke_transform({
+            "ref": "pyRawMultiParquet",
+            "mode": "S3_PARQUET",
+            "inputUrls": {"left": base + "/left.parquet", "right": base + "/right.parquet"},
+            "outputUrl": base + "/out.parquet",
+        })
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["rowsWritten"], 2)
+        self.assertEqual(blobs["out"], b"LEFT-DATA+RIGHT-DATA")

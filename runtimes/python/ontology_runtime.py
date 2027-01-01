@@ -356,22 +356,39 @@ def query_function(ref):
 
 
 class TransformContext:
-    """Context passed to a @transform("<ref>") pipeline batch function."""
+    """Context passed to a @transform("<ref>") pipeline batch function (single- or multi-input)."""
 
     def __init__(self, req):
         self.ref = req.get("ref") or ""
         self.mode = (req.get("mode") or "JSON_BATCH").upper()
         self.ontology = req.get("ontology") or ""
         self.params = req.get("params") or {}
+        raw_inputs = req.get("inputs") or {}
+        self.inputs = {str(k): list(v or []) for k, v in raw_inputs.items()}
         self.rows = list(req.get("rows") or [])
+        if not self.inputs and self.rows:
+            self.inputs = {"input": self.rows}
+        elif not self.rows and self.inputs:
+            self.rows = list(next(iter(self.inputs.values())))
+        raw_urls = req.get("inputUrls") or {}
+        self.input_urls = {str(k): str(v) for k, v in raw_urls.items() if v}
         self.input_url = req.get("inputUrl") or ""
+        if not self.input_urls and self.input_url:
+            self.input_urls = {"input": self.input_url}
+        elif not self.input_url and self.input_urls:
+            self.input_url = next(iter(self.input_urls.values()))
         self.output_url = req.get("outputUrl") or ""
 
-    def download_input(self, dest_path, timeout=120):
-        """Downloads the S3_PARQUET input file from presigned input_url to dest_path."""
-        if not self.input_url:
-            raise ValueError("input_url is empty (mode=%s)" % self.mode)
-        req = urllib.request.Request(self.input_url, method="GET")
+    def input(self, alias):
+        """Returns the list of row dicts for a named upstream input alias."""
+        return self.inputs.get(alias, [])
+
+    def download_input(self, dest_path, alias=None, timeout=120):
+        """Downloads an S3_PARQUET input file (optionally selected by input alias) to dest_path."""
+        target_url = self.input_urls.get(alias, "") if alias is not None else self.input_url
+        if not target_url:
+            raise ValueError("input_url is empty (mode=%s, alias=%r)" % (self.mode, alias))
+        req = urllib.request.Request(target_url, method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_path, "wb") as f:
             while True:
                 chunk = resp.read(1 << 20)
@@ -447,11 +464,22 @@ def _invoke_parquet_via_rows(fn, ctx):
             "message": "S3_PARQUET row-bridge mode requires pyarrow in the Python container, or register @transform(..., raw_parquet=True)",
         }
     with tempfile.TemporaryDirectory(prefix="onto-py-transform-") as tmpdir:
-        in_path = os.path.join(tmpdir, "in.parquet")
         out_path = os.path.join(tmpdir, "out.parquet")
-        ctx.download_input(in_path)
-        tbl = pq.read_table(in_path)
-        ctx.rows = tbl.to_pylist()
+        if ctx.input_urls:
+            loaded_inputs = {}
+            for idx, alias in enumerate(ctx.input_urls):
+                in_path = os.path.join(tmpdir, "in_%d.parquet" % idx)
+                ctx.download_input(in_path, alias=alias)
+                tbl = pq.read_table(in_path)
+                loaded_inputs[alias] = tbl.to_pylist()
+            ctx.inputs = loaded_inputs
+            ctx.rows = list(next(iter(loaded_inputs.values()))) if loaded_inputs else []
+        else:
+            in_path = os.path.join(tmpdir, "in.parquet")
+            ctx.download_input(in_path)
+            tbl = pq.read_table(in_path)
+            ctx.rows = tbl.to_pylist()
+            ctx.inputs = {"input": ctx.rows}
         out_rows = list(fn(ctx) or [])
         out_tbl = pa.Table.from_pylist(out_rows) if out_rows else pa.table({})
         pq.write_table(out_tbl, out_path, compression="zstd")

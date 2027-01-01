@@ -51,20 +51,34 @@ func (d *PipelineDefinition) Target() string {
 func SuppliedProperties(defs []PipelineDefinition, ot *spec.ObjectType) map[string]bool {
 	out := map[string]bool{}
 	for _, d := range defs {
-		if d.Target() != ot.APIName || d.Status == "DRAFT" {
+		if d.Status == "DRAFT" {
 			continue
 		}
+		matched := false
 		mapped := false
 		for _, n := range d.Nodes {
-			for _, name := range n.Config.ColumnMapping {
-				if n.Kind == NodeOutput {
-					out[name], mapped = true, true
+			if n.Kind != NodeOutput || strings.TrimSpace(n.Config.TargetObjectType) != ot.APIName {
+				continue
+			}
+			matched = true
+			if len(n.Config.ColumnMapping) == 0 {
+				for name, p := range ot.Properties {
+					if objstore.Stored(p) {
+						out[name] = true
+					}
 				}
+				mapped = true
+				continue
+			}
+			for _, name := range n.Config.ColumnMapping {
+				out[name], mapped = true, true
 			}
 		}
-		for name, p := range ot.Properties {
-			if !mapped && objstore.Stored(p) {
-				out[name] = true
+		if !matched && d.Target() == ot.APIName {
+			for name, p := range ot.Properties {
+				if !mapped && objstore.Stored(p) {
+					out[name] = true
+				}
 			}
 		}
 	}
@@ -79,10 +93,21 @@ func (e *Executor) Save(ctx context.Context, ont *spec.CompiledOntology, def Pip
 		return nil, err
 	}
 	saved, err := e.Store.UpsertDefinition(ctx, def)
-	if err != nil || prev == nil || prev.Target() == saved.Target() {
+	if err != nil || prev == nil {
 		return saved, err
 	}
-	return saved, e.forget(ctx, ont, prev)
+	kept := map[string]bool{}
+	for _, t := range saved.OutputObjectTypes() {
+		kept[t] = true
+	}
+	for _, oldTarget := range prev.OutputObjectTypes() {
+		if !kept[oldTarget] {
+			if ferr := e.forgetTarget(ctx, ont, prev.ID, oldTarget); ferr != nil {
+				return saved, ferr
+			}
+		}
+	}
+	return saved, nil
 }
 
 // Delete removes a definition. The objects it wrote stay, but no longer count as supplied by it.
@@ -98,18 +123,27 @@ func (e *Executor) Delete(ctx context.Context, ont *spec.CompiledOntology, ontol
 }
 
 func (e *Executor) forget(ctx context.Context, ont *spec.CompiledOntology, def *PipelineDefinition) error {
-	if e.Pool == nil || ont == nil {
+	for _, target := range def.OutputObjectTypes() {
+		if err := e.forgetTarget(ctx, ont, def.ID, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Executor) forgetTarget(ctx context.Context, ont *spec.CompiledOntology, pipelineID, target string) error {
+	if e.Pool == nil || ont == nil || target == "" {
 		return nil
 	}
-	ot := ont.ObjectTypes[def.Target()]
+	ot := ont.ObjectTypes[target]
 	if ot == nil || ot.Datasource == nil || !ot.HasMaterializedTable() {
 		return nil
 	}
 	return tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
-		if err := lockPipeline(ctx, tx, def.ID, true); err != nil { // a run under way still writes
+		if err := lockPipeline(ctx, tx, pipelineID, true); err != nil { // a run under way still writes
 			return err
 		}
-		return objstore.ForgetPipeline(ctx, tx, ont, ot.APIName, def.ID)
+		return objstore.ForgetPipeline(ctx, tx, ont, ot.APIName, pipelineID)
 	})
 }
 

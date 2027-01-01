@@ -288,8 +288,105 @@ export const edit = {
 export type Fn = (ctx: Context) => Edit[] | Promise<Edit[]>;
 export type QueryFn<T = unknown> = (ctx: Context) => T | Promise<T>;
 
+export interface TransformRequest {
+  ref: string;
+  mode?: "JSON_BATCH" | "S3_PARQUET" | string;
+  ontology?: string;
+  params?: Record<string, unknown>;
+  rows?: Array<Record<string, unknown>>;
+  inputs?: Record<string, Array<Record<string, unknown>>>;
+  inputUrl?: string;
+  inputUrls?: Record<string, string>;
+  outputUrl?: string;
+}
+
+export interface TransformOptions {
+  /** When true in S3_PARQUET mode, the handler calls ctx.downloadInput()/ctx.uploadOutput() directly. */
+  rawParquet?: boolean;
+}
+
+export class TransformContext {
+  ref: string;
+  mode: string;
+  ontology: string;
+  params: Record<string, unknown>;
+  rows: Array<Record<string, unknown>>;
+  inputs: Record<string, Array<Record<string, unknown>>>;
+  inputUrl: string;
+  inputUrls: Record<string, string>;
+  outputUrl: string;
+
+  constructor(req: TransformRequest) {
+    this.ref = req.ref ?? "";
+    this.mode = (req.mode ?? "JSON_BATCH").toUpperCase();
+    this.ontology = req.ontology ?? "";
+    this.params = req.params ?? {};
+    this.inputs = {};
+    for (const [k, v] of Object.entries(req.inputs ?? {})) {
+      this.inputs[k] = Array.isArray(v) ? [...v] : [];
+    }
+    this.rows = Array.isArray(req.rows) ? [...req.rows] : [];
+    if (Object.keys(this.inputs).length === 0 && this.rows.length > 0) {
+      this.inputs = { input: this.rows };
+    } else if (this.rows.length === 0 && Object.keys(this.inputs).length > 0) {
+      const firstKey = Object.keys(this.inputs)[0];
+      this.rows = [...this.inputs[firstKey]];
+    }
+    this.inputUrls = {};
+    for (const [k, v] of Object.entries(req.inputUrls ?? {})) {
+      if (v) this.inputUrls[k] = v;
+    }
+    this.inputUrl = req.inputUrl ?? "";
+    if (Object.keys(this.inputUrls).length === 0 && this.inputUrl) {
+      this.inputUrls = { input: this.inputUrl };
+    } else if (!this.inputUrl && Object.keys(this.inputUrls).length > 0) {
+      this.inputUrl = this.inputUrls[Object.keys(this.inputUrls)[0]];
+    }
+    this.outputUrl = req.outputUrl ?? "";
+  }
+
+  /** Returns the rows of a named upstream input alias (or empty array if absent). */
+  input(alias: string): Array<Record<string, unknown>> {
+    return this.inputs[alias] ?? [];
+  }
+
+  /** Downloads raw S3_PARQUET input bytes from presigned inputUrls[alias] (or inputUrl). */
+  async downloadInput(alias?: string, timeoutMs = 120_000): Promise<Uint8Array> {
+    const targetUrl = alias !== undefined ? this.inputUrls[alias] : this.inputUrl;
+    if (!targetUrl) {
+      throw new Error(`inputUrl is empty (mode=${this.mode}, alias=${alias ?? ""})`);
+    }
+    const resp = await fetch(targetUrl, { method: "GET", signal: AbortSignal.timeout(timeoutMs) });
+    if (!resp.ok) throw new Error(`downloadInput failed (HTTP ${resp.status})`);
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  /** Uploads raw Parquet bytes to the presigned S3 outputUrl. */
+  async uploadOutput(parquetBytes: Uint8Array | Buffer, timeoutMs = 120_000): Promise<void> {
+    if (!this.outputUrl) {
+      throw new Error(`outputUrl is empty (mode=${this.mode})`);
+    }
+    const resp = await fetch(this.outputUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: parquetBytes,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) throw new Error(`uploadOutput failed (HTTP ${resp.status})`);
+  }
+}
+
+export type TransformFn = (
+  ctx: TransformContext,
+) =>
+  | Array<Record<string, unknown>>
+  | number
+  | { rowsWritten: number }
+  | Promise<Array<Record<string, unknown>> | number | { rowsWritten: number }>;
+
 const functions = new Map<string, Fn>();
 const queryFunctions = new Map<string, QueryFn>();
+const transforms = new Map<string, { fn: TransformFn; rawParquet: boolean }>();
 
 export function register(ref: string, fn: Fn): void {
   functions.set(ref, fn);
@@ -298,6 +395,11 @@ export function register(ref: string, fn: Fn): void {
 /** Registers a read-only FunctionType handler returning a typed value (`{ output }`). */
 export function registerQuery<T = unknown>(ref: string, fn: QueryFn<T>): void {
   queryFunctions.set(ref, fn);
+}
+
+/** Registers a single- or multi-input batch pipeline @transform exposed at POST /transforms/<ref>. */
+export function registerTransform(ref: string, fn: TransformFn, opts: TransformOptions = {}): void {
+  transforms.set(ref, { fn, rawParquet: opts.rawParquet === true });
 }
 
 // Per-call isolation (Spec 5.3). Configured once by serve() from the ONTO_RUNTIME_* environment
@@ -366,13 +468,13 @@ let semaphore: Semaphore | null = null;
  * — unlike the non-isolated path below, this one really does stop a call that overran, at the
  * cost of a fresh Worker (and re-running the entry file's top-level code) per call.
  */
-function invokeIsolated(req: InvocationRequest): Promise<[number, unknown]> {
+function invokeIsolated(req: InvocationRequest | TransformRequest, kind: "function" | "transform" = "function"): Promise<[number, unknown]> {
   return new Promise((resolve) => {
     const resourceLimits: Record<string, number> = {};
     if (isolation.maxOldGenerationMb > 0) resourceLimits.maxOldGenerationSizeMb = isolation.maxOldGenerationMb;
     if (isolation.maxStackMb > 0) resourceLimits.stackSizeMb = isolation.maxStackMb;
     const worker = new Worker(new URL("./worker_bootstrap.ts", import.meta.url), {
-      workerData: { entryFile: isolation.entryFile, req },
+      workerData: { entryFile: isolation.entryFile, req, kind },
       resourceLimits,
     });
     let settled = false;
@@ -393,6 +495,36 @@ function invokeIsolated(req: InvocationRequest): Promise<[number, unknown]> {
       if (code !== 0) finish([500, { message: `worker exited with code ${code}` }]);
     });
   });
+}
+
+/** Runs one pipeline @transform invocation and returns [status, body]. Exposed for tests. */
+export async function invokeTransform(req: TransformRequest): Promise<[number, unknown]> {
+  const entry = transforms.get(req.ref);
+  if (!entry) {
+    return [404, { errorCode: "TRANSFORM_NOT_REGISTERED", message: `transform "${req.ref}" is not registered` }];
+  }
+  const ctx = new TransformContext(req);
+  try {
+    if (ctx.mode === "S3_PARQUET") {
+      if (!entry.rawParquet) {
+        return [501, {
+          errorCode: "PARQUET_BRIDGE_REQUIRES_RAW_MODE",
+          message: "TypeScript zero-dependency runtime supports S3_PARQUET via registerTransform(ref, fn, { rawParquet: true }) or JSON_BATCH mode",
+        }];
+      }
+      const out = await entry.fn(ctx);
+      if (out && typeof out === "object" && !Array.isArray(out) && "rowsWritten" in out) {
+        return [200, out];
+      }
+      return [200, { rowsWritten: typeof out === "number" ? out : Array.isArray(out) ? out.length : 0 }];
+    }
+    const out = await entry.fn(ctx);
+    return [200, { rows: Array.isArray(out) ? out : [] }];
+  } catch (e) {
+    if (e instanceof Rejected) return [422, { errorCode: e.code, message: e.message }];
+    const err = e as Error;
+    return [500, { message: `${err?.name ?? "Error"}: ${err?.message ?? String(e)}` }];
+  }
 }
 
 /** Runs one invocation and returns [status, body]. Exposed for tests. */
@@ -445,7 +577,28 @@ async function dispatch(req: InvocationRequest): Promise<[number, unknown]> {
   });
 }
 
-const MAX_REQUEST = 8 << 20;
+async function dispatchTransform(req: TransformRequest): Promise<[number, unknown]> {
+  if (isolation.isolateWorker) return invokeIsolated(req, "transform");
+  if (!isolation.callTimeoutMs) return invokeTransform(req);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve([504, {
+        message: `transform exceeded ONTO_RUNTIME_CALL_TIMEOUT_MS (${isolation.callTimeoutMs}ms)`,
+      }]);
+    }, isolation.callTimeoutMs);
+    invokeTransform(req).then((result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    });
+  });
+}
+
+const MAX_REQUEST = 32 << 20;
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   const raw = JSON.stringify(body);
@@ -493,30 +646,50 @@ export function serve(opts: { port?: number; host?: string; token?: string; isol
   const server = createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/healthz") {
       const all = new Set<string>([...functions.keys(), ...queryFunctions.keys()]);
-      return send(res, 200, { functions: [...all].sort() });
+      return send(res, 200, {
+        functions: [...all].sort(),
+        transforms: [...transforms.keys()].sort(),
+      });
     }
-    if (req.method !== "POST" || !req.url?.startsWith("/functions/")) return send(res, 404, { message: "not found" });
+    if (req.method === "GET" && req.url === "/functions") {
+      const items: Array<{ ref: string; kind: "action" | "query" | "transform" }> = [];
+      for (const ref of [...functions.keys()].sort()) items.push({ ref, kind: "action" });
+      for (const ref of [...queryFunctions.keys()].sort()) items.push({ ref, kind: "query" });
+      for (const ref of [...transforms.keys()].sort()) items.push({ ref, kind: "transform" });
+      return send(res, 200, { functions: items });
+    }
+    const isFunc = req.method === "POST" && req.url?.startsWith("/functions/");
+    const isTransform = req.method === "POST" && req.url?.startsWith("/transforms/");
+    if (!isFunc && !isTransform) return send(res, 404, { message: "not found" });
     if (token && req.headers.authorization !== `Bearer ${token}`) return send(res, 401, { message: "unauthorized" });
-    let body: InvocationRequest;
+    let rawBody: any;
     try {
-      body = JSON.parse(await readBody(req));
+      rawBody = JSON.parse(await readBody(req));
     } catch {
       return send(res, 400, { message: "invalid request body" });
     }
-    body.ref = decodeURIComponent(req.url.slice("/functions/".length));
 
     if (semaphore && !semaphore.tryAcquire()) {
       return send(res, 503, { message: "at ONTO_RUNTIME_MAX_CONCURRENCY; try again shortly" });
     }
     try {
-      const [status, out] = await dispatch(body);
-      send(res, status, out);
+      if (isTransform) {
+        const tReq = rawBody as TransformRequest;
+        tReq.ref = decodeURIComponent(req.url!.slice("/transforms/".length));
+        const [status, out] = await dispatchTransform(tReq);
+        send(res, status, out);
+      } else {
+        const fReq = rawBody as InvocationRequest;
+        fReq.ref = decodeURIComponent(req.url!.slice("/functions/".length));
+        const [status, out] = await dispatch(fReq);
+        send(res, status, out);
+      }
     } finally {
       semaphore?.release();
     }
   });
   server.listen(opts.port ?? 9200, opts.host ?? "0.0.0.0", () => {
-    console.log(`typescript function runtime on :${opts.port ?? 9200}: ${[...functions.keys()].join(", ") || "(none)"} ` +
+    console.log(`typescript function runtime on :${opts.port ?? 9200}: functions=[${[...functions.keys()].join(", ") || "(none)"}] transforms=[${[...transforms.keys()].join(", ") || "(none)"}] ` +
       `(maxConcurrency=${isolation.maxConcurrency || "unlimited"} callTimeoutMs=${isolation.callTimeoutMs || "unlimited"} ` +
       `isolateWorker=${isolation.isolateWorker})`);
   });
