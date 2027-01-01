@@ -168,15 +168,49 @@ type LLMReplayFixture struct {
 	Match        map[string]any       `yaml:"match,omitempty" json:"match,omitempty"`
 	ToolCalls    []LLMToolCallFixture `yaml:"toolCalls,omitempty" json:"toolCalls,omitempty"`
 	MediaStubs   []LLMReplayMediaStub `yaml:"mediaStubs,omitempty" json:"mediaStubs,omitempty"`
-	Output       any                  `yaml:"output" json:"output"`
+	BlockOutputs map[string]any       `yaml:"blockOutputs,omitempty" json:"blockOutputs,omitempty"`
+	Output       any                  `yaml:"output,omitempty" json:"output,omitempty"`
 	InputTokens  int64                `yaml:"inputTokens,omitempty" json:"inputTokens,omitempty"`
 	OutputTokens int64                `yaml:"outputTokens,omitempty" json:"outputTokens,omitempty"`
+}
+
+// Supported block kinds in a declarative block-based AIP Logic DAG (FT011).
+const (
+	LogicBlockQueryObjects  = "query_objects"
+	LogicBlockCallFunction  = "call_function"
+	LogicBlockCELCompute    = "cel_compute"
+	LogicBlockLLMStructured = "llm_structured"
+	LogicBlockConditional   = "conditional"
+)
+
+// LLMLogicBlock defines one node in a declarative block-based AIP Logic directed acyclic graph (FT011).
+type LLMLogicBlock struct {
+	ID            string         `yaml:"id" json:"id"`
+	Kind          string         `yaml:"kind" json:"kind"`
+	DisplayName   string         `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	DependsOn     []string       `yaml:"dependsOn,omitempty" json:"dependsOn,omitempty"`
+	ObjectType    string         `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	InterfaceType string         `yaml:"interfaceType,omitempty" json:"interfaceType,omitempty"`
+	Where         map[string]any `yaml:"where,omitempty" json:"where,omitempty"`
+	OrderBy       string         `yaml:"orderBy,omitempty" json:"orderBy,omitempty"`
+	Limit         int            `yaml:"limit,omitempty" json:"limit,omitempty"`
+	FunctionType  string         `yaml:"functionType,omitempty" json:"functionType,omitempty"`
+	Arguments     map[string]any `yaml:"arguments,omitempty" json:"arguments,omitempty"`
+	Expression    string         `yaml:"expression,omitempty" json:"expression,omitempty"`
+	Model         *LLMModelSpec  `yaml:"model,omitempty" json:"model,omitempty"`
+	Prompt        *LLMPromptSpec `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	OutputSchema  map[string]any `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
+	Condition     string         `yaml:"condition,omitempty" json:"condition,omitempty"`
+	Then          any            `yaml:"then,omitempty" json:"then,omitempty"`
+	Else          any            `yaml:"else,omitempty" json:"else,omitempty"`
 }
 
 // LLMFunctionSpec holds the declarative specification for a read-only AIP Logic (kind: llm) function.
 type LLMFunctionSpec struct {
 	Model          LLMModelSpec        `yaml:"model,omitempty" json:"model,omitempty"`
-	Prompt         LLMPromptSpec       `yaml:"prompt" json:"prompt"`
+	Prompt         LLMPromptSpec       `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Blocks         []LLMLogicBlock     `yaml:"blocks,omitempty" json:"blocks,omitempty"`
+	ResultBlock    string              `yaml:"resultBlock,omitempty" json:"resultBlock,omitempty"`
 	MediaInputs    []LLMMediaInputSpec `yaml:"mediaInputs,omitempty" json:"mediaInputs,omitempty"`
 	AllowedTools   []string            `yaml:"allowedTools,omitempty" json:"allowedTools,omitempty"`
 	OutputSchema   map[string]any      `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
@@ -184,6 +218,37 @@ type LLMFunctionSpec struct {
 	PromptVersion  string              `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
 	CitationPolicy string              `yaml:"citationPolicy,omitempty" json:"citationPolicy,omitempty"`
 	ReplayFixtures []LLMReplayFixture  `yaml:"replayFixtures,omitempty" json:"replayFixtures,omitempty"`
+}
+
+var logicBlockExprHook func(expr string, requireBool bool) error
+
+// SetLogicBlockExprHook registers the CEL validator for llm.blocks cel_compute / conditional expressions.
+func SetLogicBlockExprHook(fn func(expr string, requireBool bool) error) {
+	logicBlockExprHook = fn
+}
+
+// BlockByID finds a declared block inside an AIP Logic specification.
+func (s *LLMFunctionSpec) BlockByID(id string) *LLMLogicBlock {
+	if s == nil {
+		return nil
+	}
+	for i := range s.Blocks {
+		if s.Blocks[i].ID == id {
+			return &s.Blocks[i]
+		}
+	}
+	return nil
+}
+
+// EffectiveResultBlockID returns the block id whose output becomes the function's return value.
+func (s *LLMFunctionSpec) EffectiveResultBlockID() string {
+	if s == nil || len(s.Blocks) == 0 {
+		return ""
+	}
+	if strings.TrimSpace(s.ResultBlock) != "" {
+		return strings.TrimSpace(s.ResultBlock)
+	}
+	return s.Blocks[len(s.Blocks)-1].ID
 }
 
 // IsMultimodalPropertyType reports whether tr is mediaReference, array<mediaReference>, or attachment.

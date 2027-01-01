@@ -70,6 +70,13 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/domain-memory/{id}/erase", h.requireAuth(h.eraseDomainMemory))
 		r.Delete("/domain-memory/{id}", h.requireAuth(h.deleteDomainMemory))
 
+		// Monotonic CBAC marking-inheriting cross-session Episodic Memory
+		r.Get("/episodic-memory", h.requireAuth(h.listEpisodicMemories))
+		r.Post("/episodic-memory", h.requireAuth(h.createEpisodicMemory))
+		r.Put("/episodic-memory/{id}", h.requireAuth(h.updateEpisodicMemory))
+		r.Delete("/episodic-memory/{id}", h.requireAuth(h.deleteEpisodicMemory))
+		r.Post("/episodic-memory/erase", h.requireAuth(h.eraseEpisodicMemories))
+
 		// Prompt Version Registry & Prompt A/B Eval Compare
 		r.Get("/prompts", h.requireAuth(h.listPromptVersions))
 		r.Post("/prompts", h.requireAdmin(h.upsertPromptVersion))

@@ -16,6 +16,7 @@ import (
 const (
 	promptAgentPrefix = "agent_"
 	promptLogicPrefix = "logic_"
+	promptSkillPrefix = "skill_"
 )
 
 // PromptArgument describes one template parameter in prompts/list.
@@ -36,7 +37,7 @@ type Prompt struct {
 var rePromptTemplateVar = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
 
 func (s *Server) listPrompts(ont *spec.CompiledOntology) map[string]any {
-	prompts := make([]Prompt, 0, len(ont.AgentTypes)+len(ont.FunctionTypes))
+	prompts := make([]Prompt, 0, len(ont.AgentTypes)+len(ont.FunctionTypes)+len(ont.SkillTypes))
 
 	agentNames := make([]string, 0, len(ont.AgentTypes))
 	for name := range ont.AgentTypes {
@@ -140,6 +141,48 @@ func (s *Server) listPrompts(ont *spec.CompiledOntology) map[string]any {
 		})
 	}
 
+	// First-class versioned SkillTypes exposed as MCP slash prompts (skill_<apiName>).
+	skillNames := make([]string, 0, len(ont.SkillTypes))
+	for name, sk := range ont.SkillTypes {
+		if sk != nil {
+			skillNames = append(skillNames, name)
+		}
+	}
+	sort.Strings(skillNames)
+	for _, name := range skillNames {
+		sk := ont.SkillTypes[name]
+		title := strings.TrimSpace(sk.DisplayName)
+		if title == "" {
+			title = sk.APIName
+		}
+		desc := strings.TrimSpace(sk.Description)
+		if desc == "" {
+			desc = fmt.Sprintf("Governed ontology SOP skill %s on %s.", sk.APIName, ont.APIName)
+		}
+		prompts = append(prompts, Prompt{
+			Name:        promptSkillPrefix + sk.APIName,
+			Title:       title,
+			Description: desc,
+			Arguments: []PromptArgument{
+				{
+					Name:        "task",
+					Description: "Optional operator focus or incident details to apply this SOP skill against.",
+					Required:    false,
+				},
+				{
+					Name:        "contextObjectType",
+					Description: "Optional anchor objectType to inject caller-authorized ontology context.",
+					Required:    false,
+				},
+				{
+					Name:        "contextPk",
+					Description: "Optional primary key of the anchor object to inject caller-authorized 1-hop context.",
+					Required:    false,
+				},
+			},
+		})
+	}
+
 	return map[string]any{
 		"resultType": "complete",
 		"prompts":    prompts,
@@ -167,6 +210,14 @@ func (s *Server) getPrompt(ctx context.Context, h http.Header, ont *spec.Compile
 			return nil, &protoErr{Code: CodeInvalidParams, Message: "unknown prompt: " + name}
 		}
 		return s.renderLogicPrompt(ctx, h, ont, ft, rawArgs)
+	}
+	if strings.HasPrefix(name, promptSkillPrefix) {
+		skName := strings.TrimPrefix(name, promptSkillPrefix)
+		sk := ont.SkillTypes[skName]
+		if sk == nil {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: "unknown prompt: " + name}
+		}
+		return s.renderSkillPrompt(ctx, h, ont, sk, rawArgs)
 	}
 	return nil, &protoErr{Code: CodeInvalidParams, Message: "unknown prompt: " + name}
 }
@@ -319,6 +370,112 @@ func (s *Server) renderLogicPrompt(ctx context.Context, h http.Header, ont *spec
 	}
 	if desc == "" {
 		desc = fmt.Sprintf("Read-only AIP Logic %s prompt", ft.APIName)
+	}
+	return map[string]any{
+		"resultType":  "complete",
+		"description": desc,
+		"messages": []map[string]any{
+			{
+				"role": "user",
+				"content": map[string]any{
+					"type": "text",
+					"text": b.String(),
+				},
+			},
+		},
+	}, nil
+}
+
+func (s *Server) renderSkillPrompt(ctx context.Context, h http.Header, ont *spec.CompiledOntology, sk *spec.SkillType, args map[string]any) (map[string]any, *protoErr) {
+	title := strings.TrimSpace(sk.DisplayName)
+	if title == "" {
+		title = sk.APIName
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Skill Playbook: %s (%s @ ontology %s v%d)\n", title, sk.APIName, ont.APIName, ont.Version)
+	if desc := strings.TrimSpace(sk.Description); desc != "" {
+		b.WriteString(desc)
+		b.WriteString("\n")
+	}
+	if when := strings.TrimSpace(sk.When); when != "" {
+		fmt.Fprintf(&b, "\n**When to apply:** %s\n", when)
+	}
+	if len(sk.Triggers) > 0 {
+		fmt.Fprintf(&b, "**Triggers:** %s\n", strings.Join(sk.Triggers, ", "))
+	}
+
+	if len(sk.Steps) > 0 {
+		b.WriteString("\n## Standard Operating Procedure Steps\n")
+		for idx, st := range sk.Steps {
+			fmt.Fprintf(&b, "%d. **%s** (`%s`): %s", idx+1, st.Title, st.ID, st.Instruction)
+			var refs []string
+			if st.ActionType != "" {
+				refs = append(refs, "action_"+st.ActionType)
+			}
+			if st.FunctionType != "" {
+				refs = append(refs, "fn_"+st.FunctionType)
+			}
+			if len(refs) > 0 {
+				fmt.Fprintf(&b, " — MCP tools: `%s`", strings.Join(refs, "`, `"))
+			}
+			b.WriteString("\n")
+		}
+	}
+
+	if body := strings.TrimSpace(sk.Body); body != "" {
+		b.WriteString("\n## Playbook Guidance\n")
+		b.WriteString(body)
+		b.WriteString("\n")
+	}
+
+	if len(sk.ActionTypes) > 0 || len(sk.FunctionTypes) > 0 {
+		b.WriteString("\n## Authorized SOP Tool Checklist\n")
+		for _, fn := range sk.FunctionTypes {
+			fmt.Fprintf(&b, "- Read-only function: `fn_%s`\n", fn)
+		}
+		for _, act := range sk.ActionTypes {
+			fmt.Fprintf(&b, "- Governed action: `action_%s`\n", act)
+		}
+	}
+
+	if ctxPK := promptArgString(args, "contextPk"); ctxPK != "" {
+		ctxOT := promptArgString(args, "contextObjectType")
+		if ctxOT == "" {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "contextObjectType" is required with "contextPk"`}
+		}
+		if ont.ObjectTypes[ctxOT] == nil {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown objectType %q in ontology %s", ctxOT, ont.APIName)}
+		}
+		if backend := s.backendFor(ont); backend != nil {
+			out, err := backend.ObjectsContext(ctx, h, map[string]any{
+				"seeds":     []map[string]any{{"type": ctxOT, "pk": ctxPK}},
+				"maxHops":   1,
+				"maxTokens": 2048,
+			})
+			if err != nil {
+				var be *BackendError
+				if errors.As(err, &be) && (be.Status == http.StatusNotFound || be.Status == http.StatusForbidden) {
+					return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("context object %s/%s is not accessible to caller", ctxOT, ctxPK)}
+				}
+				return nil, &protoErr{Code: CodeInternal, Message: "cannot load authorized skill context: " + err.Error()}
+			}
+			if md, ok := out["markdown"].(string); ok && strings.TrimSpace(md) != "" {
+				b.WriteString("\n## Authorized Ontology Context\n")
+				b.WriteString(md)
+				b.WriteString("\n")
+			}
+		}
+	}
+
+	if task := promptArgString(args, "task"); task != "" {
+		b.WriteString("\n## Operator Task\n")
+		b.WriteString(task)
+		b.WriteString("\n")
+	}
+
+	desc := strings.TrimSpace(sk.Description)
+	if desc == "" {
+		desc = fmt.Sprintf("SkillType %s SOP prompt", sk.APIName)
 	}
 	return map[string]any{
 		"resultType":  "complete",

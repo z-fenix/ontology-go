@@ -41,6 +41,7 @@ const (
 	SpanKindToolCall         = "TOOL_CALL"
 	SpanKindSubagentDelegate = "SUBAGENT_DELEGATE"
 	SpanKindGuardrail        = "GUARDRAIL"
+	SpanKindLogicBlock       = "LOGIC_BLOCK"
 )
 
 // ExecutionTrace captures one top-level AIP execution (Agent turn, AIP Logic call, or Workflow step).

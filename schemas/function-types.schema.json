@@ -210,8 +210,11 @@
     "llmConfig": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["prompt"],
-      "description": "Declarative read-only AIP Logic LLM function configuration (FT005, FT006).",
+      "anyOf": [
+        { "required": ["prompt"] },
+        { "required": ["blocks"] }
+      ],
+      "description": "Declarative read-only AIP Logic LLM function configuration (FT006, FT007, FT008, FT009, FT011).",
       "properties": {
         "model": {
           "type": "object",
@@ -233,6 +236,65 @@
             "contextMaxHops": { "type": "integer", "minimum": 0, "maximum": 3 },
             "contextMaxTokens": { "type": "integer", "minimum": 128, "maximum": 32768 }
           }
+        },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Block-based directed acyclic AIP Logic pipeline steps (FT011).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind"],
+            "properties": {
+              "id": { "$ref": "common.schema.json#/$defs/memberName" },
+              "kind": {
+                "type": "string",
+                "enum": ["query_objects", "call_function", "cel_compute", "llm_structured", "conditional"]
+              },
+              "displayName": { "type": "string" },
+              "dependsOn": {
+                "type": "array",
+                "items": { "$ref": "common.schema.json#/$defs/memberName" }
+              },
+              "objectType": { "type": "string" },
+              "interfaceType": { "type": "string" },
+              "where": { "type": "object" },
+              "orderBy": { "type": "string" },
+              "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+              "functionType": { "type": "string" },
+              "arguments": { "type": "object" },
+              "expression": { "type": "string" },
+              "model": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "provider": { "type": "string" },
+                  "name": { "type": "string" },
+                  "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+                  "maxTokens": { "type": "integer", "minimum": 64, "maximum": 32768 }
+                }
+              },
+              "prompt": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["template"],
+                "properties": {
+                  "system": { "type": "string" },
+                  "template": { "type": "string", "minLength": 1 },
+                  "contextMaxHops": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "contextMaxTokens": { "type": "integer", "minimum": 128, "maximum": 32768 }
+                }
+              },
+              "outputSchema": { "type": "object" },
+              "condition": { "type": "string" },
+              "then": {},
+              "else": {}
+            }
+          }
+        },
+        "resultBlock": {
+          "$ref": "common.schema.json#/$defs/memberName",
+          "description": "Optional block id whose output becomes the AIP Logic function return value (defaults to last block)."
         },
         "mediaInputs": {
           "type": "array",
@@ -276,7 +338,6 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["output"],
             "properties": {
               "match": { "type": "object" },
               "toolCalls": {
@@ -314,6 +375,7 @@
                   }
                 }
               },
+              "blockOutputs": { "type": "object" },
               "output": {},
               "inputTokens": { "type": "integer", "minimum": 0 },
               "outputTokens": { "type": "integer", "minimum": 0 }
@@ -374,11 +436,13 @@
           }
         },
         "mockLlmOutput": {},
+        "mockBlockOutputs": { "type": "object" },
         "expect": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "output": {},
+            "blockOutputs": { "type": "object" },
             "errorCode": { "type": "string", "minLength": 1 },
             "maxDurationMs": { "type": "integer", "minimum": 0 }
           }

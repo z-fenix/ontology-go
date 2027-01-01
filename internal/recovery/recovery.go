@@ -149,6 +149,9 @@ func (p *Platform) Check(ctx context.Context) (*Report, error) {
 	if err := p.checkComputeModules(ctx, r, orgs); err != nil {
 		return nil, fmt.Errorf("compute modules: %w", err)
 	}
+	if err := p.checkMediaEvalGatesAndEpisodicMemory(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("media evals and episodic memory: %w", err)
+	}
 	return r, nil
 }
 
@@ -842,6 +845,61 @@ ORDER BY cm.ontology, cm.module_name`, org)
 			return rows.Err()
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkMediaEvalGatesAndEpisodicMemory verifies that enabled MediaSet extraction pipelines
+// with an explicit eval_suite_id reference an existing evaluation suite and that agent.episodic_memory
+// is readable under tenant isolation after recovery.
+func (p *Platform) checkMediaEvalGatesAndEpisodicMemory(ctx context.Context, r *Report, orgs []string) error {
+	var hasMediaEval, hasEpisodic bool
+	if err := p.DB.QueryRow(ctx, `
+SELECT to_regclass('media.extraction_eval_suite') IS NOT NULL
+   AND to_regclass('media.extraction_pipeline') IS NOT NULL,
+       to_regclass('agent.episodic_memory') IS NOT NULL`).Scan(&hasMediaEval, &hasEpisodic); err != nil {
+		return err
+	}
+	for _, org := range orgs {
+		orgCtx := tenant.WithOrg(ctx, org)
+		if hasMediaEval {
+			if err := tenant.WithReadTx(orgCtx, p.DB, func(tx pgx.Tx) error {
+				rows, err := tx.Query(orgCtx, `
+SELECT p.ontology, p.name, p.eval_suite_id
+FROM media.extraction_pipeline p
+WHERE p.org_id = $1
+  AND p.enabled = true
+  AND p.min_eval_f1 > 0
+  AND p.eval_suite_id <> ''
+  AND NOT EXISTS (
+    SELECT 1 FROM media.extraction_eval_suite s
+    WHERE s.org_id = p.org_id AND s.id = p.eval_suite_id
+  )
+ORDER BY p.ontology, p.name`, org)
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var ont, name, suiteID string
+					if err := rows.Scan(&ont, &name, &suiteID); err != nil {
+						return err
+					}
+					r.problem("media extraction pipeline %s/%s (org %s) references missing eval suite %q", ont, name, org, suiteID)
+				}
+				return rows.Err()
+			}); err != nil {
+				return err
+			}
+		}
+		if hasEpisodic {
+			if err := tenant.WithReadTx(orgCtx, p.DB, func(tx pgx.Tx) error {
+				var count int64
+				return tx.QueryRow(orgCtx, `SELECT count(*) FROM agent.episodic_memory WHERE org_id = $1`, org).Scan(&count)
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

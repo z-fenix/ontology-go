@@ -305,6 +305,33 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/episodic-memory:
+    get:
+      summary: List caller-authorized cross-session episodic memories filtered by dual-mode CBAC markings and TTL
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Create an episodic memory with monotonic CBAC marking inheritance from caller and session reads
+      responses:
+        "201": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/episodic-memory/{id}:
+    put:
+      summary: Edit an episodic memory while monotonically preserving all existing CBAC markings
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    delete:
+      summary: Forget an episodic memory (owner self-service or HTTP 428 compliance physical erasure)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/episodic-memory/erase:
+    post:
+      summary: Bulk physically erase episodic memories by user or anchor object under HTTP 428 compliance justification
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
   /api/v1/agent/domain-memory/{id}/verify:
     post:
       summary: Approve (VERIFIED) or reject (REJECTED) a domain memory record

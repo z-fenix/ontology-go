@@ -69,6 +69,20 @@ type LogicExecuteRequest struct {
 	LiveProviderOverride Provider `json:"-"`
 }
 
+// LogicBlockTrace records one executed block in a block-based AIP Logic DAG (FT011).
+type LogicBlockTrace struct {
+	BlockID      string   `json:"blockId"`
+	Kind         string   `json:"kind"`
+	DependsOn    []string `json:"dependsOn,omitempty"`
+	Status       string   `json:"status"`
+	Input        any      `json:"input,omitempty"`
+	Output       any      `json:"output,omitempty"`
+	DurationMS   int64    `json:"durationMs"`
+	InputTokens  int64    `json:"inputTokens,omitempty"`
+	OutputTokens int64    `json:"outputTokens,omitempty"`
+	ErrorMessage string   `json:"errorMessage,omitempty"`
+}
+
 // LogicExecuteResult returns the schema-validated structured output and observability metadata.
 type LogicExecuteResult struct {
 	Function        string `json:"function"`
@@ -86,6 +100,7 @@ type LogicExecuteResult struct {
 	CitationVerification *CitationVerification `json:"citationVerification,omitempty"`
 	MediaInputs          []map[string]any      `json:"mediaInputs,omitempty"`
 	ToolTrace            []LogicToolTrace      `json:"toolTrace,omitempty"`
+	BlockTrace           []LogicBlockTrace     `json:"blockTrace,omitempty"`
 	InputTokens          int64                 `json:"inputTokens"`
 	OutputTokens         int64                 `json:"outputTokens"`
 	CacheReadTokens      int64                 `json:"cacheReadTokens,omitempty"`
@@ -153,6 +168,11 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	start := time.Now()
+
+	// Block-based AIP Logic DAG pipeline execution (FT011)
+	if len(ft.LLM.Blocks) > 0 {
+		return rt.executeLogicBlocks(ctx, caller, ont, ft, req, mode, promptVersion, sourceKind, compiledSchema, start)
+	}
 
 	// ---------- Explicit Replay Mode (for deterministic CI & Evals only) ----------
 	if mode == ProviderModeReplay {

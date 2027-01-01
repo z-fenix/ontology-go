@@ -303,10 +303,10 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 	}
 	if hasLLM {
 		if llmNode := fieldNode(n, "llm"); llmNode != nil {
-			c.checkKeys(f, llmNode, p+".llm", "model", "prompt", "mediaInputs", "allowedTools", "outputSchema", "maxRetries", "promptVersion", "citationPolicy", "replayFixtures")
+			c.checkKeys(f, llmNode, p+".llm", "model", "prompt", "blocks", "resultBlock", "mediaInputs", "allowedTools", "outputSchema", "maxRetries", "promptVersion", "citationPolicy", "replayFixtures")
 		}
-		if strings.TrimSpace(r.LLM.Prompt.Template) == "" {
-			c.errf("FT006", fieldPos(f, n, "llm"), p+".llm.prompt.template", "llm.prompt.template is required")
+		if len(r.LLM.Blocks) == 0 && strings.TrimSpace(r.LLM.Prompt.Template) == "" {
+			c.errf("FT006", fieldPos(f, n, "llm"), p+".llm.prompt.template", "llm.prompt.template is required when llm.blocks is empty")
 		}
 		if r.LLM.MaxRetries < 0 || r.LLM.MaxRetries > 3 {
 			c.errf("FT006", fieldPos(f, n, "llm"), p+".llm.maxRetries", "llm.maxRetries must be between 0 and 3")

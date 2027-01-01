@@ -301,6 +301,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	for _, l := range c.functionTypes {
 		c.compileFunctionType(l)
 	}
+	c.validateLLMLogicBlocks()
 	for _, l := range c.functionTests {
 		c.compileFunctionTest(l)
 	}

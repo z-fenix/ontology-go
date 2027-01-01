@@ -845,9 +845,34 @@ export interface LLMMediaInputSpec {
   maxPages?: number;
 }
 
+export interface LogicBlockSpec {
+  id: string;
+  kind: "query_objects" | "call_function" | "cel_compute" | "llm_structured" | "conditional" | string;
+  displayName?: string;
+  dependsOn?: string[];
+  description?: string;
+  objectType?: string;
+  interfaceType?: string;
+  where?: Record<string, unknown>;
+  orderBy?: string;
+  limit?: number;
+  functionType?: string;
+  functionName?: string;
+  arguments?: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
+  expression?: string;
+  condition?: string;
+  then?: unknown;
+  else?: unknown;
+  thenBlock?: string;
+  elseBlock?: string;
+}
+
 export interface LLMFunctionSpec {
   model?: { provider?: string; name?: string; temperature?: number; maxTokens?: number };
-  prompt: { system?: string; template: string; contextMaxHops?: number; contextMaxTokens?: number };
+  prompt?: { system?: string; template: string; contextMaxHops?: number; contextMaxTokens?: number };
+  blocks?: LogicBlockSpec[];
+  resultBlock?: string;
   mediaInputs?: LLMMediaInputSpec[];
   allowedTools?: string[];
   outputSchema?: Record<string, unknown>;
@@ -2131,6 +2156,21 @@ export interface LogicToolTrace {
   isError?: boolean;
 }
 
+export interface LogicBlockTrace {
+  blockId: string;
+  kind: string;
+  dependsOn?: string[];
+  status: "SUCCEEDED" | "SKIPPED" | "FAILED" | string;
+  durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  costCny?: number;
+  input?: unknown;
+  output?: unknown;
+  error?: string;
+  errorMessage?: string;
+}
+
 export interface LogicExecuteResult {
   function: string;
   ontology: string;
@@ -2145,6 +2185,7 @@ export interface LogicExecuteResult {
   output: unknown;
   mediaInputs?: Array<Record<string, unknown>>;
   toolTrace?: LogicToolTrace[];
+  blockTrace?: LogicBlockTrace[];
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
@@ -4333,6 +4374,8 @@ export interface MediaExtractionPipeline {
   instructions?: string;
   autoCommitEnabled: boolean;
   autoCommitThreshold: number;
+  minEvalF1?: number;
+  evalSuiteId?: string;
   reviewerGroups: string[];
   reviewerUsers: string[];
   createdBy?: string;
@@ -4355,6 +4398,8 @@ export interface MediaExtractionPipelineInput {
   instructions?: string;
   autoCommitEnabled?: boolean;
   autoCommitThreshold?: number;
+  minEvalF1?: number;
+  evalSuiteId?: string;
   reviewerGroups?: string[];
   reviewerUsers?: string[];
 }
@@ -4366,11 +4411,99 @@ export interface MediaPipelineRunResult {
   outcome: "AUTO_COMMITTED" | "PENDING_REVIEW" | "ERROR" | string;
   minConfidence: number;
   threshold: number;
+  evalGateBlocked?: boolean;
+  latestEvalF1?: number;
+  minEvalF1?: number;
   boundAttachmentId?: string;
   draft?: MediaExtractionDraft;
   actionResult?: Record<string, unknown>;
   notifiedCount?: number;
   error?: string;
+}
+
+export interface MediaExtractionEvalSuite {
+  id: string;
+  orgId: string;
+  ontology: string;
+  mediaSetId: string;
+  pipelineId?: string;
+  name: string;
+  description?: string;
+  extractionMode: "SINGLE" | "SUBGRAPH" | string;
+  targetActionType: string;
+  subgraphBlueprint?: SubgraphBlueprint;
+  numericTolerance: number;
+  childMatchKeys?: Record<string, string[]>;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaExtractionEvalCase {
+  id: string;
+  orgId: string;
+  suiteId: string;
+  mediaSetId: string;
+  documentId: string;
+  name: string;
+  expectedFields: Record<string, unknown>;
+  expectedChildren?: Array<{
+    targetActionType?: string;
+    fields: Record<string, unknown>;
+  }>;
+  replayFixture?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MediaExtractionEvalMatrixCell {
+  model: string;
+  promptVariant: string;
+  casesTotal: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  rootF1?: number;
+  childRowF1?: number;
+}
+
+export interface MediaExtractionEvalCaseScore {
+  caseId: string;
+  caseName: string;
+  documentId: string;
+  model: string;
+  promptVariant: string;
+  rootPrecision: number;
+  rootRecall: number;
+  rootF1: number;
+  childPrecision?: number;
+  childRecall?: number;
+  childF1?: number;
+  overallF1: number;
+  mismatches?: string[];
+}
+
+export interface MediaExtractionEvalRun {
+  id: string;
+  orgId: string;
+  ontology: string;
+  mediaSetId: string;
+  suiteId: string;
+  pipelineId?: string;
+  providerMode: "live" | "replay" | string;
+  models: string[];
+  promptVariants: Array<{ name: string; instructions?: string }>;
+  matrixCells: MediaExtractionEvalMatrixCell[];
+  caseResults?: MediaExtractionEvalCaseScore[];
+  overallPrecision: number;
+  overallRecall: number;
+  overallF1: number;
+  bestModel?: string;
+  bestPromptVariant?: string;
+  status: string;
+  errorMessage?: string;
+  triggeredBy?: string;
+  createdAt: string;
 }
 
 export interface BulkImportRowError {
@@ -4750,6 +4883,25 @@ export interface DomainMemory {
   createdAt: string;
   updatedAt: string;
   score?: number;
+}
+
+export interface EpisodicMemory {
+  id: string;
+  orgId: string;
+  userId: string;
+  ontology: string;
+  scope?: "USER" | "OBJECT" | string;
+  sourceSessionId?: string;
+  anchorObjectType?: string;
+  anchorObjectPk?: string;
+  summary: string;
+  content: string;
+  tags?: string[];
+  markings: string[];
+  importance: number;
+  expiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PromptVersion {

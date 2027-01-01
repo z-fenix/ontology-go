@@ -27,6 +27,7 @@ func newEraseCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.AddCommand(
 		newEraseObjectCmd(stdout, stderr),
 		newEraseTombstonesCmd(stdout, stderr),
+		newEraseEpisodicMemoryCmd(stdout, stderr),
 	)
 	return cmd
 }
@@ -158,6 +159,79 @@ func newEraseTombstonesCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output response as JSON")
 	cmd.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
+	return cmd
+}
+
+func newEraseEpisodicMemoryCmd(stdout, stderr io.Writer) *cobra.Command {
+	var (
+		agentURL      string
+		userID        string
+		ontology      string
+		objectRef     string
+		memoryID      string
+		justification string
+		actor         string
+		orgID         string
+		asJSON        bool
+		timeout       time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "episodic-memory",
+		Short: "Physically erase agent episodic memories by user, anchor object, or memory ID",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(agentURL) == "" {
+				return fmt.Errorf("--agent is required (or set $ONTO_AGENT_URL)")
+			}
+			if strings.TrimSpace(justification) == "" {
+				return fmt.Errorf("--justification is required (mandatory DATA_ERASURE compliance justification)")
+			}
+			anchorType, anchorPK := "", ""
+			if strings.TrimSpace(objectRef) != "" {
+				t, pk, ok := strings.Cut(strings.TrimSpace(objectRef), "/")
+				if !ok || t == "" || pk == "" {
+					return fmt.Errorf("--object must have format <objectType>/<pk>")
+				}
+				anchorType, anchorPK = t, pk
+			}
+			if strings.TrimSpace(userID) == "" && strings.TrimSpace(memoryID) == "" && anchorType == "" {
+				return fmt.Errorf("specify at least one of --user, --object <objectType>/<pk>, or --id")
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"id":               strings.TrimSpace(memoryID),
+				"userId":           strings.TrimSpace(userID),
+				"ontology":         strings.TrimSpace(ontology),
+				"anchorObjectType": anchorType,
+				"anchorObjectPk":   anchorPK,
+				"justification":    strings.TrimSpace(justification),
+			})
+			endpoint := strings.TrimRight(agentURL, "/") + "/api/v1/agent/episodic-memory/erase"
+			respBytes, err := callActionCompliance(cmd.Context(), timeout, http.MethodPost, endpoint, payload, justification, actor, orgID, stderr)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(respBytes), '\n'))
+				return err
+			}
+			var out struct {
+				ReceiptID   string `json:"receiptId"`
+				ErasedCount int64  `json:"erasedCount"`
+			}
+			_ = json.Unmarshal(respBytes, &out)
+			fmt.Fprintf(stdout, "erased %d episodic memory record(s) (receipt=%s)\n", out.ErasedCount, out.ReceiptID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&agentURL, "agent", os.Getenv("ONTO_AGENT_URL"), "Agent Service base URL (or $ONTO_AGENT_URL)")
+	cmd.Flags().StringVar(&userID, "user", "", "target user ID whose episodic memories should be erased")
+	cmd.Flags().StringVar(&ontology, "ontology", "", "optional ontology filter")
+	cmd.Flags().StringVar(&objectRef, "object", "", "optional anchor object ref (<objectType>/<pk>)")
+	cmd.Flags().StringVar(&memoryID, "id", "", "optional specific episodic memory ID")
+	cmd.Flags().StringVar(&justification, "justification", "", "mandatory compliance justification (>=12 chars)")
+	cmd.Flags().StringVar(&actor, "actor", "", "actor name for dev-header auth")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output response as JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP request timeout")
 	return cmd
 }
 

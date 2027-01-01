@@ -54,7 +54,27 @@ import {
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import { AgentEvalMatrixPanel } from "./AgentEvalMatrixPanel";
-import type { CompiledOntology, FunctionType, OnlineEvalPolicy, OnlineEvalResult, OnlineEvalSummary } from "../types";
+import type { CompiledOntology, FunctionType, LogicBlockSpec, OnlineEvalPolicy, OnlineEvalResult, OnlineEvalSummary } from "../types";
+
+function topoSortLogicBlocks(blocks: LogicBlockSpec[]): LogicBlockSpec[] {
+  const byId = new Map<string, LogicBlockSpec>();
+  for (const b of blocks) byId.set(b.id, b);
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const ordered: LogicBlockSpec[] = [];
+  const visit = (id: string) => {
+    if (visited.has(id) || visiting.has(id)) return;
+    const blk = byId.get(id);
+    if (!blk) return;
+    visiting.add(id);
+    for (const dep of blk.dependsOn ?? []) visit(dep);
+    visiting.delete(id);
+    visited.add(id);
+    ordered.push(blk);
+  };
+  for (const b of blocks) visit(b.id);
+  return ordered;
+}
 
 interface Props {
   ontology: CompiledOntology;
@@ -145,7 +165,19 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
     try {
       const payload: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(paramValues)) {
-        if (v !== "") payload[k] = v;
+        if (v === "") continue;
+        const base = currentFn.parameters?.[k]?.type?.value?.base;
+        if (base === "integer" || base === "long") {
+          const n = Number.parseInt(v, 10);
+          payload[k] = Number.isNaN(n) ? v : n;
+        } else if (base === "double" || base === "decimal") {
+          const n = Number.parseFloat(v);
+          payload[k] = Number.isNaN(n) ? v : n;
+        } else if (base === "boolean") {
+          payload[k] = v.toLowerCase() === "true";
+        } else {
+          payload[k] = v;
+        }
       }
       const res = await executeLogicFunction(session, currentFn.apiName, payload, { providerMode });
       setLogicRes(res);
@@ -668,7 +700,7 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                         </div>
                         <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
                           <div style={{ color: "var(--text-muted)" }}>{isEn ? "Est. Cost" : "估算费用"}</div>
-                          <div className="font-mono-num font-semibold mt-0.5">¥{logicRes.result.costCny.toFixed(4)}</div>
+                          <div className="font-mono-num font-semibold mt-0.5">¥{(logicRes.result.costCny ?? 0).toFixed(4)}</div>
                         </div>
                         <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
                           <div style={{ color: "var(--text-muted)" }}>{isEn ? "Latency" : "耗时"}</div>
@@ -734,6 +766,135 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                 )}
               </CardBody>
             </Card>
+
+            {currentFn?.llm?.blocks && currentFn.llm.blocks.length > 0 && (() => {
+              const orderedBlocks = topoSortLogicBlocks(currentFn.llm.blocks);
+              const resultBlockId = currentFn.llm.resultBlock || orderedBlocks[orderedBlocks.length - 1]?.id || "";
+              const traceById = new Map((logicRes?.result.blockTrace ?? []).map((bt) => [bt.blockId, bt]));
+              return (
+                <Card className="lg:col-span-2" data-testid="aip-logic-blocks-dag">
+                  <CardHeader
+                    title={t("aipLogicBlocks.dagTitle")}
+                    subtitle={t("aipLogicBlocks.dagSubtitle")}
+                    action={
+                      <Badge tone="ai" mono>
+                        {t("aipLogicBlocks.blockCount", { count: orderedBlocks.length })}
+                      </Badge>
+                    }
+                  />
+                  <CardBody className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {orderedBlocks.map((blk, idx) => {
+                        const bt = traceById.get(blk.id);
+                        const isResult = blk.id === resultBlockId;
+                        const kindTone: "blue" | "ai" | "green" | "amber" | "neutral" =
+                          blk.kind === "llm_structured"
+                            ? "ai"
+                            : blk.kind === "query_objects"
+                              ? "blue"
+                              : blk.kind === "call_function"
+                                ? "green"
+                                : blk.kind === "conditional"
+                                  ? "amber"
+                                  : "neutral";
+                        const statusTone: "green" | "amber" | "red" =
+                          bt?.status === "FAILED" ? "red" : bt?.status === "SKIPPED" ? "amber" : "green";
+                        return (
+                          <div
+                            key={blk.id}
+                            data-testid={`aip-logic-block-${blk.id}`}
+                            className="rounded-xl border p-3 flex flex-col gap-2"
+                            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="font-mono-num text-[11px] px-1.5 py-0.5 rounded border"
+                                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                                >
+                                  #{idx + 1}
+                                </span>
+                                <span className="font-mono text-[12.5px] font-semibold truncate">{blk.id}</span>
+                              </div>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <Badge tone={kindTone} mono>
+                                  {t(`aipLogicBlocks.kind_${blk.kind}`, { defaultValue: blk.kind })}
+                                </Badge>
+                                {isResult && <Badge tone="green">{t("aipLogicBlocks.resultBlockBadge")}</Badge>}
+                              </div>
+                            </div>
+
+                            {(blk.displayName || blk.description) && (
+                              <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                                {blk.displayName || blk.description}
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                              {blk.dependsOn && blk.dependsOn.length > 0 ? (
+                                <>
+                                  <span style={{ color: "var(--text-muted)" }}>{t("aipLogicBlocks.dependsOnLabel")}:</span>
+                                  {blk.dependsOn.map((dep) => (
+                                    <Badge key={dep} tone="neutral" mono>
+                                      {dep}
+                                    </Badge>
+                                  ))}
+                                </>
+                              ) : (
+                                <Badge tone="neutral">{t("aipLogicBlocks.rootBlockBadge")}</Badge>
+                              )}
+                            </div>
+
+                            <div
+                              className="rounded-lg border px-2 py-1.5 text-[11px] font-mono break-all"
+                              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                            >
+                              {blk.kind === "query_objects" && `${blk.objectType || blk.interfaceType || "Object"}${blk.limit ? ` · limit ${blk.limit}` : ""}`}
+                              {blk.kind === "call_function" && `${blk.functionType || blk.functionName || "function"}(...)`}
+                              {blk.kind === "cel_compute" && (blk.expression || "")}
+                              {blk.kind === "conditional" &&
+                                `${blk.condition || ""} -> ${t("aipLogicBlocks.branchTarget", {
+                                  thenBlock: String(blk.then ?? blk.thenBlock ?? "-"),
+                                  elseBlock: String(blk.else ?? blk.elseBlock ?? "-"),
+                                })}`}
+                              {blk.kind === "llm_structured" && (currentFn.llm?.model?.name || "structured-llm")}
+                            </div>
+
+                            {bt && (
+                              <div
+                                className="rounded-lg border p-2 flex flex-col gap-1.5"
+                                data-testid={`aip-logic-block-trace-${blk.id}`}
+                                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <Badge tone={statusTone} mono>
+                                    {t(`aipLogicBlocks.status_${bt.status}`, { defaultValue: bt.status })}
+                                  </Badge>
+                                  <span className="font-mono-num" style={{ color: "var(--text-muted)" }}>
+                                    {bt.durationMs} ms
+                                    {(bt.inputTokens || bt.outputTokens) ? ` · ${(bt.inputTokens || 0) + (bt.outputTokens || 0)} tok` : ""}
+                                  </span>
+                                </div>
+                                {(bt.errorMessage || bt.error) ? (
+                                  <div className="text-[11px]" style={{ color: "var(--danger)" }}>{bt.errorMessage || bt.error}</div>
+                                ) : bt.output !== undefined ? (
+                                  <pre
+                                    className="m-0 text-[10.5px] font-mono-num max-h-[120px] overflow-auto whitespace-pre-wrap"
+                                    style={{ color: "var(--text-secondary)" }}
+                                  >
+                                    {typeof bt.output === "string" ? bt.output : JSON.stringify(bt.output, null, 2)}
+                                  </pre>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CardBody>
+                </Card>
+              );
+            })()}
           </div>
         )}
       </div>

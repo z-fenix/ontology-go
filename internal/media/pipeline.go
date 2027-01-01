@@ -44,6 +44,8 @@ type ExtractionPipeline struct {
 	Instructions        string             `json:"instructions,omitempty"`
 	AutoCommitEnabled   bool               `json:"autoCommitEnabled"`
 	AutoCommitThreshold float64            `json:"autoCommitThreshold"`
+	MinEvalF1           float64            `json:"minEvalF1"`
+	EvalSuiteID         string             `json:"evalSuiteId,omitempty"`
 	ReviewerGroups      []string           `json:"reviewerGroups"`
 	ReviewerUsers       []string           `json:"reviewerUsers"`
 	CreatedBy           string             `json:"createdBy,omitempty"`
@@ -67,6 +69,8 @@ type UpsertExtractionPipelineRequest struct {
 	Instructions        string             `json:"instructions,omitempty"`
 	AutoCommitEnabled   *bool              `json:"autoCommitEnabled,omitempty"`
 	AutoCommitThreshold *float64           `json:"autoCommitThreshold,omitempty"`
+	MinEvalF1           *float64           `json:"minEvalF1,omitempty"`
+	EvalSuiteID         *string            `json:"evalSuiteId,omitempty"`
 	ReviewerGroups      []string           `json:"reviewerGroups,omitempty"`
 	ReviewerUsers       []string           `json:"reviewerUsers,omitempty"`
 }
@@ -85,6 +89,9 @@ type PipelineRunResult struct {
 	Outcome           string           `json:"outcome"` // AUTO_COMMITTED | PENDING_REVIEW | ERROR
 	MinConfidence     float64          `json:"minConfidence"`
 	Threshold         float64          `json:"threshold"`
+	EvalGateBlocked   bool             `json:"evalGateBlocked,omitempty"`
+	LatestEvalF1      *float64         `json:"latestEvalF1,omitempty"`
+	MinEvalF1         float64          `json:"minEvalF1,omitempty"`
 	BoundAttachmentID string           `json:"boundAttachmentId,omitempty"`
 	Draft             *ExtractionDraft `json:"draft,omitempty"`
 	ActionResult      map[string]any   `json:"actionResult,omitempty"`
@@ -209,6 +216,15 @@ func validatePipelineInput(req UpsertExtractionPipelineRequest, existing *Extrac
 			"autoCommitThreshold %.2f must be between %.2f and %.2f",
 			p.AutoCommitThreshold, MinAutoCommitThreshold, MaxAutoCommitThreshold)
 	}
+	if req.MinEvalF1 != nil {
+		p.MinEvalF1 = *req.MinEvalF1
+	}
+	if p.MinEvalF1 < 0 || p.MinEvalF1 > 1.0 {
+		return p, apperr.BadRequest("INVALID_THRESHOLD", "minEvalF1 %.3f must be between 0.0 and 1.0", p.MinEvalF1)
+	}
+	if req.EvalSuiteID != nil {
+		p.EvalSuiteID = strings.TrimSpace(*req.EvalSuiteID)
+	}
 	if req.ReviewerGroups != nil {
 		p.ReviewerGroups = normalizeStringList(req.ReviewerGroups)
 	}
@@ -230,7 +246,7 @@ func scanExtractionPipeline(row pgx.Row) (ExtractionPipeline, error) {
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Ontology, &p.MediaSetID, &p.Name, &p.Enabled, &p.TriggerOnIngest,
 		&p.TargetObjectType, &p.TargetActionType, &p.ExtractionMode, &bpRaw, &p.AttachmentParam, &p.ProviderMode,
-		&p.ModelName, &p.Instructions, &p.AutoCommitEnabled, &p.AutoCommitThreshold,
+		&p.ModelName, &p.Instructions, &p.AutoCommitEnabled, &p.AutoCommitThreshold, &p.MinEvalF1, &p.EvalSuiteID,
 		&p.ReviewerGroups, &p.ReviewerUsers, &p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if p.ExtractionMode == "" {
@@ -254,7 +270,7 @@ func scanExtractionPipeline(row pgx.Row) (ExtractionPipeline, error) {
 const extractionPipelineSelectCols = `
 id, org_id, ontology, media_set_id, name, enabled, trigger_on_ingest,
 target_object_type, target_action_type, extraction_mode, subgraph_blueprint, attachment_param, provider_mode,
-model_name, instructions, auto_commit_enabled, auto_commit_threshold,
+model_name, instructions, auto_commit_enabled, auto_commit_threshold, min_eval_f1, eval_suite_id,
 reviewer_groups, reviewer_users, created_by, updated_by, created_at, updated_at`
 
 // ListExtractionPipelines returns all configured extraction pipelines for a Media Set in the active tenant.
@@ -368,13 +384,13 @@ SELECT EXISTS (SELECT 1 FROM media.media_set WHERE org_id = $1 AND ontology = $2
 INSERT INTO media.extraction_pipeline
   (id, org_id, ontology, media_set_id, name, enabled, trigger_on_ingest,
    target_object_type, target_action_type, extraction_mode, subgraph_blueprint, attachment_param, provider_mode,
-   model_name, instructions, auto_commit_enabled, auto_commit_threshold,
+   model_name, instructions, auto_commit_enabled, auto_commit_threshold, min_eval_f1, eval_suite_id,
    reviewer_groups, reviewer_users, created_by, updated_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
 RETURNING `+extractionPipelineSelectCols,
 			p.ID, p.OrgID, p.Ontology, p.MediaSetID, p.Name, p.Enabled, p.TriggerOnIngest,
 			p.TargetObjectType, p.TargetActionType, p.ExtractionMode, bpJSON, p.AttachmentParam, p.ProviderMode,
-			p.ModelName, p.Instructions, p.AutoCommitEnabled, p.AutoCommitThreshold,
+			p.ModelName, p.Instructions, p.AutoCommitEnabled, p.AutoCommitThreshold, p.MinEvalF1, p.EvalSuiteID,
 			p.ReviewerGroups, p.ReviewerUsers, p.CreatedBy, p.UpdatedBy,
 		))
 		return serr
@@ -431,16 +447,19 @@ SET name = $5,
     instructions = $15,
     auto_commit_enabled = $16,
     auto_commit_threshold = $17,
-    reviewer_groups = $18,
-    reviewer_users = $19,
-    updated_by = $20,
+    min_eval_f1 = $18,
+    eval_suite_id = $19,
+    reviewer_groups = $20,
+    reviewer_users = $21,
+    updated_by = $22,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND media_set_id = $3 AND id = $4
 RETURNING `+extractionPipelineSelectCols,
 			orgID, ontology, mediaSetID, pipelineID,
 			next.Name, next.Enabled, next.TriggerOnIngest, next.TargetObjectType, next.TargetActionType,
 			next.ExtractionMode, bpJSON, next.AttachmentParam, next.ProviderMode, next.ModelName, next.Instructions,
-			next.AutoCommitEnabled, next.AutoCommitThreshold, next.ReviewerGroups, next.ReviewerUsers, actorID,
+			next.AutoCommitEnabled, next.AutoCommitThreshold, next.MinEvalF1, next.EvalSuiteID,
+			next.ReviewerGroups, next.ReviewerUsers, actorID,
 		))
 		return serr
 	})

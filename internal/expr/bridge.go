@@ -23,4 +23,5 @@ func init() {
 		},
 	)
 	spec.SetTransformExprHook(ValidateTransformExpr)
+	spec.SetLogicBlockExprHook(ValidateLogicBlockExpr)
 }

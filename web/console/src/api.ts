@@ -59,6 +59,7 @@ import type {
   CreateSavedObjectSetRequest,
   FederationDependenciesResponse,
   DomainMemory,
+  EpisodicMemory,
   ErasedTombstone,
   ErasureReceipt,
   HealthAlert,
@@ -66,6 +67,9 @@ import type {
   ImpactReport,
   JITElevation,
   LineageResponse,
+  MediaExtractionEvalCase,
+  MediaExtractionEvalRun,
+  MediaExtractionEvalSuite,
   MediaExtractionPipeline,
   MediaExtractionPipelineInput,
   EvalMatrixModelSpec,
@@ -3508,6 +3512,142 @@ export function runMediaPipeline(
   );
 }
 
+// ---------- Media Extraction Golden Evals (MediaEval) ----------
+
+export async function listMediaEvalSuites(
+  cfg: SessionConfig,
+  mediaSetId: string,
+): Promise<MediaExtractionEvalSuite[]> {
+  const res = await requestJson<{ suites?: MediaExtractionEvalSuite[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites`,
+    cfg,
+  );
+  return res.suites ?? [];
+}
+
+export function createMediaEvalSuite(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  payload: {
+    name: string;
+    description?: string;
+    pipelineId?: string;
+    extractionMode?: "SINGLE" | "SUBGRAPH";
+    targetActionType: string;
+    subgraphBlueprint?: SubgraphBlueprint;
+    numericTolerance?: number;
+    childMatchKeys?: Record<string, string[]>;
+  },
+): Promise<MediaExtractionEvalSuite> {
+  return requestJson<MediaExtractionEvalSuite>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export function deleteMediaEvalSuite(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  suiteId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites/${enc(suiteId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listMediaEvalCases(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  suiteId: string,
+): Promise<MediaExtractionEvalCase[]> {
+  const res = await requestJson<{ cases?: MediaExtractionEvalCase[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites/${enc(suiteId)}/cases`,
+    cfg,
+  );
+  return res.cases ?? [];
+}
+
+export function createMediaEvalCase(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  suiteId: string,
+  payload: {
+    documentId: string;
+    name: string;
+    expectedFields: Record<string, unknown>;
+    expectedChildren?: Array<{ targetActionType?: string; fields: Record<string, unknown> }>;
+    replayFixture?: Record<string, unknown>;
+  },
+): Promise<MediaExtractionEvalCase> {
+  return requestJson<MediaExtractionEvalCase>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites/${enc(suiteId)}/cases`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export function deleteMediaEvalCase(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  suiteId: string,
+  caseId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites/${enc(suiteId)}/cases/${enc(caseId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function runMediaEvalSuite(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  suiteId: string,
+  payload: {
+    pipelineId?: string;
+    providerMode?: "live" | "replay";
+    models?: string[];
+    promptVariants?: Array<{ name: string; instructions?: string }>;
+  },
+): Promise<MediaExtractionEvalRun> {
+  const headers: Record<string, string> = {};
+  if (payload.providerMode) {
+    headers["X-AI-Provider-Mode"] = payload.providerMode;
+  }
+  return requestJson<MediaExtractionEvalRun>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/suites/${enc(suiteId)}/run`,
+    cfg,
+    { method: "POST", headers, body: payload },
+  );
+}
+
+export async function listMediaEvalRuns(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  opts: { suiteId?: string; limit?: number } = {},
+): Promise<MediaExtractionEvalRun[]> {
+  const qs = new URLSearchParams();
+  if (opts.suiteId) qs.set("suiteId", opts.suiteId);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ runs?: MediaExtractionEvalRun[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/evals/runs${suffix}`,
+    cfg,
+  );
+  return res.runs ?? [];
+}
+
 // ---------- Controlled Excel/CSV Bulk Import (Action Service) ----------
 
 async function postBulkImportMultipart<T>(
@@ -3909,6 +4049,86 @@ export function verifyDomainMemory(
     method: "POST",
     body: { decision },
   });
+}
+
+// ---------- Monotonic Marking-Inheriting Episodic Memory ----------
+
+export async function listEpisodicMemories(
+  cfg: SessionConfig,
+  opts: {
+    ontology?: string;
+    anchorObjectType?: string;
+    anchorObjectPk?: string;
+    limit?: number;
+  } = {},
+): Promise<EpisodicMemory[]> {
+  const qs = new URLSearchParams();
+  if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
+  if (opts.anchorObjectType) qs.set("anchorObjectType", opts.anchorObjectType);
+  if (opts.anchorObjectPk) qs.set("anchorObjectPk", opts.anchorObjectPk);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ memories?: EpisodicMemory[] }>(
+    AGENT_URL,
+    `/api/v1/agent/episodic-memory?${qs.toString()}`,
+    cfg,
+  );
+  return res.memories ?? [];
+}
+
+export function upsertEpisodicMemory(
+  cfg: SessionConfig,
+  payload: {
+    ontology?: string;
+    scope?: string;
+    sourceSessionId?: string;
+    anchorObjectType?: string;
+    anchorObjectPk?: string;
+    summary: string;
+    content: string;
+    tags?: string[];
+    markings?: string[];
+    importance?: number;
+    ttlHours?: number;
+  },
+): Promise<EpisodicMemory> {
+  return requestJson<EpisodicMemory>(AGENT_URL, `/api/v1/agent/episodic-memory`, cfg, {
+    method: "POST",
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+}
+
+export function updateEpisodicMemory(
+  cfg: SessionConfig,
+  id: string,
+  payload: {
+    summary?: string;
+    content?: string;
+    tags?: string[];
+    markings?: string[];
+    importance?: number;
+    ttlHours?: number;
+  },
+): Promise<EpisodicMemory> {
+  return requestJson<EpisodicMemory>(AGENT_URL, `/api/v1/agent/episodic-memory/${enc(id)}`, cfg, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function eraseEpisodicMemory(
+  cfg: SessionConfig,
+  id: string,
+  justification: string,
+): Promise<{ deleted: boolean; id: string; physicalErase?: boolean }> {
+  return requestJson<{ deleted: boolean; id: string; physicalErase?: boolean }>(
+    AGENT_URL,
+    `/api/v1/agent/episodic-memory/${enc(id)}?physicalErase=true`,
+    cfg,
+    {
+      method: "DELETE",
+      headers: { "X-Justification": justification },
+    },
+  );
 }
 
 export function eraseDomainMemory(

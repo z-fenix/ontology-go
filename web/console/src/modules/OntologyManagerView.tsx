@@ -1658,9 +1658,21 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             />
             {currentFunction.llm && (
               <CardBody className="border-b space-y-2 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
-                <div className="font-mono-num rounded p-2.5" style={{ background: "var(--bg-surface-muted)" }}>
-                  {currentFunction.llm.prompt.template}
-                </div>
+                {currentFunction.llm.prompt?.template && (
+                  <div className="font-mono-num rounded p-2.5" style={{ background: "var(--bg-surface-muted)" }}>
+                    {currentFunction.llm.prompt.template}
+                  </div>
+                )}
+                {currentFunction.llm.blocks && currentFunction.llm.blocks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {isEn ? "Logic Blocks:" : "逻辑块 DAG:"}
+                    </span>
+                    {currentFunction.llm.blocks.map((blk) => (
+                      <Badge key={blk.id} tone="ai" mono>{blk.id} ({blk.kind})</Badge>
+                    ))}
+                  </div>
+                )}
                 {currentFunction.llm.allowedTools && currentFunction.llm.allowedTools.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span style={{ color: "var(--text-muted)" }}>

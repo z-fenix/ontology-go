@@ -1300,11 +1300,43 @@ func (h *Handler) executeExtractionPipeline(
 		Outcome:       "PENDING_REVIEW",
 		MinConfidence: minConf,
 		Threshold:     pipe.AutoCommitThreshold,
+		MinEvalF1:     pipe.MinEvalF1,
 		Draft:         draft,
 	}
 
-	// Dual-track confidence gate: auto-commit ONLY when enabled, minConfidence >= threshold, and zero warnings.
-	if pipe.AutoCommitEnabled && minConf >= pipe.AutoCommitThreshold && len(out.Warnings) == 0 {
+	// Dual-track confidence + MediaEval minEvalF1 quality gate:
+	// auto-commit ONLY when enabled, minConfidence >= threshold, zero warnings, AND latest golden eval F1 >= minEvalF1.
+	evalGateOK := true
+	if pipe.AutoCommitEnabled && pipe.MinEvalF1 > 0 {
+		latestRun, eerr := h.Service.Media.LatestPassingEvalRun(ctx, ont, doc.MediaSetID, pipe.ID, pipe.EvalSuiteID)
+		if eerr != nil {
+			evalGateOK = false
+			res.EvalGateBlocked = true
+			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
+				fmt.Sprintf("auto-commit blocked by minEvalF1 gate: cannot check latest eval run (%v)", eerr)); werr == nil && updated != nil {
+				res.Draft = updated
+			}
+		} else if latestRun == nil {
+			evalGateOK = false
+			res.EvalGateBlocked = true
+			if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
+				fmt.Sprintf("auto-commit blocked by minEvalF1 gate: no completed golden extraction eval run meets required F1 %.3f", pipe.MinEvalF1)); werr == nil && updated != nil {
+				res.Draft = updated
+			}
+		} else {
+			f1 := latestRun.OverallF1
+			res.LatestEvalF1 = &f1
+			if latestRun.OverallF1 < pipe.MinEvalF1 {
+				evalGateOK = false
+				res.EvalGateBlocked = true
+				if updated, werr := h.Service.Media.AppendDraftWarning(ctx, ont, draft.ID,
+					fmt.Sprintf("auto-commit blocked by minEvalF1 gate: latest eval F1 %.3f is below required %.3f", latestRun.OverallF1, pipe.MinEvalF1)); werr == nil && updated != nil {
+					res.Draft = updated
+				}
+			}
+		}
+	}
+	if pipe.AutoCommitEnabled && evalGateOK && minConf >= pipe.AutoCommitThreshold && len(out.Warnings) == 0 {
 		actionBase := strings.TrimRight(strings.TrimSpace(h.Service.ActionServiceURL), "/")
 		if active := strings.TrimSpace(r.Header.Get(ScenarioHeader)); active != "" {
 			// A pipeline commits to production, which a caller who works in a scenario does not write to.

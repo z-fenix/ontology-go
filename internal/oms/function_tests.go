@@ -19,6 +19,8 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/expr"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -27,10 +29,11 @@ import (
 
 // FunctionTestInvokeResult is the outcome of executing one FunctionType under a contract test case.
 type FunctionTestInvokeResult struct {
-	Output     any    `json:"output,omitempty"`
-	ErrorCode  string `json:"errorCode,omitempty"`
-	ErrorMsg   string `json:"errorMessage,omitempty"`
-	DurationMs int64  `json:"durationMs"`
+	Output       any            `json:"output,omitempty"`
+	BlockOutputs map[string]any `json:"blockOutputs,omitempty"`
+	ErrorCode    string         `json:"errorCode,omitempty"`
+	ErrorMsg     string         `json:"errorMessage,omitempty"`
+	DurationMs   int64          `json:"durationMs"`
 }
 
 // FunctionTestInvoker executes one FunctionType for a declarative contract test case (FT010).
@@ -214,6 +217,19 @@ func evaluateFunctionTestExpectation(exp spec.FunctionTestExpect, got FunctionTe
 		gotJSON, _ := json.Marshal(got.Output)
 		return false, fmt.Sprintf("output mismatch: want %s, got %s", string(expJSON), string(gotJSON))
 	}
+	if len(exp.BlockOutputs) > 0 {
+		for bid, wantVal := range exp.BlockOutputs {
+			gotVal, ok := got.BlockOutputs[bid]
+			if !ok {
+				return false, fmt.Sprintf("missing expected blockOutputs[%q]", bid)
+			}
+			if !canonicalJSONEqual(wantVal, gotVal) {
+				expJSON, _ := json.Marshal(wantVal)
+				gotJSON, _ := json.Marshal(gotVal)
+				return false, fmt.Sprintf("blockOutputs[%q] mismatch: want %s, got %s", bid, string(expJSON), string(gotJSON))
+			}
+		}
+	}
 	return true, ""
 }
 
@@ -261,8 +277,8 @@ func (s *Service) invokeFunctionForTest(
 
 	if ft.IsLLM() {
 		started := time.Now()
-		output, err := callLLMFunctionForTest(ctx, ont, ft, tc, given, mocks)
-		res := FunctionTestInvokeResult{Output: output, DurationMs: time.Since(started).Milliseconds()}
+		output, blockOuts, err := callLLMFunctionForTest(ctx, ont, ft, tc, given, mocks)
+		res := FunctionTestInvokeResult{Output: output, BlockOutputs: blockOuts, DurationMs: time.Since(started).Milliseconds()}
 		var failure *apperr.Error
 		if errors.As(err, &failure) {
 			res.ErrorCode, res.ErrorMsg = failure.Code, failure.Message
@@ -293,10 +309,13 @@ func (s *Service) invokeFunctionForTest(
 
 var rePromptPlaceholder = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
 
-func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, tc *spec.FunctionTest, given map[string]any, mocks *mockObjects) (any, error) {
+func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft *spec.FunctionType, tc *spec.FunctionTest, given map[string]any, mocks *mockObjects) (any, map[string]any, error) {
 	in, err := action.ResolveFunctionInputs(ctx, ont, ft, given, mocks)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if ft.LLM != nil && len(ft.LLM.Blocks) > 0 {
+		return callBlockLLMFunctionForTest(ctx, ont, ft, tc, in, mocks)
 	}
 	var mockOut any
 	hasMock := tc.HasMockLLMOutput || tc.MockLLMOutput != nil
@@ -309,7 +328,7 @@ func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft 
 		}
 	}
 	if !hasMock {
-		return nil, fmt.Errorf("functionType %s calls a language model and requires mockLlmOutput (or a matching llm.replayFixtures entry) for contract tests", ft.APIName)
+		return nil, nil, fmt.Errorf("functionType %s calls a language model and requires mockLlmOutput (or a matching llm.replayFixtures entry) for contract tests", ft.APIName)
 	}
 	// Verify prompt template placeholders bind to declared parameters or known built-in vars.
 	if ft.LLM != nil && strings.TrimSpace(ft.LLM.Prompt.Template) != "" {
@@ -319,7 +338,7 @@ func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft 
 				continue
 			}
 			if _, ok := ft.Parameters[root]; !ok {
-				return nil, apperr.New(http.StatusUnprocessableEntity, "PROMPT_TEMPLATE_INVALID",
+				return nil, nil, apperr.New(http.StatusUnprocessableEntity, "PROMPT_TEMPLATE_INVALID",
 					"prompt template references undeclared variable %q", m[1])
 			}
 		}
@@ -327,11 +346,127 @@ func callLLMFunctionForTest(ctx context.Context, ont *spec.CompiledOntology, ft 
 	// Validate explicit JSON Schema output constraint when declared on llm.outputSchema.
 	if ft.LLM != nil && len(ft.LLM.OutputSchema) > 0 {
 		if err := validateContractJSONSchema(ft.LLM.OutputSchema, mockOut); err != nil {
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_INVALID_OUTPUT",
+			return nil, nil, apperr.New(http.StatusBadGateway, "FUNCTION_INVALID_OUTPUT",
 				"mockLlmOutput violates llm.outputSchema of %s: %v", ft.APIName, err)
 		}
 	}
-	return action.CheckFunctionOutput(ctx, ont, ft, yamlDate(ft.Output.Type.Value.Base, mockOut), mocks)
+	checked, err := action.CheckFunctionOutput(ctx, ont, ft, yamlDate(ft.Output.Type.Value.Base, mockOut), mocks)
+	return checked, nil, err
+}
+
+func callBlockLLMFunctionForTest(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	ft *spec.FunctionType,
+	tc *spec.FunctionTest,
+	in *action.FunctionInputs,
+	mocks *mockObjects,
+) (any, map[string]any, error) {
+	ordered, err := spec.TopologicalOrderLogicBlocks(ft.LLM.Blocks)
+	if err != nil {
+		return nil, nil, apperr.New(http.StatusUnprocessableEntity, "LOGIC_BLOCK_CYCLE", "%v", err)
+	}
+	resultBlockID := ft.LLM.EffectiveResultBlockID()
+	fx, hasFx := matchContractReplayFixture(ft.LLM.ReplayFixtures, in.Params)
+
+	paramsCtx := map[string]any{}
+	for k, v := range in.Params {
+		paramsCtx[k] = v
+	}
+	for k, obj := range in.Objects {
+		if obj != nil {
+			paramsCtx[k] = obj
+		}
+	}
+	blockOuts := make(map[string]any, len(ordered))
+
+	for _, blk := range ordered {
+		if tc.MockBlockOutputs != nil {
+			if mv, ok := tc.MockBlockOutputs[blk.ID]; ok {
+				blockOuts[blk.ID] = mv
+				continue
+			}
+		}
+		if hasFx && fx.BlockOutputs != nil {
+			if fv, ok := fx.BlockOutputs[blk.ID]; ok {
+				blockOuts[blk.ID] = fv
+				continue
+			}
+		}
+		switch blk.Kind {
+		case spec.LogicBlockQueryObjects:
+			targetOT := blk.ObjectType
+			if targetOT == "" {
+				targetOT = blk.InterfaceType
+			}
+			limit := blk.Limit
+			if limit <= 0 {
+				limit = 50
+			}
+			var where *objstore.Where
+			if len(blk.Where) > 0 {
+				if rawW, merr := json.Marshal(blk.Where); merr == nil {
+					var w objstore.Where
+					if uerr := json.Unmarshal(rawW, &w); uerr == nil {
+						where = &w
+					}
+				}
+			}
+			objs, qerr := mocks.search(targetOT, where, nil)
+			if qerr != nil {
+				return nil, blockOuts, qerr
+			}
+			if len(objs) > limit {
+				objs = objs[:limit]
+			}
+			rows := make([]any, 0, len(objs))
+			for _, o := range objs {
+				row := make(map[string]any, len(o.Props)+1)
+				for k, v := range o.Props {
+					row[k] = v
+				}
+				row["_pk"] = o.Ref.PK
+				rows = append(rows, row)
+			}
+			blockOuts[blk.ID] = rows
+		case spec.LogicBlockCELCompute:
+			val, cerr := expr.EvalLogicBlockExpr(blk.Expression, paramsCtx, blockOuts)
+			if cerr != nil {
+				return nil, blockOuts, apperr.New(http.StatusUnprocessableEntity, "LOGIC_BLOCK_CEL_ERROR", "block %s: %v", blk.ID, cerr)
+			}
+			blockOuts[blk.ID] = val
+		case spec.LogicBlockConditional:
+			cond, cerr := expr.EvalLogicBlockBool(blk.Condition, paramsCtx, blockOuts)
+			if cerr != nil {
+				return nil, blockOuts, apperr.New(http.StatusUnprocessableEntity, "LOGIC_BLOCK_CONDITION_ERROR", "block %s: %v", blk.ID, cerr)
+			}
+			if cond {
+				blockOuts[blk.ID] = blk.Then
+			} else {
+				blockOuts[blk.ID] = blk.Else
+			}
+		case spec.LogicBlockCallFunction:
+			return nil, blockOuts, fmt.Errorf("call_function block %q requires mockBlockOutputs[%q] in contract test %q", blk.ID, blk.ID, tc.APIName)
+		case spec.LogicBlockLLMStructured:
+			if blk.ID == resultBlockID && (tc.HasMockLLMOutput || tc.MockLLMOutput != nil) {
+				blockOuts[blk.ID] = tc.MockLLMOutput
+			} else if blk.ID == resultBlockID && hasFx && fx.Output != nil {
+				blockOuts[blk.ID] = fx.Output
+			} else {
+				return nil, blockOuts, fmt.Errorf("llm_structured block %q requires mockBlockOutputs[%q] or mockLlmOutput in contract test %q", blk.ID, blk.ID, tc.APIName)
+			}
+		}
+	}
+
+	rawOut := blockOuts[resultBlockID]
+	if len(ft.LLM.OutputSchema) > 0 {
+		if err := validateContractJSONSchema(ft.LLM.OutputSchema, rawOut); err != nil {
+			return nil, blockOuts, apperr.New(http.StatusBadGateway, "FUNCTION_INVALID_OUTPUT",
+				"block output violates llm.outputSchema of %s: %v", ft.APIName, err)
+		}
+	}
+	checked, err := action.CheckFunctionOutput(ctx, ont, ft, yamlDate(ft.Output.Type.Value.Base, rawOut), mocks)
+	return checked, blockOuts, err
 }
 
 func matchContractReplayFixture(fixtures []spec.LLMReplayFixture, params map[string]any) (spec.LLMReplayFixture, bool) {

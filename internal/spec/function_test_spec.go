@@ -34,10 +34,11 @@ type FunctionTestMockLink struct {
 
 // FunctionTestExpect declares the expected contract assertion for a managed FunctionType test case.
 type FunctionTestExpect struct {
-	HasOutput     bool   `yaml:"-" json:"hasOutput,omitempty"`
-	Output        any    `yaml:"output,omitempty" json:"output,omitempty"`
-	ErrorCode     string `yaml:"errorCode,omitempty" json:"errorCode,omitempty"`
-	MaxDurationMs int    `yaml:"maxDurationMs,omitempty" json:"maxDurationMs,omitempty"`
+	HasOutput     bool           `yaml:"-" json:"hasOutput,omitempty"`
+	Output        any            `yaml:"output,omitempty" json:"output,omitempty"`
+	BlockOutputs  map[string]any `yaml:"blockOutputs,omitempty" json:"blockOutputs,omitempty"`
+	ErrorCode     string         `yaml:"errorCode,omitempty" json:"errorCode,omitempty"`
+	MaxDurationMs int            `yaml:"maxDurationMs,omitempty" json:"maxDurationMs,omitempty"`
 }
 
 // FunctionTest declares one declarative contract regression test case for a FunctionType (Rule FT010).
@@ -52,27 +53,30 @@ type FunctionTest struct {
 	MockLinks        map[string][]FunctionTestMockLink `yaml:"mockLinks,omitempty" json:"mockLinks,omitempty"`
 	HasMockLLMOutput bool                              `yaml:"-" json:"hasMockLlmOutput,omitempty"`
 	MockLLMOutput    any                               `yaml:"mockLlmOutput,omitempty" json:"mockLlmOutput,omitempty"`
+	MockBlockOutputs map[string]any                    `yaml:"mockBlockOutputs,omitempty" json:"mockBlockOutputs,omitempty"`
 	Expect           FunctionTestExpect                `yaml:"expect" json:"expect"`
 	Pos              SourcePos                         `yaml:"-" json:"-"`
 }
 
 type rawFunctionTest struct {
-	APIName       string                            `yaml:"apiName"`
-	DisplayName   string                            `yaml:"displayName"`
-	Description   string                            `yaml:"description"`
-	FunctionType  string                            `yaml:"functionType"`
-	AsPrincipal   *FunctionTestPrincipal            `yaml:"asPrincipal"`
-	Inputs        map[string]any                    `yaml:"inputs"`
-	MockObjects   map[string][]map[string]any       `yaml:"mockObjects"`
-	MockLinks     map[string][]FunctionTestMockLink `yaml:"mockLinks"`
-	MockLLMOutput any                               `yaml:"mockLlmOutput"`
-	Expect        *rawFunctionTestExpect            `yaml:"expect"`
+	APIName          string                            `yaml:"apiName"`
+	DisplayName      string                            `yaml:"displayName"`
+	Description      string                            `yaml:"description"`
+	FunctionType     string                            `yaml:"functionType"`
+	AsPrincipal      *FunctionTestPrincipal            `yaml:"asPrincipal"`
+	Inputs           map[string]any                    `yaml:"inputs"`
+	MockObjects      map[string][]map[string]any       `yaml:"mockObjects"`
+	MockLinks        map[string][]FunctionTestMockLink `yaml:"mockLinks"`
+	MockLLMOutput    any                               `yaml:"mockLlmOutput"`
+	MockBlockOutputs map[string]any                    `yaml:"mockBlockOutputs"`
+	Expect           *rawFunctionTestExpect            `yaml:"expect"`
 }
 
 type rawFunctionTestExpect struct {
-	Output        any    `yaml:"output"`
-	ErrorCode     string `yaml:"errorCode"`
-	MaxDurationMs int    `yaml:"maxDurationMs"`
+	Output        any            `yaml:"output"`
+	BlockOutputs  map[string]any `yaml:"blockOutputs"`
+	ErrorCode     string         `yaml:"errorCode"`
+	MaxDurationMs int            `yaml:"maxDurationMs"`
 }
 
 func (c *compiler) addFunctionTest(f *File, n *yaml.Node) {
@@ -91,7 +95,7 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 	}
 	c.checkKeys(l.file, l.node, p,
 		"apiName", "displayName", "description", "functionType",
-		"asPrincipal", "inputs", "mockObjects", "mockLinks", "mockLlmOutput", "expect")
+		"asPrincipal", "inputs", "mockObjects", "mockLinks", "mockLlmOutput", "mockBlockOutputs", "expect")
 
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("FT010", fieldPos(l.file, l.node, "apiName"), p+".apiName",
@@ -149,11 +153,24 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 		asPrincipal = &ap
 	}
 
-	// Validate mockLlmOutput: only valid on kind: llm functions.
+	// Validate mockLlmOutput and mockBlockOutputs: only valid on kind: llm functions.
 	hasMockLLMOutput := mapValueNode(l.node, "mockLlmOutput") != nil
 	if hasMockLLMOutput && !ft.IsLLM() {
 		c.errf("FT010", fieldPos(l.file, l.node, "mockLlmOutput"), p+".mockLlmOutput",
 			"functionTest %q declares mockLlmOutput but functionType %q is not kind: llm", r.APIName, ftName)
+	}
+	if len(r.MockBlockOutputs) > 0 {
+		if !ft.IsLLM() || ft.LLM == nil || len(ft.LLM.Blocks) == 0 {
+			c.errf("FT010", fieldPos(l.file, l.node, "mockBlockOutputs"), p+".mockBlockOutputs",
+				"functionTest %q declares mockBlockOutputs but functionType %q does not define llm.blocks", r.APIName, ftName)
+		} else {
+			for bid := range r.MockBlockOutputs {
+				if ft.LLM.BlockByID(bid) == nil {
+					c.errf("FT010", fieldPos(l.file, l.node, "mockBlockOutputs"), p+".mockBlockOutputs."+bid,
+						"functionTest %q mockBlockOutputs references unknown block %q in functionType %q", r.APIName, bid, ftName)
+				}
+			}
+		}
 	}
 
 	// Validate inputs against declared function parameters.
@@ -269,9 +286,22 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 		c.errf("FT010", pos, p+".expect", "functionTest %q must declare an expect block with output or errorCode", r.APIName)
 		return
 	}
-	c.checkKeys(l.file, expectNode, p+".expect", "output", "errorCode", "maxDurationMs")
+	c.checkKeys(l.file, expectNode, p+".expect", "output", "blockOutputs", "errorCode", "maxDurationMs")
 	hasOutput := mapValueNode(expectNode, "output") != nil
 	errCode := strings.TrimSpace(r.Expect.ErrorCode)
+	if len(r.Expect.BlockOutputs) > 0 {
+		if !ft.IsLLM() || ft.LLM == nil || len(ft.LLM.Blocks) == 0 {
+			c.errf("FT010", fieldPos(l.file, expectNode, "blockOutputs"), p+".expect.blockOutputs",
+				"functionTest %q expect.blockOutputs requires functionType %q to define llm.blocks", r.APIName, ftName)
+		} else {
+			for bid := range r.Expect.BlockOutputs {
+				if ft.LLM.BlockByID(bid) == nil {
+					c.errf("FT010", fieldPos(l.file, expectNode, "blockOutputs"), p+".expect.blockOutputs."+bid,
+						"functionTest %q expect.blockOutputs references unknown block %q in functionType %q", r.APIName, bid, ftName)
+				}
+			}
+		}
+	}
 	if hasOutput && errCode != "" {
 		c.errf("FT010", fieldPos(l.file, expectNode, "errorCode"), p+".expect",
 			"functionTest %q expect cannot declare both output and errorCode", r.APIName)
@@ -304,9 +334,11 @@ func (c *compiler) compileFunctionTest(l located[rawFunctionTest]) {
 		MockLinks:        normLinks,
 		HasMockLLMOutput: hasMockLLMOutput,
 		MockLLMOutput:    r.MockLLMOutput,
+		MockBlockOutputs: r.MockBlockOutputs,
 		Expect: FunctionTestExpect{
 			HasOutput:     hasOutput,
 			Output:        r.Expect.Output,
+			BlockOutputs:  r.Expect.BlockOutputs,
 			ErrorCode:     errCode,
 			MaxDurationMs: r.Expect.MaxDurationMs,
 		},

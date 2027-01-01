@@ -24,12 +24,16 @@ import {
   deleteDomainMemory,
   deletePromptVersion,
   eraseDomainMemory,
+  eraseEpisodicMemory,
   listAutonomousRuns,
   listDomainMemories,
+  listEpisodicMemories,
   listEvalSuites,
   listPromptVersions,
   runAutonomousTask,
   searchDomainMemories,
+  updateEpisodicMemory,
+  upsertEpisodicMemory,
   upsertPromptVersion,
   verifyDomainMemory,
   type EvalSuite,
@@ -46,6 +50,7 @@ import {
   FieldLabel,
   Input,
   Modal,
+  SegmentedControl,
   Select,
   Spinner,
   Textarea,
@@ -57,6 +62,7 @@ import type {
   AutonomousRun,
   CompiledOntology,
   DomainMemory,
+  EpisodicMemory,
   PromptABCompareResult,
   PromptVersion,
 } from "../types";
@@ -91,8 +97,27 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   );
 
   // ---------- Domain Memory state ----------
+  const [memoryKind, setMemoryKind] = useState<"domain" | "episodic">("domain");
   const [memories, setMemories] = useState<DomainMemory[]>([]);
   const [memLoading, setMemLoading] = useState(false);
+
+  // ---------- Episodic Memory state ----------
+  const [episodicItems, setEpisodicItems] = useState<EpisodicMemory[]>([]);
+  const [epLoading, setEpLoading] = useState(false);
+  const [epSummary, setEpSummary] = useState("");
+  const [epDetailsJson, setEpDetailsJson] = useState("");
+  const [epAnchorType, setEpAnchorType] = useState("");
+  const [epAnchorPk, setEpAnchorPk] = useState("");
+  const [epMarkings, setEpMarkings] = useState("");
+  const [epConfidence, setEpConfidence] = useState("0.9");
+  const [epTtlHours, setEpTtlHours] = useState("168");
+  const [epSaving, setEpSaving] = useState(false);
+  const [epEditingId, setEpEditingId] = useState("");
+  const [epEditingSummary, setEpEditingSummary] = useState("");
+  const [forgetTargetEp, setForgetTargetEp] = useState<EpisodicMemory | null>(null);
+  const [forgetJust, setForgetJust] = useState("");
+  const [forgetErr, setForgetErr] = useState("");
+  const [forgetBusy, setForgetBusy] = useState(false);
   const [memTitle, setMemTitle] = useState("");
   const [memContent, setMemContent] = useState("");
   const [memScope, setMemScope] = useState<"ONTOLOGY" | "OBJECT" | "ORG">("ONTOLOGY");
@@ -214,14 +239,105 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
     }
   }, [session, ontology.apiName, selectedRun, isEn, toast]);
 
+  const loadEpisodic = useCallback(async () => {
+    setEpLoading(true);
+    try {
+      const list = await listEpisodicMemories(session, { ontology: ontology.apiName, limit: 50 });
+      setEpisodicItems(list);
+    } catch (e) {
+      toast(isEn ? "Failed to load episodic memories" : "加载情景记忆失败", {
+        tone: "danger",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setEpLoading(false);
+    }
+  }, [session, ontology.apiName, isEn, toast]);
+
   useEffect(() => {
     setPvFunc(llmFunctions[0] || "triageWorkOrderLogic");
     setCmpResult(null);
     setMemSearchHits(null);
-    if (section === "memory") void loadMemories();
-    else if (section === "prompts") void loadPromptsAndSuites();
+    if (section === "memory") {
+      void loadMemories();
+      void loadEpisodic();
+    } else if (section === "prompts") void loadPromptsAndSuites();
     else if (section === "autonomous") void loadAutonomousRuns();
   }, [section, ontology.apiName]);
+
+  const handleCreateEpisodic = async () => {
+    if (!epSummary.trim()) return;
+    setEpSaving(true);
+    try {
+      const markings = epMarkings
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean);
+      const ttlHours = epTtlHours.trim() ? Number.parseInt(epTtlHours.trim(), 10) : undefined;
+      const imp = Number.parseFloat(epConfidence);
+      const created = await upsertEpisodicMemory(session, {
+        ontology: ontology.apiName,
+        anchorObjectType: epAnchorType || undefined,
+        anchorObjectPk: epAnchorPk.trim() || undefined,
+        summary: epSummary.trim(),
+        content: epDetailsJson.trim() || epSummary.trim(),
+        markings: markings.length > 0 ? markings : undefined,
+        importance: Number.isFinite(imp) ? Math.max(0, Math.min(1, imp)) : 0.9,
+        ttlHours: ttlHours && ttlHours > 0 ? ttlHours : undefined,
+      });
+      setEpisodicItems((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      setEpSummary("");
+      setEpDetailsJson("");
+      setEpMarkings("");
+      toast(t("episodicMemory.createdToast"), { tone: "success" });
+    } catch (e) {
+      toast(isEn ? "Failed to save episodic memory" : "保存情景记忆失败", {
+        tone: "danger",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setEpSaving(false);
+    }
+  };
+
+  const handleSaveEpisodicSummary = async (item: EpisodicMemory) => {
+    if (!epEditingSummary.trim()) return;
+    try {
+      const updated = await updateEpisodicMemory(session, item.id, {
+        summary: epEditingSummary.trim(),
+      });
+      setEpisodicItems((prev) => prev.map((x) => (x.id === item.id ? updated : x)));
+      setEpEditingId("");
+      setEpEditingSummary("");
+      toast(t("episodicMemory.updatedToast"), { tone: "success" });
+    } catch (e) {
+      toast(isEn ? "Update failed" : "更新情景记忆失败", {
+        tone: "danger",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    }
+  };
+
+  const handleConfirmForgetEpisodic = async () => {
+    if (!forgetTargetEp) return;
+    if (forgetJust.trim().length < 12) {
+      setForgetErr(t("episodicMemory.justificationTooShort"));
+      return;
+    }
+    setForgetBusy(true);
+    setForgetErr("");
+    try {
+      await eraseEpisodicMemory(session, forgetTargetEp.id, forgetJust.trim());
+      setEpisodicItems((prev) => prev.filter((x) => x.id !== forgetTargetEp.id));
+      toast(t("episodicMemory.erasedToast"), { tone: "success" });
+      setForgetTargetEp(null);
+      setForgetJust("");
+    } catch (e) {
+      setForgetErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setForgetBusy(false);
+    }
+  };
 
   // ---------- Handlers ----------
 
@@ -468,7 +584,289 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
       }
     };
     return (
-      <div className="p-5 flex-1 overflow-y-auto grid grid-cols-1 xl:grid-cols-12 gap-4">
+      <div className="p-5 flex-1 overflow-y-auto flex flex-col gap-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap" data-testid="memory-kind-switcher">
+          <SegmentedControl
+            value={memoryKind}
+            onChange={(v) => setMemoryKind(v as "domain" | "episodic")}
+            options={[
+              { value: "domain", label: t("episodicMemory.switcherDomain"), testId: "memory-kind-domain" },
+              { value: "episodic", label: t("episodicMemory.switcherEpisodic"), testId: "memory-kind-episodic" },
+            ]}
+          />
+          {memoryKind === "episodic" && (
+            <Button size="xs" icon={<RefreshCw size={12} />} onClick={() => void loadEpisodic()} loading={epLoading}>
+              {isEn ? "Refresh" : "刷新"}
+            </Button>
+          )}
+        </div>
+
+        {memoryKind === "episodic" ? (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4" data-testid="episodic-memory-panel">
+            <Card className="xl:col-span-5">
+              <CardHeader
+                title={
+                  <div className="flex items-center gap-2 text-[13.5px]">
+                    <Brain size={15} style={{ color: "var(--accent)" }} />
+                    {t("episodicMemory.createCardTitle")}
+                  </div>
+                }
+              />
+              <CardBody className="flex flex-col gap-3">
+                <Callout tone="info">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px]">
+                    <ShieldCheck size={13} />
+                    {t("episodicMemory.monotonicHint")}
+                  </span>
+                </Callout>
+                <div>
+                  <FieldLabel required>{t("episodicMemory.summaryLabel")}</FieldLabel>
+                  <Textarea
+                    className="w-full"
+                    rows={3}
+                    value={epSummary}
+                    onChange={(e) => setEpSummary(e.target.value)}
+                    placeholder={t("episodicMemory.summaryPlaceholder")}
+                    data-testid="episodic-memory-summary-input"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <FieldLabel>{t("episodicMemory.anchorTypeLabel")}</FieldLabel>
+                    <Select
+                      className="w-full"
+                      value={epAnchorType}
+                      onChange={(e) => setEpAnchorType(e.target.value)}
+                      data-testid="episodic-memory-anchor-type"
+                    >
+                      <option value="">--</option>
+                      {objectTypes.map((ot) => (
+                        <option key={ot} value={ot}>{ot}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <FieldLabel>{t("episodicMemory.anchorPkLabel")}</FieldLabel>
+                    <Input
+                      className="w-full font-mono-num"
+                      value={epAnchorPk}
+                      onChange={(e) => setEpAnchorPk(e.target.value)}
+                      placeholder="WO-20261201-0001"
+                      data-testid="episodic-memory-anchor-pk"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <FieldLabel>{t("episodicMemory.markingsLabel")}</FieldLabel>
+                  <Input
+                    className="w-full font-mono"
+                    value={epMarkings}
+                    onChange={(e) => setEpMarkings(e.target.value)}
+                    placeholder={t("episodicMemory.markingsPlaceholder")}
+                    data-testid="episodic-memory-markings-input"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <FieldLabel>{t("episodicMemory.confidenceLabel")}</FieldLabel>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      className="w-full font-mono-num"
+                      value={epConfidence}
+                      onChange={(e) => setEpConfidence(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>{t("episodicMemory.ttlHoursLabel")}</FieldLabel>
+                    <Input
+                      type="number"
+                      min="1"
+                      className="w-full font-mono-num"
+                      value={epTtlHours}
+                      onChange={(e) => setEpTtlHours(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <FieldLabel>{t("episodicMemory.detailsLabel")}</FieldLabel>
+                  <Textarea
+                    className="w-full font-mono text-[12px]"
+                    rows={2}
+                    value={epDetailsJson}
+                    onChange={(e) => setEpDetailsJson(e.target.value)}
+                    placeholder='{"preferredBay": "Hangar-4"}'
+                  />
+                </div>
+                <Button
+                  variant="primary"
+                  icon={<Plus size={13} />}
+                  loading={epSaving}
+                  disabled={!epSummary.trim()}
+                  onClick={() => void handleCreateEpisodic()}
+                  data-testid="episodic-memory-create-btn"
+                >
+                  {t("episodicMemory.createBtn")}
+                </Button>
+              </CardBody>
+            </Card>
+
+            <Card className="xl:col-span-7">
+              <CardHeader
+                title={t("episodicMemory.panelTitle")}
+                subtitle={t("episodicMemory.panelSubtitle")}
+                action={<Badge tone="ai" mono>{episodicItems.length}</Badge>}
+              />
+              <CardBody className="flex flex-col gap-3">
+                {epLoading ? (
+                  <div className="py-10 text-center"><Spinner /></div>
+                ) : episodicItems.length === 0 ? (
+                  <EmptyState
+                    icon={<Brain size={18} style={{ color: "var(--accent)" }} />}
+                    title={t("episodicMemory.emptyTitle")}
+                    description={t("episodicMemory.emptyDesc")}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-2.5 max-h-[540px] overflow-y-auto">
+                    {episodicItems.map((ep) => (
+                      <div
+                        key={ep.id}
+                        data-testid={`episodic-memory-card-${ep.id}`}
+                        className="rounded-xl border p-3 flex flex-col gap-2"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge tone="blue" mono>{t("episodicMemory.principalBadge", { principal: ep.userId })}</Badge>
+                            {(ep.markings ?? []).map((mk) => (
+                              <Badge key={mk} tone="red" mono>{mk}</Badge>
+                            ))}
+                            {ep.anchorObjectType && (
+                              <Badge tone="neutral" mono>
+                                {ep.anchorObjectType}:{ep.anchorObjectPk || "*"}
+                              </Badge>
+                            )}
+                            <Badge tone="green" mono>
+                              {t("episodicMemory.confidenceBadge", { pct: Math.round((ep.importance ?? 1) * 100) })}
+                            </Badge>
+                            {ep.scope && <Badge tone="neutral" mono>{ep.scope}</Badge>}
+                            {ep.expiresAt && (
+                              <Badge tone="amber" mono>
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock size={10} />
+                                  {t("episodicMemory.expiresAt", { date: ep.expiresAt.slice(0, 10) })}
+                                </span>
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<Eraser size={11} />}
+                              onClick={() => {
+                                setForgetTargetEp(ep);
+                                setForgetJust("");
+                                setForgetErr("");
+                              }}
+                              data-testid="episodic-memory-forget-btn"
+                            >
+                              {t("episodicMemory.forgetBtn")}
+                            </Button>
+                          </div>
+                        </div>
+
+                        {epEditingId === ep.id ? (
+                          <div className="flex items-center gap-2">
+                            <Input
+                              className="flex-1"
+                              value={epEditingSummary}
+                              onChange={(e) => setEpEditingSummary(e.target.value)}
+                            />
+                            <Button size="xs" variant="primary" onClick={() => void handleSaveEpisodicSummary(ep)}>
+                              {t("episodicMemory.saveSummaryBtn")}
+                            </Button>
+                            <Button size="xs" onClick={() => setEpEditingId("")}>
+                              {isEn ? "Cancel" : "取消"}
+                            </Button>
+                          </div>
+                        ) : (
+                          <p
+                            className="text-[12.5px] m-0 whitespace-pre-wrap cursor-pointer"
+                            style={{ color: "var(--text-primary)" }}
+                            onClick={() => {
+                              setEpEditingId(ep.id);
+                              setEpEditingSummary(ep.summary);
+                            }}
+                          >
+                            {ep.summary}
+                          </p>
+                        )}
+
+                        {ep.content && ep.content !== ep.summary && (
+                          <div
+                            className="rounded-lg border px-2.5 py-1.5 text-[12px] whitespace-pre-wrap"
+                            style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                          >
+                            {ep.content}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardBody>
+            </Card>
+
+            <Modal
+              open={Boolean(forgetTargetEp)}
+              onClose={() => setForgetTargetEp(null)}
+              title={t("episodicMemory.forgetModalTitle")}
+              width={520}
+            >
+              <div className="flex flex-col gap-3" data-testid="modal-forget-episodic-memory">
+                <Callout tone="danger">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldAlert size={14} />
+                    {t("episodicMemory.forgetModalWarn")}
+                  </span>
+                </Callout>
+                {forgetTargetEp && (
+                  <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {forgetTargetEp.summary}
+                  </div>
+                )}
+                {forgetErr && <Callout tone="danger">{forgetErr}</Callout>}
+                <div>
+                  <FieldLabel required>{t("episodicMemory.justificationLabel")}</FieldLabel>
+                  <Textarea
+                    className="w-full"
+                    rows={3}
+                    value={forgetJust}
+                    onChange={(e) => setForgetJust(e.target.value)}
+                    placeholder={t("episodicMemory.justificationPlaceholder")}
+                    data-testid="input-forget-episodic-justification"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button onClick={() => setForgetTargetEp(null)}>{isEn ? "Cancel" : "取消"}</Button>
+                  <Button
+                    variant="danger"
+                    icon={<Eraser size={13} />}
+                    loading={forgetBusy}
+                    onClick={() => void handleConfirmForgetEpisodic()}
+                    data-testid="btn-confirm-forget-episodic"
+                  >
+                    {t("episodicMemory.confirmForgetBtn")}
+                  </Button>
+                </div>
+              </div>
+            </Modal>
+          </div>
+        ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <Card className="xl:col-span-5">
           <CardHeader
             title={
@@ -822,6 +1220,8 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
             </div>
           </div>
         </Modal>
+        </div>
+        )}
       </div>
     );
   }

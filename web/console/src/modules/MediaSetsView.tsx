@@ -26,9 +26,13 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  createMediaEvalCase,
+  createMediaEvalSuite,
   createMediaPipeline,
   createMediaSet,
   deleteMediaDocument,
+  deleteMediaEvalCase,
+  deleteMediaEvalSuite,
   deleteMediaPipeline,
   deleteMediaSet,
   fetchMediaDocumentContent,
@@ -36,9 +40,13 @@ import {
   listMediaChunks,
   listMediaDocuments,
   listMediaDrafts,
+  listMediaEvalCases,
+  listMediaEvalRuns,
+  listMediaEvalSuites,
   listMediaPipelines,
   listMediaS3WatchCursors,
   listMediaSets,
+  runMediaEvalSuite,
   runMediaPipeline,
   searchMediaSets,
   syncMediaS3Watch,
@@ -74,6 +82,9 @@ import type {
   MediaCustomRedactor,
   MediaDocument,
   MediaExtractionDraft,
+  MediaExtractionEvalCase,
+  MediaExtractionEvalRun,
+  MediaExtractionEvalSuite,
   MediaExtractionPipeline,
   MediaS3WatchCursor,
   MediaSet,
@@ -175,10 +186,33 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
     providerMode: "live" as "live" | "replay",
     autoCommitEnabled: true,
     autoCommitThreshold: 0.9,
+    minEvalF1: 0,
+    evalSuiteId: "",
     triggerOnIngest: true,
     reviewers: "",
     instructions: "",
   });
+
+  // Golden Extraction Evals (MediaEval)
+  const [evalSuites, setEvalSuites] = useState<MediaExtractionEvalSuite[]>([]);
+  const [selectedEvalSuiteId, setSelectedEvalSuiteId] = useState<string>("");
+  const [evalCases, setEvalCases] = useState<MediaExtractionEvalCase[]>([]);
+  const [evalRuns, setEvalRuns] = useState<MediaExtractionEvalRun[]>([]);
+  const [evalBusy, setEvalBusy] = useState(false);
+  const [evalErr, setEvalErr] = useState("");
+  const [newSuiteName, setNewSuiteName] = useState("");
+  const [newSuiteMode, setNewSuiteMode] = useState<"SINGLE" | "SUBGRAPH">("SINGLE");
+  const [newSuiteAction, setNewSuiteAction] = useState("");
+  const [newSuiteTolerance, setNewSuiteTolerance] = useState("0.01");
+  const [newSuiteMatchKeys, setNewSuiteMatchKeys] = useState("");
+  const [newCaseName, setNewCaseName] = useState("");
+  const [newCaseDocId, setNewCaseDocId] = useState("");
+  const [newCaseFieldsJson, setNewCaseFieldsJson] = useState("{}");
+  const [newCaseChildrenJson, setNewCaseChildrenJson] = useState("");
+  const [newCaseFixtureJson, setNewCaseFixtureJson] = useState("");
+  const [evalModelsCsv, setEvalModelsCsv] = useState("gpt-4o-mini,claude-sonnet-4");
+  const [evalVariantsCsv, setEvalVariantsCsv] = useState("baseline,strict");
+  const [evalProviderMode, setEvalProviderMode] = useState<"replay" | "live">("replay");
 
   // PgVector RAG Search Playground
   const [ragQuery, setRagQuery] = useState("");
@@ -250,18 +284,27 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       setChunks([]);
       setDrafts([]);
       setPipelines([]);
+      setEvalSuites([]);
+      setEvalCases([]);
+      setEvalRuns([]);
       return;
     }
     setLoadingDocs(true);
     try {
-      const [list, draftList, pipeList] = await Promise.all([
+      const [list, draftList, pipeList, suiteList, runList] = await Promise.all([
         listMediaDocuments(session, selectedSetId),
         listMediaDrafts(session, { mediaSetId: selectedSetId, limit: 30 }).catch(() => [] as MediaExtractionDraft[]),
         listMediaPipelines(session, selectedSetId).catch(() => [] as MediaExtractionPipeline[]),
+        listMediaEvalSuites(session, selectedSetId).catch(() => [] as MediaExtractionEvalSuite[]),
+        listMediaEvalRuns(session, selectedSetId, { limit: 20 }).catch(() => [] as MediaExtractionEvalRun[]),
       ]);
       setDocuments(list);
       setDrafts(draftList);
       setPipelines(pipeList);
+      setEvalSuites(suiteList);
+      setEvalRuns(runList);
+      setSelectedEvalSuiteId((prev) => (prev && suiteList.some((s) => s.id === prev) ? prev : suiteList[0]?.id || ""));
+      setNewCaseDocId((prev) => (prev && list.some((d) => d.id === prev) ? prev : list[0]?.id || ""));
       setSelectedDoc((prev) => (prev && list.some((d) => d.id === prev.id) ? list.find((d) => d.id === prev.id) || null : null));
     } catch (e) {
       toast(isEn ? "Failed to load documents" : "加载文档列表失败", { tone: "danger", detail: (e as Error).message });
@@ -312,13 +355,15 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
         providerMode: pipeForm.providerMode,
         autoCommitEnabled: pipeForm.autoCommitEnabled,
         autoCommitThreshold: pipeForm.autoCommitThreshold,
+        minEvalF1: pipeForm.minEvalF1 > 0 ? pipeForm.minEvalF1 : undefined,
+        evalSuiteId: pipeForm.evalSuiteId || undefined,
         triggerOnIngest: pipeForm.triggerOnIngest,
         reviewerGroups,
         reviewerUsers,
         instructions: pipeForm.instructions.trim() || undefined,
       });
       setPipeModalOpen(false);
-      setPipeForm((prev) => ({ ...prev, name: "", instructions: "", reviewers: "" }));
+      setPipeForm((prev) => ({ ...prev, name: "", instructions: "", reviewers: "", minEvalF1: 0, evalSuiteId: "" }));
       toast(t("extractionPipelines.createdToast"), { tone: "success" });
       await loadDocs();
     } catch (e) {
@@ -337,7 +382,15 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
     setRunningPipeId(pipe.id);
     try {
       const res = await runMediaPipeline(session, selectedSetId, pipe.id, { documentId: targetDoc.id });
-      if (res.outcome === "AUTO_COMMITTED") {
+      if (res.evalGateBlocked) {
+        toast(
+          t("mediaEvals.gateBlockedToast", {
+            latest: (res.latestEvalF1 ?? 0).toFixed(3),
+            required: (res.minEvalF1 ?? pipe.minEvalF1 ?? 0).toFixed(3),
+          }),
+          { tone: "warning" },
+        );
+      } else if (res.outcome === "AUTO_COMMITTED") {
         toast(t("extractionPipelines.runAutoCommittedToast"), { tone: "success" });
       } else {
         toast(t("extractionPipelines.runPendingToast", { count: res.notifiedCount ?? 0 }), { tone: "info" });
@@ -347,6 +400,141 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setRunningPipeId("");
+    }
+  };
+
+  const loadEvalCasesForSuite = useCallback(async () => {
+    if (!selectedSetId || !selectedEvalSuiteId) {
+      setEvalCases([]);
+      return;
+    }
+    try {
+      const cases = await listMediaEvalCases(session, selectedSetId, selectedEvalSuiteId);
+      setEvalCases(cases);
+    } catch {
+      setEvalCases([]);
+    }
+  }, [session, selectedSetId, selectedEvalSuiteId]);
+
+  useEffect(() => {
+    void loadEvalCasesForSuite();
+  }, [loadEvalCasesForSuite]);
+
+  const handleCreateEvalSuite = async () => {
+    const targetAct = newSuiteAction || actionList[0]?.apiName || "";
+    if (!selectedSetId || !newSuiteName.trim() || !targetAct) return;
+    setEvalBusy(true);
+    setEvalErr("");
+    try {
+      const keys = newSuiteMatchKeys
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean);
+      const created = await createMediaEvalSuite(session, selectedSetId, {
+        name: newSuiteName.trim(),
+        extractionMode: newSuiteMode,
+        targetActionType: targetAct,
+        numericTolerance: Number.parseFloat(newSuiteTolerance) || 0,
+        childMatchKeys: keys.length > 0 ? { [targetAct]: keys } : undefined,
+      });
+      setEvalSuites((prev) => [created, ...prev]);
+      setSelectedEvalSuiteId(created.id);
+      setNewSuiteName("");
+      setNewSuiteMatchKeys("");
+      toast(t("mediaEvals.suiteCreatedToast"), { tone: "success" });
+    } catch (e) {
+      setEvalErr(translateApiError(e, t));
+    } finally {
+      setEvalBusy(false);
+    }
+  };
+
+  const handleDeleteEvalSuite = async (suiteId: string) => {
+    if (!selectedSetId) return;
+    setEvalBusy(true);
+    try {
+      await deleteMediaEvalSuite(session, selectedSetId, suiteId);
+      setEvalSuites((prev) => prev.filter((s) => s.id !== suiteId));
+      if (selectedEvalSuiteId === suiteId) setSelectedEvalSuiteId("");
+      toast(t("mediaEvals.suiteDeletedToast"), { tone: "info" });
+    } catch (e) {
+      setEvalErr(translateApiError(e, t));
+    } finally {
+      setEvalBusy(false);
+    }
+  };
+
+  const handleAddEvalCase = async () => {
+    if (!selectedSetId || !selectedEvalSuiteId || !newCaseName.trim() || !newCaseDocId) return;
+    setEvalBusy(true);
+    setEvalErr("");
+    try {
+      const expectedFields = JSON.parse(newCaseFieldsJson.trim() || "{}") as Record<string, unknown>;
+      const expectedChildren = newCaseChildrenJson.trim()
+        ? (JSON.parse(newCaseChildrenJson.trim()) as Array<{ targetActionType?: string; fields: Record<string, unknown> }>)
+        : undefined;
+      const replayFixture = newCaseFixtureJson.trim()
+        ? (JSON.parse(newCaseFixtureJson.trim()) as Record<string, unknown>)
+        : undefined;
+      const added = await createMediaEvalCase(session, selectedSetId, selectedEvalSuiteId, {
+        documentId: newCaseDocId,
+        name: newCaseName.trim(),
+        expectedFields,
+        expectedChildren,
+        replayFixture,
+      });
+      setEvalCases((prev) => [...prev, added]);
+      setNewCaseName("");
+      toast(t("mediaEvals.caseAddedToast"), { tone: "success" });
+    } catch (e) {
+      setEvalErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setEvalBusy(false);
+    }
+  };
+
+  const handleDeleteEvalCase = async (caseId: string) => {
+    if (!selectedSetId || !selectedEvalSuiteId) return;
+    try {
+      await deleteMediaEvalCase(session, selectedSetId, selectedEvalSuiteId, caseId);
+      setEvalCases((prev) => prev.filter((c) => c.id !== caseId));
+    } catch (e) {
+      setEvalErr(translateApiError(e, t));
+    }
+  };
+
+  const handleRunMediaEval = async () => {
+    if (!selectedSetId || !selectedEvalSuiteId) return;
+    setEvalBusy(true);
+    setEvalErr("");
+    try {
+      const models = evalModelsCsv
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean);
+      const variants = evalVariantsCsv
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean)
+        .map((name) => ({ name }));
+      const run = await runMediaEvalSuite(session, selectedSetId, selectedEvalSuiteId, {
+        providerMode: evalProviderMode,
+        models: models.length > 0 ? models : ["default"],
+        promptVariants: variants.length > 0 ? variants : [{ name: "baseline" }],
+      });
+      setEvalRuns((prev) => [run, ...prev]);
+      toast(
+        t("mediaEvals.runCompletedToast", {
+          f1: run.overallF1.toFixed(3),
+          model: run.bestModel || "-",
+          variant: run.bestPromptVariant || "-",
+        }),
+        { tone: "success" },
+      );
+    } catch (e) {
+      setEvalErr(translateApiError(e, t));
+    } finally {
+      setEvalBusy(false);
     }
   };
 
@@ -982,6 +1170,11 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                           <Badge tone="blue" mono>
                             {t("extractionPipelines.thresholdBadge", { pct: Math.round(pipe.autoCommitThreshold * 100) })}
                           </Badge>
+                          {typeof pipe.minEvalF1 === "number" && pipe.minEvalF1 > 0 && (
+                            <Badge tone="green" mono data-testid={`pipeline-f1-gate-badge-${pipe.name}`}>
+                              {t("mediaEvals.minEvalF1Badge", { f1: pipe.minEvalF1.toFixed(2) })}
+                            </Badge>
+                          )}
                           {pipe.triggerOnIngest && <Badge tone="ai">{t("extractionPipelines.onIngestBadge")}</Badge>}
                         </div>
                       </div>
@@ -1129,6 +1322,319 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
           </CardBody>
         </Card>
       </div>
+
+      {/* Golden Document Extraction Evals (MediaEval) */}
+      {selectedSet && (() => {
+        const activeSuite = evalSuites.find((s) => s.id === selectedEvalSuiteId) || null;
+        const suiteRuns = selectedEvalSuiteId
+          ? evalRuns.filter((r) => r.suiteId === selectedEvalSuiteId)
+          : evalRuns;
+        const latestRun = suiteRuns[0] || null;
+        return (
+          <Card data-testid="media-evals-panel">
+            <CardHeader
+              title={t("mediaEvals.panelTitle")}
+              subtitle={t("mediaEvals.panelSubtitle")}
+              action={
+                <div className="flex items-center gap-1.5">
+                  <Badge tone="ai" mono>{evalSuites.length}</Badge>
+                  {latestRun && (
+                    <Badge tone="green" mono data-testid="media-eval-latest-f1-badge">
+                      F1 {latestRun.overallF1.toFixed(3)}
+                    </Badge>
+                  )}
+                </div>
+              }
+            />
+            <CardBody className="p-4 flex flex-col gap-4">
+              {evalErr && <Callout tone="danger">{evalErr}</Callout>}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Left: Suites & Create Suite */}
+                <div
+                  className="lg:col-span-4 rounded-xl border p-3 flex flex-col gap-2.5"
+                  style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="text-[12.5px] font-semibold">{t("mediaEvals.newSuiteTitle")}</div>
+                  <Input
+                    value={newSuiteName}
+                    onChange={(e) => setNewSuiteName(e.target.value)}
+                    placeholder={t("mediaEvals.suiteNamePlaceholder")}
+                    data-testid="media-eval-suite-name-input"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Select
+                      value={newSuiteMode}
+                      onChange={(e) => setNewSuiteMode(e.target.value as "SINGLE" | "SUBGRAPH")}
+                    >
+                      <option value="SINGLE">SINGLE</option>
+                      <option value="SUBGRAPH">SUBGRAPH</option>
+                    </Select>
+                    <Select
+                      value={newSuiteAction || actionList[0]?.apiName || ""}
+                      onChange={(e) => setNewSuiteAction(e.target.value)}
+                    >
+                      {actionList.map((a) => (
+                        <option key={a.apiName} value={a.apiName}>{a.apiName}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={newSuiteTolerance}
+                      onChange={(e) => setNewSuiteTolerance(e.target.value)}
+                      placeholder={t("mediaEvals.numericToleranceLabel")}
+                    />
+                    <Input
+                      value={newSuiteMatchKeys}
+                      onChange={(e) => setNewSuiteMatchKeys(e.target.value)}
+                      placeholder={t("mediaEvals.childMatchKeysPlaceholder")}
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Plus size={12} />}
+                    loading={evalBusy}
+                    disabled={!newSuiteName.trim()}
+                    onClick={() => void handleCreateEvalSuite()}
+                    data-testid="create-media-eval-suite-btn"
+                  >
+                    {t("mediaEvals.createSuiteBtn")}
+                  </Button>
+
+                  <div className="pt-2 border-t flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                    {evalSuites.length === 0 ? (
+                      <div className="text-[12px]" style={{ color: "var(--text-faint)" }}>
+                        {t("mediaEvals.noSuites")}
+                      </div>
+                    ) : (
+                      evalSuites.map((s) => (
+                        <div
+                          key={s.id}
+                          className="rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
+                          style={{
+                            background: s.id === selectedEvalSuiteId ? "var(--bg-surface)" : "transparent",
+                            borderColor: s.id === selectedEvalSuiteId ? "var(--accent)" : "var(--border-subtle)",
+                          }}
+                          onClick={() => setSelectedEvalSuiteId(s.id)}
+                          data-testid={`media-eval-suite-item-${s.name}`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-semibold truncate">{s.name}</div>
+                            <div className="text-[11px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+                              {s.extractionMode} · {s.targetActionType}
+                            </div>
+                          </div>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon={<Trash2 size={11} />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteEvalSuite(s.id);
+                            }}
+                          />
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: Cases + Matrix Runner + Precision/Recall/F1 Matrix Table */}
+                <div className="lg:col-span-8 flex flex-col gap-3">
+                  {activeSuite && (
+                    <>
+                      <div
+                        className="rounded-xl border p-3 flex flex-col gap-2.5"
+                        style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[12.5px] font-semibold">
+                            {t("mediaEvals.casesTitle")} · {activeSuite.name}
+                          </span>
+                          <Badge tone="blue" mono>{evalCases.length}</Badge>
+                        </div>
+                        {evalCases.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {evalCases.map((ec) => (
+                              <div
+                                key={ec.id}
+                                className="rounded-lg border px-2 py-1 text-[11.5px] inline-flex items-center gap-1.5"
+                                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                              >
+                                <span className="font-mono font-medium">{ec.name}</span>
+                                <span style={{ color: "var(--text-muted)" }}>
+                                  ({Object.keys(ec.expectedFields || {}).length}f
+                                  {ec.expectedChildren?.length ? ` + ${ec.expectedChildren.length}r` : ""})
+                                </span>
+                                <button
+                                  type="button"
+                                  className="cursor-pointer opacity-70 hover:opacity-100"
+                                  onClick={() => void handleDeleteEvalCase(ec.id)}
+                                >
+                                  <Trash2 size={10} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          <Input
+                            value={newCaseName}
+                            onChange={(e) => setNewCaseName(e.target.value)}
+                            placeholder={t("mediaEvals.caseNamePlaceholder")}
+                          />
+                          <Select
+                            value={newCaseDocId}
+                            onChange={(e) => setNewCaseDocId(e.target.value)}
+                          >
+                            <option value="">{t("mediaEvals.caseDocLabel")}</option>
+                            {documents.map((d) => (
+                              <option key={d.id} value={d.id}>{d.filename}</option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                          <Textarea
+                            rows={2}
+                            className="font-mono text-[11.5px]"
+                            value={newCaseFieldsJson}
+                            onChange={(e) => setNewCaseFieldsJson(e.target.value)}
+                            placeholder={t("mediaEvals.expectedFieldsLabel")}
+                          />
+                          <Textarea
+                            rows={2}
+                            className="font-mono text-[11.5px]"
+                            value={newCaseChildrenJson}
+                            onChange={(e) => setNewCaseChildrenJson(e.target.value)}
+                            placeholder={t("mediaEvals.expectedChildrenLabel")}
+                          />
+                          <Textarea
+                            rows={2}
+                            className="font-mono text-[11.5px]"
+                            value={newCaseFixtureJson}
+                            onChange={(e) => setNewCaseFixtureJson(e.target.value)}
+                            placeholder={t("mediaEvals.replayFixtureLabel")}
+                          />
+                        </div>
+                        <div>
+                          <Button
+                            size="xs"
+                            icon={<Plus size={11} />}
+                            loading={evalBusy}
+                            disabled={!newCaseName.trim() || !newCaseDocId}
+                            onClick={() => void handleAddEvalCase()}
+                          >
+                            {t("mediaEvals.addCaseBtn")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div
+                        className="rounded-xl border p-3 flex flex-col gap-2.5"
+                        style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="text-[12.5px] font-semibold">{t("mediaEvals.runSectionTitle")}</div>
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
+                          <div>
+                            <FieldLabel>{t("mediaEvals.modelsLabel")}</FieldLabel>
+                            <Input value={evalModelsCsv} onChange={(e) => setEvalModelsCsv(e.target.value)} className="font-mono text-[12px]" />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("mediaEvals.variantsLabel")}</FieldLabel>
+                            <Input value={evalVariantsCsv} onChange={(e) => setEvalVariantsCsv(e.target.value)} className="font-mono text-[12px]" />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("mediaEvals.providerModeLabel")}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={evalProviderMode}
+                              onChange={(e) => setEvalProviderMode(e.target.value as "replay" | "live")}
+                            >
+                              <option value="replay">{t("mediaEvals.modeReplay")}</option>
+                              <option value="live">{t("mediaEvals.modeLive")}</option>
+                            </Select>
+                          </div>
+                          <Button
+                            variant="primary"
+                            icon={<Play size={12} />}
+                            loading={evalBusy}
+                            disabled={evalCases.length === 0}
+                            onClick={() => void handleRunMediaEval()}
+                            data-testid="run-media-eval-btn"
+                          >
+                            {t("mediaEvals.runEvalBtn")}
+                          </Button>
+                        </div>
+
+                        {latestRun && latestRun.matrixCells && latestRun.matrixCells.length > 0 ? (
+                          <div className="overflow-x-auto pt-1">
+                            <div className="text-[12px] font-semibold mb-1.5">{t("mediaEvals.matrixTitle")}</div>
+                            <table
+                              className="w-full text-left text-[12px] border-collapse"
+                              data-testid="media-eval-matrix-table"
+                            >
+                              <thead>
+                                <tr style={{ borderBottom: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colModel")}</th>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colVariant")}</th>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colCases")}</th>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colPrecision")}</th>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colRecall")}</th>
+                                  <th className="py-1.5 pr-3">{t("mediaEvals.colF1")}</th>
+                                  <th className="py-1.5">{t("mediaEvals.colRootChildF1")}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {latestRun.matrixCells.map((cell, idx) => {
+                                  const isBest =
+                                    cell.model === latestRun.bestModel &&
+                                    cell.promptVariant === latestRun.bestPromptVariant;
+                                  return (
+                                    <tr
+                                      key={`${cell.model}-${cell.promptVariant}-${idx}`}
+                                      style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                                    >
+                                      <td className="py-1.5 pr-3 font-mono font-medium">
+                                        {cell.model}
+                                        {isBest && (
+                                          <span className="ml-1.5">
+                                            <Badge tone="green">{t("mediaEvals.bestWinnerBadge")}</Badge>
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="py-1.5 pr-3 font-mono">{cell.promptVariant}</td>
+                                      <td className="py-1.5 pr-3 font-mono-num">{cell.casesTotal}</td>
+                                      <td className="py-1.5 pr-3 font-mono-num">{cell.precision.toFixed(3)}</td>
+                                      <td className="py-1.5 pr-3 font-mono-num">{cell.recall.toFixed(3)}</td>
+                                      <td className="py-1.5 pr-3 font-mono-num font-semibold">{cell.f1.toFixed(3)}</td>
+                                      <td className="py-1.5 font-mono-num" style={{ color: "var(--text-muted)" }}>
+                                        {(cell.rootF1 ?? cell.f1).toFixed(3)} / {(cell.childRowF1 ?? 0).toFixed(3)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : (
+                          <div className="text-[12px]" style={{ color: "var(--text-faint)" }}>
+                            {t("mediaEvals.noRuns")}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </CardBody>
+          </Card>
+        );
+      })()}
 
       {/* Bottom: PgVector Hybrid RAG Retrieval Playground */}
       <Card>
@@ -1543,6 +2049,39 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
               onChange={(e) => setPipeForm((s) => ({ ...s, autoCommitThreshold: Number(e.target.value) / 100 }))}
               className="w-full"
             />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <FieldLabel>{t("mediaEvals.minEvalF1Label")}</FieldLabel>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                max={1}
+                value={String(pipeForm.minEvalF1)}
+                onChange={(e) =>
+                  setPipeForm((s) => ({
+                    ...s,
+                    minEvalF1: Math.max(0, Math.min(1, Number.parseFloat(e.target.value) || 0)),
+                  }))
+                }
+                className="w-full font-mono-num"
+                data-testid="pipeline-min-eval-f1-input"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("mediaEvals.evalSuiteLinkLabel")}</FieldLabel>
+              <Select
+                className="w-full"
+                value={pipeForm.evalSuiteId}
+                onChange={(e) => setPipeForm((s) => ({ ...s, evalSuiteId: e.target.value }))}
+              >
+                <option value="">--</option>
+                {evalSuites.map((es) => (
+                  <option key={es.id} value={es.id}>{es.name}</option>
+                ))}
+              </Select>
+            </div>
           </div>
           <div className="flex flex-col gap-2">
             <label className="flex items-center gap-2 text-[12.5px]">

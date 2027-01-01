@@ -4457,6 +4457,176 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/suites:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    get:
+      operationId: listMediaExtractionEvalSuites
+      summary: List golden extraction evaluation suites for a Media Set
+      tags: [media]
+      responses:
+        '200':
+          description: List of MediaEval suites.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+    post:
+      operationId: createMediaExtractionEvalSuite
+      summary: Create a golden extraction evaluation suite (SINGLE or SUBGRAPH)
+      tags: [media]
+      responses:
+        '201':
+          description: Created MediaEval suite.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/suites/{suiteId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    - name: suiteId
+      in: path
+      required: true
+      schema: { type: string }
+    put:
+      operationId: updateMediaExtractionEvalSuite
+      summary: Update a golden extraction evaluation suite
+      tags: [media]
+      responses:
+        '200':
+          description: Updated MediaEval suite.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+    delete:
+      operationId: deleteMediaExtractionEvalSuite
+      summary: Delete a golden extraction evaluation suite
+      tags: [media]
+      responses:
+        '200':
+          description: Deleted MediaEval suite.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/suites/{suiteId}/cases:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    - name: suiteId
+      in: path
+      required: true
+      schema: { type: string }
+    get:
+      operationId: listMediaExtractionEvalCases
+      summary: List golden cases in a MediaEval suite
+      tags: [media]
+      responses:
+        '200':
+          description: List of MediaEval cases.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+    post:
+      operationId: createMediaExtractionEvalCase
+      summary: Add a golden document case to a MediaEval suite
+      tags: [media]
+      responses:
+        '201':
+          description: Created MediaEval case.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/suites/{suiteId}/cases/{caseId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    - name: suiteId
+      in: path
+      required: true
+      schema: { type: string }
+    - name: caseId
+      in: path
+      required: true
+      schema: { type: string }
+    delete:
+      operationId: deleteMediaExtractionEvalCase
+      summary: Delete a golden document case from a MediaEval suite
+      tags: [media]
+      responses:
+        '200':
+          description: Deleted MediaEval case.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/suites/{suiteId}/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    - name: suiteId
+      in: path
+      required: true
+      schema: { type: string }
+    post:
+      operationId: runMediaExtractionEvalSuite
+      summary: Execute a multi-model x prompt-variant golden MediaEval run (fail-closed 503 in live mode if Vision provider is unconfigured)
+      tags: [media]
+      responses:
+        '200':
+          description: Persisted MediaEval matrix run with Precision, Recall, and F1 scores.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/evals/runs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: mediaSetId
+      in: path
+      required: true
+      schema: { type: string }
+    get:
+      operationId: listMediaExtractionEvalRuns
+      summary: List persisted MediaEval matrix evaluation runs
+      tags: [media]
+      responses:
+        '200':
+          description: List of MediaEval runs.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
   /api/v1/ontologies/{ont}/objects/{type}/export:
     parameters:
     - name: ont

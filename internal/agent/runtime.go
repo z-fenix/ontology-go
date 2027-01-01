@@ -57,6 +57,7 @@ type Runtime struct {
 	Quotas         QuotaStore
 	Evals          EvalStore
 	DomainGov      DomainGovernanceStore
+	Episodic       EpisodicMemoryStore
 	Workflows      WorkflowStore
 	WorkflowRunner WorkflowDispatcher
 	Security       SecurityEventStore
@@ -110,6 +111,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var quotas QuotaStore
 	var evals EvalStore
 	var domainGov DomainGovernanceStore
+	var episodic EpisodicMemoryStore
 	var workflows WorkflowStore
 	var security SecurityEventStore
 	var onlineEvals OnlineEvalStore
@@ -120,6 +122,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
 		domainGov = NewPGDomainGovernanceStore(pg.Pool)
+		episodic = NewPGEpisodicMemoryStore(pg.Pool)
 		workflows = NewPGWorkflowStore(pg.Pool)
 		security = NewPGSecurityEventStore(pg.Pool)
 		onlineEvals = NewPGOnlineEvalStore(pg.Pool)
@@ -130,6 +133,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
 		domainGov = NewMemoryDomainGovernanceStore()
+		episodic = NewMemoryEpisodicMemoryStore()
 		workflows = NewMemoryWorkflowStore()
 		security = NewMemorySecurityEventStore()
 		onlineEvals = NewMemoryOnlineEvalStore()
@@ -141,6 +145,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Quotas:         quotas,
 		Evals:          evals,
 		DomainGov:      domainGov,
+		Episodic:       episodic,
 		Workflows:      workflows,
 		Security:       security,
 		OnlineEvals:    onlineEvals,
@@ -625,6 +630,28 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	}
 	skills := MergeOntologySkills(ont, sess, rt.Skills)
 	memories, _ := rt.Store.ListMemory(ctx, caller.ID, sess.Ontology)
+	if rt.Episodic != nil {
+		if epList, eerr := rt.Episodic.ListEpisodicMemories(ctx, EpisodicMemoryFilter{
+			Ontology:       sess.Ontology,
+			UserID:         caller.ID,
+			CallerMarkings: caller.Markings,
+			Limit:          12,
+		}); eerr == nil && len(epList) > 0 {
+			for _, em := range epList {
+				// Monotonically union recalled episodic memory markings into the active session.
+				if len(em.Markings) > 0 {
+					sess.Markings = authz.UnionMarkings(sess.Markings, em.Markings)
+				}
+				memories = append(memories, MemoryEntry{
+					UserID:   caller.ID,
+					Ontology: sess.Ontology,
+					Scope:    em.Scope,
+					Key:      "episodic/" + em.ID,
+					Content:  "[" + em.Scope + "] " + em.Summary + ": " + em.Content,
+				})
+			}
+		}
+	}
 
 	turns, _ := rt.Store.ListTurns(ctx, sess.SessionID)
 	turnNum := len(turns)
